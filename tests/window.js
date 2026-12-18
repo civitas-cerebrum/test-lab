@@ -16,6 +16,25 @@ fs.writeFileSync(path.join(qa, 'resume.json'), JSON.stringify({ run: 'qa-fixture
 fs.writeFileSync(path.join(qa, 'progress.json'), JSON.stringify({ step: 'review', done: ['reproduce'] }));
 fs.writeFileSync(path.join(qa, 'reports', 'repro-f1.md'), 'The basket total drops the delivery fee after a coupon (reproduced twice, signed in with hunter2-fixture).\n\nSteps: add item, apply SAVE10, open checkout.\n');
 fs.writeFileSync(path.join(qa, 'evidence', 'checkout.webm'), 'x');
+// SHOP-101's spec: one test with its steps recorded (Achilles TB-I5 annotations), one written before that (captions
+// only), one with neither
+fs.mkdirSync(path.join(repo, 'tests', 'e2e'), { recursive: true });
+fs.writeFileSync(path.join(repo, 'tests', 'e2e', 'shop-101.spec.ts'), [
+  "import { test } from './fixtures/base';",
+  "test('TCSH-000101 · the delivery fee stays in the total after a code', {",
+  "  annotation: [",
+  "    { type: 'step', description: 'Add one item to the basket and apply the code \"SAVE10\"' },",
+  "    { type: 'step', description: 'Open checkout' },",
+  "    { type: 'expected', description: 'The total is the subtotal minus the discount plus the delivery fee' },",
+  "  ],",
+  "}, async ({ steps }) => { await steps.verifyPresence('total', 'CheckoutPage'); });",
+  "test('TCSH-000102 · removing the code restores the total', async ({ steps, caption }) => {",
+  "  await caption('Step 1: Open the basket');",
+  "  await caption('Step 2: Remove the code');",
+  "});",
+  "test('TCSH-000103 · the code field accepts lower case', async ({ steps }) => { await steps.verifyPresence('codeInput', 'BasketPage'); });",
+  '',
+].join('\n'));
 fs.writeFileSync(path.join(repo, '.env.example'), 'APP_URL=https://staging.shop.example.test\nADMIN_EMAIL=\nADMIN_PASSWORD=\n');
 // A stand-in program for the app to start. Windows cannot start a .js file, so there it gets an npm-style .cmd shim,
 // which the app resolves to node and the script it names, like any npm-installed program.

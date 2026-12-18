@@ -442,5 +442,59 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(by['DEMO-5-D2'].same, false, 'confirmed on an older, different build'); assert.equal(by['DEMO-5-D2'].run, 'qa-old'); assert.equal(by['DEMO-5-D2'].currentRun, 'qa-new');
     console.log('19 bugs: each bug carries the build it was confirmed on; one confirmed on another build than the latest run\'s is flagged');
   }
+  {
+    // 20 the scenarios tab shows each scenario's steps in plain language: as the composing stage wrote them (Achilles
+    // TB-I5 `step` / `expected` annotations), else derived from the spec's step captions, else "not recorded"
+    const { specScenarios, ticketDetail, buildModel } = require(`${APP}/src/indexer.js`);
+    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-steps-')); const d = path.join(W, 'tests', 'platform', 'demo-8'); fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, 'demo-8.spec.ts'), [
+      "test.describe('DEMO-8 checkout', () => {",
+      "  test.afterEach(async ({ caption }) => { await caption('Step 9: a hook caption is no step of a test'); });",
+      "  test('TCCK-000301 · cancelling the wallet page returns to checkout @known-defect', {",
+      "    tag: ['@checkout'],",
+      "    annotation: [",
+      "      { type: 'step', description: 'Choose the wallet on checkout' },",
+      "      { type: 'step', description: \"Tap \\\"Pay with wallet\\\": the wallet page opens\" },",
+      "      { type: 'step',",
+      "        description: 'Press back on the wallet page' },",
+      "      { type: 'expected', description: 'Checkout shows again with no payment claim' },",
+      "      { type: 'actual', description: 'DEMO-8-D1: a payment claim is shown' },",
+      "    ],",
+      "  }, async ({ steps, caption }) => {",
+      "    await caption('Step 1: this caption is not used when annotations exist');",
+      "  });",
+      "  test('TCCK-000302 · the saved methods list their details', async ({ steps, caption }) => {",
+      "    await caption('Step 1: Open \"Select payment method\" from checkout');",
+      "    test.fail(true, 'not a declaration');",
+      "    await caption(`Step 2: Each saved method shows its label (${count} of them)`);",
+      "    await test.step('Nothing on the screen mentions the old provider\\'s name', async () => {});",
+      "  });",
+      "});",
+      "test.describe('DEMO-8 links', () => {",
+      "  test.beforeEach(async ({ caption }) => { await caption('Step 1: hook'); });",
+      "  test('TCCK-000303 · the old return link opens nothing', async ({ steps }) => {",
+      "    await steps.openDeepLink('legacy');",
+      "  });",
+      "});",
+    ].join('\n'));
+    const sc = specScenarios([W], ['DEMO-8']);
+    const a = sc.get('TCCK-000301'); const b = sc.get('TCCK-000302'); const c = sc.get('TCCK-000303');
+    assert.deepEqual(a.steps, ['Choose the wallet on checkout', 'Tap "Pay with wallet": the wallet page opens', 'Press back on the wallet page'], 'the recorded steps, in order, a description on its own line included');
+    assert.equal(a.stepsFrom, 'spec'); assert.equal(a.expected, 'Checkout shows again with no payment claim', 'the expected result, not the actual');
+    assert.deepEqual(b.steps, ['Open "Select payment method" from checkout', 'Each saved method shows its label (… of them)', "Nothing on the screen mentions the old provider's name"], 'derived from captions and test.step titles, "Step N:" dropped, code read as …, test.fail no boundary');
+    assert.equal(b.stepsFrom, 'derived'); assert.equal(b.expected, null);
+    assert.equal(c.steps, null, 'a hook caption of the next describe is not a step of this test'); assert.equal(c.stepsFrom, null);
+    // a result bundle can carry the annotations too (a run of a test whose spec is not in reach)
+    const ev = path.join(W, 'tests', 'e2e', 'evidence', 'DEMO-8-run', 'TCCK-000304'); fs.mkdirSync(ev, { recursive: true });
+    fs.writeFileSync(path.join(ev, 'result.json'), JSON.stringify({ title: 'TCCK-000304 · a result-only scenario', status: 'passed', annotations: [{ type: 'step', description: 'Open the order list' }, { type: 'expected', description: 'The newest order is first' }] }));
+    fs.mkdirSync(path.join(W, '.achilles'), { recursive: true });
+    const model = buildModel({ workspace: W, extraRoots: [], configPath: null }, {});
+    model.tickets['DEMO-8'] ??= { key: 'DEMO-8', subtasks: [], subtaskTitles: {}, subtaskStatus: {} };
+    const det = ticketDetail(model, 'DEMO-8');
+    const r = det.scenarios.find((x) => x.id === 'TCCK-000304');
+    assert.deepEqual([r.steps, r.expected, r.stepsFrom], [['Open the order list'], 'The newest order is first', 'spec'], 'steps read from a result\'s annotations');
+    assert.deepEqual(det.scenarios.find((x) => x.id === 'TCCK-000301').steps.length, 3, 'the ticket detail carries the steps to the window');
+    console.log('20 scenario steps: recorded step/expected annotations first, else derived from step captions (labelled), else not recorded; hooks are no steps');
+  }
   jira.close(); console.log('all product checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

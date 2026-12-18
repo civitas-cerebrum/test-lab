@@ -293,6 +293,13 @@ function resultGlyph(r) {
   if (r.status === 'passed') return ['pass', '✓', 'passed'];
   return ['idle', '•', r.status];
 }
+// What the tester does and checks, in plain language: the steps the composing stage wrote with the test, or, for a
+// test written before it did, the steps read from the spec's step captions (labelled so).
+function scenarioSteps(s) {
+  const steps = s.steps?.length ? `<ol class="scn-steps">${s.steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>${s.stepsFrom === 'derived' ? '<div class="faint">Derived from the step captions in the spec; the steps were not recorded when the test was written.</div>' : ''}`
+    : '<span class="dim">Steps not recorded.</span>';
+  return `<dt>steps</dt><dd>${steps}</dd><dt>expected</dt><dd>${s.expected ? esc(s.expected) : '<span class="dim">Expected result not recorded.</span>'}</dd>`;
+}
 function tabScenarios(d) {
   const sep = state.model.platform === 'win32' ? '\\' : '/';
   let html = '';
@@ -310,6 +317,7 @@ function tabScenarios(d) {
     const [cls, ch, label] = last ? resultGlyph(last) : ['idle', '○', 'no recorded result'];
     const summary = `<span class="g ${cls}" title="${esc(label)}">${ch}</span><b>${esc(s.id)}</b><span>${esc(s.title ?? s.oracle ?? '')}</span><span class="dim">${s.tags.map((t) => `<span class="chip">${esc(t)}</span>`).join(' ')} ${s.results ? `${s.results.length} run${s.results.length > 1 ? 's' : ''}` : ''}</span>`;
     const inner = () => `<dl class="kv">
+        ${scenarioSteps(s)}
         ${s.oracle ? `<dt>checks</dt><dd>${esc(s.oracle)}</dd>` : ''}
         ${s.note ? `<dt>source</dt><dd>${esc(s.note)}</dd>` : ''}
         ${s.spec ? `<dt>spec</dt><dd><a class="path" data-view-path="${esc(s.specPath)}">${esc(s.spec)}</a></dd>` : ''}

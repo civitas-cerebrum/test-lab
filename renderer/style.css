@@ -150,6 +150,7 @@ table.t th { color: var(--faint); font-weight: 400; font-size: 11px; letter-spac
 .scn > summary { display: grid; grid-template-columns: 22px 128px minmax(0, 1fr) auto; gap: 8px; padding: 5px 0; align-items: baseline; }
 .scn > summary:hover { background: var(--raise); }
 .scn .inner { padding: 4px 0 12px 30px; }
+.scn-steps { margin: 0 0 2px; padding-left: 20px; } .scn-steps li { margin: 1px 0; }
 .scn .res { display: flex; gap: 10px; align-items: center; padding: 2px 0; flex-wrap: wrap; }
 
 /* media */

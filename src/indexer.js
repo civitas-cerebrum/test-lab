@@ -582,6 +582,46 @@ function walk(dir, out, seen, limit, depth = 0) {
 
 const SCENARIO_ID = /^((?:[A-Z]{2,}-\d+[a-z]?)|(?:REPRO-[\w-]+))\b/;
 
+// A scenario's steps in plain language. Achilles (TB-I5) has the composing stage write them in the test's details as
+// `{ type: 'step', description }` annotations, in order, and one `{ type: 'expected', description }`. A spec written
+// before that has none: its `caption('Step 1: …')` and `test.step('…')` titles are read instead, marked as derived.
+const LITERAL = String.raw`(['"\x60])((?:\\[\s\S]|(?!\1)[^\\])*)\1`;
+function unquote(quote, body) {
+  // a template literal's ${…} is code, not words: it reads as "…"
+  const text = quote === '`' ? body.replace(/\$\{[^}]*\}/g, '…') : body;
+  return text.replace(/\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[\s\S])/g, (m, e) => {
+    if (/^[ux][{0-9a-fA-F]/.test(e) && e.length > 1) return String.fromCodePoint(parseInt(e.replace(/[ux{}]/g, ''), 16));
+    return { n: '\n', t: '\t', r: '', '\n': '' }[e] ?? e;
+  }).replace(/\s+/g, ' ').trim();
+}
+// where each declaration of a spec starts: tests (by title) and the describes and hooks between them
+const DECL_BOUNDARY = /\btest\.(?:describe(?:\.\w+)?|beforeEach|afterEach|beforeAll|afterAll)\s*\(/g;
+function scenarioText(text, start, ends) {
+  const end = ends.find((e) => e > start) ?? text.length;
+  const seg = text.slice(start, end);
+  // the details object sits between the title and the test's function
+  const fnAt = seg.search(/\basync\b|=>|\bfunction\b/);
+  const head = fnAt === -1 ? seg : seg.slice(0, fnAt);
+  const body = fnAt === -1 ? '' : seg.slice(fnAt);
+  const steps = []; let expected = null;
+  for (const o of head.matchAll(/\{([^{}]*)\}/g)) {
+    const type = new RegExp(String.raw`\btype\s*:\s*${LITERAL}`).exec(o[1]);
+    const desc = new RegExp(String.raw`\bdescription\s*:\s*${LITERAL}`).exec(o[1]);
+    if (!type || !desc) continue;
+    const t = unquote(type[1], type[2]); const d = unquote(desc[1], desc[2]);
+    if (!d) continue;
+    if (t === 'step') steps.push(d);
+    else if (t === 'expected' && expected == null) expected = d;
+  }
+  if (steps.length) return { steps, expected, stepsFrom: 'spec' };
+  const derived = [];
+  for (const c of body.matchAll(new RegExp(String.raw`\b(?:caption|test\.step)\(\s*${LITERAL}`, 'g'))) {
+    const d = unquote(c[1], c[2]).replace(/^step\s*\d+\s*[:.)\-–]\s*/i, '');
+    if (d) derived.push(d);
+  }
+  return derived.length ? { steps: derived, expected, stepsFrom: 'derived' } : { steps: null, expected, stepsFrom: null };
+}
+
 function specScenarios(roots, keys) {
   const files = new Map();
   const nums = keys.map((k) => k.toLowerCase());
@@ -610,11 +650,14 @@ function specScenarios(roots, keys) {
       s.oracle = cells[0] || s.oracle; s.note = cells.slice(1).join(' · ') || s.note;
       scenarios.set(row[1], s);
     }
-    for (const t of text.matchAll(/\btest(?:\.\w+)?\(\s*(['"`])((?:[A-Z]{2,}-\d+[a-z]?)\b[^\n]*?)\1\s*,/g)) {
+    const decls = [...text.matchAll(/\btest(?:\.\w+)?\(\s*(['"`])((?:[A-Z]{2,}-\d+[a-z]?)\b[^\n]*?)\1\s*,/g)];
+    const ends = [...decls.map((t) => t.index), ...[...text.matchAll(DECL_BOUNDARY)].map((m) => m.index)].sort((a, b) => a - b);
+    for (const t of decls) {
       const id = t[2].match(SCENARIO_ID)?.[1];
       if (!id) continue;
       const s = scenarios.get(id) ?? { id, spec: file, specPath: p };
       s.title = t[2];
+      Object.assign(s, scenarioText(text, t.index + t[0].length, ends));
       scenarios.set(id, s);
     }
   }
@@ -687,6 +730,13 @@ function ticketDetail(model, key) {
     const id = j.title.match(SCENARIO_ID)?.[1] ?? path.basename(path.dirname(f.path));
     const s = scenarios.get(id) ?? { id };
     s.title ??= j.title;
+    // a result written before its spec could be read (or with no spec in reach) may carry the annotations
+    const anns = Array.isArray(j.annotations) ? j.annotations.filter((a) => a && typeof a.description === 'string' && a.description.trim()) : [];
+    if (!s.steps?.length || s.stepsFrom === 'derived') {
+      const st = anns.filter((a) => a.type === 'step').map((a) => a.description.trim());
+      if (st.length) { s.steps = st; s.stepsFrom = 'spec'; }
+    }
+    s.expected ??= anns.find((a) => a.type === 'expected')?.description.trim() ?? null;
     const dir = path.dirname(f.path);
     (s.results ??= []).push({
       status: j.status, expected: j.expectedStatus ?? null, outcome: j.outcome ?? null, durationMs: j.durationMs ?? null,
@@ -788,7 +838,7 @@ function ticketDetail(model, key) {
 
 const publicModel = (model) => { const { _internal, ...rest } = model; return rest; };
 
-module.exports = { readRuns, specScenarios, buildId, loadSettings, discoverRoots, buildModel, ticketDetail, publicModel, kindOf, LANES };
+module.exports = { readRuns, specScenarios, scenarioText, buildId, loadSettings, discoverRoots, buildModel, ticketDetail, publicModel, kindOf, LANES };
 
 if (require.main === module) {
   const model = buildModel();
