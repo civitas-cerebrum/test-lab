@@ -261,13 +261,16 @@ function menu() {
   ]));
 }
 
-// A test run opens its window behind the person's own windows: no Dock icon, no focus taken, no notifications.
+// A test run is headless: its window is never shown (it still paints, for screenshots), the app is not a Dock or ⌘Tab
+// app, takes no focus and posts no notifications. TEST_LAB_SHOW_WINDOW=1 shows the window, without focus, to watch a run.
+// (tests/window.js also starts it from a bundle marked LSUIElement, so it is not a Dock app while it launches either.)
 const HARNESS = !app.isPackaged && !!process.env.TEST_LAB_HARNESS;
+const SHOW_HARNESS = HARNESS && process.env.TEST_LAB_SHOW_WINDOW === '1';
 if (HARNESS && process.platform === 'darwin') { try { app.setActivationPolicy('accessory'); } catch { /* older Electron */ } }
 
 function createWindow() {
   win = new BrowserWindow({
-    show: !HARNESS,
+    show: !HARNESS, paintWhenInitiallyHidden: true,
     width: 1480, height: 940, minWidth: 900, minHeight: 560,
     backgroundColor: '#0b0d10', title: 'Test Lab',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
@@ -276,7 +279,7 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('lab://app/')) { e.preventDefault(); if (/^https?:\/\//.test(url)) shell.openExternal(url); } });
   win.on('closed', () => { win = null; });
-  if (HARNESS) win.showInactive();
+  if (SHOW_HARNESS) win.showInactive();
   win.loadURL('lab://app/index.html');
   if (HARNESS) require(path.resolve(process.env.TEST_LAB_HARNESS))(win, app);
 }

@@ -27,8 +27,26 @@ function standIn(script) {
   const shim = path.join(dir, 'claude.cmd'); fs.writeFileSync(shim, `@node "%~dp0\\${script}" %*\r\n`);
   return shim;
 }
+// On macOS the app is a Dock app until its own code runs. Test runs start from a copy-on-write clone of the Electron
+// bundle marked LSUIElement, so it is never a Dock or ⌘Tab app, not even while it launches. TEST_LAB_SHOW_WINDOW=1 skips this.
+function electronBin() {
+  const bin = require('electron');
+  if (process.platform !== 'darwin' || process.env.TEST_LAB_SHOW_WINDOW === '1') return bin;
+  try {
+    const app = bin.slice(0, bin.indexOf('.app/') + 4); const copy = path.join(T, 'electron', path.basename(app));
+    fs.mkdirSync(path.dirname(copy));
+    spawnSync('/bin/cp', ['-Rc', app, path.dirname(copy)]); // APFS clone: instant, no extra space
+    const plist = path.join(copy, 'Contents', 'Info.plist');
+    const text = fs.readFileSync(plist, 'utf8');
+    if (!text.includes('<key>LSUIElement</key>')) fs.writeFileSync(plist, text.replace(/<dict>/, '<dict>\n\t<key>LSUIElement</key>\n\t<true/>'));
+    const out = path.join(copy, bin.slice(app.length));
+    if (fs.existsSync(out)) return out;
+  } catch { /* fall back to the shared bundle: the app still hides itself once its code runs */ }
+  return bin;
+}
 (async () => {
   const jira = await require('./jira-stub.js')();
+  const electron = electronBin();
   let failed = false;
   // the console check reads sessions from a throwaway folder with one stand-in coordinator, never the real ~/.claude/jobs
   // (HOME itself stays: a changed HOME sends the keychain looking in the wrong place)
@@ -40,7 +58,7 @@ function standIn(script) {
   const only = process.argv.slice(2); // e.g. node tests/window.js console
   for (const step of ['studio', 'jql', 'settings', 'console'].filter((x) => !only.length || only.includes(x))) {
     const r = await new Promise((resolve) => {
-      const child = require('node:child_process').spawn(require('electron'), [root], { env: { ...process.env, T, TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${step}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: standIn('fake-claude.js'), ...extra[step] } });
+      const child = require('node:child_process').spawn(electron, [root], { env: { ...process.env, T, TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${step}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: standIn('fake-claude.js'), ...extra[step] } });
       let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
       child.on('exit', () => resolve(out));
     });
@@ -49,6 +67,7 @@ function standIn(script) {
     if (!lines.length || lines.some((l) => /FAILED|console Uncaught/.test(l))) failed = true;
   }
   jira.close();
+  fs.rmSync(path.join(T, 'electron'), { recursive: true, force: true }); // the bundle clone; the screenshots stay
   console.log(failed ? 'WINDOW CHECKS FAILED' : `all window checks passed (screenshots in ${path.join(T, 'shots')})`);
   process.exit(failed ? 1 : 0);
 })();
