@@ -140,11 +140,13 @@ function renderChat() {
   const body = !up && h?.product?.key ? runConsoleHtml() : '<div class="c-log con"></div>';
   el.classList.add('wide');
   applyPanelWidth(el);
+  holdScroll(el, () => {
   el.innerHTML = `<div class="c-head"><b>CONSOLE</b><span class="dim c-sub">${up ? esc(chat.co.coordinator.name ?? 'the coordinator') : h?.product?.key ? `${esc(h.product.project ?? '')} · ${esc(h.product.key)}` : 'the QA loop'}</span><span class="grow"></span>
       ${!up && h?.product ? `<button class="btn" data-chat="open-project" data-pid="${esc(h.product.pid)}" data-key="${esc(h.product.key ?? '')}" title="This loop is a project's runs: open them in the Projects view">open ${esc(h.product.key ?? h.product.project)}</button>` : up ? '<button class="btn" data-chat="control" data-action="restart" title="Restart the coordinator session">restart</button><button class="btn" data-chat="control" data-action="stop" title="Stop the coordinator session">stop</button>' : `<button class="btn" data-chat="control" data-action="start">${h?.stopped ? 'continue the loop…' : 'start the loop…'}</button>`}
       <button class="x" data-chat="close">esc ✕</button></div>
     <div class="c-edge" data-resize="width" title="Drag to resize the panel · double-click to reset"></div>
     ${banner ? banner.replace(/^<div class="c-banner/, `<div ${sizeStyle('banner')} class="c-banner`) + '<div class="c-split" data-resize="banner" title="Drag to resize · double-click to reset"></div>' : ''}${actBox}${body}`;
+  });
   placeConsole();
 }
 
@@ -214,7 +216,7 @@ async function refreshRunConsole() {
   const runId = st?.active?.runId ?? null;
   if (runId) {
     const r = await window.lab.studio.events(p.pid, runId);
-    if (r?.ok) { const log = document.querySelector('#run-con-log'); const stick = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60; runCon.pid = p.pid; runCon.runId = runId; runCon.events = r.events; const keep = document.querySelector('#run-con-in'); if (keep) runCon.draft = keep.value; renderChat(); const l2 = document.querySelector('#run-con-log'); if (l2 && stick) l2.scrollTop = l2.scrollHeight; }
+    if (r?.ok) { const log = document.querySelector('#run-con-log'); const stick = !log || (!log.dataset.away && log.scrollHeight - log.scrollTop - log.clientHeight < 60); runCon.pid = p.pid; runCon.runId = runId; runCon.events = r.events; const keep = document.querySelector('#run-con-in'); if (keep) runCon.draft = keep.value; renderChat(); const l2 = document.querySelector('#run-con-log'); if (l2 && stick) l2.scrollTop = l2.scrollHeight; }
   }
   runCon.timer = setTimeout(refreshRunConsole, 2000);
 }

@@ -2,7 +2,7 @@
    approved. Secrets typed here go straight to the main process; this window never gets one back. */
 'use strict';
 
-const studio = { open: false, data: null, pid: null, status: null, sel: null, events: [], eventsRun: null, filter: null, filterResult: null, builder: null, note: null, busy: null, showTools: false, pane: 'activity' };
+const studio = { open: false, data: null, pid: null, status: null, sel: null, events: [], eventsRun: null, filter: null, filterResult: null, builder: null, note: null, busy: null, showTools: false, pane: 'activity', picks: {}, drafts: {}, defectEdits: {} };
 const S = () => window.lab.studio;
 const BUILD_STEPS = ['welcome', 'claude', 'jira', 'workflow', 'project', 'practices', 'review'];
 const STEP_TITLES = { welcome: 'Welcome', claude: 'Claude', jira: 'Jira', workflow: 'Workflow', project: 'Application', practices: 'How you work', review: 'Review' };
@@ -403,7 +403,15 @@ async function createProject() {
 /* ---------- project board ---------- */
 function requestHtml(q) {
   if (q.kind === 'permission') return `<div class="s-req"><b>May it do this?</b><div class="tx"><span class="faint">${esc(q.tool)}</span> ${esc(q.text)}</div><div class="frow2"><button class="btn primary" data-s="allow" data-id="${esc(q.id)}">allow</button><button class="btn" data-s="deny" data-id="${esc(q.id)}">don't allow</button></div></div>`;
-  return `<div class="s-req"><b>It is asking you</b>${q.questions.map((x, qi) => `<div class="q">${esc(x.question)}</div><div class="frow2">${x.options.map((o) => `<button class="btn" data-s="choose" data-id="${esc(q.id)}" data-q="${qi}" data-label="${esc(o.label)}" title="${esc(o.description)}">${esc(o.label)}</button>`).join('')}</div><div class="s-row"><input type="text" class="wide" data-answer="${esc(q.id)}:${qi}" placeholder="or type your answer"><button class="btn" data-s="answer-text" data-id="${esc(q.id)}" data-q="${qi}">answer</button></div>`).join('')}</div>`;
+  // picks and typed drafts live outside the status object: a run event reloads the status and redraws this block,
+  // and a partly answered set of questions must survive that
+  const picks = studio.picks[q.id] ?? {};
+  const done = q.questions.filter((x) => picks[x.question] != null).length;
+  const progress = q.questions.length > 1 ? `<div class="faint" style="margin-top:6px">${done} of ${q.questions.length} answered${done ? '' : ''} · the run continues once every question has an answer</div>` : '';
+  return `<div class="s-req"><b>It is asking you</b>${q.questions.map((x, qi) => {
+    const got = picks[x.question];
+    return `<div class="q">${got != null ? '<span class="g pass">✓</span> ' : ''}${esc(x.question)}</div><div class="frow2">${x.options.map((o) => `<button class="btn ${got === o.label ? 'primary' : ''}" data-s="choose" data-id="${esc(q.id)}" data-q="${qi}" data-label="${esc(o.label)}" title="${esc(o.description)}">${esc(o.label)}</button>`).join('')}</div><div class="s-row"><input type="text" class="wide" data-answer="${esc(q.id)}:${qi}" value="${esc(studio.drafts[`${q.id}:${qi}`] ?? (got != null && !x.options.some((o) => o.label === got) ? got : ''))}" placeholder="or type your answer"><button class="btn ${got != null && !x.options.some((o) => o.label === got) ? 'primary' : ''}" data-s="answer-text" data-id="${esc(q.id)}" data-q="${qi}">answer</button></div>`;
+  }).join('')}${progress}</div>`;
 }
 const EV = { you: ['you', 'you'], say: ['say', 'agent'], note: ['peer', 'hand-back'], task: ['task', 'expert'], tool: ['tool', 'ran'], status: ['task', 'status'], turn: ['task', 'turn'], error: ['bad', 'error'] };
 function eventHtml(e) {
@@ -414,7 +422,7 @@ function eventHtml(e) {
   if (e.kind === 'you' && e.system && !studio.showTools) return `<div class="ev you"><span class="who">test lab</span><span class="faint">${esc(ago(e.at))}</span><div class="tx dim">Started the run with the ticket, environments and accounts. <span class="faint">(show commands to read the full brief)</span></div></div>`;
   const [cls, who] = EV[e.kind] ?? ['task', e.kind];
   const name = e.kind === 'task' ? `${e.agent ?? 'expert'} ${e.state}` : e.kind === 'tool' ? (e.tool === 'mcp__achilles__delegate_qa' ? 'delegated' : e.tool.replace(/^mcp__.*__/, '')) : e.agent ? e.agent : who;
-  const body = e.kind === 'say' ? `<div class="md">${window.DOMPurify.sanitize(window.marked.parse(e.text ?? ''), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'] })}</div>` : `<div class="tx">${esc(e.kind === 'turn' ? `${e.ok ? 'finished a turn' : `stopped: ${e.subtype}`}${e.cost ? ` · $${Number(e.cost).toFixed(2)} so far` : ''}` : e.text ?? '')}</div>`;
+  const body = e.kind === 'say' ? `<div class="md">${window.DOMPurify.sanitize(window.marked.parse(e.text ?? ''), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div>` : `<div class="tx">${esc(e.kind === 'turn' ? `${e.ok ? 'finished a turn' : `stopped: ${e.subtype}`}${e.cost ? ` · $${Number(e.cost).toFixed(2)} so far` : ''}` : e.text ?? '')}</div>`;
   return `<div class="ev ${cls}"><span class="who">${esc(name)}</span><span class="faint">${esc(ago(e.at))}</span>${body}</div>`;
 }
 // Run controls, media-player style. While the ticket's run is going: pause (grey; the run keeps its session) and
@@ -452,23 +460,38 @@ function ticketPane() {
     ${d && t.state === 'awaiting-approval' ? draftHtml(t, d) : ''}
     ${t.posted ? `<div class="s-note"><span class="g pass">Posted</span> ${esc(ago(t.posted.at))}${t.posted.auto ? ' without approval (automatic posting is on)' : ''}${t.posted.movedTo ? ` · moved to "${esc(t.posted.movedTo)}"` : ''}${t.posted.url ? ` · <a class="jira" data-href="${esc(t.posted.url)}">open the comment</a>` : ''}
       ${(t.posted.writes ?? []).filter((w) => w.kind !== 'comment').map((w) => `<div class="${w.ok ? 'dim' : 'g fail'}">${w.ok ? '✓' : '✗'} ${esc(w.kind === 'defect' ? `defect ${w.key ?? ''} ${w.title ?? ''}` : w.kind === 'attachment' ? `attached ${w.name}` : w.kind === 'move' ? `moved to "${w.to}"` : w.kind === 'pr-comment' ? 'pull-request comment' : w.kind)}${w.ok ? '' : `: ${esc(w.error)}`}${w.url && w.kind !== 'attachment' ? ` · <a class="jira" data-href="${esc(w.url)}">open</a>` : ''}</div>`).join('')}</div>` : ''}
-    ${d?.text && t.state !== 'awaiting-approval' ? `<details class="s-old"><summary class="dim">${t.state === 'posted' ? 'the comment' : 'the draft'}</summary><div class="md">${window.DOMPurify.sanitize(window.marked.parse(d.text))}</div></details>` : ''}
+    ${d?.text && t.state !== 'awaiting-approval' ? `<details class="s-old"><summary class="dim">${t.state === 'posted' ? 'the comment' : 'the draft'}</summary><div class="md">${window.DOMPurify.sanitize(window.marked.parse(d.text), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></details>` : ''}
     <div class="s-acthead"><span class="seg"><button class="${studio.pane === 'assistant' ? '' : 'on'}" data-s="pane" data-pane="activity">activity</button><button class="${studio.pane === 'assistant' ? 'on' : ''}" data-s="pane" data-pane="assistant" title="Ask about this ticket; have its testing agent do more">assistant</button></span><span class="grow"></span>${studio.pane === 'assistant' ? '' : `<button class="btn" data-s="tools">${studio.showTools ? 'hide' : 'show'} commands</button>`}</div>
     ${studio.pane === 'assistant' ? assistantHtml(t.key) : `<div class="s-log">${studio.events.map(eventHtml).join('') || '<div class="dim">No run yet.</div>'}</div>
     ${active ? '<div class="s-say"><input type="text" id="s-say" placeholder="Tell the agent something…  (Enter to send)"><button class="btn" data-s="say">send</button></div>' : ''}`}`;
+}
+// One defect to file: its summary and body are the owner's to edit before approving; one the ticket assistant
+// proposed says so, with the evidence that goes on it.
+function defectHtml(t, x, i) {
+  const e = studio.defectEdits[`${t.key}:${i}`];
+  const where = `${esc(x.type)}${x.parent ? ` under ${esc(x.parent)}` : x.link ? `, linked to ${esc(t.key)} (${esc(x.link)})` : ''}${x.labels?.length ? ` · ${esc(x.labels.join(', '))}` : ''}`;
+  const origin = x.origin && x.origin !== 'unknown' ? ` · ${esc(x.origin)}` : '';
+  const busy = studio.busy === 'approve';
+  return `<div class="s-item s-defect" data-defect="${i}"><span class="grow">${x.by === 'assistant' ? '<span class="chip info" title="The ticket assistant proposed this bug; nothing is filed until you approve">proposed by the assistant</span> ' : ''}<input type="text" class="s-dsum" data-defect-summary="${i}" value="${esc(e?.summary ?? x.summary)}" spellcheck="true" aria-label="Summary of the defect">
+    <div class="faint">${where}${origin}${x.edited || e ? ' · edited' : ''}</div>
+    ${x.attachments?.length ? `<div class="faint">evidence on the new issue:</div>${x.attachments.map((a, j) => `<div class="s-item s-devi"><span><a data-s="view-defect-attachment" data-i="${i}" data-j="${j}" title="Open ${esc(a.name)}">${esc(a.name)}</a> <span class="faint">${Math.max(1, Math.round(a.size / 1024))} KB</span></span><button class="btn" data-s="drop-defect-attachment" data-i="${i}" data-j="${j}">don't attach</button></div>`).join('')}` : ''}
+    <details ${e ? 'open' : ''}><summary class="faint">body</summary><textarea data-defect-body="${i}" rows="10" spellcheck="true">${esc(e?.body ?? x.body)}</textarea></details></span><span class="s-dacts"><button class="btn" data-s="file-defect" data-i="${i}" ${busy ? 'disabled' : ''} title="File only this bug in Jira now, as you see it; the rest keep waiting">file this bug</button><button class="btn" data-s="drop-defect" data-i="${i}" title="Leave this bug out: it is not filed. It stays listed below with restore until the draft is sent or closed.">don't file</button></span></div>`;
 }
 // Everything one approval sends, laid out so the person sees each write before it happens.
 function draftHtml(t, d) {
   const verdict = d.verdict === 'pass' ? '<span class="g pass">Passed.</span>' : d.verdict === 'fail' ? '<span class="g fail">Failed.</span>' : '<span class="g warn">Blocked.</span>';
   const nothing = d.text == null && !d.defects?.length && !d.move && !d.pr;
-  return `<div class="s-draft"><b>${verdict}</b> ${esc(d.summary)} ${d.stageName ? `<span class="faint">· stage ${esc(d.stageName)}</span>` : ''}
+  const head = d.by === 'assistant' ? '<b>Proposed by the ticket assistant.</b>' : `<b>${verdict}</b>`;
+  return `<div class="s-draft"${d.by === 'assistant' ? ' data-by="assistant"' : ''}>${head} ${esc(d.summary)} ${d.stageName ? `<span class="faint">· stage ${esc(d.stageName)}</span>` : ''}
     ${(d.warnings ?? []).map((w) => `<div class="s-warn">⚠ ${esc(w)}</div>`).join('')}
     ${(d.notes ?? []).map((w) => `<div class="faint">${esc(w)}</div>`).join('')}
     <div class="dim">${nothing ? 'This stage sends nothing; approving only marks it done.' : `On approval Test Lab sends what is below to ${esc(t.key)}, exactly as shown.`}</div>
     ${d.text != null ? `<div class="s-part">Comment</div><textarea data-draft rows="9" spellcheck="true">${esc(d.text)}</textarea>` : ''}
-    ${d.defects?.length ? `<div class="s-part">Defects to file · ${d.defects.length}</div>${d.defects.map((x, i) => `<div class="s-item"><span><b>${esc(x.summary)}</b> <span class="faint">${esc(x.type)}${x.parent ? ` under ${esc(x.parent)}` : x.link ? `, linked (${esc(x.link)})` : ''}${x.labels?.length ? ` · ${esc(x.labels.join(', '))}` : ''}</span><details><summary class="faint">body</summary><pre>${esc(x.body)}</pre></details></span><button class="btn" data-s="drop-defect" data-i="${i}">don't file</button></div>`).join('')}`
+    ${d.filed?.length ? `<div class="s-part">Filed from this draft · ${d.filed.length}</div>${d.filed.map((f) => `<div class="s-item s-filed"><span class="grow"><b>${esc(f.summary)}</b> <span class="faint">filed · ${esc(f.key ?? '')} <a class="jira" data-href="${esc(f.url ?? '')}">open in Jira</a></span></span></div>`).join('')}` : ''}
+    ${d.dropped?.length ? `<div class="s-part">Not filed · ${d.dropped.length}</div>${d.dropped.map((x, j) => `<div class="s-item s-dropped"><span class="grow faint">${esc(x.summary)}</span><button class="btn" data-s="restore-defect" data-j="${j}" title="Put it back with the bugs to file">restore</button></div>`).join('')}` : ''}
+    ${d.defects?.length ? `<div class="s-part">Defects to file · ${d.defects.length}</div>${d.defects.map((x, i) => defectHtml(t, x, i)).join('')}`
       : d.bugs?.length ? `<div class="dim">Defects found: ${d.bugs.map((x) => `<b>${esc(x.title)}</b> <span class="faint">${esc(x.severity)}</span>${x.build?.same === false ? ' <span class="chip warn" title="Confirmed on another build, not on the build under test">other build</span>' : ''}`).join(' · ')} <span class="faint">(reported in the comment)</span></div>` : ''}
-    ${d.attachments?.length ? `<div class="s-part">Attachments · ${d.attachments.length}</div>${d.attachments.map((x, i) => `<div class="s-item"><span><a data-reveal="${esc(x.path)}" title="Show in folder">${esc(x.name)}</a> <span class="faint">${Math.max(1, Math.round(x.size / 1024))} KB</span></span><button class="btn" data-s="drop-attachment" data-i="${i}">don't attach</button></div>`).join('')}` : ''}
+    ${d.attachments?.length ? `<div class="s-part">Attachments · ${d.attachments.length}</div>${d.attachments.map((x, i) => `<div class="s-item"><span><a data-s="view-attachment" data-i="${i}" title="Open ${esc(x.name)}">${esc(x.name)}</a> <span class="faint">${Math.max(1, Math.round(x.size / 1024))} KB</span></span><button class="btn" data-s="drop-attachment" data-i="${i}">don't attach</button></div>`).join('')}` : ''}
     ${d.move ? `<div class="s-part">Status</div><div>moves to <b>${esc(d.move)}</b></div>` : ''}
     ${d.pr ? `<div class="s-part">Pull request</div><div class="dim">${esc(d.pr.url)}</div><pre class="s-pre">${esc(d.pr.text)}</pre>` : ''}
     <div class="frow2"><button class="btn primary" data-s="approve" ${studio.busy === 'approve' ? 'disabled' : ''}>${studio.busy === 'approve' ? 'posting…' : nothing ? 'mark done' : `approve and send to ${esc(t.key)}`}</button><button class="btn" data-s="reject">don't post</button></div></div>`;
@@ -512,27 +535,32 @@ function renderStudio() {
   const el = $('#studio');
   el.hidden = !studio.open;
   if (!studio.open) return;
-  const log = $('#studio .s-log'); const stick = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   const draftEl = $('#studio [data-draft]'); const typed = draftEl && document.activeElement === draftEl ? draftEl.value : null; const draftCaret = typed != null ? caretOf(draftEl) : null;
+  const dEl = document.activeElement?.closest?.('#studio') && (document.activeElement.dataset.defectSummary != null ? `[data-defect-summary="${document.activeElement.dataset.defectSummary}"]` : document.activeElement.dataset.defectBody != null ? `[data-defect-body="${document.activeElement.dataset.defectBody}"]` : null); const dCaret = dEl ? caretOf(document.activeElement) : null;
   const asking = document.activeElement?.id === 'ticket-in' && el.contains(document.activeElement); const askCaret = asking ? caretOf(document.activeElement) : null;
   const d = studio.data;
   // Choosing an option re-renders the screen; keep every scrolled area where it was (a new step starts at the top).
   const view = studio.builder ? `step:${studio.builder.step}` : `board:${studio.pid}`;
   const scrolled = view === studio.lastView ? [...el.querySelectorAll('*')].filter((x) => x.scrollTop > 0).map((x) => [x.className, [...el.getElementsByClassName(x.className.split(' ')[0] || '_')].indexOf(x), x.scrollTop]) : [];
   studio.lastView = view;
+  holdScroll(el, () => {
   el.innerHTML = `<div class="s-head"><b>PROJECTS</b>
       ${d?.projects.length && !studio.builder ? `<select data-s-change="project">${d.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === studio.pid ? 'selected' : ''}>${esc(p.name)} · ${esc(p.jira.projectKey)}</option>`).join('')}</select><button class="btn" data-s="edit">edit setup</button><button class="btn" data-s="new">+ project</button>` : ''}
       ${d?.demo ? '<span class="pill stale">demo engine</span>' : d?.engine ? `<span class="dim" style="letter-spacing:0" title="${esc(d.canRun ? 'Runs can start' : 'Runs cannot start yet; see the project setup')}">${d.engine.mode === 'api-key' ? 'API key' : `Claude Code${d.engine.claude?.plan ? ` · ${esc(d.engine.claude.plan)} plan` : ''}`}${d.canRun ? '' : ' <span class="g warn">not ready</span>'}</span>` : ''}<span class="grow"></span>${d?.achilles ? `<span class="dim" style="letter-spacing:0" title="${esc(d.achilles.note ?? (d.achilles.source === 'updated' ? 'Updated from the registry' : 'The copy that came with Test Lab'))}">Achilles ${esc(d.achilles.version)}${d.achilles.needsApp ? ' <span class="g warn">newer needs a Test Lab update</span>' : ''}</span><button class="btn" data-s="achilles-auto" title="Achilles is checked for a newer release each time Test Lab starts">auto-update ${d.achilles.auto ? 'on' : 'off'}</button>` : ''}<button class="x" data-s="close">esc ✕</button></div>
     ${studio.builder ? builderHtml() : boardHtml()}`;
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
-  const l = $('#studio .s-log'); if (l && stick) l.scrollTop = l.scrollHeight;
+  });
   if (typed != null) { const n = $('#studio [data-draft]'); if (n) { n.value = typed; restoreCaret(n, draftCaret); } }
-  const tl = $('#studio .t-log'); if (tl) tl.scrollTop = tl.scrollHeight;
   if (asking) restoreCaret($('#studio #ticket-in'), askCaret);
+  if (dEl) restoreCaret($(`#studio ${dEl}`), dCaret);
 }
 
 /* ---------- events ---------- */
 document.addEventListener('input', (e) => {
+  if (e.target?.dataset?.answer && e.target.closest('#studio')) studio.drafts[e.target.dataset.answer] = e.target.value;
+  // a defect being edited: kept until approval, so a redraw (a live run updates the view) does not lose it
+  const di = e.target?.dataset?.defectSummary ?? e.target?.dataset?.defectBody;
+  if (di != null && e.target.closest('#studio')) { const t = studio.status?.tickets.find((x) => x.key === studio.sel); const x = t?.draft?.defects?.[Number(di)]; if (x) { const k = `${t.key}:${di}`; const was = studio.defectEdits[k] ?? { summary: x.summary, body: x.body }; studio.defectEdits[k] = { ...was, [e.target.dataset.defectSummary != null ? 'summary' : 'body']: e.target.value }; } }
   const path = e.target.dataset?.b;
   if (path && studio.builder) { if (studio.note) { studio.note = null; $('#studio .s-navnote')?.remove(); } setPath(studio.builder, path, e.target.value); if (path === 'repo') studio.builder.repoInfo = null; if (/^jira\.(site|email)$/.test(path)) { studio.builder.jira.me = null; studio.builder.disc = null; } }
 });
@@ -549,6 +577,12 @@ document.addEventListener('change', async (e) => {
   else if (e.target.dataset.rerender) renderStudio();
 });
 
+// the edits typed into a draft's defects stay with them when others leave the list: those after move up
+function shiftEdits(key, gone) {
+  const kept = {};
+  for (const [k, v] of Object.entries(studio.defectEdits)) { const [kk, i] = [k.slice(0, k.lastIndexOf(':')), Number(k.slice(k.lastIndexOf(':') + 1))]; if (kk !== key) kept[k] = v; else if (!gone.includes(i)) kept[`${kk}:${i - gone.filter((g) => g < i).length}`] = v; }
+  studio.defectEdits = kept;
+}
 async function act(name, fn) { studio.busy = name; studio.note = null; renderStudio(); const r = await fn(); studio.busy = null; if (r && r.ok === false) studio.note = r.error ?? 'That did not work.'; await loadStatus(); renderStudio(); return r; }
 
 document.addEventListener('click', async (e) => {
@@ -613,16 +647,60 @@ document.addEventListener('click', async (e) => {
     const req = studio.status.active?.requests.find((x) => x.id === btn.dataset.id); if (!req) return;
     const qi = Number(btn.dataset.q); const value = a === 'choose' ? btn.dataset.label : $(`#studio [data-answer="${btn.dataset.id}:${qi}"]`)?.value.trim();
     if (!value) return;
-    req.answers = { ...(req.answers ?? {}), [req.questions[qi].question]: value };
-    if (Object.keys(req.answers).length < req.questions.length) { btn.classList.add('primary'); return; }
-    return act('answer', () => S().answer(pid, req.id, req.answers));
+    const answers = studio.picks[req.id] = { ...(studio.picks[req.id] ?? {}), [req.questions[qi].question]: value };
+    if (a === 'choose') delete studio.drafts[`${req.id}:${qi}`];
+    // an answer typed into another question's box and not yet submitted counts too: pressing one "answer" (or picking
+    // the last option) sends everything once every question has something
+    const full = { ...Object.fromEntries(req.questions.map((x, i) => [x.question, String(studio.drafts[`${req.id}:${i}`] ?? '').trim()]).filter(([, v]) => v)), ...answers };
+    if (Object.keys(full).length < req.questions.length) return renderStudio();
+    const r = await act('answer', () => S().answer(pid, req.id, full));
+    if (!r || r.ok !== false) { delete studio.picks[req.id]; for (const k of Object.keys(studio.drafts)) if (k.startsWith(`${req.id}:`)) delete studio.drafts[k]; }
+    return r;
   }
+  // an attachment opens in Test Lab's viewer (videos play, images show), with the other attachments a step away
+  if (a === 'view-attachment') {
+    const kind = (n) => { const ext = String(n).split('.').pop().toLowerCase(); return ['mp4', 'webm', 'mov'].includes(ext) ? 'video' : ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) ? 'image' : ext === 'md' ? 'doc' : 'text'; };
+    return openViewer((t.draft?.attachments ?? []).map((x) => ({ path: x.path, name: x.name, size: x.size, kind: kind(x.name) })), Number(btn.dataset.i));
+  }
+  if (a === 'view-defect-attachment') {
+    const kind = (n) => { const ext = String(n).split('.').pop().toLowerCase(); return ['mp4', 'webm', 'mov'].includes(ext) ? 'video' : ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) ? 'image' : ext === 'md' ? 'doc' : 'text'; };
+    return openViewer((t.draft?.defects?.[Number(btn.dataset.i)]?.attachments ?? []).map((x) => ({ path: x.path, name: x.name, size: x.size, kind: kind(x.name) })), Number(btn.dataset.j));
+  }
+  if (a === 'drop-defect-attachment') return act('drop', () => S().dropDefectAttachment(pid, t.key, Number(btn.dataset.i), Number(btn.dataset.j)));
   if (a === 'approve') {
     const typed = $('#studio [data-draft]')?.value ?? t.draft.text;
-    return act('approve', async () => { let fp = t.draft.sha; if (typed != null && t.draft.text != null && typed.trim() !== t.draft.text) { const r = await S().draftEdit(pid, t.key, typed); if (!r.ok) return r; fp = r.sha; } return S().approve(pid, t.key, fp); });
+    return act('approve', async () => {
+      let fp = t.draft.sha;
+      if (typed != null && t.draft.text != null && typed.trim() !== t.draft.text) { const r = await S().draftEdit(pid, t.key, typed); if (!r.ok) return r; fp = r.sha; }
+      // the defects the owner edited go in with their words, each re-fingerprinting the draft
+      for (const [i, x] of (t.draft.defects ?? []).entries()) {
+        const e = studio.defectEdits[`${t.key}:${i}`];
+        if (!e || (e.summary.trim() === x.summary && e.body.trim() === x.body)) continue;
+        const r = await S().editDefect(pid, t.key, i, e); if (!r.ok) return r; fp = r.sha;
+      }
+      for (const k of Object.keys(studio.defectEdits)) if (k.startsWith(`${t.key}:`)) delete studio.defectEdits[k];
+      return S().approve(pid, t.key, fp);
+    });
   }
-  if (a === 'reject') return act('reject', () => S().reject(pid, t.key));
-  if (a === 'drop-defect') return act('drop', () => S().dropDefect(pid, t.key, Number(btn.dataset.i)));
+  if (a === 'reject') { for (const k of Object.keys(studio.defectEdits)) if (k.startsWith(`${t.key}:`)) delete studio.defectEdits[k]; return act('reject', () => S().reject(pid, t.key)); }
+  if (a === 'drop-defect') { const gone = Number(btn.dataset.i); shiftEdits(t.key, [gone]); return act('drop', () => S().dropDefect(pid, t.key, gone)); }
+  if (a === 'restore-defect') return act('drop', () => S().restoreDefect(pid, t.key, Number(btn.dataset.j)));
+  // one bug: filed now with what the owner typed into it, by its own fingerprint
+  if (a === 'file-defect') {
+    const idx = [Number(btn.dataset.i)];
+    if (studio.busy === 'approve') return;
+    return act('approve', async () => {
+      const picks = [];
+      for (const i of idx) {
+        const x = t.draft.defects[i]; const e = studio.defectEdits[`${t.key}:${i}`]; let one = x.sha;
+        if (e && (e.summary.trim() !== x.summary || e.body.trim() !== x.body)) { const r = await S().editDefect(pid, t.key, i, e); if (!r.ok) return r; one = r.defectSha; }
+        picks.push({ i, sha: one });
+      }
+      const r = await S().fileDefects(pid, t.key, picks);
+      shiftEdits(t.key, (r?.filed ?? []).map((f) => f.i));
+      return r;
+    });
+  }
   if (a === 'drop-attachment') return act('drop', () => S().dropAttachment(pid, t.key, Number(btn.dataset.i)));
   if (a === 'say') { const box = $('#s-say'); const v = box?.value.trim(); if (v) { box.value = ''; await S().send(pid, v); } return; }
   if (a === 'open-evidence') { closeStudio(); if (typeof openTicket === 'function') openTicket(t.key); }
@@ -654,5 +732,5 @@ S().onChanged(async ({ pid, runId, event, achilles, engine }) => {
     if (log && !['question', 'permission', 'request-closed', 'turn'].includes(event.kind)) { const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80; const html = eventHtml(event); if (html) { if (studio.events.length === 1) log.innerHTML = ''; log.insertAdjacentHTML('beforeend', html); if (stick) log.scrollTop = log.scrollHeight; } return; }
   }
   clearTimeout(studioTimer);
-  studioTimer = setTimeout(async () => { if ($('#s-say') === document.activeElement && $('#s-say').value) return; await loadStatus(); renderStudio(); }, 150);
+  studioTimer = setTimeout(async () => { if ($('#s-say') === document.activeElement && $('#s-say').value) return; if (document.activeElement?.matches?.('#studio [data-answer]')) return; await loadStatus(); renderStudio(); }, 150);
 });

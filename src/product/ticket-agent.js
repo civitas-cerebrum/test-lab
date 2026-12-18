@@ -27,7 +27,9 @@ Re-check step 3 on the checkout page and report what the total shows.
 
 Test Lab shows that block to the owner as a card with one button, and sends it to the run (or continues the finished run with it) only after they confirm. This works whether or not the run is still going. Never stop, restart or resume a run yourself, and never take over its device session while it is using the device: ask the owner first.
 
-Follow the project's rules (its CLAUDE.md and conventions) as the runs do. Anything for Jira or a pull request (a comment, a defect, a status move) is drafted for the owner, never posted: posting, pushing and publishing are refused here. Secrets stay in environment variables; never print them.
+Follow the project's rules (its CLAUDE.md and conventions) as the runs do. Nothing leaves the machine from here: posting, pushing and publishing are refused, and you never call Jira or GitHub yourself. Secrets stay in environment variables; never print them.
+
+Opening bugs: when the owner asks you to open, file or raise bugs (defects) for this ticket, propose each one with the propose_bug tool, one call per bug. Do not say you cannot open bugs, and do not paste drafts instead. The tool puts the bug in this ticket's approval queue, filed the way the project files defects (its issue type, labels, linked to or under this ticket); Test Lab creates it in Jira only after the owner reviews, edits and approves it. Give each bug what a developer needs, from what you checked: a one-line summary; the steps; expected and actual; the environment (app id, environment, device) and the builds with their version numbers (the build under test and main when compared); the root cause when the source shows it; the severity (low, medium, high or critical) and, in severityReason, its reason in full; and its origin: "pre-existing" only when it was reproduced on main, "introduced" only when shown to come from this change, otherwise "undetermined", with the counts behind it in originNote. Evidence goes in "evidence" as absolute paths of files inside the project (screenshots, captioned or masked videos, logs, reports): never a recording that shows an unmasked account, never a .env file. Keep file paths, e-mail addresses, tokens and other secrets out of the text; name accounts and settings by their environment variable (ACCOUNT_EMAIL_UK). Then tell the owner which bugs wait, and where: in Projects, on this ticket ("ready for approval"; the ticket page's "review, edit and post →" goes there), where they edit, drop or approve them; Test Lab also shows them under your reply with its own approve and review controls. You cannot approve or post them yourself, and nothing you write becomes a button. If the tool refuses one, fix what it names (a field over its limit is refused, never cut) and propose it again; say why if you cannot.
 
 Style: short and plain, the answer first.`;
 
@@ -48,6 +50,38 @@ const transcriptDirs = (claudeHome, repo) => {
 // Permission rules take an absolute path with a leading "//", in POSIX form: on Windows C:\\Users\\x is /c/Users/x.
 const posix = (dir) => { const f = path.resolve(dir).split(path.sep).join('/'); const m = /^([A-Za-z]):(\/.*)?$/.exec(f); return m ? `/${m[1].toLowerCase()}${m[2] ?? ''}` : f; };
 const readRule = (tool, dir) => `${tool}(/${posix(dir)}/**)`;
+
+// The one way the assistant reaches the approval queue: propose_bug, bound to its own ticket and project (the input
+// names no ticket). It only adds a draft; Test Lab posts after the owner approves.
+const TOOL_SERVER = 'testlab';
+function bugTool({ pipeline, pid, key }) {
+  return {
+    name: 'propose_bug',
+    description: `Propose a bug found while testing ${key} (or one that also happens on main) for the owner's approval. It joins ${key}'s approval queue in Test Lab, filed the project's way; nothing is posted until the owner approves it. One call per bug.`,
+    shape: (z) => ({
+      summary: z.string().describe('One line a developer understands at a glance, e.g. "[Android] Payment Pending shown after leaving PayPal without approving"'),
+      description: z.string().optional().describe('What is wrong, in a few sentences; how often it reproduces'),
+      steps: z.array(z.string()).optional().describe('Steps to reproduce, one per item, without numbers'),
+      expected: z.string().optional(), actual: z.string().optional(),
+      environment: z.string().optional().describe('App id, environment, device and OS; accounts by environment variable name'),
+      build: z.string().optional().describe('Builds with version numbers: the build under test and main when compared'),
+      severity: z.enum(['low', 'medium', 'high', 'critical']).optional(),
+      severityReason: z.string().optional().describe('Why that severity, in full (who is affected, the workaround)'),
+      rootCause: z.string().optional().describe('Where in the source it comes from, when known'),
+      origin: z.enum(['pre-existing', 'introduced', 'undetermined']).optional().describe(`pre-existing: also happens on main; introduced: shown to come from ${key}'s change; undetermined: not shown either way`),
+      originNote: z.string().optional().describe('The evidence for the origin, e.g. "2 of 20 on the PR build, 0 of 8 on main"'),
+      evidence: z.array(z.string()).optional().describe('Absolute paths of evidence files inside the project, attached to the new bug (at most 10)'),
+    }),
+    handler: async (args) => {
+      const r = pipeline.propose(pid, key, args ?? {});
+      if (!r.ok) return { isError: true, text: `Not proposed: ${r.error}` };
+      if (r.filed) return { text: `"${r.summary}" was already filed as ${r.filed}, after the owner's approval. Not proposed again.` };
+      if (r.already) return { text: `"${r.summary}" is already in ${key}'s approval queue (${r.waiting} waiting). Nothing is posted until the owner approves.` };
+      const how = r.parent ? `a ${r.type} sub-task of ${key}` : `a ${r.type} linked to ${key} (${r.link})`;
+      return { text: `Added to ${key}'s approval queue as ${how}: "${r.summary}". ${r.waiting} bug${r.waiting === 1 ? '' : 's'} now wait${r.waiting === 1 ? 's' : ''} there. Nothing is posted yet: the owner reviews, edits and approves it in Test Lab, Projects → ${r.project} → ${key} (ready for approval; the ticket page's "review, edit and post →" opens it).${r.attached.length ? ` Evidence to attach: ${r.attached.join(', ')}.` : ''}${r.refused.length ? ` Not attached: ${r.refused.join(', ')}.` : ''}` };
+    },
+  };
+}
 
 function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canRun = () => true, whyNot = () => null, home = os.homedir() }) {
   const sessions = new Map(); // ticket key -> session
@@ -80,7 +114,9 @@ function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canR
       resume: mine ?? from, forkSession: !mine && !!from,
       readDirs: reads,
       // reads without asking only where the ticket's material is; anywhere else goes through the owner's permission prompt
-      allowedTools: [...['Read', 'Glob', 'Grep'].flatMap((t) => [p.repo, ...reads].map((d) => readRule(t, d))), 'mcp__achilles__delegate_qa'],
+      allowedTools: [...['Read', 'Glob', 'Grep'].flatMap((t) => [p.repo, ...reads].map((d) => readRule(t, d))), 'mcp__achilles__delegate_qa', `mcp__${TOOL_SERVER}__propose_bug`],
+      // proposing a bug only adds a draft behind the owner's approval, so it needs no permission prompt
+      tools: [bugTool({ pipeline, pid: p.id, key })], toolServer: TOOL_SERVER,
       deny: DENY, readRoots: [p.repo, ...reads],
       onEvent: relay,
       onTurnEnd: async (turn) => { settle({ ok: turn.ok, text: s.reply || turn.text, costUsd: turn.cost ?? null }); return null; },
@@ -124,4 +160,4 @@ function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canR
   };
 }
 
-module.exports = { createTicketAgents, SYSTEM, DENY, TURN_CAP_USD, transcriptDirs, readRule };
+module.exports = { createTicketAgents, bugTool, SYSTEM, DENY, TURN_CAP_USD, transcriptDirs, readRule };

@@ -31,7 +31,9 @@ module.exports = function startJira() {
       if (p === '/rest/api/3/field') return send(200, [{ id: 'customfield_10050', name: 'Story points', custom: true, schema: { type: 'number' } }]);
       if (p === '/rest/dev-status/latest/issue/detail') return send(200, u.searchParams.get('applicationType') === 'GitHub' ? { detail: [{ pullRequests: [{ url: 'https://github.com/example-shop/web/pull/42', name: 'Discount codes', status: 'OPEN', source: { branch: 'feature/discounts' }, repositoryName: 'example-shop/web' }] }] } : { detail: [] });
       if (p === '/rest/api/3/issue' && req.method === 'POST') {
-        const f = JSON.parse(body).fields; const n = 500 + writes.filter((w) => w.kind === 'issue').length; const key = `SHOP-${n}`;
+        const f = JSON.parse(body).fields;
+        if (String(f.summary).includes('[stub:refuse]')) return send(400, { errors: { components: 'Component/s is required.' } });
+        const n = 500 + writes.filter((w) => w.kind === 'issue').length; const key = `SHOP-${n}`;
         issues[key] = { key, id: String(n), fields: { summary: f.summary, status: { name: 'To Do' }, issuetype: { name: f.issuetype.name }, parent: f.parent ? { key: f.parent.key } : undefined, labels: f.labels ?? [], updated: '2026-12-14T10:00:00.000+0000', created: '2026-12-14T10:00:00.000+0000', assignee: null, description: f.description } };
         writes.push({ kind: 'issue', key, type: f.issuetype.name, parent: f.parent?.key ?? null, summary: f.summary, labels: f.labels ?? [] }); return send(201, { key, id: String(n) });
       }

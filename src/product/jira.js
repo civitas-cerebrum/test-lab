@@ -125,8 +125,9 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
     transitions: async (key) => ((await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`))?.transitions ?? []).map((t) => ({ id: t.id, name: t.name, to: t.to?.name ?? null })),
     transition: (key, id) => call('POST', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`, { transition: { id } }),
     // Defect reporting, after approval only: a sub-task under the ticket or an issue of its own, linked back.
+    // a summary up to Jira's 255 characters goes whole (proposed and edited bugs are refused above it, never cut)
     createIssue: async ({ project, type, summary, markdown, parent = null, labels = [] }) => {
-      const fields = { project: { key: project }, issuetype: { name: type }, summary: clip(summary, 250), description: markdownToAdf(markdown), ...(labels.length ? { labels } : {}), ...(parent ? { parent: { key: parent } } : {}) };
+      const fields = { project: { key: project }, issuetype: { name: type }, summary: String(summary ?? '').length > 255 ? clip(summary, 254) : String(summary ?? ''), description: markdownToAdf(markdown), ...(labels.length ? { labels } : {}), ...(parent ? { parent: { key: parent } } : {}) };
       const r = await call('POST', '/rest/api/3/issue', { fields });
       return { key: r?.key ?? null, url: r?.key ? `${base}/browse/${r.key}` : null };
     },

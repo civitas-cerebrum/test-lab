@@ -199,7 +199,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(jira.writes.length, n1, 'nothing is posted before approval');
     const D = tk.draft;
     assert.equal(D.defects.length, 2); assert(D.defects.every((x) => x.type === 'Rework' && x.parent === 'SHOP-102' && x.labels[0] === 'qa-found'));
-    assert.deepEqual(D.attachments.map((x) => x.name), ['step-1.png']); assert(D.notes.some((x) => x.includes('/etc/hosts')), 'a file outside the project is not attached');
+    assert.deepEqual(D.attachments.map((x) => x.name), ['step-1.png']); assert(D.notes.some((x) => x.includes('hosts (outside the project)') && !x.includes('/etc/')), 'a file outside the project is not attached, named without its folder');
     assert.equal(D.move, 'Rework'); assert.equal(D.pr.url, 'https://github.com/example-shop/web/pull/42');
     const dropped = pipe5.dropDefect(pid, 'SHOP-102', 1); assert(dropped.ok && dropped.sha !== D.sha, 'dropping a defect changes the fingerprint');
     assert.equal((await pipe5.post(pid, 'SHOP-102', D.sha)).ok, false, 'the fingerprint from before the drop no longer approves');
@@ -412,6 +412,184 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     await new Promise((r) => setTimeout(r, 50));
     assert.deepEqual(seen.map((o) => o.maxBudgetUsd ?? null), [100, null, 30], 'API key: no limit stops at $100; Claude plan: none; a set limit is kept');
     console.log('17 ticket assistant: an agent session forked from the latest run; reads only its project\'s folders, cannot message other sessions, capped at $10; follow-ups stay in it');
+  }
+  // 21 the ticket assistant proposes bugs: they wait in the ticket's approval queue, filed the team's way, and nothing
+  // reaches Jira until the owner approves. The team here reports defects in the comment (as PAYEX does), the ticket
+  // was already posted, and posting is automatic: a proposal still waits.
+  {
+    const { createTicketAgents, SYSTEM: ASSIST } = require(`${APP}/src/product/ticket-agent.js`); const { draftSha } = require(`${APP}/src/product/pipeline.js`);
+    const repo = `${dir}/repo`; const ev = path.join(repo, '.achilles', 'runs', 'qa-main1', 'evidence'); fs.mkdirSync(ev, { recursive: true });
+    fs.writeFileSync(path.join(ev, 'main-repro.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
+    const outside = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-outside-')), 'other.png'); fs.writeFileSync(outside, 'x');
+    const pv = projects.save({ ...projects.get(pid), id: undefined, name: 'Payments', notes: '', stages: [], agent: { autonomy: 'autonomous' }, workflow: { ...projects.get(pid).workflow, posting: 'auto', jql: '', posts: { comment: true, defects: true, move: false, pr: false } },
+      practices: { ...projects.get(pid).practices, defects: { mode: 'comment', issueType: 'Bug', linkType: 'Relates', labels: ['found by qa'] }, moves: { never: ['Done'], skipLabel: '' }, comments: { maxWords: 0 } } });
+    assert(pv.ok, JSON.stringify(pv.problems)); const P = pv.project.id;
+    const pB = createPipeline({ dir: `${dir}/state20`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {} });
+    jira.issues['SHOP-104'].fields.status.name = 'Ready for QA'; await pB.poll(P);
+    assert((await pB.run(P, 'SHOP-104')).ok);
+    const answerB = () => { for (const q of pB.status(P).active?.requests ?? []) pB.answer(P, q.id, q.kind === 'permission' ? { allow: true } : { [q.questions[0].question]: 'staging' }); return pB.status(P).tickets.find((x) => x.key === 'SHOP-104' && x.state === 'posted'); };
+    const was = await until(answerB, 8000);
+    assert.equal(was.draft.verdict, 'pass'); assert.equal(was.draft.defects.length, 0, 'comment mode: the run files no defects');
+    const t20 = () => pB.status(P).tickets.find((x) => x.key === 'SHOP-104');
+    // the assistant's session, as the ticket page starts it
+    const starts = [];
+    const eng = { start(o) { starts.push(o); let end; const done = new Promise((r) => { end = r; }); setTimeout(() => o.onTurnEnd({ ok: true, text: 'ok', cost: 0, background: 0 }), 5); return { done, send: () => true, answer: () => true, pending: () => [], stop: () => end({ ok: true }) }; } };
+    const agents = createTicketAgents({ engine: eng, pipeline: pB, projects, authFor: () => ({}), dataDir: `${dir}/data`, home: `${dir}/home` });
+    await agents.ask('SHOP-104', 'you found bugs that are also on main. Could you open those bugs', { projects: [] }, () => {});
+    const tool = (starts[0].tools ?? []).find((x) => x.name === 'propose_bug');
+    assert(tool && typeof tool.handler === 'function', 'the assistant session gets a propose_bug tool');
+    assert(starts[0].allowedTools.includes('mcp__testlab__propose_bug'), 'the tool runs without a permission prompt: it only queues a draft');
+    assert(!started.tools && !(started.allowedTools ?? []).includes('mcp__testlab__propose_bug'), 'a pipeline run does not get the tool');
+    assert(/propose_bug/.test(ASSIST) && /approv/.test(ASSIST), 'the assistant is told to use the tool and that the owner approves');
+    const seen0 = jira.seen.length; const w0 = jira.writes.length;
+    const bug = { summary: '[Android] Remove icons for saved payment methods have no accessible name', description: 'TalkBack reads "button" for each remove icon.', steps: ['Open Payments with two saved cards', 'Turn TalkBack on', 'Focus the remove icon'], expected: 'TalkBack reads "Remove Visa ending 1111".', actual: 'TalkBack reads "button".', environment: 'DEV, Pixel 7, Android 14', build: 'main 11.43.0 (1610004286)', severity: 'medium', severityReason: 'every saved method is affected for screen-reader users', origin: 'pre-existing', evidence: [path.join(ev, 'main-repro.png'), outside, '/etc/hosts'], key: 'SHOP-101' };
+    // refused: no summary, a local path in the text, a ticket that is running
+    for (const [bad, why] of [[{ ...bug, summary: '  ' }, /summary/i], [{ ...bug, actual: 'see /Users/someone/run/shot.png' }, /local file path/i], [{ summary: 'Only a title' }, /steps|actual|description/i]]) {
+      const r = await tool.handler(bad); assert(r.isError && why.test(r.text), `refused: ${r.text}`);
+    }
+    const r1 = await tool.handler(bug);
+    assert(!r1.isError, r1.text); assert(/approval/i.test(r1.text) && /SHOP-104/.test(r1.text) && /Projects/.test(r1.text), `the tool says where it waits: ${r1.text}`);
+    assert(/other\.png/.test(r1.text) && /hosts/.test(r1.text), 'files outside the project are named as not attached');
+    // outside the project is said before "not found", the same on every platform (on Windows /etc/hosts does not exist)
+    // and whether or not the file is there; a missing file inside the project is "not found"
+    assert(/hosts \(outside the project\)/.test(r1.text) && /other\.png \(outside the project\)/.test(r1.text), r1.text);
+    { const rq = await tool.handler({ ...bug, summary: 'Evidence reasons', evidence: [path.join(os.tmpdir(), 'testlab-no-such-dir', 'gone.png'), path.join(ev, 'gone.png')] });
+      assert(/gone\.png \(outside the project\)/.test(rq.text) && /evidence[\\/]gone\.png \(not found\)/.test(rq.text), rq.text);
+      assert(pB.dropDefect(P, 'SHOP-104', t20().draft.defects.findIndex((x) => x.summary === 'Evidence reasons')).ok); }
+    assert.equal(jira.seen.length, seen0, 'proposing makes no Jira call at all'); assert.equal(jira.writes.length, w0);
+    let tk = t20(); const D = tk.draft;
+    assert.equal(tk.state, 'awaiting-approval'); assert.equal(D.by, 'assistant'); assert.equal(D.text, null, 'no comment'); assert.equal(D.move, null); assert.equal(D.attachments.length, 0);
+    const x = D.defects[0];
+    assert.deepEqual([x.type, x.parent, x.link, x.labels.join(), x.by, x.origin], ['Bug', null, 'Relates', 'found-by-qa', 'assistant', 'pre-existing'], 'filed as the team files issues, linked to the ticket');
+    assert.equal(x.severity, 'medium', 'the level is kept for the chat card');
+    assert(/Steps to reproduce/.test(x.body) && /Expected: TalkBack reads "Remove Visa/.test(x.body) && /Actual: TalkBack reads "button"/.test(x.body) && /1610004286/.test(x.body) && /also happens on main/i.test(x.body) && /SHOP-104/.test(x.body), x.body);
+    assert(!/assistant|claude/i.test(x.body), 'the body posted to Jira names no tool');
+    assert.deepEqual(x.attachments.map((a) => a.name), ['main-repro.png'], 'evidence from inside the project only');
+    assert.equal(D.sha, draftSha(D));
+    // the tool is bound to its ticket: a "key" in the input changes nothing
+    assert(!pB.status(P).tickets.some((y) => y.key === 'SHOP-101' && y.draft?.by === 'assistant'));
+    // a bug seen only on the PR build, too rarely to compare: its origin is stated as undetermined, with the counts
+    const rx = await tool.handler({ summary: '[Android] Crash when the PayPal tab is closed with X', steps: ['Tap "Pay with PayPal"', 'Tap X as soon as it shows'], expected: 'Back on Checkout, cancel call sent.', actual: 'IllegalStateException: ViewTreeLifecycleOwner not found.', environment: 'com.example.app.debug on UK_STAGING, signed in with ACCOUNT_EMAIL_UK', build: 'PR vc1610011667; main vc1610011675', severity: 'high', severityReason: 'if it occurs, the app dies mid-payment', rootCause: 'InitiateOnlinePaymentChromeTabActivity never calls setContentView.', origin: 'undetermined', originNote: '2 of 20 on the PR build, 0 of 8 on main.' });
+    assert(!rx.isError, rx.text); const crash = t20().draft.defects.at(-1);
+    assert(/Origin: undetermined\. Not shown either way whether SHOP-104 introduced it\. 2 of 20 on the PR build, 0 of 8 on main\./.test(crash.body) && /Root cause: InitiateOnline/.test(crash.body) && /ACCOUNT_EMAIL_UK/.test(crash.body) && /Severity: high\. if it occurs, the app dies mid-payment/.test(crash.body) && !/pre-existing/.test(crash.body), crash.body);
+    assert(pB.dropDefect(P, 'SHOP-104', 1).ok);
+    // nothing a real bug says is cut: a severity reason, root cause or steps as long as a defect audit writes them go
+    // in whole; a field over its limit is refused, naming the field and the limit, never shortened
+    { const reason = `Medium: the customer sees a pending payment for an order they never paid, ${'and checking Orders and retrying works, but some customers will contact support first. '.repeat(3)}End of reason.`;
+      const cause = `${'The return handler reads the session state before the tab result arrives; '.repeat(12)}End of cause.`;
+      const longSteps = Array.from({ length: 12 }, (_, i) => `Step ${i + 1}: ${'tap the control named on screen and wait for the next view to settle '.repeat(2)}`);
+      const rr = await tool.handler({ ...bug, summary: 'Pending payment after leaving the wallet', severity: 'medium', severityReason: reason, rootCause: cause, steps: longSteps, evidence: [] });
+      assert(!rr.isError, rr.text); const full = t20().draft.defects.at(-1).body;
+      assert(full.includes(`Severity: medium. ${reason}`) && full.includes(cause) && full.includes(longSteps[11].trim()), 'every field whole');
+      assert(pB.dropDefect(P, 'SHOP-104', t20().draft.defects.length - 1).ok);
+      for (const [over, field] of [[{ summary: 'x'.repeat(256) }, /summary.*256.*255/i], [{ severityReason: 'y'.repeat(3001) }, /severityReason.*3001.*3000/i], [{ rootCause: 'z'.repeat(8001) }, /rootCause.*8001.*8000/i], [{ severity: 'very bad' }, /severity.*low, medium, high or critical/i], [{ evidence: Array.from({ length: 11 }, () => path.join(ev, 'main-repro.png')) }, /evidence.*11.*10/i]]) {
+        const r = await tool.handler({ ...bug, summary: 'Over a limit', ...over }); assert(r.isError && field.test(r.text), `refused, naming the field: ${r.text}`);
+      }
+      assert(!t20().draft.defects.some((y) => y.summary === 'Over a limit'));
+      const ed2 = pB.editDefect(P, 'SHOP-104', 0, { summary: 'x'.repeat(256), body: 'b' }); assert(!ed2.ok && /255/.test(ed2.error), 'an edit over a limit is refused, not cut'); }
+    // the real engine serves the tool in process to that session only, and answers its calls with the handler's text
+    { const { createEngine } = require(`${APP}/src/product/engine.js`); const opts = []; let served = null;
+      const fakeSdk = () => ({ query: (q) => { opts.push(q.options); return { [Symbol.asyncIterator]: async function* () {}, interrupt: async () => {} }; }, tool: (name, desc, shape, fn) => ({ name, shape, fn }), createSdkMcpServer: (o) => { served = o; return { type: 'sdk', name: o.name }; } });
+      const e = createEngine({ pluginPath: '/tmp/plugin', sdk: fakeSdk });
+      e.start({ cwd: repo, prompt: 'x', tools: starts[0].tools, onEvent: () => {}, onTurnEnd: async () => null }).stop(); e.start({ cwd: repo, prompt: 'x', onEvent: () => {}, onTurnEnd: async () => null }).stop();
+      await wait(50);
+      assert.equal(opts[0].mcpServers?.testlab?.type, 'sdk'); assert.equal(opts[1].mcpServers, undefined, 'a session without tools gets no server');
+      assert.deepEqual(served.tools.map((x) => x.name), ['propose_bug']); assert(served.tools[0].shape.summary && served.tools[0].shape.origin, 'a typed input');
+      const res = await served.tools[0].fn({ summary: ' ' }); assert(res.isError && /summary/.test(res.content[0].text)); }
+    // the assistant's read roots compare real paths: a root reached through a symlink (macOS /var is /private/var) is
+    // inside; a symlink inside a root that points outside it is not (it still asks)
+    { const { createEngine } = require(`${APP}/src/product/engine.js`); let o = null;
+      const fakeSdk = () => ({ query: (q) => { o = q.options; return { [Symbol.asyncIterator]: async function* () {}, interrupt: async () => {} }; } });
+      const R = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-roots-')); const realR = path.join(R, 'real'); fs.mkdirSync(realR); fs.writeFileSync(path.join(realR, 'a.md'), 'x');
+      const linkR = path.join(R, 'link'); fs.symlinkSync(realR, linkR); const away = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-away-')); fs.writeFileSync(path.join(away, 'secret.md'), 'x'); fs.symlinkSync(away, path.join(realR, 'escape'));
+      createEngine({ pluginPath: '/tmp/plugin', sdk: fakeSdk }).start({ cwd: linkR, prompt: 'x', readRoots: [linkR], onEvent: () => {}, onTurnEnd: async () => null }).stop(); await wait(50);
+      const hook = o.hooks.PreToolUse.find((x) => x.matcher === 'Read|Glob|Grep').hooks[0];
+      const asks = async (p) => (await hook({ tool_input: { file_path: p } }))?.hookSpecificOutput?.permissionDecision === 'ask';
+      assert.equal(await asks(path.join(realR, 'a.md')), false, 'the real path of a file in a symlinked root is inside');
+      assert.equal(await asks(path.join(fs.realpathSync(realR), 'a.md')), false); assert.equal(await asks(path.join(linkR, 'new-file.md')), false, 'a file not yet there, under the root');
+      assert.equal(await asks(path.join(linkR, 'escape', 'secret.md')), true, 'a symlink out of the root still asks');
+      assert.equal(await asks(path.join(away, 'secret.md')), true); assert.equal(await asks('../../etc/hosts'), true); }
+    // the same bug twice is one draft; automatic posting does not post it
+    assert(!(await tool.handler(bug)).isError); await wait(600);
+    tk = t20(); assert.equal(tk.draft.defects.length, 1, 'a repeat is not filed twice'); assert.equal(tk.state, 'awaiting-approval'); assert.equal(jira.writes.length, w0, 'automatic posting does not post a proposal');
+    const r2 = await tool.handler({ ...bug, summary: '[Android] "Payment Pending" after leaving PayPal without approving', origin: 'pre-existing', evidence: [] });
+    assert(!r2.isError); assert.equal(t20().draft.defects.length, 2);
+    // the owner edits one, drops nothing, approves: one issue per bug, linked to the ticket, evidence on the new issue
+    const before = t20().draft.sha;
+    const ed = pB.editDefect(P, 'SHOP-104', 0, { summary: 'Remove icons have no accessible name', body: `${x.body}\n\nEdited by the tester.` });
+    assert(ed.ok && ed.sha !== before, 'an edit re-fingerprints');
+    assert.equal((await pB.post(P, 'SHOP-104', before)).ok, false, 'the fingerprint from before the edit no longer approves');
+    const posted = await pB.post(P, 'SHOP-104', ed.sha); assert(posted.ok, JSON.stringify(posted));
+    const w = jira.writes.slice(w0);
+    assert.deepEqual(w.map((y) => y.kind), ['issue', 'link', 'attachment', 'issue', 'link'], 'no comment, no move: only the proposed bugs');
+    assert.deepEqual([w[0].type, w[0].summary, w[0].parent, w[0].labels.join()], ['Bug', 'Remove icons have no accessible name', null, 'found-by-qa']);
+    assert.deepEqual([w[1].type, w[1].from, w[1].to].join(), ['Relates', w[0].key, 'SHOP-104'].join()); assert.equal(w[2].key, w[0].key, 'evidence goes on the new bug');
+    tk = t20(); assert.equal(tk.state, 'posted'); assert.equal(tk.posted.url, was.posted.url, 'the earlier comment is still the ticket\'s post');
+    assert.equal(tk.draft.verdict, 'pass', 'the run\'s draft is back'); assert(tk.posted.writes.some((y) => y.kind === 'comment') && tk.posted.writes.filter((y) => y.kind === 'defect').length === 2, 'the earlier writes are kept beside the new ones');
+    // proposing again and saying no: the ticket returns to where it was
+    assert(!(await tool.handler({ ...bug, summary: 'Something else' })).isError); assert.equal(t20().state, 'awaiting-approval');
+    assert(pB.reject(P, 'SHOP-104').ok); tk = t20(); assert.equal(tk.state, 'posted'); assert.equal(tk.draft.verdict, 'pass'); assert.equal(jira.writes.length, w0 + w.length);
+    // asked again for a bug already filed: it says so and proposes nothing
+    const again = await tool.handler({ ...bug, summary: 'Remove icons have no accessible name' }); assert(!again.isError && new RegExp(`already filed as ${w[0].key}`).test(again.text), again.text); assert.equal(t20().state, 'posted');
+    // Jira refuses one of two: the filed one leaves the queue, the refused one stays for another try, nothing is lost
+    assert(!(await tool.handler({ ...bug, summary: 'Filed fine', evidence: [path.join(ev, 'main-repro.png')] })).isError); assert(!(await tool.handler({ ...bug, summary: 'Refused [stub:refuse]', evidence: [] })).isError);
+    assert(pB.dropDefectAttachment(P, 'SHOP-104', 0, 0).ok && t20().draft.defects[0].attachments.length === 0, 'one evidence file can be left off');
+    const part = await pB.post(P, 'SHOP-104', t20().draft.sha); assert(part.ok);
+    tk = t20(); assert.equal(tk.state, 'awaiting-approval', 'the refused bug still waits'); assert.deepEqual(tk.draft.defects.map((y) => y.summary), ['Refused [stub:refuse]']); assert(/Not filed/.test(tk.error) && /Component/.test(tk.error), tk.error);
+    assert(tk.posted.writes.some((y) => y.kind === 'defect' && y.ok && y.title === 'Filed fine' && y.by === 'assistant'));
+    assert(pB.reject(P, 'SHOP-104').ok); tk = t20(); assert.equal(tk.state, 'posted'); assert.equal(tk.draft.verdict, 'pass');
+    // a summary at Jira's limit reaches Jira whole: the limit the tool checks is the one the post keeps
+    { const long = `[Android] ${'Remove icons for saved payment methods have no accessible name, '.repeat(4)}`.slice(0, 255);
+      assert.equal(long.length, 255); const rl = await tool.handler({ ...bug, summary: long, evidence: [] }); assert(!rl.isError, rl.text);
+      const nW = jira.writes.length; assert((await pB.post(P, 'SHOP-104', t20().draft.sha)).ok);
+      const sent = jira.writes.slice(nW).find((y) => y.kind === 'issue'); assert.equal(sent.summary, long.trim().replace(/\s+/g, ' '), 'not cut on the way to Jira'); assert(!sent.summary.endsWith('…')); }
+    // one bug at a time ("file this bug", or the ones ticked): only those are filed, each by its own fingerprint, the
+    // rest stay queued; "approve and send" then files the rest once (4 proposed, 4 filed, none twice). "don't file"
+    // sets a bug aside, restorable until the draft is closed. The note on evidence left off names project-relative
+    // paths or file names, with the reason per file, never the home folder.
+    { fs.writeFileSync(path.join(ev, 'notes.xml'), '<x/>');
+      for (const sm of ['D3 alone', 'D4 next', 'D6 later', 'D7 last']) { const rp = await tool.handler({ ...bug, summary: sm, evidence: sm === 'D3 alone' ? [path.join(ev, 'main-repro.png'), path.join(ev, 'notes.xml'), outside] : [] }); assert(!rp.isError, rp.text); if (sm === 'D3 alone') assert(/notes\.xml \(not evidence: \.xml\)/.test(rp.text) && !rp.text.includes(repo) && !rp.text.includes(os.tmpdir()), rp.text); }
+      let d = t20().draft; assert.equal(d.defects.length, 4); const note = d.notes.join('\n');
+      assert(/\.achilles[\\/]runs[\\/]qa-main1[\\/]evidence[\\/]notes\.xml \(not evidence: \.xml\)/.test(note) && /other\.png \(outside the project\)/.test(note), note);
+      assert(!note.includes(os.homedir()) && !note.includes(repo) && !note.includes(os.tmpdir()) && !/\/Users\/|\/private\/|\/var\//.test(note), `no absolute path: ${note}`);
+      const [d3, d4] = d.defects; assert(d3.sha && d4.sha && d3.sha !== d4.sha, 'each bug has its own fingerprint');
+      const nF = jira.writes.length;
+      assert.equal((await pB.fileDefects(P, 'SHOP-104', [{ i: 0, sha: d4.sha }])).ok, false, 'another bug\'s fingerprint files nothing'); assert.equal(jira.writes.length, nF);
+      jira.issues['SHOP-104'].fields.status.name = 'Done';
+      const nt = await pB.fileDefects(P, 'SHOP-104', [{ i: 0, sha: d3.sha }]); assert(!nt.ok && /never touches/.test(nt.error), JSON.stringify(nt)); assert.equal(jira.writes.length, nF); assert.equal(t20().state, 'awaiting-approval');
+      jira.issues['SHOP-104'].fields.status.name = 'Ready for QA';
+      const one = await pB.fileDefects(P, 'SHOP-104', [{ i: 0, sha: d3.sha }]); assert(one.ok, JSON.stringify(one));
+      const wr = jira.writes.slice(nF); assert.deepEqual(wr.filter((y) => y.kind === 'issue').map((y) => y.summary), ['D3 alone']); assert(wr.some((y) => y.kind === 'attachment' && y.key === wr[0].key), 'with its evidence');
+      let tk2 = t20(); d = tk2.draft; assert.equal(tk2.state, 'awaiting-approval', 'the others still wait'); assert.deepEqual(d.defects.map((y) => y.summary), ['D4 next', 'D6 later', 'D7 last']);
+      assert.deepEqual(d.filed.map((f) => [f.summary, f.key]), [['D3 alone', wr[0].key]], 'the filed one is listed with its issue');
+      assert.equal((await pB.fileDefects(P, 'SHOP-104', [{ i: 0, sha: d3.sha }])).ok, false, 'filed once: its fingerprint no longer matches anything');
+      assert(/already filed/.test((await tool.handler({ ...bug, summary: 'D3 alone' })).text), 'the assistant is told it is filed');
+      // "don't file" sets it aside; restore brings it back
+      assert(pB.dropDefect(P, 'SHOP-104', 2).ok); d = t20().draft; assert.deepEqual(d.dropped.map((y) => y.summary), ['D7 last']); assert.equal(d.defects.length, 2);
+      assert(pB.restoreDefect(P, 'SHOP-104', 0).ok); d = t20().draft; assert.deepEqual(d.defects.map((y) => y.summary), ['D4 next', 'D6 later', 'D7 last']); assert.equal(d.dropped.length, 0);
+      // the whole draft: the three left, once
+      const nA = jira.writes.length; assert((await pB.post(P, 'SHOP-104', t20().draft.sha)).ok);
+      assert.deepEqual(jira.writes.slice(nA).filter((y) => y.kind === 'issue').map((y) => y.summary), ['D4 next', 'D6 later', 'D7 last'], 'the rest, not D3 again');
+      const all = jira.writes.slice(nF).filter((y) => y.kind === 'issue').map((y) => y.summary); assert.equal(all.length, 4); assert.equal(new Set(all).size, 4);
+      tk2 = t20(); assert.equal(tk2.state, 'posted'); assert.equal(tk2.posted.writes.filter((y) => y.kind === 'defect' && /^D\d /.test(y.title)).length, 4, 'the one filed alone stays in the record');
+      // ticking two and filing them: the draft has nothing left, so it closes as an approval would
+      for (const sm of ['E1 ticked', 'E2 ticked']) assert(!(await tool.handler({ ...bug, summary: sm, evidence: [] })).isError);
+      d = t20().draft; const nE = jira.writes.length;
+      const two = await pB.fileDefects(P, 'SHOP-104', d.defects.map((y, i) => ({ i, sha: y.sha }))); assert(two.ok, JSON.stringify(two));
+      assert.deepEqual(jira.writes.slice(nE).filter((y) => y.kind === 'issue').map((y) => y.summary), ['E1 ticked', 'E2 ticked']);
+      tk2 = t20(); assert.equal(tk2.state, 'posted'); assert.equal(tk2.draft.verdict, 'pass', 'the run\'s draft is back'); assert(tk2.posted.writes.some((y) => y.title === 'E2 ticked')); }
+    const wN = jira.writes.length;
+    // the team's rules: no issue type, or a stage that files no defects, refuse
+    projects.save({ ...projects.get(P), practices: { ...projects.get(P).practices, defects: { ...projects.get(P).practices.defects, issueType: '' } } });
+    const noType = await tool.handler(bug); assert(noType.isError && /issue type/i.test(noType.text), noType.text);
+    projects.save({ ...projects.get(P), practices: { ...projects.get(P).practices, defects: { ...projects.get(P).practices.defects, issueType: 'Bug' } }, workflow: { ...projects.get(P).workflow, posts: { comment: true, defects: false, move: false, pr: false } } });
+    const noDefects = await tool.handler(bug); assert(noDefects.isError && /does not file defects/i.test(noDefects.text), noDefects.text);
+    projects.save({ ...projects.get(P), workflow: { ...projects.get(P).workflow, posts: { comment: true, defects: true, move: false, pr: false } } });
+    // a ticket a run is working on: the run's draft would replace the proposal
+    pB.requeue(P, 'SHOP-104'); const busy = await tool.handler(bug); assert(busy.isError && /run/i.test(busy.text), busy.text);
+    assert.equal(jira.writes.length, wN, 'nothing else was sent');
+    pB.close(); agents.close(); projects.remove?.(P);
+    console.log('21 ticket assistant proposes bugs: queued behind approval as linked Bug issues (comment-mode team), evidence only from the project, no Jira call until approved, not auto-posted, editable; posting files each with its evidence and keeps the earlier post; a bug Jira refuses stays queued; one already filed is not proposed again; saying no restores the ticket');
   }
   {
     const { specScenarios } = require(`${APP}/src/indexer.js`);

@@ -7,13 +7,18 @@
    Activity: what the agents that tested this ticket said and did, run by run. */
 'use strict';
 
-const tk = { chats: new Map(), ctx: new Map(), act: { key: null, pid: null, project: null, runs: [], runId: null, events: [], live: false, coordinator: null, experts: [], agent: null, timer: null }, showTools: false };
+const tk = { chats: new Map(), ctx: new Map(), cards: new Map(), act: { key: null, pid: null, project: null, runs: [], runId: null, events: [], live: false, coordinator: null, experts: [], agent: null, timer: null }, showTools: false };
 const chatOf = (key) => { if (!tk.chats.has(key)) tk.chats.set(key, { msgs: [], busy: false, draft: '', confirm: null, acting: false }); return tk.chats.get(key); };
 // the ticket an assistant control belongs to: its own pane (board or Projects view), else the board's open ticket
 const tkey = (el) => el?.closest?.('.t-chat')?.dataset.key ?? state.ticket;
 const paneOf = (key) => document.querySelector(`.t-chat[data-key="${CSS.escape(key)}"]`);
 const panesOf = (key) => [...document.querySelectorAll(`.t-chat[data-key="${CSS.escape(key)}"]`)];
-const MD = (t) => window.DOMPurify.sanitize(window.marked.parse(t ?? ''), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'] });
+// the model's words are text only: no buttons or forms, and no class, id, style or data attribute, so a reply can
+// neither act nor dress up as one of Test Lab's own cards, chips or buttons
+const MD_SAFE = { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false };
+const MD = (t) => window.DOMPurify.sanitize(window.marked.parse(t ?? ''), MD_SAFE);
+// the [[do:…]] / [[open:…]] markers the assistant may write: anything else stays plain text
+const ACTS = new Set(['do:replay', 'open:project', 'open:evidence', 'open:settings']);
 
 // ── assistant ──
 
@@ -35,7 +40,7 @@ function reachLine(x) {
 function botHtml(m, i) {
   const blocks = []; const acts = [];
   let body = (m.text || '').replace(/```to-agent[^\n]*\n([\s\S]*?)(```|$)/g, (_x, inner) => { blocks.push(inner.trim()); return `\n\n@@AGENT${blocks.length - 1}@@\n\n`; });
-  body = body.replace(/\[\[(do|open):([a-z]+)(?::([A-Za-z0-9-]+))?\]\]/g, (_x, kind, what, arg) => { acts.push([kind, what, arg ?? '']); return ''; });
+  body = body.replace(/\[\[(do|open):([a-z]+)(?::([A-Za-z0-9-]+))?\]\]/g, (x, kind, what, arg) => { if (!ACTS.has(`${kind}:${what}`)) return x; acts.push([kind, what, arg ?? '']); return ''; });
   let html = body.trim() ? MD(body) : '';
   const r = tk.ctx.get(m.key)?.reach;
   const how = !r ? null : r.pid ? (r.running ? 'send to the running agent' : r.resumable ? 'continue the run with this' : null) : r.coordinator ? 'send as a note to the coordinator' : null;
@@ -43,7 +48,58 @@ function botHtml(m, i) {
   const label = ([kind, what, arg]) => (kind === 'do' ? (what === 'replay' ? 'start a fresh run' : what) : what === 'settings' ? `open settings${arg ? `: ${arg}` : ''}` : `open ${what === 'project' ? 'in Projects' : what}`);
   const think = m.streaming ? `<div class="c-think" role="status"><span class="spin" aria-hidden="true">…</span><span class="lbl">${html ? '' : 'reading the ticket'}</span></div>` : '';
   const steps = (m.steps ?? []).length ? `<div class="t-steps faint">${m.steps.slice(-8).map((x) => `<div>› ${esc(x)}</div>`).join('')}${m.steps.length > 8 ? `<div>… ${m.steps.length - 8} earlier</div>` : ''}</div>` : '';
-  return `<div class="msg bot">${steps}${html ? `<div class="md">${html}</div>` : ''}${think}${m.streaming ? '' : acts.map((a) => `<button class="btn" data-tc="act" data-kind="${a[0]}" data-what="${esc(a[1])}" data-arg="${esc(a[2])}">${esc(label(a))} →</button>`).join(' ')}</div>`;
+  return `<div class="msg bot">${steps}${html ? `<div class="md">${html}</div>` : ''}${m.proposes ? cardHtml(m.key, i) : ''}${think}${m.streaming ? '' : acts.map((a) => `<button class="btn" data-tc="act" data-kind="${a[0]}" data-what="${esc(a[1])}" data-arg="${esc(a[2])}">${esc(label(a))} →</button>`).join(' ')}</div>`;
+}
+// The bugs the assistant proposed in a reply: Test Lab's own card, drawn from the ticket's stored draft (never from the
+// model's text), with the approval pane's controls. Approving here is the pane's approval: the same post, the same
+// fingerprint, the draft exactly as shown. Only the newest card of a conversation has controls, and only while its
+// draft waits; a run on the ticket, a never-touch status or unsaved edits in Projects disable them with the reason.
+const RUN_HOLDS = ['running', 'needs-you', 'posting', 'queued', 'paused'];
+function cardHtml(key, i) {
+  const d = tk.cards.get(key);
+  if (!d) return '<div class="t-card" data-card><div class="faint">reading the approval queue…</div></div>';
+  const t = d.t; const waiting = t?.state === 'awaiting-approval' ? (t.draft?.defects ?? []).map((x, at) => ({ ...x, at })).filter((x) => x.by === 'assistant') : [];
+  // filed: in the ticket's record, and those filed one at a time from the draft that still waits
+  const early = t?.state === 'awaiting-approval' ? (t.draft?.filed ?? []).filter((f) => f.by === 'assistant').map((f) => ({ ok: true, key: f.key, url: f.url, title: f.summary })) : [];
+  const filed = [...(t?.posted?.writes ?? []).filter((w) => w.kind === 'defect' && w.by === 'assistant'), ...early];
+  const newest = chatOf(key).msgs.findLastIndex((m) => m.role === 'bot' && m.proposes) === i;
+  const why = !t ? 'No project has this ticket.' : d.active || RUN_HOLDS.includes(t.state) ? `A run has ${key} (${t.state}); approve when it has finished.`
+    : (d.never ?? []).includes(t.status) ? `${key} is in "${t.status}", which the project says Test Lab never touches.`
+      : Object.keys(studio.defectEdits ?? {}).some((k) => k.startsWith(`${key}:`)) ? 'You have unsaved edits to these bugs in Projects: approve them there.' : null;
+  const live = newest && waiting.length;
+  const row = (x) => `<div class="t-card-row"><b>${esc(x.summary)}</b> <span class="faint">${esc(x.severity ?? 'no severity')} · ${esc(x.origin && x.origin !== 'unknown' ? x.origin : 'origin not given')} · ${(x.attachments ?? []).length} evidence file${(x.attachments ?? []).length === 1 ? '' : 's'}</span>${live ? ` <button class="btn" data-tc="card" data-do="file" data-i="${x.at}" data-dsha="${esc(x.sha ?? '')}" ${why || d.busy ? 'disabled' : ''} title="File only this bug in Jira now; the others keep waiting">file this bug</button>` : ''}</div>`;
+  const head = waiting.length ? `<div class="faint">Waiting for your approval in ${esc(d.project)}: nothing is posted yet.</div>${waiting.map(row).join('')}` : '<div class="faint">No proposed bug of this ticket waits for approval now.</div>';
+  const done = filed.length ? `<div class="faint">Filed:</div>${filed.map((w) => `<div class="t-card-row">${w.ok ? `filed · <a class="jira" data-href="${esc(w.url ?? '')}">open ${esc(w.key)} in Jira</a>` : '<span class="g fail">not filed</span>'} <span class="faint">${esc(w.title ?? '')}${w.ok ? '' : `: ${esc(w.error ?? '')}`}</span></div>`).join('')}` : '';
+  const btns = live ? `<div class="frow2"><button class="btn primary" data-tc="card" data-do="approve" data-sha="${esc(t.draft.sha)}" ${why || d.busy ? 'disabled' : ''}>${d.busy ? 'posting…' : `approve and send to ${esc(key)}`}</button><button class="btn" data-tc="card" data-do="reject" ${d.busy ? 'disabled' : ''}>don't post</button><button class="btn" data-tc="card" data-do="review">review / edit →</button></div>${why ? `<div class="g warn">${esc(why)}</div>` : ''}` : '';
+  return `<div class="t-card" data-card>${head}${done}${btns}${d.note ? `<div class="g fail">${esc(d.note)}</div>` : ''}</div>`;
+}
+// the stored draft behind a ticket's cards, read again whenever Test Lab's state changes
+async function refreshCard(key) {
+  if (!chatOf(key).msgs.some((m) => m.role === 'bot' && m.proposes)) return;
+  const S = window.lab.studio; const st = await S.state();
+  let found = null;
+  for (const p of st?.projects ?? []) {
+    const s = await S.status(p.id); const t = s?.tickets?.find((x) => x.key === key);
+    if (t) { found = { pid: p.id, project: p.name, never: p.practices?.moves?.never ?? [], t, active: s.active?.key === key }; break; }
+  }
+  const was = tk.cards.get(key);
+  tk.cards.set(key, found ? { ...found, busy: was?.busy ?? false, note: was?.note ?? null } : { t: null });
+  paintAssistant(key, { stick: false });
+}
+// a filed issue's link in a card opens in the browser, in the board's pane and the Projects view alike (once)
+document.addEventListener('click', (e) => { const l = e.target.closest?.('.t-card[data-card] a[data-href]'); if (!l) return; e.preventDefault(); e.stopImmediatePropagation(); if (/^https:\/\//.test(l.dataset.href)) window.lab.openExternal(l.dataset.href); }, true);
+let cardTimer = null;
+window.lab.studio.onChanged(({ event }) => { if (event) return; clearTimeout(cardTimer); cardTimer = setTimeout(() => { for (const key of tk.chats.keys()) refreshCard(key); }, 150); });
+async function cardAct(key, b) {
+  const d = tk.cards.get(key); if (!d?.pid) return;
+  const S = window.lab.studio; const what = b.dataset.do;
+  if (what === 'review') { await openProjectTicket(d.pid, key); studio.pane = 'activity'; renderStudio(); document.querySelector('#studio .s-draft')?.scrollIntoView({ block: 'start' }); return; }
+  if (d.busy) return;
+  d.busy = true; d.note = null; paintAssistant(key, { stick: false });
+  // the same calls as the approval pane: post with the fingerprint of the draft this card showed, or reject
+  const r = what === 'approve' ? await S.approve(d.pid, key, b.dataset.sha) : what === 'file' ? await S.fileDefects(d.pid, key, [{ i: Number(b.dataset.i), sha: b.dataset.dsha }]) : what === 'reject' ? await S.reject(d.pid, key) : { ok: false };
+  d.busy = false; d.note = r?.ok === false ? r.error ?? 'That did not work.' : r?.note ?? null;
+  await refreshCard(key);
 }
 function msgHtml2(m, i) {
   if (m.role === 'user') return `<div class="msg user">${esc(m.text)}</div>`;
@@ -82,15 +138,18 @@ function assistantHtml(key) {
 // redraws only the assistant's own box, wherever it is shown
 // The same ticket's assistant can be on screen twice (the board's ticket pane and the Projects view): repaint each,
 // keeping its scroll and, where the person is typing, the cursor.
-function paintAssistant(key, { stick = true } = {}) {
+// force: the person just sent a message, so the log goes to its end even if they had scrolled up in it
+function paintAssistant(key, { stick = true, force = false } = {}) {
   for (const box of panesOf(key)) {
     const log = box.querySelector('.t-log');
+    const away = !force && !!log?.dataset.away; const top = log?.scrollTop ?? 0;
     const atEnd = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60;
     const input = box.querySelector('#ticket-in');
     const caret = input && document.activeElement === input ? caretOf(input) : null;
     const tpl = document.createElement('template'); tpl.innerHTML = assistantHtml(key).trim();
     const nb = tpl.content.firstElementChild; box.replaceWith(nb);
-    const l2 = nb.querySelector('.t-log'); if (l2 && (atEnd || stick)) l2.scrollTop = l2.scrollHeight;
+    const l2 = nb.querySelector('.t-log');
+    if (l2 && away) { l2.dataset.away = '1'; l2.scrollTop = top; } else if (l2 && (atEnd || stick)) l2.scrollTop = l2.scrollHeight;
     if (caret) restoreCaret(nb.querySelector('#ticket-in'), caret);
   }
 }
@@ -105,7 +164,7 @@ async function askTicket(key, text) {
   if (!body || c.busy) return;
   c.draft = ''; c.busy = true;
   c.msgs.push({ role: 'user', text: body }, { role: 'bot', key, text: '', streaming: true });
-  paintAssistant(key);
+  paintAssistant(key, { force: true });
   const r = await window.lab.ticketAsk(key, body);
   const bot = c.msgs.findLast((m) => m.role === 'bot');
   bot.streaming = false; c.busy = false;
@@ -126,12 +185,14 @@ window.lab.onTicketChat((ev) => {
   if (!bot) return;
   if (ev.type === 'delta') bot.text += ev.text;
   else if (ev.kind === 'say' && !ev.agent) bot.text += `${bot.text ? '\n\n' : ''}${ev.text}`;
-  else if (ev.kind === 'tool' && !ev.agent && ev.tool !== 'AskUserQuestion') (bot.steps ??= []).push(`${String(ev.tool).replace(/^mcp__achilles__/, '')}${ev.text ? `: ${ev.text}` : ''}`.slice(0, 200));
+  else if (ev.kind === 'tool-result' && bot.proposes) { refreshCard(ev.key); return; }
+  else if (ev.kind === 'tool' && !ev.agent && /__propose_bug$/.test(String(ev.tool))) { bot.proposes = true; (bot.steps ??= []).push(`propose_bug: ${ev.text ?? ''}`.slice(0, 200)); refreshCard(ev.key); }
+  else if (ev.kind === 'tool' && !ev.agent && ev.tool !== 'AskUserQuestion') (bot.steps ??= []).push(`${String(ev.tool).replace(/^mcp__[^_]+__/, '')}${ev.text ? `: ${ev.text}` : ''}`.slice(0, 200));
   else if (ev.kind === 'task' && ev.state === 'started') (bot.steps ??= []).push(`expert ${ev.agent ?? ''}: ${ev.text ?? ''}`.slice(0, 200));
   else return;
   for (const box of panesOf(ev.key)) {
     const log = box.querySelector('.t-log'); const last = log?.querySelector('.msg.bot:last-of-type');
-    if (last) { const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 60; last.outerHTML = botHtml(bot, c.msgs.indexOf(bot)); if (stick) log.scrollTop = log.scrollHeight; }
+    if (last) { const stick = !log.dataset.away && log.scrollHeight - log.scrollTop - log.clientHeight < 60; last.outerHTML = botHtml(bot, c.msgs.indexOf(bot)); if (stick) log.scrollTop = log.scrollHeight; }
   }
 });
 
@@ -199,7 +260,7 @@ async function refreshTicketActivity() {
     a.events = (tr?.events ?? []).filter((e) => a.agent || JSON.stringify(e).includes(key));
   }
   if (tkey() !== key || state.tab !== 'activity') return;
-  const log = $('#t-actlog'); const stick = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  const log = $('#t-actlog'); const stick = !log || (!log.dataset.away && log.scrollHeight - log.scrollTop - log.clientHeight < 80);
   renderDetail();
   const l2 = $('#t-actlog'); if (l2 && (stick || fresh)) l2.scrollTop = l2.scrollHeight;
   if (!a.pid && a.coordinator) a.timer = setTimeout(refreshTicketActivity, 8000);
@@ -211,7 +272,7 @@ window.lab.studio.onChanged(({ pid, runId, event }) => {
   if (runId !== a.runId) { if (!a.runs.some((r) => r.id === runId)) setTimeout(refreshTicketActivity, 300); return; }
   a.events.push(event);
   const log = $('#t-actlog'); const html = actEventHtml(event);
-  if (log && html) { const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80; if (a.events.length === 1) log.innerHTML = ''; log.insertAdjacentHTML('beforeend', html); if (stick) log.scrollTop = log.scrollHeight; }
+  if (log && html) { const stick = !log.dataset.away && log.scrollHeight - log.scrollTop - log.clientHeight < 80; if (a.events.length === 1) log.innerHTML = ''; log.insertAdjacentHTML('beforeend', html); if (stick) log.scrollTop = log.scrollHeight; }
 });
 
 // called by the ticket pane when a tab is chosen
@@ -253,6 +314,7 @@ document.addEventListener('click', async (e) => {
     else if (what === 'evidence') { if (b.closest('#studio')) $('#studio [data-s="open-evidence"]')?.click(); else { state.tab = 'evidence'; renderDetail(); } }
     else if (what === 'settings') { await openSettings(); if (arg) document.querySelector(`#sheet [data-group="${CSS.escape(arg)}"]`)?.scrollIntoView({ block: 'start' }); }
   }
+  else if (a === 'card') { if (b.closest('.t-card[data-card]') && !b.closest('.md')) cardAct(key, b); }
   else if (a === 'tools') { tk.showTools = !tk.showTools; renderDetail(); }
   else if (a === 'run') { tk.act.runId = b.dataset.run; tk.act.events = []; renderDetail(); refreshTicketActivity(); }
   else if (a === 'agent') { tk.act.agent = b.dataset.agent || null; tk.act.events = []; renderDetail(); refreshTicketActivity(); }

@@ -204,7 +204,7 @@ table.t th { color: var(--faint); font-weight: 400; font-size: 11px; letter-spac
 code, .path { color: var(--cyan); overflow-wrap: anywhere; }
 
 /* viewer */
-#viewer { position: fixed; inset: 0; z-index: 20; background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(3px); display: flex; flex-direction: column; }
+#viewer { position: fixed; inset: 0; z-index: 30; background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(3px); display: flex; flex-direction: column; }
 .v-head { display: flex; gap: 10px; align-items: center; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--panel); flex: none; }
 .v-head .nm { font-weight: 600; white-space: nowrap; }
 .v-head .pth { color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
@@ -393,10 +393,14 @@ pre.req { background: var(--bg); border: 1px solid var(--line); border-radius: 5
 .s-ticket { display: grid; grid-template-columns: 16px auto minmax(0, 1fr) auto auto; gap: 8px; width: 100%; text-align: left; padding: 5px 16px; align-items: baseline; }
 .s-ticket:hover { background: var(--panel); } .s-ticket.on { background: var(--raise); box-shadow: inset 2px 0 var(--accent); }
 .s-ticket .sum { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.s-pane { min-height: 0; display: flex; flex-direction: column; padding: 12px 18px; gap: 10px; overflow: hidden; }
+/* the ticket pane scrolls as a whole: a long approval draft, the posted block and the log or chat below can be taller
+   than the window, and "hidden" let only focus (the chat box after an answer) move it, never the wheel */
+.s-pane { min-height: 0; display: flex; flex-direction: column; padding: 12px 18px; gap: 10px; overflow-y: auto; }
+.s-pane > * { flex-shrink: 0; } .s-pane > .s-log { flex: 1 0 320px; max-height: 70vh; }
 .s-thead { overflow-wrap: anywhere; } .s-empty { padding: 30px; max-width: 560px; }
 .s-req, .s-draft { border: 1px solid var(--accent); border-radius: 6px; padding: 10px 14px; background: color-mix(in srgb, var(--accent) 8%, transparent); overflow-wrap: anywhere; }
 .s-req .q { margin-top: 6px; } .s-req .tx { margin: 4px 0; }
+#d-ask:empty, #d-verdict:empty { display: none; } #d-verdict .s-draft { margin: 8px 0 4px; } #d-verdict .v-comment { margin-top: 6px; } #d-verdict .v-comment .md { max-height: 320px; overflow: auto; padding: 6px 0; } #d-ask .s-req { margin: 8px 0 4px; } #d-ask .ask-text { flex: 1; min-width: 140px; }
 .s-draft textarea { width: 100%; margin: 8px 0; resize: vertical; line-height: 1.45; }
 .s-acthead { display: flex; align-items: center; color: var(--dim); letter-spacing: .1em; font-size: 11px; }
 .s-log { flex: 1; min-height: 80px; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
@@ -487,3 +491,11 @@ body.resizing-x #chat-console, body.resizing-y #chat-console { pointer-events: n
 .t-act { display: flex; flex-direction: column; gap: 6px; }
 .t-actlog { max-height: calc(100vh - 300px); border: 1px solid var(--line); border-radius: 6px; }
 .t-act .filters { margin-bottom: 0; }
+.s-defect .s-dsum { width: 100%; font-weight: 600; margin: 0 0 2px; } .s-defect details textarea { margin: 4px 0; }
+.s-defect .s-devi { border-bottom: 0; padding: 2px 0 2px 12px; }
+
+.t-card { margin-top: 8px; border: 1px solid var(--accent); border-radius: 6px; padding: 8px 12px; background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.t-card-row { padding: 3px 0; overflow-wrap: anywhere; }
+
+.s-dacts { display: flex; flex-direction: column; gap: 6px; align-self: flex-start; }
+.s-filed, .s-dropped { opacity: .9; }

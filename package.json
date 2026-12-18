@@ -49,7 +49,8 @@
     "dompurify": "^3.2.0",
     "marked": "^15.0.0",
     "node-pty": "^1.1.0",
-    "yauzl": "^3.4.0"
+    "yauzl": "^3.4.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "electron": "^45.0.0",
