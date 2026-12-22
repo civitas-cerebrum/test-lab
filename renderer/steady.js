@@ -20,6 +20,21 @@ window.addEventListener('pointermove', (e) => { if (steady.by === 'press' && !e.
 window.addEventListener('blur', () => { if (steady.by) setTimeout(letGo, 0); });
 // a dropdown keeps the release for itself: choosing in it, or any key, ends the press
 window.addEventListener('change', (e) => { if (steady.by === 'press' && e.target?.tagName === 'SELECT') { steady.by = null; setTimeout(letGo, 0); } }, true);
+// One press of a key is one action. A key held past the keyboard's repeat delay sends keydown again and again, and
+// Enter on a button is a click each time: "Run test" held a moment too long went on to press the Pause and Resume
+// buttons that took its place. Enter (anywhere but in a text being written) and Space on a control count once, until
+// the key has come up; this listener is the first to see a key, so no handler of the page gets the repeats.
+const heldKeys = new Map(); // key → when it last went down (a keyup that never arrives must not mute the key: a second on, it counts again)
+const writesText = (el) => !!el && (el.tagName === 'TEXTAREA' || el.isContentEditable); // a terminal's keys go to its textarea
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const again = e.repeat || Date.now() - (heldKeys.get(e.key) ?? 0) < 1000; heldKeys.set(e.key, Date.now());
+  if (!again || writesText(e.target)) return;
+  if (e.key === ' ' && !e.target?.matches?.(PRESSED_BY_KEY)) return; // spaces held in a box are typed
+  e.preventDefault(); e.stopImmediatePropagation();
+}, true);
+window.addEventListener('keyup', (e) => { heldKeys.delete(e.key); }, true);
+window.addEventListener('blur', () => heldKeys.clear());
 // Space (and Enter) held on a button is a press too: its click comes when the key goes up, on the button that had it down
 const PRESSED_BY_KEY = 'button, summary, a, [role=button], input[type=checkbox], input[type=radio]';
 window.addEventListener('keyup', (e) => { if (steady.by === 'key' && (e.key === ' ' || e.key === 'Enter')) setTimeout(letGo, 0); }, true);

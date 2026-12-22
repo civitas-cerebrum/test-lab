@@ -522,7 +522,9 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     pC.requeue(pid, 'SHOP-104'); await pC.poll(pid); assert((await pC.run(pid, 'SHOP-104')).ok);
     await until(() => tk8().runs.at(-1)?.sessionId, 4000);
     const session = tk8().runs.at(-1).sessionId;
-    assert((await pC.pause(pid)).ok);
+    // asked three times at once (a key held on the button): Claude Code is told to stop the session once
+    { const stopsBefore = kit.calls().filter((c) => c.argv[0] === 'stop').length; const all = await Promise.all([pC.pause(pid), pC.pause(pid), pC.stop(pid)]);
+      assert(all.every((r) => r.ok), JSON.stringify(all)); assert.equal(kit.calls().filter((c) => c.argv[0] === 'stop').length - stopsBefore, 1, 'one stop for a run, however often it is asked while it is stopping'); }
     await until(() => tk8().state === 'paused', 4000);
     assert(/Paused by you/.test(tk8().error)); assert.equal(pC.status(pid).active, null);
     assert(!(await kit.driver.list()).some((x) => x.sessionId === session), 'a paused run\'s session is stopped');

@@ -99,7 +99,16 @@ module.exports = (win, app) => {
       win.webContents.debugger.attach('1.3'); await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
       await js(`document.activeElement?.blur()`); await press('r'); await wait(500);
       const r1 = JSON.parse(await js(`JSON.stringify({ on: document.activeElement?.dataset.s, active: !!studio.status.active, state: ticket().state })`)); await shot('6-r-focus');
-      await js(`renderStudio()`); const r2 = await js(`document.activeElement?.dataset.s`); await press('Enter'); await until(`!!studio.status.active`);
+      await js(`renderStudio()`); const r2 = await js(`document.activeElement?.dataset.s`);
+      // Enter held too long, as a keyboard repeats it (after half a second, then every 33 ms, for a second more): one
+      // press is one action. The run starts once; the Pause and Stop buttons that take the place of "Run test" get nothing
+      { const wc = win.webContents; wc.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' }); wc.sendInputEvent({ type: 'char', keyCode: 'Enter' }); await wait(500);
+        for (let i = 0; i < 30; i += 1) { wc.sendInputEvent({ type: 'keyDown', keyCode: 'Enter', modifiers: ['isAutoRepeat'] }); wc.sendInputEvent({ type: 'char', keyCode: 'Enter', modifiers: ['isAutoRepeat'] }); await wait(33); }
+        wc.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' }); await wait(600);
+        const L = fs.readFileSync(process.env.TEST_LAB_CLAUDE_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)); const n = { starts: L.filter((c) => c.argv.includes('--bg') && c.argv.includes('--settings')).length, stops: L.filter((c) => c.argv[0] === 'stop').length };
+        const st = await js(`window.lab.studio.status(studio.pid).then((x) => ({ state: x.tickets.find((t) => t.key === 'SHOP-101').state, runs: x.tickets.find((t) => t.key === 'SHOP-101').runs.length }))`);
+        log('u6a Enter held for 1.5 s:', JSON.stringify(n), JSON.stringify(st)); check(n.starts === 1 && n.stops === 0 && st.runs === 1 && ['running', 'needs-you'].includes(st.state), `a held Enter does more than start the run once: ${JSON.stringify({ n, st })}`); }
+      await until(`!!studio.status.active`);
       log('u6 r:', JSON.stringify(r1), '| kept through a redraw:', r2, '| Enter: running'); check(r1.on === 'run' && !r1.active && r1.state === 'queued' && r2 === 'run', `r starts a run, or does not reach the button: ${JSON.stringify(r1)}`);
       // 6b what Review set is what the run was started with: supervision as Claude Code's permission mode, the model,
       // and the spending limit as the amount its session may reach

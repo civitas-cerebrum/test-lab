@@ -312,7 +312,9 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     finishRun(slot.pid, slot.key, slot.runId, slot.outFile, cost, failure, paused);
   }
   // the person's stop or pause: the session is stopped first, then the run closed (a verdict already written still counts)
-  async function halt(slot, how) {
+  // (one stop at a time for a run: a second ask while Claude Code is still stopping it gets the first one's answer)
+  function halt(slot, how) { if (!slot.halting) slot.halting = haltNow(slot, how).finally(() => { slot.halting = null; }); return slot.halting; }
+  async function haltNow(slot, how) {
     slot.stopped = how;
     if (!slot.job) return { ok: true }; // still starting: startRun stops it the moment Claude Code names it
     const out = await sessions.stop(slot.job);
