@@ -333,8 +333,8 @@ async function ensureCoordinator(list, force = false, check = true) {
   // waiting for the owner to let Claude Code use a folder: no start is tried until Claude Code's record says it may.
   // A refusal by Claude Code itself waits for "try again": no start on every check.
   if (startProblem?.kind === 'trust' && !force) {
-    if (startProblem.refused) { ensureWhy = 'Claude Code refused the start; waiting for you to try again'; return; }
-    if (!coord.trusted(claudeConfig(), startProblem.folder)) { ensureWhy = 'waiting for you to let it use the folder'; return; }
+    if (startProblem.refused) { ensureWhy = 'Claude Code refused the start; it needs you to try again'; return; }
+    if (!coord.trusted(claudeConfig(), startProblem.folder)) { ensureWhy = 'it needs your OK to use the folder'; return; }
     startProblem = null; force = true;
   }
   const c = coordination(model).coordinator;

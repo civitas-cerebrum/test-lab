@@ -237,7 +237,9 @@ if (cmd === undefined && config) {
 // TEST_LAB_TUI_COORD=1: a coordinator Test Lab started has a terminal too (a plain screen; Ctrl-C leaves it)
 else if (cmd === 'attach' && !forced && process.env.TEST_LAB_TUI_COORD === '1' && read(job)) {
   process.stdin.setRawMode?.(true); process.stdin.resume();
-  const draw = () => process.stdout.write(`\x1b[2J\x1b[H${read(job)?.name ?? job} · coordinator session ${job}\r\n\r\n> `);
+  // a file "screen" in its job folder is shown as its conversation (the website's pictures use it)
+  const screen = () => { try { return fs.readFileSync(path.join(jobs, job, 'screen'), 'utf8').replace(/\r?\n/g, '\r\n'); } catch { return ''; } };
+  const draw = () => process.stdout.write(`\x1b[2J\x1b[H${read(job)?.name ?? job} · coordinator session ${job}\r\n\r\n${screen()}> `);
   process.stdin.on('data', (d) => { if (String(d) === '\x03') process.exit(0); }); process.stdout.on('resize', draw); setInterval(draw, 1000); draw();
 }
 else if (cmd !== 'attach' || job !== forced) process.exit(2);

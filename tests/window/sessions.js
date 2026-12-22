@@ -2,7 +2,8 @@
 // stand-in claude (tests/fake-claude-tui.js), with real mouse and key events (tests/window/real.js): where the keyboard
 // goes when a session's terminal opens, what its keys do, what is shown when the terminal ends, how the page lays out
 // beside the docked panel, and that a secret Claude Code's state quotes shows nowhere.
-// TEST_LAB_SESSIONS_CASE: all (the checks), quit (two terminals open, then quit; tests/window.js runs several at once).
+// TEST_LAB_SESSIONS_CASE: all (the checks), quit (two terminals open, then quit; tests/window.js runs several at once),
+// panel (tests/window/sessions-panel.js), pictures (the website's pictures, tests/window/pictures.js; only by name).
 const fs = require('node:fs'); const path = require('node:path');
 module.exports = (win, app) => {
   const R = require('./real.js')(win, { input: 'events' });
@@ -43,6 +44,8 @@ module.exports = (win, app) => {
         log(`z${process.env.TEST_LAB_QUIT_N} quit with two terminals attached:`, JSON.stringify(await js('({ session: sterm.attached, coordinator: con.attached })')));
         app.quit(); return;
       }
+      // not a check: the website's pictures, made from the app as it is (tests/window/pictures.js)
+      if (which === 'pictures') { await require('./pictures.js')({ R: { ...R, win }, log, until, jobsDir, jobOf, ticket, setProject, start, attached, toList, pid }); R.done(); app.quit(); return; }
       if (which === 'panel') { await require('./sessions-panel.js')({ R, log, check, until, shot, jobsDir, calls, typed, jobOf, ticket, setProject, start, stopAll, state, attached, toList, pid, win }); check(!R.opened.length, `something was opened outside the window: ${JSON.stringify(R.opened)}`); R.done(); app.quit(); return; }
       await size(1480);
       // a1 the coordinator's files are in its folder before it is started, with where every ticket stands: it can

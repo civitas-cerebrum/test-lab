@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const KINDS = [
-  { id: 'needs-you', label: 'A run is waiting for your answer', hint: 'after a minute without an answer' },
+  { id: 'needs-you', label: 'A run or the coordinator needs your answer', hint: 'after a minute without an answer' },
   { id: 'approval', label: 'A draft is ready for your approval', hint: 'a run finished, or the coordinator proposed a bug' },
   { id: 'unfinished', label: "A run didn't finish", hint: 'it failed or Test Lab was closed while it ran' },
   { id: 'post-failed', label: 'Posting to Jira or GitHub failed', hint: 'the draft waits again' },

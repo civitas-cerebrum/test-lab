@@ -163,8 +163,8 @@ function health({ model, coordinator, events = [], running = null, now = Date.no
   const quietMin = at ? Math.round((now - Date.parse(at)) / 60e3) : null;
   const ask = pendingQuestion(events);
   if (/^(stopped|failed|exited|dead)$/.test(state ?? '')) return { status: 'down', label: state, reason: `The coordinator session is ${state}.`, detail, at };
-  if (ask) return { status: 'needs-you', label: 'waiting for you', reason: 'The loop asked a question and is waiting for the answer.', questions: ask.questions, detail, at: ask.at ?? at };
-  if (state === 'blocked' || coordinator.needs) return { status: 'needs-you', label: 'waiting for you', reason: clip(coordinator.needs || (last?.state === 'blocked' && detail) || live?.waitingFor || 'The session says it is blocked.', 600), text: last?.state === 'blocked' ? clip(last?.text, 1500) : '', detail, at };
+  if (ask) return { status: 'needs-you', label: 'needs your answer', reason: 'The loop asked a question and is waiting for the answer.', questions: ask.questions, detail, at: ask.at ?? at };
+  if (state === 'blocked' || coordinator.needs) return { status: 'needs-you', label: 'needs your answer', reason: clip(coordinator.needs || (last?.state === 'blocked' && detail) || live?.waitingFor || 'The session says it is blocked.', 600), text: last?.state === 'blocked' ? clip(last?.text, 1500) : '', detail, at };
   const pollMin = model.loop?.lastPoll ? Math.round((now - Date.parse(model.loop.lastPoll)) / 60e3) : null;
   // ready: up and waiting for the person; no watcher is expected, so its absence is not a warning
   if (!coordinator.watching && mode !== 'watching') return { status: 'ready', mode: 'ready', label: state === 'working' ? 'ready · working' : 'ready', reason: 'The coordinator is up and waiting for you in the console. It picks up no Jira ticket by itself: auto pick-up, in the header of a project, has its tickets tested.', detail, at };

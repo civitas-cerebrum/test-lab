@@ -366,7 +366,7 @@ function builderStep() {
     ${reviewWarnings(b).map((w) => `<div class="s-warn">${esc(w)}</div>`).join('')}
     ${b.problems ? `<div class="g fail s-msg s-problems" role="alert">${b.problems.map(esc).join('<br>')}</div>` : ''}
     ${coordinatorSetup()}
-    <p class="dim">Auto pick-up starts switched off. Switch it on in the header when you want every matching ticket tested by itself, or run a single ticket first.</p>`;
+    <p class="dim">Auto pick-up starts switched off. Run a single ticket first; then switch it on in the header when you want every matching ticket tested by itself. Every run is a Claude Code session of its own and uses your Claude plan or API key.</p>`;
 }
 // The QA coordinator runs in the folder that holds the projects; Claude Code must trust it. Asked only when it does not.
 // On Projects (home), above everything: what the coordinator needs from the owner, with the button that does it
@@ -729,7 +729,7 @@ function bugsHtml(t, bugs) {
     const id = `bug:${t.key}:${b.key ?? b.id ?? normTitle(b.title)}`;
     const files = bugFiles(t, b); const media = files.filter((f) => f.path && (f.kind === 'image' || f.kind === 'video')); const rest = files.filter((f) => !media.includes(f));
     if (studio.kept[id]) { mediaList(`s-bug:${i}`, media); mediaList(`s-bug-rest:${i}`, rest); }
-    const origin = [b.run ? `found by the run as ${b.id ?? b.run.id}${b.run.renumberedFrom ? ` (first recorded as ${b.run.renumberedFrom})` : ''}` : b.id ? `the run's ${b.id}` : null, foundOnText(t, b.run?.build?.foundOn), b.state === 'in the comment' ? 'reported in the comment' : null, b.by === 'assistant' ? 'proposed by the ticket assistant' : null].filter(Boolean).join(' · ');
+    const origin = [b.run ? `found by the run as ${b.id ?? b.run.id}${b.run.renumberedFrom ? ` (first recorded as ${b.run.renumberedFrom})` : ''}` : b.id ? `the run's ${b.id}` : null, foundOnText(t, b.run?.build?.foundOn), b.state === 'in the comment' ? 'reported in the comment' : null, b.by === 'assistant' ? 'proposed by the coordinator' : null].filter(Boolean).join(' · ');
     const inner = studio.kept[id] ? `<div class="s-bug-body">${b.body ? `<div class="pre">${esc(b.body)}</div>` : '<div class="faint">No description was recorded.</div>'}
         ${media.length ? `<div class="egrid s-atts">${media.map((f, j) => `<div class="etile" data-bugfile="${esc(f.name)}">${tile(`s-bug:${i}`, j, f)}</div>`).join('')}</div>` : ''}
         ${rest.length ? `<div class="flist">${rest.map((f, j) => (f.path ? `<div class="erow" data-bugfile="${esc(f.name)}">${fileRow(`s-bug-rest:${i}`, j, f)}</div>` : `<div class="frow faint" data-bugfile="${esc(f.name)}"><span class="g">∅</span><span class="nm" title="${esc(f.name)}">${esc(f.name)} (no longer on disk)</span><span></span><span></span></div>`)).join('')}</div>` : ''}

@@ -97,6 +97,7 @@ function electronBin() {
   const coEnv = (name, o) => ({ TEST_LAB_CLAUDE_CONFIG: allTrusted, TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_LETS_CODE_BIN: standIn('fake-lets-code.js'), TEST_LAB_LETS_CODE_LOG: path.join(T, `lets-code-${name}.log`), TEST_LAB_WORKSPACE: repo, TEST_LAB_HEALTH_MS: '700', TEST_LAB_CLAUDE_LOG: path.join(T, `claude-${name}.log`), TEST_LAB_COORD_CASE: name, ...o });
   Object.assign(extra, {
     // a newcomer's whole path, with the stand-in claude and no coordinator kept running (that has its own steps)
+    'pictures-setup': coEnv('pictures-setup', { TEST_LAB_SESSIONS_HOME: coHome('pictures-setup'), TEST_LAB_USERDATA: coData('pictures-setup', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
     usability: coEnv('usability', { TEST_LAB_SESSIONS_HOME: coHome('usability'), TEST_LAB_USERDATA: coData('usability', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
     clicks: coEnv('clicks', { TEST_LAB_SESSIONS_HOME: coHome('clicks'), TEST_LAB_USERDATA: coData('clicks', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
     coordinator: coEnv('start', { TEST_LAB_SESSIONS_HOME: coHome('start') }),
@@ -120,14 +121,15 @@ function electronBin() {
   const only = process.argv.slice(2); // e.g. node tests/window.js console
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if ((only.includes('coordinator') || only.includes('coordinator-project') || only.includes('coordinator-attached')) && !only.includes('studio')) only.unshift('studio');
-  if (['search', 'jql', 'settings', 'console', 'posted', 'sessions', 'sessions-quit', 'sessions-panel'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
-  const STEPS = ['studio', 'search', 'jql', 'setup', 'usability', 'clicks', 'settings', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'instance', 'sessions', 'sessions-quit', 'sessions-panel'];
+  if (['search', 'jql', 'settings', 'console', 'posted', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
+  const STEPS = ['studio', 'search', 'jql', 'setup', 'usability', 'clicks', 'settings', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
   // a misspelt step would run nothing and still say that all checks passed
   { const unknown = only.filter((x) => !STEPS.includes(x)); if (unknown.length) { console.error(`Unknown step: ${unknown.join(', ')}. Steps: ${STEPS.join(', ')}`); process.exit(2); } }
   // --use-mock-keychain: a test launch never asks the real macOS keychain (a fresh install's bundle has no access to it,
   // and a hidden window can never answer its prompt); safeStorage still encrypts, with a test key
-  for (const step of STEPS.filter((x) => !only.length || only.includes(x))) {
-    const harness = step.startsWith('coordinator') ? 'coordinator' : step.startsWith('sessions') ? 'sessions' : step;
+  // "pictures" and "pictures-setup" are no checks: they make the website's pictures, and run only when named
+  for (const step of STEPS.filter((x) => (only.length ? only.includes(x) : !x.startsWith('pictures')))) {
+    const harness = step.startsWith('coordinator') ? 'coordinator' : step.startsWith('sessions') || step === 'pictures' ? 'sessions' : step;
     // on Windows a window never shown gets no wheel input: the studio step (wheel checks 8r, 8t) shows it, without focus
     // so do the real mouse events of the clicks step
     if (process.platform === 'win32' && ['studio', 'clicks'].includes(step)) extra[step] = { ...(extra[step] ?? {}), TEST_LAB_SHOW_WINDOW: '1' };
@@ -151,11 +153,11 @@ function electronBin() {
     // this project watches Jira itself: no QA pipeline in its checkout (an earlier step may have left the folder)
     // the Sessions page with a coordinator beside it, driven with real mouse and key events: a copy of the studio step's
     // project, its own sessions folder, the coordinator's panel open by default as on a first launch, short waits
-    if (step.startsWith('sessions')) {
+    if (step.startsWith('sessions') || step === 'pictures') {
       const to = path.join(T, `userdata-${step}`); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
       if (!fs.existsSync(path.join(to, 'projects'))) { console.log(`— ${step}\n[h] FAILED the studio step left no project to copy (see the studio step above)`); failed = true; continue; }
       fs.rmSync(path.join(repo, '.achilles', 'pipeline'), { recursive: true, force: true });
-      extra[step] = coEnv(step, { TEST_LAB_TUI_COORD: '1', TEST_LAB_SESSIONS_CASE: step === 'sessions' ? 'all' : step === 'sessions-panel' ? 'panel' : 'quit', TEST_LAB_SESSIONS_HOME: coHome(step), TEST_LAB_USERDATA: to, TEST_LAB_PANEL_DEFAULT: '1', TEST_LAB_NEED_DELAY_MS: '1500', TEST_LAB_TUI_KEYS: path.join(T, `tui-keys-${step}.log`) });
+      extra[step] = coEnv(step, { TEST_LAB_TUI_COORD: '1', TEST_LAB_SESSIONS_CASE: step === 'sessions' ? 'all' : step === 'sessions-panel' ? 'panel' : step === 'pictures' ? 'pictures' : 'quit', TEST_LAB_SESSIONS_HOME: coHome(step), TEST_LAB_USERDATA: to, TEST_LAB_PANEL_DEFAULT: '1', TEST_LAB_NEED_DELAY_MS: '1500', TEST_LAB_TUI_KEYS: path.join(T, `tui-keys-${step}.log`) });
     }
     if (step === 'coordinator-project') fs.rmSync(path.join(repo, '.achilles', 'pipeline'), { recursive: true, force: true });
     if (step === 'coordinator-project') { const to = path.join(T, 'userdata-project'); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
@@ -164,13 +166,13 @@ function electronBin() {
       for (const pid of fs.readdirSync(path.join(to, 'projects'))) { const f = path.join(to, 'projects', pid, 'state.json'); try { fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), on: true })); } catch { /* no state */ } } }
     // these build a project of their own and expect the tickets as they are at first: a step before them may have posted
     // SHOP-101 and moved it out of the pickup, so each gets a Jira of its own
-    const own = ['setup', 'usability', 'clicks'].includes(step) ? await require('./jira-stub.js')() : null;
+    const own = ['setup', 'usability', 'clicks', 'pictures-setup'].includes(step) ? await require('./jira-stub.js')() : null;
     const launch = (more = {}) => new Promise((resolve) => {
       const child = require('node:child_process').spawn(electron, ['--use-mock-keychain', root], { env: { ...process.env, T, TEST_LAB_CONFIG: path.join(T, 'no-config', 'config.json'), TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: (own ?? jira).url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${harness}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: tuiBin, TEST_LAB_SESSIONS_HOME: emptyHome,
         // every launch runs against the stand-in claude, never the real one: a ticket's run is a session of the stand-in,
         // looked at often and moving fast; only the coordinator steps let Test Lab start a coordinator by itself
         TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_CLAUDE_CONFIG: allTrusted, TEST_LAB_CLAUDE_LOG: path.join(T, `claude-${step}.log`), TEST_LAB_LETS_CODE_BIN: standIn('fake-lets-code.js'), TEST_LAB_LETS_CODE_LOG: path.join(T, `lets-code-${step}.log`),
-        TEST_LAB_SESSION_POLL_MS: '250', TEST_LAB_FAKE_STEP_MS: '250', TEST_LAB_PANEL_DEFAULT: '0', ...(step.startsWith('coordinator') || step.startsWith('sessions') ? {} : { TEST_LAB_AUTO_COORDINATOR: '0' }), ...extra[step], ...more } });
+        TEST_LAB_SESSION_POLL_MS: '250', TEST_LAB_FAKE_STEP_MS: '250', TEST_LAB_PANEL_DEFAULT: '0', ...(step.startsWith('coordinator') || step.startsWith('sessions') || step === 'pictures' ? {} : { TEST_LAB_AUTO_COORDINATOR: '0' }), ...extra[step], ...more } });
       let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
       // an app that does not end cleanly (an abort while quitting, a crash) fails its step, whatever its checks said
       child.on('exit', (code, signal) => resolve(code === 0 ? out : `${out}\n[h] FAILED the app ended with ${signal ?? `code ${code}`}, not cleanly\n`));
