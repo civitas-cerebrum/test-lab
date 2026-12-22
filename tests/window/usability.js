@@ -80,6 +80,7 @@ module.exports = (win, app) => {
       const empty = await text('.s-pane .s-empty'); log('u5 nothing chosen:', empty); await shot('5-board'); check(/Pick a ticket on the left and press Run test/.test(empty) && /nothing reaches Jira until you approve/.test(empty), 'the empty pane gives no next step');
       await click('.s-ticket[data-key="SHOP-101"]'); await until(`!!document.querySelector('.s-text[open] .pre') && !/reading it/.test(document.querySelector('.s-text').innerText)`);
       log('u5b description:', await text('.s-text'), '| run:', await text('[data-runrow] .runctl')); await shot('5b-ticket'); check((await text('[data-runrow] .runctl')) === 'Run test' && (await text('.s-text .pre')).length > 5, 'the run button has no words, or the description is missing');
+      { const same = await js(`(async () => { delete studio.texts['SHOP-101']; renderStudio(); const box = document.querySelector('#s-find'); for (let i = 0; i < 50 && /reading it/.test(document.querySelector('.s-text').innerText); i++) await new Promise((r) => setTimeout(r, 40)); return box.isConnected && !/reading it/.test(document.querySelector('.s-text').innerText); })()`); check(same, 'the description arriving redraws the whole page'); }
       // 6 r goes to the run button and starts nothing; Enter on it does
       win.webContents.debugger.attach('1.3'); await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
       await js(`document.activeElement?.blur()`); await press('r'); await wait(500);

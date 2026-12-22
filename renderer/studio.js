@@ -724,11 +724,12 @@ function notPostedHtml(t) {
 // bugs the assistant proposed that were not filed: the ticket is back as it was, and they can still be opened again
 const shelvedHtml = (t) => (t.shelved && t.state !== 'awaiting-approval' && !['running', 'needs-you', 'posting'].includes(t.state) ? `<div class="dim s-shelved">${plural(t.shelved.defects.length, 'proposed bug was', 'proposed bugs were')} not filed. <button type="button" class="link-btn" data-s="reopen" data-what="bugs">Reopen</button></div>` : '');
 // What the ticket asks for, as written in Jira: open before the first run, folded once there is something to read
-async function fetchText(key) { const pid = studio.pid; (studio.texts ??= {})[key] = { busy: true }; const r = await S().ticketText(pid, key).catch(() => null); studio.texts[key] = r?.ok ? { text: r.text } : { error: r?.error ?? 'Jira did not answer.' }; if (studio.open && studio.sel === key && studio.pane === 'overview' && !studio.builder) renderStudio(); }
+async function fetchText(key) { const pid = studio.pid; (studio.texts ??= {})[key] = { busy: true }; const r = await S().ticketText(pid, key).catch(() => null); studio.texts[key] = r?.ok ? { text: r.text } : { error: r?.error ?? 'Jira did not answer.' }; const box = $('#studio .s-text .pre'); if (box && studio.sel === key) box.innerHTML = textBody(studio.texts[key]); } // only its own box: a redraw here would disturb whatever is being typed or pressed
+const textBody = (x) => (!x || x.busy ? '<span class="dim">reading it from Jira…</span>' : x.error ? `<span class="dim">${esc(x.error)}</span>` : esc(x.text.trim()) || '<span class="dim">The ticket has no description.</span>');
 function ticketTextHtml(t) {
   const x = studio.texts?.[t.key]; if (!x) fetchText(t.key);
   const id = `text:${t.key}`; const open = studio.kept[id] ?? !t.runs?.length;
-  return `<details class="s-text" data-keep="${esc(id)}"${open ? ' open' : ''}><summary>Description <span class="faint">from Jira</span></summary><div class="pre">${!x || x.busy ? '<span class="dim">reading it from Jira…</span>' : x.error ? `<span class="dim">${esc(x.error)}</span>` : esc(x.text.trim()) || '<span class="dim">The ticket has no description.</span>'}</div></details>`;
+  return `<details class="s-text" data-keep="${esc(id)}"${open ? ' open' : ''}><summary>Description <span class="faint">from Jira</span></summary><div class="pre">${textBody(x)}</div></details>`;
 }
 // "19h ago", "3d ago": the posted line's short age
 const agoShort = (iso) => { const m = (Date.now() - Date.parse(iso)) / 60e3; return !iso || Number.isNaN(m) ? '' : m < 1.5 ? 'just now' : m < 60 ? `${Math.round(m)}m ago` : m < 48 * 60 ? `${Math.floor(m / 60)}h ago` : `${Math.floor(m / 1440)}d ago`; };
