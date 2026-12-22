@@ -19,9 +19,16 @@ module.exports = (win, app) => {
       // (this harness has no project, so Projects shows the setup, where letters type: c is pressed on the board)
       await js(`closeStudio()`); await wait(200);
       await js(`(document.activeElement ?? document).dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true }))`); await until(`chat.open`); await until(`con.attached`, 8000);
-      await js(`document.activeElement?.blur(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`); await wait(300);
-      const escClosed = await js(`!chat.open`); log('10 c opens the console and attaches; Esc outside the terminal closes it:', escClosed);
-      if (!escClosed) throw new Error('Esc outside the terminal did not close the console');
+      // Esc outside the terminal: beside a docked panel it is the page's own and the panel stays; from inside the
+      // panel, and where the panel lies over the page (a narrow window), it closes the panel
+      const esc = (sel) => js(`(async () => { document.activeElement?.blur(); (${sel ? `document.querySelector(${JSON.stringify(sel)})` : 'document'}).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await new Promise((r) => setTimeout(r, 300)); return chat.open; })()`);
+      const docked = await js(`document.body.classList.contains('docked')`); const afterPage = await esc(null);
+      if (afterPage) await esc('#chat .c-head'); const escClosed = await js(`!chat.open`);
+      const [w0, h0] = win.getContentSize(); win.setContentSize(1000, h0); for (let i = 0; i < 40 && (await js('innerWidth')) !== 1000; i += 1) await wait(50); await js(`window.dispatchEvent(new Event('resize'))`);
+      await js('openChat()'); await until(`chat.open && !document.body.classList.contains('docked')`, 5000); const over = await esc(null);
+      win.setContentSize(w0, h0); for (let i = 0; i < 40 && (await js('innerWidth')) !== w0; i += 1) await wait(50); await js(`window.dispatchEvent(new Event('resize'))`); await wait(200);
+      log('10 c opens the console and attaches; Esc on the page beside a docked panel keeps it:', docked ? afterPage : 'not docked here', '| Esc inside the panel closes it:', escClosed, '| Esc with the panel over the page (1000 px) closes it:', !over);
+      if ((docked && !afterPage) || !escClosed || over) throw new Error(`Esc and the console: ${JSON.stringify({ docked, afterPage, escClosed, over })}`);
       await js(`openStudio()`); await js(`openChat()`); await until(`con.attached`, 8000); await wait(900);
       // 9p Projects is home and stays open behind the console: the console is on top of it, and a key typed in the
       // console reaches the session (Projects does not take the keyboard from it)
