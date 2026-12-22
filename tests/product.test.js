@@ -239,6 +239,8 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   // 7b a run that was going when Test Lab closed: the next start says so once (the Settings hint promises it)
   { const d7 = `${dir}/state7b`; fs.mkdirSync(path.join(d7, pid), { recursive: true });
     fs.writeFileSync(path.join(d7, pid, 'state.json'), JSON.stringify({ on: false, tickets: { 'SHOP-150': { key: 'SHOP-150', state: 'running', runs: [{ id: 'SHOP-150-r1' }] }, 'SHOP-151': { key: 'SHOP-151', state: 'needs-you', runs: [{ id: 'SHOP-151-r1' }] }, 'SHOP-152': { key: 'SHOP-152', state: 'posted', runs: [] } } }));
+    // (the setting for these says what they are: a run goes on while Test Lab is closed, so "closed while it ran" is not one of them)
+    { const k = require(`${APP}/src/notify.js`).KINDS.find((x) => x.id === 'unfinished'); assert(/failed/.test(k.hint) && /limit/.test(k.hint) && !/closed/.test(k.hint), `the notification setting for unfinished runs says: ${k.hint}`); }
     const told = []; mk({ dir: d7, notify: (n) => told.push(n) }).close();
     console.log('7b closed mid-run → next start tells:', told.map((n) => `${n.kind} ${n.title} → ${n.target?.screen}:${n.target?.key}`).join(' | '));
     assert.deepEqual(told.map((n) => [n.kind, n.target?.screen, n.target?.key]), [['unfinished', 'ticket', 'SHOP-150'], ['unfinished', 'ticket', 'SHOP-151']]);
