@@ -637,7 +637,7 @@ function playHtml(t, active, canRun, attrs = (act) => `data-s="${act}"`) {
   if (active) out = b('pause', 'Pause', 'pause') + b('stop', 'Stop', 'stop', 'danger');
   else if (t.state === 'paused') out = (canRun ? b('play', 'Resume', 'resume', 'primary') : '') + b('stop', 'Stop', 'stop', 'danger');
   else if (!canRun) out = '';
-  else if (FINISHED.includes(t.state)) out = b('play', 'Run again', 'again');
+  else if (FINISHED.includes(t.state)) out = attrs('x') === 'data-s="x"' ? `<button type="button" class="btn run-first" ${attrs('again')} aria-label="Run again" title="The same scenarios, on the latest build">${icon('play')}Run again</button>` : b('play', 'Run again', 'again');
   else if (DIDNT.includes(t.state)) out = (t.runs?.some((r) => r.sessionId) ? b('play', 'Continue where it stopped', 'resume', 'primary') : '') + b('replay', 'Start over', 'run');
   else out = first() + (t.state === 'removed' ? b('queue', 'Add to queue', 'enqueue') : '');
   return out ? `<span class="runctl" role="group" aria-label="Run controls">${out}</span>` : '';
@@ -784,9 +784,10 @@ function overviewHtml(t, active, canRun) {
   const extra = t.state === 'queued' && !t.runs?.length ? '<div class="dim">Not run yet.</div>'
     : active && !active.requests?.length ? '<div><span class="g run">●</span> Running <a data-s="pane" data-pane="activity">activity ›</a></div>' : '';
   const pin = pinHtml(t, active);
-  return `${runRowHtml(t, active, canRun)}${pin}${shelvedHtml(t)}${extra}${ticketTextHtml(t)}
+  const outcome = d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${window.DOMPurify.sanitize(window.marked.parse(outcomeText(d)), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></section>` : '';
+  return `${runRowHtml(t, active, canRun)}${pin}${shelvedHtml(t)}${extra}${outcome ? '' : ticketTextHtml(t)}
     ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}
-    ${d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${window.DOMPurify.sanitize(window.marked.parse(outcomeText(d)), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></section>` : ''}`;
+    ${outcome}${outcome ? ticketTextHtml(t) : ''}`; // what came of it first, then the ticket's own text
 }
 // A ticket in the loop's lanes that no project owns: the same ticket page, read-only (no runs, posts or assistant
 // here; those belong to a project). Esc or "back" returns to where it was opened from.
@@ -890,6 +891,8 @@ function confirmPostHtml(t, d) {
   return `<h3>Post to ${esc(t.key)}?</h3><div class="dim">These go to Jira exactly as shown (${shortSha(d.sha)}):</div>
     ${items.length ? `<ul>${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : `<div>Nothing is sent; ${esc(t.key)} is marked done.</div>`}${dropped ? `<div class="faint">Not filed: ${dropped} bug${dropped === 1 ? '' : 's'}</div>` : ''}`;
 }
+// the comment was cleared by hand: there is nothing to post with it, and that is said beside the button
+const emptied = (t) => t.draft?.text != null && !String(studio.commentEdits?.[editKey(t)] ?? t.draft.text).trim();
 function draftHtml(t, d) {
   const verdict = d.verdict === 'pass' ? '<span class="g pass">Passed.</span>' : d.verdict === 'fail' ? '<span class="g fail">Failed.</span>' : '<span class="g warn">Blocked.</span>';
   const nothing = d.text == null && !d.defects?.length && !d.move && !d.pr;
@@ -906,7 +909,7 @@ function draftHtml(t, d) {
     ${d.attachments?.length ? `<div class="s-part">Attachments · ${d.attachments.length}</div>${draftAttachments(d)}` : ''}
     ${d.move || d.moveOffered ? `<div class="s-part">Status</div><label class="s-chk s-move"><input type="checkbox" data-draft-move ${d.move ? 'checked' : ''}> <span>Move ${esc(t.key)} to <b>${esc(d.move ?? d.moveOffered)}</b></span></label>` : ''}
     ${d.pr ? `<div class="s-part">Pull request</div><div class="dim">${esc(d.pr.url)}</div><pre class="s-pre">${esc(d.pr.text)}</pre>` : ''}
-    <div class="frow2"><button class="btn primary" data-s="approve" ${studio.busy === 'approve' ? 'disabled' : ''}>${studio.busy === 'approve' ? 'posting…' : esc(postLabel(d))}</button><button class="btn" data-s="reject" title="Nothing is sent. The draft is kept and can be reopened.">Don't post</button></div></div>`;
+    <div class="frow2 s-postrow"><button class="btn primary" data-s="approve" ${studio.busy === 'approve' || emptied(t) ? 'disabled' : ''}>${studio.busy === 'approve' ? 'posting…' : emptied(t) ? 'Nothing to post yet' : esc(postLabel(d))}</button><span class="s-empty g warn" role="status" style="width:auto"${emptied(t) ? '' : ' hidden'}>The comment is empty. Write it, or <button type="button" class="link-btn" data-s="text-back">put the draft's text back</button>.</span><button class="btn" data-s="reject" title="Nothing is sent. The draft is kept and can be reopened.">Don't post</button></div></div>`;
 }
 // the search's words marked in a text
 function hl(text) {
@@ -951,7 +954,7 @@ function jiraBlock(title, r) {
 function findbarHtml(p) {
   const q = studio.q ?? '';
   const chip = (i, name, title = '') => { const on = String(studio.filter ?? '') === String(i); return `<button data-s="filter" data-i="${esc(i)}" aria-pressed="${on}"${title ? ` title="${esc(title)}"` : ''}>${esc(name)}</button>`; };
-  return `<div id="s-findbar" role="search"><label class="qbox">${icon('search')}<input id="s-find" type="text" autocomplete="off" spellcheck="false" placeholder="Find a ticket: key, number or words" aria-label="Find a ticket by key, number or words. Enter searches Jira." value="${esc(q)}">${q ? '<button type="button" class="clear" data-s="find-clear" aria-label="Clear search" title="Clear search">×</button>' : '<kbd aria-hidden="true">/</kbd>'}</label>
+  return `<div id="s-findbar" role="search"><label class="qbox">${icon('search')}<input id="s-find" type="text" autocomplete="off" spellcheck="false" placeholder="Key, number or words" aria-label="Find a ticket by key, number or words. Enter searches Jira." value="${esc(q)}">${q ? '<button type="button" class="clear" data-s="find-clear" aria-label="Clear search" title="Clear search">×</button>' : '<kbd aria-hidden="true">/</kbd>'}</label>
     <div class="chips" role="group" aria-label="Show">${chip('', 'queue')}${chip('sprint', 'sprint', `Every ticket in ${p.jira.projectKey}'s open sprint`)}${(p.filters ?? []).map((f, i) => chip(i, f.name, f.jql)).join('')}<button class="add" data-s="add-filter-chip" title="Saved filters live in Settings">+ filter</button></div></div>`;
 }
 function boardHtml() {
@@ -1020,7 +1023,7 @@ document.addEventListener('input', (e) => {
   // a defect being edited: kept until approval, so a redraw (a live run updates the view) does not lose it
   const di = e.target?.dataset?.defectSummary ?? e.target?.dataset?.defectBody;
   if (di != null && e.target.closest('#studio')) { const t = studio.status?.tickets.find((x) => x.key === studio.sel); const x = t?.draft?.defects?.[Number(di)]; if (x) { const k = `${t.key}:${di}`; const was = studio.defectEdits[k] ?? { summary: x.summary, body: x.body }; studio.defectEdits[k] = { ...was, [e.target.dataset.defectSummary != null ? 'summary' : 'body']: e.target.value }; } }
-  if (e.target?.dataset?.draft != null && e.target.closest('#studio')) { const t = ticket(); if (t?.draft) (studio.commentEdits ??= {})[editKey(t)] = e.target.value; }
+  if (e.target?.dataset?.draft != null && e.target.closest('#studio')) { const t = ticket(); if (t?.draft) { (studio.commentEdits ??= {})[editKey(t)] = e.target.value; const none = emptied(t); const b = $('#studio [data-s=approve]'); if (b && !studio.busy) { b.disabled = none; b.textContent = none ? 'Nothing to post yet' : postLabel(t.draft); } const say = $('#studio .s-empty'); if (say) say.hidden = !none; } } // in place: no redraw while typing
   const path = e.target.dataset?.b;
   if (path && studio.builder && quickSetup() && /^jira\./.test(path) && studio.builder.jira.error) { studio.builder.jira.error = null; $('#studio .s-jiraerr')?.remove(); }
   if (path && studio.builder) { if (studio.note) { studio.note = null; $('#studio .s-navnote')?.remove(); } setPath(studio.builder, path, e.target.value); if (path === 'repo') studio.builder.repoInfo = null; if (/^jira\.(site|email)$/.test(path)) { const j = studio.builder.jira; const had = j.me; j.me = null; studio.builder.disc = null; if (had && quickSetup()) renderStudio(); } } // another site or person: "Signed in as …" and "continue" go at once
@@ -1216,6 +1219,7 @@ document.addEventListener('click', async (e) => {
   }
   // "don't post" keeps the draft, with what was typed into it (an edit that cannot be saved, such as an emptied comment, stops here)
   if (a === 'reject') return act('reject', async () => { const kept = await saveTyped(t); return kept.ok ? S().reject(pid, t.key) : kept; });
+  if (a === 'text-back') { if (studio.commentEdits) delete studio.commentEdits[editKey(t)]; const box = $('#studio [data-draft]'); if (box) box.value = t.draft.text; renderStudio(); return $('#studio [data-draft]')?.focus(); }
   if (a === 'reopen') return act('reopen', () => S().reopen(pid, t.key, btn.dataset.what));
   if (a === 'drop-defect') { const gone = Number(btn.dataset.i); shiftEdits(t.key, [gone]); return act('drop', () => S().dropDefect(pid, t.key, gone)); }
   if (a === 'restore-defect') return act('drop', () => S().restoreDefect(pid, t.key, Number(btn.dataset.j)));

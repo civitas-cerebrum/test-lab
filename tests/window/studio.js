@@ -41,7 +41,7 @@ module.exports = (win, app, getProduct = () => null) => {
   const controls = async (want, where, at = '#studio [data-runrow] .runctl') => {
     const c = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('${at} button')].map((b) => { const r = b.getBoundingClientRect(); return { label: b.getAttribute('aria-label'), title: b.title, text: b.innerText.trim(), svg: !!b.querySelector('svg[aria-hidden="true"]'), w: Math.round(r.width), h: Math.round(r.height) }; }))`));
     log(`2 run controls ${where}:`, c.map((x) => `${x.label} ${x.w}x${x.h}`).join(', '));
-    if (c.map((x) => x.label).join() !== want.join() || c.some((x) => x.label !== x.title || x.text || !x.svg || x.w < 28 || x.h < 28)) throw new Error(`run controls ${where} should be ${want.join(', ')}, icon-only and at least 28px: ${JSON.stringify(c)}`);
+    if (c.map((x) => x.label).join() !== want.join() || c.some((x) => (x.label === 'Run again' ? x.text !== 'Run again' : x.label !== x.title || x.text) || !x.svg || x.w < 28 || x.h < 28)) throw new Error(`run controls ${where} should be ${want.join(', ')}, icon-only (Run again has its words) and at least 28px: ${JSON.stringify(c)}`);
     if (c.length) {
       const ring = await keyRing(`${at} button`);
       if (!ring.focused || !ring.visible || !ring.ring) throw new Error(`no visible focus ring on the run controls ${where}: ${JSON.stringify(ring)}`);
