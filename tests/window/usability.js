@@ -25,7 +25,8 @@ module.exports = (win, app) => {
   let done = false; app.on('will-quit', () => { if (!done) log('FAILED Test Lab quit before the checks were through'); });
   win.webContents.once('did-finish-load', async () => {
     try {
-      await wait(1000); await until(`studio.open && !!studio.builder && /ready/.test(document.querySelector('#s-ready')?.innerText ?? '')`);
+      await wait(1000); { const t = Date.now(); // starting Claude Code, Node.js, npm and git takes a while on a busy computer
+        await until(`studio.open && !!studio.builder && /ready/.test(document.querySelector('#s-ready')?.innerText ?? '')`, 40000).catch(async (err) => { throw new Error(`${err.message} | on screen: ${await js(`document.querySelector('#s-ready')?.innerText ?? document.body.innerText.slice(0, 200)`)}`); }); if (Date.now() - t > 7000) log('(slow start: ready after', Math.round((Date.now() - t) / 1000), 's)'); }
       // 1 what the app needs is said before anything is typed, with one thing to do when it is missing
       log('u1 first screen:', await text('#s-ready')); await shot('1-connect');
       const why = {};

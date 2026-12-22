@@ -12,7 +12,8 @@ module.exports = (win, app) => {
   win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
   win.webContents.once('did-finish-load', async () => {
     try {
-      await h.start(); await wait(900); await until(`!!studio.builder && /ready/.test(document.querySelector('#s-ready')?.innerText ?? '')`);
+      await h.start(); await wait(900); { const t = Date.now(); // starting Claude Code, Node.js, npm and git takes a while on a busy computer
+        await until(`!!studio.builder && /ready/.test(document.querySelector('#s-ready')?.innerText ?? '')`, 40000).catch(async (err) => { throw new Error(`${err.message} | on screen: ${await js(`document.querySelector('#s-ready')?.innerText ?? document.body.innerText.slice(0, 200)`)}`); }); if (Date.now() - t > 7000) log('(slow start: ready after', Math.round((Date.now() - t) / 1000), 's)'); }
       check(await focus() === 'jira.site', `the setup does not start in the Site box but at: ${await focus()}`);
       // k0 a link to the outside is recorded under the checks, never opened (the openers are sealed here as well)
       await click('.s-step a[data-href*="id.atlassian.com"]'); await js(`window.lab.reveal?.('/nope')`); const opened = global.testLabOpened ?? [];
