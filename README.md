@@ -51,7 +51,7 @@ SHOP-101  Checkout with a saved card                      ready for approval
 
 Two things in one window:
 
-- **Projects (the product mode).** Press `p` (or **◆ projects**). This part needs nothing else installed: it brings its own agent engine and the Achilles testing method, talks to Jira itself, and keeps its own state. It watches a Jira project, runs one ticket at a time through Claude and Achilles, and holds everything it wants to post behind your approval. On a computer with no project yet, it opens by itself.
+- **Projects (the product mode).** Press `p` (or **◆ projects**). It brings the Achilles testing method, talks to Jira itself, and keeps its own state; the testing runs in Claude Code (2.1 or newer, signed in or with an API key). With **auto pick-up** on, it tests every ticket that matches the project's filter, one at a time, each in a Claude Code background session of its own, and holds everything it wants to post behind your approval (or posts by itself, if you chose that when you switched auto pick-up on). **Sessions** (`s`) lists those sessions; each one opens as its own terminal, where you answer it or talk to it. On a computer with no project yet, it opens by itself.
 - **The loop views.** A ticket list with lanes, a ticket detail with scenarios, evidence, bugs, documents and posts, and a QA loop panel. They were built to follow an existing QA loop that runs in a Claude Code terminal and show what is in progress, queued and done. With no loop attached they read the active project's folder, so a ticket whose run left files under `.achilles/` or `docs/evidence/` can be opened here; the board's "scenarios and evidence" button does that.
 
 Runs go through Claude Code on your computer (your Claude Code sign-in) or an Anthropic API key.
@@ -196,13 +196,9 @@ Lanes are the pipeline's stages: 0 Pre-work, 1 Draft PR, 3-pr Fix on PR, 2 Trunk
 
 ### The QA loop panel
 
-`✦ chat` (or `c`) opens the loop panel. It has the tickets in flight on top and three tabs: assistant, activity and console. Its width, in-flight area and banner can be resized by dragging (remembered; double-click resets).
+`✦ chat` (or `c`) opens the loop panel: the tickets in flight on top and, under them, the coordinator's console. Its width, in-flight area and banner can be resized by dragging (remembered; double-click resets).
 
 **In flight** is read from disk, with no model involved: the coordinator session and what it says it is doing, and for every ticket in progress the workflow, the stage in hand, the plan with a mark per stage, the expert it is delegated to (inspector, author, reviewer, reproducer, doc-writer) with its task, and what the orchestrator will do next. The plan is the orchestrator's own free text (`resume.json`); a stage is tied to a verify-change step when its name starts with the step id (`7a`, `8b/8c`). Otherwise Test Lab shows the closest step with a `≈`, as a reading of the name.
-
-**The assistant** answers questions about the loop and helps a newcomer set up. It is a separate headless Claude Code session (`claude -p`) started with no tools, no MCP servers and no project settings, in an empty folder of its own. It gets a summary of what the window shows with each question and nothing else: it cannot read files, run anything, post to Jira or touch the loop, and it is told never to ask for secrets (it points to the Settings field instead). It uses your Claude Code sign-in, so each question is a request to Claude.
-
-**Send as a note** hands what you typed to the running coordinator session through `lets-code message`, after a confirmation. The session receives it as information at its next step, not as an instruction: it may act on it and it may not answer. To instruct the loop or answer it, use the console.
 
 **Running the loop without a terminal.**
 
@@ -228,16 +224,20 @@ Lanes are the pipeline's stages: 0 Pre-work, 1 Draft PR, 3-pr Fix on PR, 2 Trunk
   - open pull requests only after a live test, and never merge one;
   - install a tested Test Lab update only when you say go, and never restart Test Lab while one of its project runs is in progress.
 
-  It never writes to Jira or GitHub itself. It proposes bugs by writing them to `coordination/proposals/` in Test Lab's data folder, and Test Lab puts each one in its ticket's approval queue. This needs the ticket assistant's propose-bugs change; without it, the proposal is answered with why. The status reads `● coordinator ready`, not a warning.
+  It never writes to Jira or GitHub itself. It proposes bugs by writing them to `coordination/proposals/` in Test Lab's data folder, and Test Lab puts each one in its ticket's approval queue. The answer to each proposal is written next to it. The status reads `● coordinator ready`, not a warning.
 - **Watching**: switch **ticket watcher** on in the console header, or ask the coordinator in the console. The coordinator then also runs the project's ticket watcher ("start the QA pipeline") and works the tickets it hands over. Claude Code cannot give a running session a new prompt, so switching stops the coordinator and continues the same conversation with the other mode's prompt. Switching is refused while the coordinator holds a ticket, so a ticket in flight is not interrupted.
 - **Off switch**: **keep running** in the console header. With it off, Test Lab starts the coordinator only when you press start. Stopping the coordinator from Test Lab also counts: it stays stopped until you start it again (or switch keep running off and on), and the status says `○ coordinator stopped`.
 - **No double work.** A project run (the Projects view) does not start on a ticket the coordinator holds, meaning the QA pipeline's claim in `.achilles/pipeline/current.json`, or a ticket the coordinator lists as its own in `coordination/held-by-coordinator.json` (it is told to keep that list). "Run" says which coordinator holds it, and the queue skips it with that reason. The other way round, Test Lab writes the tickets its project runs hold to `coordination/held-by-projects.json` in its data folder, and the coordinator is told to read that file before it claims or tests any ticket. That direction is an instruction to the coordinator, not a lock.
 
-**Ticket assistant and console coordinator.** The ticket assistant discusses one ticket, and the console coordinator does anything with you. When you ask the ticket assistant to do something it cannot do itself (re-run a stage, re-caption evidence, change conventions, file something), it writes a request for the coordinator. Test Lab shows that request as a card under the reply: the request, your own message (attached by Test Lab, not by the model), and **send to coordinator**, **edit** and **cancel**.
+**The coordinator and the runs.** Every ticket run is a Claude Code background session of its own, running the Achilles orchestrator. The coordinator is where you ask how the testing is going; it drives the loop through files in its `coordination/` folder and never through a run's session:
 
-- Nothing is sent until you click send. The assistant reads ticket and evidence text that others wrote, so the click is what makes the request yours, and text in a reply that only looks like a card has no buttons.
-- The click writes the request to `coordination/requests/<id>.json` and sends it to a running coordinator through `lets-code message`. A coordinator that is not running is started or continued with the request in its prompt. If you switched the coordinator off, the card offers **start the coordinator** instead.
-- The coordinator checks the request file before it acts and writes its progress next to it (`<id>.status.json`). The card follows that progress (sent, working, done) and links to the console.
+- `sessions.json`: written by Test Lab. For every project: whether auto pick-up is on, whether results are posted by themselves or wait for your approval, and each ticket's state, verdict and what its session needs. No session ids and no secrets.
+- `events/<n>-<kind>-<TICKET>.json`: one numbered file per thing worth telling you (a run needs you, a draft is ready, a run stopped before a result, results were posted). The coordinator waits for them with `node wait-events.js <after> <seconds>` and tells you in the console. The newest 200 are kept.
+- `run-requests/<TICKET>-<name>.json` with `{"ticket":"SHOP-101","action":"run"}` (or `"rerun"`): Test Lab starts that run in a session of its own, or queues it, and writes the outcome next to it as `<name>.result.json`.
+- A run that needs you is answered by you, in **Sessions**: that session's own terminal. The coordinator does not attach to, message, stop or resume a run's session, and it cannot change the auto pick-up switch or a project's posting setting.
+
+**What a run's session may do.** It is started with `--permission-mode` from the project's autonomy (supervised: `manual`; default: `auto`; autonomous: `acceptEdits` with allow rules; never bypass), with a settings file of its own and a guard that runs before each tool call: reading and writing stay inside the project's folders, `git push`, package publishing and Jira or GitHub writes are refused, and the project's accounts reach its commands only through the session's environment. A spending limit applies as an **estimate** from the session's transcript (with an API key the limit is at most $100 per run); over it the session is stopped and can be continued. A run is stopped after 3 hours of work. Sessions keep running when Test Lab quits and are picked up again at its next start; a finished session is stopped when its verdict is read, and **Continue to talk to it** reopens it.
+
 
 Where it is kept: `coordinator-settings.json` in Test Lab's data folder (`keepRunning`, `watcher` (ready or watching), `stoppedByUser`, optional `folder`), next to `coordinator.json` (which session is the coordinator) and the `coordination/` folder (held tickets, proposals, relayed requests).
 
@@ -251,7 +251,7 @@ Where it is kept: `coordinator-settings.json` in Test Lab's data folder (`keepRu
 
 ## Notifications
 
-Test Lab tells you, once per event, when a run has waited a minute for your answer, a draft (or a bug the assistant proposed) is ready for your approval, a run did not finish, posting to Jira or GitHub failed, the QA coordinator stopped or needs your OK, and when Achilles was updated. Clicking a notification opens that ticket in Projects, or the console for the coordinator. Each kind can be switched off in Settings → Notifications (all are on by default; kept in `notifications.json` in Test Lab's data folder).
+Test Lab tells you, once per event, when a run has waited a minute for your answer, a draft (or a bug the coordinator proposed) is ready for your approval, a run did not finish, posting to Jira or GitHub failed, the QA coordinator stopped or needs your OK, and when Achilles was updated. Clicking a notification opens that ticket in Projects, the session of a run that needs you, or the console for the coordinator. Each kind can be switched off in Settings → Notifications (all are on by default; kept in `notifications.json` in Test Lab's data folder).
 
 macOS decides whether an app may notify and does not tell the app. "send a test notification" in Settings shows what macOS did with one: taken (if you still saw nothing, notifications for Test Lab are off or a Focus mode is on), refused, or no answer. "open System Settings → Notifications → Test Lab" opens that pane.
 
@@ -282,7 +282,7 @@ On a machine with no pipeline settings file, a six-step **Getting started** wiza
 npm install          # on macOS also renames the dev Electron bundle to "Test Lab.app", so the Dock and menu bar say Test Lab
 npm start            # run the app
 npm test             # product tests (node tests/product.test.js)
-npm run test:window  # drives the real window against a stand-in Jira and the scripted engine
+npm run test:window  # drives the real window against a stand-in Jira and a stand-in Claude Code (`tests/fake-claude-tui.js`)
 npm run index        # what the loop reader sees, without the window
 ```
 
@@ -307,7 +307,7 @@ Only the macOS build has been run. The macOS app is ad-hoc signed, not signed wi
 | Variable | Effect |
 |---|---|
 | `TEST_LAB_USERDATA` | Use this folder as the app's data folder (unpackaged only). Only one Test Lab runs per data folder: a second launch brings the first one's window to the front and quits. A launch that sets any other `TEST_LAB_` test variable without this one does not start (exit code 3), and neither does the window checks' copy of the app, so a test run never works on your own data. |
-| `TEST_LAB_ENGINE=fake` | A scripted engine: the same events and requests as a real run, no model and no cost (unpackaged only). |
+| `TEST_LAB_SESSION_POLL_MS` | How often run sessions are looked at, in ms (unpackaged only; the window checks use 250). |
 | `TEST_LAB_JIRA_BASE` | Send Jira requests to this base URL, for example `tests/jira-stub.js` (unpackaged only). |
 | `TEST_LAB_GITHUB_BASE` | Send pull-request comments to this GitHub API base. |
 | `TEST_LAB_NPM_REGISTRY` | Ask this registry for Achilles updates (unpackaged only). |
