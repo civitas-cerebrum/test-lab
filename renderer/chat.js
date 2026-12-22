@@ -156,7 +156,7 @@ function renderPill() {
   if (pill) {
     const h = chat.health; const w = coordWord(h);
     // the coordinator's pill: running / needs you / stopped; no coordinator session, no pill (the status line says the rest)
-    const was = pill.hidden; pill.hidden = !w; if (w) { pill.className = `pill ${w[0]}`; { const cut = w[1].indexOf('coordinator') + 'coordinator'.length; const more = document.createElement('span'); more.className = 'xtra'; more.textContent = w[1].slice(cut); pill.replaceChildren(w[1].slice(0, cut), more); } pill.title = needsLine(ownOf(h)) || (h.reason ?? ''); }
+    const was = pill.hidden; pill.hidden = !w; if (w) { pill.className = `pill ${w[0]}`; { const cut = w[1].indexOf('coordinator') + 'coordinator'.length; const all = document.createElement('span'); const more = document.createElement('span'); more.className = 'xtra'; more.textContent = w[1].slice(cut); all.append(w[1].slice(0, cut), more); pill.replaceChildren(all); /* one run of text, so the space between its words stays */ } pill.title = needsLine(ownOf(h)) || (h.reason ?? ''); }
     if (was !== pill.hidden && typeof renderStatus === 'function') { const st = $('#status'); if (st) st.dataset.html = ''; renderStatus(); } // the status line refits
   }
 }
@@ -191,8 +191,11 @@ function renderChat() {
   applyPanelWidth(el); layoutDock();
   const start = !stopped ? '' : `<div class="c-start">${ibtn('play', h.problem ? 'Try starting it again' : 'Start: continue its conversation', `data-chat="${h.problem ? 'retry' : 'start'}"`, 'primary big')}<div class="c-start-t"><div><b>${esc(co?.name ?? 'QA Loop')} is ${h.problem ? 'not running' : 'stopped'}</b> <span class="dim">· ${esc(h.problem ? h.problem.why : h.stoppedByUser ? 'you stopped it · its conversation is kept' : (h.reason ?? 'its conversation is kept'))}</span></div>${chat.startInfo?.command ? `<code>${esc(chat.startInfo.command)}</code>` : ''}</div></div>`;
   holdScroll(el, () => {
-  el.innerHTML = `<div class="c-head"><b>Coordinator</b>${w ? `<span class="pill ${w[0]}">${esc(w[1])}</span>` : ''}<span class="dim c-sub" title="${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}">${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}${modeText}</span><span class="grow"></span>
+  // the head's first row never wraps (a button on a row of its own made the head taller and moved the console): the
+  // state gives way first, cut with "…" and whole in its tooltip; the session's name has the second row
+  el.innerHTML = `<div class="c-head"><div class="c-row"><b>Coordinator</b>${w ? `<span class="pill ${w[0]}" title="${esc(w[1])}">${esc(w[1])}</span>` : ''}<span class="grow"></span>
       ${stopped ? '' : ibtn('popout', 'Open in its own window', 'data-chat="popout"')}${stopped ? '' : ibtn('restart', 'Restart coordinator', 'data-chat="restart"')}${stopped ? '' : ibtn('stop', 'Stop coordinator', 'data-chat="stop"', 'danger')}${ibtn('close', 'Close console (the session keeps running)', 'data-chat="close"')}</div>
+      <span class="dim c-sub" title="${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}">${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}${modeText}</span></div>
     <div class="c-edge" data-resize="width" title="Drag to resize the panel · double-click to reset"></div>
     ${needsLine(h) ? `<div class="c-needs" title="${esc(needsLine(h))}"><b class="k">The coordinator asks:</b> ${esc(needsLine(h))}</div>` : ''}${chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : ''}<div class="c-log con"></div>${start || `<div class="c-hint dim">Every key goes to the session, as in a terminal: Esc or Ctrl+C interrupts it, / opens its commands. Closing leaves it running.</div>`}`;
   });

@@ -83,6 +83,20 @@ module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, tic
     const head = await js(`(() => { const h = document.querySelector('#chat .c-head'); const b = h.querySelector('b'); const sub = h.querySelector('.c-sub'); const c = document.getElementById('chat').getBoundingClientRect(); const btns = [...h.querySelectorAll('button')].filter((x) => x.getClientRects().length);
       return { title: b.textContent, whole: b.scrollWidth <= b.clientWidth + 1, sub: sub.textContent, subShown: sub.getBoundingClientRect().width > 80, below: sub.getBoundingClientRect().top >= b.getBoundingClientRect().bottom - 2, buttonsIn: btns.every((x) => x.getBoundingClientRect().right <= c.right + 1 && x.getBoundingClientRect().left >= c.left), panel: Math.round(c.width) }; })()`); await shot('panel-head-narrow');
     log('p4 the panel head at its narrowest:', JSON.stringify(head));
+    // the same head at 1280 (docked, default width) and at 1100 (over the page), with its longest pill: the buttons stay
+    // on the title's row, and the console starts right under the head (no empty band above its first line)
+    const at = {};
+    for (const w of [1280, 1100]) {
+      await size(w); await js(`(() => { delete sizes.widthDock; if (!chat.open) openChat(); })()`); await until('con.attached', 10000, 'the console'); await wait(300);
+      await js(`(() => { window.__cw = coordWord; coordWord = () => ['need', '● coordinator: 12 questions']; renderChat(); placeConsole(); consoleBar(); })()`); await wait(250);
+      at[w] = await js(`(() => { const h = document.querySelector('#chat .c-head'); const b = h.querySelector('b').getBoundingClientRect(); const c = document.getElementById('chat').getBoundingClientRect(); const btns = [...h.querySelectorAll('button')].filter((x) => x.getClientRects().length).map((x) => x.getBoundingClientRect());
+        const host = document.getElementById('chat-console').getBoundingClientRect(); const bar = document.querySelector('#chat-console .bar'); const first = bar.hidden ? document.querySelector('#chat-console .term').getBoundingClientRect() : bar.getBoundingClientRect(); const line = bar.hidden ? null : bar.firstElementChild?.getBoundingClientRect();
+        return { panel: Math.round(c.width), sameRow: btns.every((x) => Math.abs((x.top + x.bottom) / 2 - (b.top + b.bottom) / 2) < 6), inPanel: btns.every((x) => x.right <= c.right + 1), headH: Math.round(h.getBoundingClientRect().height), gap: Math.round(first.top - h.getBoundingClientRect().bottom), hostGap: Math.round(host.top - h.getBoundingClientRect().bottom), barH: bar.hidden ? 0 : Math.round(bar.getBoundingClientRect().height), lineTop: line ? Math.round(line.top - first.top) : null, pill: h.querySelector('.pill')?.textContent }; })()`);
+      await shot(`panel-head-${w}`); await js(`(() => { coordWord = window.__cw; renderChat(); placeConsole(); })()`);
+    }
+    log('p4 the head at 1280 and 1100:', JSON.stringify(at));
+    check(Object.values(at).every((x) => x.sameRow && x.inPanel && x.headH <= 80 && x.hostGap === 0 && x.gap === 0 && (x.lineTop ?? 0) <= 10), `the panel's head wraps a button onto its own row, or the console does not start under the head: ${JSON.stringify(at)}`);
+
     check(head.title === 'Coordinator' && head.whole && head.subShown && head.below && /Claude Code session/.test(head.sub) && head.buttonsIn, `the panel head cuts its title, drops the session's name or loses a button: ${JSON.stringify(head)}`);
     await size(1480); await panel('default');
   }
@@ -180,7 +194,17 @@ module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, tic
   }
   // p8 rows of more than one project say whose they are
   {
-    await toList(); const one = await js(`[...document.querySelectorAll('.ss-row:not(.co) .st .pr')].length`);
+    // p8a a ticket that was run again is one row, its latest session; the earlier sessions are folded under it
+    await toList(); await js('refreshSessions()');
+    { const rows = () => js(`[...document.querySelectorAll('.ss-row[data-s=session-open]')].map((r) => ({ key: r.querySelector('.k').textContent, older: !!r.dataset.older, st: r.querySelector('.st').textContent }))`);
+      const all = await js(`ss.list.filter((x) => x.key === 'SHOP-104').map((x) => ({ latest: x.latest, live: x.live }))`); const folded = await rows(); const btn = await js(`document.querySelector('[data-s=session-older]')?.textContent ?? ''`);
+      await R.click('[data-s=session-older]'); await wait(200); const open = await rows(); const exp = await js(`document.querySelector('[data-s=session-older]')?.getAttribute('aria-expanded')`); await shot('panel-earlier-sessions');
+      await R.click('[data-s=session-older]'); await wait(200); const again = await rows();
+      log('p8a sessions of SHOP-104:', all.length, '| folded rows:', folded.map((r) => r.key).join(' '), '|', btn, '| unfolded:', open.filter((r) => r.key === 'SHOP-104').map((r) => r.st).join(' / '));
+      check(all.length >= 2 && all.filter((x) => x.latest).length === 1 && folded.filter((r) => r.key === 'SHOP-104').length === 1 && !folded.some((r) => r.older) && new RegExp(`^▸ ${all.length - 1} earlier sessions? of SHOP-104$`).test(btn)
+        && open.filter((r) => r.key === 'SHOP-104').length === all.length && open.filter((r) => r.older).length === all.length - 1 && open.filter((r) => r.older).every((r) => / · earlier$/.test(r.st)) && / · latest$/.test(open.find((r) => r.key === 'SHOP-104' && !r.older).st) && exp === 'true' && again.length === folded.length,
+        `a ticket run again is not one row with its earlier sessions folded under it: ${JSON.stringify({ all, folded, btn, open, exp })}`); }
+    const one = await js(`[...document.querySelectorAll('.ss-row:not(.co) .st .pr')].length`);
     const two = await js(`(() => { ss.list = [...ss.list, { ...ss.list[0], id: 'run:other:SHOP-900-x', pid: 'other', project: 'Other shop', key: 'SHOP-900' }]; renderStudio(); return [...document.querySelectorAll('.ss-row:not(.co) .st .pr')].map((x) => x.textContent); })()`);
     log('p8 project names on rows, one project:', one, '| two projects:', two.join(', '));
     check(one === 0 && two.length >= 2 && two.includes('Other shop'), `rows of two projects do not say whose they are: ${JSON.stringify(two)}`);
