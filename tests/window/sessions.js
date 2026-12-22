@@ -166,8 +166,11 @@ module.exports = (win, app) => {
           await size(w); await wait(300);
           const back = await rect('[data-s=sessions-back]'); const m = JSON.parse(await js(`JSON.stringify({ docked: document.body.classList.contains('docked'), chat: Math.round(document.getElementById('chat').getBoundingClientRect().left), page: Math.round(document.getElementById('studio').getBoundingClientRect().right), term: Math.round(document.getElementById('session-console').getBoundingClientRect().right) })`));
           await shot(`sessions-terminal-${w}`);
+          // (the panel's close button is measured here: below 1200 the panel lies over the page and gives way when the
+          // person goes back to the list)
+          const x = await rect('#chat [data-chat=close]');
           await toList(); const k = await rect('.ss-row[data-state="needs-you"] .k'); const co = await rect('.ss-row.co .k'); await shot(`sessions-list-${w}`);
-          const x = await rect('#chat [data-chat=close]'); lay[w] = { ...m, back: back?.hit, row: k?.hit, coordinator: co?.hit, close: !!x?.hit && x.right <= w };
+          lay[w] = { ...m, back: back?.hit, row: k?.hit, coordinator: co?.hit, close: !!x?.hit && x.right <= w };
           await click('.ss-row[data-state="needs-you"] .k'); await attached(); await wait(200);
         }
         log('c beside the panel:', JSON.stringify(lay));
@@ -299,12 +302,19 @@ module.exports = (win, app) => {
         await js(`openProjectTicket(${JSON.stringify(pid)}, 'SHOP-105')`); await until(`!!document.querySelector('#pin [data-s=run-without]')`, 8000, 'the choice to run without the folder');
         const pin = await js(`document.getElementById('pin').innerText.replace(/\\s+/g, ' ')`); await shot('sessions-untrusted-folder');
         log('h a pre-merge run with an untrusted code folder (stage', t5?.stageName, ') →', r.ok ? 'STARTED' : 'not started', '|', pin.slice(0, 200));
-        check(!r.ok && calls().filter((c) => c.argv.includes('--settings')).length === n0 && pin.includes(`Claude Code does not trust ${other}`) && /Run without that folder/.test(pin) && /^Did not start no session was started, nothing was tested Did not start: Claude Code does not trust/.test(pin) && !/ended early|Didn't finish/.test(pin), `an untrusted folder is not said with the choice to run without it: ${pin}`);
+        check(!r.ok && calls().filter((c) => c.argv.includes('--settings')).length === n0 && pin.includes(`Claude Code does not trust ${other}`) && /Run without that folder/.test(pin) && /^Did not start no session was started, nothing was tested Did not start: Claude Code does not trust/.test(pin) && !/ended early|Didn't finish|Stopped at:/.test(pin), `an untrusted folder is not said with the choice to run without it, or a run that never started says where it "stopped": ${pin}`);
         await click('#pin [data-s=run-without]'); await until(async () => (await ticket('SHOP-105')).state === 'running', 15000, 'the run without the folder');
         const last = calls().filter((c) => c.argv.includes('--settings')).at(-1).argv;
         log('h "Run without that folder" → started with --add-dir:', last.includes('--add-dir'), '| trust record unchanged:', fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8') === cfg);
         check(!last.includes('--add-dir') && !last.includes(other) && fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8') === cfg, 'the run without the folder passed it, or trust was added');
+        // the ticket names the folder its run goes without, and why; so does a run whose code folder is not there at all
+        const without = await until(`document.getElementById('not-given')?.innerText`, 8000, 'the folder named on the ticket').catch(() => '');
         await stopAll(); fs.rmSync(other, { recursive: true, force: true });
+        await js(`window.lab.studio.run(${JSON.stringify(pid)}, 'SHOP-105', { again: true })`); await until(async () => (await ticket('SHOP-105')).state === 'running', 15000, 'the run with its code folder gone');
+        const gone = await until(`/does not exist/.test(document.getElementById('not-given')?.innerText ?? '') && document.getElementById('not-given').innerText`, 8000, 'the missing folder named on the ticket').catch(() => '');
+        log('h on the ticket →', without, '|', gone);
+        check(without.includes(other) && /Claude Code does not trust it/.test(without) && gone.includes(other) && /the folder does not exist\)\. Correct the code folder in the project's setup/.test(gone) && !fs.existsSync(other), `the ticket does not name the code folder its run goes without: "${without}" | "${gone}"`);
+        await stopAll();
       }
       check(!R.opened.length, `something was opened outside the window: ${JSON.stringify(R.opened)}`);
     } catch (err) { log('FAILED', err.message); }

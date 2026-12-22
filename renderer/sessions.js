@@ -209,7 +209,7 @@ async function sessionsClick(btn) {
   const a = btn.dataset.s; const key = btn.dataset.key;
   if (a === 'session-open') { panelGivesWay(); ss.open = key; ss.note = null; ss.closed = null; ss.sel = Math.max(0, ssSorted().findIndex((x) => x.id === key)); await refreshSessions(); return true; }
   if (a === 'session-older') { if (!ss.unfolded.delete(key)) ss.unfolded.add(key); renderStudio(); document.querySelector(`#studio [data-s="session-older"][data-key="${CSS.escape(key)}"]`)?.focus(); return true; }
-  if (a === 'sessions-back') { ss.open = null; ss.note = null; ss.closed = null; await stermDetach(); renderStudio(); placeSessionTerm(); return true; }
+  if (a === 'sessions-back') { panelGivesWay(); ss.open = null; ss.note = null; ss.closed = null; await stermDetach(); renderStudio(); placeSessionTerm(); return true; }
   if (a === 'session-reattach') { ss.closed = null; ss.note = null; await refreshSessions(); return true; }
   if (a === 'session-stop') {
     const s = ssOf(key); if (!s) return true;
