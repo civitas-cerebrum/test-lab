@@ -7,8 +7,16 @@ module.exports = (win) => {
   const cdp = (m, p) => wc.debugger.sendCommand(m, p);
   const until = async (code, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code).catch(() => null); if (v) return v; await wait(60); } throw new Error(`timed out: ${code.slice(0, 140)}`); };
   const start = async () => { wc.debugger.attach('1.3'); await cdp('Emulation.setFocusEmulationEnabled', { enabled: true }); };
-  // the middle of what is on screen for a selector; `covered` when something else would get the click
-  const find = async (sel) => { const p = await js(`(() => { const e = [...document.querySelectorAll(${JSON.stringify(sel)})].find((x) => x.checkVisibility()); if (!e) return null; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); const x = r.left + r.width / 2; const y = r.top + r.height / 2; const at = document.elementFromPoint(x, y); return { x, y, covered: !(at && (e.contains(at) || at.contains(e))) }; })()`); if (!p) throw new Error(`nothing visible to click: ${sel}`); if (p.covered) throw new Error(`something covers ${sel}`); return p; };
+  // the middle of a visible element, once it is there, has stopped moving and nothing covers it (a slow machine draws later)
+  const find = async (sel, ms = 8000) => {
+    const look = () => js(`(() => { const e = [...document.querySelectorAll(${JSON.stringify(sel)})].find((x) => x.checkVisibility()); if (!e) return null; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); const x = r.left + r.width / 2; const y = r.top + r.height / 2; const at = document.elementFromPoint(x, y); return { x, y, covered: !(at && (e.contains(at) || at.contains(e))) }; })()`).catch(() => null);
+    const t = Date.now(); let was = null;
+    for (;;) {
+      const p = await look(); if (p && !p.covered && was && was.x === p.x && was.y === p.y) return p;
+      if (Date.now() - t > ms) throw new Error(`${!p ? 'nothing visible to click' : p.covered ? 'something covers' : 'it never stops moving'} after ${ms / 1000} s: ${sel}`);
+      was = p; await wait(40);
+    }
+  };
   const at = async (x, y, { times = 1, hold = 80 } = {}) => { await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }); for (let i = 1; i <= times; i++) { await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: i }); await wait(hold); await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: i }); } await wait(150); };
   const click = async (sel, o) => { const p = await find(sel); await at(p.x, p.y, o); };
   const KEYS = { Enter: [13, '\r'], Tab: [9], Escape: [27], ' ': [32, ' '], Backspace: [8] };

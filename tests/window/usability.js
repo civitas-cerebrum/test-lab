@@ -9,7 +9,8 @@ module.exports = (win, app) => {
   const log = (...a) => console.log('[h]', ...a);
   const check = (ok, msg) => { if (!ok) throw new Error(msg); };
   const until = async (code, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(100); } throw new Error(`timed out: ${code.slice(0, 120)}`); };
-  const click = (sel) => js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('nothing to click: ' + ${JSON.stringify(sel)}); e.click(); })()`);
+  const click = async (sel, ms = 8000) => { const t = Date.now(); while (!(await js(`!!document.querySelector(${JSON.stringify(sel)})?.checkVisibility()`))) { if (Date.now() - t > ms) throw new Error(`nothing visible to click after ${ms / 1000} s: ${sel}`); await wait(50); } return tap(sel); };
+  const tap = (sel) => js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('nothing to click: ' + ${JSON.stringify(sel)}); e.click(); })()`);
   const fill = (sel, v, ev = 'input') => js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); e.focus(); e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event('input', { bubbles: true })); if (${JSON.stringify(ev)} !== 'input') e.dispatchEvent(new Event(${JSON.stringify(ev)}, { bubbles: true })); })()`);
   const text = (sel) => js(`(document.querySelector(${JSON.stringify(sel)})?.innerText ?? '').replace(/\\s+/g, ' ').trim()`);
   const shot = async (name) => { await wait(120); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `use-${name}.png`), (await win.webContents.capturePage()).toPNG()); };

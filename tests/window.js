@@ -150,11 +150,15 @@ function electronBin() {
       // the owner's case: the project watches Jira, so the project's status is what the header would show
       if (!fs.existsSync(path.join(to, 'projects'))) { console.log('— coordinator-project\n[h] FAILED the studio step left no project to copy (see the studio step above)'); failed = true; continue; }
       for (const pid of fs.readdirSync(path.join(to, 'projects'))) { const f = path.join(to, 'projects', pid, 'state.json'); try { fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), on: true })); } catch { /* no state */ } } }
+    // these build a project of their own and expect the tickets as they are at first: a step before them may have posted
+    // SHOP-101 and moved it out of the pickup, so each gets a Jira of its own
+    const own = ['setup', 'usability', 'clicks'].includes(step) ? await require('./jira-stub.js')() : null;
     const r = await new Promise((resolve) => {
-      const child = require('node:child_process').spawn(electron, ['--use-mock-keychain', root], { env: { ...process.env, T, TEST_LAB_CONFIG: path.join(T, 'no-config', 'config.json'), TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${harness}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: standIn('fake-claude.js'), TEST_LAB_SESSIONS_HOME: emptyHome, ...extra[step] } });
+      const child = require('node:child_process').spawn(electron, ['--use-mock-keychain', root], { env: { ...process.env, T, TEST_LAB_CONFIG: path.join(T, 'no-config', 'config.json'), TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: (own ?? jira).url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${harness}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: standIn('fake-claude.js'), TEST_LAB_SESSIONS_HOME: emptyHome, ...extra[step] } });
       let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
       child.on('exit', () => resolve(out));
     });
+    own?.close();
     const lines = r.split('\n').filter((l) => l.startsWith('[h]'));
     console.log(`— ${step}\n${lines.join('\n')}`);
     if (!lines.length || lines.some((l) => /FAILED|console Uncaught/.test(l))) failed = true;
