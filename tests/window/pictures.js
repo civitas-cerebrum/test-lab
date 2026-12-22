@@ -1,7 +1,8 @@
 // Part of the sessions step's harness (tests/window/sessions.js, case "pictures"); fictional data only. Not a check:
 // it makes the pictures of the website (site/img) from the app as it is, against the stand-in claude. Run it by name,
 //   node tests/window.js pictures
-// then turn each PNG in the shots folder into a 1600-wide webp (cwebp -q 82 -resize 1600 0 <png> -o site/img/<name>.webp).
+// then turn each PNG in the shots folder into a 1600-wide webp (cwebp -q 82 -resize 1600 0 <png> -o site/img/<name>.webp);
+// site-og.png becomes site/img/og.jpg as it is (sips -s format jpeg -s formatOptions 88).
 // A session's terminal shows the stand-in's plain screen here; a real one shows Claude Code.
 const fs = require('node:fs'); const path = require('node:path');
 module.exports = async ({ R, log, until, jobsDir, jobOf, ticket, setProject, start, attached, toList, pid }) => {
@@ -37,7 +38,7 @@ module.exports = async ({ R, log, until, jobsDir, jobOf, ticket, setProject, sta
   const coord = fs.readdirSync(jobsDir).find((id) => { try { return !JSON.parse(fs.readFileSync(path.join(jobsDir, id, 'state.json'), 'utf8')).tester; } catch { return false; } });
   const say = (text) => { if (coord) fs.writeFileSync(path.join(jobsDir, coord, 'screen'), text); };
   // a temporary folder's path says nothing to a reader: the viewer's path line shows the project's own part of it
-  const tidyPaths = () => js(`(() => { for (const e of document.querySelectorAll('.v-head .pth')) e.textContent = '~/example-shop/' + e.textContent.split('/repo/').pop(); return true; })()`);
+  const tidyPaths = () => js(`(() => { for (const e of document.querySelectorAll('.v-head .pth')) e.textContent = '~/work/web-shop/' + e.textContent.split('/repo/').pop(); return true; })()`);
   // what the orchestrator of a real run leaves on disk, which the Loop page reads: one run in progress, two that ended
   { const run = (id, o) => { const d = path.join(repo, '.achilles', 'runs', id); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'progress.json'), JSON.stringify(o)); };
     const at = (min) => new Date(Date.now() - min * 60000).toISOString();
@@ -72,5 +73,17 @@ module.exports = async ({ R, log, until, jobsDir, jobOf, ticket, setProject, sta
   for (let i = 0; i < 120 && (await ticket('SHOP-102')).state !== 'awaiting-approval'; i += 1) { const j = jobOf('SHOP-102'); try { const st = JSON.parse(fs.readFileSync(path.join(jobsDir, j, 'state.json'), 'utf8')); if (st.state === 'blocked' && !fs.existsSync(path.join(jobsDir, j, 'answer'))) answer('SHOP-102', '1'); } catch { /* being written */ } await wait(250); }
   await openTicket('SHOP-102'); await until(`!!document.querySelector('#studio [data-draft]')`, 10000, 'the failed draft'); await shot('draft-bugs');
   await openTicket('SHOP-102', 'bugs'); await wait(600); await js(`document.querySelector('#studio #s-panel details.s-bug summary')?.click()`); await shot('ticket-bugs');
+  // 8 the picture a shared link shows (site/img/og.jpg, 1200 × 630): the site's words beside the board with its draft
+  { const board = fs.readFileSync(path.join(process.env.TEST_LAB_SHOTS, 'site-board-draft.png')).toString('base64');
+    const html = `<!doctype html><meta charset="utf-8"><style>body{margin:0;width:1200px;height:630px;overflow:hidden;background:#0b0d10;color:#e6e9ee;font-family:-apple-system,"Segoe UI",sans-serif;background-image:linear-gradient(#141920 1px,transparent 1px),linear-gradient(90deg,#141920 1px,transparent 1px),radial-gradient(circle at 18% 62%,rgba(224,138,91,.20),transparent 46%);background-size:60px 60px,60px 60px,auto}
+      .b{position:absolute;left:64px;top:66px;font:600 22px ui-monospace,Menlo,monospace;letter-spacing:.22em}.b i{font-style:normal;color:#e08a5b;margin-right:14px;letter-spacing:0}.b span{color:#e08a5b}
+      h1{position:absolute;left:64px;top:150px;margin:0;font:700 66px/1.16 ui-monospace,Menlo,monospace;letter-spacing:-.01em}h1 span{color:#e08a5b}
+      p{position:absolute;left:64px;top:404px;width:500px;margin:0;font-size:23px;line-height:1.42;color:#9aa4b1}
+      .w{position:absolute;left:640px;top:86px;width:900px;border:1px solid #2a323d;border-radius:14px;overflow:hidden;background:#10141a;box-shadow:0 30px 80px rgba(0,0,0,.6)}.w div{height:30px;display:flex;align-items:center;gap:8px;padding-left:14px;border-bottom:1px solid #232a33}.w div i{width:11px;height:11px;border-radius:50%;background:#2c3440}.w img{display:block;width:900px}</style>
+      <div class="b"><i>▚▞</i>TEST<span>LAB</span></div><h1>Jira in.<br><span>Tested tickets</span><br>out.</h1><p>Autonomous, agentic QA on your desktop. Claude Code tests each ticket with the Achilles method; you approve what is posted.</p>
+      <div class="w"><div><i></i><i></i><i></i></div><img src="data:image/png;base64,${board}"></div>`;
+    const f = path.join(process.env.TEST_LAB_SHOTS, 'og.html'); fs.writeFileSync(f, html);
+    const w = new BrowserWindow({ show: false, width: 1200, height: 630, useContentSize: true, webPreferences: { offscreen: true } }); await w.loadFile(f); await wait(700);
+    fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, 'site-og.png'), (await w.webContents.capturePage()).resize({ width: 1200, height: 630 }).toPNG()); w.destroy(); fs.rmSync(f); log('picture', 'og'); }
   await js(`window.lab.studio.stop(${P})`).catch(() => {});
 };

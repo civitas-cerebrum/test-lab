@@ -3,7 +3,7 @@
 // every page lays out beside it at each width, whose question it shows, what a first switch of an attached session
 // would send, what becomes of a paste, and that a draft keeps what is typed into it.
 const fs = require('node:fs'); const path = require('node:path');
-module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, ticket, setProject, start, stopAll, attached, toList, pid }) => {
+module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, ticket, setProject, start, stopAll, attached, toList, pid, win }) => {
   const { wait, js, click, key, type, focusIs, size } = R;
   const P = JSON.stringify(pid);
   const panel = (o) => js(`(() => { ${o === 'max' ? 'sizes.widthDock = 99999;' : o === 'default' ? 'delete sizes.widthDock;' : ''} if (chat.open) { applyPanelWidth(document.getElementById('chat')); layoutDock(); placeConsole(); } window.dispatchEvent(new Event('resize')); return true; })()`);
@@ -165,5 +165,19 @@ module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, tic
     log('p8 project names on rows, one project:', one, '| two projects:', two.join(', '));
     check(one === 0 && two.length >= 2 && two.includes('Other shop'), `rows of two projects do not say whose they are: ${JSON.stringify(two)}`);
     await js('refreshSessions()');
+  }
+  // p9 the Sessions page holds still under a press, like every other page: a redraw asked for between the button
+  // going down and coming up (a status event, say) waits, so the row under the pointer is still the row that was
+  // pressed and its session opens
+  {
+    await toList(); await wait(300); const r = await R.rect('.ss-row:not(.co):not(.ro)'); const wc = win.webContents;
+    wc.sendInputEvent({ type: 'mouseMove', x: r.x, y: r.y }); await wait(30); await js(`window.__row = document.querySelector('.ss-row:not(.co):not(.ro)')`);
+    wc.sendInputEvent({ type: 'mouseDown', x: r.x, y: r.y, button: 'left', clickCount: 1 }); await wait(60);
+    const held = await js(`(() => { renderStudio(); return window.__row === document.querySelector('.ss-row:not(.co):not(.ro)'); })()`);
+    wc.sendInputEvent({ type: 'mouseUp', x: r.x, y: r.y, button: 'left', clickCount: 1 }); await wait(500);
+    const opened = await js('!!ss.open');
+    log('p9 a redraw during a press on a Sessions row waits:', held, '| the press opened its session:', opened);
+    check(held && opened, 'a redraw during a press replaces the Sessions row, or the click is lost');
+    await toList();
   }
 };

@@ -821,5 +821,22 @@ function mayQuit() {
   if (HARNESS) return global.testLabAskQuit ? !!global.testLabAskQuit({ message, detail }) : true;
   return dialog.showMessageBoxSync({ type: 'question', message, detail, buttons: ['Stay', 'Quit, sessions keep running'], defaultId: 0, cancelId: 0 }) === 1;
 }
-app.on('before-quit', (e) => { if (!mayQuit()) { e.preventDefault(); if (!win) createWindow(); return; } closeConsole(); for (const k of [...sessionTerms.keys()]) closeSession(k); for (const t of [...leaving]) { leaving.delete(t); dropPty(t); } product?.close(); });
+// Quitting with a terminal open: the terminals are closed first, and the app leaves when their programs have ended
+// (or after two seconds, whatever they do). node-pty reports a program's end from a thread of its own; when that
+// report arrived while the app was already being taken down, the app died with an abort instead of quitting, which
+// showed with several terminals open on a busy machine. The quit question is asked once, before any of this.
+let leavingApp = null; // null: not quitting · 'closing': terminals are ending · 'go': nothing left to wait for
+app.on('before-quit', (e) => {
+  if (leavingApp === 'go') return;
+  if (leavingApp === 'closing') { e.preventDefault(); return; }
+  if (!mayQuit()) { e.preventDefault(); if (!win) createWindow(); return; }
+  const open = [term, ...sessionTerms.values(), ...leaving].filter(Boolean);
+  const ended = open.map((t) => new Promise((done) => { try { t.pty.onExit(() => done()); } catch { done(); } }));
+  closeConsole(); for (const k of [...sessionTerms.keys()]) closeSession(k); for (const t of [...leaving]) { leaving.delete(t); dropPty(t); }
+  product?.close();
+  if (!open.length) { leavingApp = 'go'; return; }
+  e.preventDefault(); leavingApp = 'closing';
+  const hard = setTimeout(() => { for (const t of open) { try { t.pty.kill('SIGKILL'); } catch { /* gone, or Windows */ } } }, 1000);
+  Promise.race([Promise.all(ended), new Promise((r) => setTimeout(r, 2000))]).then(() => { clearTimeout(hard); setTimeout(() => { leavingApp = 'go'; app.quit(); }, 50); });
+});
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
