@@ -85,7 +85,9 @@ function startArgs({ stopped = null, mode = READY, cwd, checkout = null, folders
   const dirs = [...new Set([checkout, ...folders].filter((f) => f && !inside(f, home)))];
   const add = dirs.length ? ['--add-dir', ...dirs] : [];
   const prompt = coordinatorPrompt({ mode, resume: !!stopped, cwd: home, checkout, folders, heldFile, request });
-  return stopped ? ['--bg', ...add, '--resume', stopped.sessionId, prompt] : ['--bg', ...add, '--name', NAME, '--permission-mode', 'auto', prompt];
+  // A continue passes nothing but the session and the message: Claude Code keeps the options a session was started
+  // with, and any other option here makes it start a copy under a new id instead of continuing this one.
+  return stopped ? ['--bg', '--resume', stopped.sessionId, prompt] : ['--bg', ...add, '--name', NAME, '--permission-mode', 'auto', prompt];
 }
 
 // Whether Test Lab should start or continue the coordinator now. Pure: every input is passed in.

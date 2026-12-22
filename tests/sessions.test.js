@@ -1,0 +1,162 @@
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os');
+// A run as a Claude Code background session: the command lines, the guard hook, the settings file, the transcript read
+// as events and the cost estimate, against the stand-in `claude` (tests/fake-claude-tui.js). Never a real session.
+// Fictional data only. Run: node tests/sessions.test.js (part of npm test)
+const { spawnSync } = require('node:child_process');
+const APP = path.join(__dirname, '..'); const T = process.env.T || fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-s-'));
+const hookFile = `${APP}/src/product/run-hook.js`;
+const { publishes, decide, exportLine, handEnv, NEVER } = require(hookFile);
+const S = require(`${APP}/src/product/sessions.js`);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 8000) => { const t = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t > ms) throw new Error('timed out waiting'); await wait(40); } };
+// the stand-in is a script: Windows starts it through an npm-style shim, as the app starts any npm-installed program
+function standIn(dir) {
+  const file = path.join(__dirname, 'fake-claude-tui.js'); if (process.platform !== 'win32') return file;
+  fs.mkdirSync(dir, { recursive: true }); fs.copyFileSync(file, path.join(dir, 'fake-claude-tui.js'));
+  const shim = path.join(dir, 'claude.cmd'); fs.writeFileSync(shim, '@node "%~dp0\\fake-claude-tui.js" %*\r\n'); return shim;
+}
+(async () => {
+  const base = `${T}/sess1`; fs.rmSync(base, { recursive: true, force: true });
+  const repo = `${base}/repo`; const home = `${base}/home`; const data = `${base}/data`;
+  for (const d of [repo, `${home}/.claude/jobs`, data, `${base}/other`]) fs.mkdirSync(d, { recursive: true });
+
+  // s1 the guard's rule, in one place
+  for (const c of ['git push origin main', 'git -C . push', '/usr/bin/git push -f', 'cd x && git  push', 'gh pr create', 'npm publish', 'GIT_TRACE=1 git push', 'npm test && git push origin HEAD', 'git -c core.x=1 push', 'echo $(git push)', 'C:\\Git\\cmd\\git.exe push', 'gh issue create -t x', 'gh api repos/x/y/issues -f title=x']) assert(publishes(c), c);
+  for (const c of ['git status', 'npx playwright test', 'echo pushed', 'gh --version', 'git stash push -m wip', 'git add src/push.ts', 'git commit -m "fix push button"', 'git log --grep push', 'gh pr view 12', 'gh pr diff 12', 'gh pr checkout 12']) assert(!publishes(c), c);
+  assert.equal(decide({ tool_name: 'Bash', tool_input: { command: 'git -C . push' } }).hookSpecificOutput.permissionDecision, 'deny');
+  assert.deepEqual(decide({ tool_name: 'Bash', tool_input: { command: 'npm test' } }), {});
+  fs.writeFileSync(`${base}/other/notes.txt`, 'x'); fs.writeFileSync(`${repo}/a.txt`, 'x');
+  const roots = [repo];
+  assert.deepEqual(decide({ tool_name: 'Read', tool_input: { file_path: `${repo}/a.txt` }, cwd: repo }, { roots }), {}, 'inside the project: no question');
+  assert.deepEqual(decide({ tool_name: 'Grep', tool_input: { pattern: 'x' }, cwd: repo }, { roots }), {}, 'no path named: the session\'s own folder');
+  assert.equal(decide({ tool_name: 'Read', tool_input: { file_path: `${base}/other/notes.txt` }, cwd: repo }, { roots }).hookSpecificOutput.permissionDecision, 'ask', 'outside: the person is asked');
+  assert.equal(decide({ tool_name: 'Glob', tool_input: { path: '../other', pattern: '*' }, cwd: repo }, { roots }).hookSpecificOutput.permissionDecision, 'ask', 'a relative path out of the project');
+  if (process.platform !== 'win32') { // a link inside the project that leads out of it counts as outside
+    fs.symlinkSync(`${base}/other`, `${repo}/link`);
+    assert.equal(decide({ tool_name: 'Read', tool_input: { file_path: `${repo}/link/notes.txt` }, cwd: repo }, { roots }).hookSpecificOutput.permissionDecision, 'ask');
+    fs.rmSync(`${repo}/link`);
+  }
+  console.log('s1 guard rule: publishing refused in every spelling (git -C, full path, chained, substituted, gh, npm), reading a pull request is not; a read outside the run\'s folders asks, also through a link or a relative path');
+
+  // s2 the guard as Claude Code runs it: a command, the call on stdin, the decision on stdout
+  const sdir = `${data}/projects/p1/sessions/r1`; fs.mkdirSync(sdir, { recursive: true });
+  fs.writeFileSync(`${sdir}/hook.json`, JSON.stringify({ roots }));
+  const hook = (mode, input, env = {}) => spawnSync(process.execPath, [hookFile, mode, sdir], { input: input === undefined ? '' : typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8', env: { PATH: process.env.PATH, ...env } });
+  assert.equal(JSON.parse(hook('pre', { tool_name: 'Bash', tool_input: { command: '/usr/bin/git push' } }).stdout).hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal(hook('pre', { tool_name: 'Bash', tool_input: { command: 'git status' } }).stdout, '{}');
+  assert.equal(JSON.parse(hook('pre', { tool_name: 'Read', tool_input: { file_path: `${base}/other/notes.txt` }, cwd: repo }).stdout).hookSpecificOutput.permissionDecision, 'ask');
+  assert.equal(JSON.parse(hook('pre', 'not json').stdout).hookSpecificOutput.permissionDecision, 'ask', 'a call the guard cannot read is not waved through');
+  // the secrets: from Test Lab's file into the session's env file, quoted so the shell reads every character as it is
+  const secret = { ADMIN_PASSWORD: "p'a$s`w\\o\"rd !", APP_URL: 'https://staging.shop.example.test', 'BAD NAME': 'x', MULTI: 'a\nb' };
+  fs.writeFileSync(`${sdir}/secrets.json`, JSON.stringify(secret)); const envFile = `${base}/env.sh`; fs.writeFileSync(envFile, '');
+  assert.equal(hook('env', undefined, { CLAUDE_ENV_FILE: envFile }).status, 0);
+  assert(!fs.existsSync(`${sdir}/secrets.json`), 'the secrets file is removed the moment it was read');
+  const written = fs.readFileSync(envFile, 'utf8');
+  assert.equal(written.trim().split('\n').length, 2, 'a name that is no variable name and a value with a line break are left out');
+  if (process.platform !== 'win32') {
+    const got = spawnSync('sh', ['-c', `. "${envFile}"; printf '%s|%s' "$ADMIN_PASSWORD" "$APP_URL"`], { encoding: 'utf8' }).stdout;
+    assert.equal(got, `${secret.ADMIN_PASSWORD}|${secret.APP_URL}`, 'the shell reads back exactly what was stored');
+  }
+  assert.equal(hook('env', undefined, { CLAUDE_ENV_FILE: envFile }).status, 0, 'run again on a continue with nothing to hand over: no error');
+  assert.equal(fs.readFileSync(envFile, 'utf8'), written);
+  assert.equal(exportLine('A', "it's"), "export A='it'\\''s'"); assert.equal(exportLine('A', 'x\ny'), null); assert.equal(exportLine('A;rm', 'x'), null);
+  assert.deepEqual(handEnv(`${base}/nowhere`, envFile), { ok: false, why: 'none' });
+  console.log('s2 guard as a command: deny / ask / nothing on stdout; secrets reach the session\'s env file quoted and whole, their file is removed, a second run is harmless');
+
+  // s3 the command lines and the settings file
+  const args = S.testerArgs({ name: 'SHOP-101 · after merge', model: 'claude-opus-5-5', autonomy: 'auto', settingsFile: `${sdir}/settings.json`, pluginDir: `${base}/achilles`, addDirs: [`${base}/api`, `${base}/web`], prompt: 'Verify SHOP-101' });
+  assert.equal(args[0], '--bg'); assert.equal(args.at(-1), 'Verify SHOP-101', 'the brief is last');
+  assert.deepEqual(args.slice(1, 4), ['--add-dir', `${base}/api`, `${base}/web`], 'the option that takes several folders comes first');
+  assert(!args.at(-2).startsWith('--') && args.at(-3).startsWith('--'), 'the brief follows an option that takes exactly one value');
+  for (const [flag, value] of [['--permission-mode', 'auto'], ['--model', 'claude-opus-5-5'], ['--settings', `${sdir}/settings.json`], ['--setting-sources', 'project,local'], ['--plugin-dir', `${base}/achilles`], ['--name', 'SHOP-101 · after merge']]) assert.equal(args[args.indexOf(flag) + 1], value, flag);
+  assert(!S.testerArgs({ name: 'n', model: 'm', autonomy: 'auto', settingsFile: 'f', isolated: false, prompt: 'p' }).some((a) => /--setting-sources|--plugin-dir|--add-dir/.test(a)), 'each optional option is left out on its own');
+  assert.deepEqual([S.permissionModeOf('supervised'), S.permissionModeOf('auto'), S.permissionModeOf('autonomous'), S.permissionModeOf(undefined)], ['manual', 'auto', 'acceptEdits', 'auto']);
+  assert(!args.includes('bypassPermissions') && !args.includes('--dangerously-skip-permissions'));
+  assert.deepEqual(S.resumeArgs({ sessionId: 'sid', prompt: 'go on' }), ['--bg', '--resume', 'sid', 'go on'], 'a continue passes no other option (any other makes Claude Code start a copy)');
+  const settings = S.settingsFor({ node: 'C:\\Program Files\\nodejs\\node.exe', script: 'C:\\Users\\tess\\data\\guard\\run-hook.js', dir: 'C:\\Users\\tess\\data\\s 1', autonomy: 'auto' });
+  assert.equal(settings.permissions.deny.length, NEVER.length); assert(settings.permissions.deny.includes('Bash(git push:*)'));
+  assert(settings.permissions.allow.includes('Write(.testlab/runs/**)') && !settings.permissions.allow.includes('Bash'), 'asking is the default for commands');
+  assert(S.settingsFor({ node: 'n', script: 's', dir: 'd', autonomy: 'autonomous' }).permissions.allow.includes('Bash'), '"without asking" allows commands by rule, in acceptEdits mode');
+  assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, '"C:/Program Files/nodejs/node.exe" "C:/Users/tess/data/guard/run-hook.js" pre "C:/Users/tess/data/s 1"', 'full paths, forward slashes, quoted: the same in sh, Git Bash and cmd');
+  assert(settings.hooks.SessionStart[0].hooks[0].command.includes(' env '));
+  assert.equal(settings.env, undefined, 'the settings file carries no values of the project');
+  console.log('s3 command lines: --add-dir first, brief last after a one-value option, permission mode from the supervision choice, never bypass; a continue passes nothing but the session; settings: deny rules, run-folder allow rule, the two hooks');
+
+  // s4 the estimate
+  assert.equal(S.estimateUsd([{ model: 'claude-opus-5-5', input_tokens: 1e6, output_tokens: 1e6, cache_creation_input_tokens: 1e6, cache_read_input_tokens: 1e6 }]), 29.2);
+  assert.equal(S.estimateUsd([{ model: 'claude-haiku-5-5', input_tokens: 1e6, output_tokens: 1e6 }]), 0.6);
+  assert.equal(S.estimateUsd([{ model: 'something-new', input_tokens: 1e6, output_tokens: 0 }]), 10, 'a model that is not in the table is priced as the dearest');
+  const seen = new Map();
+  const line = (id, out) => JSON.stringify({ type: 'assistant', message: { id, model: 'claude-sonnet-5-6', usage: { input_tokens: 100, output_tokens: out } } });
+  S.usageInto([line('m1', 10), line('m1', 500000), line('m2', 500000), 'not json', JSON.stringify({ type: 'user', message: { content: 'x' } })], seen);
+  assert.equal(seen.size, 2); assert.equal(S.estimateUsd([...seen.values()]), 10, 'a message written in parts counts once, with its last numbers');
+  console.log('s4 estimate: one price table, cache writes and reads priced, an unknown model priced as the dearest, a message counted once');
+
+  // s5 what a session says, as a state
+  assert.deepEqual([{ state: 'working', status: 'busy', waitingFor: null }, { state: 'blocked', status: 'waiting', waitingFor: 'permission prompt' }, { state: 'working', status: 'waiting', waitingFor: 'input needed' }, { state: 'done', status: 'idle' }, { state: 'failed' }, { state: 'stopped' }, null].map(S.phaseOf), ['working', 'waiting', 'waiting', 'idle', 'gone', 'gone', 'gone']);
+  assert.equal(S.waitText({ waitingFor: 'permission prompt' }, 'approve Write: /x/y.txt'), 'Approve Write: /x/y.txt', 'the session\'s own line when it has one');
+  assert.equal(S.waitText({ waitingFor: 'input needed' }), 'It asked a question.'); assert.equal(S.waitText({ waitingFor: 'something new' }), 'It waits: something new.');
+  assert.equal(S.jobOf('backgrounded · 1a2b3c4d · SHOP-101 · after merge\n  claude attach 1a2b3c4d   open it'), '1a2b3c4d');
+  assert.equal(S.copyOf('background session 1a2b3c4d keeps its own saved options, so the flags you passed started a copy as 9f8e7d6c'), '9f8e7d6c'); assert.equal(S.copyOf('backgrounded · 1a2b3c4d · x'), null);
+  console.log('s5 a session\'s word as a state: working, waiting (with its own line about what it needs), turn over, gone; the id a start prints; a copy is recognised');
+
+  // s6 a whole run against the stand-in: start, the two waits, the verdict, stop, continue
+  const log = `${base}/claude.log`;
+  Object.assign(process.env, { TEST_LAB_SESSIONS_HOME: home, TEST_LAB_CLAUDE_LOG: log, TEST_LAB_FAKE_STEP_MS: '60' });
+  delete process.env.TEST_LAB_CLAUDE_CONFIG; delete process.env.TEST_LAB_COORDINATOR_JOB;
+  const bin = standIn(`${base}/bin`);
+  const driver = S.createSessionDriver({ bin: () => bin, home: () => home, dataDir: data });
+  const outDir = `${repo}/.testlab/runs/r1`; const verdict = `${outDir}/verdict.json`;
+  const prep = driver.prepare({ dir: sdir, roots: [repo, outDir], autonomy: 'supervised' });
+  assert(prep.ok); assert(fs.existsSync(driver.guard()), 'the guard is copied into Test Lab\'s own folder');
+  const secrets = { ADMIN_PASSWORD: 'hunter2-s3cret', APP_URL: 'https://staging.shop.example.test' };
+  const brief = `Verify SHOP-101 [fake:push]. When you are done, write the verdict file at: ${verdict}`;
+  const started = await driver.start({ cwd: repo, dir: sdir, secrets, args: S.testerArgs({ name: 'SHOP-101 · after merge', model: 'claude-opus-5-5', autonomy: 'supervised', settingsFile: prep.settingsFile, prompt: brief }) });
+  assert(started.ok, JSON.stringify(started)); assert.match(started.job, /^[a-f0-9]{8}$/);
+  const job = started.job; const jobDir = `${home}/.claude/jobs/${job}`;
+  assert(!fs.existsSync(`${sdir}/secrets.json`), 'the session took the secrets and their file is gone');
+  assert(fs.readFileSync(`${jobDir}/env.sh`, 'utf8').includes("export ADMIN_PASSWORD='hunter2-s3cret'"), 'the session\'s shell has them');
+  for (const f of [log, prep.settingsFile, `${sdir}/hook.json`, `${jobDir}/state.json`]) assert(!fs.readFileSync(f, 'utf8').includes('hunter2-s3cret'), `no secret in ${path.basename(f)}`);
+  const mine = async () => (await driver.list())?.find((x) => x.id === job) ?? null;
+  const first = await mine(); assert(first && /^[a-f0-9-]{36}$/.test(first.sessionId)); assert.equal(first.cwd, repo);
+  const blocked = await until(async () => { const s = await mine(); return S.phaseOf(s) === 'waiting' ? s : null; });
+  assert.equal(blocked.waitingFor, 'permission prompt'); assert.equal(S.waitText(blocked, driver.needsOf(job)), 'Approve Bash: npx playwright test checkout');
+  fs.writeFileSync(`${jobDir}/answer`, '1');
+  const asked = await until(async () => { const s = await mine(); return s?.waitingFor === 'input needed' ? s : null; });
+  assert.match(S.waitText(asked, driver.needsOf(job)), /Which environment/);
+  fs.writeFileSync(`${jobDir}/answer`, '1');
+  await until(async () => S.phaseOf(await mine()) === 'idle');
+  const v = JSON.parse(fs.readFileSync(verdict, 'utf8')); assert.equal(v.verdict, 'pass');
+  const reader = driver.reader({ cwd: repo, sessionId: first.sessionId });
+  const events = reader.events();
+  assert.equal(events[0].kind, 'you'); assert.equal(events[0].system, true, 'the brief is marked as Test Lab\'s own message');
+  assert(events.some((e) => e.kind === 'task' && e.agent === 'orchestrator' && e.state === 'started') && events.some((e) => e.kind === 'task' && e.agent === 'inspector'), 'the orchestrator and its experts show as tasks');
+  assert(events.some((e) => e.kind === 'say' && /VERDICT: pass/.test(e.text)));
+  // the session tried to publish twice: the deny rule caught the plain form, the guard hook the other
+  const refused = events.filter((e) => e.kind === 'tool-result' && e.error);
+  assert.equal(refused.length, 2); assert.match(refused[0].text, /denied/); assert.match(refused[1].text, /Publishing .* is not available to a run/);
+  assert.deepEqual(reader.events(), [], 'a second read gives only what is new');
+  assert(reader.spent() > 0 && reader.spent() < 1, `an estimate from the transcript's usage (${reader.spent()})`);
+  // continuing a session that is still listed would start a copy: the copy is recognised and stopped, never kept
+  const tooEarly = await driver.resume({ cwd: repo, dir: sdir, sessionId: first.sessionId, prompt: 'go on', secrets });
+  assert(!tooEarly.ok && /copy/.test(tooEarly.error), JSON.stringify(tooEarly)); assert.match(tooEarly.copy, /^[a-f0-9]{8}$/);
+  assert(!(await driver.list()).some((x) => x.id === tooEarly.copy), 'the copy was stopped');
+  assert(!fs.existsSync(`${sdir}/secrets.json`), 'a failed continue leaves no secrets file behind');
+  assert((await driver.stop(job)).ok); assert(await driver.gone(job, { tries: 10, everyMs: 50 }));
+  assert(!(await driver.stop('../../etc')).ok && !(await driver.stop('')).ok, 'only a job id is ever handed to claude stop');
+  const again = await driver.resume({ cwd: repo, dir: sdir, sessionId: first.sessionId, prompt: `Run it again. Write the verdict file at: ${outDir}/verdict-2.json`, secrets });
+  assert(again.ok, JSON.stringify(again)); assert.equal(again.job, job, 'the same session, not a copy');
+  await until(async () => S.phaseOf(await mine()) === 'idle'); assert(fs.existsSync(`${outDir}/verdict-2.json`));
+  const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l).argv);
+  assert.deepEqual(calls.filter((a) => a.includes('--resume')).map((a) => a.length), [4, 4], 'every continue: --bg --resume <session> <message>, nothing else');
+  assert(!fs.readFileSync(log, 'utf8').includes('hunter2-s3cret'), 'no secret on any command line');
+  assert((await driver.stop(job)).ok);
+  // a start that fails says why, and leaves no secrets file
+  fs.writeFileSync(`${home}/fail-start`, 'Error: Workspace not trusted. Run `claude` in /x once and accept the trust prompt, then retry.\n');
+  const failed = await driver.start({ cwd: repo, dir: sdir, secrets, args: S.testerArgs({ name: 'n', model: 'm', autonomy: 'auto', settingsFile: prep.settingsFile, prompt: 'p' }) });
+  assert(!failed.ok && failed.trust && /not trusted/.test(failed.error)); assert(!fs.existsSync(`${sdir}/secrets.json`));
+  fs.rmSync(`${home}/fail-start`);
+  assert.deepEqual((await driver.list()).filter((x) => x.cwd === repo), [], 'nothing left running');
+  console.log('s6 a run as a session: started with its options, secrets only through the start hook (not in argv, settings or state), permission then question shown with the session\'s own words, verdict read, publishing refused by rule and by guard, a copy never kept, stop, continue as the same session');
+  console.log('all session checks passed');
+})().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });
