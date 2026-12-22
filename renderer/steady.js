@@ -11,7 +11,7 @@ function redrawLater(name, draw) {
   steady.waiting.delete(name); return false;
 }
 function letGo() { steady.by = null; clearTimeout(steady.timer); for (const [name, draw] of [...steady.waiting]) if (steady.waiting.delete(name)) draw(); }
-function hold(by) { steady.by = by; clearTimeout(steady.timer); if (by === 'press') steady.timer = setTimeout(letGo, 5000); } // a release that never arrives must not freeze the page
+function hold(by) { steady.by = by; clearTimeout(steady.timer); if (by !== 'tab') steady.timer = setTimeout(letGo, 5000); } // a release that never arrives must not freeze the page
 window.addEventListener('pointerdown', (e) => { if (e.button === 0) hold('press'); }, true);
 window.addEventListener('pointerup', () => { if (steady.by === 'press') setTimeout(letGo, 0); }, true); // the click comes right after this, before the timer
 window.addEventListener('click', () => { if (steady.by) { steady.by = null; setTimeout(letGo, 0); } }, true); // what the click does draws at once
@@ -20,7 +20,10 @@ window.addEventListener('pointermove', (e) => { if (steady.by === 'press' && !e.
 window.addEventListener('blur', () => { if (steady.by) setTimeout(letGo, 0); });
 // a dropdown keeps the release for itself: choosing in it, or any key, ends the press
 window.addEventListener('change', (e) => { if (steady.by === 'press' && e.target?.tagName === 'SELECT') { steady.by = null; setTimeout(letGo, 0); } }, true);
-window.addEventListener('keydown', (e) => { if (e.key === 'Tab' && !e.isComposing) { hold('tab'); setTimeout(letGo, 0); } else if (steady.by === 'press') { steady.by = null; setTimeout(letGo, 0); } }, true);
+// Space (and Enter) held on a button is a press too: its click comes when the key goes up, on the button that had it down
+const PRESSED_BY_KEY = 'button, summary, a, [role=button], input[type=checkbox], input[type=radio]';
+window.addEventListener('keyup', (e) => { if (steady.by === 'key' && (e.key === ' ' || e.key === 'Enter')) setTimeout(letGo, 0); }, true);
+window.addEventListener('keydown', (e) => { if (e.key === 'Tab' && !e.isComposing) { hold('tab'); setTimeout(letGo, 0); } else if ((e.key === ' ' || e.key === 'Enter') && e.target?.matches?.(PRESSED_BY_KEY)) hold('key'); else if (steady.by === 'press') { steady.by = null; setTimeout(letGo, 0); } }, true);
 
 // The focused control of a part of the page, as something that can be found again after a redraw: its id, or its data
 // attributes and which of those it is; the caret of a box goes with it. When the last redraw had to let the focus go
