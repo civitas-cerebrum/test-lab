@@ -30,8 +30,9 @@ function confirmDialog(html, buttons) {
     const done = (v) => { el.innerHTML = ''; el.onclick = null; document.removeEventListener('keydown', key, true); resolve(v); };
     const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(null); } };
     el.innerHTML = `<div class="scrim"><div class="dialog" role="dialog" aria-modal="true">${html}<div class="row">${buttons.map(([v, label, cls = '']) => `<button type="button" class="btn ${cls}" data-dlg="${esc(v)}">${esc(label)}</button>`).join('')}</div></div></div>`;
+    // the keyboard starts on the safe choice (the first button), so Enter or Space never stops or discards by accident
+    el.querySelector('[data-dlg]:not(.danger)')?.focus();
     el.onclick = (e) => { const b = e.target.closest('[data-dlg]'); if (b) done(b.dataset.dlg); else if (e.target.classList.contains('scrim')) done(null); };
     document.addEventListener('keydown', key, true);
-    el.querySelector('[data-dlg]:last-child')?.focus();
   });
 }

@@ -82,7 +82,7 @@ function sessionsHtml(h) {
   return `<div id="coord-sessions">${chat.sessions.length ? chat.sessions.map(row).join('') : '<div class="dim">No Claude Code background session works in your projects\' folders.</div>'}
     ${h.attached ? '<div class="frow2"><button type="button" class="btn" data-chat="own-session">let Test Lab start its own session</button></div>' : ''}</div>`;
 }
-// Settings → Coordinator: the QA Loop session, the ticket watcher and whether Test Lab keeps one running
+// Settings → Coordinator: the QA Loop session and whether Test Lab keeps one running
 function coordinatorHtml() {
   const h = typeof chat !== 'undefined' ? chat.health : null; if (!h) return '';
   const co = h.coordinator; const w = typeof coordWord === 'function' ? coordWord(h) : null;
@@ -91,7 +91,6 @@ function coordinatorHtml() {
     <div class="kvrow"><span class="dim">Session</span><span>${co ? `${esc(co.name ?? 'QA Loop')} · Claude Code session ${esc(co.job ?? '')} · ${esc(w?.[1].replace(/^\S+ coordinator /, '') ?? '')} <button type="button" class="link-btn" data-chat="open-console">open console</button>` : 'None yet <button type="button" class="btn" data-chat="start">start a QA Loop</button>'}
       ${co ? `<div class="faint" id="coord-kind">${h.attached ? 'Attached: started outside Test Lab. It keeps its own instructions; Test Lab never restarts it or changes them.' : 'Started by Test Lab, with Test Lab\'s instructions.'}</div>` : ''}
       <button type="button" class="link-btn" data-chat="sessions" aria-expanded="${!!chat.sessions}">${chat.sessions ? 'close the list' : 'use another session…'}</button>${chat.sessions ? sessionsHtml(h) : ''}</span></div>
-    <div class="kvrow"><span class="dim">Ticket watcher</span>${tog('watcher', !!h.watcher, 'Ticket watcher', h.watcher ? 'On: the coordinator itself watches Jira and works tickets the way this folder\'s own pipeline says. Auto pick-up in the header cannot be switched on meanwhile: two runners would pick up the same tickets.' : 'Off (usual): tickets are picked up by auto pick-up in the header, each tested in a session of its own. On: the coordinator itself watches Jira instead, the way this folder\'s own pipeline says; it cannot be on together with auto pick-up.')}</div>
     <div class="kvrow"><span class="dim">Keep running</span>${tog('keep', h.keepRunning !== false, 'Keep a coordinator running', 'Test Lab starts the coordinator when it opens and keeps it running')}</div>
     ${typeof chat !== 'undefined' && chat.togNote ? `<div class="dim">${esc(chat.togNote)}</div>` : ''}
     <p class="dim">The console is that session's own terminal (<code>claude attach</code>). Start, stop and restart are in its header.</p></section>`;
@@ -343,7 +342,8 @@ document.addEventListener('change', async (e) => {
 window.lab.onNotificationOpen(async (t) => {
   const keep = t?.screen === 'ticket' || t?.screen === 'studio' || t?.screen === 'session' ? 'studio' : t?.screen === 'settings' ? 'sheet' : 'chat';
   if (keep !== 'sheet' && sheet.mode) closeSheet();
-  if (keep !== 'chat' && typeof chat !== 'undefined' && chat.open) closeChat();
+  // the panel beside the page stays; one laid over the page makes room (not remembered as closed by the person)
+  if (keep !== 'chat' && typeof chat !== 'undefined' && chat.open && !docks()) closeChat({ remember: false });
   if (keep !== 'studio' && typeof studio !== 'undefined' && studio.open) closeStudio();
   if (keep !== 'chat' && typeof chat !== 'undefined' && chat.allow && !chat.allow.busy) { chat.allow = null; renderAllow(); }
   if (t?.screen === 'ticket' && typeof openProjectTicket === 'function') openProjectTicket(t.pid, t.key);

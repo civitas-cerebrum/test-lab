@@ -63,7 +63,7 @@ module.exports = (win, app) => {
         await js('openSettings()'); await until(() => js("!!document.querySelector('#sheet [data-group=coordinator]')"), 8000, 'Settings → Coordinator');
         const sw0s = await js("JSON.stringify([...document.querySelectorAll('#sheet [data-group=coordinator] .toggle')].map((b) => b.getAttribute('aria-label') + ': ' + b.getAttribute('aria-pressed')))");
         log('c2 Settings → Coordinator:', sw0s);
-        check(p === '● coordinator running' && /QA Loop · Claude Code session [a-f0-9]+ · ready/.test(hd) && sw0s === JSON.stringify(['Ticket watcher: false', 'Keep a coordinator running: true']) && !banner, 'the console does not show ready');
+        check(p === '● coordinator running' && /QA Loop · Claude Code session [a-f0-9]+ · ready/.test(hd) && sw0s === JSON.stringify(['Keep a coordinator running: true']) && !banner, 'the console does not show ready');
         await shot('coordinator-ready');
         // c3 later polls start nothing more
         await wait(2500);
@@ -73,18 +73,18 @@ module.exports = (win, app) => {
         { const r = await js("window.lab.loopControl('start')"); await wait(800); log('c3b start while running →', r.ok ? 'ok' : r.error?.slice(0, 80), '| starts:', bgs().length);
           check(bgs().length === 1 && jobs().length === 1, 'Start while one runs started a second loop');
           check(!r.ok && /is already running$/.test(r.error ?? ''), `the refusal is not the plain "already running" (it was taken for a start problem): ${r.error}`); }
-        // c4 the watcher switch: the same session is continued with the watching prompt
+        // c4 one switch: Test Lab's own coordinator has no ticket watcher of its own. Settings → Coordinator offers none,
+        // the window has no way to switch one on, and a settings file from an older build that says "watcher" changes nothing
         const job = jobs()[0];
-        await js("document.querySelector('#sheet [data-chat=watcher]').click()");
-        const sw0 = Date.now(); const before0 = bgs().length;
-        await until(async () => { const x = await health(); return bgs().length > before0 && x.mode === 'watching' && ['idle', 'working'].includes(x.status); }, 15000, 'watching');
-        log('   switched in', Date.now() - sw0, 'ms');
-        const sw = calls().filter((c) => c.argv[0] !== 'attach').slice(-2); // the open console re-attaches by itself
-        log('c4 watcher on:', sw.map((c) => (c.argv.includes('--bg') ? `continue ${c.argv.at(-1).split('\n')[0]}` : c.argv.join(' '))).join(' → '), '| pill:', await pill(), '| saved:', prefs().watcher);
-        check(sw[0].argv.join(' ') === `stop ${job}` && sw[1].argv.includes('--resume') && /mode: watching/.test(sw[1].argv.at(-1)) && /resume the QA pipeline/.test(sw[1].argv.at(-1)), 'the switch did not continue the coordinator with the watching prompt');
-        check(prefs().watcher === true && jobs().length === 1, 'the choice was not kept, or a copy was started');
-        await wait(800); await js('renderChat()');
-        check(/watching Jira/.test(await head()) && await js("document.querySelector('#sheet [aria-label=\"Ticket watcher\"]')?.getAttribute('aria-pressed')") === 'true', 'the console does not say watching');
+        {
+          fs.writeFileSync(path.join(data, 'coordinator-settings.json'), JSON.stringify({ ...prefs(), watcher: true }));
+          await js('(async () => { await refreshHealth(); renderChat(); renderSheet(); })()'); await wait(2500);
+          const h4 = await health(); const st4 = await js(`window.lab.studio.state().then((s) => (s.projects[0] ? window.lab.studio.status(s.projects[0].id) : null))`);
+          const none = await js(`JSON.stringify({ row: !!document.querySelector('#sheet [data-chat=watcher]'), text: /ticket watcher/i.test(document.querySelector('#sheet [data-group=coordinator]').innerText), api: typeof window.lab.coordinatorWatcher })`);
+          log('c4 one switch: Settings offers', none, '| an older "watcher: true" → mode', h4.mode, '| the header switch is', st4?.auto ? 'the coordinator\'s' : 'Test Lab\'s own', '| starts:', bgs().length);
+          check(none === JSON.stringify({ row: false, text: false, api: 'undefined' }) && h4.mode === 'ready' && st4 && !st4.auto && bgs().length === 1 && jobs().length === 1 && !calls().some((c) => /MODE: WATCHING|mode: watching/.test(c.argv.at(-1) ?? '')), 'the own coordinator still has a ticket watcher of its own');
+          check(/· ready/.test(await head()) && !/watching Jira/.test(await head()), 'the console does not say ready');
+        }
         // c5 no double work: a ticket the coordinator holds is refused by the project run, and the switch is refused while it holds one
         const claim = path.join(process.env.TEST_LAB_WORKSPACE, '.achilles', 'pipeline'); fs.mkdirSync(claim, { recursive: true });
         fs.writeFileSync(path.join(claim, 'current.json'), JSON.stringify({ run: 'pipe-150', ticket: 'SHOP-150', stage: '2', claimedAt: '2026-12-18T09:00:00Z' }));
@@ -92,15 +92,14 @@ module.exports = (win, app) => {
         const pid = await js('window.lab.studio.state().then((s) => s.projects[0]?.id ?? null)');
         check(pid, 'no project (the studio step makes one)');
         const run = await js(`window.lab.studio.run(${JSON.stringify(pid)}, 'SHOP-150')`);
-        const off = await js('window.lab.coordinatorWatcher(false)');
-        log('c5 project run on SHOP-150 held by the coordinator →', run.ok ? 'STARTED' : run.error.slice(0, 110), '| watcher off while it holds one →', off.ok ? 'SWITCHED' : off.error.slice(0, 60));
+        log('c5 project run on SHOP-150 held by the coordinator →', run.ok ? 'STARTED' : run.error.slice(0, 110));
         check(!run.ok && /SHOP-150 is held by QA Loop/.test(run.error), 'a project run started on a ticket the coordinator holds');
-        check(!off.ok && /holds SHOP-150/.test(off.error), 'the switch interrupted a ticket in flight');
-        // c5b the coordinator's own watcher and Test Lab's auto pick-up are never on together: two runners would pick the same tickets
+        // c5b a switch-on that is refused (here: Claude Code is not signed in) changes nothing else: the first-time
+        // confirm was answered with "post automatically", so the posting setting is put back and the question comes again
         {
-          const both = await js(`window.lab.studio.on(${JSON.stringify(pid)}, true)`); const st5 = await js(`window.lab.studio.status(${JSON.stringify(pid)})`);
-          log('c5b auto pick-up while the coordinator watches →', both.ok ? 'SWITCHED ON' : both.error);
-          check(!both.ok && /own ticket watcher is on \(Settings, Coordinator\)\. Switch it off first/.test(both.error) && st5.on === false && !st5.auto, 'auto pick-up went on beside the coordinator\'s own watcher');
+          // (the refusal is put in the switch's own handler for this one click: the stand-in engine is always ready)
+          const { ipcMain } = require('electron'); const real5 = ipcMain._invokeHandlers.get('studio-on'); ipcMain.removeHandler('studio-on');
+          ipcMain.handle('studio-on', async () => ({ ok: false, error: 'Claude Code is not signed in. Run "claude auth login" in a terminal, then check again in the project setup.' }));
           // the same from the header switch: the first-time confirm is answered with "post automatically", the switch is
           // refused, so the posting setting is put back and the question is asked again next time
           const posting = () => js(`window.lab.studio.state().then((d) => d.projects.find((x) => x.id === ${JSON.stringify(pid)}).workflow.posting)`);
@@ -111,15 +110,10 @@ module.exports = (win, app) => {
           await until(() => js('!!studio.note && !studio.busy'), 8000, 'the refusal'); await wait(600);
           const after = { note: await js('studio.note'), posting: await posting(), asked: await js(`localStorage.getItem('autoPickupAsked:' + ${JSON.stringify(pid)})`), on: (await js(`window.lab.studio.status(${JSON.stringify(pid)})`)).on };
           log('c5b the header switch, confirmed with "post automatically", refused →', JSON.stringify(after));
-          check(/own ticket watcher is on/.test(after.note ?? '') && after.posting === 'confirm' && after.asked === null && after.on === false, `a refused switch-on left the posting setting changed or is not asked again: ${JSON.stringify(after)}`);
+          ipcMain.removeHandler('studio-on'); ipcMain.handle('studio-on', real5);
+          check(/Claude Code is not signed in/.test(after.note ?? '') && after.posting === 'confirm' && after.asked === null && after.on === false, `a refused switch-on left the posting setting changed or is not asked again: ${JSON.stringify(after)}`);
         }
         fs.rmSync(path.join(claim, 'current.json')); await js('window.lab.refresh()');
-        // c6 switched off again: ready
-        const before = bgs().length;
-        await js('(async () => { await refreshHealth(); renderChat(); renderSheet(); document.querySelector("#sheet [data-chat=watcher]").click(); })()');
-        await until(async () => bgs().length > before && (await health()).status === 'ready', 10000, 'ready again');
-        log('c6 watcher off:', calls().filter((c) => c.argv[0] !== 'attach').slice(-2).map((c) => (c.argv.includes('--bg') ? `continue ${c.argv.at(-1).split('\n')[0]}` : c.argv.join(' '))).join(' → '), '| pill:', await pill());
-        check(/mode: ready/.test(bgs().at(-1).argv.at(-1)) && prefs().watcher === false && jobs().length === 1, 'not back in ready mode in the same session');
         // (the ticket assistant and its relayed requests are gone: the person talks to the coordinator in its console,
         // and to a ticket's run in its session; tests/window/studio.js 8n, 8k)
         check(await js(`typeof askTicket === 'undefined' && typeof assistantHtml === 'undefined' && !window.lab.relaySend && !window.lab.ticketAsk`), 'the assistant or its relay is still in the window');
@@ -204,6 +198,22 @@ module.exports = (win, app) => {
         log('b1 attached:', JSON.stringify({ job: note().job, owned: note().owned }), '| done to sessions:', acted().join(', ') || 'nothing');
         check(note().owned === false && !acted().length, 'attaching touched a session, or took it for Test Lab\'s own');
         await js('closeSheet()');
+        // b1b Stop and Restart of a session the person started outside Test Lab stay the person's own, explicit actions:
+        // the question names it, the keyboard starts on the safe answer, and without a yes nothing is done to it
+        {
+          await js('openChat()'); await until(() => js("!!document.querySelector('#chat [data-chat=stop]')"), 8000, 'the panel of the attached session');
+          const asked = [];
+          for (const act of ['stop', 'restart']) {
+            await js(`document.querySelector('#chat [data-chat=${act}]').click()`); await until(() => js("!!document.querySelector('#overlay .dialog h3')"), 8000, `the ${act} question`);
+            asked.push(JSON.parse(await js("JSON.stringify({ h: document.querySelector('#overlay .dialog h3').textContent, text: document.querySelector('#overlay .dialog').innerText.replace(/\\s+/g, ' '), buttons: [...document.querySelectorAll('#overlay [data-dlg]')].map((b) => b.textContent), focus: document.activeElement?.dataset?.dlg ?? null })")));
+            if (act === 'stop') await shot('coordinator-attached-stop-ask');
+            await js("document.querySelector('#overlay [data-dlg=no]').click()"); await wait(500);
+          }
+          log('b1b stop / restart of an attached session ask:', JSON.stringify(asked.map((a) => [a.h, a.buttons, a.focus])), '| done to sessions:', acted().join(', ') || 'nothing');
+          check(asked[0].h === 'My loop was not started by Test Lab. Stop it anyway?' && asked[1].h === 'My loop was not started by Test Lab. Restart it anyway?' && asked.every((a) => /Test Lab never does this by itself/.test(a.text) && a.focus === 'no') && asked[0].buttons.join('|') === 'Keep it running|Stop it anyway', `an attached session is not named before it is stopped or restarted: ${JSON.stringify(asked)}`);
+          check(!acted().length && JSON.parse(fs.readFileSync(f, 'utf8')).state !== 'stopped', 'an attached session was stopped or restarted without a yes');
+          await js('closeChat()');
+        }
         // b2 auto pick-up on: one message to that session; the switch does not claim it is on before it is
         await until(async () => /\(My loop\)/.test(await line()), 8000, 'the header names the session');
         check(await pressed() === 'false', 'auto pick-up shows on while the attached session does not watch');
@@ -242,7 +252,6 @@ module.exports = (win, app) => {
         await until(async () => await pressed() === 'true', 8000, 'auto pick-up on');
         await wait(2500);
         const st6 = await status(); const head6 = await line();
-        const w6 = await js('window.lab.coordinatorWatcher(true)'); check(!w6.ok && /Auto pick-up is on: Test Lab already tests the tickets itself/.test(w6.error) && !bgs().some((c) => /mode: watching/.test(c.argv.at(-1))), `the coordinator's watcher went on beside auto pick-up: ${JSON.stringify(w6)}`);
         const back = await js(`window.lab.coordinatorAttach(${JSON.stringify(J)})`);
         log('b6 own session:', note().name, '| switch asked:', asked, '| header:', head6, '| coordinator starts:', bgs().length, '| asks:', asks().length, '| runner:', st6.auto ? 'the coordinator' : 'Test Lab', '| attach the other while it runs →', back.ok ? 'ATTACHED' : back.error);
         check(/^Switch auto pick-up on for /.test(asked) && st6.on === true && !st6.auto && bgs().length === 1 && !/mode: watching/.test(bgs().at(-1).argv.at(-1)) && asks().length === 2 && /Auto pick-up on/.test(head6) && !/QA Loop/.test(head6), 'the switch still drives the own coordinator instead of Test Lab\'s own runner');

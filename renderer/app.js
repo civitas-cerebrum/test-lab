@@ -839,7 +839,7 @@ document.addEventListener('click', (e) => {
     else if (act === 'needs') openNeeds();
     else if (act === 'coord-ok') openCoordinatorAsk();
     else if (act === 'studio') { studio.view = 'tickets'; studio.foreign = null; openStudio(); }
-    else if (act === 'console' || act === 'health') { if (chat.open) closeChat(); else openChat(); }
+    else if (act === 'console' || act === 'health') { if (chat.open && !el.classList.contains('ss-row')) closeChat(); else openChat(); } // the Sessions list's row only ever opens it
     else if (act === 'open-project') { if (typeof openProjectTicket === 'function') openProjectTicket(el.dataset.pid, el.dataset.key); }
     else if (act === 'open-session') openSessionOf(el.dataset.pid, el.dataset.key);
     else if (act === 'unrouted') { state.showUnrouted = !state.showUnrouted; renderMain(); }

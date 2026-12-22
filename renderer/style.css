@@ -349,6 +349,15 @@ pre.req { background: var(--bg); border: 1px solid var(--line); border-radius: 5
 .pill.down { color: var(--red); border-color: var(--red); }
 .pill.stale { color: var(--yellow, #d9a441); border-color: currentColor; }
 #chat.wide { width: min(1100px, 96vw); }
+/* the coordinator's panel as a column beside the page (wide windows): the page ends where the panel starts */
+body.docked #studio { right: var(--dock, 0px); }
+body.docked #body { margin-right: var(--dock, 0px); }
+body.docked #chat { box-shadow: none; }
+/* in a narrow (docked) panel the session's name gives way; the state and the buttons stay whole */
+.c-head .pill, .c-head .icon-btn { flex-shrink: 0; white-space: nowrap; }
+.c-head > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-head > .grow { flex: 0 1 0; margin-left: auto; }
+.c-head .c-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: 0; }
 .c-head .seg { letter-spacing: 0; }
 .c-head .tog { letter-spacing: 0; font-size: 11px; padding: 2px 8px; }
 .c-head .tog.on { border-color: var(--green); color: var(--green); }
@@ -784,6 +793,9 @@ body.resizing-x #session-console, body.resizing-y #session-console { pointer-eve
 .ss-meta b { color: var(--text); }
 .ss-hint { font-size: 12px; }
 .ss-note { padding: 4px 0; }
+.ss-closed { display: flex; gap: 14px; align-items: center; justify-content: space-between; margin-top: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.ss-closed code { color: var(--text); }
+.pin-earlier { display: flex; gap: 14px; align-items: center; justify-content: space-between; margin: 8px 0 0; padding: 8px 12px; border: 1px dashed var(--line); border-radius: 6px; color: var(--dim, inherit); font-size: 12px; }
 .ss-slot { flex: 1; min-height: 160px; border-radius: 6px; background: #0b0d10; }
 .ss-off { max-width: 760px; padding: 6px 0; }
 .ss-off h4 { margin: 14px 0 6px; }

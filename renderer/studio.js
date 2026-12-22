@@ -366,7 +366,7 @@ function builderStep() {
     ${reviewWarnings(b).map((w) => `<div class="s-warn">${esc(w)}</div>`).join('')}
     ${b.problems ? `<div class="g fail s-msg">${b.problems.map(esc).join('<br>')}</div>` : ''}
     ${coordinatorSetup()}
-    <p class="dim">The loop starts switched off. Turn it on from the project board, or run a single ticket first.</p>`;
+    <p class="dim">Auto pick-up starts switched off. Switch it on in the header when you want every matching ticket tested by itself, or run a single ticket first.</p>`;
 }
 // The QA coordinator runs in the folder that holds the projects; Claude Code must trust it. Asked only when it does not.
 // On Projects (home), above everything: what the coordinator needs from the owner, with the button that does it
@@ -719,11 +719,20 @@ function bugsHtml(t, bugs) {
     return `<details class="s-bug" data-keep="${esc(id)}"${studio.kept[id] ? ' open' : ''}><summary>${sevChip(b.severity) || '<span class="chip sev" title="Severity">unrated</span>'}${b.id ? `<span class="did" title="The run's defect id">${esc(b.id)}</span>` : ''}<span class="bt">${esc(b.title ?? '')}</span><span class="grow"></span><span class="bstate">${bugStateHtml(b)}</span></summary>${inner}</details>`;
   }).join('')}</div>${t.state === 'awaiting-approval' ? '<div class="dim"><a data-s="pane" data-pane="overview">change in the draft ↑</a></div>' : ''}`;
 }
+// A draft that a new run or a new verdict replaced is kept (one deep): what it said, and a way back to it.
+function earlierDraftHtml(t) {
+  const d = t.draftBefore; if (!d) return '';
+  const busy = ['running', 'needs-you', 'posting', 'queued'].includes(t.state);
+  return `<section class="pin-earlier" id="earlier-draft"><div><b>The draft was replaced</b> by ${esc(d.replacedBy ?? 'a newer one')}${d.replacedAt ? `, ${esc(agoShort(d.replacedAt))}` : ''}. The earlier draft (${esc(d.verdict ?? 'no verdict')}${d.summary ? `: ${esc(d.summary)}` : ''}) is kept.</div>
+    <span class="frow2"><button class="btn" data-s="restore-draft" ${busy ? 'disabled title="Once this ticket\'s run has ended"' : 'title="Puts the earlier draft back for your approval. The one it replaces is kept in its place. Nothing is posted."'}>Bring the earlier draft back</button></span></section>`;
+}
 // The one state card, by priority: the run's question, the draft, a pause, the posted record, a run that didn't finish.
 function pinHtml(t, active) {
   const d = t.draft;
   if (t.state === 'needs-you') return `<section class="pin q" id="pin" data-pin="question">${waitingHtml(t, active)}</section>`;
   if (d && t.state === 'awaiting-approval') return `<section class="pin" id="pin" data-pin="draft">${draftHtml(t, d)}</section>`;
+  // stopped by a limit (spending, or hours of work), not by the person: the reason and the amount, in the run's own words
+  if (t.state === 'paused' && t.limit) return `<section class="pin q" id="pin" data-pin="limit"><div class="pin-h"><span class="what warn">Stopped at a limit</span><span class="aside">its session kept</span></div><div>${esc(t.error ?? '')}</div><div class="dim">Nothing runs on this ticket until you continue it; other tickets and auto pick-up carry on.</div></section>`;
   if (t.state === 'paused') return '<section class="pin q" id="pin" data-pin="paused"><div class="pin-h"><span class="what warn">Paused</span><span class="aside">at a safe point, its session kept</span></div><div>Held between two steps of the run. Nothing runs on this ticket until you resume; other tickets and auto pick-up carry on.</div></section>';
   if (t.posted) return postedHtml(t);
   if (DIDNT.includes(t.state)) return `<section class="pin rec" id="pin" data-pin="recovery"><div class="pin-h"><span class="what bad">Didn't finish</span><span class="aside">${esc(t.state === 'stopped' ? 'stopped by you' : t.state === 'interrupted' ? 'Test Lab was closed during the run' : 'the run ended early')}</span></div>${t.error && t.error !== 'Stopped by you.' ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${t.lastStep ? `<div class="laststep dim">Stopped at: ${esc(t.lastStep)}</div>` : ''}${canRunNow(t) ? `<div class="frow2"><span class="runctl" role="group" aria-label="Recovery">${t.resumable ? ibtn('play', 'Continue where it stopped', 'data-s="resume"', 'primary') : ''}${ibtn('replay', 'Start over', 'data-s="start-over"')}</span></div>` : '<div class="faint">It can be continued once the ticket that is running now is done.</div>'}</section>`;
@@ -767,7 +776,7 @@ function overviewHtml(t, active, canRun) {
   const d = t.draft;
   const extra = t.state === 'queued' && !t.runs?.length ? '<div class="dim">Not run yet.</div>'
     : active && t.state !== 'needs-you' ? `<div><span class="g run">●</span> Running in a Claude Code session of its own <a data-s="pane" data-pane="activity">activity ›</a> <a data-s="open-session" data-key="${esc(t.key)}">open its session ›</a></div>` : '';
-  const pin = pinHtml(t, active);
+  const pin = pinHtml(t, active) + earlierDraftHtml(t);
   return `${runRowHtml(t, active, canRun)}${pin}${extra}
     ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}
     ${d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${window.DOMPurify.sanitize(window.marked.parse(outcomeText(d)), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></section>` : ''}`;
@@ -1160,6 +1169,7 @@ document.addEventListener('click', async (e) => {
     if (yes !== 'post') return;
     return act('approve', () => S().approve(pid, t.key, fp));
   }
+  if (a === 'restore-draft') return act('restore-draft', () => S().restoreDraft(pid, t.key));
   if (a === 'reject') { for (const k of Object.keys(studio.defectEdits)) if (k.startsWith(`${t.key}:`)) delete studio.defectEdits[k]; return act('reject', () => S().reject(pid, t.key)); }
   if (a === 'drop-defect') { const gone = Number(btn.dataset.i); shiftEdits(t.key, [gone]); return act('drop', () => S().dropDefect(pid, t.key, gone)); }
   if (a === 'restore-defect') return act('drop', () => S().restoreDefect(pid, t.key, Number(btn.dataset.j)));
