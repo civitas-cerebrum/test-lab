@@ -4,7 +4,7 @@
    it did last, and one button brings it back. */
 'use strict';
 
-const ss = { list: [], open: null, sel: 0, note: null, busy: null, last: null, lastFor: null, loaded: false, timer: null, placed: false };
+const ss = { list: [], unfolded: new Set(), open: null, sel: 0, note: null, busy: null, last: null, lastFor: null, loaded: false, timer: null, placed: false };
 const SS_STATE = {
   working: ['●', 'run', 'working'],
   'needs-you': ['◐', 'warn', 'needs you'],
@@ -14,7 +14,18 @@ const SS_STATE = {
   failed: ['✗', 'fail', "didn't finish"],
 };
 const ssOrder = { 'needs-you': 0, working: 1, open: 1, failed: 2, stopped: 3, finished: 3 };
-const ssSorted = () => [...ss.list].sort((a, b) => (ssOrder[a.state] ?? 9) - (ssOrder[b.state] ?? 9) || String(b.startedAt).localeCompare(String(a.startedAt)));
+// One row per ticket: its latest session. A ticket that was run again has earlier sessions too; they are folded under
+// the latest one ("2 earlier sessions") until asked for, so the list does not show one ticket twice with no word on
+// which row counts. An earlier session that is running again (reopened to talk) is never folded away.
+const ssTicket = (s) => `${s.pid}:${s.key}`;
+function ssRows() {
+  const by = new Map();
+  for (const s of [...ss.list].sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))) { if (!by.has(ssTicket(s))) by.set(ssTicket(s), []); by.get(ssTicket(s)).push(s); }
+  const groups = [...by.values()].map((all) => { const cur = all.find((x) => x.latest) ?? all[0]; return { cur, older: all.filter((x) => x !== cur) }; });
+  groups.sort((a, b) => (ssOrder[a.cur.state] ?? 9) - (ssOrder[b.cur.state] ?? 9) || String(b.cur.startedAt).localeCompare(String(a.cur.startedAt)));
+  return groups.flatMap(({ cur, older }) => { const open = older.length > 0 && (ss.unfolded.has(ssTicket(cur)) || older.some((x) => x.live)); return [{ s: cur, earlier: older.length, open }, ...(open ? older.map((x) => ({ s: x, older: true })) : [])]; });
+}
+const ssSorted = () => ssRows().map((r) => r.s);
 // a finished session is marked by its verdict: a failed test never shows the green tick
 const ssMark = (s) => (s.state === 'finished' ? (s.verdict === 'fail' ? ['✗', 'fail', 'finished'] : s.verdict === 'blocked' ? ['⊘', 'warn', 'finished'] : SS_STATE.finished) : SS_STATE[s.state] ?? SS_STATE.stopped);
 // the key that leaves a live terminal for the list: Claude Code's own screen does not use it, and Esc is the session's
@@ -133,10 +144,11 @@ async function openSessionOf(pid, key, runId = null) {
   if (s) { ss.open = s.id; ss.note = null; await refreshSessions(); }
 }
 
-function ssRowHtml(s, i) {
+function ssRowHtml({ s, older = false, earlier = 0, open = false }, i) {
   const [g, cls, word] = ssMark(s);
   const what = s.state === 'needs-you' ? esc(s.waiting ?? 'It needs your answer.') : s.state === 'finished' ? `${s.ticketState === 'posted' ? 'posted · ' : ''}verdict: ${esc(s.verdict ?? '?')}` : s.state === 'open' ? 'reopened by you; it waits for your message' : s.state === 'working' ? `for ${esc(ssLong(s.startedAt))}` : s.endedAt ? `${esc(agoShort(s.endedAt))}` : '';
-  return `<button class="ss-row${i === ss.sel ? ' sel' : ''}" data-s="session-open" data-key="${esc(s.id)}" data-state="${esc(s.state)}"><span class="g ${cls}" aria-hidden="true">${g}</span><span class="k">${esc(s.key)}</span><span class="t">${esc(s.summary)}</span><span class="st">${ssManyProjects() && s.project ? `<span class="pr">${esc(s.project)}</span> · ` : ''}${esc(s.stage)}</span><span class="w"><b>${esc(word)}</b>${what ? ` · ${what}` : ''}</span></button>`;
+  const fold = earlier ? `<button type="button" class="ss-fold link-btn" data-s="session-older" data-key="${esc(ssTicket(s))}" aria-expanded="${open}">${open ? '▾' : '▸'} ${earlier} earlier session${earlier === 1 ? '' : 's'} of ${esc(s.key)}</button>` : '';
+  return `<button class="ss-row${i === ss.sel ? ' sel' : ''}${older ? ' older' : ''}" data-s="session-open" data-key="${esc(s.id)}" data-state="${esc(s.state)}"${older ? ' data-older="1"' : ''}><span class="g ${cls}" aria-hidden="true">${g}</span><span class="k">${esc(s.key)}</span><span class="t">${esc(s.summary)}</span><span class="st">${ssManyProjects() && s.project ? `<span class="pr">${esc(s.project)}</span> · ` : ''}${esc(s.stage)}${older ? ' · earlier' : earlier && open ? ' · latest' : ''}</span><span class="w"><b>${esc(word)}</b>${what ? ` · ${what}` : ''}</span></button>${fold}`;
 }
 // rows of more than one project: each says whose it is
 const ssManyProjects = () => new Set(ss.list.map((x) => x.pid)).size > 1;
@@ -148,7 +160,7 @@ function ssCoordinatorHtml() {
   return `<button class="ss-row co${ss.sel === -1 ? ' sel' : ''}" data-act="console"><span class="g ${h.status === 'needs-you' ? 'warn' : h.status === 'working' ? 'run' : 'idle'}" aria-hidden="true">${h.status === 'needs-you' ? '◐' : '●'}</span><span class="k">Coordinator</span><span class="t">${esc(co.name ?? 'QA coordinator')}</span><span class="st">${h.attached ? 'yours' : 'Test Lab\'s own'}</span><span class="w"><b>${esc(word)}</b> · opens in its panel</span></button>`;
 }
 function ssListHtml() {
-  const rows = ssSorted();
+  const rows = ssRows();
   // tickets a coordinator you attached is testing inside its own session: there is no session of their own to open
   const inside = (typeof chat !== 'undefined' && chat.health?.attached ? (state.model?.items ?? []).filter((i) => i.status === 'active' && i.ticket) : []);
   return `<div class="ss-page"><div class="ss-head"><h2>Sessions</h2><div class="dim">Each ticket is tested in a Claude Code session of its own. Open one to see where it is and to talk to it. <span class="faint">j / k to move, Enter to open.</span></div></div>
@@ -195,6 +207,7 @@ function sessionsPageHtml() {
 async function sessionsClick(btn) {
   const a = btn.dataset.s; const key = btn.dataset.key;
   if (a === 'session-open') { panelGivesWay(); ss.open = key; ss.note = null; ss.closed = null; ss.sel = Math.max(0, ssSorted().findIndex((x) => x.id === key)); await refreshSessions(); return true; }
+  if (a === 'session-older') { if (!ss.unfolded.delete(key)) ss.unfolded.add(key); renderStudio(); document.querySelector(`#studio [data-s="session-older"][data-key="${CSS.escape(key)}"]`)?.focus(); return true; }
   if (a === 'sessions-back') { ss.open = null; ss.note = null; ss.closed = null; await stermDetach(); renderStudio(); placeSessionTerm(); return true; }
   if (a === 'session-reattach') { ss.closed = null; ss.note = null; await refreshSessions(); return true; }
   if (a === 'session-stop') {
