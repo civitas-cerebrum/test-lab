@@ -5,7 +5,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 
-const LOCAL_DIR = path.join(os.homedir(), '.config', 'test-lab');
+// TEST_LAB_CONFIG names another config file (the window checks' own): its folder is then the local folder, so a test
+// run never reads the person's names file or loads their legacy-groups.js
+const LOCAL_DIR = process.env.TEST_LAB_CONFIG ? path.dirname(process.env.TEST_LAB_CONFIG) : path.join(os.homedir(), '.config', 'test-lab');
 let local = {};
 try { local = JSON.parse(fs.readFileSync(path.join(LOCAL_DIR, 'legacy-local.json'), 'utf8')); } catch { /* no local pipeline */ }
 const NAME = /^[a-z0-9-]{2,40}$/.test(process.env.TEST_LAB_PIPELINE_NAME ?? '') ? process.env.TEST_LAB_PIPELINE_NAME : (local.name ?? 'qa-pipeline');
