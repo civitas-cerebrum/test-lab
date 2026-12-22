@@ -341,7 +341,7 @@ function builderStep() {
       ${b.practices.moves.never.length ? `<li>Never pick up, comment on or move tickets in ${b.practices.moves.never.map((x) => `<b>${esc(x)}</b>`).join(', ')}${b.practices.moves.skipLabel ? `, or with the label <b>${esc(b.practices.moves.skipLabel)}</b>` : ''}.</li>` : ''}
       <li>Test data: ${esc({ existing: 'use what exists, create and delete nothing', 'create-cleanup': 'create what a test needs and clean it up', 'create-keep': 'create what a test needs and leave it', seed: `seed it with ${b.practices.testData.seed || 'the seed command'}` }[b.practices.testData.mode])}.</li></ul></div>`}
     ${reviewWarnings(b).map((w) => `<div class="s-warn">${esc(w)}</div>`).join('')}
-    ${b.problems ? `<div class="g fail s-msg">${b.problems.map(esc).join('<br>')}</div>` : ''}
+    ${b.problems ? `<div class="g fail s-msg s-problems" role="alert">${b.problems.map(esc).join('<br>')}</div>` : ''}
     ${coordinatorSetup()}
     <p class="dim">The loop starts switched off. Turn it on from the project board, or run a single ticket first.</p>`;
 }
@@ -560,7 +560,7 @@ async function createProject() {
   const stages = b.stages.map((x) => ({ ...x, here: x.here !== false && x.here !== 'false' }));
   const r = await S().saveProject({ secrets, githubToken: b.githubToken, project: { stages, practices, properties, id: b.id, name: b.name || b.projectKey, repo: b.repo, ...(b.testEnv != null ? { testEnv: b.testEnv } : {}), jira: { site: b.jira.site, email: b.jira.email, projectKey: b.projectKey }, workflow: { ...b.wf, jql: b.customJql ? b.wf.jql : '' }, filters: b.filters, environments: b.environments, accounts, team: b.team, agent: b.agent, notes: b.notes }, passwords });
   studio.busy = null;
-  if (!r.ok) { b.problems = r.problems ?? [r.error]; renderStudio(); return; }
+  if (!r.ok) { b.problems = r.problems ?? [r.error]; renderStudio(); $('#studio .s-problems')?.scrollIntoView({ block: 'center' }); return; } // Review is longer than the window: the reason comes into view
   studio.builder = null; studio.pid = r.project.id; studio.sel = null;
   await loadStudio(); renderStudio();
   await S().poll(studio.pid); await loadStatus(); renderStudio();

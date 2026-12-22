@@ -51,6 +51,11 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   const setup = await calls['studio-save-project']({ project: { ...get(), accounts: [] } }); assert(setup.ok); assert(!names().includes(`account:${pid}:ADMIN`), 'the setup drops the password of an account it removes, too');
   assert.deepEqual(patched(get(), { accounts: [{ label: '2nd shop', username: 'x' }, { label: '客户', username: 'y' }] }).accounts.map((a) => a.env), ['ACCOUNT_2ND_SHOP', 'TEST_ACCOUNT'], 'any label gives a usable name');
   assert.equal((await calls['studio-ticket-text'](pid, 'SHOP-101')).ok, true); assert.equal((await calls['studio-ticket-text'](pid, '../x')).ok, false);
+  // what the readiness line and Settings → App read is what the main process really answers
+  { const e = (await calls['studio-state']()).engine; assert.deepEqual(['checked', 'installed', 'old', 'signedIn'].map((k) => typeof e.claude[k]), ['boolean', 'boolean', 'boolean', 'boolean']); assert('keySet' in e && 'plan' in e.claude && 'version' in e.claude);
+    await calls['studio-engine']({ recheck: true }); assert.equal((await calls['studio-state']()).engine.claude.checked, true, 'check again ends in an answer'); }
+  // a project from before keeps "no limit" when it is saved again
+  { const r = await calls['studio-save-project']({ project: { ...get(), agent: { ...get().agent, budgetUsd: 0 } } }); assert(r.ok); const again = await calls['studio-save-project']({ project: { ...get() } }); assert(again.ok); assert.equal(get().agent.budgetUsd, 0); }
   product.close();
   console.log('u3 test accounts: passwords only go in, stay when untouched, and leave with their account');
 
@@ -81,5 +86,16 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   const told = []; const next = mk('state', told); const cut = tk(next, 'SHOP-102');
   assert.equal(cut.state, 'interrupted'); assert.equal(cut.error, 'Test Lab was closed while this run was waiting for your answer.'); assert.equal(cut.resumable, true); assert.equal(told.filter((n) => n.kind === 'unfinished').length, 1); next.close();
   console.log('u5 a run cut by quitting says so on the next start, and can be continued');
+  // 6 an account given in Settings reaches the run (also when the project uses its folder's own env files); a run that hits
+  // the limit is recorded the way the ticket page reads it, and continues with the limit as it is then
+  { const starts = []; const kept = { [`account:${P}:ADMIN`]: 'pw-run-fixture' };
+    const engine = { start: (o) => { starts.push(o); const done = (async () => { o.onEvent({ at: new Date().toISOString(), kind: 'status', sessionId: 's-1', text: 'started' }); o.onEvent({ at: new Date().toISOString(), kind: 'turn', ok: false, subtype: 'error_max_budget_usd', cost: 5 }); await o.onTurnEnd({ ok: false, subtype: 'error_max_budget_usd', cost: 5, background: 0, text: '' }); return { ok: true }; })(); return { done, stop: () => {}, answer: () => {}, say: () => {} }; } };
+    projects.save({ ...patched(projects.get(P), { accounts: [{ label: 'Admin', username: 'admin@example.test', env: 'ADMIN' }], agent: { budgetUsd: 5 } }), practices: { ...projects.get(P).practices, credentials: { source: 'repo-env', note: '' } } });
+    const p6 = createPipeline({ dir: path.join(T, 'state6'), projects, vault: { get: (k) => kept[k] ?? null, has: (k) => k in kept }, engine, jiraFor: () => client, onChange: () => {} });
+    await p6.poll(P); assert((await p6.run(P, 'SHOP-104')).ok); await until(() => tk(p6, 'SHOP-104').state === 'failed');
+    assert.equal(starts[0].env.ADMIN_USERNAME, 'admin@example.test'); assert.equal(starts[0].env.ADMIN_PASSWORD, 'pw-run-fixture'); assert.match(starts[0].prompt, /Admin: username admin@example\.test, password in the environment variable ADMIN_PASSWORD/); assert(!starts[0].prompt.includes('pw-run-fixture')); assert.equal(starts[0].budgetUsd, 5);
+    assert.equal(tk(p6, 'SHOP-104').resumable, true); projects.save(patched(projects.get(P), { agent: { budgetUsd: 30 } }));
+    assert((await p6.resume(P, 'SHOP-104')).ok); assert.equal(starts[1].budgetUsd, 30); assert.equal(starts[1].resume, 's-1'); p6.close();
+    console.log('u6 a test account reaches the run without its password in the text; a run stopped by the limit continues with the raised one'); }
   jira.close(); console.log('all usability checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });
