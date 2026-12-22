@@ -813,23 +813,39 @@ app.whenReady().then(() => {
 // stops the run (or that Test Lab is needed for it to go on; only the posting of its result waits for Test Lab).
 // The window checks never see a native dialog; they set their own answer (global.testLabAskQuit), or none and the app
 // just quits.
-function mayQuit() {
-  const runs = product?.inFlight?.() ?? []; if (!runs.length) return true;
+// Something typed in Settings and not saved is said in the same question (one question, whatever applies): a quit
+// must not drop it without a word, the way no other way out of Settings does.
+function unsavedInWindow() {
+  if (!win || win.isDestroyed()) return Promise.resolve([]);
+  return Promise.race([win.webContents.executeJavaScript('typeof unsavedAtQuit === "function" ? unsavedAtQuit() : []', true).catch(() => []), new Promise((r) => setTimeout(() => r([]), 1500))]).then((l) => (Array.isArray(l) ? l.map(String) : []));
+}
+function mayQuit(unsaved = []) {
+  const runs = product?.inFlight?.() ?? []; if (!runs.length && !unsaved.length) return true;
   const keys = runs.map((r) => r.key).join(', '); const many = runs.length > 1; const waits = runs.filter((r) => r.waiting).map((r) => r.key);
-  const message = `${keys} ${many ? 'are' : 'is'} being tested. Quit Test Lab?`;
-  const detail = `${many ? 'Their sessions keep' : 'Its session keeps'} running in Claude Code and ${many ? 'go' : 'goes'} on testing while Test Lab is closed. Nothing is posted meanwhile: ${many ? 'the results are' : 'the result is'} read, and limits are watched again, when you open Test Lab.${waits.length ? ` ${waits.join(', ')} ${waits.length > 1 ? 'need' : 'needs'} your answer and will wait for it.` : ''} To stop ${many ? 'a run' : 'the run'}, press Stop on its ticket first.`;
-  if (HARNESS) return global.testLabAskQuit ? !!global.testLabAskQuit({ message, detail }) : true;
-  return dialog.showMessageBoxSync({ type: 'question', message, detail, buttons: ['Stay', 'Quit, sessions keep running'], defaultId: 0, cancelId: 0 }) === 1;
+  const about = `${many ? 'Their sessions keep' : 'Its session keeps'} running in Claude Code and ${many ? 'go' : 'goes'} on testing while Test Lab is closed. Nothing is posted meanwhile: ${many ? 'the results are' : 'the result is'} read, and limits are watched again, when you open Test Lab.${waits.length ? ` ${waits.join(', ')} ${waits.length > 1 ? 'need' : 'needs'} your answer and will wait for it.` : ''} To stop ${many ? 'a run' : 'the run'}, press Stop on its ticket first.`;
+  const lost = unsaved.length ? `Not saved in Settings, and dropped by quitting:\n${unsaved.join('\n')}` : '';
+  const message = !runs.length ? 'Quit without saving?' : `${keys} ${many ? 'are' : 'is'} being tested${unsaved.length ? ', and Settings holds something not saved' : ''}. Quit Test Lab?`;
+  const detail = [lost, runs.length ? about : ''].filter(Boolean).join('\n\n');
+  const quit = !runs.length ? 'Quit, drop it' : unsaved.length ? 'Quit: drop it, sessions keep running' : 'Quit, sessions keep running';
+  if (HARNESS) return global.testLabAskQuit ? !!global.testLabAskQuit({ message, detail, buttons: [unsaved.length ? 'Keep editing' : 'Stay', quit] }) : true;
+  return dialog.showMessageBoxSync({ type: 'question', message, detail, buttons: [unsaved.length ? 'Keep editing' : 'Stay', quit], defaultId: 0, cancelId: 0 }) === 1;
 }
 // Quitting with a terminal open: the terminals are closed first, and the app leaves when their programs have ended
 // (or after two seconds, whatever they do). node-pty reports a program's end from a thread of its own; when that
 // report arrived while the app was already being taken down, the app died with an abort instead of quitting, which
 // showed with several terminals open on a busy machine. The quit question is asked once, before any of this.
+let quitAsked = null; // null · 'asking' · 'yes'
 let leavingApp = null; // null: not quitting · 'closing': terminals are ending · 'go': nothing left to wait for
 app.on('before-quit', (e) => {
   if (leavingApp === 'go') return;
   if (leavingApp === 'closing') { e.preventDefault(); return; }
-  if (!mayQuit()) { e.preventDefault(); if (!win) createWindow(); return; }
+  // the question first (once): what the window holds unsaved is asked of it, which takes a moment, so this quit is
+  // put off and asked for again when the answer is yes
+  if (quitAsked !== 'yes') {
+    e.preventDefault(); if (quitAsked === 'asking') return; quitAsked = 'asking';
+    unsavedInWindow().then((unsaved) => { if (mayQuit(unsaved)) { quitAsked = 'yes'; app.quit(); } else { quitAsked = null; if (!win) createWindow(); } });
+    return;
+  }
   const open = [term, ...sessionTerms.values(), ...leaving].filter(Boolean);
   const ended = open.map((t) => new Promise((done) => { try { t.pty.onExit(() => done()); } catch { done(); } }));
   closeConsole(); for (const k of [...sessionTerms.keys()]) closeSession(k); for (const t of [...leaving]) { leaving.delete(t); dropPty(t); }

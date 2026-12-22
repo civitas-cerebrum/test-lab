@@ -27,7 +27,7 @@ window.addEventListener('change', (e) => { if (steady.by === 'press' && e.target
 const heldKeys = new Map(); // key → when it last went down (a keyup that never arrives must not mute the key: a second on, it counts again)
 const writesText = (el) => !!el && (el.tagName === 'TEXTAREA' || el.isContentEditable); // a terminal's keys go to its textarea
 window.addEventListener('keydown', (e) => {
-  if (e.key !== 'Enter' && e.key !== ' ') return;
+  if ((e.key !== 'Enter' && e.key !== ' ') || !e.isTrusted) return; // a keyboard's keys; an event a script makes is one press
   const again = e.repeat || Date.now() - (heldKeys.get(e.key) ?? 0) < 1000; heldKeys.set(e.key, Date.now());
   if (!again || writesText(e.target)) return;
   if (e.key === ' ' && !e.target?.matches?.(PRESSED_BY_KEY)) return; // spaces held in a box are typed
