@@ -217,7 +217,16 @@ function proposalAnswer(key, r) {
   const how = r.parent ? `a ${r.type} sub-task of ${key}` : `a ${r.type} linked to ${key} (${r.link})`;
   return `Added to ${key}'s approval queue as ${how}: "${r.summary}". ${r.waiting} bug${r.waiting === 1 ? '' : 's'} now wait${r.waiting === 1 ? 's' : ''} there. Nothing is posted yet: the owner reviews, edits and approves it in Test Lab, Projects → ${r.project} → ${key} (ready to post; every bug waiting there is filed with the one post).${r.attached?.length ? ` Evidence to attach: ${r.attached.join(', ')}.` : ''}${r.refused?.length ? ` Not attached: ${r.refused.join(', ')}.` : ''}`;
 }
-function takeProposals(dir, propose, max = 20) {
+// A request that was handled is kept in done/, where the coordinator can see what it asked. It is the coordinator's
+// own text and may hold a secret of a project, so it is not kept as it came: its text is written anew with the
+// secrets masked (`mask`), like everything else Test Lab leaves in these folders, and the answer is masked the same way.
+function putAway(dir, n, mask) {
+  const file = path.join(dir, n); const to = path.join(dir, 'done', String(mask(n))); fs.mkdirSync(path.join(dir, 'done'), { recursive: true });
+  let text = null; try { if (fs.statSync(file).isFile()) text = fs.readFileSync(file, 'utf8'); } catch { /* a folder, or gone */ }
+  if (text === null) { fs.renameSync(file, to); return; }
+  fs.writeFileSync(to, String(mask(text.slice(0, 64_000)))); fs.rmSync(file, { force: true });
+}
+function takeProposals(dir, propose, max = 20, mask = (x) => x) {
   let names = []; try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json')).slice(0, max); } catch { return 0; }
   for (const n of names) {
     const file = path.join(dir, n);
@@ -230,7 +239,7 @@ function takeProposals(dir, propose, max = 20) {
       const { ticket, ...bug } = input;
       out = propose(key, bug) ?? { ok: false, error: 'Not proposed' }; out = { ...out, message: proposalAnswer(key, out) };
     } catch (err) { out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; }
-    try { fs.writeFileSync(path.join(dir, n.replace(/\.json$/, '.result.json')), JSON.stringify({ at: new Date().toISOString(), ...out }, null, 2)); fs.mkdirSync(path.join(dir, 'done'), { recursive: true }); fs.renameSync(file, path.join(dir, 'done', n)); } catch { /* next tick */ }
+    try { fs.writeFileSync(path.join(dir, n.replace(/\.json$/, '.result.json')), String(mask(JSON.stringify({ at: new Date().toISOString(), ...out }, null, 2)))); putAway(dir, n, mask); } catch { /* next tick */ }
   }
   return names.length;
 }
@@ -355,7 +364,7 @@ function addEvent(dir, { kind, ticket = null, project = null, title = '', text =
 }
 // A run the coordinator asks for: {"ticket":"SHOP-101","action":"run"} (or "rerun" for a ticket already tested).
 // run(key, action) answers { ok, ... }; the answer is written next to the request, with a line in plain words.
-async function takeRunRequests(dir, run, max = 20) {
+async function takeRunRequests(dir, run, max = 20, mask = (x) => x) {
   let names = []; try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json')).slice(0, max); } catch { return 0; }
   for (const n of names) {
     const file = path.join(dir, n); let out;
@@ -366,7 +375,7 @@ async function takeRunRequests(dir, run, max = 20) {
       if (action !== 'run' && action !== 'rerun') throw new Error('"action" must be "run" or "rerun".');
       out = (await run(key, { action, discardDraft: input?.discardDraft === true })) ?? { ok: false, error: 'Not started' };
     } catch (err) { out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; }
-    try { fs.writeFileSync(path.join(dir, n.replace(/\.json$/, '.result.json')), JSON.stringify({ at: new Date().toISOString(), ...out, message: out.ok ? out.message ?? 'Done.' : `Not started: ${out.error}` }, null, 2)); fs.mkdirSync(path.join(dir, 'done'), { recursive: true }); fs.renameSync(file, path.join(dir, 'done', n)); } catch { /* next tick */ }
+    try { fs.writeFileSync(path.join(dir, n.replace(/\.json$/, '.result.json')), String(mask(JSON.stringify({ at: new Date().toISOString(), ...out, message: out.ok ? out.message ?? 'Done.' : `Not started: ${out.error}` }, null, 2)))); putAway(dir, n, mask); } catch { /* next tick */ }
   }
   return names.length;
 }

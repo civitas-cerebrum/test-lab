@@ -486,8 +486,10 @@ function tellCoordinator(ev) {
 }
 const runFor = (key, input) => (product?.pipeline ? coord.runRequest({ pipeline: product.pipeline, projects: product.projects, whyNot: () => product.whyNot() }, key, input) : { ok: false, error: 'Test Lab is still starting.' });
 let takingRuns = false;
-async function takeRunRequests() { const d = coordDir(); if (!d || takingRuns) return; takingRuns = true; try { await coord.takeRunRequests(path.join(d, 'run-requests'), runFor); } catch { /* next tick */ } finally { takingRuns = false; } }
-function takeProposals() { const d = coordDir(); if (d) { try { coord.takeProposals(path.join(d, 'proposals'), proposeFor); } catch { /* next tick */ } } }
+// what the coordinator wrote is kept with every project's secrets masked
+const maskOwn = (x) => { try { return product?.pipeline?.maskAny(x) ?? x; } catch { return x; } };
+async function takeRunRequests() { const d = coordDir(); if (!d || takingRuns) return; takingRuns = true; try { await coord.takeRunRequests(path.join(d, 'run-requests'), runFor, 20, maskOwn); } catch { /* next tick */ } finally { takingRuns = false; } }
+function takeProposals() { const d = coordDir(); if (d) { try { coord.takeProposals(path.join(d, 'proposals'), proposeFor, 20, maskOwn); } catch { /* next tick */ } } }
 
 // Only files under the roots the model reads are ever served or opened, and never a secrets file.
 function allowed(p) {

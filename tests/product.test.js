@@ -1426,6 +1426,11 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       assert(/must be a ticket key/.test(res('bad-key').error) && /"run" or "rerun"/.test(res('bad-action').error) && res('not-json').ok === false);
       assert(/is not valid JSON\. It should read \{"ticket":"SHOP-101","action":"run"\}/.test(res('not-json').error) && /one file with JSON in it; this is a folder/.test(res('a-folder').error) && !/EISDIR|Unexpected|position/.test(res('not-json').error + res('a-folder').error), 'a broken request is not answered in plain words');
       assert(fs.existsSync(path.join(RD, 'done', 'SHOP-101-a.json')) && !fs.existsSync(path.join(RD, 'SHOP-101-a.json')) && (await coord.takeRunRequests(RD, () => { throw new Error('taken twice'); })) === 0, 'a request is taken once');
+      // what is kept of a request (done/) and its answer have the projects' secrets masked: the request is the coordinator's own text
+      { const mask = (x) => String(x).split('hunter2').join('••••••'); fs.writeFileSync(path.join(RD, 'SHOP-104-c.json'), JSON.stringify({ ticket: 'SHOP-104', action: 'run', note: 'log in with hunter2 first' })); fs.writeFileSync(path.join(RD, 'odd.json'), 'hunter2 {');
+        await coord.takeRunRequests(RD, async () => ({ ok: false, error: 'The note says hunter2.' }), 20, mask);
+        const kept = fs.readFileSync(path.join(RD, 'done', 'SHOP-104-c.json'), 'utf8'); const all = ['done/SHOP-104-c.json', 'done/odd.json', 'SHOP-104-c.result.json', 'odd.result.json'].map((f) => fs.readFileSync(path.join(RD, f), 'utf8')).join('\n');
+        assert(!all.includes('hunter2') && JSON.parse(kept).note === 'log in with •••••• first' && JSON.parse(kept).ticket === 'SHOP-104' && !fs.existsSync(path.join(RD, 'SHOP-104-c.json')), `a handled request is kept with a secret in it: ${all}`); }
       console.log('20h the QA loop for the coordinator: sessions.json (states, no session ids), numbered events printed once by wait-events.js (newest 200 kept), run requests answered in words and taken once');
     }
     console.log('20g a start needs Claude Code to trust its workspace: read from its record; files exchanged in <workspace>/.testlab; trust recorded only on Allow, for that folder, with a backup');

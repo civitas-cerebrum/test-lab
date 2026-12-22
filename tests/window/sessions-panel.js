@@ -143,6 +143,10 @@ module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, tic
       await until(`(window.__craw.match(/split:/g) ?? []).length >= 2`, 8000, 'the two-part line in the console'); fs.rmSync(path.join(jobsDir, cj, 'say'), { force: true }); await wait(300);
       const raw = await js('window.__craw'); const lines = raw.match(/split:[^\r\n]*/g) ?? [];
       log('p6 a secret in two writes in the console →', JSON.stringify(lines.slice(0, 2))); check(lines.length >= 2 && !/fixture/.test(raw) && lines.every((l) => /^split:•+ =====/.test(l)), `the console shows a secret that arrived in two writes: ${JSON.stringify(lines.slice(0, 3))}`); }
+    // a run request the coordinator wrote is kept (done/) with the project's secrets masked; an unknown ticket is refused in plain words
+    { const rd = path.join(fs.realpathSync(process.env.TEST_LAB_WORKSPACE), '.testlab', 'coordination', 'run-requests'); fs.mkdirSync(rd, { recursive: true }); fs.writeFileSync(path.join(rd, 'SHOP-999-x.json'), JSON.stringify({ ticket: 'SHOP-999', action: 'run', note: 'sign in with hunter2-fixture' }));
+      const res = await until(() => { try { return JSON.parse(fs.readFileSync(path.join(rd, 'SHOP-999-x.result.json'), 'utf8')); } catch { return null; } }, 20000, 'the run request answered'); const kept = fs.readFileSync(path.join(rd, 'done', 'SHOP-999-x.json'), 'utf8');
+      log('p6 a run request with a secret, for an unknown ticket →', res.message, '| kept:', kept); check(/^Not started: Jira has no ticket SHOP-999\./.test(res.message) && !/hunter2-fixture/.test(kept) && /sign in with •+/.test(kept), `a handled run request is kept with a secret, or an unknown ticket is not refused in plain words: ${res.message} | ${kept}`); }
     const warn = await js(`document.getElementById('con-secrets')?.innerText ?? ''`);
     log('p6 the coordinator console, in a project with secrets, says:', warn);
     check(warn === 'Terminal output is live; secrets a command prints may show here.', `the coordinator's console has no warning about secrets: "${warn}"`);
