@@ -564,6 +564,7 @@ async function createProject() {
   studio.builder = null; studio.pid = r.project.id; studio.sel = null;
   await loadStudio(); renderStudio();
   await S().poll(studio.pid); await loadStatus(); renderStudio();
+  if (document.activeElement === document.body || (document.activeElement?.id === 's-find' && !studio.q)) landFocus(); // the tickets are there now
 }
 
 /* ---------- project board ---------- */
@@ -707,19 +708,19 @@ function bugsHtml(t, bugs) {
 // The one state card, by priority: the run's question, the draft, a pause, the posted record, a run that didn't finish.
 function pinHtml(t, active) {
   const d = t.draft;
-  if (active?.requests?.length) return `<section class="pin q" id="pin" data-pin="question">${active.requests.map(requestHtml).join('')}</section>`;
-  if (d && t.state === 'awaiting-approval') return `<section class="pin" id="pin" data-pin="draft">${draftHtml(t, d)}</section>`;
-  if (t.state === 'paused') return '<section class="pin q" id="pin" data-pin="paused"><div class="pin-h"><span class="what warn">Paused</span><span class="aside">at a safe point, its session kept</span></div><div>Held between two steps of the run. Nothing runs on this ticket until you resume; other tickets and auto-run carry on.</div></section>';
+  if (active?.requests?.length) return `<section class="pin q" id="pin" tabindex="-1" data-pin="question">${active.requests.map(requestHtml).join('')}</section>`;
+  if (d && t.state === 'awaiting-approval') return `<section class="pin" id="pin" tabindex="-1" data-pin="draft">${draftHtml(t, d)}</section>`;
+  if (t.state === 'paused') return '<section class="pin q" id="pin" tabindex="-1" data-pin="paused"><div class="pin-h"><span class="what warn">Paused</span><span class="aside">at a safe point, its session kept</span></div><div>Held between two steps of the run. Nothing runs on this ticket until you resume; other tickets and auto-run carry on.</div></section>';
   if (t.state === 'rejected' && d) return `${notPostedHtml(t)}${t.posted ? postedHtml(t) : ''}`;
   if (t.posted) return postedHtml(t);
-  if (DIDNT.includes(t.state)) return `<section class="pin rec" id="pin" data-pin="recovery"><div class="pin-h"><span class="what bad">Didn't finish</span><span class="aside">${esc(t.state === 'stopped' ? 'stopped by you' : t.state === 'interrupted' ? 'Test Lab was closed' : overLimit(t) ? 'it reached the spending limit' : 'the run ended early')}</span></div>${overLimit(t) ? `<div class="s-msg">The run stopped at the spending limit per ticket${Number(project()?.agent.budgetUsd) > 0 ? ` ($${esc(project().agent.budgetUsd)})` : ''}. Raise it in <button type="button" class="link-btn" data-s="open-project-settings">Settings → Project</button>, then continue.</div>` : t.error && t.error !== 'Stopped by you.' ? `<div class="${t.state === 'interrupted' ? '' : 'g fail '}s-msg">${esc(t.error)}</div>` : ''}${t.lastStep ? `<div class="laststep dim">Stopped at: ${esc(t.lastStep)}</div>` : ''}${canRunNow(t) ? `<div class="frow2"><span class="runctl" role="group" aria-label="Recovery">${t.resumable ? ibtn('play', 'Continue where it stopped', 'data-s="resume"', 'primary') : ''}${ibtn('replay', 'Start over', 'data-s="start-over"')}</span><span class="dim">${t.resumable ? '▶ continues where it stopped, ↻ starts over' : '↻ starts over'}</span></div>` : '<div class="faint">It can be continued once the ticket that is running now is done.</div>'}</section>`;
+  if (DIDNT.includes(t.state)) return `<section class="pin rec" id="pin" tabindex="-1" data-pin="recovery"><div class="pin-h"><span class="what bad">Didn't finish</span><span class="aside">${esc(t.state === 'stopped' ? 'stopped by you' : t.state === 'interrupted' ? 'Test Lab was closed' : overLimit(t) ? 'it reached the spending limit' : 'the run ended early')}</span></div>${overLimit(t) ? `<div class="s-msg">The run stopped at the spending limit per ticket${Number(project()?.agent.budgetUsd) > 0 ? ` ($${esc(project().agent.budgetUsd)})` : ''}. Raise it in <button type="button" class="link-btn" data-s="open-project-settings">Settings → Project</button>, then continue.</div>` : t.error && t.error !== 'Stopped by you.' ? `<div class="${t.state === 'interrupted' ? '' : 'g fail '}s-msg">${esc(t.error)}</div>` : ''}${t.lastStep ? `<div class="laststep dim">Stopped at: ${esc(t.lastStep)}</div>` : ''}${canRunNow(t) ? `<div class="frow2"><span class="runctl" role="group" aria-label="Recovery">${t.resumable ? ibtn('play', 'Continue where it stopped', 'data-s="resume"', 'primary') : ''}${ibtn('replay', 'Start over', 'data-s="start-over"')}</span><span class="dim">${t.resumable ? '▶ continues where it stopped, ↻ starts over' : '↻ starts over'}</span></div>` : '<div class="faint">It can be continued once the ticket that is running now is done.</div>'}</section>`;
   return '';
 }
 // the last run ended because it reached the project's limit (the run's own last turn says so)
 const overLimit = (t) => t.state === 'failed' && /budget/i.test(studio.events.filter((e) => e.kind === 'turn').at(-1)?.subtype ?? '');
 // A draft you chose not to post: kept as it was, one click from being ready to post again
 function notPostedHtml(t) {
-  return `<section class="pin done" id="pin" data-pin="not-posted"><div class="pin-h"><span class="what">Not posted</span><span class="aside">nothing was sent; the draft is kept below</span></div><div class="frow2"><button class="btn primary" data-s="reopen">Reopen draft</button></div></section>`;
+  return `<section class="pin done" id="pin" tabindex="-1" data-pin="not-posted"><div class="pin-h"><span class="what">Not posted</span><span class="aside">nothing was sent; the draft is kept below</span></div><div class="frow2"><button class="btn primary" data-s="reopen">Reopen draft</button></div></section>`;
 }
 // bugs the assistant proposed that were not filed: the ticket is back as it was, and they can still be opened again
 const shelvedHtml = (t) => (t.shelved && t.state !== 'awaiting-approval' && !['running', 'needs-you', 'posting'].includes(t.state) ? `<div class="dim s-shelved">${plural(t.shelved.defects.length, 'proposed bug was', 'proposed bugs were')} not filed. <button type="button" class="link-btn" data-s="reopen" data-what="bugs">Reopen</button></div>` : '');
@@ -750,7 +751,7 @@ function postedHtml(t) {
   };
   const failed = writes.filter((w) => !w.ok);
   const fold = `${p.auto || p.movedTo || p.sha ? `<div class="faint">${[p.auto ? 'posted without approval (automatic posting is on)' : 'approved by you', p.movedTo ? `moved to "${esc(p.movedTo)}"` : null].filter(Boolean).join(' · ')}${p.sha ? ` <span class="fp" title="The draft that was approved and sent">${shortSha(p.sha)}</span>` : ''}</div>` : ''}${writes.filter((w) => w.ok && w.kind !== 'comment').map(line).join('')}`;
-  return `<section class="pin done" id="pin" data-pin="posted">
+  return `<section class="pin done" id="pin" tabindex="-1" data-pin="posted">
       <details class="posted-fold" data-keep="posted:${esc(t.key)}"${studio.kept[`posted:${t.key}`] ? ' open' : ''}><summary><span class="what ok">Posted</span> ${esc(agoShort(p.at))} · ${nAtt} attachment${nAtt === 1 ? '' : 's'} · ${nBug} bug${nBug === 1 ? '' : 's'}${p.url ? ` · <a class="jira" data-href="${esc(p.url)}">open in Jira</a>` : ''}</summary>${fold}</details>
       ${failed.map((w) => `<div class="g fail">✗ ${esc(w.kind === 'defect' ? `bug ${w.title ?? ''}` : w.kind === 'attachment' ? `attached ${w.name}` : w.kind === 'move' ? `moved to "${w.to}"` : w.kind === 'pr-comment' ? 'pull-request comment' : w.kind)}: ${esc(w.error)}</div>`).join('')}
       ${failed.some((w) => w.retry) && t.state === 'posted' ? `<div class="frow2"><button class="btn primary" data-s="retry-post" ${studio.busy === 'retry' ? 'disabled' : ''} title="Sends only what Jira refused; what went through is not sent again">${studio.busy === 'retry' ? 'retrying…' : 'Retry posting'}</button></div>` : ''}
@@ -964,31 +965,36 @@ function restoreCaret(el, c) {
   if (c) { try { el.setSelectionRange(c.start, c.end, c.dir ?? 'none'); } catch { /* not a text box */ } el.scrollTop = c.top; }
 }
 
+// where the keyboard goes when a redraw took its control away: from a run control to the one now in its place; from the
+// card (a question answered, a draft posted) to the card itself, else the ticket in the list
+const focusNext = (m) => (m.part === 'run' ? $('#studio .runctl button') : null) ?? (m.part ? $('#studio #pin') ?? $('#studio .s-ticket.on') : null);
+// a new screen starts at its first box: the setup's step, or the ticket list after the setup
+function landFocus() {
+  const step = $('#studio .s-step'); const seen = (x) => !x.disabled && x.checkVisibility();
+  const e = step ? [...step.querySelectorAll('input, select, textarea')].find(seen) ?? $('#studio .s-nav .btn.primary') : $('#studio .s-ticket.on') ?? $('#studio .s-ticket') ?? $('#s-find');
+  if (e && !document.querySelector('#overlay .dialog') && !sheet.mode) { e.focus({ preventScroll: true }); e.scrollIntoView({ block: 'nearest' }); }
+}
 function renderStudio() {
+  if (redrawLater('studio', renderStudio)) return;
   for (const id of ['body']) { const e = document.getElementById(id); if (e) { e.inert = studio.open; e.hidden = studio.open; } } // the retired board: out of sight and of the Tab order
   const el = $('#studio');
   el.hidden = !studio.open;
   if (!studio.open) { renderStatus(); return; }
-  const draftEl = $('#studio [data-draft]'); const typed = draftEl && document.activeElement === draftEl ? draftEl.value : null; const draftCaret = typed != null ? caretOf(draftEl) : null;
-  const dEl = document.activeElement?.closest?.('#studio') && (document.activeElement.dataset.defectSummary != null ? `[data-defect-summary="${document.activeElement.dataset.defectSummary}"]` : document.activeElement.dataset.defectBody != null ? `[data-defect-body="${document.activeElement.dataset.defectBody}"]` : null); const dCaret = dEl ? caretOf(document.activeElement) : null;
-  // the focused box of the setup, or the run control the keyboard went to, keeps the focus through a redraw
-  const fEl = document.activeElement?.closest?.('#studio') ? document.activeElement : null;
-  const fSel = !fEl ? null : fEl.dataset.projectFind != null ? '[data-project-find]' : fEl.dataset.b && fEl.type !== 'radio' ? `[data-b="${fEl.dataset.b}"]` : fEl.dataset.draftMove != null ? '[data-draft-move]' : fEl.closest('.runctl') && fEl.dataset.s ? `.runctl [data-s="${fEl.dataset.s}"]` : null; const fCaret = fSel ? caretOf(fEl) : null;
-  const asking = document.activeElement?.id === 'ticket-in' && el.contains(document.activeElement); const askCaret = asking ? caretOf(document.activeElement) : null;
+  const draftEl = $('#studio [data-draft]'); const typed = draftEl && document.activeElement === draftEl ? draftEl.value : null;
+  const mark = focusMark(el);
   const d = studio.data;
   // Choosing an option re-renders the screen; keep every scrolled area where it was (a new step starts at the top).
   const view = studio.builder ? `step:${studio.builder.step}` : `board:${studio.pid}`;
   const scrolled = view === studio.lastView ? [...el.querySelectorAll('*')].filter((x) => x.scrollTop > 0).map((x) => [x.className, [...el.getElementsByClassName(x.className.split(' ')[0] || '_')].indexOf(x), x.scrollTop]) : [];
+  const stepped = view !== studio.lastView && (!!studio.builder || /^step:/.test(studio.lastView ?? ''));
   studio.lastView = view;
   holdScroll(el, () => {
   const loopBeside = studio.view === 'loop' && !studio.builder && project();
   el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
   });
-  if (typed != null) { const n = $('#studio [data-draft]'); if (n) { n.value = typed; restoreCaret(n, draftCaret); } }
-  if (asking) restoreCaret($('#studio #ticket-in'), askCaret);
-  if (dEl) restoreCaret($(`#studio ${dEl}`), dCaret);
-  if (fSel) restoreCaret($(`#studio ${fSel}`), fCaret?.start == null ? null : fCaret);
+  if (typed != null) { const n = $('#studio [data-draft]'); if (n) n.value = typed; }
+  if (stepped) landFocus(); else refocus(el, mark, focusNext);
   renderStatus();
   placePreview();
 }

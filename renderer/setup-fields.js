@@ -250,9 +250,10 @@ document.addEventListener('change', async (e) => {
 });
 // leaving a row that is not complete says what it still needs (not while its next box is being filled in)
 document.addEventListener('focusout', (e) => {
+  if (sheet.drawing) return;
   const k = e.target.dataset?.access; if (!k || e.target.closest('.s-row')?.contains(e.relatedTarget)) return;
   const [kind, i] = k.split(':'); const p = sheetProject(); const row = p && accessRows(p)[kind][Number(i)]; if (!row || !(kind === 'env' ? envProblem(row) : accProblem(row))) return;
-  row.touched = true; if (sheet.said?.[kind]?.ok) sheet.said = null; setTimeout(() => { if (sheet.mode === 'settings') renderSheet(); }, 120); // after the click that took the focus
+  row.touched = true; if (sheet.said?.[kind]?.ok) sheet.said = null; setTimeout(() => { if (sheet.mode === 'settings') renderSheet(); }, 0); // once the focus is where it was going
 });
 document.addEventListener('click', async (e) => {
   const b = e.target.closest?.('#sheet [data-sheet]'); if (!b) return; const act = b.dataset.sheet; const p = sheetProject();
