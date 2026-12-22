@@ -770,3 +770,4 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .s-text > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .s-loops, .s-why { text-align: left; }
 #sheet.page .kvrow > .kv > code:first-child { display: block; padding-top: 6px; }
+#studio .s-empty[hidden] { display: none; }
