@@ -4,7 +4,8 @@ const { shell } = require('electron');
 module.exports = (win) => {
   const sealed = []; for (const k of ['openExternal', 'openPath', 'showItemInFolder']) shell[k] = (what) => { sealed.push([k, what]); return Promise.resolve(''); };
   const wc = win.webContents; const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const js = (c) => wc.executeJavaScript(c, true);
-  const cdp = (m, p) => wc.debugger.sendCommand(m, p);
+  // a window that takes no input never answers: said after a while instead of hanging the whole run
+  const cdp = (m, p) => { let t; return Promise.race([wc.debugger.sendCommand(m, p), new Promise((_, no) => { t = setTimeout(() => no(new Error(`the window does not answer ${m}`)), 20000); })]).finally(() => clearTimeout(t)); };
   const until = async (code, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code).catch(() => null); if (v) return v; await wait(60); } throw new Error(`timed out: ${code.slice(0, 140)}`); };
   const start = async () => { wc.debugger.attach('1.3'); await cdp('Emulation.setFocusEmulationEnabled', { enabled: true }); };
   // the middle of a visible element, once it is there, has stopped moving and nothing covers it (a slow machine draws later)
