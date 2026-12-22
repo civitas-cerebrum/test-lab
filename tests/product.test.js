@@ -413,9 +413,24 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const done7 = await until(answered(pA2, 'SHOP-104'), 8000);
     assert.equal(done7.runs.at(-1).id, first.id, 'the same run finished; no second one'); assert(!told7.some((n) => n.kind === 'unfinished'));
     { const ev = pA2.events(pid, first.id); assert.equal(ev.filter((e) => e.kind === 'you' && e.system).length, 1, 'its events are read again once, not twice'); assert(ev.some((e) => e.kind === 'turn' && /VERDICT/.test(e.text))); }
+    // the time a run has worked is kept on the run: after Test Lab was closed and opened again the stop after three
+    // hours of work counts what the run had worked before, not from the launch
+    {
+      const step = process.env.TEST_LAB_FAKE_STEP_MS; process.env.TEST_LAB_FAKE_STEP_MS = '60000'; // the stand-in keeps working
+      pA2.requeue(pid, 'SHOP-104'); assert((await pA2.run(pid, 'SHOP-104')).ok); const long = tk7(pA2).runs.at(-1);
+      await until(() => tk7(pA2).runs.at(-1).sessionId && pA2.sessions(pid).find((x) => x.runId === long.id && x.state === 'working'), 6000); await new Promise((r) => setTimeout(r, 400));
+      pA2.close(); const file7 = `${dir}/state7/${pid}/state.json`; const kept = JSON.parse(fs.readFileSync(file7, 'utf8')).tickets['SHOP-104'].runs.at(-1).worked;
+      assert(kept >= 100 && kept < 5000, `the run's worked time is not kept when Test Lab closes: ${kept}`);
+      { const st = JSON.parse(fs.readFileSync(file7, 'utf8')); st.tickets['SHOP-104'].runs.at(-1).worked = 3 * 3600e3 - 200; fs.writeFileSync(file7, JSON.stringify(st)); } // as if it had worked almost three hours before the close
+      const told = []; const pW = mk({ dir: `${dir}/state7`, notify: (n) => told.push(n) });
+      await until(() => tk7(pW).state === 'paused', 6000); assert(/^Stopped after 3 hours of work without a verdict/.test(tk7(pW).error), tk7(pW).error); assert(told.some((n) => /stopped at a limit/.test(n.title)));
+      assert(!(await kit.driver.list()).some((x) => x.id === long.job), 'the session is stopped at the limit');
+      await pW.stop(pid, 'SHOP-104'); pW.close(); process.env.TEST_LAB_FAKE_STEP_MS = step;
+    }
+    const pA3 = mk({ dir: `${dir}/state7`, notify: (n) => told7.push(n) });
     // the session ends while Test Lab is closed, before a verdict
-    pA2.requeue(pid, 'SHOP-104'); assert((await pA2.run(pid, 'SHOP-104')).ok); const cut = tk7(pA2).runs.at(-1);
-    await until(() => pA2.sessions(pid).find((x) => x.state === 'needs-you')); pA2.close();
+    pA3.requeue(pid, 'SHOP-104'); assert((await pA3.run(pid, 'SHOP-104')).ok); const cut = tk7(pA3).runs.at(-1);
+    await until(() => pA3.sessions(pid).find((x) => x.state === 'needs-you')); pA3.close();
     assert((await kit.driver.stop(cut.job)).ok);
     const pB = mk({ dir: `${dir}/state7`, notify: (n) => told7.push(n) });
     await until(() => tk7(pB).state === 'failed', 4000); assert(/ended before it wrote a verdict/.test(tk7(pB).error)); assert(told7.some((n) => n.kind === 'unfinished' && n.target.key === 'SHOP-104'));
@@ -552,9 +567,9 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const bare = JSON.parse(raw); const bp = bare.projects.find((p) => p.id === pid); delete bp.agent; delete bp.practices; delete bp.stages; bp.workflow = { trigger: bp.workflow.trigger, jql: bp.workflow.jql }; fs.writeFileSync(file, JSON.stringify(bare));
     assert.deepEqual(projects.get(pid).agent, { model: 'claude-opus-5-5', budgetUsd: 0, autonomy: 'auto' }); assert.equal(projects.get(pid).workflow.posting, 'confirm', 'a missing posting choice is "ask first"'); assert.equal(projects.get(pid).defaulted, undefined);
     assert(Array.isArray(projects.get(pid).stages) && projects.get(pid).practices.defects.mode);
-    const pE = mk({ dir: `${dir}/state8` }); const before = kit.starts().length;
     // a ticket an older Test Lab left failed by the missing block
-    { const sf = `${dir}/state8/${pid}.json`; if (fs.existsSync(sf)) { const st = JSON.parse(fs.readFileSync(sf, 'utf8')); if (st.tickets?.['SHOP-104']) { Object.assign(st.tickets['SHOP-104'], { state: 'failed', error: "Cannot read properties of undefined (reading 'autonomy')", notStarted: 'started' }); fs.writeFileSync(sf, JSON.stringify(st)); } } }
+    { const sf = `${dir}/state8/${pid}/state.json`; const st = JSON.parse(fs.readFileSync(sf, 'utf8')); Object.assign(st.tickets['SHOP-104'], { state: 'failed', error: "Cannot read properties of undefined (reading 'autonomy')", notStarted: 'started' }); fs.writeFileSync(sf, JSON.stringify(st)); }
+    const pE = mk({ dir: `${dir}/state8` }); const before = kit.starts().length;
     const r = await pE.run(pid, 'SHOP-104'); assert(r.ok, `a project without its agent block does not start a run: ${r.error}`); assert.equal(kit.starts().length, before + 1);
     const a = kit.starts().at(-1).argv; assert.equal(a[a.indexOf('--model') + 1], 'claude-opus-5-5'); assert.equal(a[a.indexOf('--permission-mode') + 1], 'auto');
     await pE.stop(pid); pE.close();
