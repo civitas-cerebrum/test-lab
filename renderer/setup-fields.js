@@ -277,7 +277,7 @@ document.addEventListener('click', async (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' || !studio.builder || !quickSetup() || !e.target.closest?.('#studio .s-step')) return;
-  // Enter in the narrowing box takes the first project left; in a Jira box it connects
+  // Enter in the narrowing box takes the first project left; in a Jira box it connects, in the folder box it goes on
   if (e.target.matches('[data-project-find]')) { const first = projectOptions(studio.builder).hit[0]; if (!first) return; e.preventDefault(); studio.builder.projectKey = first.key; studio.builder.disc = null; studio.builder.jira.error = null; renderStudio(); document.querySelector('#studio [data-s=next]')?.focus(); }
-  else if (/^jira\./.test(e.target.dataset?.b ?? '')) { e.preventDefault(); document.querySelector('#studio [data-s=next]')?.click(); }
+  else if (/^(jira\.|repo$)/.test(e.target.dataset?.b ?? '')) { e.preventDefault(); document.querySelector('#studio [data-s=next]')?.click(); }
 }, true);

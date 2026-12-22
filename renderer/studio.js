@@ -508,17 +508,27 @@ async function discover() {
 // Work on the builder that asked: the person may have closed or replaced it while the answer was on its way.
 async function inspectRepo(b = studio.builder) {
   if (!b) return;
-  const info = await S().repoDiscover(b.repo);
-  if (studio.builder !== b) return;
+  const asked = b.repo; const info = await S().repoDiscover(asked);
+  if (studio.builder !== b || b.repo !== asked) return; // closed, or another folder was typed meanwhile: that one's own answer is on its way
   b.repoInfo = info;
-  const R = b.repoInfo;
+  const R = b.repoInfo; if (R.ok) b.repo = R.dir; // "~/shop" typed is kept as the folder it means
+  // what an earlier folder gave goes with that folder; what a person typed or changed stays
+  const was = b.found; b.found = null;
+  if (was) {
+    b.environments = b.environments.filter((e) => !was.env.some((f) => f.of === e && f.name === e.name && f.url === e.url));
+    b.accounts = b.accounts.filter((a) => !was.acc.some((f) => f.of === a && f.label === a.label && f.env === a.env && !a.username && !a.password));
+    if (was.seed && b.practices.testData.seed === was.seed) b.practices.testData.seed = '';
+    if (was.source && b.practices.credentials.source === 'repo-env') b.practices.credentials.source = 'keychain';
+  }
   if (R.ok) {
+    const none = { env: !b.environments.length, acc: !b.accounts.length, seed: b.practices.testData.seed, source: b.practices.credentials.source };
     if (!b.environments.length) { const used = new Map(); b.environments = R.urls.map((url, i) => { let name = /stag/i.test(url) ? 'staging' : /local|127\.0/i.test(url) ? 'local' : `environment ${i + 1}`; const n = (used.get(name) ?? 0) + 1; used.set(name, n); if (n > 1) { let port = ''; try { port = new URL(url).port; } catch { /* odd url */ } name = port ? `${name} :${port}` : `${name} ${n}`; } return { name, url }; }); }
     if (!b.practicesSeen) {
       if (!b.practices.testData.seed && R.seedScripts?.length) b.practices.testData.seed = R.seedScripts[0];
       if (R.envEnvironments?.some((x) => !x.tracked)) b.practices.credentials.source = 'repo-env';
     }
     if (!b.accounts.length) { const users = R.accountVars.filter((n) => /(USER|USERNAME|EMAIL|LOGIN)(_|$)/.test(n)); b.accounts = users.slice(0, 6).map((n) => ({ label: n.replace(/_(USER|USERNAME|EMAIL|LOGIN).*$/, '').replace(/_/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase()), username: '', password: '', env: n.replace(/_(USER|USERNAME|EMAIL|LOGIN).*$/, '') })); }
+    b.found = { env: none.env ? b.environments.map((e) => ({ of: e, name: e.name, url: e.url })) : [], acc: none.acc ? b.accounts.map((a) => ({ of: a, label: a.label, env: a.env })) : [], seed: none.seed ? '' : b.practices.testData.seed, source: none.source !== b.practices.credentials.source };
   }
   renderStudio();
 }
@@ -1010,7 +1020,7 @@ document.addEventListener('input', (e) => {
   if (e.target?.dataset?.draft != null && e.target.closest('#studio')) { const t = ticket(); if (t?.draft) (studio.commentEdits ??= {})[editKey(t)] = e.target.value; }
   const path = e.target.dataset?.b;
   if (path && studio.builder && quickSetup() && /^jira\./.test(path) && studio.builder.jira.error) { studio.builder.jira.error = null; $('#studio .s-jiraerr')?.remove(); }
-  if (path && studio.builder) { if (studio.note) { studio.note = null; $('#studio .s-navnote')?.remove(); } setPath(studio.builder, path, e.target.value); if (path === 'repo') studio.builder.repoInfo = null; if (/^jira\.(site|email)$/.test(path)) { studio.builder.jira.me = null; studio.builder.disc = null; } }
+  if (path && studio.builder) { if (studio.note) { studio.note = null; $('#studio .s-navnote')?.remove(); } setPath(studio.builder, path, e.target.value); if (path === 'repo') studio.builder.repoInfo = null; if (/^jira\.(site|email)$/.test(path)) { const j = studio.builder.jira; const had = j.me; j.me = null; studio.builder.disc = null; if (had && quickSetup()) renderStudio(); } } // another site or person: "Signed in as …" and "continue" go at once
 });
 document.addEventListener('change', async (e) => {
   if (e.target.dataset?.engine && studio.builder) { await S().engine({ mode: e.target.dataset.engine }); studio.builder.claude.error = null; await loadStudio(); return renderStudio(); }
