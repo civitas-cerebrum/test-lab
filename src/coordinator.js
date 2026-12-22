@@ -18,7 +18,8 @@ const SESSION_ID = /^[a-f0-9-]{36}$/;
 //   stoppedByUser  the person stopped it from Test Lab: it is not started again until they start it
 const DEFAULTS = { keepRunning: true, stoppedByUser: false };
 function createPrefs(file) {
-  const read = () => { try { return { ...DEFAULTS, ...JSON.parse(fs.readFileSync(file, 'utf8')) }; } catch { return { ...DEFAULTS }; } };
+  // (an older build's `watcher` choice no longer exists: it is not read, so it is not saved again either)
+  const read = () => { try { const { watcher, ...kept } = JSON.parse(fs.readFileSync(file, 'utf8')); return { ...DEFAULTS, ...kept }; } catch { return { ...DEFAULTS }; } };
   return {
     read,
     set(patch) {

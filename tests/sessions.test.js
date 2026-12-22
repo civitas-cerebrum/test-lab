@@ -166,5 +166,18 @@ function standIn(dir) {
   // a misspelt window step is an error, not "all window checks passed" (it stops before anything is launched)
   { const r = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, 'window.js'), 'no-such-step'], { encoding: 'utf8', timeout: 20000 });
     assert.equal(r.status, 2, `an unknown window step ended with ${r.status}: ${r.stdout}`); assert(/Unknown step: no-such-step/.test(r.stderr) && !/passed/.test(r.stdout)); console.log('s7 an unknown window step is an error'); }
+  // s8 a terminal's output is masked as it comes: a secret cut in two by the pty is held together, the order of
+  // everything else is kept, and an end that only looks like the start of a secret is shown after a moment
+  {
+    const SECRETS = ['hunter2-fixture', 'bs-secret-fixture']; const mask = (t) => SECRETS.reduce((x, s) => x.split(s).join('••••••'), t);
+    const tailOf = (text) => { let n = 0; for (const s of SECRETS) for (let k = Math.min(s.length - 1, text.length); k > n; k--) if (text.endsWith(s.slice(0, k))) { n = k; break; } return n; };
+    const got = []; const feed = S.streamMask(mask, tailOf, (x) => got.push(x), 60);
+    feed('login as qa with hun'); assert.deepEqual(got, ['login as qa with '], 'the start of a secret was shown before the rest came');
+    feed('ter2-fix'); feed('ture ok\r\n'); assert.equal(got.join(''), 'login as qa with •••••• ok\r\n', `a secret split over three writes shows: ${got.join('')}`);
+    feed('whole hunter2-fixture and bs-secret-fixture.'); assert.equal(got.join('').includes('fixture'), false);
+    got.length = 0; feed('the hunt'); assert.deepEqual(got, ['the ']); await new Promise((r) => setTimeout(r, 140)); assert.deepEqual(got, ['the ', 'hunt'], 'a held end is never shown');
+    got.length = 0; feed('b'); feed('s-'); feed('x'); assert.equal(got.join(''), 'bs-x', 'characters were lost or reordered');
+    console.log('s8 terminal masking as a stream: a secret split across writes is masked, a false start is shown after a moment, order kept');
+  }
   console.log('all session checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

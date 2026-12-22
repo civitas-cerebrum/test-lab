@@ -328,4 +328,22 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
   return { list, start, resume, stop, gone, needsOf, reader, size, prepare, setRoots, ownFiles, dropSecrets, guard: () => guard };
 }
 
-module.exports = { createSessionDriver, testerArgs, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally };
+// A terminal's output is masked piece by piece, as it comes. A secret cut in two by the pty would pass, so the end of a
+// piece that could be the start of a secret is held back until the next piece arrives (at most HOLD_MS, then it is
+// shown as it is: a prompt that ends in such letters must not freeze). The limit, said in the line above the terminal:
+// a secret whose halves come further apart than that, or that the program draws with colour codes or cursor moves
+// inside it, still shows.
+const HOLD_MS = 150;
+function streamMask(mask, tailOf, out, holdMs = HOLD_MS) {
+  let held = ''; let timer = null;
+  const flush = () => { timer = null; if (held) { const h = held; held = ''; out(mask(h)); } };
+  return (d) => {
+    clearTimeout(timer); timer = null;
+    const buf = held + d; let n = 0; try { n = tailOf(buf); } catch { n = 0; }
+    held = n ? buf.slice(-n) : ''; const now = n ? buf.slice(0, -n) : buf;
+    if (now) out(mask(now));
+    if (held) timer = setTimeout(flush, holdMs);
+  };
+}
+
+module.exports = { streamMask, createSessionDriver, testerArgs, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally };

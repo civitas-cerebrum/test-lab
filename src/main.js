@@ -95,17 +95,41 @@ const sessionTerms = new Map(); // key -> { pty, job }
 // written in one piece is dropped by the pty.
 function dropPty(t) { if (!t) return; t.queue = ''; clearTimeout(t.pump); for (const s of t.subs ?? []) { try { s.dispose(); } catch { /* gone */ } } t.subs = []; try { t.pty.kill(); } catch { /* gone */ } }
 const PASTE_PIECE = 2048; const PASTE_MAX = 4e6;
-function feedPty(t, data) {
+// Nothing typed or pasted is dropped without a word. A paste that comes while one is still being written is queued
+// behind it. One that would take the queue over PASTE_MAX characters is not written at all, and `say` tells the
+// window so (the line above the terminal). Leaving the terminal mid-paste does not cut it: see letGo.
+const count = (n) => Number(n).toLocaleString('en-US');
+function feedPty(t, data, say = () => {}) {
   if (!t || typeof data !== 'string' || !data) return false;
-  if ((t.queue?.length ?? 0) + data.length > PASTE_MAX) return false;
+  const waiting = t.queue?.length ?? 0;
+  if (waiting + data.length > PASTE_MAX) { say(`Not pasted: ${count(data.length)} characters${waiting ? `, with ${count(waiting)} still being written,` : ''} is over what the terminal takes at once (${count(PASTE_MAX)} characters). Nothing of it was sent. Paste it in parts, or give the session a file to read.`); return false; }
+  if (waiting && data.length > 1) say(`A paste is still being written (${count(waiting)} characters to go). This one, ${count(data.length)} characters, follows it.`);
   t.queue = (t.queue ?? '') + data;
-  const pump = () => { t.pump = null; if (!t.queue) return; const piece = t.queue.slice(0, PASTE_PIECE); t.queue = t.queue.slice(PASTE_PIECE); try { t.pty.write(piece); } catch { t.queue = ''; return; } if (t.queue) t.pump = setTimeout(pump, 4); };
+  const pump = () => {
+    t.pump = null; if (!t.queue) return t.drained?.();
+    const piece = t.queue.slice(0, PASTE_PIECE); t.queue = t.queue.slice(PASTE_PIECE);
+    try { t.pty.write(piece); } catch { const lost = t.queue.length + piece.length; t.queue = ''; say(`The terminal closed while a paste was being written: the last ${count(lost)} characters were not sent.`); return t.drained?.(); }
+    if (t.queue) t.pump = setTimeout(pump, 4); else t.drained?.();
+  };
   if (!t.pump) pump();
   return true;
 }
+// The person leaves a terminal (back to the list, another session, the panel closed) while a paste is still being
+// written: the rest is written in the background, then the terminal is let go. The session got all of it.
+function letGo(t, say = () => {}) {
+  if (!t) return;
+  if (!t.queue) return dropPty(t);
+  say(`A paste was still being written when you left: the last ${count(t.queue.length)} characters are being sent in the background. Nothing is cut.`);
+  for (const s of t.subs ?? []) { try { s.dispose(); } catch { /* gone */ } } t.subs = [];
+  // (the terminal is let go a moment after the last piece: `claude attach` still has to hand it to the session)
+  leaving.add(t); t.drained = () => { t.drained = null; setTimeout(() => { leaving.delete(t); dropPty(t); }, 1500); };
+  try { t.subs.push(t.pty.onExit(() => { leaving.delete(t); t.queue = ''; clearTimeout(t.pump); })); } catch { /* gone */ }
+}
+const leaving = new Set(); // terminals that finish a paste in the background; closed with the app
+const { streamMask } = require('./product/sessions');
 // the last line a terminal printed, for when it closes by itself (Claude Code's own error is the useful part)
 const lastLine = (text) => String(text ?? '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[\]P^_][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, '').split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean).at(-1)?.slice(0, 240) ?? '';
-function closeSession(key) { const t = sessionTerms.get(key); if (t) { sessionTerms.delete(key); dropPty(t); } }
+function closeSession(key, { finish = false, say } = {}) { const t = sessionTerms.get(key); if (t) { sessionTerms.delete(key); if (finish) letGo(t, say); else dropPty(t); } }
 async function openSession(sender, key, { cols = 100, rows = 30 } = {}) {
   key = String(key ?? ''); closeSession(key);
   const s = product?.sessionFor(key);
@@ -117,11 +141,11 @@ async function openSession(sender, key, { cols = 100, rows = 30 } = {}) {
   catch (err) { return { ok: false, error: `The terminal could not start: ${String(err.message ?? err).slice(0, 200)}` }; }
   const mine = { pty, job: s.job, tail: '', subs: [] };
   sessionTerms.set(key, mine);
-  mine.subs.push(pty.onData((d) => { const out = s.mask(d); mine.tail = (mine.tail + out).slice(-2000); if (sessionTerms.get(key) === mine && !sender.isDestroyed()) sender.send('session-data', { key, data: out }); }));
+  mine.subs.push(pty.onData(streamMask(s.mask, s.tail, (out) => { mine.tail = (mine.tail + out).slice(-2000); if (sessionTerms.get(key) === mine && !sender.isDestroyed()) sender.send('session-data', { key, data: out }); })));
   mine.subs.push(pty.onExit((x) => { if (sessionTerms.get(key) === mine) { sessionTerms.delete(key); clearTimeout(mine.pump); if (!sender.isDestroyed()) sender.send('session-exit', key, { code: x?.exitCode ?? null, last: lastLine(mine.tail) }); } }));
   return { ok: true, secrets: !!s.secrets };
 }
-function closeConsole() { if (term) { const t = term; term = null; dropPty(t); } }
+function closeConsole({ finish = false, say } = {}) { if (term) { const t = term; term = null; if (finish) letGo(t, say); else dropPty(t); } }
 async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   closeConsole();
   const co = coordination(model).coordinator;
@@ -134,9 +158,11 @@ async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   catch (err) { return { ok: false, error: `The terminal could not start: ${String(err.message ?? err).slice(0, 200)}` }; }
   const mine = { pty, job: co.job, subs: [] };
   term = mine;
-  mine.subs.push(pty.onData((d) => { if (term === mine && !sender.isDestroyed()) sender.send('console-data', d); }));
+  // the coordinator's terminal is masked like a tester's, with every project's secrets (it serves them all)
+  const P = product?.pipeline;
+  mine.subs.push(pty.onData(streamMask((x) => (P ? P.maskAny(x) : x), P ? P.secretTail() : () => 0, (out) => { if (term === mine && !sender.isDestroyed()) sender.send('console-data', out); })));
   mine.subs.push(pty.onExit(() => { if (term === mine) { term = null; clearTimeout(mine.pump); if (!sender.isDestroyed()) sender.send('console-exit'); } }));
-  return { ok: true, job: co.job, name: co.name };
+  return { ok: true, job: co.job, name: co.name, secrets: !!P?.hasSecrets() };
 }
 
 // Tell the person when the loop stops needing no one: it went down, or it is waiting for an answer.
@@ -182,7 +208,8 @@ function loopStatus() {
   // the coordinator's own problem (a folder to trust, a failed start) is kept whatever status is shown
   const problem = h.status === 'down' && startProblem ? startProblem : null;
   // the coordinator's own state, whatever the project's status shows (the console and its pill read this)
-  const own = { status: h.status, mode: h.mode, label: h.label, reason: h.reason };
+  // (with its own question: a run that waits has its own, on its ticket and under Sessions, and the two are never mixed)
+  const own = { status: h.status, mode: h.mode, label: h.label, reason: h.reason, questions: h.questions ?? null, detail: h.detail ?? null };
   return { ...pick, own, problem, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, panelDefault: !(HARNESS && process.env.TEST_LAB_PANEL_DEFAULT === '0'), watcher: co.coordinator?.owned === false && !!co.coordinator.watching && !!running?.has(co.coordinator.job), attached: co.coordinator?.owned === false, asked: asked && asked.job === co.coordinator?.job ? asked : null, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, workspaceRecord: w ? coord.trustRecord(w) : null, coordDir: w ? coord.coordDirFor(w) : null }; })(), stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
 }
 function productHealth() {
@@ -212,11 +239,14 @@ async function watchHealth() {
   let h; try { h = loopStatus(); } catch { return; }
   const was = lastHealth; lastHealth = h.status;
   if (was && was !== h.status) win?.webContents.send('loop-health');
-  if (h.status !== 'needs-you') { needSince = 0; needTold = false; } else if (!needSince) needSince = Date.now();
-  const tellNeed = h.status === 'needs-you' && !needTold && Date.now() - needSince >= 55_000;
+  // the coordinator's own wait, whatever a project's run is doing: a run that waits is told by its pipeline, the
+  // coordinator's question here, and neither hides the other
+  const o = h.own ?? h;
+  if (o.status !== 'needs-you') { needSince = 0; needTold = false; } else if (!needSince) needSince = Date.now();
+  const tellNeed = o.status === 'needs-you' && !needTold && Date.now() - needSince >= ((HARNESS && Number(process.env.TEST_LAB_NEED_DELAY_MS)) || 55_000);
   if (tellNeed) needTold = true;
   // a project's events (questions, drafts, failed runs and posts) are told by its pipeline; here the loop and the coordinator
-  if (tellNeed && !h.product) notifier?.event({ kind: 'needs-you', id: `loop:${needSince}`, target: { screen: 'console' }, title: 'The QA loop is waiting for you', body: h.questions?.[0]?.question ?? h.reason ?? '' });
+  if (tellNeed) notifier?.event({ kind: 'needs-you', id: `loop:${needSince}`, target: { screen: 'console' }, title: 'The coordinator needs your answer', body: o.questions?.[0]?.question ?? o.reason ?? '' });
   let co = null; try { co = coordination(model).coordinator; } catch { /* no model yet */ }
   const up = !!co && !!running?.has(co.job);
   if (coordWasUp && !up && !prefs?.read().stoppedByUser) notifier?.event({ kind: 'coordinator', id: `stopped:${co?.job ?? ''}:${Date.now()}`, target: { screen: 'console' }, title: 'The QA coordinator stopped', body: prefs?.read().keepRunning ? 'Test Lab is starting it again; the console says how it goes.' : 'Keep running is off: start it from the console.' });
@@ -382,7 +412,9 @@ async function attachSession(job) {
   if (cur && cur.owned !== false && list.some((x) => x.id === cur.job)) return { ok: false, error: `${cur.name ?? 'The coordinator'}, which Test Lab started, is still running. Stop it in the console first: two loops would claim the same tickets.` };
   remember({ job: pick.job, name: pick.name }, { owned: false });
   afterSwitch();
-  return { ok: true, note: `Attached to ${pick.name}. It keeps its own instructions; auto pick-up now shows and asks for its ticket watcher.` };
+  // what the header switch now does is said only where it is true: a project this session tests with its own watcher
+  const stands = (product?.projects.all().projects ?? []).filter((p) => { try { return !!autoRunnerFor(p); } catch { return false; } }).map((p) => p.name);
+  return { ok: true, note: `Attached to ${pick.name}. It keeps its own instructions. ${stands.length ? `In ${stands.join(', ')}, auto pick-up now shows and asks for its ticket watcher.` : 'Auto pick-up stays Test Lab\'s own: each ticket is tested in a session Test Lab starts.'}` };
 }
 // Test Lab's own session instead of the attached one. The attached one is not stopped for it: the person does that.
 async function startOwn() {
@@ -711,6 +743,7 @@ app.whenReady().then(() => {
     await ensureNow();
     return { ok: true };
   });
+  ipcMain.handle('coordinator-ask-text', (_e, on) => coord.askWatcher(!!on));
   ipcMain.handle('coordinator-not-now', () => { prefs.set({ trustNotNow: { at: new Date().toISOString(), folder: coordWorkspace() } }); return { ok: true }; });
   // Settings → Notifications
   ipcMain.handle('notify-prefs', () => ({ kinds: notifier.kinds.map((k) => ({ ...k, on: notifier.prefs()[k.id] })), mac: process.platform === 'darwin', win: process.platform === 'win32' }));
@@ -730,13 +763,14 @@ app.whenReady().then(() => {
     return { ok: true };
   });
   ipcMain.handle('console-open', (e, size) => openConsole(e.sender, size ?? {}));
-  ipcMain.on('console-input', (_e, data) => { feedPty(term, data); });
+  const sayTo = (sender, channel, ...pre) => (text) => { try { if (!sender.isDestroyed()) sender.send(channel, ...pre, text); } catch { /* window gone */ } };
+  ipcMain.on('console-input', (e, data) => { feedPty(term, data, sayTo(e.sender, 'console-note')); });
   ipcMain.on('console-resize', (_e, size) => { try { if (term) term.pty.resize(Math.max(40, Math.min(300, size.cols | 0)), Math.max(10, Math.min(120, size.rows | 0))); } catch { /* closed meanwhile */ } });
-  ipcMain.handle('console-close', () => { closeConsole(); return true; });
+  ipcMain.handle('console-close', (e) => { closeConsole({ finish: true, say: sayTo(e.sender, 'console-note') }); return true; });
   ipcMain.handle('session-open', (e, key, size) => openSession(e.sender, key, size ?? {}));
-  ipcMain.on('session-input', (_e, key, data) => { feedPty(sessionTerms.get(String(key)), data); });
+  ipcMain.on('session-input', (e, key, data) => { feedPty(sessionTerms.get(String(key)), data, sayTo(e.sender, 'session-note', String(key))); });
   ipcMain.on('session-resize', (_e, key, size) => { try { sessionTerms.get(String(key))?.pty.resize(Math.max(40, Math.min(300, size.cols | 0)), Math.max(10, Math.min(120, size.rows | 0))); } catch { /* closed meanwhile */ } });
-  ipcMain.handle('session-close', (_e, key) => { closeSession(String(key)); return true; });
+  ipcMain.handle('session-close', (e, key) => { closeSession(String(key), { finish: true, say: sayTo(e.sender, 'session-note', String(key)) }); return true; });
   // the coordinator in a terminal window of its own: the panel lets go first (one attach per session). Under the window
   // checks only a stubbed terminal (TEST_LAB_TERMINAL_BIN) may run; nothing opens on the screen.
   ipcMain.handle('console-popout', async () => {
@@ -772,5 +806,5 @@ app.whenReady().then(() => {
 });
 
 // quitting closes Test Lab's terminals, not the sessions behind them: testers keep working and are found again at the next start
-app.on('before-quit', () => { closeConsole(); for (const k of [...sessionTerms.keys()]) closeSession(k); product?.close(); });
+app.on('before-quit', () => { closeConsole(); for (const k of [...sessionTerms.keys()]) closeSession(k); for (const t of [...leaving]) { leaving.delete(t); dropPty(t); } product?.close(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
