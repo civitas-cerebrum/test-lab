@@ -8,8 +8,12 @@ const { execFile } = require('node:child_process');
 const { launcher } = require('../winbin');
 
 const run = (bin, args, ms = 10000) => new Promise((resolve) => {
-  const l = launcher(bin);
-  execFile(l.file, [...l.pre, ...args], { timeout: ms, env: { ...process.env, NO_COLOR: '1' }, maxBuffer: 1024 * 1024 }, (err, out) => resolve({ ok: !err, out: String(out ?? '') }));
+  // a file that is no program (a broken download, one for another processor, a script on Windows) makes execFile throw
+  // instead of calling back: that is an answer too, "did not start"
+  try {
+    const l = launcher(bin);
+    execFile(l.file, [...l.pre, ...args], { timeout: ms, env: { ...process.env, NO_COLOR: '1' }, maxBuffer: 1024 * 1024 }, (err, out) => resolve({ ok: !err, out: String(out ?? '') }));
+  } catch { resolve({ ok: false, out: '' }); }
 });
 
 // An app started from the Finder gets a short PATH. Take the login shell's PATH once, so Claude Code, Node.js, npm
@@ -36,16 +40,19 @@ function findClaude(override) {
   return null;
 }
 
-async function claudeStatus(override) {
+// Always an answer: not found, or found and `problem` says what it did not tell ('start': it did not start or gave no
+// version; 'signin': whether it is signed in), or its version and sign-in.
+async function claudeStatus(override, ms) {
   const bin = findClaude(override);
   if (!bin) return { installed: false, path: null };
-  const v = await run(bin, ['--version']);
+  const v = await run(bin, ['--version'], ms);
   const version = v.out.match(/\d+\.\d+\.\d+/)?.[0] ?? null;
-  const a = await run(bin, ['auth', 'status', '--json']);
+  if (!version) return { installed: true, path: bin, version, old: false, signedIn: false, method: null, plan: null, problem: 'start' };
+  const a = await run(bin, ['auth', 'status', '--json'], ms);
   let j = null; try { j = JSON.parse(a.out); } catch { /* older Claude Code or an error */ }
   const old = !!version && ((a, b) => { for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) return a[i] < b[i]; return false; })(version.split('.').map(Number), [2, 1, 326]);
   return {
-    installed: true, path: bin, version, old,
+    installed: true, path: bin, version, old, problem: j || old ? null : 'signin',
     signedIn: !!j?.loggedIn,
     method: j?.authMethod === 'claude.ai' ? 'claude.ai' : j?.authMethod ? 'other' : null,
     plan: typeof j?.subscriptionType === 'string' ? j.subscriptionType.slice(0, 20) : null,

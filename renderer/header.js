@@ -5,7 +5,7 @@
 document.getElementById('help').innerHTML = icon('help');
 document.getElementById('gear').innerHTML = icon('gear');
 
-const SHORTCUTS = [['/', 'find a ticket'], ['j k  ↓ ↑', 'next / previous ticket'], ['1–6', 'ticket tabs'], ['s', 'sessions'], ['Ctrl+]', 'leave a session\'s terminal for the list'], ['← →  Home End', 'move in the tab row'], ['r', 'run · pause · resume'], ['c', 'Coordinator'], [',', 'Settings'], ['Esc', 'close or clear'], ['?', 'these shortcuts']];
+const SHORTCUTS = [['/', 'find a ticket'], ['j k  ↓ ↑', 'next / previous ticket'], ['1–6', 'ticket tabs'], ['s', 'sessions'], ['Ctrl+]', 'leave a session\'s terminal for the list'], ['← →  Home End', 'move in the tab row'], ['r', 'go to the run button; Enter presses it'], ['c', 'Coordinator'], [',', 'Settings'], ['Esc', 'close or clear'], ['?', 'these shortcuts']];
 function toggleHelp(open = document.getElementById('help-pop').hidden) {
   const pop = document.getElementById('help-pop');
   if (open) pop.innerHTML = `<b>Shortcuts</b>${SHORTCUTS.map(([k, what]) => `<div class="kr"><span>${esc(what)}</span><span>${k.split('  ').map((x) => `<kbd>${esc(x)}</kbd>`).join(' ')}</span></div>`).join('')}`;

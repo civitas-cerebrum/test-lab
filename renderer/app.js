@@ -825,6 +825,8 @@ document.addEventListener('click', (e) => {
   if ((el = at('[data-list]'))) { e.preventDefault(); const list = state.lists[el.dataset.list]; if (list) openViewer(list, Number(el.dataset.i)); return; }
   if ((el = at('[data-act]'))) {
     const act = el.dataset.act;
+    // the header's other pages are behind Settings: it closes first, through its own question
+    if (sheet.mode === 'settings' && ['loop', 'studio', 'sessions', 'needs', 'coord-ok', 'console', 'health'].includes(act)) { leaveSheet().then((ok) => { if (ok) (el.isConnected ? el : document.querySelector(`header [data-act="${act}"]`))?.click(); }); return; }
     if (act === 'close') closeDetail();
     else if (act === 'parent-only') { state.hit = null; state.scope = null; renderMain(); renderDetail(); }
     else if (act === 'close-viewer') { state.viewer = null; showViewer(); }
@@ -832,7 +834,7 @@ document.addEventListener('click', (e) => {
     else if (act === 'next') stepViewer(1);
     else if (act === 'working') { state.showWorking = !state.showWorking; renderDetail(); }
     else if (act === 'steps') { const box = el.closest('.stepsbox'); if (box) loadSteps(box); }
-    else if (act === 'settings') { if (sheet.mode) closeSheet(); else openSettings(); }
+    else if (act === 'settings') { if (sheet.mode === 'settings') leaveSheet(); else if (sheet.mode) closeSheet(); else openSettings(); }
     else if (act === 'loop') showLoop();
     else if (act === 'sessions') showSessions();
     else if (act === 'help') toggleHelp();
@@ -881,7 +883,7 @@ function moveSel(n) {
 $('#search')?.addEventListener('input', (e) => { state.query = e.target.value; renderSide(); renderMain(); });
 document.addEventListener('keydown', (e) => {
   const typing = !!$('#search') && document.activeElement === $('#search');
-  if (sheet.mode) { if (e.key === 'Escape') closeSheet(); return; }
+  if (sheet.mode) { if (e.key === 'Escape' && !document.querySelector('#overlay .dialog')) leaveSheet(); return; }
   if (!typing && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName ?? '')) return;
   if (e.key === 'Escape') {
     if (state.viewer) { state.viewer = null; showViewer(); } else if (typing) { $('#search').blur(); if (state.query) { state.query = ''; $('#search').value = ''; renderSide(); renderMain(); } } else if (state.ticket) closeDetail();

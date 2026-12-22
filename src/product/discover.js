@@ -1,6 +1,7 @@
 // The workflow builder's eyes: what a team's Jira project and repository already say about how they work, turned
 // into a proposed testing workflow the person confirms or corrects. Reads only; nothing here writes anywhere.
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
@@ -104,7 +105,12 @@ async function discoverJira(client, project) {
 
 function git(dir, args) { try { return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } }
 
-function discoverRepo(dir) {
+// A folder as people type it: spaces around it do not count, and ~ is the home folder on every system (~\ on Windows)
+function folderOf(typed, home = os.homedir()) {
+  const p = String(typed ?? '').trim(); return p === '~' ? home : /^~[\\/]/.test(p) ? path.join(home, ...p.slice(2).split(/[\\/]+/)) : p;
+}
+function discoverRepo(typed, home) {
+  const dir = folderOf(typed, home);
   if (!dir || !exists(dir)) return { ok: false, error: 'That folder does not exist' };
   let st; try { st = fs.statSync(dir); } catch { st = null; }
   if (!st?.isDirectory()) return { ok: false, error: 'That is not a folder' };
@@ -113,9 +119,10 @@ function discoverRepo(dir) {
   const frameworks = [['@playwright/test', 'Playwright'], ['cypress', 'Cypress'], ['webdriverio', 'WebdriverIO'], ['appium', 'Appium'], ['vitest', 'Vitest'], ['jest', 'Jest'], ['@civitas-cerebrum/element-interactions', 'Achilles element interactions']].filter(([d]) => d in deps).map(([, n]) => n);
   const top = names(dir);
   const pwConfig = top.find((n) => /^playwright\.config\.(ts|js|mjs|cjs)$/.test(n)) ?? null;
-  const urls = new Set();
+  const urls = new Set(); const from = new Map(); // each address, and the file it was read from
+  const addUrl = (url, file) => { urls.add(url); if (!from.has(url)) from.set(url, file); };
   const cfg = pwConfig ? text(path.join(dir, pwConfig)) ?? '' : '';
-  for (const m of cfg.matchAll(/baseURL\s*:\s*['"`](https?:\/\/[^'"`\s]+)['"`]/g)) urls.add(m[1]);
+  for (const m of cfg.matchAll(/baseURL\s*:\s*['"`](https?:\/\/[^'"`\s]+)['"`]/g)) addUrl(m[1], pwConfig);
   // env files: names of the variables only, never their values
   const envNames = new Set(); const envFiles = [];
   for (const n of top.filter((x) => /^\.env(\..+)?$/.test(x))) {
@@ -124,7 +131,7 @@ function discoverRepo(dir) {
       const m = line.match(/^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=\s*(.*)$/);
       if (!m) continue;
       envNames.add(m[1]);
-      if (/\.env\.(example|sample|template)$/.test(n) && /(URL|HOST)$/.test(m[1])) { const v = m[2].trim().replace(/^['"]|['"]$/g, ''); if (/^https?:\/\/[^\s]+$/.test(v) && !/[@]/.test(v)) urls.add(v); }
+      if (/\.env\.(example|sample|template)$/.test(n) && /(URL|HOST)$/.test(m[1])) { const v = m[2].trim().replace(/^['"]|['"]$/g, ''); if (/^https?:\/\/[^\s]+$/.test(v) && !/[@]/.test(v)) addUrl(v, n); }
     }
   }
   // per-environment env files (.env.staging and the like): the environment's address only, never another value
@@ -146,10 +153,10 @@ function discoverRepo(dir) {
   return {
     ok: true, dir, name: pkg?.name ?? path.basename(dir), isGit: git(dir, ['rev-parse', '--is-inside-work-tree']) === 'true', branch: git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']), remote,
     frameworks, playwrightConfig: pwConfig, testDirs, ci, scripts: Object.keys(pkg?.scripts ?? {}).filter((s) => /test|e2e|spec|lint/.test(s)).slice(0, 12),
-    envEnvironments, seedScripts, envFiles, envNames: [...envNames].slice(0, 80), accountVars, urls: [...urls].slice(0, 8),
+    envEnvironments, seedScripts, envFiles, envNames: [...envNames].slice(0, 80), accountVars, urls: [...urls].slice(0, 8), urlFiles: Object.fromEntries([...from].slice(0, 8)),
     achilles: { runs: exists(path.join(dir, '.achilles', 'runs')), journeyMap: exists(path.join(dir, 'tests', 'e2e', 'docs', 'journey-map.md')) },
     hasPackage: !!pkg,
   };
 }
 
-module.exports = { discoverJira, discoverRepo };
+module.exports = { folderOf, discoverJira, discoverRepo };

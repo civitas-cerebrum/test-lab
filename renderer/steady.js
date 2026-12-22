@@ -1,0 +1,51 @@
+/* The page holds still while a hand is on it. A press starts with mousedown, which ends the typing in a box: its `change`
+   used to redraw the page at once, so the button came up over a new element and the click was lost (the same for Tab: the
+   box it was going to was gone). Redraws asked for during a press or a Tab wait until it is over; a click's own handlers
+   draw right away. Also: which control has the focus, so a redraw can give it back. */
+'use strict';
+
+const steady = { by: null, waiting: new Map(), timer: null };
+// first line of a redraw: true when it has to wait (it is then done, once, when the press is over)
+function redrawLater(name, draw) {
+  if (steady.by) { steady.waiting.set(name, draw); return true; }
+  steady.waiting.delete(name); return false;
+}
+function letGo() { steady.by = null; clearTimeout(steady.timer); for (const [name, draw] of [...steady.waiting]) if (steady.waiting.delete(name)) draw(); }
+function hold(by) { steady.by = by; clearTimeout(steady.timer); if (by !== 'tab') steady.timer = setTimeout(letGo, 5000); } // a release that never arrives must not freeze the page
+window.addEventListener('pointerdown', (e) => { if (e.button === 0) hold('press'); }, true);
+window.addEventListener('pointerup', () => { if (steady.by === 'press') setTimeout(letGo, 0); }, true); // the click comes right after this, before the timer
+window.addEventListener('click', () => { if (steady.by) { steady.by = null; setTimeout(letGo, 0); } }, true); // what the click does draws at once
+window.addEventListener('pointercancel', () => setTimeout(letGo, 0), true);
+window.addEventListener('pointermove', (e) => { if (steady.by === 'press' && !e.buttons) letGo(); }, true);
+window.addEventListener('blur', () => { if (steady.by) setTimeout(letGo, 0); });
+// a dropdown keeps the release for itself: choosing in it, or any key, ends the press
+window.addEventListener('change', (e) => { if (steady.by === 'press' && e.target?.tagName === 'SELECT') { steady.by = null; setTimeout(letGo, 0); } }, true);
+// Space (and Enter) held on a button is a press too: its click comes when the key goes up, on the button that had it down
+const PRESSED_BY_KEY = 'button, summary, a, [role=button], input[type=checkbox], input[type=radio]';
+window.addEventListener('keyup', (e) => { if (steady.by === 'key' && (e.key === ' ' || e.key === 'Enter')) setTimeout(letGo, 0); }, true);
+window.addEventListener('keydown', (e) => { if (e.key === 'Tab' && !e.isComposing) { hold('tab'); setTimeout(letGo, 0); } else if ((e.key === ' ' || e.key === 'Enter') && e.target?.matches?.(PRESSED_BY_KEY)) hold('key'); else if (steady.by === 'press') { steady.by = null; setTimeout(letGo, 0); } }, true);
+
+// The focused control of a part of the page, as something that can be found again after a redraw: its id, or its data
+// attributes and which of those it is; the caret of a box goes with it. When the last redraw had to let the focus go
+// (a button is disabled while it works), that one is still looked for.
+const lost = { root: null, mark: null };
+for (const kind of ['focusin', 'pointerdown']) window.addEventListener(kind, () => { lost.mark = null; }, true);
+function focusMark(root) {
+  const e = document.activeElement; if (!root) return null;
+  if (!e || e === document.body) return lost.root === root ? lost.mark : null;
+  if (!root.contains(e)) return null;
+  const data = [...e.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join('');
+  const sel = e.id ? `#${CSS.escape(e.id)}` : `${e.tagName.toLowerCase()}${data}${e.type === 'radio' ? `[value="${CSS.escape(e.value)}"]` : ''}`;
+  const box = /^(INPUT|TEXTAREA)$/.test(e.tagName) && typeof e.selectionStart === 'number';
+  return { sel, i: [...root.querySelectorAll(sel)].indexOf(e), text: data || e.id ? null : e.textContent, part: e.closest('.runctl') ? 'run' : e.closest('#pin') ? 'pin' : null, caret: box ? [e.selectionStart, e.selectionEnd, e.selectionDirection] : null, top: e.scrollTop };
+}
+// give the focus back: to the same control, else to what `instead` answers for it. Only when the redraw took it away.
+function refocus(root, m, instead = null) {
+  if (!m || (document.activeElement && document.activeElement !== document.body && !root.contains(document.activeElement))) return;
+  const all = [...root.querySelectorAll(m.sel)]; let e = all[m.i] ?? all[0]; let same = true;
+  if (!e || (m.text != null && e.textContent !== m.text)) { e = instead?.(m); same = false; }
+  if (!e || e.disabled) { lost.root = root; lost.mark = m; return; }
+  if (document.activeElement !== e) e.focus({ preventScroll: true });
+  if (same && m.caret) { try { e.setSelectionRange(...m.caret); } catch { /* not a text box */ } e.scrollTop = m.top; }
+  if (document.activeElement !== e) { lost.root = root; lost.mark = m; } else lost.mark = null;
+}

@@ -508,8 +508,6 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     return jira.attach(on, out[0].path);
   }
 
-  // What a session wrote into its run folder is kept on disk for the owner: the verdict file and any other text file
-  // there are rewritten with the project's secrets masked (a careless agent quotes what it logged in with).
   // What a session wrote into its run's folder stays there, so it is kept without the secrets it quoted: the verdict,
   // logs, notes, whatever it is called. Every file is judged by what is in it, not by its name: one with a NUL byte
   // in its first 8,000 bytes is binary (a picture, a video, an archive) and is left alone; any other is read through in
@@ -517,7 +515,8 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   // checkout the session made there is the project's own code), links, and anything past the first MASK_FILES files.
   function bytes(s) { return Buffer.from(s, 'utf8').toString('latin1'); } // a string of the bytes: a cut between pieces can never split a character
   function maskFile(f, secrets) {
-    const DOTS = bytes('••••••'); const keys = secrets.map(bytes).filter(Boolean); const keep = Math.max(...keys.map((k) => k.length)) - 1;
+    // (each secret also as JSON writes it: a quote or a backslash in a password is written differently inside a .json file)
+    const DOTS = bytes('••••••'); const keys = [...new Set(secrets.flatMap((x) => [x, JSON.stringify(x).slice(1, -1)]))].map(bytes).filter(Boolean).sort((a, b) => b.length - a.length); const keep = Math.max(...keys.map((k) => k.length)) - 1;
     const swap = (text) => keys.reduce((t, k) => t.split(k).join(DOTS), text);
     const MASK_PIECE = 1 << 20; let fd; let out = null; const tmp = `${f}.masking-${process.pid}`;
     try {
@@ -553,8 +552,6 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     return changed;
   }
   function maskVerdict(outFile, pid) { try { const p = projects.get(pid); return p ? maskRunFolder(path.dirname(outFile), secretsOf(p)) : 0; } catch { return 0; } }
-  // A draft that is replaced (a new run, or a new verdict from its reopened session) is kept on the ticket, one deep:
-  // the owner can look at it and bring it back.
   // Every draft that a new run, a new verdict or a brought-back draft set aside is kept with the ticket, newest first
   // (the last EARLIER_MAX of them), with the edits typed into it.
   const EARLIER_MAX = 6;
@@ -1073,10 +1070,27 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       const r = changeDraft(pid, key, (d) => { if ((d.attachments ??= []).some((x) => x.path === out[0].path)) { dup = true; return false; } d.attachments.push(out[0]); return true; });
       return dup ? { ok: false, error: `${out[0].name} is already attached` } : r;
     },
+    // the status move of a draft, on or off; what the run offered is remembered, so it can be put back
+    setMove(pid, key, on) { return changeDraft(pid, key, (d) => { const to = d.move ?? d.moveOffered ?? null; if (!to) return false; d.moveOffered = to; d.move = on ? to : null; return true; }); },
     dropAttachment(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.attachments?.[i]) return false; d.attachments.splice(i, 1); return true; }); },
     // "don't post": a draft of the assistant's own bugs puts the ticket back where it was, with its run's draft
     // "don't post": nothing more is sent; bugs already filed from the draft one at a time stay in the ticket's record
-    reject(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'awaiting-approval') return; ok = true; closeDraft(t, { state: 'rejected' }); }); return { ok }; },
+    reject(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'awaiting-approval') return; ok = true;
+      // the assistant's bugs give the ticket back its earlier state; set aside, they can still be reopened
+      if (t.draft?.by === 'assistant' && t.draft.prior && t.draft.defects?.length) { const { prior: _was, filed: _done, ...bugs } = t.draft; t.shelved = bugs; }
+      closeDraft(t, { state: 'rejected' }); }); return { ok }; },
+    // a draft that was not posted waits for approval again, as it was left ('draft'), or the assistant's bugs do ('bugs')
+    reopen(pid, key, what = 'draft') {
+      let ok = false; const project = projects.get(pid);
+      update(pid, (st) => {
+        const t = st.tickets[key]; if (!t || !project || live.get(pid)?.key === key || starting.get(pid) === key) return;
+        if (what === 'bugs') { if (!t.shelved || !SETTLED.includes(t.state)) return; t.draft = { ...t.shelved, prior: { state: t.state, draft: t.draft ?? null, error: t.error ?? null } }; delete t.shelved; }
+        else if (t.state !== 'rejected' || !t.draft) return;
+        t.state = 'awaiting-approval'; t.error = null; ok = true;
+        t.draft.warnings = t.draft.text ? commentWarnings(t.draft.text, project.practices, t.draft.verdict) : []; t.draft.sha = draftSha(t.draft);
+      });
+      return ok ? { ok: true } : { ok: false, error: 'There is no draft to reopen' };
+    },
     // a ticket from a saved filter, put in the queue by hand, for the main stage
     async enqueue(pid, key) { const project = projects.get(pid); let i; try { i = await jiraFor(project).issue(key); } catch (err) { return { ok: false, error: err.message }; } let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (!t) { st.tickets[key] = { key, summary: i.summary, status: i.status, type: i.type, assignee: i.assignee, stage: 'main', stageName: allStages(project)[0].name, state: 'queued', queuedAt: now(), runs: [], history: [], manual: true, outside: true }; ok = true; } else if (!IN_HAND.includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.manual = true; t.error = null; ok = true; } }); if (ok) tick(); return ok ? { ok: true } : { ok: false, error: 'That ticket is already in hand' }; },
     // remove from the queue (the waiting slot only, never a run): a ticket queued by hand that never ran is forgotten; one

@@ -36,7 +36,7 @@
     "dist:launcher": "node scripts/build-launcher.js",
     "prestart": "node scripts/dev-name.js",
     "postinstall": "node scripts/dev-name.js",
-    "test": "node tests/product.test.js && node tests/sessions.test.js",
+    "test": "node tests/product.test.js && node tests/sessions.test.js && node tests/usability.test.js",
     "test:window": "node tests/window.js",
     "prepare:npm": "node scripts/npm-package.js",
     "test:fresh": "node tests/fresh-install.js"

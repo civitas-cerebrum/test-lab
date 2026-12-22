@@ -5,7 +5,7 @@
 // TEST_LAB_SESSIONS_CASE: all (the checks), quit (two terminals open, then quit; tests/window.js runs several at once).
 const fs = require('node:fs'); const path = require('node:path');
 module.exports = (win, app) => {
-  const R = require('./real.js')(win);
+  const R = require('./real.js')(win, { input: 'events' });
   const { wait, js, click, key, focusIs, size, rect } = R;
   const log = (...a) => console.log('[h]', ...a);
   const check = (ok, msg) => { if (!ok) log('FAILED', msg); return !!ok; };

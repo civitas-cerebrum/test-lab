@@ -3,7 +3,7 @@
 const path = require('node:path');
 const { pkgDir } = require('../pkgdir');
 const { createVault } = require('./vault');
-const { createProjects, triggerJql, generatedJql, tokenName } = require('./projects');
+const { createProjects, patched, triggerJql, generatedJql, tokenName } = require('./projects');
 const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover');
 const { createSearch } = require('./search.js');
@@ -69,13 +69,15 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const readEngine = () => { try { const j = JSON.parse(require('node:fs').readFileSync(engineFile, 'utf8')); return j.mode === 'api-key' ? 'api-key' : 'claude-code'; } catch { return 'claude-code'; } };
   let claude = { installed: false, checked: false };
   const pathReady = widenPath().catch(() => {});
-  const recheckClaude = async () => { await pathReady; claude = { ...(await claudeStatus(claudeOverride)), checked: true }; return claude; };
+  const recheckClaude = async () => { await pathReady; claude = { ...(await claudeStatus(claudeOverride).catch(() => ({ installed: true, path: null, problem: 'start' }))), checked: true }; return claude; };
   recheckClaude().then(() => send('studio-changed', { engine: true })).catch(() => {});
-  const engineInfo = () => ({ mode: readEngine(), claude: { installed: claude.installed, checked: claude.checked, version: claude.version ?? null, old: !!claude.old, signedIn: !!claude.signedIn, method: claude.method ?? null, plan: claude.plan ?? null }, keySet: vault.has('claude:api-key') });
+  const engineInfo = () => ({ mode: readEngine(), claude: { installed: claude.installed, checked: claude.checked, version: claude.version ?? null, old: !!claude.old, signedIn: !!claude.signedIn, problem: claude.problem ?? null, method: claude.method ?? null, plan: claude.plan ?? null }, keySet: vault.has('claude:api-key') });
   const whyNot = () => {
     if (demo) return null;
     if (readEngine() === 'api-key') return vault.has('claude:api-key') ? null : 'Add a Claude API key in the project setup, or switch to Claude Code.';
     if (!claude.installed) return 'Claude Code is not installed on this computer. Install it, or use an API key in the project setup.';
+    if (claude.problem === 'start') return 'Claude Code was found but did not start. Run "claude --version" in a terminal to see why, then check again in the project setup.';
+    if (claude.problem === 'signin') return 'Claude Code did not say whether it is signed in. Run "claude auth status" in a terminal, then check again in the project setup.';
     if (claude.old) return `Claude Code ${claude.version} is too old; update it (claude update).`;
     if (!claude.signedIn) return 'Claude Code is not signed in. Run "claude auth login" in a terminal, then check again in the project setup.';
     return null;
@@ -111,7 +113,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     const me = await client.myself();
     const list = await client.projects();
     if (String(token ?? '').trim()) vault.set(name, t);
-    return { ok: true, me: { name: me.name }, projects: list, fromPipeline };
+    return { ok: true, me: { name: me.name }, projects: list, recent: await client.recentProjects(), fromPipeline };
   }));
   ipcMain.handle('studio-jira-discover', safe(async ({ site, email, projectKey }) => {
     const token = tokenFor(site, email);
@@ -129,11 +131,22 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-prereqs', safe(async () => {
     await pathReady;
     const { execFile } = require('node:child_process');
-    const ask = (cmd) => new Promise((res) => execFile(cmd, ['--version'], { timeout: 8000, shell: process.platform === 'win32' }, (err, out) => res(err ? null : String(out).trim().split('\n')[0].slice(0, 40))));
+    const ask = (cmd) => new Promise((res) => { try { execFile(cmd, ['--version'], { timeout: 8000, shell: process.platform === 'win32' }, (err, out) => res(err ? null : String(out).trim().split('\n')[0].slice(0, 40))); } catch { res(null); } });
     const [node, npm, git] = await Promise.all([ask('node'), ask('npm'), ask('git')]);
     return { ok: true, node, npm, git };
   }));
   ipcMain.handle('studio-repo-discover', safe((dir) => discoverRepo(String(dir ?? ''))));
+  // the password of an account that is gone goes with it: a later account of the same name must not inherit it
+  // "undo" beside it brings the account back with its password: for that short while the password is kept here, in memory
+  const removedPw = new Map(); const UNDO_KEEPS = 60_000; const heldKey = (pid, id) => `${pid}:${String(id).slice(0, 40)}`;
+  const dropPasswords = (before, after, removed = null) => {
+    const keep = new Set(after.accounts.map((a) => a.env));
+    for (const a of before?.accounts ?? []) if (!keep.has(a.env)) {
+      const k = `account:${after.id}:${a.env}`; const was = removed?.id && removed.env === a.env ? vault.get(k) : null;
+      if (was) { const h = heldKey(after.id, removed.id); const timer = setTimeout(() => removedPw.delete(h), UNDO_KEEPS); timer.unref?.(); removedPw.set(h, { was, timer }); }
+      vault.delete(k);
+    }
+  };
   ipcMain.handle('studio-save-project', safe(({ project, passwords = {}, secrets = {}, githubToken = '' }) => {
     const before = project.id ? projects.get(String(project.id)) : null;
     const r = projects.save(project);
@@ -141,6 +154,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     const keep = new Set(r.project.properties.filter((x) => x.secret).map((x) => x.name));
     for (const x of before?.properties ?? []) if (x.secret && !keep.has(x.name)) vault.delete(`prop:${r.project.id}:${x.name}`);
     for (const x of r.project.properties) { const v = secrets[x.name]; if (x.secret && typeof v === 'string' && v) vault.set(`prop:${r.project.id}:${x.name}`, v); }
+    dropPasswords(before, r.project);
     for (const a of r.project.accounts) { const pw = passwords[a.env]; if (typeof pw === 'string' && pw) vault.set(`account:${r.project.id}:${a.env}`, pw); }
     if (typeof githubToken === 'string' && githubToken.trim()) vault.set('github:token', githubToken.trim().slice(0, 300));
     onProjectsChanged();
@@ -165,6 +179,25 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     const r = projects.save({ ...p, workflow });
     if (!r.ok) return { ok: false, error: (r.problems ?? []).join(' ') || r.error };
     onProjectsChanged();
+    return { ok: true, project: pub(r.project) };
+  }));
+  // Settings → Project: one part of the project, saved as it changes (what may change is in projects.js, patched). A
+  // password typed for a test account goes into the vault under the account's own name and is never sent back.
+  ipcMain.handle('studio-save-part', safe(({ pid, part = {} }) => {
+    const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
+    // two of the same name cannot be told apart in a run
+    for (const [list, key, what] of [[part.environments, 'name', 'environments'], [part.accounts, 'label', 'test accounts']]) { const seen = new Set(); for (const x of Array.isArray(list) ? list : []) { const n = String(x?.[key] ?? '').trim(); if (n && seen.has(n.toLowerCase())) return { ok: false, error: `Two ${what} are called "${n.slice(0, 60)}". Give one of them another name.` }; seen.add(n.toLowerCase()); } }
+    // an account taken back keeps its own password under a name of its own: a newer account may hold the name it had
+    if (Array.isArray(part.accounts)) { const env = (a) => String(a?.env ?? '').toUpperCase(); part = { ...part, accounts: part.accounts.map((a) => (a?.restore && part.accounts.some((o) => o !== a && !o?.restore && env(o) && env(o) === env(a)) ? { ...a, env: '' } : a)) }; }
+    const next = patched(p, part);
+    const r = projects.save(next);
+    if (!r.ok) return { ok: false, error: (r.problems ?? []).join(' ') || r.error };
+    if (Array.isArray(part.accounts)) {
+      dropPasswords(p, r.project, part.removed);
+      part.accounts.forEach((a, i) => { const env = next.accounts[i].env; const k = `account:${r.project.id}:${env}`; const h = a?.restore ? heldKey(r.project.id, a.restore) : null; if (h && removedPw.has(h)) { vault.set(k, removedPw.get(h).was); clearTimeout(removedPw.get(h).timer); removedPw.delete(h); } if (typeof a?.password === 'string' && a.password && r.project.accounts.some((x) => x.env === env)) vault.set(`account:${r.project.id}:${env}`, a.password); });
+    }
+    onProjectsChanged();
+    if (part.never) Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {}); // what is picked up changed
     return { ok: true, project: pub(r.project) };
   }));
   ipcMain.handle('studio-save-queries', safe(({ pid, jql, filters }) => {
@@ -200,6 +233,10 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-approve', P((pid, key, fingerprint) => pipeline.post(pid, String(key), String(fingerprint))));
   ipcMain.handle('studio-retry-post', P((pid, key) => pipeline.retryPost(pid, String(key))));
   ipcMain.handle('studio-reject', P((pid, key) => pipeline.reject(pid, String(key))));
+  ipcMain.handle('studio-reopen', P((pid, key, what) => pipeline.reopen(pid, String(key), what === 'bugs' ? 'bugs' : 'draft')));
+  ipcMain.handle('studio-draft-move', P((pid, key, on) => pipeline.setMove(pid, String(key), !!on)));
+  // the ticket's own description, read from Jira when the ticket is opened (read-only, kept nowhere)
+  ipcMain.handle('studio-ticket-text', P(async (pid, key) => { if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; const i = await jiraFor(projects.get(pid)).issue(String(key)); return { ok: true, text: i.description ?? '' }; }));
   // the list's search box, the open sprint and saved filters: read-only searches, each result marked known or not
   const search = createSearch({ projects, pipeline, jiraFor });
   ipcMain.handle('studio-filter', P((pid, index) => search.filter(pid, Number(index))));
@@ -218,7 +255,9 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
 
   // for the session terminals (src/main.js): the live job behind a key, the program to attach with, the project's mask
   const sessionFor = (k) => { const r = runKey(k); const a = r ? pipeline.attachable(r.pid, r.runId) : null; return a ? { ...a, pid: r.pid, runId: r.runId, bin: sessionBin(), mask: pipeline.maskFor(r.pid), tail: pipeline.secretTail(r.pid) } : null; };
-  return { projects, pipeline, jiraFor, sessionFor, allSessions, whyNot: () => (canRun() ? null : whyNot()), close: () => pipeline.close() };
+  // the runs in flight when the app quits (one per project at most): their sessions go on, the quit question says so
+  const inFlight = () => projects.all().projects.map((p) => pipeline.status(p.id).active).filter(Boolean).map((a) => ({ key: a.key, waiting: !!a.waiting }));
+  return { projects, pipeline, jiraFor, sessionFor, allSessions, inFlight, whyNot: () => (canRun() ? null : whyNot()), close: () => pipeline.close() };
 }
 
 module.exports = { setupProduct, tokenName };
