@@ -109,12 +109,12 @@ async function confirmAutoPickup(pid) {
 // the project switcher's "+ New project…" and "Edit this project's setup…"
 // a new project signs in to the Jira the last one uses, with the token saved for it, and starts at the project list
 async function startNew() {
-  studio.open = true; const near = project() ?? studio.data?.projects[0]; const b = studio.builder = newBuilder(); studio.note = null;
+  if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; const near = project() ?? studio.data?.projects[0]; const b = studio.builder = newBuilder(); studio.note = null;
   if (near) Object.assign(b.jira, { site: near.jira.site, email: near.jira.email });
   if (near?.jiraTokenSet && quickSetup()) return connectJira(b);
   renderStudio();
 }
-async function startEdit() { studio.open = true; studio.builder = newBuilder(project()); renderStudio(); const r = await S().jiraConnect({ site: studio.builder.jira.site, email: studio.builder.jira.email, token: '' }); if (r.ok) Object.assign(studio.builder.jira, { me: r.me, projects: r.projects, recent: r.recent }); else { studio.builder.step = BUILD_STEPS.indexOf('jira'); studio.builder.jira.error = r.error; } await enterStep(); renderStudio(); }
+async function startEdit() { if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; studio.builder = newBuilder(project()); renderStudio(); const r = await S().jiraConnect({ site: studio.builder.jira.site, email: studio.builder.jira.email, token: '' }); if (r.ok) Object.assign(studio.builder.jira, { me: r.me, projects: r.projects, recent: r.recent }); else { studio.builder.step = BUILD_STEPS.indexOf('jira'); studio.builder.jira.error = r.error; } await enterStep(); renderStudio(); }
 // Choose a tab on the ticket page. From the keyboard the focus follows the tab; from a click the focus stays where the click put it.
 // The run's files for the ticket (scenarios, evidence, bugs, documents), read from disk as the board reads them
 async function fetchDet(key, force = false) {
@@ -193,6 +193,7 @@ async function openSetup(p = (studio.data?.projects ?? []).find((x) => x.id === 
 }
 function closeStudio() { showLoop(); }
 function showLoop(lane = null) {
+  if (typeof panelGivesWay === 'function') panelGivesWay(); 
   if (state.viewer) { state.viewer = null; showViewer(); }
   studio.open = true; studio.view = 'loop'; studio.loopLane = lane; studio.foreign = null; renderStudio(); renderSwitcher();
   if (!studio.data) loadStudio().then(() => { renderStudio(); renderSwitcher(); });
@@ -1083,7 +1084,7 @@ document.addEventListener('change', async (e) => {
   if (e.target.dataset?.sChange === 'project' && sheet.mode === 'settings') { const box = e.target; const to = box.value; box.value = studio.pid; if (!await leaveSheet()) return; box.value = to; } // Settings is about the project it was opened for
   if (e.target.dataset?.sChange === 'project' && e.target.value === '__edit') { e.target.value = studio.pid; return startEdit(); }
   if (e.target.dataset?.sChange === 'project' && e.target.value === '__new') { e.target.value = studio.pid; return startNew(); }
-  if (e.target.dataset?.sChange === 'project') { studio.open = true; studio.pid = e.target.value; studio.sel = null; studio.filter = null; studio.eventsRun = null; await S().setActive(studio.pid); await loadStatus(); renderStudio(); return; }
+  if (e.target.dataset?.sChange === 'project') { if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; studio.pid = e.target.value; studio.sel = null; studio.filter = null; studio.eventsRun = null; await S().setActive(studio.pid); await loadStatus(); renderStudio(); return; }
   if (e.target.dataset?.draftMove != null) { const t = ticket(); if (!t) return; const on = e.target.checked; return act('drop', async () => { const s = await saveTyped(t); return s.ok ? S().draftMove(studio.pid, t.key, on) : s; }); }
   const path = e.target.dataset?.b;
   if (!path || !studio.builder) return;

@@ -126,6 +126,7 @@ async function loadLast(s) {
   if (studio.open && studio.view === 'sessions') renderStudio();
 }
 function showSessions(openId = null) {
+  panelGivesWay(); // (a panel over the page makes room for the page the person goes to)
   if (state.viewer) { state.viewer = null; showViewer(); }
   studio.open = true; studio.view = 'sessions'; studio.foreign = null; studio.builder = null;
   ss.open = openId; ss.note = null; ss.lastFor = null; ss.last = null;

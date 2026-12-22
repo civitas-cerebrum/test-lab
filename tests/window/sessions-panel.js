@@ -27,6 +27,16 @@ module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, tic
     const afterTicket = await js(`({ open: chat.open, sel: studio.sel, remembered: localStorage.getItem(PANEL_KEY) })`);
     await js('openChat()'); await until('chat.open', 8000, 'the panel again'); await toList(); await js(`openSessionOf(${P}, studio.sel)`); await wait(600);
     const afterSession = await js(`({ open: chat.open, remembered: localStorage.getItem(PANEL_KEY) })`);
+    // every other way to another page makes the panel give way too (it lies over the page there), and none of them is
+    // remembered as "closed": the header's tabs, the s key, Settings, and the switcher's "+ New project…"
+    const ways = {};
+    for (const [name, go, back] of [['Sessions tab', () => click('#top .navtab[data-act=sessions]')], ['Loop tab', () => click('#top .navtab[data-act=loop]')], ['Projects tab', () => click('#top .navtab[data-act=studio]')],
+      ['the s key', async () => { await js('document.activeElement?.blur()'); await key('s'); }], ['Settings', () => click('#gear'), () => js('closeSheet()')],
+      ['+ New project…', () => js(`(() => { const b = document.querySelector('#switcher select'); b.value = '__new'; b.dispatchEvent(new Event('change', { bubbles: true })); })()`), () => js('(() => { studio.builder = null; renderStudio(); })()')]]) {
+      await js('openChat()'); await until('chat.open', 8000, `the panel before ${name}`); await wait(200); await go(); await wait(500);
+      ways[name] = await js(`chat.open ? 'still open' : localStorage.getItem(PANEL_KEY) === 'closed' ? 'remembered as closed' : 'gave way'`); if (back) { await back(); await wait(200); }
+    }
+    log('p1 the panel over the page, on other ways to a page:', JSON.stringify(ways)); check(Object.values(ways).every((v) => v === 'gave way'), `below 1200 the panel stays over the page the person went to: ${JSON.stringify(ways)}`);
     await size(1480); await until('chat.open', 8000, 'the panel by itself in a wide window').catch(() => {}); await wait(300);
     const wide = await js(`({ open: chat.open, docked: document.body.classList.contains('docked') })`); const foc = await focusIs();
     log('p1 at 1000 px the panel by itself:', JSON.stringify(narrow), '| asked for, it overlays:', over, '| after a ticket click:', JSON.stringify(afterTicket), '| after opening a session:', JSON.stringify(afterSession), '| at 1480:', JSON.stringify(wide), '| keyboard:', foc);
