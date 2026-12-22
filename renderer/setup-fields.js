@@ -213,7 +213,7 @@ function accessHtml(p) {
   const x = accessRows(p); const found = foundInFolder(p); const fromFiles = p.practices?.credentials?.source === 'repo-env';
   const inp = (kind, i, k, v, ph, cls = '', type = 'text') => `<input type="${type}" class="${cls}" data-access="${kind}:${i}:${k}" ${type === 'password' ? '' : `value="${esc(v ?? '')}"`} placeholder="${esc(ph)}" aria-label="${esc(ph)}" autocomplete="off" spellcheck="false">`;
   const why = (t) => (t ? `<div class="g warn s-why" style="width:auto">Not saved yet: ${esc(t)}</div>` : '');
-  const tell = (r, k) => (r.renamed && freeOf(r[k]) !== freeOf(r.renamed) ? `<div class="dim s-back">Another one is called "${esc(r.renamed)}" now, so this one came back as "${esc(r[k])}".</div>` : '') + (r.lostPw ? '<div class="g warn s-why" style="width:auto">Its password could not be brought back. Type it again.</div>' : '');
+  const tell = (r, k) => (r.renamed && String(r[k]).trim() === r.backAs ? `<div class="dim s-back">Another one is called "${esc(r.renamed)}" now, so this one came back as "${esc(r[k])}".</div>` : '') + (r.lostPw ? '<div class="g warn s-why" style="width:auto">Its password could not be brought back. Type it again.</div>' : '');
   const offer = (kind) => found.map((f, i) => [f, i]).filter(([f]) => f.kind === kind).map(([f, i]) => `<span class="frow2"><span class="dim">Found in the folder: <b>${esc(f.name)}</b>${f.url ? ` · ${esc(f.url)}` : ''}${f.file ? ` <span class="faint">(${esc(f.file)})</span>` : ''}</span><button type="button" class="btn" data-sheet="access-found" data-i="${i}">add it</button></span>`).join('');
   return `<h4 id="sheet-access">Environments and test accounts</h4>
     ${kv('Environments', `${x.env.map((e, i) => `<div><div class="s-row">${inp('env', i, 'name', e.name, 'name, e.g. staging')}${inp('env', i, 'url', e.url, 'https://staging.example.com', 'wide')}<button type="button" class="btn" data-sheet="access-del" data-kind="env" data-i="${i}" aria-label="Remove ${esc(e.name || 'this environment')}">remove</button></div>${why(e.touched && envProblem(e, x.env))}${tell(e, 'name')}</div>`).join('')}${undoLine(p, 'env')}${offer('env')}
@@ -304,7 +304,7 @@ document.addEventListener('click', async (e) => {
     const typed = u.kind === 'acc' ? rows.map((_, n) => document.querySelector(`#sheet [data-access="acc:${n}:password"]`)?.value ?? '') : [];
     const k = u.kind === 'env' ? 'name' : 'label'; const back = { ...u.row, touched: true, ...(u.hadPassword ? { restore: u.id } : {}) }; delete back.stored; delete back.sent;
     // its name was given to another one meanwhile: it comes back beside it under a free one, and says so
-    back[k] = freeName(String(back[k] ?? '').trim(), rows, k); if (back[k] !== String(u.row[k] ?? '').trim()) back.renamed = String(u.row[k]).trim();
+    back[k] = freeName(String(back[k] ?? '').trim(), rows, k); if (back[k] !== String(u.row[k] ?? '').trim()) Object.assign(back, { renamed: String(u.row[k]).trim(), backAs: back[k] });
     const at = Math.min(u.i, rows.length); rows.splice(at, 0, back); renderSheet();
     if (u.kind === 'acc') { typed.splice(at, 0, u.pw); typed.forEach((v, n) => { const box = document.querySelector(`#sheet [data-access="acc:${n}:password"]`); if (box) box.value = v; }); }
     await saveAccess(u.kind); document.querySelector(`#sheet [data-access="${u.kind}:${at}:${k}"]`)?.focus({ preventScroll: true });

@@ -123,6 +123,7 @@ function electronBin() {
   const STEPS = ['studio', 'search', 'jql', 'setup', 'usability', 'clicks', 'settings', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'instance'];
   // --use-mock-keychain: a test launch never asks the real macOS keychain (a fresh install's bundle has no access to it,
   // and a hidden window can never answer its prompt); safeStorage still encrypts, with a test key
+  const unknown = only.filter((x) => !STEPS.includes(x)); if (unknown.length) { console.log(`WINDOW CHECKS FAILED: no such step: ${unknown.join(', ')}`); process.exit(1); } // else a mistyped name "passes" without running anything
   for (const step of STEPS.filter((x) => !only.length || only.includes(x))) {
     const harness = step.startsWith('coordinator') ? 'coordinator' : step;
     // on Windows a window never shown gets no wheel input: the studio step (wheel checks 8r, 8t) shows it, without focus
