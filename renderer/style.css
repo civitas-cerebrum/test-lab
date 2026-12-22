@@ -357,7 +357,7 @@ body.docked #chat { box-shadow: none; }
 .c-head .pill, .c-head .icon-btn { flex-shrink: 0; white-space: nowrap; }
 .c-head > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .c-head > .grow { flex: 0 1 0; margin-left: auto; }
-.c-head .c-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: 0; }
+.c-head .c-sub { flex-shrink: 1000; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: 0; }
 .c-head .seg { letter-spacing: 0; }
 .c-head .tog { letter-spacing: 0; font-size: 11px; padding: 2px 8px; }
 .c-head .tog.on { border-color: var(--green); color: var(--green); }
