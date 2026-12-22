@@ -278,7 +278,7 @@ document.addEventListener('click', async (e) => {
     chat.togNote = r.ok ? (r.note ?? null) : `Not changed: ${r.error}`; if (r.ok) { chat.sessions = null; chat.startInfo = null; con.attached = false; }
     await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat(); if (sheet.mode === 'settings') renderSheet();
   }
-  else if (act === 'open-console') { if (typeof closeSheet === 'function') closeSheet(); openChat(); }
+  else if (act === 'open-console') { if (sheet.mode && !await leaveSheet()) return; openChat(); }
 });
 
 

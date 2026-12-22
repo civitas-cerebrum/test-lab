@@ -121,13 +121,18 @@ async function connectJira(b) {
   renderStudio(); (document.querySelector('#studio [data-project-find]') ?? document.querySelector('#studio [data-b="projectKey"]'))?.focus();
 }
 // What was found in the folder, by name and with the file it was read in; and what a folder without git cannot give
+const folderOffers = (b) => (b.repoInfo?.ok ? b.repoInfo.urls ?? [] : []).filter((u) => !b.environments.some((e) => e.url === u));
 function folderHtml(b) {
   const R = b.repoInfo; if (!R) return b.repo.trim() ? '<div class="dim s-msg">Looking in the folder…</div>' : '';
   if (R.ok === false) return `<div class="g fail s-msg" role="alert">${esc(R.error)}. Choose the folder with your application or its tests.</div>`;
-  const env = b.environments.filter((e) => e.name && e.url); const acc = b.accounts.filter((a) => a.label);
-  const where = 'Settings → Project';
-  return `<div class="dim s-msg" id="s-found">${env.length ? `Test environment${env.length === 1 ? '' : 's'}: ${env.map((e) => `<b>${esc(e.name)}</b> · ${esc(e.url)}${R.urlFiles?.[e.url] ? ` <span class="faint">(from ${esc(R.urlFiles[e.url])})</span>` : ''}`).join(', ')}.` : `No test environment address was found in the folder; a run asks you which to use, or add one in ${where} after this.`}
-      ${acc.length ? `Test accounts named there: ${acc.map((a) => `<b>${esc(a.label)}</b>`).join(', ')}; ${b.id ? `their sign-ins are in ${where}.` : `give their user names and passwords in ${where} after this.`}` : ''}</div>
+  // what this folder gave, apart from what the project already had or a person typed: only the first is "named there"
+  const from = (list, x) => (b.found?.[list] ?? []).some((f) => f.of === x); const all = b.environments.filter((e) => e.name && e.url); const own = all.filter((e) => !from('env', e)); const ownAcc = b.accounts.filter((a) => a.label && !from('acc', a));
+  const env = all.filter((e) => from('env', e)); const acc = b.accounts.filter((a) => a.label && from('acc', a));
+  const where = 'Settings → Project'; const more = own.length ? folderOffers(b) : [];
+  const kept = own.length || ownAcc.length ? `This project's ${[own.length ? `environment${own.length === 1 ? '' : 's'}: ${own.map((e) => `<b>${esc(e.name)}</b> · ${esc(e.url)}`).join(', ')}` : '', ownAcc.length ? `account${ownAcc.length === 1 ? '' : 's'}: ${ownAcc.map((a) => `<b>${esc(a.label)}</b>`).join(', ')}` : ''].filter(Boolean).join('; ')}. They stay as they are in ${where}.` : '';
+  const offers = more.map((u, i) => `<div class="frow2 s-offer"><span>This folder names another address: <b>${esc(u)}</b>${R.urlFiles?.[u] ? ` <span class="faint">(from ${esc(R.urlFiles[u])})</span>` : ''}</span><button type="button" class="btn" data-s="env-offer" data-i="${i}">add it</button></div>`).join('');
+  return `<div class="dim s-msg" id="s-found">${kept}${kept && (env.length || acc.length) ? ' ' : ''}${env.length ? `Test environment${env.length === 1 ? '' : 's'}: ${env.map((e) => `<b>${esc(e.name)}</b> · ${esc(e.url)}${R.urlFiles?.[e.url] ? ` <span class="faint">(from ${esc(R.urlFiles[e.url])})</span>` : ''}`).join(', ')}.` : own.length ? '' : `No test environment address was found in the folder; a run asks you which to use, or add one in ${where} after this.`}
+      ${acc.length ? `Test accounts named there: ${acc.map((a) => `<b>${esc(a.label)}</b>`).join(', ')}; ${b.id ? `their sign-ins are in ${where}.` : `give their user names and passwords in ${where} after this.`}` : ''}</div>${offers}
     ${R.isGit ? '' : `<div class="s-warn">${studio.prereqs && !studio.prereqs.busy && !studio.prereqs.git ? 'git was not found on this computer' : 'This folder is not a git repository'}. Test Lab can still test the running application and keep its tests here, but a run cannot read what a ticket changed in the code, compare with the version before the change, or commit the tests it writes.</div>`}`;
 }
 
@@ -168,7 +173,9 @@ async function partChanged(el) {
   if (path.startsWith('agent.')) part = { agent: { [path.slice(6)]: v } };
   else if (path.startsWith('wf.')) part = { [path.slice(3)]: v };
   else if (path === 'practices.defects.mode') {
-    const type = v === 'comment' ? undefined : guessType(sheetDisc(p)?.types, v);
+    // the type chosen for each way of reporting is kept, as in the setup: looking at another way and back changes nothing
+    const mem = (sheet.bugTypeOf ??= {})[p.id] ??= {}; const was = held(p, path); if (was !== 'comment' && held(p, 'practices.defects.issueType')) mem[was] = held(p, 'practices.defects.issueType');
+    const type = v === 'comment' ? undefined : bugTypes(sheetDisc(p)?.types, v).includes(mem[v]) ? mem[v] : guessType(sheetDisc(p)?.types, v);
     if (type === '') { hold[path] = v; hold['practices.defects.issueType'] = ''; say('Choose the issue type below; it is saved then.'); return renderSheet(); }
     part = { defects: { mode: v, ...(type ? { issueType: type } : {}) } };
   } else if (path === 'practices.defects.issueType') { if (!v) return; part = { defects: { mode: held(p, 'practices.defects.mode'), issueType: v } }; }
@@ -186,6 +193,7 @@ function accessRows(p) {
 }
 // two of the same name cannot be told apart in a run: the one given the name last is asked for another
 const sameName = (r, rows, k) => { const n = (x) => String(x?.[k] ?? '').trim().toLowerCase(); return !!n(r) && n(r.stored) !== n(r) && (rows ?? []).some((o, i) => o !== r && n(o) === n(r) && (n(o.stored) === n(r) || i < rows.indexOf(r))); };
+const freeOf = (v) => String(v ?? '').trim().toLowerCase();
 const envProblem = (e, rows) => (!e.name.trim() ? 'Give it a name.' : sameName(e, rows, 'name') ? `There is already an environment called "${e.name.trim()}". Give this one another name.` : !/^https?:\/\/\S+$/.test(e.url.trim()) ? 'Give its address, starting with https:// (or http://).' : null);
 const accProblem = (a, rows) => (!a.label.trim() ? 'Give it a name, for example Admin.' : sameName(a, rows, 'label') ? `There is already an account called "${a.label.trim()}". Give this one another name.` : !a.username.trim() ? 'Give its user name or e-mail.' : null);
 // what the folder names and the project does not have yet
@@ -205,31 +213,44 @@ function accessHtml(p) {
   const x = accessRows(p); const found = foundInFolder(p); const fromFiles = p.practices?.credentials?.source === 'repo-env';
   const inp = (kind, i, k, v, ph, cls = '', type = 'text') => `<input type="${type}" class="${cls}" data-access="${kind}:${i}:${k}" ${type === 'password' ? '' : `value="${esc(v ?? '')}"`} placeholder="${esc(ph)}" aria-label="${esc(ph)}" autocomplete="off" spellcheck="false">`;
   const why = (t) => (t ? `<div class="g warn s-why" style="width:auto">Not saved yet: ${esc(t)}</div>` : '');
+  const tell = (r, k) => (r.renamed && freeOf(r[k]) !== freeOf(r.renamed) ? `<div class="dim s-back">Another one is called "${esc(r.renamed)}" now, so this one came back as "${esc(r[k])}".</div>` : '') + (r.lostPw ? '<div class="g warn s-why" style="width:auto">Its password could not be brought back. Type it again.</div>' : '');
   const offer = (kind) => found.map((f, i) => [f, i]).filter(([f]) => f.kind === kind).map(([f, i]) => `<span class="frow2"><span class="dim">Found in the folder: <b>${esc(f.name)}</b>${f.url ? ` · ${esc(f.url)}` : ''}${f.file ? ` <span class="faint">(${esc(f.file)})</span>` : ''}</span><button type="button" class="btn" data-sheet="access-found" data-i="${i}">add it</button></span>`).join('');
   return `<h4 id="sheet-access">Environments and test accounts</h4>
-    ${kv('Environments', `${x.env.map((e, i) => `<div><div class="s-row">${inp('env', i, 'name', e.name, 'name, e.g. staging')}${inp('env', i, 'url', e.url, 'https://staging.example.com', 'wide')}<button type="button" class="btn" data-sheet="access-del" data-kind="env" data-i="${i}" aria-label="Remove ${esc(e.name || 'this environment')}">remove</button></div>${why(e.touched && envProblem(e, x.env))}</div>`).join('')}${undoLine(p, 'env')}${offer('env')}
+    ${kv('Environments', `${x.env.map((e, i) => `<div><div class="s-row">${inp('env', i, 'name', e.name, 'name, e.g. staging')}${inp('env', i, 'url', e.url, 'https://staging.example.com', 'wide')}<button type="button" class="btn" data-sheet="access-del" data-kind="env" data-i="${i}" aria-label="Remove ${esc(e.name || 'this environment')}">remove</button></div>${why(e.touched && envProblem(e, x.env))}${tell(e, 'name')}</div>`).join('')}${undoLine(p, 'env')}${offer('env')}
       <span class="frow2"><button type="button" class="btn" data-sheet="access-add" data-kind="env">+ environment</button>${said('env')}</span>
       <div class="faint">Where runs test. With none, a run asks you.</div>`)}
-    ${kv('Test accounts', `${x.acc.map((a, i) => `<div><div class="s-row">${inp('acc', i, 'label', a.label, 'name, e.g. Admin')}${inp('acc', i, 'username', a.username, 'user name or e-mail', 'wide')}${inp('acc', i, 'password', '', a.passwordSet ? 'password saved' : 'password', '', 'password')}<button type="button" class="btn" data-sheet="access-del" data-kind="acc" data-i="${i}" aria-label="Remove ${esc(a.label || 'this account')}">remove</button></div>${why(a.touched && accProblem(a, x.acc))}</div>`).join('')}${undoLine(p, 'acc')}${offer('acc')}
+    ${kv('Test accounts', `${x.acc.map((a, i) => `<div><div class="s-row">${inp('acc', i, 'label', a.label, 'name, e.g. Admin')}${inp('acc', i, 'username', a.username, 'user name or e-mail', 'wide')}${inp('acc', i, 'password', '', a.passwordSet ? 'password saved' : 'password', '', 'password')}<button type="button" class="btn" data-sheet="access-del" data-kind="acc" data-i="${i}" aria-label="Remove ${esc(a.label || 'this account')}">remove</button></div>${why(a.touched && accProblem(a, x.acc))}${tell(a, 'label')}</div>`).join('')}${undoLine(p, 'acc')}${offer('acc')}
       <span class="frow2"><button type="button" class="btn" data-sheet="access-add" data-kind="acc">+ test account</button>${said('acc')}</span>
       <div class="faint">Passwords go to this computer's keychain and are never shown again. A run gets them as environment variables, not in its instructions.${fromFiles ? ' Runs of this project also use the sign-ins in the folder\'s own .env files.' : ''}</div>`)}`;
 }
 // "remove" acts at once; for a while a line in its place takes it back, with the password it had
 const UNDO_SHOWN = 15_000;
-const undoLine = (p, kind) => { const u = sheet.undo; return u && u.pid === p.id && u.kind === kind ? `<div class="frow2 s-undo" role="status"><span>${esc(u.name || (kind === 'env' ? 'The environment' : 'The account'))} removed${u.hadPassword ? ', with its password' : ''}</span><button type="button" class="btn" data-sheet="access-undo">undo</button></div>` : ''; };
-function offerUndo(u) { clearTimeout(sheet.undo?.timer); sheet.undo = u; u.timer = setTimeout(() => { if (sheet.undo === u) { sheet.undo = null; if (sheet.mode === 'settings') renderSheet(); } }, UNDO_SHOWN); }
-async function saveAccess(kind) {
+const undoLine = (p, kind) => (sheet.undos ?? []).filter((u) => u.pid === p.id && u.kind === kind).map((u) => `<div class="frow2 s-undo" role="status"><span>${esc(u.name || (kind === 'env' ? 'The environment' : 'The account'))} removed${u.hadPassword ? ', with its password' : ''}</span><button type="button" class="btn" data-sheet="access-undo" data-id="${u.id}">undo</button></div>`).join('');
+function offerUndo(u) {
+  (sheet.undos ??= []).push(u);
+  u.timer = setTimeout(() => {
+    sheet.undos = (sheet.undos ?? []).filter((x) => x !== u); if (sheet.mode !== 'settings') return;
+    const had = document.activeElement?.closest?.('#sheet .s-undo')?.querySelector('[data-id]')?.dataset.id === u.id; renderSheet();
+    if (had) document.querySelector(`#sheet [data-sheet=access-add][data-kind=${u.kind}]`)?.focus({ preventScroll: true }); // the line went away under the keyboard
+  }, UNDO_SHOWN);
+}
+// a name nothing else in the list has: "Admin", else "Admin 2"
+const freeName = (name, rows, k) => { const has = (n) => rows.some((r) => [r[k], r.stored?.[k]].some((x) => String(x ?? '').trim().toLowerCase() === n.toLowerCase())); if (!name || !has(name)) return name; let i = 2; while (has(`${name} ${i}`)) i += 1; return `${name} ${i}`; };
+// what a row says now, to compare with what was last saved of it
+const typedOf = (r) => JSON.stringify([r.name ?? r.label, r.url ?? r.username].map((x) => String(x ?? '').trim()));
+async function saveAccess(kind, removed = null) {
   const p = sheetProject(); if (!p) return; const x = accessRows(p); const rows = x[kind]; const bad = (r) => (kind === 'env' ? envProblem(r, rows) : accProblem(r, rows));
   // a row that is incomplete is left out while it is new, and stays as it was stored when it is not: emptying a box loses nothing
   const at = rows.map((_, i) => i).filter((i) => !bad(rows[i]) || rows[i].stored); const ok = at.map((i) => (bad(rows[i]) ? { ...rows[i].stored } : { ...rows[i] }));
   const boxes = kind === 'acc' ? rows.map((_, i) => document.querySelector(`#sheet [data-access="acc:${i}:password"]`)) : [];
   const typed = boxes.map((b) => b?.value ?? '');
-  const part = kind === 'env' ? { environments: ok.map((e) => ({ name: e.name, url: e.url, envFile: e.envFile ?? '' })) } : { accounts: ok.map((a, n) => ({ label: a.label, username: a.username, env: a.env ?? '', password: typed[at[n]], ...(rows[at[n]].restore ? { restore: true } : {}) })) };
-  const r = await savePart(p, kind, part);
+  const part = kind === 'env' ? { environments: ok.map((e) => ({ name: e.name, url: e.url, envFile: e.envFile ?? '' })) } : { accounts: ok.map((a, n) => ({ label: a.label, username: a.username, env: a.env ?? '', password: typed[at[n]], ...(rows[at[n]].restore ? { restore: rows[at[n]].restore } : {}) })), ...(removed ? { removed } : {}) };
+  const sent = at.map((i) => (bad(rows[i]) ? null : typedOf(rows[i]))); const r = await savePart(p, kind, part);
   if (r.ok) (kind === 'acc' ? r.project.accounts : r.project.environments).forEach((a, i) => {
-    const n = at[i]; const row = rows[n]; if (!row) return; const { passwordSet, ...s } = a; row.stored = s; delete row.restore;
-    if (kind === 'acc') { Object.assign(row, { env: a.env, passwordSet }); const box = document.querySelector(`#sheet [data-access="acc:${n}:password"]`); if (box && box.value === typed[n]) box.value = ''; }
+    const n = at[i]; const row = rows[n]; if (!row) return; const { passwordSet, ...s } = a; row.stored = s; if (sent[i] != null) row.sent = sent[i]; if (row.restore && kind === 'acc' && !passwordSet) row.lostPw = true; delete row.restore;
+    if (kind === 'acc') { Object.assign(row, { env: a.env, passwordSet }); const box = document.querySelector(`#sheet [data-access="acc:${n}:password"]`); if (box && box.value === typed[n]) { if (typed[n]) delete row.lostPw; box.value = ''; } }
   });
+  if (r.ok && rows.some((x) => x.touched && bad(x))) sheet.said = null; // "saved" beside a row that is not would be wrong
   renderSheet();
 }
 
@@ -254,8 +275,8 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', async (e) => {
   const t = e.target;
-  if (t.matches?.('[data-part]')) return partChanged(t);
-  if (t.matches?.('[data-access]')) { const [kind, i] = t.dataset.access.split(':'); const rows = accessRows(sheetProject())[kind]; const row = rows[Number(i)]; if (row && !(kind === 'env' ? envProblem(row, rows) : accProblem(row, rows))) return saveAccess(kind); return; }
+  if (t.matches?.('[data-part]')) return saving(partChanged(t));
+  if (t.matches?.('[data-access]')) { const [kind, i] = t.dataset.access.split(':'); const rows = accessRows(sheetProject())[kind]; const row = rows[Number(i)]; if (row && !(kind === 'env' ? envProblem(row, rows) : accProblem(row, rows))) return saving(saveAccess(kind)); return; }
   if (t.matches?.('[data-engine-mode]')) { await S().engine({ mode: t.value }); await loadAppInfo(); if (studio.builder) await loadStudio(); renderSheet(); if (studio.builder) renderStudio(); }
 });
 // leaving a row that is not complete says what it still needs (not while its next box is being filled in)
@@ -274,15 +295,19 @@ document.addEventListener('click', async (e) => {
     // the passwords typed in the rows after it move up with their rows
     const typed = kind === 'acc' ? rows.map((_, n) => document.querySelector(`#sheet [data-access="acc:${n}:password"]`)?.value ?? '') : [];
     const [row] = rows.splice(i, 1); const [pw] = typed.splice(i, 1); typed.forEach((v, n) => { const box = document.querySelector(`#sheet [data-access="acc:${n}:password"]`); if (box) box.value = v; });
-    if (row.stored || row.name?.trim() || row.label?.trim()) offerUndo({ pid: p.id, kind, i, row, pw: pw ?? '', hadPassword: !!row.passwordSet, name: (row.name ?? row.label ?? '').trim() });
-    await saveAccess(kind); document.querySelector('#sheet [data-sheet=access-undo]')?.focus({ preventScroll: true });
-  } else if (act === 'access-undo' && p && sheet.undo?.pid === p.id) {
-    const u = sheet.undo; sheet.undo = null; clearTimeout(u.timer); const rows = accessRows(p)[u.kind];
+    const id = Math.random().toString(36).slice(2, 10); const undo = row.stored || row.name?.trim() || row.label?.trim();
+    if (undo) offerUndo({ id, pid: p.id, kind, i, row, pw: pw ?? '', hadPassword: !!row.passwordSet, name: (row.name ?? row.label ?? '').trim() });
+    await saveAccess(kind, kind === 'acc' && row.env ? { env: row.env, id } : null); document.querySelector(undo ? `#sheet [data-sheet=access-undo][data-id="${id}"]` : `#sheet [data-sheet=access-add][data-kind=${kind}]`)?.focus({ preventScroll: true });
+  } else if (act === 'access-undo' && p) {
+    const u = (sheet.undos ?? []).find((x) => x.id === b.dataset.id && x.pid === p.id); if (!u) return; sheet.undos = sheet.undos.filter((x) => x !== u); clearTimeout(u.timer); const rows = accessRows(p)[u.kind];
     // its own row back in its place; the passwords typed in the rows after it move down with them
     const typed = u.kind === 'acc' ? rows.map((_, n) => document.querySelector(`#sheet [data-access="acc:${n}:password"]`)?.value ?? '') : [];
-    const back = { ...u.row, restore: !!u.hadPassword }; delete back.stored; const at = Math.min(u.i, rows.length); rows.splice(at, 0, back); renderSheet();
+    const k = u.kind === 'env' ? 'name' : 'label'; const back = { ...u.row, touched: true, ...(u.hadPassword ? { restore: u.id } : {}) }; delete back.stored; delete back.sent;
+    // its name was given to another one meanwhile: it comes back beside it under a free one, and says so
+    back[k] = freeName(String(back[k] ?? '').trim(), rows, k); if (back[k] !== String(u.row[k] ?? '').trim()) back.renamed = String(u.row[k]).trim();
+    const at = Math.min(u.i, rows.length); rows.splice(at, 0, back); renderSheet();
     if (u.kind === 'acc') { typed.splice(at, 0, u.pw); typed.forEach((v, n) => { const box = document.querySelector(`#sheet [data-access="acc:${n}:password"]`); if (box) box.value = v; }); }
-    await saveAccess(u.kind); document.querySelector(`#sheet [data-access="${u.kind}:${at}:${u.kind === 'env' ? 'name' : 'label'}"]`)?.focus({ preventScroll: true });
+    await saveAccess(u.kind); document.querySelector(`#sheet [data-access="${u.kind}:${at}:${k}"]`)?.focus({ preventScroll: true });
   } else if (act === 'access-found' && p) {
     const f = foundInFolder(p)[Number(b.dataset.i)]; if (!f) return; const x = accessRows(p);
     if (f.kind === 'env') { x.env.push({ name: f.name, url: f.url, envFile: f.envFile ?? '' }); await saveAccess('env'); }

@@ -5,7 +5,7 @@
 const sheet = { mode: null, data: null, step: 0, values: {}, target: null, note: null, busy: false, jiraTest: null };
 let ONBOARD_STEPS = ['welcome', 'machine', 'atlassian', 'accounts', 'services', 'finish'];
 
-async function openSettings() { Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, postNote: null, leaves: false, access: null, held: null, said: null, undo: null, statuses: null }); loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); }
+async function openSettings() { if (sheet.mode === 'settings') return; for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, postNote: null, leaves: false, access: null, held: null, said: null, undos: [], statuses: null }); loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); }
 // Settings is about the active project (the switcher picks it)
 const sheetProject = () => (sheet.projects ?? []).find((x) => x.id === (typeof studio !== 'undefined' ? studio.pid : null) ?? sheet.studio?.active) ?? (sheet.projects ?? []).find((x) => x.id === sheet.studio?.active) ?? sheet.projects?.[0] ?? null;
 const filterRow = (f) => ({ ...f, stored: { name: f.name, jql: f.jql } });
@@ -21,15 +21,38 @@ async function loadStatuses() {
   if (sheet.mode === 'settings') renderSheet();
 }
 async function loadAppInfo() { const st = await window.lab.studio.state(); sheet.projects = st.projects ?? []; sheet.studio = st; sheet.app = await window.lab.appInfo(); }
-async function openOnboarding() { Object.assign(sheet, { mode: 'onboarding', step: 0, values: {}, note: null, jiraTest: null }); await reloadSheet(); }
+async function openOnboarding() { if (sheet.mode === 'settings' && !await leaveSheet()) return; Object.assign(sheet, { mode: 'onboarding', step: 0, values: {}, note: null, jiraTest: null }); await reloadSheet(); }
 function closeSheet() { const had = $('#sheet')?.contains(document.activeElement); sheet.mode = null; renderSheet(); if (had && !studio.builder) $('#gear')?.focus({ preventScroll: true }); }
-// closed by hand with a row that is not complete, and so not saved: said first, never dropped without a word
+// saves on their way, so that closing right after typing waits for them instead of calling them unsaved
+const saves = new Set();
+const saving = (p) => { saves.add(p); Promise.resolve(p).catch(() => {}).finally(() => saves.delete(p)); return p; };
+// everything in Settings that was typed or chosen and is not saved: [what it is, its name, why]
+function unsavedIn(p) {
+  const x = sheet.access?.[p.id] ?? { env: [], acc: [] }; const e = sheet.qedit?.[p.id]; const any = (...v) => v.some((t) => String(t ?? '').trim()); const box = (sel) => document.querySelector(`#sheet ${sel}`)?.value ?? ''; const out = [];
+  const row = (what, name, problem, begun, same) => { if (problem ? begun : !same) out.push([what, name, problem ?? 'It could not be saved.']); };
+  if (e && e.jql.trim() !== (p.workflow.jql ?? '').trim()) out.push(['The pickup query', '', 'It is saved with "save the query".']);
+  for (const f of e?.filters ?? []) row('The filter', f.name.trim() || f.stored?.name, filterProblem(f), f.stored || any(f.name, f.jql), f.stored && f.stored.name === f.name.trim() && f.stored.jql === f.jql.trim());
+  const saved = (r) => r.stored && [r.sent, typedOf(r.stored)].includes(typedOf(r));
+  for (const r of x.env) row('The environment', r.name.trim() || r.stored?.name, envProblem(r, x.env), r.stored || any(r.name, r.url), saved(r));
+  x.acc.forEach((r, i) => { const pw = box(`[data-access="acc:${i}:password"]`); row('The account', r.label.trim() || r.stored?.label, accProblem(r, x.acc), r.stored || pw || any(r.label, r.username), saved(r) && !pw); });
+  const h = sheet.held?.[p.id] ?? {}; if ('practices.defects.mode' in h) out.push(['How bugs are reported', '', 'Choose the issue type for bugs.']); if ('practices.testData.mode' in h) out.push(['The test data choice', '', 'Give the seed command.']);
+  if ((sheet.data?.groups ?? []).some((g) => g.fields.some((f) => String(sheet.values[f.id] ?? '').trim() && sheet.values[f.id].trim() !== f.value))) out.push(['The QA loop workspace\'s settings', '', 'They are saved with "save" under advanced.']);
+  if (box('[data-sheet-jira-token]')) out.push(['The new Jira token', '', 'It is saved with "sign in again".']); if (box('[data-sheet-claude-key]')) out.push(['The Claude API key', '', 'It is saved with "check and save".']);
+  return out;
+}
+// The one way out of Settings: what is not saved is said first, never dropped without a word. Answers whether it closed.
 async function leaveSheet() {
-  const p = sheet.mode === 'settings' ? sheetProject() : null; const x = p && sheet.access?.[p.id];
-  const begun = !p ? [] : [...(sheet.qedit?.[p.id]?.filters ?? []).filter((f) => !f.stored && filterProblem(f) && (f.name.trim() || f.jql.trim())).map((f) => ['The filter', f.name, filterProblem(f)]),
-    ...(x?.env ?? []).filter((e) => !e.stored && envProblem(e, x.env) && (e.name.trim() || e.url.trim())).map((e) => ['The environment', e.name, envProblem(e, x.env)]), ...(x?.acc ?? []).filter((a) => !a.stored && accProblem(a, x.acc) && (a.label.trim() || a.username.trim())).map((a) => ['The account', a.label, accProblem(a, x.acc)])];
-  if (begun.length && await confirmDialog(`<h3>Close without saving?</h3>${begun.map(([what, name, why]) => `<div>${what}${name.trim() ? ` "${esc(name.trim())}"` : ''} is not saved yet. ${esc(why)}</div>`).join('')}`, [['close', 'Close, drop it'], ['stay', 'Keep editing', 'primary']]) !== 'close') return false;
-  closeSheet(); return true;
+  if (sheet.mode !== 'settings') { if (sheet.mode) closeSheet(); return true; }
+  if (sheet.leaving) return false; // already asking
+  sheet.leaving = true;
+  try {
+    // leaving with the keyboard: the box being typed in is done, and what it holds is saved like after a click elsewhere
+    const el = $('#sheet'); const mark = focusMark(el); if (el.contains(document.activeElement)) document.activeElement.blur();
+    while (saves.size) await Promise.allSettled([...saves]);
+    const p = sheetProject(); const list = p ? unsavedIn(p) : [];
+    if (list.length && await confirmDialog(`<h3>Close without saving?</h3>${list.map(([what, name, why]) => `<div>${what}${name ? ` "${esc(name)}"` : ''}: not saved. ${esc(why)}</div>`).join('')}`, [['close', 'Close, drop it'], ['stay', 'Keep editing', 'primary']]) !== 'close') { refocus(el, mark); return false; }
+    closeSheet(); if (mark && !studio.builder && document.activeElement === document.body) $('#gear')?.focus({ preventScroll: true }); return true;
+  } finally { sheet.leaving = false; }
 }
 // Settings → App: the version, what runs use, and Achilles with its auto-update switch
 function appHtml() {
@@ -202,6 +225,7 @@ function onboardingBody() {
 
 function renderSheet() {
   if (redrawLater('sheet', renderSheet)) return;
+  if (sheet.drawing) { setTimeout(renderSheet, 0); return; } // see renderStudio
   const el = $('#sheet'); const mark = focusMark(el);
   $('#gear')?.setAttribute('aria-expanded', String(!!sheet.mode && sheet.mode === 'settings'));
   if (!sheet.mode || !sheet.data) { el.hidden = true; el.innerHTML = ''; el.classList.remove('page'); return; }
@@ -230,9 +254,11 @@ function renderSheet() {
   const kept = sheet.jira?.me ? [] : [...el.querySelectorAll('[data-sheet-jira-token]')].map((x) => [keyOf(x), x.value]);
   kept.push(...[...el.querySelectorAll('[data-access$=":password"], [data-sheet-claude-key]')].map((x) => [keyOf(x), x.value]));
   sheet.drawing = true; // a box taken away by the redraw loses the focus too, but nobody left it
+  try {
   el.innerHTML = `<div class="s-card"><div class="s-head">${head}<button class="x" data-sheet="close" aria-label="Close Settings">esc ✕</button></div><div class="s-body">${body}</div>${foot ? `<div class="s-foot">${foot}</div>` : ''}</div>`;
   for (const [k, v] of kept) { const x = k && el.querySelector(k); if (x) x.value = v; }
-  sheet.drawing = false; refocus(el, mark);
+  } finally { sheet.drawing = false; }
+  refocus(el, mark);
   $('.s-body', el).scrollTop = keep;
 }
 
@@ -259,7 +285,7 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', async (e) => {
   if (e.target.matches?.('[data-sheet-target]')) { sheet.target = e.target.value; await reloadSheet(); }
-  const envName = e.target.matches?.('[data-sheet-env]'); if (envName) return saveEnvName(e.target);
+  const envName = e.target.matches?.('[data-sheet-env]'); if (envName) return saving(saveEnvName(e.target));
   const posting = e.target.dataset?.sheetPosting;
   if (posting) {
     const p = sheetProject(); if (!p) return;
@@ -353,7 +379,7 @@ async function saveFilters(pid) {
   }
   renderSheet();
 }
-document.addEventListener('change', (ev) => { const m = /^([^:]+):f\d+:/.exec(ev.target.dataset?.q ?? ''); if (m && sheet.qedit?.[m[1]]) saveFilters(m[1]); });
+document.addEventListener('change', (ev) => { const m = /^([^:]+):f\d+:/.exec(ev.target.dataset?.q ?? ''); if (m && sheet.qedit?.[m[1]]) saving(saveFilters(m[1])); });
 document.addEventListener('focusout', (ev) => {
   if (sheet.drawing) return;
   const m = /^([^:]+):f(\d+):/.exec(ev.target.closest?.('#sheet .frow2')?.querySelector('[data-q]')?.dataset.q ?? ''); const f = m && sheet.qedit?.[m[1]]?.filters[Number(m[2])];
@@ -377,7 +403,7 @@ document.addEventListener('change', async (e) => {
 // studio, the coordinator's question unless the click is about the coordinator) is closed first.
 window.lab.onNotificationOpen(async (t) => {
   const keep = t?.screen === 'ticket' || t?.screen === 'studio' ? 'studio' : t?.screen === 'settings' ? 'sheet' : 'chat';
-  if (keep !== 'sheet' && sheet.mode) closeSheet();
+  if (keep !== 'sheet' && sheet.mode && !await leaveSheet()) return;
   if (keep !== 'chat' && typeof chat !== 'undefined' && chat.open) closeChat();
   if (keep !== 'studio' && typeof studio !== 'undefined' && studio.open) closeStudio();
   if (keep !== 'chat' && typeof chat !== 'undefined' && chat.allow && !chat.allow.busy) { chat.allow = null; renderAllow(); }

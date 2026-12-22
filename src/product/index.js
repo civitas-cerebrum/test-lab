@@ -125,12 +125,12 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-repo-discover', safe((dir) => discoverRepo(String(dir ?? ''))));
   // the password of an account that is gone goes with it: a later account of the same name must not inherit it
   // "undo" beside it brings the account back with its password: for that short while the password is kept here, in memory
-  const removedPw = new Map(); const UNDO_KEEPS = 60_000;
-  const dropPasswords = (before, after) => {
+  const removedPw = new Map(); const UNDO_KEEPS = 60_000; const heldKey = (pid, id) => `${pid}:${String(id).slice(0, 40)}`;
+  const dropPasswords = (before, after, removed = null) => {
     const keep = new Set(after.accounts.map((a) => a.env));
     for (const a of before?.accounts ?? []) if (!keep.has(a.env)) {
-      const k = `account:${after.id}:${a.env}`; const was = vault.get(k); clearTimeout(removedPw.get(k)?.timer); removedPw.delete(k);
-      if (was) { const timer = setTimeout(() => removedPw.delete(k), UNDO_KEEPS); timer.unref?.(); removedPw.set(k, { was, timer }); }
+      const k = `account:${after.id}:${a.env}`; const was = removed?.id && removed.env === a.env ? vault.get(k) : null;
+      if (was) { const h = heldKey(after.id, removed.id); const timer = setTimeout(() => removedPw.delete(h), UNDO_KEEPS); timer.unref?.(); removedPw.set(h, { was, timer }); }
       vault.delete(k);
     }
   };
@@ -174,12 +174,14 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
     // two of the same name cannot be told apart in a run
     for (const [list, key, what] of [[part.environments, 'name', 'environments'], [part.accounts, 'label', 'test accounts']]) { const seen = new Set(); for (const x of Array.isArray(list) ? list : []) { const n = String(x?.[key] ?? '').trim(); if (n && seen.has(n.toLowerCase())) return { ok: false, error: `Two ${what} are called "${n.slice(0, 60)}". Give one of them another name.` }; seen.add(n.toLowerCase()); } }
+    // an account taken back keeps its own password under a name of its own: a newer account may hold the name it had
+    if (Array.isArray(part.accounts)) { const env = (a) => String(a?.env ?? '').toUpperCase(); part = { ...part, accounts: part.accounts.map((a) => (a?.restore && part.accounts.some((o) => o !== a && !o?.restore && env(o) && env(o) === env(a)) ? { ...a, env: '' } : a)) }; }
     const next = patched(p, part);
     const r = projects.save(next);
     if (!r.ok) return { ok: false, error: (r.problems ?? []).join(' ') || r.error };
     if (Array.isArray(part.accounts)) {
-      dropPasswords(p, r.project);
-      part.accounts.forEach((a, i) => { const env = next.accounts[i].env; const k = `account:${r.project.id}:${env}`; if (a?.restore === true && removedPw.has(k) && !vault.has(k)) { vault.set(k, removedPw.get(k).was); clearTimeout(removedPw.get(k).timer); removedPw.delete(k); } if (typeof a?.password === 'string' && a.password && r.project.accounts.some((x) => x.env === env)) vault.set(`account:${r.project.id}:${env}`, a.password); });
+      dropPasswords(p, r.project, part.removed);
+      part.accounts.forEach((a, i) => { const env = next.accounts[i].env; const k = `account:${r.project.id}:${env}`; const h = a?.restore ? heldKey(r.project.id, a.restore) : null; if (h && removedPw.has(h)) { vault.set(k, removedPw.get(h).was); clearTimeout(removedPw.get(h).timer); removedPw.delete(h); } if (typeof a?.password === 'string' && a.password && r.project.accounts.some((x) => x.env === env)) vault.set(`account:${r.project.id}:${env}`, a.password); });
     }
     onProjectsChanged();
     if (part.never) Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {}); // what is picked up changed

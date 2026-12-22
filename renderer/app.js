@@ -857,6 +857,8 @@ document.addEventListener('click', (e) => {
   if ((el = at('[data-list]'))) { e.preventDefault(); const list = state.lists[el.dataset.list]; if (list) openViewer(list, Number(el.dataset.i)); return; }
   if ((el = at('[data-act]'))) {
     const act = el.dataset.act;
+    // the header's other pages are behind Settings: it closes first, through its own question
+    if (sheet.mode === 'settings' && ['loop', 'studio', 'needs', 'coord-ok', 'console', 'health'].includes(act)) { leaveSheet().then((ok) => { if (ok) (el.isConnected ? el : document.querySelector(`header [data-act="${act}"]`))?.click(); }); return; }
     if (act === 'close') closeDetail();
     else if (act === 'parent-only') { state.hit = null; state.scope = null; renderMain(); renderDetail(); }
     else if (act === 'close-viewer') { state.viewer = null; showViewer(); }
