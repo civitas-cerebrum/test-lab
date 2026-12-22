@@ -686,9 +686,12 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .lane-v.on { border-color: var(--accent); }
 .coord-ask.top .narrow { display: none; }
 @media (max-width: 1300px) { .coord-ask.top .wide { display: none; } .coord-ask.top .narrow { display: inline; } }
-/* the status line takes its own row when it does not fit beside the header's controls */
-#top.two-row { flex-wrap: wrap; height: auto; min-height: 44px; row-gap: 4px; padding-top: 6px; padding-bottom: 4px; }
-#top.two-row > #status { order: 10; flex: 1 0 100%; height: 26px; }
+/* a status line that does not fit even in its shortest words ends in "…" (the header keeps its height) */
+#status.cut { display: block; text-overflow: ellipsis; }
+/* a narrow window: the header's own words shorten before the status line loses its place (each keeps its tooltip) */
+#health { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 1300px) { #health.ok .xtra { display: none; } }
+@media (max-width: 1020px) { #autorun .xtra, #top .brand > span { display: none; } #top { gap: 10px; } }
 #switcher .sel select { max-width: 220px; text-overflow: ellipsis; }
 /* the Projects ask: one paragraph (title inline, the folder may break anywhere), its buttons beside it */
 .coord-ask .ca-text { flex: 1 1 auto; min-width: 0; line-height: 1.5; }

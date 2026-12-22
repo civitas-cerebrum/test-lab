@@ -50,29 +50,34 @@ function renderStatus() {
   sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on); sw.title = `Auto pick-up: ${autoLine(st)}`;
   const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
   const need = n('needs-you'); const ready = n('awaiting-approval'); const running = n('running', 'posting'); const paused = n('paused');
-  const line = (short) => {
-    const parts = [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto pick-up ${st.on ? 'on' : 'off'}</b>${!short && st.auto ? `<span class="dim" id="auto-by" title="${esc(autoLine(st))}">${esc(st.auto.pending ? `asking ${st.auto.name}…` : `(${st.auto.name})`)}</span>` : ''}`];
+  // level 0: in full · 1: short words · 2: without the Jira check · 3: without "Auto pick-up on" (the switch
+  // beside the line shows it) · 4: what needs you and the coordinator's problem, then "…"
+  const line = (level) => {
+    const short = level > 0;
+    const parts = level >= 3 ? [] : [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto pick-up ${st.on ? 'on' : 'off'}</b>${!short && st.auto ? `<span class="dim" id="auto-by" title="${esc(autoLine(st))}">${esc(st.auto.pending ? `asking ${st.auto.name}…` : `(${st.auto.name})`)}</span>` : ''}`];
     if (co) parts.push(short ? co.replace(/>[^<]*<\/button>$/, `>${coordProblem()?.kind === 'trust' ? 'Coordinator needs your OK…' : 'Coordinator could not start…'}</button>`) : co);
     if (need) parts.push(`<a data-act="needs" class="need">${need === 1 ? '1 needs you' : `${need} need you`}</a>`);
+    if (level >= 4) { if (ready || running || paused) parts.push('<span class="faint">…</span>'); return parts.join('<span class="sep" aria-hidden="true"> · </span>'); }
     if (ready) parts.push(`<span${short ? ' title="ready to post"' : ''}>${ready} ${short ? 'ready' : 'ready to post'}</span>`);
     if (running) parts.push(`<span>${running} running</span>`);
     if (paused) parts.push(`<span class="paused">${paused} paused</span>`);
-    parts.push(short ? (studio.busy === 'poll' ? '<span class="faint">Jira…</span>' : jiraShort(st)) : studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : `${st.lastPoll ? `Jira checked ${ago(st.lastPoll)}. ` : ''}Click to check Jira now`)}">${st.lastError ? 'Jira not reachable' : st.lastPoll ? `Jira ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);
+    if (level < 2) parts.push(short ? (studio.busy === 'poll' ? '<span class="faint">Jira…</span>' : jiraShort(st)) : studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : `${st.lastPoll ? `Jira checked ${ago(st.lastPoll)}. ` : ''}Click to check Jira now`)}">${st.lastError ? 'Jira not reachable' : st.lastPoll ? `Jira ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);
     return parts.join('<span class="sep" aria-hidden="true"> · </span>');
   };
-  fitStatus(el, line(false), line(true));
+  fitStatus(el, line(0), line(1), line(2), line(3), line(4));
   renderSwitcher();
 }
-// The status line fits the header: in full, else in short words; if even that does not fit beside the controls, it
-// takes its own row under them (never clipped, never under the auto pick-up switch).
+// The status line fits the header, whose height never changes (a header that grew moved the page under the pointer):
+// in full, else in shorter words, else without its last parts. What is left out is in the line's tooltip, and a line
+// that still does not fit ends in "…".
 function jiraShort(st) { return `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : 'Jira: click to check now')}">Jira${st.lastError ? ' !' : ''}</button>`; }
-function fitStatus(el, full, short) {
-  const top = document.getElementById('top'); const set = (html) => { if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; } };
+function fitStatus(el, ...forms) {
+  const set = (html) => { if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; } };
   const over = () => el.scrollWidth > el.clientWidth + 1;
-  const done = () => document.documentElement.style.setProperty('--top-h', `${top.offsetHeight}px`); // the pages below follow its height
-  top.classList.remove('two-row'); set(full); if (!over()) return done();
-  set(short); if (!over()) return done();
-  top.classList.add('two-row'); set(full); if (over()) set(short); done();
+  const words = (html) => { const d = document.createElement('div'); d.innerHTML = html; return d.textContent.replace(/\s+/g, ' ').trim(); };
+  let at = 0; for (; at < forms.length; at += 1) { set(forms[at]); if (!over()) break; }
+  const cut = at >= forms.length; el.classList.toggle('cut', cut);
+  if (at >= 2) el.title = words(forms[0]); else el.removeAttribute('title');
 }
 // refit when the window's width changes (a ResizeObserver also sees it in a window that is never shown)
 { let w = 0; const refit = () => { if (innerWidth === w) return; w = innerWidth; if (typeof studio !== 'undefined') { const el = document.getElementById('status'); if (el) el.dataset.html = ''; renderStatus(); } };
