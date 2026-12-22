@@ -231,8 +231,8 @@ Lanes are the pipeline's stages: 0 Pre-work, 1 Draft PR, 3-pr Fix on PR, 2 Trunk
 
 **The coordinator and the runs.** Every ticket run is a Claude Code background session of its own, running the Achilles orchestrator. The coordinator is where you ask how the testing is going; it drives the loop through files in its `coordination/` folder and never through a run's session:
 
-- `sessions.json`: written by Test Lab. For every project: whether auto pick-up is on, whether results are posted by themselves or wait for your approval, and each ticket's state, verdict and what its session needs. No session ids and no secrets.
-- `events/<n>-<kind>-<TICKET>.json`: one numbered file per thing worth telling you (a run needs you, a draft is ready, a run stopped before a result, results were posted). The coordinator waits for them with `node wait-events.js <after> <seconds>` and tells you in the console. The newest 200 are kept.
+- `sessions.json`: written by Test Lab. For every project: whether auto pick-up is on, whether results are posted by themselves or wait for your approval, and each ticket's state, verdict and what its session needs. No session ids; the project's secrets are masked the way they are in a run's own output.
+- `events/<n>-<kind>-<TICKET>.json`: one numbered file per thing worth telling you (a run needs you, a draft is ready, a run stopped before a result, results were posted). The coordinator waits for them with `node wait-events.js <after> <seconds>` and tells you in the console. An event is written at once, also where the desktop notification first waits a minute for your answer. The newest 200 are kept.
 - `run-requests/<TICKET>-<name>.json` with `{"ticket":"SHOP-101","action":"run"}` (or `"rerun"`): Test Lab starts that run in a session of its own, or queues it, and writes the outcome next to it as `<name>.result.json`.
 - A run that needs you is answered by you, in **Sessions**: that session's own terminal. The coordinator does not attach to, message, stop or resume a run's session, and it cannot change the auto pick-up switch or a project's posting setting.
 
@@ -308,6 +308,9 @@ Only the macOS build has been run. The macOS app is ad-hoc signed, not signed wi
 |---|---|
 | `TEST_LAB_USERDATA` | Use this folder as the app's data folder (unpackaged only). Only one Test Lab runs per data folder: a second launch brings the first one's window to the front and quits. A launch that sets any other `TEST_LAB_` test variable without this one does not start (exit code 3), and neither does the window checks' copy of the app, so a test run never works on your own data. |
 | `TEST_LAB_SESSION_POLL_MS` | How often run sessions are looked at, in ms (unpackaged only; the window checks use 250). |
+| `TEST_LAB_FAKE_STEP_MS` | How long the stand-in Claude Code (`tests/fake-claude-tui.js`) takes per step of a run, in ms. |
+| `TEST_LAB_CLAUDE_LOG` | The stand-in Claude Code writes every call it gets to this file, one JSON line each. |
+| `TEST_LAB_AUTO_COORDINATOR=0` | With `TEST_LAB_HARNESS` and a stand-in `TEST_LAB_CLAUDE_BIN`: start no coordinator by itself. |
 | `TEST_LAB_JIRA_BASE` | Send Jira requests to this base URL, for example `tests/jira-stub.js` (unpackaged only). |
 | `TEST_LAB_GITHUB_BASE` | Send pull-request comments to this GitHub API base. |
 | `TEST_LAB_NPM_REGISTRY` | Ask this registry for Achilles updates (unpackaged only). |

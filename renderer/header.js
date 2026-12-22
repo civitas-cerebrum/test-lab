@@ -37,6 +37,7 @@ async function openCoordinatorAsk() {
 }
 // Who auto pick-up is, in one sentence: the coordinator session, or Test Lab's own runner
 function autoLine(st) {
+  if (st?.blocked) return st.blocked;
   const a = st?.auto; if (!a) return 'Test Lab tests every ticket that matches the project\'s filter, one at a time, each in a Claude Code session of its own.';
   if (a.note) return a.note;
   return st.on ? `${a.name} watches Jira and tests the tickets, in its own session.` : `${a.name} picks up no ticket. Switch auto pick-up on to have it watch Jira.`;
@@ -53,6 +54,7 @@ function renderStatus() {
   const line = (short) => {
     const parts = [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto pick-up ${st.on ? 'on' : 'off'}</b>${!short && st.auto ? `<span class="dim" id="auto-by" title="${esc(autoLine(st))}">${esc(st.auto.pending ? `asking ${st.auto.name}…` : `(${st.auto.name})`)}</span>` : ''}`];
     if (co) parts.push(short ? co.replace(/>[^<]*<\/button>$/, `>${coordProblem()?.kind === 'trust' ? 'Coordinator needs your OK…' : 'Coordinator could not start…'}</button>`) : co);
+    if (st.blocked) parts.push(`<span class="need" id="auto-blocked" title="${esc(st.blocked)}">starts nothing: the coordinator's watcher is on</span>`);
     if (need) parts.push(`<a data-act="needs" class="need">${need === 1 ? '1 needs you' : `${need} need you`}</a>`);
     if (ready) parts.push(`<span${short ? ' title="ready to post"' : ''}>${ready} ${short ? 'ready' : 'ready to post'}</span>`);
     if (running) parts.push(`<span>${running} running</span>`);

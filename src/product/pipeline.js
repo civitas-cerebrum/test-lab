@@ -202,7 +202,7 @@ const realish = (p) => { let at = path.resolve(p); const rest = []; for (;;) { c
 const inside = (child, parent) => { const r = path.relative(parent, child); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
 
 // heldElsewhere(key): why another worker (the QA coordinator) holds the ticket, or null. A held ticket is not started.
-function createPipeline({ dir, projects, vault, sessions, pluginDir = () => null, timing = {}, jiraFor, githubFor = () => null, onChange, notify = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null }) {
+function createPipeline({ dir, projects, vault, sessions, pluginDir = () => null, timing = {}, jiraFor, githubFor = () => null, onChange, notify = () => {}, blocked = () => null, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null }) {
   // Every secret a run of this project can see. Anything the agent prints is masked with these before it is stored,
   // shown or drafted; what it already sent to Claude cannot be taken back, which is why the brief asks it not to print them.
   const secretsOf = (project) => [vault.get('claude:api-key'), vault.get(tokenName(project.jira.site, project.jira.email)), vault.get('github:token'),
@@ -273,7 +273,7 @@ function createPipeline({ dir, projects, vault, sessions, pluginDir = () => null
     slot.waiting = { id, text, since: now() };
     if (!slot.talk) update(slot.pid, (st) => { const t = st.tickets[slot.key]; if (t && (t.state === 'running' || t.state === 'needs-you')) { t.state = 'needs-you'; t.waiting = { text, since: slot.waiting.since, runId: slot.runId }; } });
     emit(slot, { at: now(), kind: 'note', agent: null, text: `Needs you: ${text}` });
-    notify({ kind: 'needs-you', id, target: { screen: 'session', pid: slot.pid, key: slot.key, runId: slot.runId }, delayMs, still: () => slot.waiting?.id === id && !slot.done, title: `${slot.key} is waiting for you`, body: `${text} Open its session to answer.` });
+    notify({ kind: 'needs-you', id, target: { screen: 'session', pid: slot.pid, key: slot.key, runId: slot.runId }, delayMs, still: () => slot.waiting?.id === id && !slot.done, title: `${slot.key} needs you`, body: `${text} Open its session to answer.` });
     if (slot.talk) onChange(slot.pid);
   }
   function clearWaiting(slot) {
@@ -770,6 +770,7 @@ function createPipeline({ dir, projects, vault, sessions, pluginDir = () => null
 
   // autoRunner(project): the coordinator session auto pick-up stands for in this project, or null (this runner does it)
   const autoOf = (project) => { try { return project ? autoRunner(project) || null : null; } catch { return null; } };
+  const blockedNow = () => { try { return blocked() || null; } catch { return null; } };
   function tick() {
     for (const p of projects.all().projects) {
       const st = load(p.id);
@@ -777,6 +778,7 @@ function createPipeline({ dir, projects, vault, sessions, pluginDir = () => null
       if (co ? !co.on : !st.on) continue;
       if (!st.lastPoll || Date.now() - Date.parse(st.lastPoll) >= p.workflow.pollMinutes * 60e3) { poll(p.id).then(() => tick()).catch(() => {}); continue; }
       if (co) continue; // the coordinator picks the tickets; the list is only kept fresh
+      if (blockedNow()) continue; // another runner would pick the same tickets: said in status, nothing started
       if (live.has(p.id) || starting.has(p.id)) continue;
       const queued = Object.values(st.tickets).filter((t) => t.state === 'queued').sort((a, b) => String(a.queuedAt).localeCompare(String(b.queuedAt)));
       const next = queued.find((t) => { const why = holder(t.key); if (why) noteHeld(p.id, t.key, why); return !why; });
@@ -870,11 +872,13 @@ function createPipeline({ dir, projects, vault, sessions, pluginDir = () => null
 
     // masks the project's secrets in text Test Lab passes on (the ticket assistant's context)
     maskFor: (pid) => { const p = projects.get(pid); return p ? masker(secretsOf(p)) : (x) => x; },
+    // text that leaves for the coordinator's files is masked like everything a run prints
+    mask(pid, v) { const p = projects.get(pid); return p ? maskDeep(masker(secretsOf(p)), v) : v; },
     status(pid) {
       const st = load(pid); const slot = live.get(pid); const project = projects.get(pid);
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, removed: 7, skipped: 8 };
       const co = autoOf(project);
-      return { on: co ? co.on : !!st.on, auto: co, lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, waiting: slot.waiting?.text ?? null, cost: spentOf(slot) } : null,
+      return { on: co ? co.on : !!st.on, auto: co, blocked: !co && st.on ? blockedNow() : null, lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, waiting: slot.waiting?.text ?? null, cost: spentOf(slot) } : null,
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
         tickets: Object.values(st.tickets).map((t) => ({ ...t, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },

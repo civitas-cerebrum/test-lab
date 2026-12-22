@@ -428,26 +428,17 @@ function proposeFor(key, input) {
 // telling the owner, and the runs the coordinator asks for. Written only where a coordinator has a folder.
 function writeSessions() {
   const dir = coordDir(); if (!dir || !product || !fs.existsSync(dir)) return;
-  try { coord.writeSessions(path.join(dir, 'sessions.json'), (product.projects.all().projects ?? []).map((p) => ({ name: p.name, posting: p.workflow?.posting, status: product.pipeline.status(p.id), sessions: product.pipeline.sessions(p.id) }))); } catch { /* next tick */ }
+  try { coord.writeSessions(path.join(dir, 'sessions.json'), (product.projects.all().projects ?? []).map((p) => ({ id: p.id, name: p.name, posting: p.workflow?.posting, status: product.pipeline.status(p.id), sessions: product.pipeline.sessions(p.id) })), { mask: (p, v) => product.pipeline.mask(p.id, v) }); } catch { /* next tick */ }
 }
+// Written at once (the notification itself may wait a minute to see whether the owner answers first), once per event.
+const toldCoordinator = new Set();
 function tellCoordinator(ev) {
   const key = ev?.target?.key; const dir = coordDir(); if (!key || !dir || !fs.existsSync(dir)) return;
-  try { coord.addEvent(dir, { kind: ev.kind, ticket: key, project: product?.projects.get(ev.target.pid)?.name ?? null, title: ev.title, text: ev.body }); writeSessions(); } catch { /* the notification still shows */ }
+  const id = `${ev.kind}:${ev.id}`; if (toldCoordinator.has(id)) return; toldCoordinator.add(id);
+  const m = (v) => (product ? product.pipeline.mask(ev.target.pid, v) : v);
+  try { coord.addEvent(dir, { kind: ev.kind, ticket: key, project: product?.projects.get(ev.target.pid)?.name ?? null, title: m(ev.title), text: m(ev.body) }); writeSessions(); } catch { /* the notification still shows */ }
 }
-// run: a ticket in the queue starts now when its project is free, else it waits its turn; rerun: also one already tested
-async function runFor(key, action) {
-  const P = product?.pipeline; if (!P) return { ok: false, error: 'Test Lab is still starting.' };
-  const all = product.projects.all().projects ?? [];
-  let p = all.find((x) => P.status(x.id).tickets.some((t) => t.key === key));
-  if (!p) { const a = product.projects.active(); if (!a) return { ok: false, error: 'No Test Lab project is set up on this computer.' }; const r = await P.enqueue(a.id, key); if (!r.ok) return { ok: false, error: `${key} is not a ticket of a Test Lab project here, and it could not be added to ${a.name}: ${r.error ?? 'Jira did not return it'}` }; p = a; }
-  const t = () => P.status(p.id).tickets.find((x) => x.key === key);
-  if (['running', 'needs-you', 'posting'].includes(t()?.state)) return { ok: true, message: `${key} is already being tested in ${p.name} (${t().state}).` };
-  if (t()?.state !== 'queued') { if (action !== 'rerun') return { ok: false, error: `${key} was already tested in ${p.name} (${t()?.state}). Ask for "rerun" to test it again.` }; if (!P.requeue(p.id, key).ok) return { ok: false, error: `${key} cannot be queued right now.` }; }
-  const why = product.whyNot?.(); if (why) return { ok: false, error: why };
-  if (P.status(p.id).active) return { ok: true, queued: true, message: `${key} is queued in ${p.name}; it starts when ${P.status(p.id).active.key} has finished.` };
-  const r = await P.run(p.id, key, { again: action === 'rerun' });
-  return r.ok ? { ok: true, started: true, message: `${key} is being tested in ${p.name}, in a session of its own. Its events follow.` } : { ok: false, error: r.error ?? 'The run did not start.' };
-}
+const runFor = (key, action) => (product?.pipeline ? coord.runRequest({ pipeline: product.pipeline, projects: product.projects, whyNot: () => product.whyNot() }, key, action) : { ok: false, error: 'Test Lab is still starting.' });
 let takingRuns = false;
 async function takeRunRequests() { const d = coordDir(); if (!d || takingRuns) return; takingRuns = true; try { await coord.takeRunRequests(path.join(d, 'run-requests'), runFor); } catch { /* next tick */ } finally { takingRuns = false; } }
 function takeProposals() { const d = coordDir(); if (d) { try { coord.takeProposals(path.join(d, 'proposals'), proposeFor); } catch { /* next tick */ } } }

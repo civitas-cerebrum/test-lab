@@ -101,6 +101,17 @@ module.exports = (win, app) => {
           const both = await js(`window.lab.studio.on(${JSON.stringify(pid)}, true)`); const st5 = await js(`window.lab.studio.status(${JSON.stringify(pid)})`);
           log('c5b auto pick-up while the coordinator watches →', both.ok ? 'SWITCHED ON' : both.error);
           check(!both.ok && /own ticket watcher is on \(Settings, Coordinator\)\. Switch it off first/.test(both.error) && st5.on === false && !st5.auto, 'auto pick-up went on beside the coordinator\'s own watcher');
+          // the same from the header switch: the first-time confirm is answered with "post automatically", the switch is
+          // refused, so the posting setting is put back and the question is asked again next time
+          const posting = () => js(`window.lab.studio.state().then((d) => d.projects.find((x) => x.id === ${JSON.stringify(pid)}).workflow.posting)`);
+          await js('loadStatus().then(renderStudio)'); await wait(300);
+          await js(`localStorage.removeItem('autoPickupAsked:' + ${JSON.stringify(pid)})`); // the studio step answered it for this project
+          await js("document.querySelector('#autorun').click()"); await until(() => js("!!document.querySelector('#overlay .dialog input[name=ap-post]')"), 8000, 'the auto pick-up confirm');
+          await js("document.querySelector('#overlay input[name=ap-post][value=auto]').click()"); await js("document.querySelector('#overlay [data-dlg=yes]').click()");
+          await until(() => js('!!studio.note && !studio.busy'), 8000, 'the refusal'); await wait(600);
+          const after = { note: await js('studio.note'), posting: await posting(), asked: await js(`localStorage.getItem('autoPickupAsked:' + ${JSON.stringify(pid)})`), on: (await js(`window.lab.studio.status(${JSON.stringify(pid)})`)).on };
+          log('c5b the header switch, confirmed with "post automatically", refused →', JSON.stringify(after));
+          check(/own ticket watcher is on/.test(after.note ?? '') && after.posting === 'confirm' && after.asked === null && after.on === false, `a refused switch-on left the posting setting changed or is not asked again: ${JSON.stringify(after)}`);
         }
         fs.rmSync(path.join(claim, 'current.json')); await js('window.lab.refresh()');
         // c6 switched off again: ready
@@ -129,6 +140,8 @@ module.exports = (win, app) => {
           const sj2 = await until(() => { try { const t = JSON.parse(fs.readFileSync(path.join(cdir, 'sessions.json'), 'utf8')).projects[0].tickets.find((x) => x.ticket === keyQ); return t.state === 'needs-you' ? t : null; } catch { return null; } }, 15000, 'sessions.json says the run needs the owner');
           log('q run request for', keyQ, '→', res.message, '| event:', ev.kind, ev.title, '| printed by wait-events.js:', printed.map((e) => `${e.n} ${e.kind}`).join(', '), '| sessions.json:', JSON.stringify(sj2), '| last event before:', evBefore);
           check(res.ok && res.started && /is being tested in .*in a session of its own/.test(res.message) && !fs.existsSync(path.join(cdir, 'run-requests', `${keyQ}-check.json`)), `the run request was not started and answered: ${JSON.stringify(res)}`);
+          { const same = fs.readdirSync(path.join(cdir, 'events')).filter((x) => parseInt(x, 10) > evBefore && x.includes(`needs-you-${keyQ}`)); check(same.length === 1, `one wait was written as ${same.length} events`); }
+          check(JSON.parse(fs.readFileSync(path.join(cdir, 'sessions.json'), 'utf8')).lastEvent >= ev.n, 'sessions.json does not carry the newest event\'s number');
           check(ev.ticket === keyQ && printed.some((e) => e.n === ev.n && e.kind === 'needs-you') && sj2.state === 'needs-you' && /^Approve /.test(sj2.session?.needs ?? '') && !/[a-f0-9]{8}-[a-f0-9]{4}-/.test(JSON.stringify(sj2)), `the waiting run is not told to the coordinator: ${JSON.stringify({ ev, sj2 })}`);
           await js(`window.lab.studio.stop(${JSON.stringify(pidQ)})`); await until(async () => !(await js(`window.lab.studio.status(${JSON.stringify(pidQ)}).then((s) => !!s.active)`)), 10000, 'the run stopped');
         }

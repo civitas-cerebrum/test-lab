@@ -109,9 +109,11 @@ async function confirmAutoPickup(pid) {
     <p class="dim">Your choice is saved as this project's posting setting when you switch on (also in Settings, Posting). Switching off starts no new run. A run that needs you sends a notification and shows under Sessions.</p>`, [['no', 'Not now'], ['yes', 'Switch on', 'primary']]);
   document.removeEventListener('change', pick, true);
   if (yes !== 'yes') return false;
-  if (choice !== (p.workflow.posting === 'auto' ? 'auto' : 'confirm')) { const s = await S().savePosting({ pid, posting: choice }); if (!s?.ok) { studio.note = `Auto pick-up was not switched on: the posting setting could not be saved (${s?.error ?? 'unknown'}).`; renderStudio(); return false; } await loadStudio(); }
-  localStorage.setItem(`autoPickupAsked:${pid}`, '1');
-  return true;
+  const was = p.workflow.posting === 'auto' ? 'auto' : 'confirm';
+  if (choice === was) return { was: null };
+  const s = await S().savePosting({ pid, posting: choice }); if (!s?.ok) { studio.note = `Auto pick-up was not switched on: the posting setting could not be saved (${s?.error ?? 'unknown'}).`; renderStudio(); return false; }
+  await loadStudio();
+  return { was };
 }
 // the project switcher's "+ New project…" and "Edit this project's setup…"
 function startNew() { studio.open = true; studio.builder = newBuilder(); const d = studio.data; if (d?.projects[0]) Object.assign(studio.builder.jira, { site: d.projects[0].jira.site, email: d.projects[0].jira.email }); renderStudio(); }
@@ -1082,7 +1084,14 @@ document.addEventListener('click', async (e) => {
   if (a === 'poll') return act('poll', () => S().poll(pid));
   if (a === 'toggle') {
     // the first time it is switched on for a project (Test Lab's own runner): what it will do, and how results are posted
-    if (!studio.status.on && !studio.status.auto && !localStorage.getItem(`autoPickupAsked:${pid}`) && !(await confirmAutoPickup(pid))) return;
+    if (!studio.status.on && !studio.status.auto && !localStorage.getItem(`autoPickupAsked:${pid}`)) {
+      const c = await confirmAutoPickup(pid); if (!c) return;
+      await act('toggle', () => S().on(pid, true));
+      // asked only once it is on; a switch that was refused leaves the posting setting as it was
+      if (studio.status?.on) localStorage.setItem(`autoPickupAsked:${pid}`, '1');
+      else if (c.was) { const note = studio.note; await S().savePosting({ pid, posting: c.was }); await loadStudio(); studio.note = note; renderStudio(); }
+      return;
+    }
     return act('toggle', () => S().on(pid, !studio.status.on));
   }
   if (a === 'foreign-back') { studio.foreign = null; studio.pane = 'overview'; return showLoop(); }

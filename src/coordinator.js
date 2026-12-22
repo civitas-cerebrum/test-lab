@@ -62,8 +62,8 @@ function coordinatorPrompt({ mode = READY, resume = false, cwd, checkout = null,
     '',
     "Test Lab's QA loop (you drive it for the owner, and you are where they ask how the testing is going):",
     `- Where things stand: read ${path.join(dir, 'sessions.json')}. For every project it says whether auto pick-up is on, whether results are posted by themselves or wait for the owner's approval, and each ticket's state, verdict and what its session needs. Answer "how is it going" from that file, read at that moment.`,
-    `- What just happened: run \`node ${path.join(dir, 'wait-events.js')} <after> <seconds>\` in the background (after: the number of the last event you saw, 0 the first time). It ends when Test Lab records an event (a run needs the owner, a draft is ready for approval, a run did not finish, results were posted) and prints it. Tell the owner in one line, then wait again from that number. When it prints a timeout, wait again.`,
-    `- To have a ticket tested: write ${path.join(dir, 'run-requests')}/<TICKET>-<anything>.json with {"ticket":"SHOP-101","action":"run"} ("rerun" for a ticket that was already tested). Test Lab starts the run in a session of its own, or queues it behind the one that is running, and writes the outcome next to it as <same name>.result.json. Do not test a Test Lab project's ticket yourself unless the owner asks you to.`,
+    `- What just happened: run \`node ${path.join(dir, 'wait-events.js')} <after> <seconds>\` in the background (after: the number of the last event you saw; the first time, "lastEvent" from sessions.json, so that old events are not told again). It ends when Test Lab records an event (a run needs the owner, a draft waits for the owner's approval, a run stopped before a result, results were posted) and prints it. Tell the owner in one line, then wait again from that number. When it prints a timeout, wait again.`,
+    `- To have a ticket tested: write ${path.join(dir, 'run-requests')}/<TICKET>-<anything>.json with {"ticket":"SHOP-101","action":"run"} ("rerun" for a ticket that was already tested). Test Lab starts the run in a session of its own, or queues it behind the one that is running, and writes the outcome next to it as <same name>.result.json. Do not test a Test Lab project's ticket yourself unless the owner asks you to (in watching mode the owner has: there you work the tickets your own watcher hands you, and Test Lab's auto pick-up is off).`,
     "- A run that needs the owner is answered by the owner, in Test Lab's Sessions page (that session's own terminal). Never attach to, message, stop or resume a run's session, and never answer for the owner. Say which ticket needs them and what it asks.",
     "- The auto pick-up switch and each project's posting setting are the owner's, in Test Lab. You cannot change them and must not try to: when the owner wants one changed, tell them where it is (the header switch; Settings, Posting).",
     '',
@@ -321,14 +321,30 @@ const read = () => { let names = []; try { names = fs.readdirSync(dir); } catch 
 const writeIfChanged = (file, text) => { try { if (fs.readFileSync(file, 'utf8') === text) return false; } catch { /* not there */ } fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.tmp`; fs.writeFileSync(tmp, text); fs.renameSync(tmp, file); return true; };
 // projects: [{ name, posting, status (pipeline.status), sessions (pipeline.sessions) }]. No secrets, no session ids:
 // the coordinator reads states, it does not reach into a session.
-function sessionsBody(projects) {
-  return { note: 'Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.', projects: projects.map(({ name, posting, status, sessions = [] }) => ({
+function sessionsBody(projects, { lastEvent = 0 } = {}) {
+  return { note: 'Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.', lastEvent, projects: projects.map(({ name, posting, status, sessions = [] }) => ({
     project: name, autoPickup: !!status.on, posting: posting === 'auto' ? 'posts by itself' : 'waits for the owner\'s approval', checkedJiraAt: status.polledAt ?? null,
     tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null,
       session: s ? { state: s.state, needs: s.waiting ?? null, startedAt: s.startedAt, estimatedCostUsd: s.cost ?? null } : null }; }),
   })) };
 }
-const writeSessions = (file, projects) => writeIfChanged(file, JSON.stringify(sessionsBody(projects), null, 1));
+const lastEventOf = (dir) => { try { return Math.max(0, ...fs.readdirSync(path.join(dir, 'events')).map((n) => Number(/^(\d+)-/.exec(n)?.[1]) || 0)); } catch { return 0; } };
+// mask: (project, value) => value with that project's secrets masked (what a session asks can quote a command)
+const writeSessions = (file, projects, { mask = (_p, v) => v } = {}) => { const body = sessionsBody(projects, { lastEvent: lastEventOf(path.dirname(file)) }); body.projects = body.projects.map((b, i) => mask(projects[i], b)); return writeIfChanged(file, JSON.stringify(body, null, 1)); };
+// A run the coordinator asked for, decided against the pipeline: a queued ticket starts now when its project is free,
+// else it waits its turn; "rerun" also takes one that was already tested; an unknown ticket is added to the active project.
+async function runRequest({ pipeline: P, projects, whyNot = () => null }, key, action) {
+  const all = projects.all().projects ?? [];
+  let p = all.find((x) => P.status(x.id).tickets.some((t) => t.key === key));
+  if (!p) { const a = projects.active(); if (!a) return { ok: false, error: 'No Test Lab project is set up on this computer.' }; const r = await P.enqueue(a.id, key); if (!r.ok) return { ok: false, error: `${key} is not a ticket of a Test Lab project here, and it could not be added to ${a.name}: ${r.error ?? 'Jira did not return it'}` }; p = a; }
+  const t = () => P.status(p.id).tickets.find((x) => x.key === key);
+  if (['running', 'needs-you', 'posting'].includes(t()?.state)) return { ok: true, message: `${key} is already being tested in ${p.name} (${t().state}).` };
+  if (t()?.state !== 'queued') { if (action !== 'rerun') return { ok: false, error: `${key} was already tested in ${p.name} (${t()?.state}). Ask for "rerun" to test it again.` }; if (!P.requeue(p.id, key).ok) return { ok: false, error: `${key} cannot be queued right now.` }; }
+  const why = whyNot(); if (why) return { ok: false, error: why };
+  const busy = P.status(p.id).active; if (busy) return { ok: true, queued: true, message: `${key} is queued in ${p.name}; it starts when ${busy.key} has finished.` };
+  const r = await P.run(p.id, key, { again: action === 'rerun' });
+  return r.ok ? { ok: true, started: true, message: `${key} is being tested in ${p.name}, in a session of its own. Its events follow.` } : { ok: false, error: r.error ?? 'The run did not start.' };
+}
 // One event, numbered so the coordinator can ask for "everything after n". The newest 200 are kept.
 function addEvent(dir, { kind, ticket = null, project = null, title = '', text = '' }) {
   const ev = path.join(dir, 'events'); fs.mkdirSync(ev, { recursive: true });
@@ -413,4 +429,4 @@ function explainStart({ folder = null, workspace = null, error = '' }) {
   return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
 }
 
-module.exports = { autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, proposalAnswer, writeSessions, sessionsBody, addEvent, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+module.exports = { autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, proposalAnswer, writeSessions, sessionsBody, runRequest, addEvent, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
