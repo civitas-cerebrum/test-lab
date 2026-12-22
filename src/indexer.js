@@ -696,6 +696,7 @@ function specScenarios(roots, keys) {
 }
 
 function ticketDetail(model, key) {
+  if (!model?._internal) return null; // no loop workspace (a new project): there is nothing of this ticket on disk
   const { runs, defects, ticketFiles, parentOf, reworks, moves, pipe } = model._internal;
   const tk = model.tickets[key];
   if (!tk) return null;
