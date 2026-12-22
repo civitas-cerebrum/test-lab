@@ -584,6 +584,10 @@ function menu() {
 // app, takes no focus and posts no notifications. TEST_LAB_SHOW_WINDOW=1 shows the window, without focus, to watch a run.
 // (tests/window.js also starts it from a bundle marked LSUIElement, so it is not a Dock app while it launches either.)
 const HARNESS = !app.isPackaged && !!process.env.TEST_LAB_HARNESS;
+// Everything that opens something outside the window goes through here. Under the window checks nothing is opened: it is
+// recorded, so a check that clicks a link can never put a browser tab or a Finder window on the person's screen.
+const noted = (r) => (what) => { (global.testLabOpened ??= []).push(what); return r; };
+const desk = HARNESS ? { openExternal: noted(Promise.resolve()), openPath: noted(Promise.resolve('')), showItemInFolder: noted() } : { openExternal: (u) => shell.openExternal(u), openPath: (p) => shell.openPath(p), showItemInFolder: (p) => shell.showItemInFolder(p) };
 const SHOW_HARNESS = HARNESS && process.env.TEST_LAB_SHOW_WINDOW === '1';
 if (HARNESS && process.platform === 'darwin') { try { app.setActivationPolicy('accessory'); } catch { /* older Electron */ } }
 
@@ -595,8 +599,8 @@ function createWindow() {
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, ...(HARNESS ? { backgroundThrottling: false } : {}) },
   });
-  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('lab://app/')) { e.preventDefault(); if (/^https?:\/\//.test(url)) shell.openExternal(url); } });
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) desk.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('lab://app/')) { e.preventDefault(); if (/^https?:\/\//.test(url)) desk.openExternal(url); } });
   win.on('closed', () => { win = null; });
   if (SHOW_HARNESS) win.showInactive();
   win.loadURL('lab://app/index.html');
@@ -660,9 +664,9 @@ app.whenReady().then(() => {
       } finally { fs.closeSync(fd); }
     } catch (err) { return { error: String(err.message ?? err) }; }
   });
-  ipcMain.handle('reveal', (_e, p) => { const file = allowed(p); if (file) shell.showItemInFolder(file); return !!file; });
-  ipcMain.handle('open-path', async (_e, p) => { const file = allowed(p); return file ? shell.openPath(file) : 'not allowed'; });
-  ipcMain.handle('open-external', (_e, url) => { if (/^https?:\/\//.test(String(url))) shell.openExternal(String(url)); });
+  ipcMain.handle('reveal', (_e, p) => { const file = allowed(p); if (file) desk.showItemInFolder(file); return !!file; });
+  ipcMain.handle('open-path', async (_e, p) => { const file = allowed(p); return file ? desk.openPath(file) : 'not allowed'; });
+  ipcMain.handle('open-external', (_e, url) => { if (/^https?:\/\//.test(String(url))) desk.openExternal(String(url)); });
 
   ipcMain.handle('settings-get', (_e, target) => describeSettings(target));
   ipcMain.handle('app-info', () => ({ version: app.getVersion(), name: app.getName() }));
@@ -792,8 +796,7 @@ app.whenReady().then(() => {
   ipcMain.handle('notify-open-system', () => {
     // the system's own notification settings: macOS System Settings, or Windows Settings → System → Notifications
     const url = process.platform === 'win32' ? 'ms-settings:notifications' : 'x-apple.systempreferences:com.apple.Notifications-Settings.extension';
-    if (HARNESS) { global.testLabOpened = [...(global.testLabOpened ?? []), url]; return { ok: true }; }
-    return shell.openExternal(url).then(() => ({ ok: true }), (err) => ({ ok: false, error: err.message }));
+    return desk.openExternal(url).then(() => ({ ok: true }), (err) => ({ ok: false, error: err.message }));
   });
   ipcMain.handle('coordinator-retry', async () => { startProblem = null; ensureFailedAt = 0; continueFailed = null; await ensureNow({ check: false }); return { ok: true }; });
   ipcMain.handle('relay-get', (_e, ids) => (Array.isArray(ids) ? ids.slice(0, 50).map((id) => relays.get(String(id))).filter(Boolean).map(relayPublic) : []));
