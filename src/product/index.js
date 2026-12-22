@@ -58,13 +58,15 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   const claudeOverride = dev ? process.env.TEST_LAB_CLAUDE_BIN ?? null : null;
   let claude = { installed: false, checked: false };
   const pathReady = widenPath().catch(() => {});
-  const recheckClaude = async () => { await pathReady; claude = { ...(await claudeStatus(claudeOverride)), checked: true }; return claude; };
+  const recheckClaude = async () => { await pathReady; claude = { ...(await claudeStatus(claudeOverride).catch(() => ({ installed: true, path: null, problem: 'start' }))), checked: true }; return claude; };
   recheckClaude().then(() => send('studio-changed', { engine: true })).catch(() => {});
-  const engineInfo = () => ({ mode: readEngine(), claude: { installed: claude.installed, checked: claude.checked, version: claude.version ?? null, old: !!claude.old, signedIn: !!claude.signedIn, method: claude.method ?? null, plan: claude.plan ?? null }, keySet: vault.has('claude:api-key') });
+  const engineInfo = () => ({ mode: readEngine(), claude: { installed: claude.installed, checked: claude.checked, version: claude.version ?? null, old: !!claude.old, signedIn: !!claude.signedIn, problem: claude.problem ?? null, method: claude.method ?? null, plan: claude.plan ?? null }, keySet: vault.has('claude:api-key') });
   const whyNot = () => {
     if (demo) return null;
     if (readEngine() === 'api-key') return vault.has('claude:api-key') ? null : 'Add a Claude API key in the project setup, or switch to Claude Code.';
     if (!claude.installed) return 'Claude Code is not installed on this computer. Install it, or use an API key in the project setup.';
+    if (claude.problem === 'start') return 'Claude Code was found but did not start. Run "claude --version" in a terminal to see why, then check again in the project setup.';
+    if (claude.problem === 'signin') return 'Claude Code did not say whether it is signed in. Run "claude auth status" in a terminal, then check again in the project setup.';
     if (claude.old) return `Claude Code ${claude.version} is too old; update it (claude update).`;
     if (!claude.signedIn) return 'Claude Code is not signed in. Run "claude auth login" in a terminal, then check again in the project setup.';
     return null;
@@ -118,7 +120,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-prereqs', safe(async () => {
     await pathReady;
     const { execFile } = require('node:child_process');
-    const ask = (cmd) => new Promise((res) => execFile(cmd, ['--version'], { timeout: 8000, shell: process.platform === 'win32' }, (err, out) => res(err ? null : String(out).trim().split('\n')[0].slice(0, 40))));
+    const ask = (cmd) => new Promise((res) => { try { execFile(cmd, ['--version'], { timeout: 8000, shell: process.platform === 'win32' }, (err, out) => res(err ? null : String(out).trim().split('\n')[0].slice(0, 40))); } catch { res(null); } });
     const [node, npm, git] = await Promise.all([ask('node'), ask('npm'), ask('git')]);
     return { ok: true, node, npm, git };
   }));

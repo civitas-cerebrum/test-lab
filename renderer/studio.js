@@ -239,6 +239,7 @@ function builderStep() {
     const e = d.engine ?? { mode: 'claude-code', claude: {} }; const c = e.claude ?? {};
     const ccLine = !c.checked ? '<span class="dim">looking for Claude Code…</span>'
       : !c.installed ? '<span class="g fail">Claude Code is not installed on this computer.</span> <span class="dim">Install it from claude.com/code, sign in, then check again.</span>'
+        : c.problem ? `<span class="g fail">${c.problem === 'start' ? 'Claude Code was found but did not start.' : 'Claude Code did not say whether it is signed in.'}</span> <span class="dim">Run <code>${c.problem === 'start' ? 'claude --version' : 'claude auth status'}</code> in a terminal, then check again.</span>`
         : c.old ? `<span class="g fail">Claude Code ${esc(c.version)} is too old.</span> <span class="dim">Run <code>claude update</code> in a terminal, then check again.</span>`
           : !c.signedIn ? `<span class="g warn">Claude Code ${esc(c.version ?? '')} is installed but not signed in.</span> <span class="dim">Run <code>claude auth login</code> in a terminal, then check again.</span>`
             : `<span class="g pass">✓ Claude Code ${esc(c.version ?? '')}, signed in${c.method === 'claude.ai' ? ` with a Claude account${c.plan ? ` (${esc(c.plan)} plan)` : ''}` : ''}.</span>`;

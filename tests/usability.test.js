@@ -21,9 +21,14 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   assert.deepEqual(discoverRepo(repo).urlFiles, { 'https://staging.shop.example.test': 'playwright.config.ts', 'https://qa.shop.example.test': '.env.example' });
   console.log('u1 a found address names its file');
 
+  // a stand-in Claude Code: a script here, an npm-style .cmd shim on Windows, which cannot start a script
+  const win = process.platform === 'win32';
+  const says = (name, body) => { const js = path.join(T, `${name}.js`); fs.writeFileSync(js, `#!/usr/bin/env node\n${body}\n`); fs.chmodSync(js, 0o755); if (!win) return js; const shim = path.join(T, `${name}.cmd`); fs.writeFileSync(shim, `@node "%~dp0\\${name}.js" %*\r\n`); assert.equal(require(`${APP}/src/winbin.js`).launcher(shim).kind, 'node'); return shim; };
+  const signedIn = says('good', "console.log(process.argv.includes('--version') ? '2.1.400 (Claude Code)' : JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'max' }))");
+
   // 2 the main process as the window calls it: one part saved at a time, passwords only ever go in
   const calls = {}; const ipcMain = { handle: (n, fn) => { calls[n] = (...a) => fn({}, ...a); } }; const D = path.join(T, 'data'); fs.mkdirSync(D);
-  process.env.TEST_LAB_ENGINE = 'fake'; process.env.TEST_LAB_JIRA_BASE = jira.url; process.env.TEST_LAB_NPM_REGISTRY = 'http://127.0.0.1:9'; process.env.TEST_LAB_CLAUDE_BIN = path.join(__dirname, 'fake-claude-tui.js'); process.env.TEST_LAB_HARNESS = '1';
+  process.env.TEST_LAB_ENGINE = 'fake'; process.env.TEST_LAB_JIRA_BASE = jira.url; process.env.TEST_LAB_NPM_REGISTRY = 'http://127.0.0.1:9'; process.env.TEST_LAB_CLAUDE_BIN = signedIn; process.env.TEST_LAB_HARNESS = '1';
   const product = setupProduct({ app: { getPath: () => D, isPackaged: false }, ipcMain, safeStorage: { isEncryptionAvailable: () => true, encryptString: (s) => Buffer.from(`enc:${Buffer.from(s).toString('hex')}`), decryptString: (b) => Buffer.from(b.toString().replace(/^enc:/, ''), 'hex').toString() }, Notification: { isSupported: () => false }, send: () => {} });
   const conn = await calls['studio-jira-connect']({ site: 'x.atlassian.net', email: 'qa@example.test', token: 'stub-token' }); assert(conn.ok); assert.deepEqual(conn.recent, ['SHOP', 'OPS'], 'the projects worked in lately');
   assert((await calls['studio-jira-connect']({ site: 'x.atlassian.net', email: 'qa@example.test', token: '' })).ok, 'a second project signs in with the saved token');
@@ -67,7 +72,14 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   assert.equal((await calls['studio-ticket-text'](pid, 'SHOP-101')).ok, true); assert.equal((await calls['studio-ticket-text'](pid, '../x')).ok, false);
   // what the readiness line and Settings → App read is what the main process really answers
   { const e = (await calls['studio-state']()).engine; assert.deepEqual(['checked', 'installed', 'old', 'signedIn'].map((k) => typeof e.claude[k]), ['boolean', 'boolean', 'boolean', 'boolean']); assert('keySet' in e && 'plan' in e.claude && 'version' in e.claude);
-    await calls['studio-engine']({ recheck: true }); assert.equal((await calls['studio-state']()).engine.claude.checked, true, 'check again ends in an answer'); }
+    await calls['studio-engine']({ recheck: true }); assert.equal((await calls['studio-state']()).engine.claude.checked, true, 'check again ends in an answer'); { const c = (await calls['studio-state']()).engine.claude; assert.deepEqual([c.installed, c.version, c.signedIn, c.plan, c.problem], [true, '2.1.400', true, 'max', null]); }
+    // the check always ends in an answer: a file that is no program, one that says nothing or never ends, no file at all
+    const { claudeStatus } = require(`${APP}/src/product/claude.js`); 
+    const broken = path.join(T, win ? 'broken.exe' : 'broken'); fs.writeFileSync(broken, Buffer.from('cffaedfe00000000676172626167652d67617262616765', 'hex')); fs.chmodSync(broken, 0o755);
+    for (const [bin, want, ms] of [[broken, [true, 'start']], [path.join(T, 'missing'), [false, undefined]], [says('mute', ''), [true, 'start']], [says('stuck', 'setInterval(() => {}, 1000)'), [true, 'start'], 1500], [says('nosign', "if (process.argv.includes('--version')) console.log('2.1.400 (Claude Code)');"), [true, 'signin']], [says('older', "if (process.argv.includes('--version')) console.log('1.0.1');"), [true, null]]]) { const r = await claudeStatus(bin, ms); assert.deepEqual([r.installed, r.problem], want, path.basename(bin)); }
+    const c2 = {}; const D2 = path.join(T, 'data2'); fs.mkdirSync(D2); const was = process.env.TEST_LAB_CLAUDE_BIN; process.env.TEST_LAB_CLAUDE_BIN = broken;
+    const p2 = setupProduct({ app: { getPath: () => D2, isPackaged: false }, ipcMain: { handle: (n, fn) => { c2[n] = (...a) => fn({}, ...a); } }, safeStorage: { isEncryptionAvailable: () => false }, Notification: { isSupported: () => false }, send: () => {} }); process.env.TEST_LAB_CLAUDE_BIN = was;
+    const r2 = await c2['studio-engine']({ recheck: true }); assert(r2.ok, r2.error); assert.deepEqual([r2.claude.checked, r2.claude.problem], [true, 'start'], 'a Claude Code that will not start is said, not looked for forever'); p2.close(); }
   // a project from before keeps "no limit" when it is saved again
   { const r = await calls['studio-save-project']({ project: { ...get(), agent: { ...get().agent, budgetUsd: 0 } } }); assert(r.ok); const again = await calls['studio-save-project']({ project: { ...get() } }); assert(again.ok); assert.equal(get().agent.budgetUsd, 0); }
   product.close();
