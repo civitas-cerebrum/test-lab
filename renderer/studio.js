@@ -317,6 +317,7 @@ function builderStep() {
     return `<h2>Pick status & project folder</h2>
       ${b.discError ? `<div class="g fail s-msg">${esc(b.discError)}</div><div class="frow2"><button class="btn" data-s="discover">try again</button></div>` : !D ? '<p class="dim">Reading the project\'s statuses from Jira…</p>' : `
       ${field('Test tickets in <span class="faint">(one or more)</span>', `<div class="s-flow">${D.statuses.filter((s) => s.category !== 'done').map((s) => `<button class="s-status ${s.category} ${b.wf.trigger.includes(s.name) ? 'on' : ''}" data-s="trigger" data-name="${esc(s.name)}" aria-pressed="${b.wf.trigger.includes(s.name)}">${esc(s.name)}</button>`).join('')}</div>`, `in ${esc(D.project)} · ${esc(b.wf.types.join(', ') || 'every type')}`)}`}
+      ${b.unNever?.length ? `<div class="s-warn" id="s-unnever" role="status">${b.unNever.map((n) => `"${esc(n)}"`).join(' and ')} ${b.unNever.length === 1 ? 'was' : 'were'} on the never-touch list. Tickets are tested from there now, so Test Lab comments on and moves them. Click it again to undo.</div>` : ''}
       ${b.id ? `<p class="dim">Pickup query and saved filters: <button type="button" class="link-btn" data-s="open-queries">Settings → Jira</button></p>` : ''}
       ${field('Project folder', `${text('repo', '/path/to/repository')}<button class="btn" data-s="pick-repo">choose…</button>`, 'The repository with the application or its tests; the agent works there.')}
       ${folderHtml(b)}
@@ -370,6 +371,7 @@ function reviewWarnings(b) {
   const stages = allBuilderStages(b);
   if (b.wf.posting === 'auto') out.push(`Automatic posting is on: comments, bugs and status moves go to Jira as soon as a run ends, without your approval. ${quickSetup() ? 'Choose "Ask me every time" under advanced on step 2' : 'Choose "I approve every comment before it is posted" on the Workflow step'} unless that is what you want.`);
   for (const st of stages) for (const to of [st.onPass, st.onFail]) if (to && st.posts?.move !== false && cat.get(to) === 'done' && !/\btested\b|verified|accepted/i.test(to)) out.push(`"${st.name || 'A stage'}" moves tickets to "${to}", which Jira counts as finished: Test Lab would close tickets by itself.`);
+  for (const st of stages) if (!(quickSetup() && st.id === 'main') && !(st.id === 'main' ? b.customJql && b.wf.jql.trim() : st.jql)) for (const to of new Set([st.onPass, st.onFail])) if (to && st.posts?.move !== false && st.statuses.includes(to)) out.push(`Stage "${st.name || 'unnamed'}": ${backInQueue(to, to === st.onFail)}`); // the main stage says it beside the choice
   const owner = new Map();
   for (const st of stages) {
     const byQuery = st.id === 'main' ? b.customJql && b.wf.jql.trim() : !!st.jql;
@@ -497,6 +499,7 @@ async function discover() {
   if (!r.ok) { b.discError = r.error; renderStudio(); return; }
   b.disc = r;
   if (!b.id || !b.wf.trigger.length) Object.assign(b.wf, { trigger: [...r.proposal.trigger], types: [...r.proposal.types], onPass: r.proposal.onPass ?? '', onFail: r.proposal.onFail ?? '', assignedTo: r.proposal.assignedTo ?? 'anyone' });
+  b.unNever = []; b.bugTypeOf = {}; // another project has its own statuses and issue types
   if (!b.practicesSeen && r.practices) {
     const pd = r.practices.defects; Object.assign(b.practices.defects, { mode: pd.mode, issueType: pd.issueType, linkType: pd.linkType });
     b.practices.moves.never = [...r.practices.never];
@@ -1035,7 +1038,8 @@ document.addEventListener('change', async (e) => {
   setPath(studio.builder, path, e.target.value);
   // a valid choice answers the message that asked for it
   studio.note = null; $('#studio .s-navnote')?.remove(); if (path === 'projectKey' && e.target.value) studio.builder.jira.error = null;
-  if (path === 'practices.defects.mode' && quickSetup()) studio.builder.practices.defects.issueType = e.target.value === 'comment' ? '' : guessType(studio.builder.disc?.types, e.target.value);
+  // each way of reporting a bug keeps the issue type chosen for it, also after a look at another way
+  { const b = studio.builder; const d = b.practices.defects; if (path === 'practices.defects.issueType') (b.bugTypeOf ??= {})[d.mode] = e.target.value; if (path === 'practices.defects.mode' && quickSetup()) d.issueType = e.target.value === 'comment' ? '' : b.bugTypeOf?.[d.mode] ?? guessType(b.disc?.types, d.mode); }
   if (path === 'projectKey') studio.builder.disc = null;
   if (path === 'repo') await inspectRepo();
   else if (e.target.dataset.rerender) renderStudio();
@@ -1094,7 +1098,7 @@ document.addEventListener('click', async (e) => {
     if (a === 'jira-connect') { b.jira.busy = true; b.jira.error = null; renderStudio(); const r = await S().jiraConnect({ site: b.jira.site, email: b.jira.email, token: b.jira.token }); b.jira.busy = false; if (r.ok) { Object.assign(b.jira, { fromPipeline: !!r.fromPipeline, me: r.me, projects: r.projects, token: '' }); if (!r.projects.some((p) => p.key === b.projectKey)) b.projectKey = r.projects.length === 1 ? r.projects[0].key : ''; } else { b.jira.error = r.error; b.jira.me = null; } return renderStudio(); }
     if (a === 'engine-recheck') { btn.textContent = 'checking…'; await S().engine({ recheck: true }); await loadStudio(); b.claude.error = null; return renderStudio(); }
     if (a === 'discover') return discover();
-    if (a === 'trigger' || a === 'type') { const arr = a === 'trigger' ? b.wf.trigger : b.wf.types; const n = btn.dataset.name; const i = arr.indexOf(n); if (i >= 0) arr.splice(i, 1); else arr.push(n); studio.note = null; if (a === 'trigger' && i < 0 && quickSetup()) b.practices.moves.never = b.practices.moves.never.filter((x) => x !== n); return renderStudio(); }
+    if (a === 'trigger' || a === 'type') { const arr = a === 'trigger' ? b.wf.trigger : b.wf.types; const n = btn.dataset.name; const i = arr.indexOf(n); if (i >= 0) arr.splice(i, 1); else arr.push(n); studio.note = null; if (a === 'trigger' && quickSetup()) { const never = b.practices.moves.never; b.unNever ??= []; if (i < 0 && never.includes(n)) { b.practices.moves.never = never.filter((x) => x !== n); b.unNever.push(n); } else if (i >= 0 && b.unNever.includes(n)) { never.push(n); b.unNever = b.unNever.filter((x) => x !== n); } } return renderStudio(); }
     if (a === 'pick-repo') { const dir = await window.lab.pickFolder(); if (dir) { b.repo = dir; studio.note = null; await inspectRepo(); } return; }
     if (a === 'jql-custom') { b.customJql = true; if (!b.wf.jql) b.wf.jql = builtJql(b); b.tests.pickup = null; return renderStudio(); }
     if (a === 'jql-reset') { b.customJql = false; b.wf.jql = ''; b.tests.pickup = null; return renderStudio(); }

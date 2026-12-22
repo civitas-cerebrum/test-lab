@@ -5,7 +5,7 @@
 const sheet = { mode: null, data: null, step: 0, values: {}, target: null, note: null, busy: false, jiraTest: null };
 let ONBOARD_STEPS = ['welcome', 'machine', 'atlassian', 'accounts', 'services', 'finish'];
 
-async function openSettings() { Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, postNote: null, leaves: false, access: null, held: null, said: null, statuses: null }); loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); }
+async function openSettings() { Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, postNote: null, leaves: false, access: null, held: null, said: null, undo: null, statuses: null }); loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); }
 // Settings is about the active project (the switcher picks it)
 const sheetProject = () => (sheet.projects ?? []).find((x) => x.id === (typeof studio !== 'undefined' ? studio.pid : null) ?? sheet.studio?.active) ?? (sheet.projects ?? []).find((x) => x.id === sheet.studio?.active) ?? sheet.projects?.[0] ?? null;
 const filterRow = (f) => ({ ...f, stored: { name: f.name, jql: f.jql } });
@@ -27,7 +27,7 @@ function closeSheet() { const had = $('#sheet')?.contains(document.activeElement
 async function leaveSheet() {
   const p = sheet.mode === 'settings' ? sheetProject() : null; const x = p && sheet.access?.[p.id];
   const begun = !p ? [] : [...(sheet.qedit?.[p.id]?.filters ?? []).filter((f) => !f.stored && filterProblem(f) && (f.name.trim() || f.jql.trim())).map((f) => ['The filter', f.name, filterProblem(f)]),
-    ...(x?.env ?? []).filter((e) => !e.stored && envProblem(e) && (e.name.trim() || e.url.trim())).map((e) => ['The environment', e.name, envProblem(e)]), ...(x?.acc ?? []).filter((a) => !a.stored && accProblem(a) && (a.label.trim() || a.username.trim())).map((a) => ['The account', a.label, accProblem(a)])];
+    ...(x?.env ?? []).filter((e) => !e.stored && envProblem(e, x.env) && (e.name.trim() || e.url.trim())).map((e) => ['The environment', e.name, envProblem(e, x.env)]), ...(x?.acc ?? []).filter((a) => !a.stored && accProblem(a, x.acc) && (a.label.trim() || a.username.trim())).map((a) => ['The account', a.label, accProblem(a, x.acc)])];
   if (begun.length && await confirmDialog(`<h3>Close without saving?</h3>${begun.map(([what, name, why]) => `<div>${what}${name.trim() ? ` "${esc(name.trim())}"` : ''} is not saved yet. ${esc(why)}</div>`).join('')}`, [['close', 'Close, drop it'], ['stay', 'Keep editing', 'primary']]) !== 'close') return;
   closeSheet();
 }
@@ -356,7 +356,7 @@ async function saveFilters(pid) {
 document.addEventListener('change', (ev) => { const m = /^([^:]+):f\d+:/.exec(ev.target.dataset?.q ?? ''); if (m && sheet.qedit?.[m[1]]) saveFilters(m[1]); });
 document.addEventListener('focusout', (ev) => {
   if (sheet.drawing) return;
-  const m = /^([^:]+):f(\d+):/.exec(ev.target.dataset?.q ?? ''); const f = m && sheet.qedit?.[m[1]]?.filters[Number(m[2])];
+  const m = /^([^:]+):f(\d+):/.exec(ev.target.closest?.('#sheet .frow2')?.querySelector('[data-q]')?.dataset.q ?? ''); const f = m && sheet.qedit?.[m[1]]?.filters[Number(m[2])];
   if (!f || !filterProblem(f) || (!f.name.trim() && !f.jql.trim()) || ev.target.closest('.frow2')?.contains(ev.relatedTarget)) return;
   f.touched = true; if (sheet.said?.filters?.ok) sheet.said = null; setTimeout(() => { if (sheet.mode === 'settings') renderSheet(); }, 0);
 });

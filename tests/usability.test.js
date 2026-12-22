@@ -40,14 +40,17 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
 
   // 3 test accounts: the password goes to the vault, never to the file or the answer; a removed account takes it along
   const vaultFile = () => JSON.parse(fs.readFileSync(path.join(D, 'vault.json'), 'utf8')); const names = () => JSON.stringify(vaultFile());
-  const a1 = await part({ accounts: [{ label: 'Admin', username: 'admin@example.test', password: 'pw-one-fixture' }, { label: 'Admin', username: 'second@example.test' }] }); assert(a1.ok);
-  assert.deepEqual(a1.project.accounts.map((a) => [a.env, a.passwordSet]), [['ADMIN', true], ['ADMIN_2', false]], 'two accounts of one label get names of their own');
+  const a1 = await part({ accounts: [{ label: 'Admin', username: 'admin@example.test', password: 'pw-one-fixture' }, { label: 'Admin!', username: 'second@example.test' }] }); assert(a1.ok);
+  assert.deepEqual(a1.project.accounts.map((a) => [a.env, a.passwordSet]), [['ADMIN', true], ['ADMIN_2', false]], 'two labels that give one name get names of their own');
   assert(!JSON.stringify(a1).includes('pw-one-fixture') && !fs.readFileSync(path.join(D, 'projects.json'), 'utf8').includes('pw-one-fixture'), 'the password is neither answered nor in the project file');
   assert(names().includes(`account:${pid}:ADMIN`));
   const a2 = await part({ accounts: [{ label: 'Admin', username: 'admin@example.test', env: 'ADMIN' }] }); assert.deepEqual(a2.project.accounts.map((a) => a.passwordSet), [true], 'saved again without typing it: the password stays');
   assert((await part({ accounts: [] })).ok); assert(!names().includes(`account:${pid}:ADMIN`), 'a removed account leaves no password behind');
   const a3 = await part({ accounts: [{ label: 'Admin', username: 'new@example.test' }] }); assert.equal(a3.project.accounts[0].passwordSet, false, 'a new account does not inherit the old password');
   await part({ accounts: [{ label: 'Admin', username: 'new@example.test', env: 'ADMIN', password: 'pw-two-fixture' }] });
+  // removed and taken back: the password comes back with it, and only for "undo"
+  assert((await part({ accounts: [] })).ok); assert(!names().includes(`account:${pid}:ADMIN`)); const back = await part({ accounts: [{ label: 'Admin', username: 'new@example.test', env: 'ADMIN', restore: true }] }); assert.equal(back.project.accounts[0].passwordSet, true, 'undo brings the password back'); assert(!JSON.stringify(get()).includes('restore'));
+  for (const [x, re] of [[{ accounts: [{ label: 'Admin', username: 'a' }, { label: ' admin ', username: 'b' }] }, /Two test accounts are called "admin"/], [{ environments: [{ name: 'QA', url: 'https://a.example.test' }, { name: 'QA', url: 'https://b.example.test' }] }, /Two environments are called "QA"/]]) { const r = await part(x); assert.equal(r.ok, false); assert.match(r.error, re); }
   const setup = await calls['studio-save-project']({ project: { ...get(), accounts: [] } }); assert(setup.ok); assert(!names().includes(`account:${pid}:ADMIN`), 'the setup drops the password of an account it removes, too');
   assert.deepEqual(patched(get(), { accounts: [{ label: '2nd shop', username: 'x' }, { label: '客户', username: 'y' }] }).accounts.map((a) => a.env), ['ACCOUNT_2ND_SHOP', 'TEST_ACCOUNT'], 'any label gives a usable name');
   assert.equal((await calls['studio-ticket-text'](pid, 'SHOP-101')).ok, true); assert.equal((await calls['studio-ticket-text'](pid, '../x')).ok, false);
