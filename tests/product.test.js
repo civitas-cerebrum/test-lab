@@ -263,6 +263,26 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   const draft3 = pipe3.status(pid).tickets.find((t) => t.key === 'SHOP-104').draft.text;
   for (const s of ['hunter2-fixture', 'bs-secret-fixture']) { assert(!evText.includes(s), `${s} in the event log`); assert(!draft3.includes(s), `${s} in the draft`); }
   const sent = JSON.stringify(jira.writes); for (const s of ['hunter2-fixture', 'bs-secret-fixture']) assert(!sent.includes(s), `${s} reached Jira`);
+  // 8d a run that was stopped (no verdict): what it left in its folder is masked all the same, whatever the files are
+  // called: a text file with no extension, a large log with the secret across a read boundary; a binary is left alone
+  {
+    // (and Jira's own words can hold one: the ticket's title is in the brief, and the brief is a program argument)
+    const title0 = jira.issues['SHOP-101'].fields.summary; jira.issues['SHOP-101'].fields.summary = 'Rotate hunter2-fixture now';
+    const pS = mk({ dir: `${dir}/state3d` }); await pS.poll(pid); pS.requeue(pid, 'SHOP-101'); assert((await pS.run(pid, 'SHOP-101')).ok);
+    { const st = kit.starts().at(-1); assert(!st.argv.join('\n').includes('hunter2-fixture') && /Rotate •••••• now/.test(st.prompt), 'a secret in a ticket\'s title is readable in the session\'s arguments'); } jira.issues['SHOP-101'].fields.summary = title0;
+    const rid = pS.status(pid).tickets.find((t) => t.key === 'SHOP-101').runs.at(-1).id; const rdir = path.join(projects.get(pid).repo, '.testlab', 'runs', rid);
+    fs.writeFileSync(path.join(rdir, 'notes'), 'logged in with hunter2-fixture, twice: hunter2-fixture\n'); fs.mkdirSync(path.join(rdir, 'deep', 'er'), { recursive: true }); fs.writeFileSync(path.join(rdir, 'deep', 'er', 'trace.out'), 'é key bs-secret-fixture é\n');
+    const big = Buffer.alloc(2.5 * (1 << 20), 'x'); big.write('hunter2-fixture', (1 << 20) - 7); big.write('hunter2-fixture', 2 * (1 << 20) + 300); fs.writeFileSync(path.join(rdir, 'big.log'), big);
+    const bin = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 13]), Buffer.from('hunter2-fixture')]); fs.writeFileSync(path.join(rdir, 'shot.png'), bin); fs.writeFileSync(path.join(rdir, 'clean.txt'), 'nothing here\n'); const cleanAt = fs.statSync(path.join(rdir, 'clean.txt')).mtimeMs;
+    await pS.stop(pid); await until(() => pS.status(pid).tickets.find((t) => t.key === 'SHOP-101').state === 'stopped', 8000);
+    assert.equal(fs.readFileSync(path.join(rdir, 'notes'), 'utf8'), 'logged in with ••••••, twice: ••••••\n', 'a text file with no extension keeps the secret after a stopped run');
+    assert.equal(fs.readFileSync(path.join(rdir, 'deep', 'er', 'trace.out'), 'utf8'), 'é key •••••• é\n');
+    { const b = fs.readFileSync(path.join(rdir, 'big.log'), 'utf8'); assert(!b.includes('hunter2') && !b.includes('fixture') && b.split('••••••').length === 3 && b.replace(/••••••/g, '').replace(/x/g, '') === '', 'a secret across a read boundary of a large file is not masked'); }
+    assert(fs.readFileSync(path.join(rdir, 'shot.png')).equals(bin), 'a binary file was rewritten'); assert.equal(fs.statSync(path.join(rdir, 'clean.txt')).mtimeMs, cleanAt, 'a file with no secret was rewritten');
+    assert(!fs.readdirSync(rdir, { recursive: true }).some((f) => /masking/.test(String(f))), 'a working file was left behind');
+    console.log('8d a stopped run\'s folder: every text-like file masked by content (no extension, nested, 2.5 MB across a read boundary), binary untouched');
+    pS.close();
+  }
   assert(evText.includes('••••••') && draft3.includes('••••••') && evText.includes('FLAGS_HOST=https://flags.example.test'));
   // the verdict file the session wrote stays in the run's folder: masked there too, like every text file beside it
   { const rd = path.join(projects.get(pid).repo, '.testlab', 'runs'); const kept = fs.readdirSync(rd, { recursive: true }).map((f) => path.join(rd, String(f))).filter((f) => /\.(json|md|txt)$/.test(f) && fs.statSync(f).isFile());
@@ -644,7 +664,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     // and they stay where they are: the session is still the entry it was opened as, it says that the draft was replaced,
     // and the draft it replaced is kept on the ticket
     { const live9 = pD.sessions(pid).find((x) => x.live); assert.equal(live9.id, `run:${pid}:${first.id}`, 'a new verdict moved the open session to another entry'); assert.equal(live9.newVerdict, tk9().draft.verdict);
-      assert.equal(tk9().draftBefore?.sha, shaBefore, 'the replaced draft is not kept'); assert.equal(tk9().draftBefore.replacedBy, 'a new verdict from its session'); }
+      assert.equal(tk9().earlier?.[0]?.sha, shaBefore, 'the replaced draft is not kept'); assert.equal(tk9().earlier[0].why, 'its session wrote a new verdict'); assert.equal(tk9().draftBefore, undefined); }
     assert((await pD.stopSession(pid, first.id)).ok); assert(!(await kit.driver.list()).some((x) => x.id === first.job)); assert.equal(pD.attachable(pid, first.id), null);
     console.log('13d who has a ticket:', JSON.stringify(reach), `; a finished session reopened to talk (${first.sessionId}): the draft untouched until a new verdict was asked for, then a new draft behind approval`);
     pD.close();
@@ -785,11 +805,17 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       await pT.poll(pid); const tT = () => pT.status(pid).tickets.find((x) => x.key === 'SHOP-105'); assert.equal(tT()?.stage, 'pre', JSON.stringify(tT()));
       const r1 = await pT.run(pid, 'SHOP-105');
       assert(!r1.ok && r1.error.includes(`Claude Code does not trust ${other}, a code folder this project's runs read. Nothing was started.`) && /Or run without it: the session then cannot read that folder\./.test(r1.error), `the refusal does not name the folder and the choice: ${r1.error}`);
-      assert.equal(starts.length, 0, 'a session was started with a folder Claude Code does not trust'); assert.deepEqual(tT().untrusted, [other]); assert.equal(tT().state, 'failed');
+      assert.equal(starts.length, 0, 'a session was started with a folder Claude Code does not trust'); assert.deepEqual(tT().untrusted, [other]); assert.equal(tT().state, 'failed'); assert.equal(tT().notStarted, 'started', 'a run that never started does not say so');
       pT.requeue(pid, 'SHOP-105'); const r2 = await pT.run(pid, 'SHOP-105', { withoutUntrusted: true }); assert(r2.ok, JSON.stringify(r2));
-      assert(starts.length === 1 && !starts[0].includes('--add-dir') && !starts[0].includes(other), 'run without it still passed the folder'); assert(!tT().untrusted, 'the note about the folder outlived the run it was about');
+      assert(starts.length === 1 && !starts[0].includes('--add-dir') && !starts[0].includes(other), 'run without it still passed the folder'); assert(!tT().untrusted, 'the note about the folder outlived the run it was about'); assert(!tT().notStarted);
+      assert(!starts[0].at(-1).includes(other) && /code repositories \(none you can read/.test(starts[0].at(-1)) && /One more code folder of this project was not given to this session \(Claude Code does not trust it\)/.test(starts[0].at(-1)), `the brief names a folder the session was not given: ${starts[0].at(-1).match(/Run it on this computer[^\n]*/)?.[0]}`);
       await pT.stop(pid); trust.add(other); pT.requeue(pid, 'SHOP-105'); assert((await pT.run(pid, 'SHOP-105')).ok);
-      assert.deepEqual(starts[1].slice(starts[1].indexOf('--add-dir'), starts[1].indexOf('--add-dir') + 2), ['--add-dir', other], 'a trusted folder is not passed');
+      assert.deepEqual(starts[1].slice(starts[1].indexOf('--add-dir'), starts[1].indexOf('--add-dir') + 2), ['--add-dir', other], 'a trusted folder is not passed'); assert(starts[1].at(-1).includes(`from the code repositories ${other}.`) || starts[1].at(-1).includes(`from the code repositories ${other} `));
+      // a code folder of the project that is not there: named in the run's notes, not given, not named in the brief
+      { const gone = `${other}-gone`; const cur = projects.get(pid); assert(projects.save({ ...cur, practices: { ...cur.practices, preMerge: { ...cur.practices.preMerge, codeRepos: [other, gone] } } }).ok);
+        await pT.stop(pid); pT.requeue(pid, 'SHOP-105'); assert((await pT.run(pid, 'SHOP-105')).ok); const rid = tT().runs.at(-1).id;
+        assert(pT.events(pid, rid).some((e) => e.kind === 'note' && e.text.includes(gone) && /does not exist, so the session is not given it/.test(e.text)), 'a code folder that does not exist is skipped without a word');
+        assert(!starts[2].includes(gone) && !starts[2].at(-1).includes(gone) && /\(the folder does not exist\)/.test(starts[2].at(-1))); }
       await pT.stop(pid); pT.close(); assert(projects.save({ ...projects.get(pid), stages: was.stages, practices: was.practices, notes: was.notes ?? '' }).ok); fs.rmSync(other, { recursive: true, force: true });
       console.log('17d an untrusted --add-dir folder: nothing started, the folder named, run without it on request; a trusted one is passed');
     }
@@ -1206,7 +1232,8 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(loop.printedJob('Started 1a2b3c4d in the background. claude attach 1a2b3c4d'), '1a2b3c4d'); assert.equal(loop.printedJob('session 00000000-0000-4000-8000-000000000001'), null);
     const prefsFile = path.join(home, 'coordinator-settings.json'); const pr = coord.createPrefs(prefsFile);
     assert.deepEqual([pr.read().keepRunning, pr.read().stoppedByUser], [true, false], 'on by default'); assert(!('watcher' in pr.read()), 'no ticket-watcher choice any more');
-    pr.set({ watcher: true }); assert.equal(coord.modeOf(coord.createPrefs(prefsFile).read()), 'ready', 'a settings file from an older build with the watcher on: still the one mode'); pr.set({ stoppedByUser: true }); assert.equal(coord.createPrefs(prefsFile).read().stoppedByUser, true); pr.set({ stoppedByUser: false });
+    fs.writeFileSync(prefsFile, JSON.stringify({ keepRunning: true, watcher: true })); assert.equal(coord.modeOf(coord.createPrefs(prefsFile).read()), 'ready', 'a settings file from an older build with the watcher on: still the one mode'); assert(!('watcher' in pr.read()), 'the older choice is still read');
+    pr.set({ keepRunning: true }); assert(!('watcher' in JSON.parse(fs.readFileSync(prefsFile, 'utf8'))), 'the older watcher choice is still saved'); assert(!/ticket watcher/.test(loop.health({ model: { items: [] }, coordinator: { name: 'QA Loop', job: 'abc12345' }, events: [], running: new Set(['abc12345']), mode: 'ready' }).reason), 'the pill still speaks of a ticket watcher switch'); pr.set({ stoppedByUser: true }); assert.equal(coord.createPrefs(prefsFile).read().stoppedByUser, true); pr.set({ stoppedByUser: false });
     console.log('20c health: "ready" when up in ready mode; settings on by default and kept');
     const co = { coordinator: { name: 'QA Loop' }, tickets: [{ item: 'current', ticket: 'SHOP-102', claimedAt: '2026-12-18T09:00:00Z' }, { item: 'run:qa-x', ticket: 'SHOP-101' }] };
     assert(/SHOP-102 is held by QA Loop/.test(coord.coordinatorHold(co, 'SHOP-102'))); assert.equal(coord.coordinatorHold(co, 'SHOP-101'), null, 'an Achilles run folder is not a coordinator claim (project runs leave them too)');
@@ -1311,7 +1338,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
         const R = (key, input = {}) => coord.runRequest({ pipeline: pR, projects, whyNot: () => why }, key, input);
         const tkR = (k) => pR.status(pid).tickets.find((x) => x.key === k);
         { const r = await R('SHOP-106'); assert(!r.ok && /SHOP-106 is in "Done", a status the team said Test Lab never touches/.test(r.error) && !tkR('SHOP-106'), `a never-touch ticket was taken: ${JSON.stringify(r)}`); }
-        { const r = await R('SHOP-999'); assert(!r.ok && /SHOP-999 was not found in Jira for /.test(r.error) && !/ENOENT|TypeError/.test(r.error), `an unknown ticket is not refused in plain words: ${JSON.stringify(r)}`); }
+        { const r = await R('SHOP-999'); assert(!r.ok && /^Jira has no ticket SHOP-999\./.test(r.error) && !/address|site name/.test(r.error) && !/ENOENT|TypeError/.test(r.error), `an unknown ticket is not refused in plain words: ${JSON.stringify(r)}`); }
         why = 'Claude Code is not signed in.'; { const r = await R('SHOP-101'); assert(!r.ok && r.error === why, 'a run was started where Test Lab cannot run one'); } why = null;
         { const r = await R('SHOP-101'); assert(r.ok && r.started && /in a session of its own/.test(r.message) && !/pickup filter/.test(r.message), JSON.stringify(r)); }
         assert.match((await R('SHOP-101')).message, /already being tested in .* \((running|needs-you)\)/);
@@ -1324,16 +1351,40 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
         // (the project posts by itself here: only the hold keeps this result back)
         const wasR = projects.get(pid); assert(projects.save({ ...wasR, workflow: { ...wasR.workflow, posting: 'auto' }, practices: { ...wasR.practices, comments: { ...wasR.practices.comments, maxWords: 400 } } }).ok);
         { const r = await R('SHOP-107'); assert(r.ok && r.queued && /outside .* pickup filter, so its result is not posted automatically: the draft waits for the owner's approval/.test(r.message), JSON.stringify(r)); }
-        await pR.stop(pid); const t7 = await until(answered(pR, 'SHOP-107', ['awaiting-approval', 'posted']), 15000);
+        await pR.stop(pid); let t7 = await until(answered(pR, 'SHOP-107', ['awaiting-approval', 'posted']), 15000);
         await wait(600); assert.equal(tkR('SHOP-107').state, 'awaiting-approval', 'a ticket from outside the filter was posted automatically'); assert.equal(jira.writes.length, w0, 'and Jira got nothing');
-        assert(!tkR('SHOP-107').holdPost, 'the hold is for the asked-for run only'); assert(projects.save({ ...projects.get(pid), workflow: wasR.workflow, practices: wasR.practices }).ok);
+        // and by no other route: run again by hand on the held draft, with the project still posting by itself
+        assert.equal(tkR('SHOP-107').outside, true); pR.requeue(pid, 'SHOP-107'); assert((await pR.run(pid, 'SHOP-107', { again: true })).ok);
+        { const t7b = await until(answered(pR, 'SHOP-107', ['awaiting-approval', 'posted']), 15000); await wait(600); assert.equal(tkR('SHOP-107').state, 'awaiting-approval', 'run again on a ticket outside the filter posted by itself'); assert.equal(jira.writes.length, w0); assert.notEqual(t7b.draft.runId, t7.draft.runId); t7 = t7b; }
+        // nor a new verdict from its reopened session
+        { const run7 = tkR('SHOP-107').runs.at(-1); const n7 = tkR('SHOP-107').runs.length; const c7 = await pR.continueSession(pid, run7.id); assert(c7.ok && c7.talk, JSON.stringify(c7));
+          fs.writeFileSync(path.join(kit.home, '.claude', 'jobs', run7.job, 'answer'), 'v');
+          await until(() => tkR('SHOP-107').runs.length === n7 + 1 && tkR('SHOP-107').draft?.runId === tkR('SHOP-107').runs.at(-1).id && ['awaiting-approval', 'posted'].includes(tkR('SHOP-107').state), 8000);
+          await wait(600); assert.equal(tkR('SHOP-107').state, 'awaiting-approval', 'a new verdict from the reopened session of a ticket outside the filter posted by itself'); assert.equal(jira.writes.length, w0);
+          assert((await pR.stopSession(pid, run7.id)).ok); t7 = tkR('SHOP-107'); }
+        assert(projects.save({ ...projects.get(pid), workflow: wasR.workflow, practices: wasR.practices }).ok);
         // run again: "rerun" only, and not over a draft that waits unless the request says so; the draft is kept and comes back
         { const r = await R('SHOP-107'); assert(!r.ok && /was already tested .* \(awaiting-approval\)\. Ask for "rerun"/.test(r.error)); }
         { const r = await R('SHOP-107', { action: 'rerun' }); assert(!r.ok && /SHOP-107 has a draft that waits for the owner's approval.*"discardDraft": true/.test(r.error) && tkR('SHOP-107').draft?.sha === t7.draft.sha, `a waiting draft was discarded without a word: ${JSON.stringify(r)}`); }
         { const r = await R('SHOP-107', { action: 'rerun', discardDraft: true }); assert(r.ok && r.started, JSON.stringify(r)); }
-        assert.equal(tkR('SHOP-107').draft, null); assert.equal(tkR('SHOP-107').draftBefore?.text, t7.draft.text, 'the replaced draft is kept'); assert.equal(tkR('SHOP-107').draftBefore.replacedBy, 'a new run');
+        assert.equal(tkR('SHOP-107').draft, null); assert.equal(tkR('SHOP-107').earlier?.[0]?.text, t7.draft.text, 'the replaced draft is kept'); assert.equal(tkR('SHOP-107').earlier[0].why, 'a new run started'); assert.equal(tkR('SHOP-107').earlier.length, 3, 'every earlier draft is kept, not only the last'); assert.deepEqual(tkR('SHOP-107').earlier.map((x) => x.why), ['a new run started', 'its session wrote a new verdict', 'a new run started'], 'newest first');
         assert.equal(pR.restoreDraft(pid, 'SHOP-107').ok, false, 'not while its run is under way');
-        await pR.stop(pid); { const r = pR.restoreDraft(pid, 'SHOP-107'); assert(r.ok && tkR('SHOP-107').state === 'awaiting-approval' && tkR('SHOP-107').draft.text === t7.draft.text && !tkR('SHOP-107').draftBefore, 'the earlier draft does not come back'); }
+        await pR.stop(pid); { const r = pR.restoreDraft(pid, 'SHOP-107'); assert(r.ok && tkR('SHOP-107').state === 'awaiting-approval' && tkR('SHOP-107').draft.text === t7.draft.text && tkR('SHOP-107').earlier.length === 2, 'the earlier draft does not come back'); }
+        // a rerun asked for over a waiting draft while another ticket runs: the draft, with what the owner typed into
+        // it, stays as it is and approvable until the new run really starts; it is then the newest of the earlier drafts
+        { const olderText = tkR('SHOP-107').earlier[0].text; const n0 = tkR('SHOP-107').earlier.length;
+          assert(pR.editDraft(pid, 'SHOP-107', `${t7.draft.text}\n\nThe owner's own line.`).ok); const edited = tkR('SHOP-107').draft;
+          pR.requeue(pid, 'SHOP-102'); assert((await pR.run(pid, 'SHOP-102')).ok);
+          const r = await R('SHOP-107', { action: 'rerun', discardDraft: true }); assert(r.ok && r.queued && !r.started && /Its draft stays as it is, and the owner can still approve it, until the new run starts/.test(r.message), JSON.stringify(r));
+          await wait(300); assert.equal(tkR('SHOP-107').state, 'awaiting-approval', 'a queued rerun took the draft away before it started'); assert.equal(tkR('SHOP-107').draft.sha, edited.sha); assert.equal(tkR('SHOP-107').earlier.length, n0);
+          await pR.stop(pid, 'SHOP-102'); await until(() => pR.status(pid).active?.key === 'SHOP-107', 8000);
+          assert.equal(tkR('SHOP-107').earlier.length, n0 + 1); assert.equal(tkR('SHOP-107').earlier[0].text, edited.text, 'the edits typed into a draft are not kept with it'); assert.equal(tkR('SHOP-107').earlier[0].edited, true); assert(!tkR('SHOP-107').rerunAsked);
+          // any of them can be brought back, not only the newest; the list keeps the rest
+          await until(() => tkR('SHOP-107').runs.at(-1).job, 8000); await pR.stop(pid); await until(() => tkR('SHOP-107').state === 'stopped', 8000); { const b = pR.restoreDraft(pid, 'SHOP-107', 1); assert(b.ok && tkR('SHOP-107').draft.text === olderText && tkR('SHOP-107').earlier.length === n0 && tkR('SHOP-107').earlier[0].text === edited.text, 'an older draft does not come back by its place in the list'); }
+          { const b = pR.restoreDraft(pid, 'SHOP-107', 0); assert(b.ok && tkR('SHOP-107').draft.text === edited.text && tkR('SHOP-107').earlier[0].text === olderText && tkR('SHOP-107').earlier[0].why === 'you brought an earlier draft back'); }
+          // the owner decides about the draft while the rerun still waits: that ends the ask
+          pR.requeue(pid, 'SHOP-102'); assert((await pR.run(pid, 'SHOP-102')).ok); assert((await R('SHOP-107', { action: 'rerun', discardDraft: true })).queued); assert(tkR('SHOP-107').rerunAsked);
+          assert(pR.reject(pid, 'SHOP-107').ok); assert(!tkR('SHOP-107').rerunAsked); await pR.stop(pid); await wait(900); assert.equal(pR.status(pid).active, null, 'a rerun started over a draft the owner had already decided about'); }
         assert.equal(jira.writes.length, w0); pR.close();
       }
       const RD = path.join(cd2, 'run-requests'); fs.mkdirSync(RD, { recursive: true });

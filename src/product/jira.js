@@ -81,7 +81,7 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       if (again && err.name !== 'TimeoutError' && err.name !== 'AbortError') return call(method, path, body, false);
       throw new Error(err.name === 'TimeoutError' ? 'Jira did not answer in time' : 'Jira could not be reached'); }
     if (res.status === 401 || res.status === 403) throw new Error(res.status === 401 ? 'Jira refused the sign-in: check the e-mail and the API token' : 'Jira says this account may not do that');
-    if (res.status === 404) throw new Error('Jira does not know that address: check the site name');
+    if (res.status === 404) throw Object.assign(new Error('Jira does not know that address: check the site name'), { status: 404 });
     if (!res.ok) { let msg = ''; try { const j = await res.json(); msg = (j.errorMessages ?? []).concat(Object.values(j.errors ?? {})).join('; '); } catch { /* no body */ } throw new Error(`Jira answered ${res.status}${msg ? `: ${clip(msg, 200)}` : ''}`); }
     if (res.status === 204) return null;
     try { return await res.json(); } catch { return null; }
