@@ -541,6 +541,28 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     await pC.stop(pid); pC.close();
     console.log('13c pause → paused, play resumed session', session, '; stop → stopped, replay started fresh');
   }
+  // 13c2 a project file without its "agent" block, or naming a model this Test Lab does not know: read with the defaults
+  // (every run used to fail on it), the unknown model named for Settings, and a ticket that failed by it runs again.
+  // Reading fills in; it drops nothing a save wrote, and writes nothing.
+  {
+    const file = `${dir}/projects.json`; const raw = fs.readFileSync(file, 'utf8'); const j = JSON.parse(raw);
+    assert.deepEqual(projects.get(pid), j.projects.find((p) => p.id === pid), 'a project a save wrote is read as it was written');
+    const bare = JSON.parse(raw); const bp = bare.projects.find((p) => p.id === pid); delete bp.agent; delete bp.practices; delete bp.stages; bp.workflow = { trigger: bp.workflow.trigger, jql: bp.workflow.jql }; fs.writeFileSync(file, JSON.stringify(bare));
+    assert.deepEqual(projects.get(pid).agent, { model: 'claude-opus-5-5', budgetUsd: 0, autonomy: 'auto' }); assert.equal(projects.get(pid).workflow.posting, 'confirm', 'a missing posting choice is "ask first"'); assert.equal(projects.get(pid).defaulted, undefined);
+    assert(Array.isArray(projects.get(pid).stages) && projects.get(pid).practices.defects.mode);
+    const pE = mk({ dir: `${dir}/state8` }); const before = kit.starts().length;
+    // a ticket an older Test Lab left failed by the missing block
+    { const sf = `${dir}/state8/${pid}.json`; if (fs.existsSync(sf)) { const st = JSON.parse(fs.readFileSync(sf, 'utf8')); if (st.tickets?.['SHOP-104']) { Object.assign(st.tickets['SHOP-104'], { state: 'failed', error: "Cannot read properties of undefined (reading 'autonomy')", notStarted: 'started' }); fs.writeFileSync(sf, JSON.stringify(st)); } } }
+    const r = await pE.run(pid, 'SHOP-104'); assert(r.ok, `a project without its agent block does not start a run: ${r.error}`); assert.equal(kit.starts().length, before + 1);
+    const a = kit.starts().at(-1).argv; assert.equal(a[a.indexOf('--model') + 1], 'claude-opus-5-5'); assert.equal(a[a.indexOf('--permission-mode') + 1], 'auto');
+    await pE.stop(pid); pE.close();
+    const odd = JSON.parse(raw); Object.assign(odd.projects.find((p) => p.id === pid), { agent: { model: 'claude-opus-3', budgetUsd: 'lots', autonomy: 'yolo' } }); fs.writeFileSync(file, JSON.stringify(odd));
+    assert.deepEqual(projects.get(pid).agent, { model: 'claude-opus-5-5', budgetUsd: 0, autonomy: 'auto' }); assert.deepEqual(projects.get(pid).defaulted, { model: 'claude-opus-3' }, 'the unknown model is named, for Settings to say');
+    assert.equal(fs.readFileSync(file, 'utf8'), JSON.stringify(odd), 'reading writes nothing');
+    projects.setActive(pid); assert(!fs.readFileSync(file, 'utf8').includes('defaulted'), 'the note is never stored');
+    fs.writeFileSync(file, raw);
+    console.log('13c2 a project file without its agent block (or with an unknown model) is read with the defaults; the run starts');
+  }
   // 13e what a run will test (PR, build, platform, environment), known before it starts; "run again" re-runs the same
   // scenarios; pause holds one ticket only: the queue and another ticket's run carry on; a paused ticket can be stopped
   {

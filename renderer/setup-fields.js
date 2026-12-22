@@ -10,6 +10,8 @@ const NEW_LIMIT = 15; // a new project starts with a real limit; an existing one
 const HINT = {
   limit: (v) => `${Number(v) > 0 ? 'A run stops when its estimated cost reaches this.' : 'A run goes on until the work is done (on an API key it still stops at $100).'} On a Claude plan the cost is an estimate of usage, not a charge. Every run also stops after 3 hours of work; ▶ continues it.`,
   supervision: (v) => `${v === 'supervised' ? 'Every command, and every change outside the project folder, waits for you.' : v === 'autonomous' ? 'Commands, file changes and the testing tools go ahead without a question; anything outside those still asks.' : 'Reading files and running tests go ahead; anything it is unsure of waits for you.'} In every mode Test Lab refuses pushes, pull requests and publishing.`,
+  // the file named a model this Test Lab does not know (written by hand, or by another version): said, never used silently
+  unknownModel: (was, now) => `The project file names the model "${esc(was)}", which this Test Lab does not know. Runs use ${esc(RUN_MODELS.find(([id]) => id === now)?.[1] ?? now)} instead, and the next change saved here writes that to the file.`,
 };
 const BUG_STYLES = [['comment', 'In the ticket comment'], ['subtask', 'As a sub-task of the ticket'], ['issue', 'As its own issue, linked to the ticket']];
 const DATA_STYLES = [['create-cleanup', 'Create what a test needs and clean it up'], ['create-keep', 'Create what a test needs and leave it'], ['existing', 'Use what is there; create and delete nothing'], ['seed', 'Seed it with a command']];
@@ -24,7 +26,7 @@ const guessType = (types, mode) => { const all = bugTypes(types, mode); return a
 function runRows(c) {
   return `${c.row('Spending limit per ticket', c.sel('agent.budgetUsd', withStored(RUN_LIMITS, c.get('agent.budgetUsd'), (v) => `$${v}`)), HINT.limit(c.get('agent.budgetUsd')))}
     ${c.row('Supervision', c.sel('agent.autonomy', SUPERVISION), HINT.supervision(c.get('agent.autonomy')))}
-    ${c.row('Model', c.sel('agent.model', withStored(RUN_MODELS, c.get('agent.model'))))}`;
+    ${c.row('Model', c.sel('agent.model', withStored(RUN_MODELS, c.get('agent.model'))), c.unknownModel ? HINT.unknownModel(c.unknownModel, c.get('agent.model')) : '')}`;
 }
 // Moved after a run to a status tickets are picked up in: it is queued again at once, with nothing changed about it
 const backInQueue = (to, failed) => `A ${failed ? 'failed' : 'passed'} ticket goes straight back into the queue: Test Lab also picks tickets up in "${to}". It is tested again before anyone has looked at it. Choose another status, or "leave it where it is".`;
@@ -149,6 +151,7 @@ const PART_LABEL = { 'agent.budgetUsd': 'Spending limit per ticket', 'agent.auto
 const POLL_EVERY = [[5, '5 minutes'], [10, '10 minutes'], [30, '30 minutes'], [60, 'hour']];
 let rowPath = null; // the row being drawn: its "saved" stands beside its own control
 const sheetCtx = (p) => ({
+  unknownModel: p.defaulted?.model ?? null,
   row: (l, i, h) => { const path = rowPath; rowPath = null; return kv(l, `<span class="frow2">${i}${said(path)}</span>${h ? `<div class="faint">${h}</div>` : ''}`); },
   sel: (path, o, empty = null) => { rowPath = path; return sheetSel(path, o, held(p, path), empty); }, get: (path) => (path === 'practices.moves.never' ? p.practices?.moves?.never ?? [] : held(p, path)),
   text: (path, ph) => { rowPath = path; return `<input type="text" data-part="${path}" value="${esc(held(p, path))}" placeholder="${esc(ph)}" aria-label="${esc(PART_LABEL[path])}" spellcheck="false" style="width:260px">`; },
