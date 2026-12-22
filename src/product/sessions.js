@@ -203,7 +203,13 @@ function excludeLocally(repo) {
 // or the transcript is looked for where it is not and the run shows no activity, no cost and never meets its limit.
 const realFolder = (p) => { try { return fs.realpathSync.native(String(p)); } catch { return path.resolve(String(p)); } };
 const sameFolder = (a, b) => { const k = (p) => (process.platform === 'win32' ? realFolder(p).toLowerCase() : realFolder(p)); return !!a && !!b && k(a) === k(b); };
-const projectDir = (cwd, home) => path.join(home, '.claude', 'projects', realFolder(cwd).replace(/[^A-Za-z0-9]/g, '-'));
+// (the real path first; when no such folder is there and one named after the path as it was given is, that one: a
+// Claude Code that names the folder after its working directory as started, a Windows short name say, is still found)
+const projectDir = (cwd, home) => {
+  const at = (p) => path.join(home, '.claude', 'projects', String(p).replace(/[^A-Za-z0-9]/g, '-'));
+  const real = at(realFolder(cwd)); if (fs.existsSync(real)) return real;
+  const given = at(path.resolve(String(cwd))); return given !== real && fs.existsSync(given) ? given : real;
+};
 
 function exec(bin, args, { cwd, env, timeoutMs = 30000 } = {}) {
   return new Promise((resolve) => {

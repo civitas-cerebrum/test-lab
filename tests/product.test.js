@@ -778,7 +778,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       await until(() => run().sessionId, 8000);
       assert(pS.sessions(pid).some((x) => x.runId === run().id && x.live), 'a session listed late is in the Sessions list'); assert(pS.attachable(pid, run().id), 'and can be opened');
       const roots = JSON.parse(fs.readFileSync(path.join(run().sdir, 'hook.json'), 'utf8')).roots;
-      const own = path.join(kit.home, '.claude', 'projects', fs.realpathSync(`${dir}/repo`).replace(/[^A-Za-z0-9]/g, '-'), run().sessionId);
+      const own = path.join(kit.home, '.claude', 'projects', fs.realpathSync.native(`${dir}/repo`).replace(/[^A-Za-z0-9]/g, '-'), run().sessionId);
       assert(roots.includes(plug), `Achilles' own files are read without a question: ${roots}`); assert(roots.includes(own), `the session's own spilled results too: ${roots}`); assert(roots.some((r) => fs.realpathSync(r) === fs.realpathSync(`${dir}/repo`)));
       await until(() => pS.events(pid, run().id).some((e) => e.kind === 'error' && /did not pick up the project's accounts and settings/.test(e.text)), 8000);
       assert(!fs.existsSync(path.join(run().sdir, 'secrets.json')), 'a secrets file the session did not take is removed');

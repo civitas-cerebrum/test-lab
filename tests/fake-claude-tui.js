@@ -43,7 +43,10 @@ const isTrusted = (dir) => {
 // ── a tester session, played as a script ──
 const STEP_MS = Number(process.env.TEST_LAB_FAKE_STEP_MS) > 0 ? Number(process.env.TEST_LAB_FAKE_STEP_MS) : 150;
 const home = process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent';
-const transcriptOf = (st) => path.join(home, '.claude', 'projects', st.cwd.replace(/[^A-Za-z0-9]/g, '-'), `${st.sessionId}.jsonl`);
+// as Claude Code names it: after the real path of the folder it runs in (a link resolved, a Windows short name such
+// as RUNNER~1 written out), every character that is no letter or digit turned into "-"
+const realCwd = (d) => { try { return fs.realpathSync.native(d); } catch { return path.resolve(d); } };
+const transcriptOf = (st) => path.join(home, '.claude', 'projects', realCwd(st.cwd).replace(/[^A-Za-z0-9]/g, '-'), `${st.sessionId}.jsonl`);
 let seq = 0;
 function say(st, type, content, more = {}) {
   const f = transcriptOf(st); fs.mkdirSync(path.dirname(f), { recursive: true });
