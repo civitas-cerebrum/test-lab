@@ -93,6 +93,26 @@ async function openQueries(pid) {
   if (r.ok) Object.assign(studio.builder.jira, { me: r.me, projects: r.projects }); else { studio.builder.step = 2; studio.builder.jira.error = r.error; }
   await enterStep(); renderStudio();
 }
+// Switching auto pick-up on for the first time: say what will happen and what it costs, and ask how results are
+// posted. The posting setting changes only by the click on "Switch on" here, never by itself.
+async function confirmAutoPickup(pid) {
+  const p = project(); if (!p) return false;
+  const queued = (studio.status?.tickets ?? []).filter((t) => t.state === 'queued').length; const mins = p.workflow.pollMinutes;
+  let choice = p.workflow.posting === 'auto' ? 'auto' : 'confirm';
+  const pick = (e) => { if (e.target?.name === 'ap-post') choice = e.target.value; };
+  const r = (v, label) => `<label class="radio"><input type="radio" name="ap-post" value="${v}" ${v === choice ? 'checked' : ''}> ${label}</label>`;
+  document.addEventListener('change', pick, true);
+  const yes = await confirmDialog(`<h3>Switch auto pick-up on for ${esc(p.name)}?</h3>
+    <p>Test Lab will test every ticket that matches this project's filter, one at a time, each in a Claude Code session of its own. <b>${queued === 1 ? '1 ticket is' : `${queued} tickets are`} queued now</b>; Jira is checked every ${esc(String(mins))} minute${mins === 1 ? '' : 's'} for more. Every run uses your Claude plan or API key.</p>
+    <p><b>When a run has its result:</b></p>
+    <div class="ap-post">${r('auto', 'Post results to Jira automatically (comment, bugs, status move)')}${r('confirm', 'Hold each draft for my approval')}</div>
+    <p class="dim">Your choice is saved as this project's posting setting when you switch on (also in Settings, Posting). Switching off starts no new run. A run that needs you sends a notification and shows under Sessions.</p>`, [['no', 'Not now'], ['yes', 'Switch on', 'primary']]);
+  document.removeEventListener('change', pick, true);
+  if (yes !== 'yes') return false;
+  if (choice !== (p.workflow.posting === 'auto' ? 'auto' : 'confirm')) { const s = await S().savePosting({ pid, posting: choice }); if (!s?.ok) { studio.note = `Auto pick-up was not switched on: the posting setting could not be saved (${s?.error ?? 'unknown'}).`; renderStudio(); return false; } await loadStudio(); }
+  localStorage.setItem(`autoPickupAsked:${pid}`, '1');
+  return true;
+}
 // the project switcher's "+ New project…" and "Edit this project's setup…"
 function startNew() { studio.open = true; studio.builder = newBuilder(); const d = studio.data; if (d?.projects[0]) Object.assign(studio.builder.jira, { site: d.projects[0].jira.site, email: d.projects[0].jira.email }); renderStudio(); }
 async function startEdit() { studio.open = true; studio.builder = newBuilder(project()); renderStudio(); const r = await S().jiraConnect({ site: studio.builder.jira.site, email: studio.builder.jira.email, token: '' }); if (r.ok) Object.assign(studio.builder.jira, { me: r.me, projects: r.projects }); else studio.builder.step = 2; await enterStep(); renderStudio(); }
@@ -178,7 +198,7 @@ function showLoop(lane = null) {
   if (!studio.data) loadStudio().then(() => { renderStudio(); renderSwitcher(); });
   if (lane) $(`#studio .s-loop .loop-row[data-lane="${CSS.escape(lane)}"]`)?.scrollIntoView({ block: 'nearest' });
 }
-// The Loop page (read-only): where auto-run puts each ticket, lanes named after the test environment, and one "this
+// The Loop page (read-only): where auto pick-up puts each ticket, lanes named after the test environment, and one "this
 // week" line whose every number comes from the loop's own records or this project's posts.
 const LOOP_DONE = ['posted', 'rejected', 'removed', 'skipped'];
 function loopKeys(laneId) {
@@ -202,8 +222,8 @@ function weekLine() {
 function loopPageHtml() {
   const lanes = state.model?.lanes ?? []; const env = lanes.find((l) => l.id === '2')?.name ?? 'test env';
   if (!lanes.length) return `<div class="s-loop"><h2>Loop</h2><div class="dim intro">${esc(state.model?.error ?? 'Reading the loop…')}</div></div>`;
-  return `<div class="s-loop"><h2>Loop</h2><div class="dim intro">Where auto-run puts each ticket (lanes named after the project's test environment, <b>${esc(env)}</b>: <button type="button" class="link-btn" data-s="env-change">change</button>). Click a key to open it; each ticket page also names its lane.</div>
-    ${studio.status ? `<div class="dim" id="loop-auto"><b>Auto-run ${studio.status.on ? 'on' : 'off'}.</b> ${esc(autoLine(studio.status))}</div>` : ''}${studio.note ? `<div class="g fail s-msg" style="width:auto">${esc(studio.note)}</div>` : ''}
+  return `<div class="s-loop"><h2>Loop</h2><div class="dim intro">Where auto pick-up puts each ticket (lanes named after the project's test environment, <b>${esc(env)}</b>: <button type="button" class="link-btn" data-s="env-change">change</button>). Click a key to open it; each ticket page also names its lane.</div>
+    ${studio.status ? `<div class="dim" id="loop-auto"><b>Auto pick-up ${studio.status.on ? 'on' : 'off'}.</b> ${esc(autoLine(studio.status))}</div>` : ''}${studio.note ? `<div class="g fail s-msg" style="width:auto">${esc(studio.note)}</div>` : ''}
     <div class="sec">Lanes</div>${lanes.map((l) => { const ks = loopKeys(l.id); return `<div class="loop-row ${studio.loopLane === l.id ? 'on' : ''}" data-lane="${esc(l.id)}"><span><span class="ln">${esc(l.name)}</span><div class="lh faint">${esc(l.hint ?? '')}</div></span><span class="lc ${ks.length ? '' : 'faint'}">${ks.length}</span><span class="lk">${ks.map((k) => `<button type="button" class="link-btn" data-s="loop-key" data-open-key="${esc(k)}">${esc(k)}</button>${((a) => (a ? ` <span class="g warn loop-now" style="width:auto">● ${a.subtask && a.subtask !== k ? `${esc(a.subtask)} ` : ''}in progress</span>` : ''))(loopActive(l.id, k))}`).join(' ')}</span></div>`; }).join('')}
     <div class="week"><div class="sec">This week</div><div class="dim">${weekLine()}</div></div></div>`;
 }
@@ -702,7 +722,7 @@ function pinHtml(t, active) {
   const d = t.draft;
   if (t.state === 'needs-you') return `<section class="pin q" id="pin" data-pin="question">${waitingHtml(t, active)}</section>`;
   if (d && t.state === 'awaiting-approval') return `<section class="pin" id="pin" data-pin="draft">${draftHtml(t, d)}</section>`;
-  if (t.state === 'paused') return '<section class="pin q" id="pin" data-pin="paused"><div class="pin-h"><span class="what warn">Paused</span><span class="aside">at a safe point, its session kept</span></div><div>Held between two steps of the run. Nothing runs on this ticket until you resume; other tickets and auto-run carry on.</div></section>';
+  if (t.state === 'paused') return '<section class="pin q" id="pin" data-pin="paused"><div class="pin-h"><span class="what warn">Paused</span><span class="aside">at a safe point, its session kept</span></div><div>Held between two steps of the run. Nothing runs on this ticket until you resume; other tickets and auto pick-up carry on.</div></section>';
   if (t.posted) return postedHtml(t);
   if (DIDNT.includes(t.state)) return `<section class="pin rec" id="pin" data-pin="recovery"><div class="pin-h"><span class="what bad">Didn't finish</span><span class="aside">${esc(t.state === 'stopped' ? 'stopped by you' : t.state === 'interrupted' ? 'Test Lab was closed during the run' : 'the run ended early')}</span></div>${t.error && t.error !== 'Stopped by you.' ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${t.lastStep ? `<div class="laststep dim">Stopped at: ${esc(t.lastStep)}</div>` : ''}${canRunNow(t) ? `<div class="frow2"><span class="runctl" role="group" aria-label="Recovery">${t.resumable ? ibtn('play', 'Continue where it stopped', 'data-s="resume"', 'primary') : ''}${ibtn('replay', 'Start over', 'data-s="start-over"')}</span></div>` : '<div class="faint">It can be continued once the ticket that is running now is done.</div>'}</section>`;
   return '';
@@ -769,7 +789,7 @@ function foreignHtml() {
 }
 function ticketPane() {
   const t = ticket(); const p = project();
-  if (!t) return `<div class="s-empty dim">${studio.status?.tickets.length ? 'Choose a ticket.' : `${p.workflow.jql ? 'No ticket matches your pickup query yet.' : `No ticket is waiting in ${p.workflow.trigger.map((s) => `"${esc(s)}"`).join(' or ')} yet.`} Test Lab checks Jira every ${p.workflow.pollMinutes} minutes while auto-run is on; "Jira checked" in the header looks at once.`}</div>`;
+  if (!t) return `<div class="s-empty dim">${studio.status?.tickets.length ? 'Choose a ticket.' : `${p.workflow.jql ? 'No ticket matches your pickup query yet.' : `No ticket is waiting in ${p.workflow.trigger.map((s) => `"${esc(s)}"`).join(' or ')} yet.`} Test Lab checks Jira every ${p.workflow.pollMinutes} minutes while auto pick-up is on; "Jira checked" in the header looks at once.`}</div>`;
   const active = studio.status.active?.key === t.key ? studio.status.active : null;
   const canRun = !studio.status.active && !['running', 'needs-you', 'posting'].includes(t.state);
   const tab = TICKET_TABS.some(([id]) => id === studio.pane) ? studio.pane : 'overview';
@@ -1060,7 +1080,11 @@ document.addEventListener('click', async (e) => {
   if (a === 'dequeue') { const r = await act('dequeue', () => S().dequeue(pid, btn.dataset.key)); if (r?.ok !== false) { await loadStatus(); await refreshFound(); } return; }
   if (a === 'enqueue') { const r = await act('enqueue', () => S().enqueue(pid, btn.dataset.key ?? studio.sel)); if (r?.ok !== false) { await loadStatus(); await refreshFound(); } return; }
   if (a === 'poll') return act('poll', () => S().poll(pid));
-  if (a === 'toggle') return act('toggle', () => S().on(pid, !studio.status.on));
+  if (a === 'toggle') {
+    // the first time it is switched on for a project (Test Lab's own runner): what it will do, and how results are posted
+    if (!studio.status.on && !studio.status.auto && !localStorage.getItem(`autoPickupAsked:${pid}`) && !(await confirmAutoPickup(pid))) return;
+    return act('toggle', () => S().on(pid, !studio.status.on));
+  }
   if (a === 'foreign-back') { studio.foreign = null; studio.pane = 'overview'; return showLoop(); }
   if (a === 'tools') { studio.showTools = !studio.showTools; return renderStudio(); }
   // the lane link: the Loop, on that lane

@@ -96,6 +96,12 @@ module.exports = (win, app) => {
         log('c5 project run on SHOP-150 held by the coordinator →', run.ok ? 'STARTED' : run.error.slice(0, 110), '| watcher off while it holds one →', off.ok ? 'SWITCHED' : off.error.slice(0, 60));
         check(!run.ok && /SHOP-150 is held by QA Loop/.test(run.error), 'a project run started on a ticket the coordinator holds');
         check(!off.ok && /holds SHOP-150/.test(off.error), 'the switch interrupted a ticket in flight');
+        // c5b the coordinator's own watcher and Test Lab's auto pick-up are never on together: two runners would pick the same tickets
+        {
+          const both = await js(`window.lab.studio.on(${JSON.stringify(pid)}, true)`); const st5 = await js(`window.lab.studio.status(${JSON.stringify(pid)})`);
+          log('c5b auto pick-up while the coordinator watches →', both.ok ? 'SWITCHED ON' : both.error);
+          check(!both.ok && /own ticket watcher is on \(Settings, Coordinator\)\. Switch it off first/.test(both.error) && st5.on === false && !st5.auto, 'auto pick-up went on beside the coordinator\'s own watcher');
+        }
         fs.rmSync(path.join(claim, 'current.json')); await js('window.lab.refresh()');
         // c6 switched off again: ready
         const before = bgs().length;
@@ -106,6 +112,26 @@ module.exports = (win, app) => {
         // (the ticket assistant and its relayed requests are gone: the person talks to the coordinator in its console,
         // and to a ticket's run in its session; tests/window/studio.js 8n, 8k)
         check(await js(`typeof askTicket === 'undefined' && typeof assistantHtml === 'undefined' && !window.lab.relaySend && !window.lab.ticketAsk`), 'the assistant or its relay is still in the window');
+        // q the coordinator drives Test Lab's QA loop through files in its folder: sessions.json says where the tickets
+        // stand, a run request starts a run in a session of its own (answered in words, taken once), and the run that
+        // then needs the owner is an event the waiting script prints
+        {
+          const cdir = path.join(fs.realpathSync(process.env.TEST_LAB_WORKSPACE), '.testlab', 'coordination');
+          const pidQ = await js('window.lab.studio.state().then((s) => s.projects[0]?.id ?? null)');
+          const keyQ = await js(`window.lab.studio.status(${JSON.stringify(pidQ)}).then((s) => (s.tickets.find((t) => t.state === 'queued') ?? s.tickets.find((t) => !['running', 'needs-you', 'posting'].includes(t.state)))?.key ?? null)`);
+          const sj = await until(() => { try { const j = JSON.parse(fs.readFileSync(path.join(cdir, 'sessions.json'), 'utf8')); return j.projects.length ? j : null; } catch { return null; } }, 15000, 'sessions.json');
+          check(fs.existsSync(path.join(cdir, 'wait-events.js')) && sj.projects[0].tickets.some((t) => t.ticket === keyQ) && sj.projects[0].autoPickup === false && /approval/.test(sj.projects[0].posting), `sessions.json does not say where the project stands: ${JSON.stringify(sj).slice(0, 300)}`);
+          const evBefore = (() => { try { return Math.max(0, ...fs.readdirSync(path.join(cdir, 'events')).map((x) => parseInt(x, 10) || 0)); } catch { return 0; } })();
+          fs.mkdirSync(path.join(cdir, 'run-requests'), { recursive: true }); fs.writeFileSync(path.join(cdir, 'run-requests', `${keyQ}-check.json`), JSON.stringify({ ticket: keyQ, action: 'rerun' }));
+          const res = await until(() => { try { return JSON.parse(fs.readFileSync(path.join(cdir, 'run-requests', `${keyQ}-check.result.json`), 'utf8')); } catch { return null; } }, 20000, 'the run request answered');
+          const ev = await until(() => { try { const n = fs.readdirSync(path.join(cdir, 'events')).filter((x) => x.includes(`needs-you-${keyQ}`) && parseInt(x, 10) > evBefore).sort(); return n.length ? JSON.parse(fs.readFileSync(path.join(cdir, 'events', n.at(-1)), 'utf8')) : null; } catch { return null; } }, 30000, 'the needs-you event');
+          const printed = require('node:child_process').execFileSync(process.execPath, [path.join(cdir, 'wait-events.js'), String(ev.n - 1), '1'], { encoding: 'utf8', timeout: 15000, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }).trim().split('\n').map((l) => JSON.parse(l));
+          const sj2 = await until(() => { try { const t = JSON.parse(fs.readFileSync(path.join(cdir, 'sessions.json'), 'utf8')).projects[0].tickets.find((x) => x.ticket === keyQ); return t.state === 'needs-you' ? t : null; } catch { return null; } }, 15000, 'sessions.json says the run needs the owner');
+          log('q run request for', keyQ, '→', res.message, '| event:', ev.kind, ev.title, '| printed by wait-events.js:', printed.map((e) => `${e.n} ${e.kind}`).join(', '), '| sessions.json:', JSON.stringify(sj2), '| last event before:', evBefore);
+          check(res.ok && res.started && /is being tested in .*in a session of its own/.test(res.message) && !fs.existsSync(path.join(cdir, 'run-requests', `${keyQ}-check.json`)), `the run request was not started and answered: ${JSON.stringify(res)}`);
+          check(ev.ticket === keyQ && printed.some((e) => e.n === ev.n && e.kind === 'needs-you') && sj2.state === 'needs-you' && /^Approve /.test(sj2.session?.needs ?? '') && !/[a-f0-9]{8}-[a-f0-9]{4}-/.test(JSON.stringify(sj2)), `the waiting run is not told to the coordinator: ${JSON.stringify({ ev, sj2 })}`);
+          await js(`window.lab.studio.stop(${JSON.stringify(pidQ)})`); await until(async () => !(await js(`window.lab.studio.status(${JSON.stringify(pidQ)}).then((s) => !!s.active)`)), 10000, 'the run stopped');
+        }
         // c7 stopped by the person: stays stopped
         // the header's Stop coordinator icon, behind Test Lab's confirm
         await js('(async () => { typeof closeSheet === "function" && closeSheet(); if (!chat.open) await openChat(); await refreshHealth(); renderChat(); document.querySelector("#chat [aria-label=\'Stop coordinator\']").click(); })()');
@@ -165,16 +191,16 @@ module.exports = (win, app) => {
         log('b1 attached:', JSON.stringify({ job: note().job, owned: note().owned }), '| done to sessions:', acted().join(', ') || 'nothing');
         check(note().owned === false && !acted().length, 'attaching touched a session, or took it for Test Lab\'s own');
         await js('closeSheet()');
-        // b2 auto-run on: one message to that session; the switch does not claim it is on before it is
+        // b2 auto pick-up on: one message to that session; the switch does not claim it is on before it is
         await until(async () => /\(My loop\)/.test(await line()), 8000, 'the header names the session');
-        check(await pressed() === 'false', 'auto-run shows on while the attached session does not watch');
+        check(await pressed() === 'false', 'auto pick-up shows on while the attached session does not watch');
         await flip(); await until(() => asks().length, 8000, 'the ask'); await wait(900);
-        log('b2 auto-run on → asked:', asks().length, `"${asks()[0].slice(0, 90)}…"`, '| header:', await line());
-        check(asks().length === 1 && /switched auto-run on/.test(asks()[0]) && /Start the QA pipeline/.test(asks()[0]) && !acted().length, 'the switch did more, or less, than ask the session once');
+        log('b2 auto pick-up on → asked:', asks().length, `"${asks()[0].slice(0, 90)}…"`, '| header:', await line());
+        check(asks().length === 1 && /switched auto pick-up on/.test(asks()[0]) && /Start the QA pipeline/.test(asks()[0]) && !acted().length, 'the switch did more, or less, than ask the session once');
         check(await pressed() === 'false' && /asking My loop/.test(await line()), 'the switch claims more than the session does');
         // b3 the session starts its watcher: the switch follows by itself, and Test Lab starts no run of its own
         setJob({ fan: [{ label: `node ${process.env.TEST_LAB_PIPELINE_NAME}.mjs watch` }] });
-        await until(async () => await pressed() === 'true', 8000, 'auto-run on'); await js(`window.lab.studio.poll(${JSON.stringify(pid)})`); await wait(1500);
+        await until(async () => await pressed() === 'true', 8000, 'auto pick-up on'); await js(`window.lab.studio.poll(${JSON.stringify(pid)})`); await wait(1500);
         const st = await status(); const q = st.tickets.find((t) => t.key === 'SHOP-160');
         log('b3 its watcher runs → header:', await line(), '| Test Lab\'s own runs:', st.active ? st.active.key : 'none', '| queued SHOP-160:', q?.state);
         check(!st.active && (!q || !q.runs.length) && !st.tickets.some((t) => t.state === 'running'), 'Test Lab ran a ticket beside the coordinator');
@@ -186,19 +212,28 @@ module.exports = (win, app) => {
         fs.writeFileSync(cur, JSON.stringify({ run: 'pipe-151', ticket: 'SHOP-150', subtask: 'SHOP-151', stage: '2', claimedAt: new Date().toISOString() }));
         try { await until(async () => /SHOP-150.*SHOP-151 in progress/.test(await row()), 20000, 'the loop\'s ticket on the open Loop page'); await shot('loop-in-progress'); log('b4 Loop page, lane 2:', await row()); } finally { fs.rmSync(cur, { force: true }); }
         // b5 off: asked once more; stopped: refused in words, nothing started
-        await flip(); await until(() => asks().length === 2, 8000, 'the second ask'); check(/switched auto-run off/.test(asks()[1]) && !acted().length, 'off was not asked');
+        await flip(); await until(() => asks().length === 2, 8000, 'the second ask'); check(/switched auto pick-up off/.test(asks()[1]) && !acted().length, 'off was not asked');
         setJob({ fan: [], state: 'stopped' }); await until(async () => await pressed() === 'false' && (await health()).status === 'down', 8000, 'off');
         await flip(); await wait(1200);
         const err = await js("document.querySelector('#studio .g.fail')?.innerText ?? ''");
         log('b5 off asked; then stopped and switched on →', err);
         check(/My loop is stopped/.test(err) && asks().length === 2 && !acted().length, 'a stopped attached session was started or asked');
-        // b6 Test Lab's own session instead: a new one, its own, and the same switch drives it
+        // b6 Test Lab's own session instead: a new one, its own. It runs no ticket watcher: the switch is now Test Lab's
+        // own auto pick-up (asked about the first time), and it neither restarts the coordinator nor asks it anything
         const own = await js('window.lab.coordinatorOwn()'); await until(() => note().job !== J, 8000, 'its own session');
         check(own.ok && note().owned === true && bgs().length === 1 && bgs()[0].argv.includes('--name') && !bgs()[0].argv.includes('--resume'), `Test Lab did not start its own session: ${own.error ?? ''}`);
-        await until(async () => (await health()).status === 'ready', 8000, 'its own ready'); await js('loadStatus().then(renderStudio)');
-        await flip(); await until(async () => await pressed() === 'true' && /mode: watching/.test(bgs().at(-1).argv.at(-1)), 15000, 'its own watching');
+        await until(async () => (await health()).status === 'ready', 8000, 'its own ready'); await js('loadStatus().then(renderStudio)'); await wait(400);
+        await flip(); await until(() => js("!!document.querySelector('#overlay .dialog input[name=ap-post]')"), 8000, 'the auto pick-up confirm');
+        const asked = await js("document.querySelector('#overlay .dialog h3').textContent");
+        await js("document.querySelector('#overlay [data-dlg=yes]').click()");
+        await until(async () => await pressed() === 'true', 8000, 'auto pick-up on');
+        await wait(2500);
+        const st6 = await status(); const head6 = await line();
+        const w6 = await js('window.lab.coordinatorWatcher(true)'); check(!w6.ok && /Auto pick-up is on: Test Lab already tests the tickets itself/.test(w6.error) && !bgs().some((c) => /mode: watching/.test(c.argv.at(-1))), `the coordinator's watcher went on beside auto pick-up: ${JSON.stringify(w6)}`);
         const back = await js(`window.lab.coordinatorAttach(${JSON.stringify(J)})`);
-        log('b6 own session:', note().name, '| switch →', bgs().at(-1).argv.at(-1).split('\n')[0], '| attach the other while it runs →', back.ok ? 'ATTACHED' : back.error);
+        log('b6 own session:', note().name, '| switch asked:', asked, '| header:', head6, '| coordinator starts:', bgs().length, '| asks:', asks().length, '| runner:', st6.auto ? 'the coordinator' : 'Test Lab', '| attach the other while it runs →', back.ok ? 'ATTACHED' : back.error);
+        check(/^Switch auto pick-up on for /.test(asked) && st6.on === true && !st6.auto && bgs().length === 1 && !/mode: watching/.test(bgs().at(-1).argv.at(-1)) && asks().length === 2 && /Auto pick-up on/.test(head6) && !/QA Loop/.test(head6), 'the switch still drives the own coordinator instead of Test Lab\'s own runner');
+        await flip(); await until(async () => await pressed() === 'false', 8000, 'auto pick-up off again');
         check(!back.ok && /still running/.test(back.error) && JSON.parse(fs.readFileSync(f, 'utf8')).state === 'stopped', 'two loops could run at once');
       } else if (which === 'stopped') {
         await wait(3500);
@@ -357,7 +392,7 @@ module.exports = (win, app) => {
         check(asked.length === 1, `the coordinator's ask notified ${asked.length} times`);
         await js('closeChat()'); await js('openStudio()'); await wait(300); asked[0].emit('click');
         await until(() => js(`chat.open && (() => { const c = document.querySelector('#chat'); const r = c?.getBoundingClientRect(); return !!r && r.width > 0 && c.contains(document.elementFromPoint(r.left + r.width / 2, r.top + 20)); })()`), 6000, 'the console opened from the notification, on top');
-        // p5 with the project's auto-run on, a stopped coordinator still reads stopped (its own state, not the project's)
+        // p5 with the project's auto pick-up on, a stopped coordinator still reads stopped (its own state, not the project's)
         await until(async () => (await health()).own?.status === 'ready', 8000, 'the coordinator ready');
         await js('(async () => { await openChat(); document.querySelector("#chat [aria-label=\'Stop coordinator\']").click(); })()');
         await until(() => js("!!document.querySelector('#overlay .dialog [data-dlg=yes]')"), 4000, 'the stop confirmation');

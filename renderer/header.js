@@ -1,4 +1,4 @@
-/* The header: the wordmark, the project switcher, Projects / Loop, one status line for the whole window, the auto-run
+/* The header: the wordmark, the project switcher, Projects / Loop, one status line for the whole window, the auto pick-up
    switch (the only global switch), the coordinator pill, the shortcuts popover (?) and Settings (⚙, a toggle). */
 'use strict';
 
@@ -21,7 +21,7 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('click', (e) => { const pop = document.getElementById('help-pop'); if (!pop.hidden && !e.target.closest?.('#help-pop, #help')) toggleHelp(false); });
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-// The status line: auto-run, what needs you, what is ready, running and paused, and when Jira was last asked (a click
+// The status line: auto pick-up, what needs you, what is ready, running and paused, and when Jira was last asked (a click
 // there asks now). "needs you" leads to the first ticket that needs you.
 // The coordinator's problem (Claude Code wants an OK for the coordinator's folder, or it could not start): never only
 // inside the closed console. Health is read at startup whether or not the console was ever opened.
@@ -35,11 +35,11 @@ async function openCoordinatorAsk() {
   if (typeof canAllow === 'function' && canAllow(chat.health)) { chat.allow = { busy: false, error: null }; renderAllow(); return; }
   await openChat();
 }
-// Who auto-run is, in one sentence: the coordinator session, or Test Lab's own runner
+// Who auto pick-up is, in one sentence: the coordinator session, or Test Lab's own runner
 function autoLine(st) {
-  const a = st?.auto; if (!a) return 'Test Lab tests the tickets of the pickup query itself, one at a time.';
+  const a = st?.auto; if (!a) return 'Test Lab tests every ticket that matches the project\'s filter, one at a time, each in a Claude Code session of its own.';
   if (a.note) return a.note;
-  return st.on ? `${a.name} watches Jira and tests the tickets, in its own session.` : `${a.name} picks up no ticket. Switch auto-run on to have it watch Jira.`;
+  return st.on ? `${a.name} watches Jira and tests the tickets, in its own session.` : `${a.name} picks up no ticket. Switch auto pick-up on to have it watch Jira.`;
 }
 function renderStatus() {
   const el = document.getElementById('status'); if (!el || typeof studio === 'undefined') return;
@@ -47,11 +47,11 @@ function renderStatus() {
   const sw = document.getElementById('autorun');
   const co = coordStatusHtml();
   if (!p || !st) { const html = [co, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); sw.hidden = true; fitStatus(el, html, html.replace(/>[^<]*<\/button>/, '>Coordinator needs your OK…</button>')); renderSwitcher(); return; }
-  sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on); sw.title = `Auto-run: ${autoLine(st)}`;
+  sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on); sw.title = `Auto pick-up: ${autoLine(st)}`;
   const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
   const need = n('needs-you'); const ready = n('awaiting-approval'); const running = n('running', 'posting'); const paused = n('paused');
   const line = (short) => {
-    const parts = [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto-run ${st.on ? 'on' : 'off'}</b>${!short && st.auto ? `<span class="dim" id="auto-by" title="${esc(autoLine(st))}">${esc(st.auto.pending ? `asking ${st.auto.name}…` : `(${st.auto.name})`)}</span>` : ''}`];
+    const parts = [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto pick-up ${st.on ? 'on' : 'off'}</b>${!short && st.auto ? `<span class="dim" id="auto-by" title="${esc(autoLine(st))}">${esc(st.auto.pending ? `asking ${st.auto.name}…` : `(${st.auto.name})`)}</span>` : ''}`];
     if (co) parts.push(short ? co.replace(/>[^<]*<\/button>$/, `>${coordProblem()?.kind === 'trust' ? 'Coordinator needs your OK…' : 'Coordinator could not start…'}</button>`) : co);
     if (need) parts.push(`<a data-act="needs" class="need">${need === 1 ? '1 needs you' : `${need} need you`}</a>`);
     if (ready) parts.push(`<span${short ? ' title="ready to post"' : ''}>${ready} ${short ? 'ready' : 'ready to post'}</span>`);
@@ -64,7 +64,7 @@ function renderStatus() {
   renderSwitcher();
 }
 // The status line fits the header: in full, else in short words; if even that does not fit beside the controls, it
-// takes its own row under them (never clipped, never under the auto-run switch).
+// takes its own row under them (never clipped, never under the auto pick-up switch).
 function jiraShort(st) { return `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : 'Jira: click to check now')}">Jira${st.lastError ? ' !' : ''}</button>`; }
 function fitStatus(el, full, short) {
   const top = document.getElementById('top'); const set = (html) => { if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; } };

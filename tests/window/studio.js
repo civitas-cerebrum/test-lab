@@ -133,12 +133,12 @@ module.exports = (win, app, getProduct = () => null) => {
       { const will = await js(`document.querySelector('#studio [data-runrow] .will')?.innerText.replace(/\\s+/g, ' ').trim()`); log('2 will test:', will);
         if (!/^Will test: latest build · staging/.test(will ?? '')) throw new Error(`the ticket does not say what it will test: ${will}`); }
       await controls(['Run'], 'on a queued ticket');
-      // 3 the header: the wordmark, one status line, auto-run as the only global switch, ? and ⚙; no footer
+      // 3 the header: the wordmark, one status line, auto pick-up as the only global switch, ? and ⚙; no footer
       {
         const h = JSON.parse(await js(`(() => { const b = document.querySelector('#top .brand'); const lab = b?.querySelector('.lab'); const probe = (v) => { const d = document.createElement('span'); d.style.color = v; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; }; return JSON.stringify({ role: b?.getAttribute('role'), label: b?.getAttribute('aria-label'), text: b?.textContent.trim(), lab: lab?.textContent, labAccent: lab && getComputedStyle(lab).color === probe('var(--accent)'), testText: b && getComputedStyle(b).color === probe('var(--text)'), status: document.querySelectorAll('#top #status').length, statusText: document.querySelector('#top #status')?.textContent.replace(/\\s+/g, ' ').trim(), switches: [...document.querySelectorAll('#top [aria-pressed]')].map((x) => x.id), keys: !!document.querySelector('#keys'), help: document.querySelector('#top [aria-label="Shortcuts"]')?.title, gear: document.querySelector('#top [aria-label="Settings"]')?.getAttribute('aria-expanded') }); })()`));
         log('3 header:', JSON.stringify(h));
         if (h.role !== 'img' || h.label !== 'Test Lab' || h.text !== 'TESTLAB' || h.lab !== 'LAB' || !h.labAccent || !h.testText) throw new Error(`the wordmark is not TEST + LAB in the accent: ${JSON.stringify(h)}`);
-        if (h.status !== 1 || !/^● ?Auto-run off\b/.test(h.statusText) || !/Jira (just now|\d|not checked|not reachable)/.test(h.statusText)) throw new Error(`the header has no single status line: ${JSON.stringify(h)}`);
+        if (h.status !== 1 || !/^● ?Auto pick-up off\b/.test(h.statusText) || !/Jira (just now|\d|not checked|not reachable)/.test(h.statusText)) throw new Error(`the header has no single status line: ${JSON.stringify(h)}`);
         if (h.switches.join() !== 'autorun' || h.keys || !h.help || h.gear !== 'false') throw new Error(`the header's switches, help or settings are not as designed: ${JSON.stringify(h)}`);
         await selects('in the header and the board');
         // nothing paints over the header: along its lower edge every point belongs to #top
@@ -752,7 +752,7 @@ module.exports = (win, app, getProduct = () => null) => {
         await until(`!!document.querySelector('#overlay [data-dlg=stop]')`); await click('#overlay [data-dlg=stop]');
         await until(`studio.status.tickets.find((t) => t.key === '${a}').state === 'stopped'`); await wait(200);
         // the header at 1480 and 1100px with a busy status line (needs you, ready, running, paused) and the coordinator pill:
-        // nothing clipped, nothing under the auto-run switch, the switcher names the project once and stays compact
+        // nothing clipped, nothing under the auto pick-up switch, the switcher names the project once and stays compact
         { const fit = {};
           await js(`(() => { window.__st = studio.status; window.__hh = chat.health; window.__rh = refreshHealth; refreshHealth = async () => {}; const states = ['needs-you', 'awaiting-approval', 'running', 'paused']; studio.status = { ...studio.status, lastPoll: new Date().toISOString(), tickets: studio.status.tickets.map((t, i) => ({ ...t, state: states[i % 4] })) }; chat.health = { ...(chat.health ?? {}), coordinator: { name: 'QA Loop', job: 'abc12345' }, status: 'ready', own: { status: 'ready', mode: 'ready', label: 'ready' }, problem: null }; renderStatus(); renderPill(); })()`);
           const [w0, h0] = win.getContentSize();
@@ -769,7 +769,7 @@ module.exports = (win, app, getProduct = () => null) => {
           win.setContentSize(w0, h0); await wait(300);
           await js(`(() => { refreshHealth = window.__rh; studio.status = window.__st; chat.health = window.__hh; renderStatus(); renderPill(); })()`);
           log('4c header fit:', JSON.stringify(fit));
-          const bad = Object.entries(fit).filter(([, f]) => !f.seen || f.over || f.clipped.length || f.under || f.sw > 200 || /·/.test(f.label) || !/Auto-run/.test(f.text) || !/need/.test(f.text));
+          const bad = Object.entries(fit).filter(([, f]) => !f.seen || f.over || f.clipped.length || f.under || f.sw > 200 || /·/.test(f.label) || !/Auto pick-up/.test(f.text) || !/need/.test(f.text));
           if (bad.length) throw new Error(`the header does not fit: ${JSON.stringify(bad)}`); }
         // a11y: real Tab presses from the top of the page: every stop is on screen (nothing hidden behind Projects), the
         // header is reached first and left to right, and each stop shows a ring (the search box too)
@@ -836,9 +836,46 @@ module.exports = (win, app, getProduct = () => null) => {
         await js(`(async () => { for (const k of ${JSON.stringify([a, b])}) await window.lab.studio.requeue(studio.pid, k); await loadStatus(); renderStudio(); })()`);
         log('2 stopped the running one and the paused one; both queued again for the loop');
       }
-      await click('[data-s=toggle]'); await until(`studio.status.on && !!studio.status.active`);
+      // 13a auto pick-up, switched on for the first time in a project: Test Lab says what it will do and what it uses,
+      // and asks how results are posted, preselected from the project's posting setting. "Not now" switches nothing on
+      // and saves nothing, whatever was picked; the setting changes only with "Switch on"; the second time nothing is asked
+      {
+        const posting = () => js(`window.lab.studio.state().then((d) => d.projects.find((x) => x.id === studio.pid).workflow.posting)`);
+        const dialog = () => js(`JSON.stringify((() => { const d = document.querySelector('#overlay .dialog'); return d ? { h: d.querySelector('h3').textContent, text: d.innerText.replace(/\\s+/g, ' '), radios: [...d.querySelectorAll('input[name=ap-post]')].map((i) => [i.value, i.closest('label').innerText.trim(), i.checked]), buttons: [...d.querySelectorAll('[data-dlg]')].map((b) => b.textContent) } : null; })())`).then(JSON.parse);
+        const sw = await js(`JSON.stringify({ label: document.querySelector('#autorun').innerText.trim(), title: document.querySelector('#autorun').title, line: document.querySelector('#status b').textContent })`);
+        if (sw !== JSON.stringify({ label: 'auto pick-up', title: "Auto pick-up: Test Lab tests every ticket that matches the project's filter, one at a time, each in a Claude Code session of its own.", line: 'Auto pick-up off' })) throw new Error(`the switch is not named and explained as auto pick-up: ${sw}`);
+        const before = await posting(); const queued = await js(`studio.status.tickets.filter((t) => t.state === 'queued').length`);
+        await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
+        const d1 = await dialog(); await shot('13a-auto-pickup-confirm');
+        { const tiny = await small('#overlay'); if (tiny.length) throw new Error(`controls under 28px in the auto pick-up confirm: ${tiny.join(', ')}`); }
+        await js(`document.querySelector('#overlay input[name=ap-post][value=auto]').click()`); await click('#overlay [data-dlg=no]'); await wait(400);
+        const afterNo = { on: await js(`studio.status.on`), posting: await posting(), asked: await js(`localStorage.getItem('autoPickupAsked:' + studio.pid)`) };
+        await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
+        const d2 = await dialog();
+        await click('#overlay [data-dlg=yes]'); await until(`studio.status.on && !!studio.status.active`);
+        const afterYes = { posting: await posting(), asked: await js(`localStorage.getItem('autoPickupAsked:' + studio.pid)`) };
+        log('13a auto pick-up, first time:', JSON.stringify({ d1, afterNo, afterYes }));
+        if (before !== 'confirm' || d1.h !== 'Switch auto pick-up on for SHOP?' || !new RegExp(`${queued === 1 ? '1 ticket is' : `${queued} tickets are`} queued now`).test(d1.text) || !/Jira is checked every \d+ minutes? for more/.test(d1.text) || !/Every run uses your Claude plan or API key/.test(d1.text) || !/each in a Claude Code session of its own/.test(d1.text)) throw new Error(`the confirm does not say what will happen: ${JSON.stringify(d1)}`);
+        if (JSON.stringify(d1.radios) !== JSON.stringify([['auto', 'Post results to Jira automatically (comment, bugs, status move)', false], ['confirm', 'Hold each draft for my approval', true]]) || d1.buttons.join('|') !== 'Not now|Switch on') throw new Error(`the posting choice is not offered as designed, preselected from the setting: ${JSON.stringify(d1)}`);
+        if (JSON.stringify(afterNo) !== JSON.stringify({ on: false, posting: 'confirm', asked: null })) throw new Error(`"Not now" switched something on or saved the choice: ${JSON.stringify(afterNo)}`);
+        if (JSON.stringify(d2.radios.map((x) => x[2])) !== '[false,true]' || JSON.stringify(afterYes) !== JSON.stringify({ posting: 'confirm', asked: '1' })) throw new Error(`a choice from a cancelled dialog was kept, or "Switch on" changed a setting that was not chosen: ${JSON.stringify({ d2, afterYes })}`);
+      }
       log('13 loop on picks up by itself:', await js(`studio.status.active.key + ' | ' + document.querySelector('#status').innerText.replace(/\\n/g, ' ').slice(0, 70)`));
       await click('[data-s=toggle]'); await wait(300);
+      {
+        // the second time nothing is asked; and a choice made in the dialog is saved by "Switch on" (asked again here by
+        // forgetting that it was asked), then put back
+        await click('[data-s=toggle]'); await wait(400);
+        const second = await js(`JSON.stringify({ dialog: !!document.querySelector('#overlay .dialog'), on: studio.status.on })`);
+        await click('[data-s=toggle]'); await wait(300);
+        await js(`localStorage.removeItem('autoPickupAsked:' + studio.pid)`);
+        await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
+        await js(`document.querySelector('#overlay input[name=ap-post][value=auto]').click()`); await click('#overlay [data-dlg=yes]'); await until(`studio.status.on`);
+        const saved = await js(`window.lab.studio.state().then((d) => d.projects.find((x) => x.id === studio.pid).workflow.posting)`);
+        await js(`(async () => { await window.lab.studio.on(studio.pid, false); await window.lab.studio.savePosting({ pid: studio.pid, posting: 'confirm' }); await loadStudio(); await loadStatus(); renderStudio(); })()`); await wait(300);
+        log('13a second time:', second, '| "Post automatically" chosen and switched on → posting:', saved);
+        if (second !== JSON.stringify({ dialog: false, on: true }) || saved !== 'auto') throw new Error(`the second switch-on asks again, or the chosen posting was not saved with "Switch on": ${second} ${saved}`);
+      }
       // 13 the Loop's lanes are named after the project's test environment (staging here); "trunk" shows nowhere
       {
         const lanes = await js(`(async () => { await window.lab.refresh(); await new Promise((r) => setTimeout(r, 800)); state.model = await window.lab.model(); return JSON.stringify(state.model.lanes.filter((l) => ['2', '3-trunk'].includes(l.id)).map((l) => [l.name, l.hint])); })()`);

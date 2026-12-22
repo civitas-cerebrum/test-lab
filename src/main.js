@@ -187,8 +187,8 @@ function productHealth() {
 async function watchHealth() {
   let list = null;
   try { list = await loop.listSessions(findBin('claude', process.env.TEST_LAB_CLAUDE_BIN)); if (list) running = new Map(list.map((x) => [x.id, x])); } catch { /* keep the last answer */ }
-  writeHolds();
-  takeProposals();
+  writeHolds(); writeSessions();
+  takeProposals(); takeRunRequests();
   tellAuto();
   ensureCoordinator(list).catch(() => {});
   let h; try { h = loopStatus(); } catch { return; }
@@ -309,11 +309,15 @@ async function ensureNow({ check = true } = {}) {
 // The ticket watcher switch. A running coordinator is stopped and continued in its own conversation with the other
 // mode's prompt (Claude Code has no way to hand a running session a prompt). One that is not running only has the
 // choice stored; it gets it when it next starts.
-// The coordinator auto-run stands for in a project, or null when Test Lab's own runner tests its tickets.
+// The coordinator auto pick-up stands for in a project, or null when Test Lab's own runner tests its tickets.
 const setAsked = (v) => { asked = v; try { prefs.set({ asked: v }); } catch { /* kept in memory */ } };
 let asked = null; // { job, on, at }: what an attached session was last asked to do with its watcher
 let coSeen = { at: 0, c: null }; // read at most once a second: every run event asks
 function coordinatorNow() { if (Date.now() - coSeen.at > 1000) { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } coSeen = { at: Date.now(), c }; } return coSeen.c; }
+// Test Lab's own coordinator with its older ticket watcher on (Settings → Coordinator): it claims tickets itself, so
+// auto pick-up and that watcher are never on together.
+function ownWatcherOn() { const pr = prefs?.read(); if (!pr?.watcher) return false; const c = coordinatorNow(); return c ? c.owned !== false : !!pr.keepRunning; }
+const autoPickupOn = () => { try { return (product?.projects.all().projects ?? []).some((p) => product.pipeline.status(p.id).on); } catch { return false; } };
 function autoRunnerFor(project) {
   if (!prefs || !project?.repo) return null;
   const c = coordinatorNow(); const ws = loopWorkspace();
@@ -361,7 +365,7 @@ async function attachSession(job) {
   if (cur && cur.owned !== false && list.some((x) => x.id === cur.job)) return { ok: false, error: `${cur.name ?? 'The coordinator'}, which Test Lab started, is still running. Stop it in the console first: two loops would claim the same tickets.` };
   remember({ job: pick.job, name: pick.name }, { owned: false });
   afterSwitch();
-  return { ok: true, note: `Attached to ${pick.name}. It keeps its own instructions; auto-run now shows and asks for its ticket watcher.` };
+  return { ok: true, note: `Attached to ${pick.name}. It keeps its own instructions; auto pick-up now shows and asks for its ticket watcher.` };
 }
 // Test Lab's own session instead of the attached one. The attached one is not stopped for it: the person does that.
 async function startOwn() {
@@ -382,7 +386,8 @@ async function switchWatcher(on) {
   const list = await loop.listSessions(claudeBin());
   if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so the watcher was not switched.' };
   if (c && c.owned === false) return askAttached(c, want, list);
-  // Test Lab's own session, stopped, and auto-run asked for: start it now, with the watcher
+  if (want && autoPickupOn()) return { ok: false, error: 'Auto pick-up is on: Test Lab already tests the tickets itself, each in a session of its own. Switch auto pick-up off first if the coordinator should watch Jira instead; with both on, two runners would pick up the same tickets.' };
+  // Test Lab's own session, stopped, and auto pick-up asked for: start it now, with the watcher
   if (want && c && !list.some((x) => x.id === c.job)) {
     prefs.set({ watcher: true, stoppedByUser: false });
     const r = await startCoordinator(c);
@@ -419,6 +424,32 @@ function proposeFor(key, input) {
   for (const p of product.projects.all().projects ?? []) if (product.pipeline.status(p.id).tickets.some((t) => t.key === key)) return product.pipeline.propose(p.id, key, input);
   return { ok: false, error: `${key} is not a ticket of a Test Lab project on this computer, so it has no approval queue.` };
 }
+// Test Lab's QA loop for the coordinator (src/coordinator.js): where every ticket and session stands, each event worth
+// telling the owner, and the runs the coordinator asks for. Written only where a coordinator has a folder.
+function writeSessions() {
+  const dir = coordDir(); if (!dir || !product || !fs.existsSync(dir)) return;
+  try { coord.writeSessions(path.join(dir, 'sessions.json'), (product.projects.all().projects ?? []).map((p) => ({ name: p.name, posting: p.workflow?.posting, status: product.pipeline.status(p.id), sessions: product.pipeline.sessions(p.id) }))); } catch { /* next tick */ }
+}
+function tellCoordinator(ev) {
+  const key = ev?.target?.key; const dir = coordDir(); if (!key || !dir || !fs.existsSync(dir)) return;
+  try { coord.addEvent(dir, { kind: ev.kind, ticket: key, project: product?.projects.get(ev.target.pid)?.name ?? null, title: ev.title, text: ev.body }); writeSessions(); } catch { /* the notification still shows */ }
+}
+// run: a ticket in the queue starts now when its project is free, else it waits its turn; rerun: also one already tested
+async function runFor(key, action) {
+  const P = product?.pipeline; if (!P) return { ok: false, error: 'Test Lab is still starting.' };
+  const all = product.projects.all().projects ?? [];
+  let p = all.find((x) => P.status(x.id).tickets.some((t) => t.key === key));
+  if (!p) { const a = product.projects.active(); if (!a) return { ok: false, error: 'No Test Lab project is set up on this computer.' }; const r = await P.enqueue(a.id, key); if (!r.ok) return { ok: false, error: `${key} is not a ticket of a Test Lab project here, and it could not be added to ${a.name}: ${r.error ?? 'Jira did not return it'}` }; p = a; }
+  const t = () => P.status(p.id).tickets.find((x) => x.key === key);
+  if (['running', 'needs-you', 'posting'].includes(t()?.state)) return { ok: true, message: `${key} is already being tested in ${p.name} (${t().state}).` };
+  if (t()?.state !== 'queued') { if (action !== 'rerun') return { ok: false, error: `${key} was already tested in ${p.name} (${t()?.state}). Ask for "rerun" to test it again.` }; if (!P.requeue(p.id, key).ok) return { ok: false, error: `${key} cannot be queued right now.` }; }
+  const why = product.whyNot?.(); if (why) return { ok: false, error: why };
+  if (P.status(p.id).active) return { ok: true, queued: true, message: `${key} is queued in ${p.name}; it starts when ${P.status(p.id).active.key} has finished.` };
+  const r = await P.run(p.id, key, { again: action === 'rerun' });
+  return r.ok ? { ok: true, started: true, message: `${key} is being tested in ${p.name}, in a session of its own. Its events follow.` } : { ok: false, error: r.error ?? 'The run did not start.' };
+}
+let takingRuns = false;
+async function takeRunRequests() { const d = coordDir(); if (!d || takingRuns) return; takingRuns = true; try { await coord.takeRunRequests(path.join(d, 'run-requests'), runFor); } catch { /* next tick */ } finally { takingRuns = false; } }
 function takeProposals() { const d = coordDir(); if (d) { try { coord.takeProposals(path.join(d, 'proposals'), proposeFor); } catch { /* next tick */ } } }
 
 // Only files under the roots the model reads are ever served or opened, and never a secrets file.
@@ -571,7 +602,7 @@ app.whenReady().then(() => {
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
-  product = setupProduct({ app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => notifier.event(ev), heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => refresh(true) });
+  product = setupProduct({ app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => { tellCoordinator(ev); notifier.event(ev); }, heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, ownWatcher: ownWatcherOn, send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => refresh(true) });
   protocol.handle('lab', handle);
   jira = createJira({
     cacheFile: path.join(app.getPath('userData'), 'jira-titles.json'),

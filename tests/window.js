@@ -82,7 +82,7 @@ function electronBin() {
   //   coordinator          nothing remembered: one is started in ready mode (the shared data folder: studio made a project)
   //   coordinator-continue a stopped coordinator is remembered: it is continued, no new one is started
   //   coordinator-stopped  the person stopped it: nothing is started
-  //   coordinator-attached the person attaches a loop they started: auto-run asks and shows it, Test Lab never restarts it
+  //   coordinator-attached the person attaches a loop they started: auto pick-up asks and shows it, Test Lab never restarts it
   //   coordinator-adopted  the person's own stopped loop, found but not started by Test Lab: never continued
   const coHome = (name, stoppedJob) => {
     const home = path.join(T, `home-${name}`); fs.mkdirSync(path.join(home, '.claude', 'jobs'), { recursive: true });

@@ -28,7 +28,7 @@ async function checkClaudeKey(key) {
 }
 
 // notifyEvent: Test Lab's notifier (src/notify.js); without one, a plain notification as before
-function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsHome = () => require('node:os').homedir(), onProjectsChanged = () => {}, heldElsewhere = () => null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null }) {
+function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsHome = () => require('node:os').homedir(), onProjectsChanged = () => {}, heldElsewhere = () => null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null, ownWatcher = null }) {
   const data = app.getPath('userData');
   const dev = !app.isPackaged;
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
@@ -175,9 +175,12 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-status', P((pid) => ({ ok: true, ...pipeline.status(pid) })));
   ipcMain.handle('studio-poll', P((pid) => pipeline.poll(pid)));
   ipcMain.handle('studio-on', P((pid, on) => {
-    // one switch: where the coordinator works this project's tickets, auto-run is that session's ticket watcher
+    // one switch: where the coordinator works this project's tickets, auto pick-up is that session's ticket watcher
     if (setAutoRunner && pipeline.auto(pid)) { pipeline.setOn(pid, false); return setAutoRunner(!!on); }
-    if (on && !canRun()) return { ok: false, error: whyNot() }; return pipeline.setOn(pid, !!on); }));
+    if (on && !canRun()) return { ok: false, error: whyNot() };
+    // Test Lab's own coordinator with its older ticket watcher on would pick up the same tickets as this runner
+    if (on && ownWatcher?.()) return { ok: false, error: 'The coordinator\'s own ticket watcher is on (Settings, Coordinator). Switch it off first: with both on, two runners would pick up the same tickets.' };
+    return pipeline.setOn(pid, !!on); }));
   ipcMain.handle('studio-run', P((pid, key, opts) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.run(pid, String(key), { again: opts?.again === true }); }));
   ipcMain.handle('studio-stop', P((pid, key) => pipeline.stop(pid, key == null ? null : String(key))));
   ipcMain.handle('studio-pause', P((pid) => pipeline.pause(pid)));
@@ -210,7 +213,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
 
   // for the session terminals (src/main.js): the live job behind a key, the program to attach with, the project's mask
   const sessionFor = (k) => { const r = runKey(k); const a = r ? pipeline.attachable(r.pid, r.runId) : null; return a ? { ...a, pid: r.pid, runId: r.runId, bin: sessionBin(), mask: pipeline.maskFor(r.pid) } : null; };
-  return { projects, pipeline, jiraFor, sessionFor, allSessions, close: () => pipeline.close() };
+  return { projects, pipeline, jiraFor, sessionFor, allSessions, whyNot: () => (canRun() ? null : whyNot()), close: () => pipeline.close() };
 }
 
 module.exports = { setupProduct, tokenName };

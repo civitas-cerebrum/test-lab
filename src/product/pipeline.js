@@ -272,7 +272,7 @@ function createPipeline({ dir, projects, vault, sessions, pluginDir = () => null
     const id = `${slot.runId}:${sha(text)}`;
     slot.waiting = { id, text, since: now() };
     if (!slot.talk) update(slot.pid, (st) => { const t = st.tickets[slot.key]; if (t && (t.state === 'running' || t.state === 'needs-you')) { t.state = 'needs-you'; t.waiting = { text, since: slot.waiting.since, runId: slot.runId }; } });
-    emit(slot, { at: now(), kind: 'note', agent: null, text: `Waiting for you: ${text}` });
+    emit(slot, { at: now(), kind: 'note', agent: null, text: `Needs you: ${text}` });
     notify({ kind: 'needs-you', id, target: { screen: 'session', pid: slot.pid, key: slot.key, runId: slot.runId }, delayMs, still: () => slot.waiting?.id === id && !slot.done, title: `${slot.key} is waiting for you`, body: `${text} Open its session to answer.` });
     if (slot.talk) onChange(slot.pid);
   }
@@ -768,7 +768,7 @@ function createPipeline({ dir, projects, vault, sessions, pluginDir = () => null
     return { ok: true, url, movedTo: moved, note, writes };
   }
 
-  // autoRunner(project): the coordinator session auto-run stands for in this project, or null (this runner does it)
+  // autoRunner(project): the coordinator session auto pick-up stands for in this project, or null (this runner does it)
   const autoOf = (project) => { try { return project ? autoRunner(project) || null : null; } catch { return null; } };
   function tick() {
     for (const p of projects.all().projects) {

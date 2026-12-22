@@ -40,7 +40,7 @@ function coordinatorPrompt({ mode = READY, resume = false, cwd, checkout = null,
   const dir = path.dirname(heldFile);
   const modeText = mode === WATCHING
     ? `MODE: WATCHING. ${resume ? 'resume the QA pipeline' : 'start the QA pipeline'}: run this project's ticket watcher (its QA pipeline or Jira QA loop, as its CLAUDE.md and skills describe) and work the tickets it hands you, one at a time. Between tickets you stay available to the owner in the console.`
-    : `MODE: READY. Do not start the ticket watcher, and do not poll, pick, claim or work Jira tickets on your own.${resume ? ' If this conversation holds a ticket stage you had already claimed, finish that stage, then claim nothing new.' : ''} Say in one or two lines that you are ready and what you can do, then wait for the owner. The owner turns the ticket watcher on with the switch in Test Lab, or by asking you in the console; only then start it ("start the QA pipeline", the way this project's CLAUDE.md and skills describe).`;
+    : `MODE: READY. Do not start the ticket watcher, and do not poll, pick, claim or work Jira tickets on your own.${resume ? ' If this conversation holds a ticket stage you had already claimed, finish that stage, then claim nothing new.' : ''} Say in one or two lines that you are ready and what you can do, then wait for the owner. Tickets are picked up by Test Lab itself, not by you: its "auto pick-up" switch makes Test Lab test every ticket that matches a project's filter, each in a Claude Code session of its own (see "Test Lab's QA loop" below). Start this project's own ticket watcher only when the owner asks you for it in the console.`;
   return [
     `Test Lab · persistent QA coordinator · mode: ${mode}${resume ? ' (continued)' : ''}`,
     '',
@@ -59,6 +59,13 @@ function coordinatorPrompt({ mode = READY, resume = false, cwd, checkout = null,
     "- Improve the local workflow conventions: the project's CLAUDE.md, its skills and its conventions documents. Make such a change only through the project's own change process (for example payment-regression's factory-change skill: brief, implement, review, verify), propose it and get the owner's yes before you land it.",
     '- Pull requests: open one only after the change was tested live, only where the owner asks for it or their conventions allow it, and never merge one.',
     '- Test Lab itself: install a tested Test Lab update into the copy the owner runs only when the owner says go. Never quit or restart Test Lab while one of its project runs is in progress (the held tickets file below lists them). You are a separate background session, so you keep running when Test Lab restarts, and Test Lab finds you again instead of starting another coordinator.',
+    '',
+    "Test Lab's QA loop (you drive it for the owner, and you are where they ask how the testing is going):",
+    `- Where things stand: read ${path.join(dir, 'sessions.json')}. For every project it says whether auto pick-up is on, whether results are posted by themselves or wait for the owner's approval, and each ticket's state, verdict and what its session needs. Answer "how is it going" from that file, read at that moment.`,
+    `- What just happened: run \`node ${path.join(dir, 'wait-events.js')} <after> <seconds>\` in the background (after: the number of the last event you saw, 0 the first time). It ends when Test Lab records an event (a run needs the owner, a draft is ready for approval, a run did not finish, results were posted) and prints it. Tell the owner in one line, then wait again from that number. When it prints a timeout, wait again.`,
+    `- To have a ticket tested: write ${path.join(dir, 'run-requests')}/<TICKET>-<anything>.json with {"ticket":"SHOP-101","action":"run"} ("rerun" for a ticket that was already tested). Test Lab starts the run in a session of its own, or queues it behind the one that is running, and writes the outcome next to it as <same name>.result.json. Do not test a Test Lab project's ticket yourself unless the owner asks you to.`,
+    "- A run that needs the owner is answered by the owner, in Test Lab's Sessions page (that session's own terminal). Never attach to, message, stop or resume a run's session, and never answer for the owner. Say which ticket needs them and what it asks.",
+    "- The auto pick-up switch and each project's posting setting are the owner's, in Test Lab. You cannot change them and must not try to: when the owner wants one changed, tell them where it is (the header switch; Settings, Posting).",
     '',
     'Rules:',
     "- Never write to Jira or GitHub yourself: no comments, status moves, defects, attachments or pull-request comments. Draft what should be posted and show it to the owner. It is posted only through the approval flow: a Test Lab project run's draft waits in Test Lab's approval box, and the QA pipeline's drafts wait for the owner's yes while its posting mode is confirm. Never switch posting to automatic.",
@@ -119,7 +126,7 @@ function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = f
   return twice({ action: 'start', why: 'none running' });
 }
 
-// Who auto-run is for one project: the coordinator session, when it is the one that works this project's tickets, or
+// Who auto pick-up is for one project: the coordinator session, when it is the one that works this project's tickets, or
 // null: Test Lab's own runner. Never both, so the switch, the coordinator and the queue cannot disagree. Pure.
 //   pipeline    the project's checkout has the QA pipeline the coordinator's ticket watcher runs
 //   serves      the project's checkout is the coordinator's (a loop without the pipeline's files, once it watches)
@@ -133,6 +140,9 @@ const ASK_MS = 5 * 60e3;
 function autoRunner({ pipeline, serves = pipeline, coordinator, up = false, prefs, asked = null, seeWatcher = true, now = Date.now() }) {
   const watching = !!coordinator && up && !!coordinator.watching;
   const own = !coordinator || coordinator.owned !== false;
+  // Test Lab's own coordinator runs no ticket watcher: auto pick-up is Test Lab's own runner, which tests each ticket
+  // in a session of its own. Only a session the person attached (started outside Test Lab) stands for the switch.
+  if (own) return null;
   if (!pipeline && !(serves && (watching || (coordinator && own && prefs?.watcher)))) return null;
   if (!coordinator) return prefs?.keepRunning && !prefs.stoppedByUser ? { by: 'coordinator', name: NAME, job: null, owned: true, up: false, on: !!prefs.watcher, pending: null, note: prefs.watcher ? 'It watches Jira once it has started.' : null } : null;
   const who = coordinator.name ?? 'The coordinator';
@@ -149,8 +159,8 @@ function autoRunner({ pipeline, serves = pipeline, coordinator, up = false, pref
 }
 // What an attached session is told when the owner uses the switch. It keeps its own instructions; Test Lab adds none.
 const askWatcher = (on) => (on
-  ? 'Test Lab: the owner switched auto-run on in Test Lab, for this session. Start the QA pipeline: run this project\'s ticket watcher and work the tickets it hands you, under the instructions and posting rules you already have. If it is already running, leave it as it is.'
-  : 'Test Lab: the owner switched auto-run off in Test Lab, for this session. Finish the ticket stage you hold, if any, then stop the ticket watcher and claim nothing new until the owner switches it on again. Everything else stays as it is.');
+  ? 'Test Lab: the owner switched auto pick-up on in Test Lab, for this session. Start the QA pipeline: run this project\'s ticket watcher and work the tickets it hands you, under the instructions and posting rules you already have. If it is already running, leave it as it is.'
+  : 'Test Lab: the owner switched auto pick-up off in Test Lab, for this session. Finish the ticket stage you hold, if any, then stop the ticket watcher and claim nothing new until the owner switches it on again. Everything else stays as it is.');
 // Start, pressed for a stopped session that was started outside Test Lab: its own conversation goes on, without Test Lab's prompt.
 const continueOwnArgs = (stopped) => ['--bg', '--resume', stopped.sessionId, 'The owner continued this session from Test Lab. Your task, instructions and rules are unchanged: carry on where you stopped.'];
 
@@ -283,7 +293,69 @@ function prepareCoordDir(cwd, { legacy = null } = {}) {
     };
     try { move(legacy, dir); fs.writeFileSync(path.join(legacy, 'MOVED.txt'), `Moved to ${dir} on ${new Date().toISOString()}.\n`); } catch { /* next time */ }
   }
+  // the script the coordinator waits with (rewritten when Test Lab's copy changed)
+  try { const f = path.join(dir, 'wait-events.js'); if (!fs.existsSync(f) || fs.readFileSync(f, 'utf8') !== WAIT_EVENTS) fs.writeFileSync(f, WAIT_EVENTS); } catch { /* next time */ }
   return dir;
+}
+
+// ── Test Lab's QA loop, as the coordinator sees and drives it ──
+// Files in the same folder as the holds. Test Lab writes sessions.json (every project: whether auto pick-up is on,
+// its tickets and each run's session) and events/<n>-<kind>-<TICKET>.json (one per thing worth telling the owner);
+// the coordinator waits for events with wait-events.js and asks for a run with run-requests/<TICKET>-<name>.json.
+// It never touches a run's session itself, and nothing here posts to Jira.
+const WAIT_EVENTS = `#!/usr/bin/env node
+// Written by Test Lab. Waits until Test Lab records something new about a ticket's run, prints it and ends.
+// Use: node wait-events.js [after] [seconds]
+//   after    the number of the last event you have seen (0: everything kept)
+//   seconds  how long to wait before giving up (default 1500); then it prints {"timeout":true}
+const fs = require('fs'); const path = require('path');
+const dir = path.join(__dirname, 'events'); const after = Number(process.argv[2]) || 0; const until = Date.now() + (Number(process.argv[3]) || 1500) * 1000;
+const read = () => { let names = []; try { names = fs.readdirSync(dir); } catch (e) { /* none yet */ } return names.map((n) => [Number((/^(\\d+)-/.exec(n) || [])[1]), n]).filter(([k]) => k > after).sort((a, b) => a[0] - b[0]); };
+(function look() {
+  const got = read();
+  if (got.length) { for (const [, n] of got) { try { console.log(JSON.stringify(JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')))); } catch (e) { /* half written: the next call has it */ } } return; }
+  if (Date.now() > until) { console.log(JSON.stringify({ timeout: true, after })); return; }
+  setTimeout(look, 2000);
+})();
+`;
+const writeIfChanged = (file, text) => { try { if (fs.readFileSync(file, 'utf8') === text) return false; } catch { /* not there */ } fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.tmp`; fs.writeFileSync(tmp, text); fs.renameSync(tmp, file); return true; };
+// projects: [{ name, posting, status (pipeline.status), sessions (pipeline.sessions) }]. No secrets, no session ids:
+// the coordinator reads states, it does not reach into a session.
+function sessionsBody(projects) {
+  return { note: 'Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.', projects: projects.map(({ name, posting, status, sessions = [] }) => ({
+    project: name, autoPickup: !!status.on, posting: posting === 'auto' ? 'posts by itself' : 'waits for the owner\'s approval', checkedJiraAt: status.polledAt ?? null,
+    tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null,
+      session: s ? { state: s.state, needs: s.waiting ?? null, startedAt: s.startedAt, estimatedCostUsd: s.cost ?? null } : null }; }),
+  })) };
+}
+const writeSessions = (file, projects) => writeIfChanged(file, JSON.stringify(sessionsBody(projects), null, 1));
+// One event, numbered so the coordinator can ask for "everything after n". The newest 200 are kept.
+function addEvent(dir, { kind, ticket = null, project = null, title = '', text = '' }) {
+  const ev = path.join(dir, 'events'); fs.mkdirSync(ev, { recursive: true });
+  const had = fs.readdirSync(ev).map((n) => [Number(/^(\d+)-/.exec(n)?.[1]), n]).filter(([k]) => Number.isFinite(k)).sort((a, b) => a[0] - b[0]);
+  const n = (had.at(-1)?.[0] ?? 0) + 1;
+  const safe = (v) => String(v ?? '').replace(/[^A-Za-z0-9-]/g, '').slice(0, 40) || 'x';
+  const file = path.join(ev, `${String(n).padStart(6, '0')}-${safe(kind)}-${safe(ticket ?? 'testlab')}.json`);
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify({ n, at: new Date().toISOString(), kind, ticket, project, title: String(title).slice(0, 300), text: String(text).slice(0, 1000) }, null, 1)); fs.renameSync(`${file}.tmp`, file);
+  for (const [, old] of had.slice(0, Math.max(0, had.length - 199))) { try { fs.rmSync(path.join(ev, old)); } catch { /* gone */ } }
+  return n;
+}
+// A run the coordinator asks for: {"ticket":"SHOP-101","action":"run"} (or "rerun" for a ticket already tested).
+// run(key, action) answers { ok, ... }; the answer is written next to the request, with a line in plain words.
+async function takeRunRequests(dir, run, max = 20) {
+  let names = []; try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json')).slice(0, max); } catch { return 0; }
+  for (const n of names) {
+    const file = path.join(dir, n); let out;
+    try {
+      if (fs.statSync(file).size > 8000) throw new Error('The request is over 8 kB.');
+      const input = JSON.parse(fs.readFileSync(file, 'utf8')); const key = String(input?.ticket ?? ''); const action = input?.action ?? 'run';
+      if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
+      if (action !== 'run' && action !== 'rerun') throw new Error('"action" must be "run" or "rerun".');
+      out = (await run(key, action)) ?? { ok: false, error: 'Not started' };
+    } catch (err) { out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; }
+    try { fs.writeFileSync(path.join(dir, n.replace(/\.json$/, '.result.json')), JSON.stringify({ at: new Date().toISOString(), ...out, message: out.ok ? out.message ?? 'Done.' : `Not started: ${out.error}` }, null, 2)); fs.mkdirSync(path.join(dir, 'done'), { recursive: true }); fs.renameSync(file, path.join(dir, 'done', n)); } catch { /* next tick */ }
+  }
+  return names.length;
 }
 
 // The owner allowed it in Test Lab's question: record in Claude Code's own config that it trusts this one folder, as
@@ -341,4 +413,4 @@ function explainStart({ folder = null, workspace = null, error = '' }) {
   return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
 }
 
-module.exports = { autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, proposalAnswer, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+module.exports = { autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, proposalAnswer, writeSessions, sessionsBody, addEvent, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };

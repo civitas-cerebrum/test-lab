@@ -394,7 +394,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(runs7.at(-1).resumedFrom, cut.id);
     assert.equal((await pB.resume(pid, 'SHOP-102')).ok, false, 'nothing to resume');
     console.log('13b Test Lab closed mid-run: the session went on and the same run finished; a session that ended without a verdict was continued in session', cut.sessionId, 'with no other option; a ticket with no run is refused');
-  { // 13p (window loop: a query saved while auto-run's poll was out) a poll that asked Jira with the old query does not
+  { // 13p (window loop: a query saved while auto pick-up's poll was out) a poll that asked Jira with the old query does not
     // land after the new query's poll: it asks again with the query the project has now
     const was = projects.get(pid); const issue = (key) => ({ key, summary: key, status: 'Ready for QA', type: 'Story', assignee: null });
     const slow = { search: async (jql) => { const bugsOnly = /issuetype in \("Bug"\)/.test(jql); if (!bugsOnly) await wait(300); return bugsOnly ? [issue('SHOP-104')] : [issue('SHOP-101'), issue('SHOP-104')]; } };
@@ -1127,7 +1127,9 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(args[args.indexOf('--name') + 1], 'QA Loop'); assert.equal(args[args.indexOf('--permission-mode') + 1], 'auto', 'the permission mode Test Lab has always started the loop in');
     const ready = args.at(-1);
     for (const re of [/mode: ready/, /Do not start the ticket watcher, and do not poll, pick, claim or work Jira tickets/, /Delegate/, /Run or target tests/, /Discuss issues/, /workflow conventions/, /factory-change/, /Never write to Jira or GitHub yourself/, /\/other\/repo/, /\/work\/checkout \(this session's folder\)/]) assert(re.test(ready), `ready prompt: ${re}`);
-    assert(!/relayed|ticket assistant|requests\//i.test(ready), 'no relay from a ticket assistant: there is none');
+    assert(!/relayed|ticket assistant|[\\/]requests[\\/]/i.test(ready), 'no relay from a ticket assistant: there is none');
+    // the coordinator drives Test Lab's QA loop through files, never through a run's session, and owns no switch
+    for (const re of [/Test Lab's QA loop/, /sessions\.json/, /wait-events\.js.* <after> <seconds>/, /run-requests.*\{"ticket":"SHOP-101","action":"run"\}/, /Never attach to, message, stop or resume a run's session/, /auto pick-up switch and each project's posting setting are the owner's/, /Tickets are picked up by Test Lab itself, not by you/]) assert(re.test(ready), `QA loop in the prompt: ${re}`);
     assert(ready.includes(held), 'the ready prompt names the file of tickets the project runs hold');
     const cont = coord.startArgs({ stopped, mode: 'ready', cwd: W, heldFile: held });
     assert.equal(cont[cont.indexOf('--resume') + 1], stopped.sessionId); assert(!cont.includes('--name') && !cont.includes('--permission-mode'), 'continued in its own session with its own options');
@@ -1166,19 +1168,21 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(n, 0, 'the queue skips tickets the coordinator holds');
     const tk = pipeH.status(pid).tickets.find((x) => x.key === queued[0]); assert.equal(tk.state, 'queued', 'a held ticket waits; it is not failed'); assert(/held by QA Loop/.test(tk.error));
     pipeH.setOn(pid, false); pipeH.close();
-    // 20b auto-run and the coordinator are one: where the coordinator works the project, this runner starts nothing
+    // 20b auto pick-up and the coordinator are one: where the coordinator works the project, this runner starts nothing
     {
       const A = (o) => coord.autoRunner({ pipeline: true, prefs: { keepRunning: true, watcher: false, stoppedByUser: false }, ...o });
       const mine = { job: 'a1', name: 'My loop', owned: false }; const own = { job: 'b2', name: 'QA Loop', owned: true };
       assert.equal(A({ coordinator: null, pipeline: false }), null, 'no pipeline in the checkout: the built-in runner');
-      assert.equal(A({ coordinator: own, up: true, pipeline: false, serves: true }), null, 'a coordinator in ready mode does not take auto-run from a project without a pipeline');
-      assert.equal(A({ coordinator: { ...mine, watching: true }, up: true, pipeline: false, serves: true }).on, true, 'a loop that watches this checkout is the auto-run, pipeline files or not');
+      assert.equal(A({ coordinator: own, up: true, pipeline: false, serves: true }), null, 'a coordinator in ready mode does not take auto pick-up from a project without a pipeline');
+      assert.equal(A({ coordinator: { ...mine, watching: true }, up: true, pipeline: false, serves: true }).on, true, 'a loop that watches this checkout is the auto pick-up, pipeline files or not');
       assert.equal(A({ coordinator: null, prefs: { keepRunning: false } }), null, 'no coordinator and none kept: the built-in runner');
-      assert.equal(A({ coordinator: { ...mine, watching: true }, up: true }).on, true, 'an attached loop that watches: auto-run is on');
+      assert.equal(A({ coordinator: { ...mine, watching: true }, up: true }).on, true, 'an attached loop that watches: auto pick-up is on');
       assert.equal(A({ coordinator: { ...mine, watching: true }, up: false }).on, false, 'stopped: off, whatever its last record says');
       assert.equal(A({ coordinator: mine, up: true, prefs: { keepRunning: true, watcher: true } }).on, false, 'Test Lab\'s own choice says nothing about an attached loop');
-      assert.equal(A({ coordinator: own, up: true, prefs: { keepRunning: true, watcher: true } }).on, true, 'Test Lab\'s own session follows the choice');
-      assert.equal(A({ coordinator: own, up: false, prefs: { keepRunning: true, watcher: true } }).on, false, 'Test Lab\'s own session, stopped, tests nothing: not shown as on');
+      // Test Lab's own coordinator never stands for the switch: auto pick-up is Test Lab's own runner, whatever an older
+      // choice for a watcher says, running or not, pipeline files in the checkout or not
+      for (const o of [{ up: true, prefs: { keepRunning: true, watcher: true } }, { up: false, prefs: { keepRunning: true, watcher: true } }, { up: true, serves: true, coordinator: { ...own, watching: true } }, { up: true }]) assert.equal(A({ coordinator: own, ...o }), null, `the own coordinator took the switch: ${JSON.stringify(o)}`);
+      assert.equal(A({ coordinator: null, prefs: { keepRunning: true, watcher: true } }), null, 'nor a coordinator Test Lab is about to start');
       { const blind = (o) => A({ coordinator: mine, seeWatcher: false, ...o }); assert.equal(blind({ up: true }).on, false); assert.equal(blind({ up: true, asked: { job: 'a1', on: true, at: 1 } }).on, true, 'a watcher Test Lab cannot see: what was last asked'); assert(/cannot see/.test(blind({ up: true }).note)); assert.equal(blind({ up: false, asked: { job: 'a1', on: true, at: 1 } }).on, false); }
       { // a session first seen by its name while its start was still returning is still marked as Test Lab's own
         const { rememberIn, remember } = require('../src/coordination.js'); const mf = path.join(home, 'own-note.json'); rememberIn(mf);
@@ -1220,6 +1224,40 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.deepEqual(proposed, [['SHOP-101', 'Total drops the fee', undefined]], 'one proposal per ticket file, the ticket key passed apart');
     assert.equal(JSON.parse(fs.readFileSync(path.join(PD, 'SHOP-101-a.result.json'), 'utf8')).ok, true); assert.equal(JSON.parse(fs.readFileSync(path.join(PD, 'bad.result.json'), 'utf8')).ok, false);
     assert(fs.existsSync(path.join(PD, 'done', 'SHOP-101-a.json')) && !fs.existsSync(path.join(PD, 'SHOP-101-a.json')), 'a proposal is taken once');
+    // 20h the QA loop as the coordinator sees and drives it: sessions.json says where every ticket stands (no session
+    // ids, no secrets), each event is a numbered file the waiting script prints once, and a run request is answered in words
+    {
+      const cd2 = coord.prepareCoordDir(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-loop-')));
+      assert.equal(fs.readFileSync(path.join(cd2, 'wait-events.js'), 'utf8'), coord.WAIT_EVENTS, 'the waiting script is put beside the files');
+      const stat = { on: true, polledAt: '2026-12-01T10:00:00Z', tickets: [{ key: 'SHOP-101', summary: 'Checkout', state: 'needs-you', stageName: 'Test' }, { key: 'SHOP-102', summary: 'Badge', state: 'awaiting-approval', stageName: 'Test', draft: { verdict: 'fail' } }] };
+      const sess = [{ key: 'SHOP-101', state: 'needs-you', waiting: 'Approve Bash: npx playwright test', startedAt: '2026-12-01T10:01:00Z', cost: 1.5, id: 'run:p:SHOP-101-x', sessionId: 'not-for-the-file' }];
+      const body = coord.sessionsBody([{ name: 'Shop', posting: 'confirm', status: stat, sessions: sess }]);
+      assert.deepEqual(body.projects[0].tickets[0], { ticket: 'SHOP-101', summary: 'Checkout', state: 'needs-you', stage: 'Test', verdict: null, error: null, session: { state: 'needs-you', needs: 'Approve Bash: npx playwright test', startedAt: '2026-12-01T10:01:00Z', estimatedCostUsd: 1.5 } });
+      assert.equal(body.projects[0].autoPickup, true); assert.equal(body.projects[0].posting, 'waits for the owner\'s approval'); assert.equal(body.projects[0].tickets[1].verdict, 'fail'); assert.equal(body.projects[0].tickets[1].session, null);
+      assert(!/not-for-the-file|run:p:/.test(JSON.stringify(body)), 'no session id reaches the coordinator');
+      const sf = path.join(cd2, 'sessions.json');
+      assert.equal(coord.writeSessions(sf, [{ name: 'Shop', posting: 'auto', status: stat, sessions: sess }]), true); assert.equal(coord.writeSessions(sf, [{ name: 'Shop', posting: 'auto', status: stat, sessions: sess }]), false, 'written only when it changed');
+      assert.equal(JSON.parse(fs.readFileSync(sf, 'utf8')).projects[0].posting, 'posts by itself');
+      const waitFor = (after, secs = 1) => require('node:child_process').execFileSync(process.execPath, [path.join(cd2, 'wait-events.js'), String(after), String(secs)], { encoding: 'utf8' }).trim().split('\n').map((l) => JSON.parse(l));
+      assert.deepEqual(waitFor(0), [{ timeout: true, after: 0 }], 'nothing yet: it says so after the wait');
+      assert.equal(coord.addEvent(cd2, { kind: 'needs-you', ticket: 'SHOP-101', project: 'Shop', title: 'SHOP-101 needs you', text: 'Approve Bash' }), 1);
+      assert.equal(coord.addEvent(cd2, { kind: 'approval', ticket: 'SHOP-102/../x', project: 'Shop', title: 't', text: 'x'.repeat(5000) }), 2);
+      assert.deepEqual(fs.readdirSync(path.join(cd2, 'events')).sort(), ['000001-needs-you-SHOP-101.json', '000002-approval-SHOP-102x.json'], 'a name is made of safe characters only');
+      const all = waitFor(0); assert.deepEqual(all.map((e) => [e.n, e.kind, e.ticket.slice(0, 8)]), [[1, 'needs-you', 'SHOP-101'], [2, 'approval', 'SHOP-102']]); assert.equal(all[1].text.length, 1000);
+      assert.deepEqual(waitFor(1).map((e) => e.n), [2], 'only what came after the number given'); assert.deepEqual(waitFor(2), [{ timeout: true, after: 2 }]);
+      for (let i = 0; i < 205; i += 1) coord.addEvent(cd2, { kind: 'posted', ticket: 'SHOP-103' });
+      { const names = fs.readdirSync(path.join(cd2, 'events')).sort(); assert.equal(names.length, 200, 'the newest 200 are kept'); assert.equal(names.at(-1), '000207-posted-SHOP-103.json'); }
+      const RD = path.join(cd2, 'run-requests'); fs.mkdirSync(RD, { recursive: true });
+      fs.writeFileSync(path.join(RD, 'SHOP-101-a.json'), JSON.stringify({ ticket: 'SHOP-101', action: 'run' })); fs.writeFileSync(path.join(RD, 'SHOP-102-b.json'), JSON.stringify({ ticket: 'SHOP-102', action: 'rerun' }));
+      fs.writeFileSync(path.join(RD, 'bad-key.json'), JSON.stringify({ ticket: '../etc', action: 'run' })); fs.writeFileSync(path.join(RD, 'bad-action.json'), JSON.stringify({ ticket: 'SHOP-104', action: 'post' })); fs.writeFileSync(path.join(RD, 'not-json.json'), '{');
+      const asked = []; assert.equal(await coord.takeRunRequests(RD, async (key, action) => { asked.push([key, action]); return key === 'SHOP-101' ? { ok: true, started: true, message: 'SHOP-101 is being tested.' } : { ok: false, error: 'It is running already.' }; }), 5);
+      assert.deepEqual(asked.sort(), [['SHOP-101', 'run'], ['SHOP-102', 'rerun']], 'only a ticket key with run or rerun reaches Test Lab');
+      const res = (n) => JSON.parse(fs.readFileSync(path.join(RD, `${n}.result.json`), 'utf8'));
+      assert.deepEqual([res('SHOP-101-a').ok, res('SHOP-101-a').message], [true, 'SHOP-101 is being tested.']); assert.equal(res('SHOP-102-b').message, 'Not started: It is running already.');
+      assert(/must be a ticket key/.test(res('bad-key').error) && /"run" or "rerun"/.test(res('bad-action').error) && res('not-json').ok === false);
+      assert(fs.existsSync(path.join(RD, 'done', 'SHOP-101-a.json')) && !fs.existsSync(path.join(RD, 'SHOP-101-a.json')) && (await coord.takeRunRequests(RD, () => { throw new Error('taken twice'); })) === 0, 'a request is taken once');
+      console.log('20h the QA loop for the coordinator: sessions.json (states, no session ids), numbered events printed once by wait-events.js (newest 200 kept), run requests answered in words and taken once');
+    }
     console.log('20g a start needs Claude Code to trust its workspace: read from its record; files exchanged in <workspace>/.testlab; trust recorded only on Allow, for that folder, with a backup');
     { const c = require(`${APP}/src/coordinator.js`); const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-trust-')); const cfg = path.join(dir, 'claude.json');
       // a folder as Claude Code keys its record: as is, and on Windows resolved with forward slashes (C:/w/repo)
