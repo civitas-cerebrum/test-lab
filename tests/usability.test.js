@@ -6,7 +6,7 @@ const { createProjects, patched } = require(`${APP}/src/product/projects.js`);
 const { createPipeline } = require(`${APP}/src/product/pipeline.js`);
 const { createFakeEngine } = require(`${APP}/src/product/engine.js`);
 const { createJiraClient } = require(`${APP}/src/product/jira.js`);
-const { discoverRepo } = require(`${APP}/src/product/discover.js`);
+const { discoverRepo, folderOf } = require(`${APP}/src/product/discover.js`);
 const { setupProduct } = require(`${APP}/src/product/index.js`);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = fn(); if (v) return v; await wait(40); } throw new Error(`timed out: ${fn}`); };
@@ -97,5 +97,23 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(tk(p6, 'SHOP-104').resumable, true); projects.save(patched(projects.get(P), { agent: { budgetUsd: 30 } }));
     assert((await p6.resume(P, 'SHOP-104')).ok); assert.equal(starts[1].budgetUsd, 30); assert.equal(starts[1].resume, 's-1'); p6.close();
     console.log('u6 a test account reaches the run without its password in the text; a run stopped by the limit continues with the raised one'); }
+  // 7 what an agent writes into its verdict file: a password in it is masked in the file that stays on disk, also when it is
+  // written differently inside JSON, and when the file is no JSON at all
+  { const pw = 'pw"fix\\ture-7'; const kept = { [`account:${P}:ADMIN`]: pw }; const files = [];
+    const engine = (body) => ({ start: (o) => { const f = /write the verdict file at: (.+)/.exec(o.prompt)[1].trim(); files.push(f); fs.writeFileSync(f, body); return { done: Promise.resolve({ ok: true }), send() {}, answer() {}, stop() {}, pause() {} }; } });
+    const run = async (name, key, body) => { const x = createPipeline({ dir: path.join(T, name), projects, vault: { get: (k) => kept[k] ?? null, has: (k) => k in kept }, engine: engine(body), jiraFor: () => client, onChange: () => {} }); await x.poll(P); const r = await x.run(P, key); assert(r.ok, r.error); await until(() => ['awaiting-approval', 'failed'].includes(tk(x, key).state)); const t = tk(x, key); x.close(); return t; };
+    const t = await run('state7', 'SHOP-104', JSON.stringify({ verdict: 'pass', summary: 'Works.', comment: `Signed in with ${pw}.` }));
+    const disk = fs.readFileSync(files[0], 'utf8'); assert.equal(t.state, 'awaiting-approval'); assert(!t.draft.text.includes(pw)); assert.equal(JSON.parse(disk).comment, 'Signed in with ••••••.'); assert.equal(JSON.parse(disk).verdict, 'pass');
+    await run('state7b', 'SHOP-104', `no json, ${pw}`); assert.equal(fs.readFileSync(files[1], 'utf8'), 'no json, ••••••');
+    const grep = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? grep(path.join(d, e.name)) : [path.join(d, e.name)])).filter((f) => { const x = fs.readFileSync(f, 'utf8'); return x.includes(pw) || x.includes(JSON.stringify(pw).slice(1, -1)); });
+    assert.deepEqual([...grep(path.join(T, 'state7')), ...grep(path.join(T, 'state7b'))], [], 'the password is in no file of the run');
+    console.log('u7 a password in an agent\'s verdict file is masked on disk too'); }
+  // 8 a folder as people type it, on every system
+  { const home = path.join(T, 'home'); fs.mkdirSync(path.join(home, 'work', 'shop'), { recursive: true });
+    assert.equal(folderOf(' ~/work/shop ', home), path.join(home, 'work', 'shop')); assert.equal(folderOf('~\\work\\shop', home), path.join(home, 'work', 'shop')); assert.equal(folderOf('~', home), home); assert.equal(folderOf('~other/x', home), '~other/x'); assert.equal(folderOf('  /a b/c ', home), '/a b/c');
+    const r = discoverRepo(' ~/work/shop ', home); assert.equal(r.ok, true); assert.equal(r.dir, path.join(home, 'work', 'shop'), 'the project keeps the real folder'); assert.equal(discoverRepo('   ').ok, false);
+    console.log('u8 the project folder may be typed with ~ and with spaces around it'); }
+  // 9 opening a ticket when there is no loop workspace is no error
+  { const { ticketDetail } = require(`${APP}/src/indexer.js`); assert.equal(ticketDetail({ error: 'No workspace configured', roots: [], items: [], tickets: {} }, 'SHOP-101'), null); console.log('u9 a ticket of a new project opens without an error in the log'); }
   jira.close(); console.log('all usability checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

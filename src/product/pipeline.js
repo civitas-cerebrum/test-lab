@@ -222,6 +222,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   for (const p of projects.all().projects) {
     const cut = [];
     update(p.id, (st) => { for (const t of Object.values(st.tickets)) if (t.state === 'running' || t.state === 'needs-you') { const waiting = t.closedWaiting ?? t.state === 'needs-you'; delete t.closedWaiting; t.state = 'interrupted'; t.error = waiting ? 'Test Lab was closed while this run was waiting for your answer.' : 'Test Lab was closed while this ran.'; cut.push(t); } });
+    for (const t of cut) if (t.runs?.length) maskVerdict(p, path.join(dir, p.id, 'out', String(t.runs.at(-1).id), 'verdict.json')); // written, but the app closed before it was read
     for (const t of cut) notify({ kind: 'unfinished', id: `${p.id}:${t.key}:${t.runs?.at(-1)?.id ?? 'run'}:interrupted`, target: { screen: 'ticket', pid: p.id, key: t.key }, title: `${t.key}: the run did not finish`, body: `${t.error} Open it to continue.` });
   }
 
@@ -300,11 +301,25 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     return jira.attach(on, out[0].path);
   }
 
+  // The verdict file stays on disk with its run: a password the agent wrote into it is masked there as well, not only in
+  // what Test Lab shows and posts. A link in its place is left alone: nothing outside the run's folder is written.
+  function maskVerdict(project, file, v = null) {
+    try {
+      if (!project || !fs.lstatSync(file).isFile()) return;
+      const mask = masker(secretsOf(project)); const raw = fs.readFileSync(file, 'utf8');
+      let got = v; if (!got) try { got = JSON.parse(raw); } catch { got = null; }
+      // by value first: a quote or a backslash in a password is written differently inside JSON
+      const clean = got && JSON.stringify(maskDeep(mask, got)) !== JSON.stringify(got) ? mask(JSON.stringify(maskDeep(mask, got), null, 2)) : mask(raw);
+      if (clean !== raw) fs.writeFileSync(file, clean);
+    } catch { /* no file, or it cannot be read: nothing to mask */ }
+  }
+
   function finishRun(pid, key, runId, outFile, cost, failure, paused = false) {
     let v = null;
     try { v = JSON.parse(fs.readFileSync(outFile, 'utf8')); } catch { v = null; }
     const valid = v && VERDICTS.includes(v.verdict) && typeof v.comment === 'string' && v.comment.trim();
     const project = projects.get(pid);
+    maskVerdict(project, outFile, v);
     update(pid, (st) => {
       const t = st.tickets[key]; if (!t) return;
       const run = t.runs.find((r) => r.id === runId); if (run) { run.endedAt = now(); run.cost = cost; run.verdict = valid ? v.verdict : null; if (valid && typeof v.build === 'string' && v.build.trim()) run.build = clip(v.build.trim(), 200); }
