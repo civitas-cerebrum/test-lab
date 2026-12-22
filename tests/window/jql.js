@@ -27,7 +27,7 @@ module.exports = (win, app) => {
       const own = 'project = "SHOP" AND status in ("Ready for QA") AND issuetype in ("Bug")';
       await fill(`[data-q="${pid}:jql"]`, own); await click('#sheet [data-sheet=q-test][data-k=jql]'); await until(`!sheet.qedit[studio.pid].tests.jql.busy`);
       log('2 own query test:', (await js(`JSON.stringify(sheet.qedit[studio.pid].tests.jql)`)).slice(0, 160));
-      await click('#sheet [data-sheet=q-add]'); await wait(150); await fill(`[data-q="${pid}:f0:name"]`, 'Epics'); await fill(`[data-q="${pid}:f0:jql"]`, 'project = "SHOP" AND issuetype in ("Epic")');
+      await click('#sheet [data-sheet=q-add]'); await wait(150); await fill(`[data-q="${pid}:f0:name"]`, 'Epics'); await fill(`[data-q="${pid}:f0:jql"]`, 'project = "SHOP" AND issuetype in ("Epic")'); await js(`document.querySelector('[data-q="${pid}:f0:jql"]').dispatchEvent(new Event('change', { bubbles: true }))`); await until(`sheet.projects.find((p) => p.id === studio.pid).filters?.length === 1`); // saved once it is complete
       await click('#sheet [data-sheet=q-test][data-k="0"]'); await until(`sheet.qedit[studio.pid].tests[0] && !sheet.qedit[studio.pid].tests[0].busy`);
       log('3 saved filter test:', await js(`JSON.stringify(sheet.qedit[studio.pid].tests[0])`)); await shot('11-query');
       await click('#sheet [data-sheet=q-save]'); await until(`sheet.qnote === 'saved'`);

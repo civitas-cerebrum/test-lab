@@ -5,15 +5,15 @@
 const sheet = { mode: null, data: null, step: 0, values: {}, target: null, note: null, busy: false, jiraTest: null };
 let ONBOARD_STEPS = ['welcome', 'machine', 'atlassian', 'accounts', 'services', 'finish'];
 
-async function openSettings() { Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, postNote: null, leaves: false }); loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); }
+async function openSettings() { Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, postNote: null, leaves: false, access: null, held: null, said: null, statuses: null }); loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); }
 // Settings is about the active project (the switcher picks it)
 const sheetProject = () => (sheet.projects ?? []).find((x) => x.id === (typeof studio !== 'undefined' ? studio.pid : null) ?? sheet.studio?.active) ?? (sheet.projects ?? []).find((x) => x.id === sheet.studio?.active) ?? sheet.projects?.[0] ?? null;
 function seedQueries() { sheet.qedit = {}; for (const p of sheet.projects ?? []) sheet.qedit[p.id] = { jql: p.workflow.jql ?? '', filters: (p.filters ?? []).map((f) => ({ ...f })), tests: {} }; }
-// the statuses a move after posting may go to, read from Jira (never-touch ones left out)
+// the project's statuses and issue types, read from Jira: what its moves, bugs and never-touch list choose from
 async function loadStatuses() {
   const p = sheetProject(); if (!p || sheet.statuses?.[p.id]) return;
   const r = await window.lab.studio.jiraDiscover({ site: p.jira.site, email: p.jira.email, projectKey: p.jira.projectKey }).catch(() => null);
-  (sheet.statuses ??= {})[p.id] = (r?.discovery?.statuses ?? r?.statuses ?? []).map((x) => x.name ?? x).filter((n) => n && !(p.practices?.moves?.never ?? []).includes(n));
+  (sheet.statuses ??= {})[p.id] = (r?.statuses ?? []).map((x) => x.name ?? x).filter(Boolean); (sheet.disc ??= {})[p.id] = r?.ok ? r : null;
   if (sheet.mode === 'settings') renderSheet();
 }
 async function loadAppInfo() { const st = await window.lab.studio.state(); sheet.projects = st.projects ?? []; sheet.studio = st; sheet.app = await window.lab.appInfo(); }
@@ -21,10 +21,10 @@ async function openOnboarding() { Object.assign(sheet, { mode: 'onboarding', ste
 function closeSheet() { sheet.mode = null; renderSheet(); }
 // Settings → App: the version, what runs use, and Achilles with its auto-update switch
 function appHtml() {
-  const a = sheet.studio?.achilles; const e = sheet.studio?.engine; const v = sheet.app?.version ?? '?';
+  const a = sheet.studio?.achilles; const v = sheet.app?.version ?? '?';
   return `<section class="sgroup" data-group="app"><h3>App</h3>
-    <div class="kvrow"><span class="dim">Version</span><span>Test Lab ${esc(v)}</span></div>
-    <div class="kvrow"><span class="dim">Runs use</span><span>${sheet.studio?.demo ? 'the demo engine' : e?.mode === 'api-key' ? 'an API key' : `Claude Code${e?.claude?.plan ? ` · ${esc(e.claude.plan)} plan` : ''}`}${sheet.studio?.canRun === false ? ' <span class="g warn">not ready</span>' : ''}</span></div>
+    <div class="kvrow"><span class="dim">Version</span><span>${esc(v)}</span></div>
+    ${engineHtml()}
     ${a ? `<div class="kvrow"><span class="dim">Achilles</span><span>${esc(a.version)}${a.needsApp ? ' <span class="g warn">a newer one needs a Test Lab update</span>' : ''}</span><button type="button" class="toggle ${a.auto ? 'on' : ''}" data-sheet="achilles-auto" aria-pressed="${a.auto ? 'true' : 'false'}" title="Achilles is checked for a newer release each time Test Lab starts"><span class="sw" aria-hidden="true"></span>auto-update</button></div>` : ''}${privacyHtml()}</section>`;
 }
 async function reloadSheet() { sheet.data = await window.lab.settings(sheet.target); sheet.target = sheet.data.target; ONBOARD_STEPS = ['welcome', ...sheet.data.groups.map((g) => g.id), 'finish']; renderSheet(); }
@@ -109,22 +109,23 @@ function jiraHtml() {
     <div class="s-q">${kv('Pickup query', `<textarea class="qjql" data-q="${esc(p.id)}:jql" rows="3" spellcheck="false" aria-label="Pickup query" placeholder="${esc(p.builtJql ?? 'empty: built from the setup')}">${esc(e.jql)}</textarea>
       ${e.jql.trim() && !/\bproject\s*(=|in\b)/i.test(e.jql) ? '<div class="g warn" style="width:auto">This query does not name a project. Every ticket it matches can be tested, commented on and moved.</div>' : ''}
       <div class="faint">Empty: the one built from the setup.</div>
-      <span class="frow2"><button class="btn" data-sheet="q-test" data-pid="${esc(p.id)}" data-k="jql">test the query</button>${test('jql')}</span>`)}
+      <span class="frow2"><button class="btn" data-sheet="q-test" data-pid="${esc(p.id)}" data-k="jql">test the query</button><button class="btn ${e.jql.trim() !== (p.workflow.jql ?? '').trim() ? 'primary' : ''}" data-sheet="q-save" data-pid="${esc(p.id)}" title="Saving checks Jira at once and changes which tickets are queued, so it waits for this button">save the query</button>${e.error ? `<span class="g fail" style="width:auto">${esc(e.error)}</span>` : sheet.qnote ? `<span class="dim" role="status">${esc(sheet.qnote)}</span>` : ''}${test('jql')}</span>`)}
     ${kv('Saved filters', `${e.filters.map((f, i) => `<span class="frow2"><input type="text" data-q="${esc(p.id)}:f${i}:name" value="${esc(f.name)}" placeholder="name" aria-label="Filter name" style="width:160px"><input type="text" data-q="${esc(p.id)}:f${i}:jql" value="${esc(f.jql)}" placeholder="JQL" aria-label="Filter query" spellcheck="false" style="flex:1"><button class="btn" data-sheet="q-test" data-pid="${esc(p.id)}" data-k="${i}">test</button><button class="btn" data-sheet="q-del" data-pid="${esc(p.id)}" data-i="${i}">remove</button>${test(i)}</span>`).join('')}
-      <div class="faint">Shown as chips beside "queue" and "sprint" above the ticket list.</div>
-      <span class="frow2"><button class="btn" data-sheet="q-add" data-pid="${esc(p.id)}">+ filter</button><span class="grow"></span>${e.error ? `<span class="g fail" style="width:auto">${esc(e.error)}</span>` : sheet.qnote ? `<span class="dim">${esc(sheet.qnote)}</span>` : ''}<button class="btn primary" data-sheet="q-save" data-pid="${esc(p.id)}">save the query and filters</button></span>`)}</div></section>`;
+      <div class="faint">Shown as chips beside "queue" and "sprint" above the ticket list. A filter is saved once it has a name and a query.</div>
+      <span class="frow2"><button class="btn" data-sheet="q-add" data-pid="${esc(p.id)}">+ filter</button>${said('filters')}</span>`)}</div></section>`;
 }
 function projectHtml() {
   const p = sheetProject(); if (!p) return '';
   const first = (p.environments ?? []).find((e) => e?.name)?.name || 'test env';
   const v = sheet.envEdit ?? p.testEnv ?? '';
-  const sts = sheet.statuses?.[p.id]; const cur = p.workflow.onPass ?? '';
-  const opts = [...new Set([...(sts ?? []), ...(cur ? [cur] : [])])];
   return `<section class="sgroup" data-group="project"><h3>Project</h3>
     ${kv('Project folder', `<code>${esc(p.repo ?? '')}</code>`)}
-    ${kv('<label for="sheet-env">Test environment name</label>', `<span class="frow2"><input id="sheet-env" type="text" data-sheet-env="${esc(p.id)}" value="${esc(v)}" placeholder="${esc(first)}" maxlength="40" spellcheck="false" style="width:220px"><button class="btn" data-sheet="save-env" data-pid="${esc(p.id)}">save</button>${sheet.envNote ? `<span class="dim">${esc(sheet.envNote)}</span>` : ''}</span>
+    ${kv('<label for="sheet-env">Test environment name</label>', `<span class="frow2"><input id="sheet-env" type="text" data-sheet-env="${esc(p.id)}" value="${esc(v)}" placeholder="${esc(first)}" maxlength="40" spellcheck="false" style="width:220px">${sheet.envNote ? `<span class="dim">${esc(sheet.envNote)}</span>` : ''}</span>
       <div class="faint">Where merged work is confirmed. Names the Loop's lanes ("Rework on ${esc(v.trim() || first)}"); empty: the first environment's name.</div>`)}
-    ${kv('<label for="sheet-move">After posting, move to</label>', `<span class="frow2"><span class="sel"><select id="sheet-move" data-sheet-move="${esc(p.id)}"><option value="" ${cur ? '' : 'selected'}>leave it where it is</option>${opts.map((n) => `<option value="${esc(n)}" ${n === cur ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>${icon('chevron')}</span>${sts ? '' : '<span class="faint">reading the statuses…</span>'}${sheet.moveNote ? `<span class="dim">${esc(sheet.moveNote)}</span>` : ''}</span>`)}</section>`;
+    ${kv('Check Jira every', `<span class="frow2">${sheetSel('wf.pollMinutes', withStored(POLL_EVERY, p.workflow.pollMinutes, (n) => `${n} minutes`), p.workflow.pollMinutes)}${said('wf.pollMinutes')}</span>`)}
+    <h4>Every run</h4>${projectRunHtml(p)}
+    <h4>Your team's rules</h4>${projectRulesHtml(p)}
+    ${accessHtml(p)}</section>`;
 }
 function postingHtml() {
   const p = sheetProject(); if (!p) return '';
@@ -214,6 +215,7 @@ function renderSheet() {
   // a redraw (Jira answering, a save) keeps what is being typed: unsaved field text, the focus and the caret
   const keyOf = (x) => x?.matches?.('input, textarea, select') ? (x.id ? `#${x.id}` : [...x.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join('')) : null;
   const kept = sheet.jira?.me ? [] : [...el.querySelectorAll('[data-sheet-jira-token]')].map((x) => [keyOf(x), x.value]);
+  kept.push(...[...el.querySelectorAll('[data-access$=":password"], [data-sheet-claude-key]')].map((x) => [keyOf(x), x.value]));
   const act = el.contains(document.activeElement) ? document.activeElement : null; const actKey = keyOf(act);
   const caret = act && typeof act.selectionStart === 'number' ? [act.selectionStart, act.selectionEnd] : null;
   el.innerHTML = `<div class="s-card"><div class="s-head">${head}<button class="x" data-sheet="close" aria-label="Close Settings">esc ✕</button></div><div class="s-body">${body}</div>${foot ? `<div class="s-foot">${foot}</div>` : ''}</div>`;
@@ -245,12 +247,13 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', async (e) => {
   if (e.target.matches?.('[data-sheet-target]')) { sheet.target = e.target.value; await reloadSheet(); }
-  const posting = e.target.dataset?.sheetPosting; const move = e.target.dataset?.sheetMove;
-  if (posting || move) {
+  const envName = e.target.matches?.('[data-sheet-env]'); if (envName) return saveEnvName(e.target);
+  const posting = e.target.dataset?.sheetPosting;
+  if (posting) {
     const p = sheetProject(); if (!p) return;
-    const r = await window.lab.studio.savePosting({ pid: p.id, ...(posting ? { posting } : { onPass: e.target.value }) });
+    const r = await window.lab.studio.savePosting({ pid: p.id, posting });
     if (r.ok) sheet.projects = (await window.lab.studio.state()).projects ?? [];
-    if (posting) sheet.postNote = r.ok ? null : r.error; else sheet.moveNote = r.ok ? 'saved' : r.error;
+    sheet.postNote = r.ok ? 'saved' : r.error;
     renderSheet(); if (typeof loadStudio === 'function') { await loadStudio(); renderStudio(); }
   }
 });
@@ -270,13 +273,6 @@ document.addEventListener('click', async (e) => {
   else if (act === 'run-setup') {
     const p = (sheet.projects ?? []).find((x) => x.id === b.dataset.pid); if (!p) return;
     await openSetup(p);
-  }
-  else if (act === 'save-env') {
-    const name = $('#sheet [data-sheet-env]')?.value ?? '';
-    const r = await window.lab.studio.saveTestEnv({ pid: b.dataset.pid, name });
-    sheet.envEdit = null; sheet.envNote = r.ok ? 'saved' : r.error;
-    if (r.ok) sheet.projects = (await window.lab.studio.state()).projects ?? [];
-    renderSheet();
   }
   else if (act === 'leaves') { sheet.leaves = !sheet.leaves; renderSheet(); }
   else if (act === 'achilles-auto') { const on = !sheet.studio?.achilles?.auto; await window.lab.studio.achillesAuto(on); if (on) await window.lab.studio.achillesCheck(); await loadAppInfo(); renderSheet(); }
@@ -301,20 +297,17 @@ document.addEventListener('click', async (e) => {
     sheet.qnote = null;
     if (act === 'q-edit') sheet.qedit[pid] = { jql: p.workflow.jql ?? '', filters: (p.filters ?? []).map((f) => ({ ...f })), tests: {} };
     else if (act === 'q-cancel') delete sheet.qedit[pid];
-    else if (act === 'q-add') e.filters.push({ name: '', jql: '' });
-    else if (act === 'q-del') { e.filters.splice(Number(b.dataset.i), 1); e.tests = {}; }
+    else if (act === 'q-add') return addFilterRow(pid);
+    else if (act === 'q-del') { e.filters.splice(Number(b.dataset.i), 1); e.tests = {}; return saveFilters(pid); }
     else if (act === 'q-test') {
       const k = b.dataset.k; const jql = k === 'jql' ? (e.jql.trim() || p.builtJql) : e.filters[Number(k)]?.jql;
       e.tests[k] = { busy: true }; renderSheet();
       e.tests[k] = await window.lab.studio.jqlTest({ site: p.jira.site, email: p.jira.email, jql });
     } else if (act === 'q-save') {
       const r = await window.lab.studio.saveQueries({ pid, jql: e.jql.trim(), filters: e.filters.filter((f) => f.name.trim() && f.jql.trim()) });
-      if (r.ok) { sheet.projects = (await window.lab.studio.state()).projects ?? []; seedQueries(); sheet.qnote = 'saved'; } else e.error = r.error;
+      e.error = r.ok ? null : r.error; if (r.ok) { sheet.projects = (await window.lab.studio.state()).projects ?? []; sheet.qnote = 'saved'; }
     }
     renderSheet();
-  } else if (act === 'edit-queries') {
-    closeSheet();
-    await openQueries(b.dataset.pid || null);
   } else if (act === 'fetch-titles') {
     b.textContent = 'asking Jira…';
     await window.lab.refreshJira();
@@ -325,6 +318,30 @@ document.addEventListener('click', async (e) => {
   }
 });
 
+async function saveEnvName(el) {
+  const r = await window.lab.studio.saveTestEnv({ pid: el.dataset.sheetEnv, name: el.value });
+  sheet.envEdit = null; sheet.envNote = r.ok ? 'saved' : r.error;
+  if (r.ok) sheet.projects = (await window.lab.studio.state()).projects ?? [];
+  renderSheet();
+}
+// A saved filter: a new row with the cursor in it (also from the ticket list's "+ filter"), saved when it is complete
+function addFilterRow(pid) {
+  const e = sheet.qedit?.[pid]; if (!e) return;
+  let i = e.filters.findIndex((f) => !f.name.trim() && !f.jql.trim()); if (i < 0) i = e.filters.push({ name: '', jql: '' }) - 1;
+  sheet.said = null; renderSheet(); const box = document.querySelector(`#sheet [data-q="${CSS.escape(pid)}:f${i}:name"]`); box?.scrollIntoView({ block: 'center' }); box?.focus();
+}
+async function saveFilters(pid) {
+  const e = sheet.qedit[pid]; const p = sheet.projects.find((x) => x.id === pid); const full = e.filters.filter((f) => f.name.trim() && f.jql.trim());
+  const same = JSON.stringify(full.map((f) => [f.name.trim(), f.jql.trim()])) === JSON.stringify((p.filters ?? []).map((f) => [f.name, f.jql]));
+  if (!same) {
+    const r = await window.lab.studio.saveQueries({ pid, jql: p.workflow.jql ?? '', filters: full });
+    if (r.ok) sheet.projects = (await window.lab.studio.state()).projects ?? [];
+    sheet.said = { filters: { ok: r.ok, text: r.ok ? 'saved' : `Not saved: ${r.error}` } };
+    if (r.ok) { await loadStudio(); if (!studio.builder) renderStudio(); }
+  }
+  renderSheet();
+}
+document.addEventListener('change', (ev) => { const m = /^([^:]+):f\d+:/.exec(ev.target.dataset?.q ?? ''); if (m && sheet.qedit?.[m[1]]) saveFilters(m[1]); });
 document.addEventListener('input', (ev) => {
   const k = ev.target.dataset?.q; if (!k || !sheet.qedit) return;
   const [pid, a, b] = k.split(':'); const e = sheet.qedit[pid]; if (!e) return;

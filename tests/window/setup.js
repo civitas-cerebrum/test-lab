@@ -23,11 +23,11 @@ module.exports = (win, app) => {
       // 1 Connect Jira: blocks until signed in; the project is chosen here
       await click('[data-s=next]'); await wait(200);
       const blocked = await js(`document.querySelector('.s-step .g.fail')?.textContent ?? ''`);
-      { const at = await on(); if (!/Connect to Jira/.test(blocked) || !/Connect Jira/.test(at)) throw new Error(`Connect Jira lets you on without signing in (now at: ${at})`); }
-      await fill('[data-b="jira.site"]', 'shop.atlassian.net'); await fill('[data-b="jira.email"]', 'qa@example.test'); await fill('[data-b="jira.token"]', 'stub-token'); await click('[data-s=jira-connect]'); await until(`!!studio.builder.jira.me`);
+      { const at = await on(); if (!/Enter your Jira site/.test(blocked) || !/Connect Jira/.test(at)) throw new Error(`Connect Jira lets you on without signing in (now at: ${at})`); }
+      await fill('[data-b="jira.site"]', 'shop.atlassian.net'); await fill('[data-b="jira.email"]', 'qa@example.test'); await fill('[data-b="jira.token"]', 'stub-token'); await click('[data-s=next]'); await until(`!!studio.builder.jira.me`);
       await fill('[data-b="projectKey"]', 'SHOP', 'change'); await click('[data-s=next]');
       log('s2 Connect Jira blocks until signed in:', blocked, '| then:', await on());
-      if (!/Connect to Jira/.test(blocked)) throw new Error('Connect Jira lets you on without signing in');
+      if (!/Enter your Jira site/.test(blocked)) throw new Error('Connect Jira lets you on without signing in');
       // 2 Pick status & project folder: the status Test Lab proposes is chosen; the folder is required; advanced holds the rest
       await until(`!!studio.builder.disc`); await wait(200);
       const pick = JSON.parse(await js(`JSON.stringify({ on: [...document.querySelectorAll('.s-step .s-status.on')].map((b) => b.textContent.trim()), adv: !!document.querySelector('.s-step details.s-adv'), advOpen: !!document.querySelector('.s-step details.s-adv[open]'), advFields: [...document.querySelectorAll('.s-step details.s-adv .s-field label, .s-step details.s-adv label')].map((l) => l.textContent.trim()).filter(Boolean) })`));
@@ -35,11 +35,7 @@ module.exports = (win, app) => {
       if (!/Choose the project folder/.test(noFolder ?? '')) throw new Error(`the pick step lets you on without the project folder (now at: ${await on()})`);
       await fill('[data-b="repo"]', `${process.env.T}/prod1/repo`, 'change'); await until(`!!studio.builder.repoInfo`); await wait(200);
       await shot('2-pick'); await js(`document.querySelector('.s-step details.s-adv').open = true`); await sweep('2');
-      // a pass move into a status the team never touches (proposed from Jira: Done) is refused here too
-      await fill('[data-b="wf.onPass"]', 'Done', 'change'); await wait(150); await click('[data-s=next]'); await wait(200);
-      const never = await js(`studio.note`); log('s3b a pass move into a never-touch status:', never);
-      if (!/never-touch/.test(never ?? '')) throw new Error(`the pick step lets a pass move into a never-touch status: ${never}`);
-      await fill('[data-b="wf.onPass"]', '', 'change'); await wait(150); await js(`document.querySelector('.s-step details.s-adv').open = false`);
+      await js(`document.querySelector('.s-step details.s-adv').open = false`);
       log('s3 pick: proposed status', JSON.stringify(pick.on), '| advanced (closed:', !pick.advOpen, '):', pick.advFields.join(', '), '| without a folder:', noFolder);
       if (JSON.stringify(pick.on) !== '["Ready for QA"]' || !pick.adv || pick.advOpen || !/Choose the project folder/.test(noFolder ?? '')) throw new Error(`the pick step does not propose the status, hide the rest under advanced, or require the folder: ${JSON.stringify({ pick, noFolder })}`);
       // advanced: automatic posting chosen there; Review then warns, and says what leaves this computer
@@ -48,6 +44,10 @@ module.exports = (win, app) => {
       await click('[data-s=next]'); await wait(300);
       const review = JSON.parse(await js(`JSON.stringify({ at: document.querySelector('.s-steps .on')?.textContent, leaves: document.querySelector('.s-step')?.innerText.replace(/\\s+/g, ' ').match(/What leaves this computer.{0,700}/)?.[0] ?? '', warn: [...document.querySelectorAll('.s-warn')].map((w) => w.innerText).join(' | ') })`));
       await shot('3-review-auto'); await sweep('3');
+      // a pass move into a status the team never touches (proposed from Jira: Done) is not offered, and refused if it is set
+      { const offered = await js(`[...document.querySelector('[data-b="wf.onPass"]').options].map((o) => o.value)`); await js(`studio.builder.wf.onPass = 'Done'; renderStudio()`); await click('[data-s=create]'); await wait(300);
+        const never = await js(`studio.builder ? (studio.builder.problems ?? []).filter((x) => document.querySelector('#studio').innerText.includes(x)).join(' ') : 'created'`); log('s3b a pass move into a never-touch status:', never, '| offered:', offered.join(', ')); await js(`(() => { studio.builder.wf.onPass = ''; studio.builder.problems = []; renderStudio(); })()`);
+        if (offered.includes('Done') || !/never-touch/.test(never ?? '')) throw new Error(`Review lets a pass move into a never-touch status: ${never}`); }
       log('s4 review:', review.at, '| leaves:', review.leaves.slice(0, 160), '| warning:', review.warn.slice(0, 140));
       if (!/Review/.test(review.at) || !/To Claude/.test(review.leaves) || !/To Jira/.test(review.leaves) || !/Stays here/.test(review.leaves) || !/Automatic posting is on/.test(review.warn) || !/Ask me every time/.test(review.warn)) throw new Error(`the review does not say what leaves, or does not warn about automatic posting: ${JSON.stringify(review)}`);
       await click('[data-s=back]'); await wait(200); await js(`document.querySelector('.s-step details.s-adv').open = true`); await fill('[data-b="wf.posting"]', 'confirm', 'change'); await click('[data-s=next]'); await wait(300);

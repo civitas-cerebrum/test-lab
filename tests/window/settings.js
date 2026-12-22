@@ -42,17 +42,17 @@ module.exports = (win, app) => {
       await js(`document.querySelector('[data-sheet=q-save]').click()`); await until(`/saved/i.test(document.querySelector('#sheet [data-group=jira]').innerText)`);
       const saved = await js(`(sheet.projects.find((p) => p.id === studio.pid) ?? {}).pickupJql ?? ''`); log('4 saved; the pickup query is:', saved); check(/issuetype = "Story"/.test(saved), `the query was not saved: ${saved}`);
       // 5 Project: the folder, the test environment name, and the move after posting (saved)
-      const proj = JSON.parse(await js(`JSON.stringify({ text: document.querySelector('#sheet [data-group=project]').innerText.replace(/\\s+/g, ' '), env: !!document.querySelector('#sheet [data-sheet-env]'), move: [...(document.querySelector('#sheet [data-sheet-move]')?.options ?? [])].map((o) => o.value) })`));
+      const proj = JSON.parse(await js(`JSON.stringify({ text: document.querySelector('#sheet [data-group=project]').innerText.replace(/\\s+/g, ' '), env: !!document.querySelector('#sheet [data-sheet-env]'), move: [...(document.querySelector('#sheet [data-part="wf.onPass"]')?.options ?? [])].map((o) => o.value) })`));
       log('5 Project:', JSON.stringify(proj));
       check(/Project folder/.test(proj.text) && /repo/.test(proj.text) && proj.env && proj.move.includes(''), `the Project section: ${JSON.stringify(proj)}`);
-      await until(`(document.querySelector('#sheet [data-sheet-move]')?.options.length ?? 0) > 2`);
-      const to = await js(`[...document.querySelector('#sheet [data-sheet-move]').options].map((o) => o.value).find((v) => v && v !== 'Done' && v !== document.querySelector('#sheet [data-sheet-move]').value)`);
-      await js(`(() => { const s = document.querySelector('#sheet [data-sheet-move]'); s.value = ${JSON.stringify(to)}; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      await until(`(document.querySelector('#sheet [data-part="wf.onPass"]')?.options.length ?? 0) > 2`);
+      const to = await js(`[...document.querySelector('#sheet [data-part="wf.onPass"]').options].map((o) => o.value).find((v) => v && v !== 'Done' && v !== document.querySelector('#sheet [data-part="wf.onPass"]').value)`);
+      await js(`(() => { const s = document.querySelector('#sheet [data-part="wf.onPass"]'); s.value = ${JSON.stringify(to)}; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
       await until(`(sheet.projects.find((p) => p.id === studio.pid)?.workflow.onPass ?? '') === ${JSON.stringify(to)}`);
-      const never = JSON.parse(await js(`JSON.stringify([...document.querySelector('#sheet [data-sheet-move]').options].map((o) => o.value))`)); log('5b move after posting saved:', to, '| offered:', never.join(', '));
+      const never = JSON.parse(await js(`JSON.stringify([...document.querySelector('#sheet [data-part="wf.onPass"]').options].map((o) => o.value))`)); log('5b move after posting saved:', to, '| offered:', never.join(', '));
       check(!never.includes('Done'), 'a never-touch status is offered as the move after posting');
       const back = await js(`studio.status?.project?.workflow?.onPass ?? 'Tested'`);
-      await js(`(() => { const s = document.querySelector('#sheet [data-sheet-move]'); s.value = 'Tested'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      await js(`(() => { const s = document.querySelector('#sheet [data-part="wf.onPass"]'); s.value = 'Tested'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
       await until(`(sheet.projects.find((p) => p.id === studio.pid)?.workflow.onPass ?? '') === 'Tested'`); void back;
       // 6 Posting: ask every time / post automatically, with the warning, saved either way
       await js(`document.querySelector('#sheet [data-sheet-posting=auto]').click()`); await until(`(sheet.projects.find((p) => p.id === studio.pid)?.workflow.posting) === 'auto'`);

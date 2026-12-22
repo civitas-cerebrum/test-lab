@@ -114,7 +114,8 @@ module.exports = (win, app, getProduct = () => null) => {
       await click('.s-ticket[data-key="SHOP-101"]'); await wait(400); await shot('7-board');
       { const will = await js(`document.querySelector('#studio [data-runrow] .will')?.innerText.replace(/\\s+/g, ' ').trim()`); log('2 will test:', will);
         if (!/^Will test: latest build · staging/.test(will ?? '')) throw new Error(`the ticket does not say what it will test: ${will}`); }
-      await controls(['Run'], 'on a queued ticket');
+      { const first = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#studio [data-runrow] .runctl button')].map((b) => ({ text: b.innerText.trim(), h: Math.round(b.getBoundingClientRect().height) })))`)); // the first run's button has words, so a newcomer finds it
+        if (first.length !== 1 || first[0].text !== 'Run test' || first[0].h < 28) throw new Error(`a queued ticket should have one button, "Run test": ${JSON.stringify(first)}`); }
       // 3 the header: the wordmark, one status line, auto-run as the only global switch, ? and ⚙; no footer
       {
         const h = JSON.parse(await js(`(() => { const b = document.querySelector('#top .brand'); const lab = b?.querySelector('.lab'); const probe = (v) => { const d = document.createElement('span'); d.style.color = v; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; }; return JSON.stringify({ role: b?.getAttribute('role'), label: b?.getAttribute('aria-label'), text: b?.textContent.trim(), lab: lab?.textContent, labAccent: lab && getComputedStyle(lab).color === probe('var(--accent)'), testText: b && getComputedStyle(b).color === probe('var(--text)'), status: document.querySelectorAll('#top #status').length, statusText: document.querySelector('#top #status')?.textContent.replace(/\\s+/g, ' ').trim(), switches: [...document.querySelectorAll('#top [aria-pressed]')].map((x) => x.id), keys: !!document.querySelector('#keys'), help: document.querySelector('#top [aria-label="Shortcuts"]')?.title, gear: document.querySelector('#top [aria-label="Settings"]')?.getAttribute('aria-expanded') }); })()`));
@@ -141,7 +142,7 @@ module.exports = (win, app, getProduct = () => null) => {
         await click('#top [aria-label="Settings"]'); await wait(200);
         const back = await js(`JSON.stringify({ exp: document.querySelector('#top [aria-label="Settings"]').getAttribute('aria-expanded'), sheet: !!sheet.mode, studio: studio.open, sel: studio.sel })`);
         log('3 settings by ⚙:', open, '| ⚙ again:', back);
-        if (!/"exp":"true"/.test(open) || !/Test Lab \d+\.\d+\.\d+/.test(open) || !/Achilles/.test(open) || !/"update":"(true|false)"/.test(open) || back !== JSON.stringify({ exp: 'false', sheet: false, studio: true, sel: 'SHOP-101' })) throw new Error(`⚙ does not toggle Settings, or Settings lacks the version and auto-update: ${open} ${back}`);
+        if (!/"exp":"true"/.test(open) || !/Version \d+\.\d+\.\d+/.test(open) || !/Achilles/.test(open) || !/"update":"(true|false)"/.test(open) || back !== JSON.stringify({ exp: 'false', sheet: false, studio: true, sel: 'SHOP-101' })) throw new Error(`⚙ does not toggle Settings, or Settings lacks the version and auto-update: ${open} ${back}`);
       }
       await click('[data-s=run]'); await until(`studio.status.active?.requests.some(r => r.kind === 'permission')`); await wait(300);
       // 8g run controls: a running ticket shows pause and a red stop, icons only, and no play
@@ -426,7 +427,7 @@ module.exports = (win, app, getProduct = () => null) => {
         await click('[data-s=approve]'); await until(`!!document.querySelector('#overlay [data-dlg=post]')`);
         const items = await js(`JSON.stringify([...document.querySelectorAll('#overlay li')].map((x) => x.textContent))`);
         log('5 post button:', lbl, '| confirm lists:', items);
-        if (lbl !== 'Post comment, move to Tested' || items !== JSON.stringify(['Comment on SHOP-101 with 1 file', 'Move SHOP-101 to Tested'])) throw new Error(`the post button or its confirm does not say what is sent: ${lbl} ${items}`); }
+        if (lbl !== 'Post comment + 1 file, move to Tested' || items !== JSON.stringify(['Comment on SHOP-101 with 1 file', 'Move SHOP-101 to Tested'])) throw new Error(`the post button or its confirm does not say what is sent: ${lbl} ${items}`); }
       await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__fail?attach=1`); // Jira refuses the attachment once
       await click('#overlay [data-dlg=post]'); await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`);
       // 8 posted with a ✗: the record shows each write, and Retry posting sends only the refused one, once
@@ -775,7 +776,7 @@ module.exports = (win, app, getProduct = () => null) => {
         const queued = JSON.parse(await js(`(async () => { await loadStatus(); return JSON.stringify(studio.status.tickets.filter((t) => t.state === 'queued').map((t) => t.key)); })()`));
         if (queued.length < 2) throw new Error(`two queued tickets are needed: ${queued}`);
         const [a, b] = queued;
-        await click(`.s-ticket[data-key="${a}"]`); await until(`studio.sel === '${a}'`); await click('#studio [data-runrow] [aria-label="Run"]');
+        await click(`.s-ticket[data-key="${a}"]`); await until(`studio.sel === '${a}'`); await click('#studio [data-runrow] [data-s=run]');
         await until(`studio.status.active?.key === '${a}' && studio.status.tickets.find((t) => t.key === '${a}').runs.at(-1)?.sessionId`);
         await click('#studio [data-runrow] [aria-label="Pause"]'); await until(`studio.status.tickets.find((t) => t.key === '${a}').state === 'paused' && !studio.status.active`);
         await wait(300);
@@ -784,7 +785,7 @@ module.exports = (win, app, getProduct = () => null) => {
         { const pg = await page(); log('4 paused card:', pg.pinKind, '|', pg.names.overview); if (pg.pins !== 1 || pg.pinKind !== 'paused' || !/Nothing runs on this ticket until you resume/.test(pg.pin) || pg.names.overview !== 'Overview, paused') throw new Error(`a paused ticket's Overview does not say where it is held: ${JSON.stringify(pg)}`); }
         if (!/"group":"PAUSED/.test(paused) || !/paused at a safe point/.test(paused) || !/"count":true/.test(paused)) throw new Error(`a paused ticket is not grouped and counted: ${paused}`);
         await controls(['Resume', 'Stop'], 'on a paused ticket');
-        await click(`.s-ticket[data-key="${b}"]`); await until(`studio.sel === '${b}'`); await click('#studio [data-runrow] [aria-label="Run"]');
+        await click(`.s-ticket[data-key="${b}"]`); await until(`studio.sel === '${b}'`); await click('#studio [data-runrow] [data-s=run]');
         await until(`studio.status.active?.key === '${b}'`);
         const still = await js(`studio.status.tickets.find((t) => t.key === '${a}').state`);
         log('2 another ticket started while', a, 'is', still);
@@ -911,7 +912,7 @@ module.exports = (win, app, getProduct = () => null) => {
         await until(`state.model.items.some((i) => i.ticket === 'SHOP-102' && i.lane === '2')`, 8000);
         await js(`openSettings()`); await until(`!!document.querySelector('#sheet [data-sheet-env]')`, 8000);
         const field = await js(`(() => { const i = document.querySelector('#sheet [data-sheet-env]'); return JSON.stringify({ label: i.labels?.[0]?.innerText ?? i.getAttribute('aria-label'), placeholder: i.placeholder, value: i.value }); })()`);
-        await js(`(() => { const i = document.querySelector('#sheet [data-sheet-env]'); i.value = 'acceptance'; i.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#sheet [data-sheet=save-env]').click(); })()`);
+        await js(`(() => { const i = document.querySelector('#sheet [data-sheet-env]'); i.value = 'acceptance'; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); })()`);
         await until(`state.model.lanes.some((l) => l.name === 'acceptance')`, 8000);
         // editing the setup keeps the name (the builder carries it into the save)
         { const kept = await js(`(async () => { await loadStudio(); const b = newBuilder(studio.data.projects.find((p) => p.id === studio.pid)); return b.testEnv; })()`); log('13 edit setup keeps the name:', kept); if (kept !== 'acceptance') throw new Error(`editing the setup would drop the test env name: ${kept}`); }
@@ -961,19 +962,19 @@ module.exports = (win, app, getProduct = () => null) => {
         const rows = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#studio .s-ticket')].map((b) => b.dataset.key))`));
         await js(`(() => { document.querySelector('#studio .s-ticket').click(); document.activeElement?.blur(); })()`); await until(`studio.sel === ${JSON.stringify(rows[0])}`);
         await key('j'); const j1 = await js(`studio.sel`); await key('ArrowDown'); const j2 = await js(`studio.sel`); await key('k'); const k1 = await js(`studio.sel`);
-        // r presses the ticket's first run control (play, pause or resume); caught before it acts, so no run starts
+        // r goes to the ticket's first run control (play, pause or resume) and presses nothing: that takes Enter
         await js(`(() => { window.__rk = null; window.__rkStop = (e) => { const b = e.target.closest('[data-s]'); if (b?.closest('#studio .runctl')) { window.__rk = b.dataset.s; e.stopImmediatePropagation(); e.preventDefault(); } }; window.addEventListener('click', window.__rkStop, true); })()`);
         const ctl = () => js(`document.querySelector('#studio [data-runrow] .runctl button:not([data-s=stop])')?.dataset.s ?? null`);
         for (let i = 0; i < rows.length && !(await ctl()); i++) { await js(`document.querySelector('#studio .s-ticket[data-key="${rows[i]}"]').click()`); await wait(250); }
         await js(`document.activeElement?.blur()`);
-        const want = await ctl(); await key('r'); const r = await js(`window.__rk`);
+        const want = await ctl(); await key('r'); const r = await js(`document.activeElement?.closest('.runctl') ? document.activeElement.dataset.s : null`); const pressed = await js(`window.__rk`); if (pressed) throw new Error(`r alone pressed the run control: ${pressed}`);
         await js(`window.removeEventListener('click', window.__rkStop, true)`);
         // c with no coordinator session opens nothing (no session, no console); the console harness presses c with one
         await key('c'); await wait(600); const c = await js(`!chat.open && document.querySelector('#chat').hidden`); const cEsc = true;
         await key(','); const comma = await until(`!document.querySelector('#sheet').hidden`); await js(`closeSheet()`); await wait(150);
         { const tiny = await small(); log('5h controls under 28px on Projects:', tiny.length ? tiny.join(', ') : 'none'); if (tiny.length) throw new Error(`controls under 28px: ${tiny.join(', ')}`); }
         { const fit = JSON.parse(await js(`JSON.stringify((() => { const e = document.querySelector('#status'); return { sw: e.scrollWidth, cw: e.clientWidth, text: e.innerText.replace(/\\s+/g, ' ') }; })())`)); log('5s the status line fits:', fit.sw <= fit.cw, fit.text); if (fit.sw > fit.cw) throw new Error(`the status line is cut off: ${JSON.stringify(fit)}`); }
-        log('3k shortcuts listed:', listed.join(' | '), '| j:', j1, 'ArrowDown:', j2, 'k:', k1, '| r pressed:', r, '(the first control is', want + ') | c without a session opens nothing:', c, '| , opens Settings:', comma);
+        log('3k shortcuts listed:', listed.join(' | '), '| j:', j1, 'ArrowDown:', j2, 'k:', k1, '| r goes to:', r, '(the first control is', want + ') | c without a session opens nothing:', c, '| , opens Settings:', comma);
         const keysShown = listed.join(' ');
         if (!/j k/.test(keysShown) || !/\br\b/.test(keysShown) || !/\bc\b/.test(keysShown) || !keysShown.includes(',') || /\bp\b|↵/.test(keysShown)) throw new Error(`the shortcuts list does not match what works in Projects: ${keysShown}`);
         if (j1 !== rows[1] || j2 !== rows[2] || k1 !== rows[1] || !want || r !== want || !c || !cEsc || !comma) throw new Error(`a listed shortcut does nothing in Projects: ${JSON.stringify({ rows, j1, j2, k1, r, want, c, cEsc, comma })}`);
