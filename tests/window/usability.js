@@ -20,6 +20,8 @@ module.exports = (win, app) => {
   const stored = () => JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'projects.json'), 'utf8')).projects;
   const small = (root) => js(`[...document.querySelectorAll(${JSON.stringify(`${root} button, ${root} select`)})].filter((b) => b.checkVisibility() && !b.classList.contains('link-btn') && b.getBoundingClientRect().height < 28).map((b) => b.textContent.trim())`);
   win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
+  // an app that really quits half-way would end this step without a word: that is a failure too
+  let done = false; app.on('will-quit', () => { if (!done) log('FAILED Test Lab quit before the checks were through'); });
   win.webContents.once('did-finish-load', async () => {
     try {
       await wait(1000); await until(`studio.open && !!studio.builder && /ready/.test(document.querySelector('#s-ready')?.innerText ?? '')`);
@@ -89,6 +91,9 @@ module.exports = (win, app) => {
       log('u7 quit asked:', JSON.stringify(asked)); check(/SHOP-101 is being tested\. Quit Test Lab\?/.test(asked?.message ?? '') && /continue it/.test(asked.detail) && (await js(`!!studio.status.active`)), 'quitting with a run in flight does not ask');
       for (const sel of ['[data-s=allow]', '[data-s=choose]']) { await until(`!!document.querySelector('#studio ${sel}')`); await click(`#studio ${sel}`); await wait(200); }
       await until(`ticket().state === 'awaiting-approval' && !!document.querySelector('#studio [data-draft]')`, 15000); await shot('7-draft');
+      // 7b typed text is still there after a look at another ticket
+      await js(`(() => { const a = document.querySelector('#studio [data-draft]'); window.__v = a.value; a.value += ' Half a thought'; a.dispatchEvent(new Event('input', { bubbles: true })); })()`); await click('.s-ticket[data-key="SHOP-102"]'); await until(`studio.sel === 'SHOP-102'`); await wait(150); await click('.s-ticket[data-key="SHOP-101"]'); await until(`studio.sel === 'SHOP-101' && !!document.querySelector('#studio [data-draft]')`);
+      check(await js(`document.querySelector('#studio [data-draft]').value.endsWith(' Half a thought')`), 'what was typed in the comment is lost by looking at another ticket'); await js(`(() => { const a = document.querySelector('#studio [data-draft]'); a.value = window.__v; a.dispatchEvent(new Event('input', { bubbles: true })); })()`);
       // 8 the status move is a tick, the button says what goes, and typed text survives it all
       const lbl = () => text('#studio [data-s=approve]'); const l1 = await lbl(); await js(`(() => { const a = document.querySelector('#studio [data-draft]'); a.focus(); a.value += '\\n\\nTyped by a person.'; a.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('[data-draft-move]').click(); })()`); await until(`!ticket().draft.move`); await wait(150);
       const l2 = await lbl(); const kept1 = await js(`document.querySelector('#studio [data-draft]').value.includes('Typed by a person.')`); await shot('8-no-move'); await click('[data-draft-move]'); await until(`!!ticket().draft.move`); await wait(100); const l3 = await lbl(); await click('[data-draft-move]'); await until(`!ticket().draft.move`); await wait(100);
@@ -135,6 +140,6 @@ module.exports = (win, app) => {
       log('u12 new project:', await text('.s-step .g.pass.s-msg'), '| token box:', await js(`document.querySelector('[data-b="jira.token"]').placeholder`)); await shot('12-second'); check(!!(await js(`document.querySelectorAll('[data-b=projectKey] option').length > 100`)) && /saved/.test(await js(`document.querySelector('[data-b="jira.token"]').placeholder`)), 'a second project asks for the token again');
       await js(`(() => { studio.builder = null; renderStudio(); })()`);
     } catch (err) { log('FAILED', err.stack ?? err); await shot('failed').catch(() => {}); }
-    app.quit();
+    done = true; app.quit();
   });
 };
