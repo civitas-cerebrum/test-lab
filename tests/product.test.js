@@ -648,7 +648,12 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     // becomes a new run and a new draft, which waits for approval like any other.
     const shaBefore = tk9().draft.sha; const runsBefore = tk9().runs.length;
     assert.equal(pD.sessions(pid).find((x) => x.runId === first.id).continues, 'talk'); assert.equal(pD.attachable(pid, first.id), null, 'a stopped session has no terminal to attach');
-    const r9 = await pD.continueSession(pid, first.id); assert(r9.ok && r9.talk, JSON.stringify(r9));
+    // while Claude Code is still reopening it, the session is listed as starting and has no terminal yet: the page
+    // waits for it instead of trying one (a try that failed was shown as a terminal that closed)
+    const going = pD.continueSession(pid, first.id);
+    { const row = pD.sessions(pid).find((x) => x.runId === first.id); assert(row.live && row.starting === true && pD.attachable(pid, first.id) === null, `a session being reopened is not said to be starting: ${JSON.stringify({ live: row.live, starting: row.starting })}`); }
+    const r9 = await going; assert(r9.ok && r9.talk, JSON.stringify(r9));
+    { const row = pD.sessions(pid).find((x) => x.runId === first.id); assert(row.live && row.starting === false && pD.attachable(pid, first.id)?.job, 'a reopened session is still called starting, or has no terminal'); }
     const started = kit.starts().at(-1);
     assert.equal(started.resume, first.sessionId, 'reopened in the run\'s own session'); assert.equal(started.argv.length, 4);
     assert(/reopened this session/.test(started.prompt) && /post nothing anywhere and push nothing/.test(started.prompt) && /earlier verdict stands/.test(started.prompt));

@@ -93,7 +93,9 @@ async function refreshSessions() {
   if (ss.open && sterm.key === ss.open && (!cur || !cur.live)) await stermDetach();
   if (ss.closed && (!cur || !cur.live || ss.closed.id !== cur.id)) ss.closed = null; // what was said about a terminal goes with the state it was about
   // and one that is live gets its terminal, also when it came back to life while it was open here
-  if (cur?.live && studio.view === 'sessions' && sterm.key !== cur.id && ss.closed?.id !== cur.id) await stermAttach(cur.id);
+  // (not while it is still being reopened: there is no terminal to attach to yet, and a failed try would be shown as
+  // a terminal that closed; the list is read again when the session is up)
+  if (cur?.live && !cur.starting && studio.view === 'sessions' && sterm.key !== cur.id && ss.closed?.id !== cur.id) await stermAttach(cur.id);
   if (cur && !cur.live && ss.lastFor !== cur.id) loadLast(cur);
   if (studio.open && studio.view === 'sessions') { renderStudio(); placeSessionTerm(); }
   if (typeof renderSwitcher === 'function') renderSwitcher();

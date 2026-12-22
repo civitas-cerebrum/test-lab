@@ -248,7 +248,9 @@ module.exports = (win, app) => {
         const t1 = await ticket('SHOP-104'); const job = jobOf('SHOP-104');
         await js(`openSessionOf(${JSON.stringify(pid)}, 'SHOP-104')`); await until(`!!document.querySelector('[data-s=session-continue]')`, 8000, 'the finished session');
         const mark = await js(`document.querySelector('.ss-meta .g').textContent + ' ' + document.querySelector('.ss-meta b').textContent`); const id0 = await js('ss.open');
-        await click('[data-s=session-continue]'); await attached(20000, 'of the reopened session'); await wait(300);
+        // (the list is read again while Claude Code is still reopening the session, as a status event can make it: the
+        // page must wait for the session, not show a terminal that "closed")
+        await click('[data-s=session-continue]'); await js('refreshSessions()'); await js('refreshSessions()'); await attached(20000, 'of the reopened session'); await wait(300);
         await toList(); const glyph = await js(`document.querySelector('.ss-row[data-state=open] .g')?.textContent ?? ''`); await click('.ss-row[data-state=open]'); await attached(); await wait(300);
         await key('v'); // the stand-in writes a new verdict when asked with v
         await until(async () => (await ticket('SHOP-104')).draft?.sha !== t1.draft.sha && (await ticket('SHOP-104')).state === 'awaiting-approval', 20000, 'the new verdict'); await wait(900);
