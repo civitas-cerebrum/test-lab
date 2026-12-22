@@ -511,7 +511,8 @@ async function discover() {
 // Work on the builder that asked: the person may have closed or replaced it while the answer was on its way.
 async function inspectRepo(b = studio.builder) {
   if (!b) return;
-  const asked = b.repo; const info = await S().repoDiscover(asked);
+  const asked = b.repo; b.repoInfo = null; if (asked.trim()) renderStudio(); // says it is looking: a folder on a slow disk takes a while
+  const info = await S().repoDiscover(asked);
   if (studio.builder !== b || b.repo !== asked) return; // closed, or another folder was typed meanwhile: that one's own answer is on its way
   b.repoInfo = info;
   const R = b.repoInfo; if (R.ok) b.repo = R.dir; // "~/shop" typed is kept as the folder it means
@@ -909,7 +910,7 @@ function draftHtml(t, d) {
     ${d.attachments?.length ? `<div class="s-part">Attachments · ${d.attachments.length}</div>${draftAttachments(d)}` : ''}
     ${d.move || d.moveOffered ? `<div class="s-part">Status</div><label class="s-chk s-move"><input type="checkbox" data-draft-move ${d.move ? 'checked' : ''}> <span>Move ${esc(t.key)} to <b>${esc(d.move ?? d.moveOffered)}</b></span></label>` : ''}
     ${d.pr ? `<div class="s-part">Pull request</div><div class="dim">${esc(d.pr.url)}</div><pre class="s-pre">${esc(d.pr.text)}</pre>` : ''}
-    <div class="frow2 s-postrow"><button class="btn primary" data-s="approve" ${studio.busy === 'approve' || emptied(t) ? 'disabled' : ''}>${studio.busy === 'approve' ? 'posting…' : emptied(t) ? 'Nothing to post yet' : esc(postLabel(d))}</button><span class="s-empty g warn" role="status" style="width:auto"${emptied(t) ? '' : ' hidden'}>The comment is empty. Write it, or <button type="button" class="link-btn" data-s="text-back">put the draft's text back</button>.</span><button class="btn" data-s="reject" title="Nothing is sent. The draft is kept and can be reopened.">Don't post</button></div></div>`;
+    <div class="frow2 s-postrow"><button class="btn primary" data-s="approve" ${studio.busy === 'approve' || emptied(t) ? 'disabled' : ''}>${studio.busy === 'approve' ? 'posting…' : emptied(t) ? 'Nothing to post yet' : esc(postLabel(d))}</button><button class="btn" data-s="reject" title="Nothing is sent. The draft is kept and can be reopened.">Don't post</button><span class="s-cleared g warn" role="status" style="width:auto"${emptied(t) ? '' : ' hidden'}>The comment is empty. Write it, or <button type="button" class="link-btn" data-s="text-back">put the draft's text back</button>.</span></div></div>`;
 }
 // the search's words marked in a text
 function hl(text) {
@@ -992,6 +993,7 @@ function landFocus() {
 }
 function renderStudio() {
   if (redrawLater('studio', renderStudio)) return;
+  if (studio.drawing) { setTimeout(renderStudio, 0); return; } // asked for by the `change` of a box this very redraw takes away
   for (const id of ['body']) { const e = document.getElementById(id); if (e) { e.inert = studio.open; e.hidden = studio.open; } } // the retired board: out of sight and of the Tab order
   const el = $('#studio');
   el.hidden = !studio.open;
@@ -1004,11 +1006,12 @@ function renderStudio() {
   const scrolled = view === studio.lastView ? [...el.querySelectorAll('*')].filter((x) => x.scrollTop > 0).map((x) => [x.className, [...el.getElementsByClassName(x.className.split(' ')[0] || '_')].indexOf(x), x.scrollTop]) : [];
   const stepped = view !== studio.lastView && (!!studio.builder || /^step:/.test(studio.lastView ?? ''));
   studio.lastView = view;
-  holdScroll(el, () => {
+  studio.drawing = true;
+  try { holdScroll(el, () => {
   const loopBeside = studio.view === 'loop' && !studio.builder && project();
   el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
-  });
+  }); } finally { studio.drawing = false; }
   if (typed != null) { const n = $('#studio [data-draft]'); if (n) n.value = typed; }
   if (stepped) landFocus(); else refocus(el, mark, focusNext);
   renderStatus();
@@ -1023,7 +1026,7 @@ document.addEventListener('input', (e) => {
   // a defect being edited: kept until approval, so a redraw (a live run updates the view) does not lose it
   const di = e.target?.dataset?.defectSummary ?? e.target?.dataset?.defectBody;
   if (di != null && e.target.closest('#studio')) { const t = studio.status?.tickets.find((x) => x.key === studio.sel); const x = t?.draft?.defects?.[Number(di)]; if (x) { const k = `${t.key}:${di}`; const was = studio.defectEdits[k] ?? { summary: x.summary, body: x.body }; studio.defectEdits[k] = { ...was, [e.target.dataset.defectSummary != null ? 'summary' : 'body']: e.target.value }; } }
-  if (e.target?.dataset?.draft != null && e.target.closest('#studio')) { const t = ticket(); if (t?.draft) { (studio.commentEdits ??= {})[editKey(t)] = e.target.value; const none = emptied(t); const b = $('#studio [data-s=approve]'); if (b && !studio.busy) { b.disabled = none; b.textContent = none ? 'Nothing to post yet' : postLabel(t.draft); } const say = $('#studio .s-empty'); if (say) say.hidden = !none; } } // in place: no redraw while typing
+  if (e.target?.dataset?.draft != null && e.target.closest('#studio')) { const t = ticket(); if (t?.draft) { (studio.commentEdits ??= {})[editKey(t)] = e.target.value; const none = emptied(t); const b = $('#studio [data-s=approve]'); if (b && !studio.busy) { b.disabled = none; b.textContent = none ? 'Nothing to post yet' : postLabel(t.draft); } const say = $('#studio .s-cleared'); if (say) say.hidden = !none; } } // in place: no redraw while typing
   const path = e.target.dataset?.b;
   if (path && studio.builder && quickSetup() && /^jira\./.test(path) && studio.builder.jira.error) { studio.builder.jira.error = null; $('#studio .s-jiraerr')?.remove(); }
   if (path && studio.builder) { if (studio.note) { studio.note = null; $('#studio .s-navnote')?.remove(); } setPath(studio.builder, path, e.target.value); if (path === 'repo') studio.builder.repoInfo = null; if (/^jira\.(site|email)$/.test(path)) { const j = studio.builder.jira; const had = j.me; j.me = null; studio.builder.disc = null; if (had && quickSetup()) renderStudio(); } } // another site or person: "Signed in as …" and "continue" go at once
@@ -1032,6 +1035,7 @@ document.addEventListener('change', async (e) => {
   if (e.target.dataset?.engine && studio.builder) { await S().engine({ mode: e.target.dataset.engine }); studio.builder.claude.error = null; await loadStudio(); return renderStudio(); }
   if (e.target.dataset?.bc && studio.builder) { setPath(studio.builder, e.target.dataset.bc, e.target.checked); return renderStudio(); }
   if (e.target.dataset?.sSecret != null && studio.builder) { const x = studio.builder.properties[Number(e.target.dataset.sSecret)]; x.secret = e.target.checked; if (x.secret) x.valueSet = false; return renderStudio(); }
+  if (e.target.dataset?.sChange === 'project' && sheet.mode === 'settings') { const box = e.target; const to = box.value; box.value = studio.pid; if (!await leaveSheet()) return; box.value = to; } // Settings is about the project it was opened for
   if (e.target.dataset?.sChange === 'project' && e.target.value === '__edit') { e.target.value = studio.pid; return startEdit(); }
   if (e.target.dataset?.sChange === 'project' && e.target.value === '__new') { e.target.value = studio.pid; return startNew(); }
   if (e.target.dataset?.sChange === 'project') { studio.open = true; studio.pid = e.target.value; studio.sel = null; studio.filter = null; studio.eventsRun = null; await S().setActive(studio.pid); await loadStatus(); renderStudio(); return; }
@@ -1114,6 +1118,7 @@ document.addEventListener('click', async (e) => {
     if (a === 'env-from-files') { for (const x of b.repoInfo?.envEnvironments ?? []) { if (!x.url) continue; const same = b.environments.find((e) => e.name === x.name || e.url === x.url); if (same) same.envFile = x.file; else b.environments.push({ name: x.name, url: x.url, envFile: x.file }); } return renderStudio(); }
     if (a === 'add-prop') { b.properties.push({ name: '', description: '', secret: true, value: '' }); return renderStudio(); }
     if (a === 'del-prop') { b.properties.splice(Number(btn.dataset.i), 1); return renderStudio(); }
+    if (a === 'env-offer') { const url = folderOffers(b)[Number(btn.dataset.i)]; if (url) { const e = { name: freeName(/stag/i.test(url) ? 'staging' : /local|127\.0/i.test(url) ? 'local' : 'test', b.environments, 'name'), url }; b.environments.push(e); (b.found ??= { env: [], acc: [], seed: '', source: false }).env.push({ of: e, name: e.name, url }); } return renderStudio(); }
     if (a === 'add-env') { b.environments.push({ name: '', url: '' }); return renderStudio(); }
     if (a === 'del-env') { b.environments.splice(Number(btn.dataset.i), 1); return renderStudio(); }
     if (a === 'add-account') { b.accounts.push({ label: '', username: '', password: '', env: '' }); return renderStudio(); }
