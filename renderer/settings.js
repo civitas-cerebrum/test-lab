@@ -28,8 +28,8 @@ async function leaveSheet() {
   const p = sheet.mode === 'settings' ? sheetProject() : null; const x = p && sheet.access?.[p.id];
   const begun = !p ? [] : [...(sheet.qedit?.[p.id]?.filters ?? []).filter((f) => !f.stored && filterProblem(f) && (f.name.trim() || f.jql.trim())).map((f) => ['The filter', f.name, filterProblem(f)]),
     ...(x?.env ?? []).filter((e) => !e.stored && envProblem(e, x.env) && (e.name.trim() || e.url.trim())).map((e) => ['The environment', e.name, envProblem(e, x.env)]), ...(x?.acc ?? []).filter((a) => !a.stored && accProblem(a, x.acc) && (a.label.trim() || a.username.trim())).map((a) => ['The account', a.label, accProblem(a, x.acc)])];
-  if (begun.length && await confirmDialog(`<h3>Close without saving?</h3>${begun.map(([what, name, why]) => `<div>${what}${name.trim() ? ` "${esc(name.trim())}"` : ''} is not saved yet. ${esc(why)}</div>`).join('')}`, [['close', 'Close, drop it'], ['stay', 'Keep editing', 'primary']]) !== 'close') return;
-  closeSheet();
+  if (begun.length && await confirmDialog(`<h3>Close without saving?</h3>${begun.map(([what, name, why]) => `<div>${what}${name.trim() ? ` "${esc(name.trim())}"` : ''} is not saved yet. ${esc(why)}</div>`).join('')}`, [['close', 'Close, drop it'], ['stay', 'Keep editing', 'primary']]) !== 'close') return false;
+  closeSheet(); return true;
 }
 // Settings → App: the version, what runs use, and Achilles with its auto-update switch
 function appHtml() {

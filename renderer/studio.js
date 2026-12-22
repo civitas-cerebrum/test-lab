@@ -165,7 +165,7 @@ function setPane(id, { focusTab = false, focusInput = false } = {}) {
 // The old board is retired (step 12): leaving Projects goes to the Loop page, which sits beside the same ticket list
 // the one setup entry (Settings → Privacy, the app menu): the 3-step setup of the active project, or a new one
 async function openSetup(p = (studio.data?.projects ?? []).find((x) => x.id === studio.pid) ?? null) {
-  if (typeof closeSheet === 'function' && sheet.mode) closeSheet();
+  if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return;
   if (!studio.open) openStudio(); if (!studio.data) await loadStudio();
   if (!p) p = (studio.data?.projects ?? []).find((x) => x.id === studio.pid) ?? null;
   studio.builder = newBuilder(p ?? undefined); renderStudio(); if (typeof enterStep === 'function') await enterStep();
