@@ -99,11 +99,14 @@ const PASTE_PIECE = 2048; const PASTE_MAX = 4e6;
 // behind it. One that would take the queue over PASTE_MAX characters is not written at all, and `say` tells the
 // window so (the line above the terminal). Leaving the terminal mid-paste does not cut it: see letGo.
 const count = (n) => Number(n).toLocaleString('en-US');
+// what became of a paste goes to the window that owns the terminal
+const sayTo = (sender, channel, ...pre) => (text) => { try { if (!sender.isDestroyed()) sender.send(channel, ...pre, text); } catch { /* window gone */ } };
 function feedPty(t, data, say = () => {}) {
   if (!t || typeof data !== 'string' || !data) return false;
   const waiting = t.queue?.length ?? 0;
   if (waiting + data.length > PASTE_MAX) { say(`Not pasted: ${count(data.length)} characters${waiting ? `, with ${count(waiting)} still being written,` : ''} is over what the terminal takes at once (${count(PASTE_MAX)} characters). Nothing of it was sent. Paste it in parts, or give the session a file to read.`); return false; }
   if (waiting && data.length > 1) say(`A paste is still being written (${count(waiting)} characters to go). This one, ${count(data.length)} characters, follows it.`);
+  else if (data.length > 1) say(''); // a paste that goes through takes the line about an earlier one away
   t.queue = (t.queue ?? '') + data;
   const pump = () => {
     t.pump = null; if (!t.queue) return t.drained?.();
@@ -126,10 +129,23 @@ function letGo(t, say = () => {}) {
   try { t.subs.push(t.pty.onExit(() => { leaving.delete(t); t.queue = ''; clearTimeout(t.pump); })); } catch { /* gone */ }
 }
 const leaving = new Set(); // terminals that finish a paste in the background; closed with the app
+// A quit while a paste is still being written cuts it: the terminals close with the app. It is not lost without a
+// word. What was cut is put down (which terminal, how much), and said when that terminal is next opened.
+const cutFile = () => path.join(app.getPath('userData'), 'pastes-cut.json');
+function noteCutPastes() {
+  const cut = [...(term ? [['console', term]] : []), ...sessionTerms, ...[...leaving].map((t) => [t.of, t])].filter(([k, t]) => k && t.queue).map(([key, t]) => ({ key, left: t.queue.length }));
+  if (cut.length) { try { fs.writeFileSync(cutFile(), JSON.stringify(cut)); } catch { /* said nowhere then */ } }
+}
+function sayCutPaste(key, say) {
+  let cut = []; try { cut = JSON.parse(fs.readFileSync(cutFile(), 'utf8')); } catch { return; }
+  const mine = Array.isArray(cut) ? cut.filter((c) => c?.key === key) : []; if (!mine.length) return;
+  const rest = cut.filter((c) => c?.key !== key); try { if (rest.length) fs.writeFileSync(cutFile(), JSON.stringify(rest)); else fs.rmSync(cutFile(), { force: true }); } catch { /* said again next time */ }
+  say(`A paste here was cut when Test Lab quit: the last ${count(mine.reduce((n, c) => n + (Number(c.left) || 0), 0))} characters were not sent. Paste it again if it is still needed.`);
+}
 const { streamMask } = require('./product/sessions');
 // the last line a terminal printed, for when it closes by itself (Claude Code's own error is the useful part)
 const lastLine = (text) => String(text ?? '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[\]P^_][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, '').split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean).at(-1)?.slice(0, 240) ?? '';
-function closeSession(key, { finish = false, say } = {}) { const t = sessionTerms.get(key); if (t) { sessionTerms.delete(key); if (finish) letGo(t, say); else dropPty(t); } }
+function closeSession(key, { finish = false, say } = {}) { const t = sessionTerms.get(key); if (t) { sessionTerms.delete(key); t.of = key; if (finish) letGo(t, say); else dropPty(t); } }
 async function openSession(sender, key, { cols = 100, rows = 30 } = {}) {
   key = String(key ?? ''); closeSession(key);
   const s = product?.sessionFor(key);
@@ -143,9 +159,10 @@ async function openSession(sender, key, { cols = 100, rows = 30 } = {}) {
   sessionTerms.set(key, mine);
   mine.subs.push(pty.onData(streamMask(s.mask, s.tail, (out) => { mine.tail = (mine.tail + out).slice(-2000); if (sessionTerms.get(key) === mine && !sender.isDestroyed()) sender.send('session-data', { key, data: out }); })));
   mine.subs.push(pty.onExit((x) => { if (sessionTerms.get(key) === mine) { sessionTerms.delete(key); clearTimeout(mine.pump); if (!sender.isDestroyed()) sender.send('session-exit', key, { code: x?.exitCode ?? null, last: lastLine(mine.tail) }); } }));
+  setTimeout(() => sayCutPaste(key, sayTo(sender, 'session-note', key)), 300);
   return { ok: true, secrets: !!s.secrets };
 }
-function closeConsole({ finish = false, say } = {}) { if (term) { const t = term; term = null; if (finish) letGo(t, say); else dropPty(t); } }
+function closeConsole({ finish = false, say } = {}) { if (term) { const t = term; term = null; t.of = 'console'; if (finish) letGo(t, say); else dropPty(t); } }
 async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   closeConsole();
   const co = coordination(model).coordinator;
@@ -162,6 +179,7 @@ async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   const P = product?.pipeline;
   mine.subs.push(pty.onData(streamMask((x) => (P ? P.maskAny(x) : x), P ? P.secretTail() : () => 0, (out) => { if (term === mine && !sender.isDestroyed()) sender.send('console-data', out); })));
   mine.subs.push(pty.onExit(() => { if (term === mine) { term = null; clearTimeout(mine.pump); if (!sender.isDestroyed()) sender.send('console-exit'); } }));
+  setTimeout(() => sayCutPaste('console', sayTo(sender, 'console-note')), 300);
   return { ok: true, job: co.job, name: co.name, secrets: !!P?.hasSecrets() };
 }
 
@@ -766,7 +784,6 @@ app.whenReady().then(() => {
     return { ok: true };
   });
   ipcMain.handle('console-open', (e, size) => openConsole(e.sender, size ?? {}));
-  const sayTo = (sender, channel, ...pre) => (text) => { try { if (!sender.isDestroyed()) sender.send(channel, ...pre, text); } catch { /* window gone */ } };
   ipcMain.on('console-input', (e, data) => { feedPty(term, data, sayTo(e.sender, 'console-note')); });
   ipcMain.on('console-resize', (_e, size) => { try { if (term) term.pty.resize(Math.max(40, Math.min(300, size.cols | 0)), Math.max(10, Math.min(120, size.rows | 0))); } catch { /* closed meanwhile */ } });
   ipcMain.handle('console-close', (e) => { closeConsole({ finish: true, say: sayTo(e.sender, 'console-note') }); return true; });
@@ -848,6 +865,7 @@ app.on('before-quit', (e) => {
   }
   const open = [term, ...sessionTerms.values(), ...leaving].filter(Boolean);
   const ended = open.map((t) => new Promise((done) => { try { t.pty.onExit(() => done()); } catch { done(); } }));
+  noteCutPastes();
   closeConsole(); for (const k of [...sessionTerms.keys()]) closeSession(k); for (const t of [...leaving]) { leaving.delete(t); dropPty(t); }
   product?.close();
   if (!open.length) { leavingApp = 'go'; return; }

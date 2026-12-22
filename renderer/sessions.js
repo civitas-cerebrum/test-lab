@@ -53,7 +53,7 @@ function stermEnsure() {
   // the terminal ended by itself (Ctrl-C in it, or `claude attach` failed): said with Claude Code's own last line, and
   // opened again only by the person
   // what became of a paste (too long, queued, finished in the background): said in the session's header lines
-  window.lab.sessions.onNote((key, text) => { ss.paste = { id: key, text }; clearTimeout(ss.pasteTimer); ss.pasteTimer = setTimeout(() => { ss.paste = null; if (studio.view === 'sessions') renderStudio(); }, 30e3); if (studio.view === 'sessions') renderStudio(); });
+  window.lab.sessions.onNote((key, text) => { if (!text) { if (ss.paste?.id !== key) return; ss.paste = null; clearTimeout(ss.pasteTimer); if (studio.view === 'sessions') renderStudio(); return; } ss.paste = { id: key, text }; clearTimeout(ss.pasteTimer); ss.pasteTimer = setTimeout(() => { ss.paste = null; if (studio.view === 'sessions') renderStudio(); }, 30e3); if (studio.view === 'sessions') renderStudio(); });
   window.lab.sessions.onExit((key, info = {}) => { if (key === sterm.key) { sterm.attached = false; sterm.key = null; ss.closed = { id: key, line: info.last || null }; refreshSessions().then(() => document.querySelector('#studio [data-s="session-reattach"]')?.focus()); } });
   new ResizeObserver(() => { if (!host.hidden) { try { sterm.fit.fit(); } catch { /* not laid out yet */ } } }).observe(host);
 }

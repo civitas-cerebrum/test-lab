@@ -114,19 +114,35 @@ module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, tic
     await start('SHOP-104'); await until(async () => (await ticket('SHOP-104')).state === 'running' && jobOf('SHOP-104'), 15000, 'the run');
     await js(`openSessionOf(${P}, 'SHOP-104')`); await attached(15000); await wait(500);
     const limitSaid = await js(`[...document.querySelectorAll('.ss-hint')].some((x) => /A paste can be up to 4,000,000 characters/.test(x.textContent))`);
+    // (a Windows console hands a program its input key by key: a paste a sixth as long is still minutes of writing for
+    // the queue here, and arrives within the wait)
+    const BIG = process.platform === 'win32' ? 100000 : 600000;
     let before = typed().length; await js(`window.lab.sessions.input(sterm.key, 'y'.repeat(4000001))`);
     const tooLong = await until(`document.getElementById('ss-paste')?.innerText`, 8000, 'the paste said').catch(() => ''); await wait(600); const leaked = (typed().slice(before).match(/y/g) ?? []).length; await shot('panel-paste-too-long');
-    before = typed().length; await js(`(() => { window.lab.sessions.input(sterm.key, 'a'.repeat(600000)); window.lab.sessions.input(sterm.key, 'TAIL!'); })()`);
+    // the next paste that goes through takes that line away (it is about a paste that is over)
+    await js(`window.lab.sessions.input(sterm.key, 'zz')`); const cleared = await until(`!document.getElementById('ss-paste')`, 4000, 'the line about the refused paste gone').then(() => true).catch(() => false);
+    check(cleared, 'the "Not pasted" line stays after a paste that went through');
+    before = typed().length; await js(`(() => { window.lab.sessions.input(sterm.key, 'a'.repeat(${BIG})); window.lab.sessions.input(sterm.key, 'TAIL!'); })()`);
     const queued = await until(`/still being written/.test(document.getElementById('ss-paste')?.innerText ?? '') && document.getElementById('ss-paste').innerText`, 8000, 'the queued paste said').catch(() => '');
-    const order = await until(() => { const t = typed().slice(before); return /TAIL!/.test(t) ? t : null; }, 30000, 'both pastes to arrive').catch(() => typed().slice(before));
-    before = typed().length; await js(`window.lab.sessions.input(sterm.key, 'b'.repeat(600000))`); await wait(60); await click('[data-s=sessions-back]');
+    const order = await until(() => { const t = typed().slice(before); return /TAIL!/.test(t) ? t : null; }, 90000, 'both pastes to arrive').catch(() => typed().slice(before));
+    before = typed().length; await js(`window.lab.sessions.input(sterm.key, 'b'.repeat(${BIG}))`); await wait(60); await click('[data-s=sessions-back]');
     const left = await until(`document.getElementById('ss-paste')?.innerText`, 8000, 'what became of the paste after leaving').catch(() => '');
-    const whole = await until(() => { const n = (typed().slice(before).match(/b/g) ?? []).length; return n >= 600000 ? n : null; }, 30000, 'the rest of the paste').catch(() => (typed().slice(before).match(/b/g) ?? []).length);
-    log('p6 a paste of 4,000,001 →', tooLong.slice(0, 150), '| reached the session:', leaked, '| a second paste during one →', queued.slice(0, 120), '| order kept:', /^a{600000}TAIL!/.test(order.replace(/[^aTAIL!]/g, '')), '| left mid-paste →', left.slice(0, 150), '| arrived:', whole);
+    const whole = await until(() => { const n = (typed().slice(before).match(/b/g) ?? []).length; return n >= BIG ? n : null; }, 90000, 'the rest of the paste').catch(() => (typed().slice(before).match(/b/g) ?? []).length);
+    log('p6 a paste of 4,000,001 →', tooLong.slice(0, 150), '| reached the session:', leaked, '| a second paste during one →', queued.slice(0, 120), '| order kept:', new RegExp(`^a{${BIG}}TAIL!`).test(order.replace(/[^aTAIL!]/g, '')), '| left mid-paste →', left.slice(0, 150), '| arrived:', whole);
     check(limitSaid && /Not pasted: 4,000,001 characters is over what the terminal takes at once \(4,000,000 characters\)\. Nothing of it was sent\./.test(tooLong) && leaked === 0, `a paste over the limit is dropped without a word, or partly sent: "${tooLong}" (${leaked} sent, limit stated: ${limitSaid})`);
-    check(/A paste is still being written \([\d,]+ characters to go\)\. This one, 5 characters, follows it\./.test(queued) && /^a{600000}TAIL!$/.test(order.replace(/[^aTAIL!]/g, '')), `a second paste during one is not queued behind it, or not said: "${queued}"`);
-    check(/A paste was still being written when you left: the last [\d,]+ characters are being sent in the background\. Nothing is cut\./.test(left) && whole === 600000, `leaving mid-paste cut it, or said nothing: "${left}" (${whole} of 600000 arrived)`);
-    await js('openChat()'); await until('con.attached', 10000, 'the console'); await wait(300);
+    check(/A paste is still being written \([\d,]+ characters to go\)\. This one, 5 characters, follows it\./.test(queued) && new RegExp(`^a{${BIG}}TAIL!$`).test(order.replace(/[^aTAIL!]/g, '')), `a second paste during one is not queued behind it, or not said: "${queued}"`);
+    check(/A paste was still being written when you left: the last [\d,]+ characters are being sent in the background\. Nothing is cut\./.test(left) && whole === BIG, `leaving mid-paste cut it, or said nothing: "${left}" (${whole} of ${BIG} arrived)`);
+    // a paste that a quit cut (Test Lab puts it down while quitting) is said when its terminal is next opened, once
+    const { app } = require('electron'); const cutFile = path.join(app.getPath('userData'), 'pastes-cut.json'); fs.writeFileSync(cutFile, JSON.stringify([{ key: 'console', left: 123456 }]));
+    await js(`(() => { window.__craw = ''; window.lab.onConsoleData((d) => { window.__craw += d; }); })()`);
+    await js('closeChat()'); await until('!con.attached', 5000, 'the console let go').catch(() => {}); await js('openChat()'); await until('con.attached', 10000, 'the console'); await wait(300);
+    const cutSaid = await until(`document.getElementById('con-paste')?.innerText`, 5000, 'the cut paste said').catch(() => '');
+    log('p6 a paste cut by a quit →', cutSaid, '| put away:', !fs.existsSync(cutFile)); check(/A paste here was cut when Test Lab quit: the last 123,456 characters were not sent\. Paste it again if it is still needed\./.test(cutSaid) && !fs.existsSync(cutFile), `a paste cut by a quit is not said at the next opening: "${cutSaid}"`);
+    // the console holds back the start of a secret like a session's terminal does: one that arrives in two writes is masked
+    { const cj = await js('chat.health.coordinator.job'); fs.writeFileSync(path.join(jobsDir, cj, 'say'), 'split:hunter2-fixture =====');
+      await until(`(window.__craw.match(/split:/g) ?? []).length >= 2`, 8000, 'the two-part line in the console'); fs.rmSync(path.join(jobsDir, cj, 'say'), { force: true }); await wait(300);
+      const raw = await js('window.__craw'); const lines = raw.match(/split:[^\r\n]*/g) ?? [];
+      log('p6 a secret in two writes in the console →', JSON.stringify(lines.slice(0, 2))); check(lines.length >= 2 && !/fixture/.test(raw) && lines.every((l) => /^split:•+ =====/.test(l)), `the console shows a secret that arrived in two writes: ${JSON.stringify(lines.slice(0, 3))}`); }
     const warn = await js(`document.getElementById('con-secrets')?.innerText ?? ''`);
     log('p6 the coordinator console, in a project with secrets, says:', warn);
     check(warn === 'Terminal output is live; secrets a command prints may show here.', `the coordinator's console has no warning about secrets: "${warn}"`);

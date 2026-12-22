@@ -43,6 +43,9 @@ module.exports = (win, app) => {
         await js('openChat()'); await until('con.attached', 10000, 'the coordinator console');
         await wait(400 + 150 * Number(process.env.TEST_LAB_QUIT_N ?? 0));
         log(`z${process.env.TEST_LAB_QUIT_N} quit with two terminals attached:`, JSON.stringify(await js('({ session: sterm.attached, coordinator: con.attached })')));
+        // (the first of them quits in the middle of a paste: what was cut is put down, to be said at the next opening)
+        if (process.env.TEST_LAB_QUIT_N === '1') { const key = await js('sterm.key'); await js(`window.lab.sessions.input(sterm.key, 'a'.repeat(3000000))`); await wait(40);
+          app.on('quit', () => { let cut = null; try { cut = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'pastes-cut.json'), 'utf8')); } catch { /* none */ } const ok = Array.isArray(cut) && cut.length === 1 && cut[0].key === key && cut[0].left > 0 && cut[0].left < 3000000; log(ok ? 'z1 the paste cut by the quit is put down:' : 'FAILED a quit in the middle of a paste puts nothing down:', JSON.stringify(cut)); }); }
         app.quit(); return;
       }
       // not a check: the website's pictures, made from the app as it is (tests/window/pictures.js)
