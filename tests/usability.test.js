@@ -1,0 +1,85 @@
+// What a newcomer changes and undoes: the project's settings one part at a time, a draft's status move, a draft that was
+// not posted, and a run cut by quitting. Pure logic, stand-in Jira, fictional data only. Run: npm test
+const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+const APP = path.join(__dirname, '..'); const T = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-use-'));
+const { createProjects, patched } = require(`${APP}/src/product/projects.js`);
+const { createPipeline } = require(`${APP}/src/product/pipeline.js`);
+const { createFakeEngine } = require(`${APP}/src/product/engine.js`);
+const { createJiraClient } = require(`${APP}/src/product/jira.js`);
+const { discoverRepo } = require(`${APP}/src/product/discover.js`);
+const { setupProduct } = require(`${APP}/src/product/index.js`);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = fn(); if (v) return v; await wait(40); } throw new Error(`timed out: ${fn}`); };
+(async () => {
+  const jira = await require('./jira-stub.js')();
+  const repo = path.join(T, 'repo'); fs.mkdirSync(repo, { recursive: true });
+  fs.writeFileSync(path.join(repo, 'playwright.config.ts'), "export default { use: { baseURL: 'https://staging.shop.example.test' } }");
+  fs.writeFileSync(path.join(repo, '.env.example'), 'QA_URL=https://qa.shop.example.test\nADMIN_EMAIL=\n');
+  const base = { name: 'Web shop', repo, jira: { site: 'x.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: { trigger: ['Ready for QA'], types: ['Story', 'Bug'], onPass: 'Tested', onFail: 'Rework', posting: 'confirm' }, practices: { defects: { mode: 'subtask', issueType: 'Rework' }, moves: { never: ['Done'] } }, environments: [{ name: 'staging', url: 'https://staging.shop.example.test' }] };
+
+  // 1 the folder says where each address was read
+  assert.deepEqual(discoverRepo(repo).urlFiles, { 'https://staging.shop.example.test': 'playwright.config.ts', 'https://qa.shop.example.test': '.env.example' });
+  console.log('u1 a found address names its file');
+
+  // 2 the main process as the window calls it: one part saved at a time, passwords only ever go in
+  const calls = {}; const ipcMain = { handle: (n, fn) => { calls[n] = (...a) => fn({}, ...a); } }; const D = path.join(T, 'data'); fs.mkdirSync(D);
+  process.env.TEST_LAB_ENGINE = 'fake'; process.env.TEST_LAB_JIRA_BASE = jira.url; process.env.TEST_LAB_NPM_REGISTRY = 'http://127.0.0.1:9'; process.env.TEST_LAB_CLAUDE_BIN = path.join(__dirname, 'fake-claude-tui.js'); process.env.TEST_LAB_HARNESS = '1';
+  const product = setupProduct({ app: { getPath: () => D, isPackaged: false }, ipcMain, safeStorage: { isEncryptionAvailable: () => true, encryptString: (s) => Buffer.from(`enc:${Buffer.from(s).toString('hex')}`), decryptString: (b) => Buffer.from(b.toString().replace(/^enc:/, ''), 'hex').toString() }, Notification: { isSupported: () => false }, send: () => {} });
+  const conn = await calls['studio-jira-connect']({ site: 'x.atlassian.net', email: 'qa@example.test', token: 'stub-token' }); assert(conn.ok); assert.deepEqual(conn.recent, ['SHOP', 'OPS'], 'the projects worked in lately');
+  assert((await calls['studio-jira-connect']({ site: 'x.atlassian.net', email: 'qa@example.test', token: '' })).ok, 'a second project signs in with the saved token');
+  const made = await calls['studio-save-project']({ project: { ...base, agent: { model: 'claude-opus-5-5', budgetUsd: 15, autonomy: 'auto' } } }); assert(made.ok, JSON.stringify(made)); const pid = made.project.id;
+  const part = (x) => calls['studio-save-part']({ pid, part: x }); const get = () => product.projects.get(pid);
+  assert((await part({ agent: { budgetUsd: '30' } })).ok); assert.deepEqual(get().agent, { model: 'claude-opus-5-5', budgetUsd: 30, autonomy: 'auto' }, 'one choice changes, the others stay');
+  assert((await part({ agent: { autonomy: 'supervised' } })).ok); assert.equal(get().agent.autonomy, 'supervised'); assert.equal(get().agent.budgetUsd, 30);
+  assert((await part({ onFail: '', testData: { mode: 'existing' } })).ok); assert.equal(get().workflow.onFail, null); assert.equal(get().practices.testData.mode, 'existing'); assert.equal(get().workflow.onPass, 'Tested');
+  assert.equal((await part({ defects: { mode: 'issue', issueType: '' } })).ok, false, 'a bug style without its issue type is refused'); assert.equal(get().practices.defects.mode, 'subtask');
+  assert.equal((await part({ never: ['Done', 'Tested'] })).ok, false, 'a status tickets are moved to cannot be never-touch');
+  assert((await part({ never: [] })).ok); assert.deepEqual(get().practices.moves.never, []);
+  assert((await part({ repo: '/elsewhere', jira: { site: 'evil.example' } })).ok); assert.equal(get().repo, repo, 'only the fields Settings may set'); assert.equal(get().jira.site, 'x.atlassian.net');
+  console.log('u2 settings save one part at a time and leave the rest of the project as it is');
+
+  // 3 test accounts: the password goes to the vault, never to the file or the answer; a removed account takes it along
+  const vaultFile = () => JSON.parse(fs.readFileSync(path.join(D, 'vault.json'), 'utf8')); const names = () => JSON.stringify(vaultFile());
+  const a1 = await part({ accounts: [{ label: 'Admin', username: 'admin@example.test', password: 'pw-one-fixture' }, { label: 'Admin', username: 'second@example.test' }] }); assert(a1.ok);
+  assert.deepEqual(a1.project.accounts.map((a) => [a.env, a.passwordSet]), [['ADMIN', true], ['ADMIN_2', false]], 'two accounts of one label get names of their own');
+  assert(!JSON.stringify(a1).includes('pw-one-fixture') && !fs.readFileSync(path.join(D, 'projects.json'), 'utf8').includes('pw-one-fixture'), 'the password is neither answered nor in the project file');
+  assert(names().includes(`account:${pid}:ADMIN`));
+  const a2 = await part({ accounts: [{ label: 'Admin', username: 'admin@example.test', env: 'ADMIN' }] }); assert.deepEqual(a2.project.accounts.map((a) => a.passwordSet), [true], 'saved again without typing it: the password stays');
+  assert((await part({ accounts: [] })).ok); assert(!names().includes(`account:${pid}:ADMIN`), 'a removed account leaves no password behind');
+  const a3 = await part({ accounts: [{ label: 'Admin', username: 'new@example.test' }] }); assert.equal(a3.project.accounts[0].passwordSet, false, 'a new account does not inherit the old password');
+  await part({ accounts: [{ label: 'Admin', username: 'new@example.test', env: 'ADMIN', password: 'pw-two-fixture' }] });
+  const setup = await calls['studio-save-project']({ project: { ...get(), accounts: [] } }); assert(setup.ok); assert(!names().includes(`account:${pid}:ADMIN`), 'the setup drops the password of an account it removes, too');
+  assert.deepEqual(patched(get(), { accounts: [{ label: '2nd shop', username: 'x' }, { label: '客户', username: 'y' }] }).accounts.map((a) => a.env), ['ACCOUNT_2ND_SHOP', 'TEST_ACCOUNT'], 'any label gives a usable name');
+  assert.equal((await calls['studio-ticket-text'](pid, 'SHOP-101')).ok, true); assert.equal((await calls['studio-ticket-text'](pid, '../x')).ok, false);
+  product.close();
+  console.log('u3 test accounts: passwords only go in, stay when untouched, and leave with their account');
+
+  // 4 a draft: its status move off and on, "don't post" kept and reopened, the fingerprint following each
+  const projects = createProjects({ file: path.join(T, 'projects.json') }); const P = projects.save(base).project.id;
+  const vault = { get: () => null, has: () => false }; const client = createJiraClient({ site: 'x.atlassian.net', email: 'qa@example.test', token: 'stub-token', baseUrl: jira.url });
+  const mk = (dir, told = []) => createPipeline({ dir: path.join(T, dir), projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {}, notify: (n) => told.push(n) });
+  const pipe = mk('state'); await pipe.poll(P); const tk = (p = pipe, k = 'SHOP-101') => p.status(P).tickets.find((t) => t.key === k);
+  const ask = async (p, kind) => until(() => p.status(P).active?.requests.find((x) => x.kind === kind));
+  await pipe.run(P, 'SHOP-101'); pipe.answer(P, (await ask(pipe, 'permission')).id, { allow: true }); pipe.answer(P, (await ask(pipe, 'question')).id, { x: 'staging' });
+  await until(() => tk().state === 'awaiting-approval'); const sha = tk().draft.sha; assert.equal(tk().draft.move, 'Tested');
+  assert(pipe.setMove(P, 'SHOP-101', false).ok); assert.equal(tk().draft.move, null); assert.notEqual(tk().draft.sha, sha); assert.equal((await pipe.post(P, 'SHOP-101', sha)).ok, false, 'an approval of the draft with the move does not fit the one without');
+  assert(pipe.setMove(P, 'SHOP-101', true).ok); assert.equal(tk().draft.move, 'Tested'); assert.equal(tk().draft.sha, sha, 'put back, it is the same draft');
+  pipe.setMove(P, 'SHOP-101', false); pipe.editDraft(P, 'SHOP-101', 'Edited by a person.'); const kept = tk().draft.sha;
+  assert(pipe.reject(P, 'SHOP-101').ok); assert.equal(tk().state, 'rejected'); assert.equal((await pipe.post(P, 'SHOP-101', kept)).ok, false);
+  assert(pipe.reopen(P, 'SHOP-101').ok); assert.equal(tk().state, 'awaiting-approval'); assert.match(tk().draft.text, /Edited by a person/); assert.equal(tk().draft.sha, kept); assert.equal(pipe.reopen(P, 'SHOP-101').ok, false, 'nothing left to reopen');
+  const n0 = jira.writes.length; assert((await pipe.post(P, 'SHOP-101', kept)).ok); await until(() => tk().state === 'posted'); assert(!jira.writes.slice(n0).some((w) => w.kind === 'move'), 'the move that was switched off is not sent'); assert(jira.writes.length > n0);
+  console.log('u4 a draft: the move switches off and on, "don\'t post" keeps it, reopening gives the same draft back');
+  { // the assistant's bugs set aside with "don't post" come back too, and the ticket is itself in between
+    assert(pipe.propose(P, 'SHOP-101', { summary: 'Fee dropped', actual: 'The fee is gone.', origin: 'unknown' }).ok); assert.equal(tk().state, 'awaiting-approval');
+    pipe.reject(P, 'SHOP-101'); assert.equal(tk().state, 'posted'); assert.equal(tk().shelved.defects.length, 1);
+    assert(pipe.reopen(P, 'SHOP-101', 'bugs').ok); assert.equal(tk().state, 'awaiting-approval'); assert.equal(tk().draft.defects[0].summary, 'Fee dropped'); assert(!tk().shelved);
+    pipe.reject(P, 'SHOP-101'); assert.equal(tk().state, 'posted'); console.log('u4b proposed bugs that were not filed can be reopened'); }
+
+  // 5 quitting cuts a run: the next start says it was Test Lab that closed, and what the run was doing
+  await pipe.run(P, 'SHOP-102'); await ask(pipe, 'permission'); pipe.close(); await wait(400);
+  assert.notEqual(tk(pipe, 'SHOP-102').state, 'failed', 'a run cut by quitting is not a run without a verdict');
+  const told = []; const next = mk('state', told); const cut = tk(next, 'SHOP-102');
+  assert.equal(cut.state, 'interrupted'); assert.equal(cut.error, 'Test Lab was closed while this run was waiting for your answer.'); assert.equal(cut.resumable, true); assert.equal(told.filter((n) => n.kind === 'unfinished').length, 1); next.close();
+  console.log('u5 a run cut by quitting says so on the next start, and can be continued');
+  jira.close(); console.log('all usability checks passed');
+})().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

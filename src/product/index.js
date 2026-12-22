@@ -3,7 +3,7 @@
 const path = require('node:path');
 const { pkgDir } = require('../pkgdir');
 const { createVault } = require('./vault');
-const { createProjects, triggerJql, generatedJql, tokenName } = require('./projects');
+const { createProjects, patched, triggerJql, generatedJql, tokenName } = require('./projects');
 const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover');
 const { createEngine, createFakeEngine } = require('./engine');
@@ -100,7 +100,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     const me = await client.myself();
     const list = await client.projects();
     if (String(token ?? '').trim()) vault.set(name, t);
-    return { ok: true, me: { name: me.name }, projects: list, fromPipeline };
+    return { ok: true, me: { name: me.name }, projects: list, recent: await client.recentProjects(), fromPipeline };
   }));
   ipcMain.handle('studio-jira-discover', safe(async ({ site, email, projectKey }) => {
     const token = tokenFor(site, email);
@@ -123,6 +123,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     return { ok: true, node, npm, git };
   }));
   ipcMain.handle('studio-repo-discover', safe((dir) => discoverRepo(String(dir ?? ''))));
+  // the password of an account that is gone goes with it: a later account of the same name must not inherit it
+  const dropPasswords = (before, after) => { const keep = new Set(after.accounts.map((a) => a.env)); for (const a of before?.accounts ?? []) if (!keep.has(a.env)) vault.delete(`account:${after.id}:${a.env}`); };
   ipcMain.handle('studio-save-project', safe(({ project, passwords = {}, secrets = {}, githubToken = '' }) => {
     const before = project.id ? projects.get(String(project.id)) : null;
     const r = projects.save(project);
@@ -130,6 +132,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     const keep = new Set(r.project.properties.filter((x) => x.secret).map((x) => x.name));
     for (const x of before?.properties ?? []) if (x.secret && !keep.has(x.name)) vault.delete(`prop:${r.project.id}:${x.name}`);
     for (const x of r.project.properties) { const v = secrets[x.name]; if (x.secret && typeof v === 'string' && v) vault.set(`prop:${r.project.id}:${x.name}`, v); }
+    dropPasswords(before, r.project);
     for (const a of r.project.accounts) { const pw = passwords[a.env]; if (typeof pw === 'string' && pw) vault.set(`account:${r.project.id}:${a.env}`, pw); }
     if (typeof githubToken === 'string' && githubToken.trim()) vault.set('github:token', githubToken.trim().slice(0, 300));
     onProjectsChanged();
@@ -154,6 +157,21 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
     const r = projects.save({ ...p, workflow });
     if (!r.ok) return { ok: false, error: (r.problems ?? []).join(' ') || r.error };
     onProjectsChanged();
+    return { ok: true, project: pub(r.project) };
+  }));
+  // Settings → Project: one part of the project, saved as it changes (what may change is in projects.js, patched). A
+  // password typed for a test account goes into the vault under the account's own name and is never sent back.
+  ipcMain.handle('studio-save-part', safe(({ pid, part = {} }) => {
+    const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
+    const next = patched(p, part);
+    const r = projects.save(next);
+    if (!r.ok) return { ok: false, error: (r.problems ?? []).join(' ') || r.error };
+    if (Array.isArray(part.accounts)) {
+      dropPasswords(p, r.project);
+      part.accounts.forEach((a, i) => { const env = next.accounts[i].env; if (typeof a?.password === 'string' && a.password && r.project.accounts.some((x) => x.env === env)) vault.set(`account:${r.project.id}:${env}`, a.password); });
+    }
+    onProjectsChanged();
+    if (part.never) Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {}); // what is picked up changed
     return { ok: true, project: pub(r.project) };
   }));
   ipcMain.handle('studio-save-queries', safe(({ pid, jql, filters }) => {
@@ -189,6 +207,10 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-approve', P((pid, key, fingerprint) => pipeline.post(pid, String(key), String(fingerprint))));
   ipcMain.handle('studio-retry-post', P((pid, key) => pipeline.retryPost(pid, String(key))));
   ipcMain.handle('studio-reject', P((pid, key) => pipeline.reject(pid, String(key))));
+  ipcMain.handle('studio-reopen', P((pid, key, what) => pipeline.reopen(pid, String(key), what === 'bugs' ? 'bugs' : 'draft')));
+  ipcMain.handle('studio-draft-move', P((pid, key, on) => pipeline.setMove(pid, String(key), !!on)));
+  // the ticket's own description, read from Jira when the ticket is opened (read-only, kept nowhere)
+  ipcMain.handle('studio-ticket-text', P(async (pid, key) => { if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; const i = await jiraFor(projects.get(pid)).issue(String(key)); return { ok: true, text: i.description ?? '' }; }));
   // the list's search box, the open sprint and saved filters: read-only searches, each result marked known or not
   const search = createSearch({ projects, pipeline, jiraFor });
   ipcMain.handle('studio-filter', P((pid, index) => search.filter(pid, Number(index))));
@@ -201,7 +223,9 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-follow-up', P((pid, key, text) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.followUp(pid, String(key), String(text ?? '').slice(0, 8000)); }));
 
   const ticketAgents = createTicketAgents({ engine, pipeline, projects, authFor: () => authFor(), dataDir: data, canRun, whyNot, relay });
-  return { projects, pipeline, jiraFor, ticketAgents, close: () => { ticketAgents.close(); pipeline.close(); } };
+  // the runs that would stop if the app quit now (one per project at most)
+  const inFlight = () => projects.all().projects.map((p) => pipeline.status(p.id).active).filter(Boolean).map((a) => ({ key: a.key, waiting: a.requests.length > 0 }));
+  return { projects, pipeline, jiraFor, ticketAgents, inFlight, close: () => { ticketAgents.close(); pipeline.close(); } };
 }
 
 module.exports = { setupProduct, tokenName };

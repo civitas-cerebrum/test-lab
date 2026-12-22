@@ -106,6 +106,9 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       }
       return all.map((p) => ({ key: p.key, name: p.name }));
     },
+    // the projects worked in lately, most recent first, to put at the top of a long list; a Jira that does not sort this
+    // way costs the hint, never the sign-in
+    recentProjects: async () => { try { return ((await call('GET', `/rest/api/3/project/search?${q({ maxResults: 5, orderBy: '-lastIssueUpdatedTime' })}`))?.values ?? []).map((p) => p.key); } catch { return []; } },
     statuses: async (project) => (await call('GET', `/rest/api/3/project/${encodeURIComponent(project)}/statuses`) ?? []).map((t) => ({ type: t.name, subtask: !!t.subtask, statuses: (t.statuses ?? []).map((s) => ({ name: s.name, category: s.statusCategory?.key ?? null })) })),
     // assignable search returns a plain list, one page at a time: keep asking until a short page
     team: async (project) => {

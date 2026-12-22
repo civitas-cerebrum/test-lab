@@ -113,9 +113,10 @@ function discoverRepo(dir) {
   const frameworks = [['@playwright/test', 'Playwright'], ['cypress', 'Cypress'], ['webdriverio', 'WebdriverIO'], ['appium', 'Appium'], ['vitest', 'Vitest'], ['jest', 'Jest'], ['@civitas-cerebrum/element-interactions', 'Achilles element interactions']].filter(([d]) => d in deps).map(([, n]) => n);
   const top = names(dir);
   const pwConfig = top.find((n) => /^playwright\.config\.(ts|js|mjs|cjs)$/.test(n)) ?? null;
-  const urls = new Set();
+  const urls = new Set(); const from = new Map(); // each address, and the file it was read from
+  const addUrl = (url, file) => { urls.add(url); if (!from.has(url)) from.set(url, file); };
   const cfg = pwConfig ? text(path.join(dir, pwConfig)) ?? '' : '';
-  for (const m of cfg.matchAll(/baseURL\s*:\s*['"`](https?:\/\/[^'"`\s]+)['"`]/g)) urls.add(m[1]);
+  for (const m of cfg.matchAll(/baseURL\s*:\s*['"`](https?:\/\/[^'"`\s]+)['"`]/g)) addUrl(m[1], pwConfig);
   // env files: names of the variables only, never their values
   const envNames = new Set(); const envFiles = [];
   for (const n of top.filter((x) => /^\.env(\..+)?$/.test(x))) {
@@ -124,7 +125,7 @@ function discoverRepo(dir) {
       const m = line.match(/^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=\s*(.*)$/);
       if (!m) continue;
       envNames.add(m[1]);
-      if (/\.env\.(example|sample|template)$/.test(n) && /(URL|HOST)$/.test(m[1])) { const v = m[2].trim().replace(/^['"]|['"]$/g, ''); if (/^https?:\/\/[^\s]+$/.test(v) && !/[@]/.test(v)) urls.add(v); }
+      if (/\.env\.(example|sample|template)$/.test(n) && /(URL|HOST)$/.test(m[1])) { const v = m[2].trim().replace(/^['"]|['"]$/g, ''); if (/^https?:\/\/[^\s]+$/.test(v) && !/[@]/.test(v)) addUrl(v, n); }
     }
   }
   // per-environment env files (.env.staging and the like): the environment's address only, never another value
@@ -146,7 +147,7 @@ function discoverRepo(dir) {
   return {
     ok: true, dir, name: pkg?.name ?? path.basename(dir), isGit: git(dir, ['rev-parse', '--is-inside-work-tree']) === 'true', branch: git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']), remote,
     frameworks, playwrightConfig: pwConfig, testDirs, ci, scripts: Object.keys(pkg?.scripts ?? {}).filter((s) => /test|e2e|spec|lint/.test(s)).slice(0, 12),
-    envEnvironments, seedScripts, envFiles, envNames: [...envNames].slice(0, 80), accountVars, urls: [...urls].slice(0, 8),
+    envEnvironments, seedScripts, envFiles, envNames: [...envNames].slice(0, 80), accountVars, urls: [...urls].slice(0, 8), urlFiles: Object.fromEntries([...from].slice(0, 8)),
     achilles: { runs: exists(path.join(dir, '.achilles', 'runs')), journeyMap: exists(path.join(dir, 'tests', 'e2e', 'docs', 'journey-map.md')) },
     hasPackage: !!pkg,
   };

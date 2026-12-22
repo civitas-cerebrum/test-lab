@@ -221,8 +221,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // so the next start does not tell again)
   for (const p of projects.all().projects) {
     const cut = [];
-    update(p.id, (st) => { for (const t of Object.values(st.tickets)) if (t.state === 'running' || t.state === 'needs-you') { t.state = 'interrupted'; t.error = 'Test Lab was closed while this ran.'; cut.push(t); } });
-    for (const t of cut) notify({ kind: 'unfinished', id: `${p.id}:${t.key}:${t.runs?.at(-1)?.id ?? 'run'}:interrupted`, target: { screen: 'ticket', pid: p.id, key: t.key }, title: `${t.key}: the run did not finish`, body: `${t.error} Open it to run it again.` });
+    update(p.id, (st) => { for (const t of Object.values(st.tickets)) if (t.state === 'running' || t.state === 'needs-you') { const waiting = t.closedWaiting ?? t.state === 'needs-you'; delete t.closedWaiting; t.state = 'interrupted'; t.error = waiting ? 'Test Lab was closed while this run was waiting for your answer.' : 'Test Lab was closed while this ran.'; cut.push(t); } });
+    for (const t of cut) notify({ kind: 'unfinished', id: `${p.id}:${t.key}:${t.runs?.at(-1)?.id ?? 'run'}:interrupted`, target: { screen: 'ticket', pid: p.id, key: t.key }, title: `${t.key}: the run did not finish`, body: `${t.error} Open it to continue.` });
   }
 
   // the queries a poll asks with: when they change while Jira answers (a query saved in Settings), the answer is
@@ -719,17 +719,39 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const r = changeDraft(pid, key, (d) => { if ((d.attachments ??= []).some((x) => x.path === out[0].path)) { dup = true; return false; } d.attachments.push(out[0]); return true; });
       return dup ? { ok: false, error: `${out[0].name} is already attached` } : r;
     },
+    // the status move of a draft, on or off; what the run offered is remembered, so it can be put back
+    setMove(pid, key, on) { return changeDraft(pid, key, (d) => { const to = d.move ?? d.moveOffered ?? null; if (!to) return false; d.moveOffered = to; d.move = on ? to : null; return true; }); },
     dropAttachment(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.attachments?.[i]) return false; d.attachments.splice(i, 1); return true; }); },
     // "don't post": a draft of the assistant's own bugs puts the ticket back where it was, with its run's draft
     // "don't post": nothing more is sent; bugs already filed from the draft one at a time stay in the ticket's record
-    reject(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'awaiting-approval') return; ok = true; closeDraft(t, { state: 'rejected' }); }); return { ok }; },
+    reject(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'awaiting-approval') return; ok = true;
+      // the assistant's bugs give the ticket back its earlier state; set aside, they can still be reopened
+      if (t.draft?.by === 'assistant' && t.draft.prior && t.draft.defects?.length) { const { prior: _was, filed: _done, ...bugs } = t.draft; t.shelved = bugs; }
+      closeDraft(t, { state: 'rejected' }); }); return { ok }; },
+    // a draft that was not posted waits for approval again, as it was left ('draft'), or the assistant's bugs do ('bugs')
+    reopen(pid, key, what = 'draft') {
+      let ok = false; const project = projects.get(pid);
+      update(pid, (st) => {
+        const t = st.tickets[key]; if (!t || !project || live.get(pid)?.key === key || starting.get(pid) === key) return;
+        if (what === 'bugs') { if (!t.shelved || !SETTLED.includes(t.state)) return; t.draft = { ...t.shelved, prior: { state: t.state, draft: t.draft ?? null, error: t.error ?? null } }; delete t.shelved; }
+        else if (t.state !== 'rejected' || !t.draft) return;
+        t.state = 'awaiting-approval'; t.error = null; ok = true;
+        t.draft.warnings = t.draft.text ? commentWarnings(t.draft.text, project.practices, t.draft.verdict) : []; t.draft.sha = draftSha(t.draft);
+      });
+      return ok ? { ok: true } : { ok: false, error: 'There is no draft to reopen' };
+    },
     // a ticket from a saved filter, put in the queue by hand, for the main stage
     async enqueue(pid, key) { const project = projects.get(pid); let i; try { i = await jiraFor(project).issue(key); } catch (err) { return { ok: false, error: err.message }; } let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (!t) { st.tickets[key] = { key, summary: i.summary, status: i.status, type: i.type, assignee: i.assignee, stage: 'main', stageName: allStages(project)[0].name, state: 'queued', queuedAt: now(), runs: [], history: [], manual: true }; ok = true; } else if (!IN_HAND.includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.manual = true; t.error = null; ok = true; } }); if (ok) tick(); return ok ? { ok: true } : { ok: false, error: 'That ticket is already in hand' }; },
     // remove from the queue (the waiting slot only, never a run): a ticket queued by hand that never ran is forgotten; one
     // with a past keeps its record and leaves the queue, as one that left the status does (a Jira check does not requeue it)
     dequeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'queued' || live.get(pid)?.key === key || starting.get(pid) === key) return; if (!t.runs?.length && t.manual) delete st.tickets[key]; else { t.state = 'removed'; t.manual = false; } ok = true; }); return ok ? { ok: true } : { ok: false, error: 'That ticket is not waiting in the queue' }; },
     requeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t && !['running', 'needs-you', 'posting'].includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.error = null; ok = true; } }); if (ok) tick(); return { ok }; },
-    close() { clearInterval(timer); for (const slot of live.values()) slot.handle?.stop().catch(() => {}); },
+    // Quitting: a run in flight is cut, not finished. Its slot is let go first, so its end is not read as "no verdict",
+    // and the ticket keeps its state for the next start, which says that Test Lab was closed and offers to continue.
+    close() {
+      clearInterval(timer);
+      for (const [pid, slot] of [...live]) { live.delete(pid); update(pid, (st) => { const t = st.tickets[slot.key]; if (!t) return; t.closedWaiting = slot.requests.size > 0; const r = t.runs?.find((x) => x.id === slot.runId); if (r) { r.endedAt = now(); r.cost = slot.cost; } }); slot.handle?.stop().catch(() => {}); }
+    },
   };
 }
 

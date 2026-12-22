@@ -139,6 +139,32 @@ function createProjects({ file }) {
   };
 }
 
+// Settings changes one part of a project at a time: the fields it may set, laid over the stored project. Everything else
+// stays as stored. An account keeps its environment-variable name (its password is stored under it); a new one is named
+// after its label, never with a name in use, so it cannot pick up another account's password.
+function patched(p, x = {}) {
+  const pr = cleanPractices(p.practices); const wf = { ...p.workflow };
+  for (const k of ['onPass', 'onFail', 'pollMinutes']) if (x[k] !== undefined) wf[k] = x[k];
+  const out = { ...p, workflow: wf, practices: { ...pr, defects: { ...pr.defects }, moves: { ...pr.moves }, testData: { ...pr.testData } } };
+  if (x.agent) { const a = x.agent; out.agent = { ...p.agent, ...(a.model !== undefined ? { model: a.model } : {}), ...(a.budgetUsd !== undefined ? { budgetUsd: a.budgetUsd } : {}), ...(a.autonomy !== undefined ? { autonomy: a.autonomy } : {}) }; }
+  if (x.defects) for (const k of ['mode', 'issueType', 'linkType']) if (x.defects[k] !== undefined) out.practices.defects[k] = x.defects[k];
+  if (x.testData) for (const k of ['mode', 'seed']) if (x.testData[k] !== undefined) out.practices.testData[k] = x.testData[k];
+  if (Array.isArray(x.never)) out.practices.moves.never = x.never;
+  if (Array.isArray(x.environments)) out.environments = x.environments;
+  if (Array.isArray(x.accounts)) out.accounts = nameAccounts(x.accounts);
+  return out;
+}
+const envName = (v) => String(v ?? '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').replace(/^(?=\d)/, 'ACCOUNT_').slice(0, 36);
+function nameAccounts(list) {
+  const used = new Set(list.map((a) => envName(a?.env)).filter(Boolean)); const seen = new Set();
+  return list.map((a) => {
+    let env = envName(a?.env);
+    if (!env || seen.has(env)) { const base = envName(a?.label) || 'TEST_ACCOUNT'; env = base; for (let n = 2; used.has(env); n += 1) env = `${base}_${n}`; }
+    used.add(env); seen.add(env);
+    return { label: a?.label, username: a?.username, env };
+  });
+}
+
 // The JQL the pipeline polls with, from the workflow the person confirmed.
 function generatedJql(p) {
   const q = (s) => `"${String(s).replace(/["\\]/g, '')}"`;
@@ -182,4 +208,4 @@ function stageJql(p, st) {
 // what the lanes, hints and messages call the project's test environment
 const testEnvName = (p) => String(p?.testEnv ?? '').trim() || p?.environments?.find((e) => e?.name)?.name || 'test env';
 
-module.exports = { testEnvName, createProjects, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, allStages, stageJql, cleanPractices, PURPOSES };
+module.exports = { testEnvName, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, allStages, stageJql, cleanPractices, PURPOSES };

@@ -843,5 +843,14 @@ app.whenReady().then(() => {
   app.on('activate', () => { if (!win) createWindow(); });
 });
 
-app.on('before-quit', () => { for (const a of assistants.values()) a.stop(); closeConsole(); product?.close(); });
+// Quitting with a run in flight asks first: the run is cut where it is. The window checks never see a native dialog;
+// they set their own answer (global.testLabAskQuit), or none and the app just quits.
+function mayQuit() {
+  const runs = product?.inFlight?.() ?? []; if (!runs.length) return true;
+  const keys = runs.map((r) => r.key).join(', '); const many = runs.length > 1;
+  const message = `${keys} ${many ? 'are' : 'is'} being tested. Quit Test Lab?`; const detail = `The run${many ? 's stop' : ' stops'} where ${many ? 'they are' : 'it is'} and nothing is posted. You can continue ${many ? 'them' : 'it'} from there when you open Test Lab again.`;
+  if (HARNESS) return global.testLabAskQuit ? !!global.testLabAskQuit({ message, detail }) : true;
+  return dialog.showMessageBoxSync({ type: 'question', message, detail, buttons: ['Keep testing', 'Quit'], defaultId: 0, cancelId: 0 }) === 1;
+}
+app.on('before-quit', (e) => { if (!mayQuit()) { e.preventDefault(); if (!win) createWindow(); return; } for (const a of assistants.values()) a.stop(); closeConsole(); product?.close(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

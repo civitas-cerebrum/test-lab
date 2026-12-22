@@ -25,6 +25,7 @@ module.exports = function startJira() {
       if (p === '/rest/api/3/project/search') {
         // a big site: 150 projects, served in Jira's pages of at most 100; SHOP sorts last by name
         const all = [{ key: 'OPS', name: 'Operations' }, ...Array.from({ length: 148 }, (_, i) => ({ key: `P${i}`, name: `Project ${String(i).padStart(3, '0')}` })), { key: 'SHOP', name: 'Web shop' }];
+        if (u.searchParams.get('orderBy') === '-lastIssueUpdatedTime') return send(200, { startAt: 0, isLast: true, values: [all.at(-1), all[0]] }); // worked in lately: SHOP, then OPS
         const at = Number(u.searchParams.get('startAt') ?? 0); const max = Math.min(Number(u.searchParams.get('maxResults') ?? 50), 100);
         const values = all.slice(at, at + max);
         return send(200, { startAt: at, maxResults: max, total: all.length, isLast: at + values.length >= all.length, values });
