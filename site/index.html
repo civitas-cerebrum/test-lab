@@ -329,7 +329,7 @@
     <figure class="hero-shot reveal">
       <div class="win">
         <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>TEST LAB · PROJECTS</span></div>
-        <img src="img/board-draft.webp" width="1600" height="969" alt="The projects board. SHOP-101, Checkout with a saved card, passed; its drafted Jira comment, one screenshot attachment and the move to Tested wait behind an approve button, with the agent's activity log below." fetchpriority="high">
+        <img src="img/board-draft.webp" width="1600" height="969" alt="The projects board. SHOP-101, Checkout with a saved card, passed; its drafted Jira comment, one screenshot attachment and the move to Tested wait behind the button Post comment + 1 file, move to Tested." fetchpriority="high">
       </div>
       <figcaption class="caption">A run finished: the comment, the evidence to attach and the status move wait for one approval. Demo project, fictional data.</figcaption>
     </figure>
@@ -355,9 +355,9 @@
       <article class="card reveal" style="--c: var(--accent)"><span class="ic">08 CURRENT</span><h3>Achilles keeps itself current</h3><p>At launch Test Lab checks the npm registry for a newer Achilles, verifies the download against the registry's checksum and uses it for the next run. If anything fails, the copy that shipped with the app is used.</p></article>
     </div>
     <div class="chips reveal" aria-label="Conveniences">
-      <span class="chip"><b>⚠</b>ACTION NEEDED badges when a run waits for you</span>
+      <span class="chip"><b>⚠</b>“needs you” badges when a run waits for you</span>
       <span class="chip"><b>⌕</b>JQL pickup query, tested in place</span>
-      <span class="chip"><b>☰</b>Saved filters as board tabs, “+ queue” any ticket</span>
+      <span class="chip"><b>☰</b>Saved filters as chips, “Add to queue” on any ticket</span>
       <span class="chip"><b>≡</b>Custom properties for integrations</span>
       <span class="chip"><b>✎</b>Edit the draft before it goes</span>
       <span class="chip"><b>↻</b>Run again, stop, or message the agent mid-run</span>
@@ -397,14 +397,14 @@
 <span class="w"><span class="p">REVIEWER</span>      Re-ran 3 scenarios independently: green</span>
 <span class="w"><span class="b">HAND-BACK</span>     Achilles hand-back: DONE</span>
 <span class="w"><span class="g">VERDICT</span>       pass · 1 attachment · move to <span class="t">Tested</span></span>
-<span class="w"><span class="y">WAITING</span>       approve and send to SHOP-101</span>
+<span class="w"><span class="y">WAITING</span>       [Post comment + 1 file, move to Tested]</span>
         </div>
         <p class="note">An illustration of the activity a run shows; real runs vary.</p>
       </div>
       <div class="reveal">
         <figure class="win" style="margin:0">
           <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>A RUN ASKS</span></div>
-          <img src="img/board-question.webp" width="1600" height="969" loading="lazy" decoding="async" alt="A running ticket asks which environment to verify on, with staging and production as answers and a text box, above the live activity log.">
+          <img src="img/board-question.webp" width="1600" height="969" loading="lazy" decoding="async" alt="A running ticket asks which environment to verify on, with staging and production as answers and a text box, above the ticket's description.">
         </figure>
         <p class="note">When the agent needs something, it asks you in the window: answer, allow or refuse a command, or send it a message.</p>
       </div>
@@ -457,7 +457,7 @@
       <div class="txt reveal">
         <span class="kicker">Projects board</span>
         <h3 style="font-size:22px">Approvals, questions and the queue at a glance</h3>
-        <p>Tickets are grouped by what they need: needs you, ready for approval, running, queued, did not finish, posted. Anything waiting for you carries a blinking sign and an <b>ACTION NEEDED</b> badge.</p>
+        <p>Tickets are grouped by what they need: needs you, ready to post, running, queued, didn't finish, posted. A run waiting for your answer carries a blinking sign and a <b>needs you</b> badge.</p>
         <ul>
           <li>Watch the agent's activity live; show every command and its output on demand.</li>
           <li>Allow or refuse a command, answer a question, message the agent, stop the run.</li>
@@ -466,7 +466,7 @@
       </div>
       <figure class="win reveal" style="margin:0">
         <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>PROJECTS · NEEDS YOU</span></div>
-        <img src="img/board-states.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The board with SHOP-104 under Needs you with an ACTION NEEDED badge and a permission request to run the checkout tests, SHOP-102 queued, and SHOP-101 posted with a pass.">
+        <img src="img/board-states.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The board with SHOP-104 under Needs you with a needs you badge and a permission request to seed staging with a test order, SHOP-102 queued, and SHOP-101 posted with a pass.">
       </figure>
     </div>
 
@@ -529,7 +529,7 @@
       <div class="txt reveal">
         <span class="kicker" style="--c: var(--blue)">Queries and filters</span>
         <h3 style="font-size:22px">JQL where you need it</h3>
-        <p>The pickup query is built from your choices and shown as JQL under Settings → Jira. Write your own there for labels, sprints or components; “test the query” shows how many tickets match. Saved filters become tabs on the board; their tickets are never picked up by themselves, you add them with “+ queue”.</p>
+        <p>The pickup query is built from your choices and shown as JQL under Settings → Jira. Write your own there for labels, sprints or components; “test the query” shows how many tickets match. Saved filters become chips above the ticket list; their tickets are never picked up by themselves, you add them with “Add to queue”.</p>
       </div>
       <figure class="win reveal" style="margin:0">
         <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>SETTINGS · PICKUP QUERY</span></div>
@@ -539,7 +539,7 @@
 
     <div class="cards" style="margin-top: 24px">
       <article class="card reveal" style="--c: var(--cyan)"><span class="ic">PROPERTIES</span><h3>Custom properties for integrations</h3><p>Platform API keys, hosts, tenant ids or flags. Each becomes an environment variable for every run and everything it starts; the agent is told only the name and your description. Secret values go to the keychain. Projects that have them keep them; the setup cannot add new ones at the moment.</p></article>
-      <article class="card reveal" style="--c: var(--accent)"><span class="ic">AUTO-UPDATE</span><h3>Achilles, always current</h3><p>The header shows the Achilles version in use and an auto-update switch. A release that needs other libraries than this Test Lab carries is not adopted; the header says a Test Lab update is needed.</p></article>
+      <article class="card reveal" style="--c: var(--accent)"><span class="ic">AUTO-UPDATE</span><h3>Achilles, always current</h3><p>Settings → App shows the Achilles version in use and an auto-update switch. A release that needs other libraries than this Test Lab carries is not adopted; Settings → App says a Test Lab update is needed.</p></article>
       <article class="card reveal" style="--c: var(--green)"><span class="ic">SUPERVISION</span><h3>You choose when it asks</h3><p>By default a run asks only about commands it is unsure of. You can have it ask before every command, or not at all. Publishing commands are refused in every mode.</p></article>
     </div>
   </div>
@@ -568,7 +568,7 @@
           <tr><td>Claude</td><td>Runs go through Claude Code on your computer (your Claude Code sign-in) or an Anthropic API key. Sent: the ticket text, what the agent reads while testing (files, pages, command output) and its own notes. If a command prints a secret, that output is sent too: the agent is told not to print them, and Test Lab masks known secrets in what it stores, shows and posts, but cannot recall what was already sent.</td></tr>
           <tr><td>Your Jira site</td><td>Reads of the project and tickets. After approval (or at once, if you chose automatic posting): the comment, defects filed the team's way, evidence attachments and one status move per ticket.</td></tr>
           <tr><td>GitHub</td><td>Only when a stage may comment on pull requests and a GitHub token is saved: one comment per approved draft, on the pull request Jira links to the ticket.</td></tr>
-          <tr><td>registry.npmjs.org</td><td>At launch, one request for the latest Achilles version, and its download when newer. No project data. Switch off with “auto-update” in the projects header.</td></tr>
+          <tr><td>registry.npmjs.org</td><td>At launch, one request for the latest Achilles version, and its download when newer. No project data. Switch off with “auto-update” under Settings → App.</td></tr>
         </tbody>
       </table>
     </div>
