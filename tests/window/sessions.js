@@ -253,7 +253,15 @@ module.exports = (win, app) => {
         const mark = await js(`document.querySelector('.ss-meta .g').textContent + ' ' + document.querySelector('.ss-meta b').textContent`); const id0 = await js('ss.open');
         // (the list is read again while Claude Code is still reopening the session, as a status event can make it: the
         // page must wait for the session, not show a terminal that "closed")
-        await click('[data-s=session-continue]'); await js('refreshSessions()'); await js('refreshSessions()'); await attached(20000, 'of the reopened session'); await wait(300);
+        // (pressed with a real double click, as a hand in a hurry does: the session is continued once, and the keyboard
+        // is the session's when its terminal is up, not the page's)
+        { const r = JSON.parse(await js(`(() => { const b = document.querySelector('[data-s=session-continue]').getBoundingClientRect(); return JSON.stringify({ x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }); })()`)); const wc = win.webContents; const resumes = () => calls().filter((c) => c.argv.includes('--resume')).length; const n0 = resumes();
+          wc.sendInputEvent({ type: 'mouseMove', ...r }); for (const clickCount of [1, 2]) { wc.sendInputEvent({ type: 'mouseDown', ...r, button: 'left', clickCount }); wc.sendInputEvent({ type: 'mouseUp', ...r, button: 'left', clickCount }); await wait(90); }
+          await js('refreshSessions()'); await js('refreshSessions()'); await attached(20000, 'of the reopened session');
+          // (the late half of the double click, as it lands when the terminal came up first: the keyboard is taken to the page)
+          await wait(60); await js('document.activeElement?.blur()'); await wait(900);
+          const focus = await js(`document.activeElement?.closest('#session-console') ? 'terminal' : (document.activeElement?.tagName + '.' + (document.activeElement?.className ?? ''))`);
+          log('f double click on "Continue to talk to it" → focus:', focus, '| continued', resumes() - n0, 'time(s)'); check(focus === 'terminal' && resumes() - n0 === 1, `after a double click on "Continue to talk to it" the keyboard is on ${focus}, or it was continued ${resumes() - n0} times`); }
         await toList(); const glyph = await js(`document.querySelector('.ss-row[data-state=open] .g')?.textContent ?? ''`); await click('.ss-row[data-state=open]'); await attached(); await wait(300);
         await key('v'); // the stand-in writes a new verdict when asked with v
         await until(async () => (await ticket('SHOP-104')).draft?.sha !== t1.draft.sha && (await ticket('SHOP-104')).state === 'awaiting-approval', 20000, 'the new verdict'); await wait(900);

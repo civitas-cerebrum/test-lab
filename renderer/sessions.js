@@ -81,7 +81,13 @@ function placeSessionTerm() {
   Object.assign(host.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
   try { sterm.fit.fit(); } catch { /* not laid out yet */ }
   // opened (a row, Enter, a ticket's link, a notification): the keyboard is the session's from the first key
-  if (!sterm.shown) { sterm.shown = true; if (!document.querySelector('#overlay .dialog') && !document.querySelector('#sheet:not([hidden])')) sterm.term.focus(); }
+  const mayFocus = () => !document.querySelector('#overlay .dialog') && !document.querySelector('#sheet:not([hidden])');
+  if (!sterm.shown) {
+    sterm.shown = true; if (mayFocus()) sterm.term.focus();
+    // after "Continue": the second half of a double click lands on the button's place when the terminal is already
+    // up, and takes the keyboard to the page. Half a second on, a keyboard that is nowhere is the session's again.
+    if (Date.now() - (ss.continuedAt ?? 0) < 20e3) { ss.continuedAt = 0; setTimeout(() => { if (sterm.shown && document.activeElement === document.body && mayFocus()) sterm.term.focus(); }, 500); }
+  }
 }
 window.addEventListener('resize', () => placeSessionTerm());
 
@@ -198,7 +204,7 @@ async function sessionsClick(btn) {
     ss.busy = key; renderStudio(); const r = await window.lab.sessions.stop(key); ss.busy = null; ss.note = r.ok ? null : `Not stopped: ${r.error}`; await refreshSessions(); return true;
   }
   if (a === 'session-continue') {
-    ss.busy = key; ss.note = null; renderStudio();
+    ss.busy = key; ss.note = null; ss.continuedAt = Date.now(); renderStudio();
     const r = await window.lab.sessions.continue(key); ss.busy = null; ss.note = r.ok ? null : `Not continued: ${r.error}`;
     // a continued run is a new run of the ticket: the same session, listed under its new run
     await refreshSessions();
