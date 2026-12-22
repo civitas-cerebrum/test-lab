@@ -118,7 +118,7 @@ function standIn(dir) {
   assert(fs.readFileSync(`${jobDir}/env.sh`, 'utf8').includes("export ADMIN_PASSWORD='hunter2-s3cret'"), 'the session\'s shell has them');
   for (const f of [log, prep.settingsFile, `${sdir}/hook.json`, `${jobDir}/state.json`]) assert(!fs.readFileSync(f, 'utf8').includes('hunter2-s3cret'), `no secret in ${path.basename(f)}`);
   const mine = async () => (await driver.list())?.find((x) => x.id === job) ?? null;
-  const first = await mine(); assert(first && /^[a-f0-9-]{36}$/.test(first.sessionId)); assert.equal(first.cwd, repo);
+  const first = await mine(); assert(first && /^[a-f0-9-]{36}$/.test(first.sessionId)); assert(S.sameFolder(first.cwd, repo), 'listed in the project folder (Claude Code gives its real path)');
   const blocked = await until(async () => { const s = await mine(); return S.phaseOf(s) === 'waiting' ? s : null; });
   assert.equal(blocked.waitingFor, 'permission prompt'); assert.equal(S.waitText(blocked, driver.needsOf(job)), 'Approve Bash: npx playwright test checkout');
   fs.writeFileSync(`${jobDir}/answer`, '1');
@@ -137,6 +137,11 @@ function standIn(dir) {
   assert.equal(refused.length, 2); assert.match(refused[0].text, /denied/); assert.match(refused[1].text, /Publishing .* is not available to a run/);
   assert.deepEqual(reader.events(), [], 'a second read gives only what is new');
   assert(reader.spent() > 0 && reader.spent() < 1, `an estimate from the transcript's usage (${reader.spent()})`);
+  // the same project folder reached through a link (/var and /private/var on macOS, a junction on Windows): the same
+  // transcript, so the same activity and cost; found by name alone the run would show nothing and never meet its limit
+  { const link = `${T}/repo-through-a-link`; fs.symlinkSync(repo, link, 'junction'); const viaLink = driver.reader({ cwd: link, sessionId: first.sessionId });
+    assert.equal(S.projectDir(link, home), S.projectDir(repo, home)); assert.equal(viaLink.events().length, events.length, 'a project reached through a link shows no activity'); assert(viaLink.spent() > 0, 'nor a cost');
+    assert.equal(driver.ownFiles({ cwd: link, sessionId: first.sessionId }), driver.ownFiles({ cwd: repo, sessionId: first.sessionId })); }
   // continuing a session that is still listed would start a copy: the copy is recognised and stopped, never kept
   const tooEarly = await driver.resume({ cwd: repo, dir: sdir, sessionId: first.sessionId, prompt: 'go on', secrets });
   assert(!tooEarly.ok && /copy/.test(tooEarly.error), JSON.stringify(tooEarly)); assert.match(tooEarly.copy, /^[a-f0-9]{8}$/);

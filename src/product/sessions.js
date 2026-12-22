@@ -198,7 +198,12 @@ function excludeLocally(repo) {
   } catch { /* not a git checkout */ }
 }
 
-const projectDir = (cwd, home) => path.join(home, '.claude', 'projects', String(cwd).replace(/[^A-Za-z0-9]/g, '-'));
+// Claude Code names a session's folder after the real path of the folder it runs in: a project reached through a link
+// (/var for /private/var on macOS, a junction, a short or differently cased name on Windows) must give the same folder,
+// or the transcript is looked for where it is not and the run shows no activity, no cost and never meets its limit.
+const realFolder = (p) => { try { return fs.realpathSync.native(String(p)); } catch { return path.resolve(String(p)); } };
+const sameFolder = (a, b) => { const k = (p) => (process.platform === 'win32' ? realFolder(p).toLowerCase() : realFolder(p)); return !!a && !!b && k(a) === k(b); };
+const projectDir = (cwd, home) => path.join(home, '.claude', 'projects', realFolder(cwd).replace(/[^A-Za-z0-9]/g, '-'));
 
 function exec(bin, args, { cwd, env, timeoutMs = 30000 } = {}) {
   return new Promise((resolve) => {
@@ -323,4 +328,4 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
   return { list, start, resume, stop, gone, needsOf, reader, size, prepare, setRoots, ownFiles, dropSecrets, guard: () => guard };
 }
 
-module.exports = { createSessionDriver, testerArgs, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, tail, excludeLocally };
+module.exports = { createSessionDriver, testerArgs, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally };
