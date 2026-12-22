@@ -16,7 +16,7 @@ const SESSION_ID = /^[a-f0-9-]{36}$/;
 //   keepRunning    Test Lab starts or continues the coordinator whenever none runs (on by default)
 //   watcher        the coordinator also watches Jira for tickets (off by default: ready mode)
 //   stoppedByUser  the person stopped it from Test Lab: it is not started again until they start it
-const DEFAULTS = { keepRunning: true, watcher: false, stoppedByUser: false };
+const DEFAULTS = { keepRunning: true, stoppedByUser: false };
 function createPrefs(file) {
   const read = () => { try { return { ...DEFAULTS, ...JSON.parse(fs.readFileSync(file, 'utf8')) }; } catch { return { ...DEFAULTS }; } };
   return {
@@ -28,19 +28,20 @@ function createPrefs(file) {
     },
   };
 }
-const modeOf = (prefs) => (prefs?.watcher ? WATCHING : READY);
+// Test Lab's own coordinator has one mode: it waits for the owner and drives Test Lab's QA loop. (An older choice
+// for a ticket watcher of its own, kept in the settings file, is ignored: auto pick-up is the one switch.)
+const modeOf = () => READY;
 
 // What the coordinator is told when Test Lab starts it (resume: false) or continues it (resume: true).
 //   cwd       the folder the session runs in: the test-automation checkout, else the active project's folder
 //   folders   other folders it serves (the other projects' folders), passed to it with --add-dir when outside cwd
 //   heldFile  the list of tickets Test Lab's project runs hold, which it must not claim: in <cwd>/.testlab/coordination,
 //             inside the folder the session runs in, so the coordinator needs no other folder
-function coordinatorPrompt({ mode = READY, resume = false, cwd, checkout = null, folders = [], heldFile, request = null }) {
+function coordinatorPrompt({ resume = false, cwd, checkout = null, folders = [], heldFile, request = null }) {
+  const mode = READY; // the one mode of Test Lab's own coordinator
   const serves = [`${cwd} (this session's folder)`, ...[checkout, ...folders].filter((f, i, a) => f && f !== cwd && a.indexOf(f) === i)].join('; ');
   const dir = path.dirname(heldFile);
-  const modeText = mode === WATCHING
-    ? `MODE: WATCHING. ${resume ? 'resume the QA pipeline' : 'start the QA pipeline'}: run this project's ticket watcher (its QA pipeline or Jira QA loop, as its CLAUDE.md and skills describe) and work the tickets it hands you, one at a time. Between tickets you stay available to the owner in the console.`
-    : `MODE: READY. Do not start the ticket watcher, and do not poll, pick, claim or work Jira tickets on your own.${resume ? ' If this conversation holds a ticket stage you had already claimed, finish that stage, then claim nothing new.' : ''} Say in one or two lines that you are ready and what you can do, then wait for the owner. Tickets are picked up by Test Lab itself, not by you: its "auto pick-up" switch makes Test Lab test every ticket that matches a project's filter, each in a Claude Code session of its own (see "Test Lab's QA loop" below). Start this project's own ticket watcher only when the owner asks you for it in the console.`;
+  const modeText = `MODE: READY. Do not start the ticket watcher, and do not poll, pick, claim or work Jira tickets on your own.${resume ? ' If this conversation holds a ticket stage you had already claimed, finish that stage, then claim nothing new.' : ''} Say in one or two lines that you are ready and what you can do, then wait for the owner. Tickets are picked up by Test Lab itself, not by you: its "auto pick-up" switch makes Test Lab test every ticket that matches a project's filter, each in a Claude Code session of its own (see "Test Lab's QA loop" below). Start this project's own ticket watcher only when the owner asks you for it in the console.`;
   return [
     `Test Lab · persistent QA coordinator · mode: ${mode}${resume ? ' (continued)' : ''}`,
     '',
@@ -61,9 +62,9 @@ function coordinatorPrompt({ mode = READY, resume = false, cwd, checkout = null,
     '- Test Lab itself: install a tested Test Lab update into the copy the owner runs only when the owner says go. Never quit or restart Test Lab while one of its project runs is in progress (the held tickets file below lists them). You are a separate background session, so you keep running when Test Lab restarts, and Test Lab finds you again instead of starting another coordinator.',
     '',
     "Test Lab's QA loop (you drive it for the owner, and you are where they ask how the testing is going):",
-    `- Where things stand: read ${path.join(dir, 'sessions.json')}. For every project it says whether auto pick-up is on, whether results are posted by themselves or wait for the owner's approval, and each ticket's state, verdict and what its session needs. Answer "how is it going" from that file, read at that moment.`,
+    `- Where things stand: when the owner asks how the testing is going, what is running, what needs them or what a ticket's result was, read ${path.join(dir, 'sessions.json')} first and answer from it (it is there from your first minute, also before any run). For every project it says whether auto pick-up is on, whether results are posted by themselves or wait for the owner's approval, and each ticket's state, verdict and what its session needs. Answer "how is it going" from that file, read at that moment.`,
     `- What just happened: run \`node ${path.join(dir, 'wait-events.js')} <after> <seconds>\` in the background (after: the number of the last event you saw; the first time, "lastEvent" from sessions.json, so that old events are not told again). It ends when Test Lab records an event (a run needs the owner, a draft waits for the owner's approval, a run stopped before a result, results were posted) and prints it. Tell the owner in one line, then wait again from that number. When it prints a timeout, wait again.`,
-    `- To have a ticket tested: write ${path.join(dir, 'run-requests')}/<TICKET>-<anything>.json with {"ticket":"SHOP-101","action":"run"} ("rerun" for a ticket that was already tested). Test Lab starts the run in a session of its own, or queues it behind the one that is running, and writes the outcome next to it as <same name>.result.json. Do not test a Test Lab project's ticket yourself unless the owner asks you to (in watching mode the owner has: there you work the tickets your own watcher hands you, and Test Lab's auto pick-up is off).`,
+    `- To have a ticket tested: write ${path.join(dir, 'run-requests')}/<TICKET>-<anything>.json with {"ticket":"SHOP-101","action":"run"} ("rerun" for a ticket that was already tested; a rerun of a ticket whose draft waits for the owner's approval is refused unless the owner told you to replace that draft, and then you add "discardDraft": true). Test Lab starts the run in a session of its own, or queues it behind the one that is running (it then starts by itself, also with auto pick-up off), and writes the outcome next to it as <same name>.result.json. Test Lab refuses what the project's rules do not allow (a status the team never touches, a ticket in hand) and says why; a ticket outside the project's pickup filter is tested but never posted automatically. Tell the owner what the result file says. Do not test a Test Lab project's ticket yourself unless the owner asks you to.`,
     "- A run that needs the owner is answered by the owner, in Test Lab's Sessions page (that session's own terminal). Never attach to, message, stop or resume a run's session, and never answer for the owner. Say which ticket needs them and what it asks.",
     "- The auto pick-up switch and each project's posting setting are the owner's, in Test Lab. You cannot change them and must not try to: when the owner wants one changed, tell them where it is (the header switch; Settings, Posting).",
     '',
@@ -331,19 +332,14 @@ function sessionsBody(projects, { lastEvent = 0 } = {}) {
 const lastEventOf = (dir) => { try { return Math.max(0, ...fs.readdirSync(path.join(dir, 'events')).map((n) => Number(/^(\d+)-/.exec(n)?.[1]) || 0)); } catch { return 0; } };
 // mask: (project, value) => value with that project's secrets masked (what a session asks can quote a command)
 const writeSessions = (file, projects, { mask = (_p, v) => v } = {}) => { const body = sessionsBody(projects, { lastEvent: lastEventOf(path.dirname(file)) }); body.projects = body.projects.map((b, i) => mask(projects[i], b)); return writeIfChanged(file, JSON.stringify(body, null, 1)); };
-// A run the coordinator asked for, decided against the pipeline: a queued ticket starts now when its project is free,
-// else it waits its turn; "rerun" also takes one that was already tested; an unknown ticket is added to the active project.
-async function runRequest({ pipeline: P, projects, whyNot = () => null }, key, action) {
+// A run the coordinator asked for: which project the ticket belongs to (the one that knows it, else the active one),
+// then the pipeline decides under that project's rules (pipeline.request) and words the answer.
+async function runRequest({ pipeline: P, projects, whyNot = () => null }, key, input = {}) {
   const all = projects.all().projects ?? [];
-  let p = all.find((x) => P.status(x.id).tickets.some((t) => t.key === key));
-  if (!p) { const a = projects.active(); if (!a) return { ok: false, error: 'No Test Lab project is set up on this computer.' }; const r = await P.enqueue(a.id, key); if (!r.ok) return { ok: false, error: `${key} is not a ticket of a Test Lab project here, and it could not be added to ${a.name}: ${r.error ?? 'Jira did not return it'}` }; p = a; }
-  const t = () => P.status(p.id).tickets.find((x) => x.key === key);
-  if (['running', 'needs-you', 'posting'].includes(t()?.state)) return { ok: true, message: `${key} is already being tested in ${p.name} (${t().state}).` };
-  if (t()?.state !== 'queued') { if (action !== 'rerun') return { ok: false, error: `${key} was already tested in ${p.name} (${t()?.state}). Ask for "rerun" to test it again.` }; if (!P.requeue(p.id, key).ok) return { ok: false, error: `${key} cannot be queued right now.` }; }
+  const p = all.find((x) => P.status(x.id).tickets.some((t) => t.key === key)) ?? projects.active();
+  if (!p) return { ok: false, error: 'No Test Lab project is set up on this computer.' };
   const why = whyNot(); if (why) return { ok: false, error: why };
-  const busy = P.status(p.id).active; if (busy) return { ok: true, queued: true, message: `${key} is queued in ${p.name}; it starts when ${busy.key} has finished.` };
-  const r = await P.run(p.id, key, { again: action === 'rerun' });
-  return r.ok ? { ok: true, started: true, message: `${key} is being tested in ${p.name}, in a session of its own. Its events follow.` } : { ok: false, error: r.error ?? 'The run did not start.' };
+  return P.request(p.id, key, { action: input.action === 'rerun' ? 'rerun' : 'run', discardDraft: input.discardDraft === true });
 }
 // One event, numbered so the coordinator can ask for "everything after n". The newest 200 are kept.
 function addEvent(dir, { kind, ticket = null, project = null, title = '', text = '' }) {
@@ -363,11 +359,11 @@ async function takeRunRequests(dir, run, max = 20) {
   for (const n of names) {
     const file = path.join(dir, n); let out;
     try {
-      if (fs.statSync(file).size > 8000) throw new Error('The request is over 8 kB.');
-      const input = JSON.parse(fs.readFileSync(file, 'utf8')); const key = String(input?.ticket ?? ''); const action = input?.action ?? 'run';
+      const stat = fs.statSync(file); if (!stat.isFile()) throw new Error('A request is one file with JSON in it; this is a folder.'); if (stat.size > 8000) throw new Error('The request is over 8 kB.');
+      let input; try { input = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { throw new Error('The request is not valid JSON. It should read {"ticket":"SHOP-101","action":"run"}.'); } const key = String(input?.ticket ?? ''); const action = input?.action ?? 'run';
       if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
       if (action !== 'run' && action !== 'rerun') throw new Error('"action" must be "run" or "rerun".');
-      out = (await run(key, action)) ?? { ok: false, error: 'Not started' };
+      out = (await run(key, { action, discardDraft: input?.discardDraft === true })) ?? { ok: false, error: 'Not started' };
     } catch (err) { out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; }
     try { fs.writeFileSync(path.join(dir, n.replace(/\.json$/, '.result.json')), JSON.stringify({ at: new Date().toISOString(), ...out, message: out.ok ? out.message ?? 'Done.' : `Not started: ${out.error}` }, null, 2)); fs.mkdirSync(path.join(dir, 'done'), { recursive: true }); fs.renameSync(file, path.join(dir, 'done', n)); } catch { /* next tick */ }
   }

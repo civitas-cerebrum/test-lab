@@ -28,9 +28,7 @@ async function checkClaudeKey(key) {
 }
 
 // notifyEvent: Test Lab's notifier (src/notify.js); without one, a plain notification as before
-// Test Lab's own coordinator with its older ticket watcher on would pick up the same tickets as Test Lab's runner
-const BOTH_ON = 'The coordinator\'s own ticket watcher is on (Settings, Coordinator). Switch it off first: with both on, two runners would pick up the same tickets.';
-function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsHome = () => require('node:os').homedir(), onProjectsChanged = () => {}, heldElsewhere = () => null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null, ownWatcher = null }) {
+function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsHome = () => require('node:os').homedir(), onProjectsChanged = () => {}, heldElsewhere = () => null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null }) {
   const data = app.getPath('userData');
   const dev = !app.isPackaged;
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
@@ -57,8 +55,11 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const sessionBin = () => (claudeOverride ?? (readEngine() === 'api-key' ? bundledClaude() : claude.path ?? 'claude'));
   const sessions = createSessionDriver({ bin: sessionBin, home: sessionsHome, dataDir: data });
   // under the window checks the stand-in's runs take seconds, so they are looked at more often
-  const timing = dev && Number(process.env.TEST_LAB_SESSION_POLL_MS) > 0 ? { pollMs: Number(process.env.TEST_LAB_SESSION_POLL_MS), goneEveryMs: 100 } : {};
-  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, jiraFor, githubFor, notify, authFor: () => authFor(), blocked: () => (ownWatcher?.() ? `Auto pick-up starts nothing: ${BOTH_ON[0].toLowerCase()}${BOTH_ON.slice(1)}` : null), heldElsewhere, autoRunner, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  // how often sessions are looked at, and (for the checks) how long an ended turn without a result may sit before it is
+  // flagged and how long a run may work: TEST_LAB_SESSION_POLL_MS, TEST_LAB_STALL_MS, TEST_LAB_MAX_WORK_MS, TEST_LAB_NEED_DELAY_MS (unpackaged only)
+  const envMs = (name) => (dev && Number(process.env[name]) > 0 ? Number(process.env[name]) : null);
+  const timing = { ...(envMs('TEST_LAB_SESSION_POLL_MS') ? { pollMs: envMs('TEST_LAB_SESSION_POLL_MS'), goneEveryMs: 100 } : {}), ...(envMs('TEST_LAB_STALL_MS') ? { stallMs: envMs('TEST_LAB_STALL_MS') } : {}), ...(envMs('TEST_LAB_MAX_WORK_MS') ? { maxWorkMs: envMs('TEST_LAB_MAX_WORK_MS') } : {}), ...(envMs('TEST_LAB_NEED_DELAY_MS') ? { needDelayMs: envMs('TEST_LAB_NEED_DELAY_MS') } : {}) };
+  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
   const engineFile = path.join(data, 'engine.json');
@@ -180,10 +181,9 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     // one switch: where the coordinator works this project's tickets, auto pick-up is that session's ticket watcher
     if (setAutoRunner && pipeline.auto(pid)) { pipeline.setOn(pid, false); return setAutoRunner(!!on); }
     if (on && !canRun()) return { ok: false, error: whyNot() };
-    // Test Lab's own coordinator with its older ticket watcher on would pick up the same tickets as this runner
-    if (on && ownWatcher?.()) return { ok: false, error: BOTH_ON };
     return pipeline.setOn(pid, !!on); }));
   ipcMain.handle('studio-run', P((pid, key, opts) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.run(pid, String(key), { again: opts?.again === true }); }));
+  ipcMain.handle('studio-restore-draft', P((pid, key) => pipeline.restoreDraft(pid, String(key))));
   ipcMain.handle('studio-stop', P((pid, key) => pipeline.stop(pid, key == null ? null : String(key))));
   ipcMain.handle('studio-pause', P((pid) => pipeline.pause(pid)));
   ipcMain.handle('studio-events', P((pid, runId) => ({ ok: true, events: pipeline.events(pid, runId) })));

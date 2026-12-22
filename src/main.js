@@ -90,7 +90,22 @@ function loadPty() {
 // project's own run records, and only while Test Lab is watching that session. What it prints passes the project's
 // mask chunk by chunk (a secret split across two chunks, or one the session's own screen redraws, can still show).
 const sessionTerms = new Map(); // key -> { pty, job }
-function closeSession(key) { const t = sessionTerms.get(key); if (t) { sessionTerms.delete(key); try { t.pty.kill(); } catch { /* gone */ } } }
+// A pty is let go of in this order: its listeners first (a callback that fires while the app is quitting aborts the
+// process), then the process. What is typed or pasted goes in small pieces, each after the one before: a large paste
+// written in one piece is dropped by the pty.
+function dropPty(t) { if (!t) return; t.queue = ''; clearTimeout(t.pump); for (const s of t.subs ?? []) { try { s.dispose(); } catch { /* gone */ } } t.subs = []; try { t.pty.kill(); } catch { /* gone */ } }
+const PASTE_PIECE = 2048; const PASTE_MAX = 4e6;
+function feedPty(t, data) {
+  if (!t || typeof data !== 'string' || !data) return false;
+  if ((t.queue?.length ?? 0) + data.length > PASTE_MAX) return false;
+  t.queue = (t.queue ?? '') + data;
+  const pump = () => { t.pump = null; if (!t.queue) return; const piece = t.queue.slice(0, PASTE_PIECE); t.queue = t.queue.slice(PASTE_PIECE); try { t.pty.write(piece); } catch { t.queue = ''; return; } if (t.queue) t.pump = setTimeout(pump, 4); };
+  if (!t.pump) pump();
+  return true;
+}
+// the last line a terminal printed, for when it closes by itself (Claude Code's own error is the useful part)
+const lastLine = (text) => String(text ?? '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[\]P^_][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, '').split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean).at(-1)?.slice(0, 240) ?? '';
+function closeSession(key) { const t = sessionTerms.get(key); if (t) { sessionTerms.delete(key); dropPty(t); } }
 async function openSession(sender, key, { cols = 100, rows = 30 } = {}) {
   key = String(key ?? ''); closeSession(key);
   const s = product?.sessionFor(key);
@@ -100,13 +115,13 @@ async function openSession(sender, key, { cols = 100, rows = 30 } = {}) {
   const l = launcher(s.bin);
   try { pty = loadPty().spawn(l.file, [...l.pre, 'attach', s.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } }); }
   catch (err) { return { ok: false, error: `The terminal could not start: ${String(err.message ?? err).slice(0, 200)}` }; }
-  const mine = { pty, job: s.job };
+  const mine = { pty, job: s.job, tail: '', subs: [] };
   sessionTerms.set(key, mine);
-  pty.onData((d) => { if (sessionTerms.get(key) === mine && !sender.isDestroyed()) sender.send('session-data', { key, data: s.mask(d) }); });
-  pty.onExit(() => { if (sessionTerms.get(key) === mine) { sessionTerms.delete(key); if (!sender.isDestroyed()) sender.send('session-exit', key); } });
+  mine.subs.push(pty.onData((d) => { const out = s.mask(d); mine.tail = (mine.tail + out).slice(-2000); if (sessionTerms.get(key) === mine && !sender.isDestroyed()) sender.send('session-data', { key, data: out }); }));
+  mine.subs.push(pty.onExit((x) => { if (sessionTerms.get(key) === mine) { sessionTerms.delete(key); clearTimeout(mine.pump); if (!sender.isDestroyed()) sender.send('session-exit', key, { code: x?.exitCode ?? null, last: lastLine(mine.tail) }); } }));
   return { ok: true, secrets: !!s.secrets };
 }
-function closeConsole() { if (term) { const t = term; term = null; try { t.pty.kill(); } catch { /* gone */ } } }
+function closeConsole() { if (term) { const t = term; term = null; dropPty(t); } }
 async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   closeConsole();
   const co = coordination(model).coordinator;
@@ -117,10 +132,10 @@ async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   const l = launcher(claudeBin);
   try { pty = loadPty().spawn(l.file, [...l.pre, 'attach', co.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } }); }
   catch (err) { return { ok: false, error: `The terminal could not start: ${String(err.message ?? err).slice(0, 200)}` }; }
-  const mine = { pty, job: co.job };
+  const mine = { pty, job: co.job, subs: [] };
   term = mine;
-  pty.onData((d) => { if (term === mine && !sender.isDestroyed()) sender.send('console-data', d); });
-  pty.onExit(() => { if (term === mine) { term = null; if (!sender.isDestroyed()) sender.send('console-exit'); } });
+  mine.subs.push(pty.onData((d) => { if (term === mine && !sender.isDestroyed()) sender.send('console-data', d); }));
+  mine.subs.push(pty.onExit(() => { if (term === mine) { term = null; clearTimeout(mine.pump); if (!sender.isDestroyed()) sender.send('console-exit'); } }));
   return { ok: true, job: co.job, name: co.name };
 }
 
@@ -165,7 +180,7 @@ function loopStatus() {
   const problem = h.status === 'down' && startProblem ? startProblem : null;
   // the coordinator's own state, whatever the project's status shows (the console and its pill read this)
   const own = { status: h.status, mode: h.mode, label: h.label, reason: h.reason };
-  return { ...pick, own, problem, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, watcher: co.coordinator?.owned === false ? !!co.coordinator.watching && !!running?.has(co.coordinator.job) : !!pr.watcher, attached: co.coordinator?.owned === false, asked: asked && asked.job === co.coordinator?.job ? asked : null, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, workspaceRecord: w ? coord.trustRecord(w) : null, coordDir: w ? coord.coordDirFor(w) : null }; })(), stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
+  return { ...pick, own, problem, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, panelDefault: !(HARNESS && process.env.TEST_LAB_PANEL_DEFAULT === '0'), watcher: co.coordinator?.owned === false && !!co.coordinator.watching && !!running?.has(co.coordinator.job), attached: co.coordinator?.owned === false, asked: asked && asked.job === co.coordinator?.job ? asked : null, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, workspaceRecord: w ? coord.trustRecord(w) : null, coordDir: w ? coord.coordDirFor(w) : null }; })(), stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
 }
 function productHealth() {
   if (!product) return null;
@@ -254,6 +269,7 @@ function writeHolds() {
 // check: skip a start Claude Code's record says it would refuse. "try again" passes false: Claude Code itself decides.
 async function startCoordinator(c, request = null, { check = true } = {}) {
   if (ensuring) return { ok: false, error: 'Test Lab is already starting the coordinator' };
+  writeSessions(); // its files are there before it is: what it reads first is real
   // a start in a folder Claude Code does not trust fails: say so, and let the owner answer Claude Code's prompt first
   const resumeIt = !!c?.sessionId;
   const plan = coordinatorPlan();
@@ -296,7 +312,9 @@ async function ensureCoordinator(list, force = false, check = true) {
   const r = await startCoordinator(d.action === 'continue' ? c : null, null, { check });
   ensureKey = null;
   if (!r.ok) { ensureFailedAt = d.action === 'continue' ? 0 : Date.now(); if (d.action === 'continue' && !r.trust) continueFailed = c.job; ensureWhy = `could not ${d.action}: ${r.error}`; } else ensureFailedAt = 0;
-  setTimeout(() => { refresh(true); watchHealth(); win?.webContents.send('loop-health'); }, 1500);
+  setTimeout(() => { refresh(true); watchHealth();
+  // what the coordinator asks for is taken within seconds, not at the next slow tick
+  setInterval(() => { takeProposals(); takeRunRequests(); }, 3000); win?.webContents.send('loop-health'); }, 1500);
 }
 // "try again", and the moment a folder is trusted: act now, not at the next check
 async function ensureNow({ check = true } = {}) {
@@ -314,10 +332,6 @@ const setAsked = (v) => { asked = v; try { prefs.set({ asked: v }); } catch { /*
 let asked = null; // { job, on, at }: what an attached session was last asked to do with its watcher
 let coSeen = { at: 0, c: null }; // read at most once a second: every run event asks
 function coordinatorNow() { if (Date.now() - coSeen.at > 1000) { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } coSeen = { at: Date.now(), c }; } return coSeen.c; }
-// Test Lab's own coordinator with its older ticket watcher on (Settings → Coordinator): it claims tickets itself, so
-// auto pick-up and that watcher are never on together.
-function ownWatcherOn() { const pr = prefs?.read(); if (!pr?.watcher) return false; const c = coordinatorNow(); return c ? c.owned !== false : !!pr.keepRunning; }
-const autoPickupOn = () => { try { return (product?.projects.all().projects ?? []).some((p) => product.pipeline.status(p.id).on); } catch { return false; } };
 function autoRunnerFor(project) {
   if (!prefs || !project?.repo) return null;
   const c = coordinatorNow(); const ws = loopWorkspace();
@@ -386,34 +400,8 @@ async function switchWatcher(on) {
   const list = await loop.listSessions(claudeBin());
   if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so the watcher was not switched.' };
   if (c && c.owned === false) return askAttached(c, want, list);
-  if (want && autoPickupOn()) return { ok: false, error: 'Auto pick-up is on: Test Lab already tests the tickets itself, each in a session of its own. Switch auto pick-up off first if the coordinator should watch Jira instead; with both on, two runners would pick up the same tickets.' };
-  // Test Lab's own session, stopped, and auto pick-up asked for: start it now, with the watcher
-  if (want && c && !list.some((x) => x.id === c.job)) {
-    prefs.set({ watcher: true, stoppedByUser: false });
-    const r = await startCoordinator(c);
-    setTimeout(() => { refresh(true); watchHealth(); }, 1500);
-    return r.ok ? { ok: true, note: 'The coordinator was started and watches Jira for tickets.' } : r;
-  }
-  if (!c || !list.some((x) => x.id === c.job)) { prefs.set({ watcher: want }); setTimeout(() => watchHealth(), 200); return { ok: true, note: want ? 'The ticket watcher is on: the coordinator watches Jira from its next start.' : 'The ticket watcher is off: the coordinator starts in ready mode.' }; }
-  let own = null; try { own = JSON.parse(fs.readFileSync(path.join(coordDir(), 'held-by-coordinator.json'), 'utf8')).tickets?.[0] ?? null; } catch { /* none */ }
-  const cur = co.tickets.find((t) => t.item === 'current');
-  const held = cur ?? (own ? { ticket: own.key ?? String(own) } : null);
-  if (held) return { ok: false, error: `The coordinator holds ${held.subtask ?? held.ticket} right now. Switching the watcher restarts its session, which would interrupt that ticket. Let it finish, or tell it in the console.` };
-  if (ensuring) return { ok: false, error: 'Test Lab is starting the coordinator; try again in a moment.' };
-  ensuring = true;
-  try {
-    closeConsole();
-    const stop = await loop.control({ action: 'stop', claudeBin: claudeBin(), job: c.job });
-    if (!stop.ok) return stop;
-    // continuing a session Claude Code still lists would start a copy of it: wait until it is gone
-    let gone = false;
-    for (let i = 0; i < 40 && !gone; i += 1) { const l = await loop.listSessions(claudeBin()); gone = !!l && !l.some((x) => x.id === c.job); if (!gone) await new Promise((r) => setTimeout(r, 500)); }
-    prefs.set({ watcher: want, stoppedByUser: false });
-    if (!gone) return { ok: false, error: 'The coordinator was stopped but Claude Code still lists it; Test Lab continues it with the new mode once it is gone.' };
-  } finally { ensuring = false; }
-  const r = await startCoordinator(c);
-  setTimeout(() => { refresh(true); watchHealth(); }, 1500);
-  return r.ok ? { ok: true, note: want ? 'The coordinator now watches Jira for tickets.' : 'The coordinator is in ready mode: it waits for you and picks up no ticket.' } : r;
+  // Test Lab's own coordinator runs no ticket watcher: for it the switch is Test Lab's own auto pick-up (product/index.js)
+  return { ok: false, error: 'Auto pick-up is Test Lab\'s own: the coordinator picks up no tickets itself.' };
 }
 
 // Bugs the coordinator proposes join a ticket's approval queue through the pipeline's propose path (the one the ticket
@@ -426,19 +414,24 @@ function proposeFor(key, input) {
 }
 // Test Lab's QA loop for the coordinator (src/coordinator.js): where every ticket and session stands, each event worth
 // telling the owner, and the runs the coordinator asks for. Written only where a coordinator has a folder.
+// The folder and its parts exist before a coordinator is started and before the first run: a coordinator asked "how is
+// it going" on its first day reads a real file, and an event raised early is not lost.
+function loopFiles() { const dir = ensureCoordDir(); if (!dir) return null; try { for (const d of ['events', 'run-requests']) fs.mkdirSync(path.join(dir, d), { recursive: true }); } catch { return null; } return dir; }
+let sessionsSoon = null;
+const writeSessionsSoon = () => { clearTimeout(sessionsSoon); sessionsSoon = setTimeout(writeSessions, 200); }; // on every change of a run or a project, not only on the slow tick
 function writeSessions() {
-  const dir = coordDir(); if (!dir || !product || !fs.existsSync(dir)) return;
+  const dir = product ? loopFiles() : null; if (!dir) return;
   try { coord.writeSessions(path.join(dir, 'sessions.json'), (product.projects.all().projects ?? []).map((p) => ({ id: p.id, name: p.name, posting: p.workflow?.posting, status: product.pipeline.status(p.id), sessions: product.pipeline.sessions(p.id) })), { mask: (p, v) => product.pipeline.mask(p.id, v) }); } catch { /* next tick */ }
 }
 // Written at once (the notification itself may wait a minute to see whether the owner answers first), once per event.
 const toldCoordinator = new Set();
 function tellCoordinator(ev) {
-  const key = ev?.target?.key; const dir = coordDir(); if (!key || !dir || !fs.existsSync(dir)) return;
+  const key = ev?.target?.key; const dir = key ? loopFiles() : null; if (!dir) return;
   const id = `${ev.kind}:${ev.id}`; if (toldCoordinator.has(id)) return; toldCoordinator.add(id);
   const m = (v) => (product ? product.pipeline.mask(ev.target.pid, v) : v);
   try { coord.addEvent(dir, { kind: ev.kind, ticket: key, project: product?.projects.get(ev.target.pid)?.name ?? null, title: m(ev.title), text: m(ev.body) }); writeSessions(); } catch { /* the notification still shows */ }
 }
-const runFor = (key, action) => (product?.pipeline ? coord.runRequest({ pipeline: product.pipeline, projects: product.projects, whyNot: () => product.whyNot() }, key, action) : { ok: false, error: 'Test Lab is still starting.' });
+const runFor = (key, input) => (product?.pipeline ? coord.runRequest({ pipeline: product.pipeline, projects: product.projects, whyNot: () => product.whyNot() }, key, input) : { ok: false, error: 'Test Lab is still starting.' });
 let takingRuns = false;
 async function takeRunRequests() { const d = coordDir(); if (!d || takingRuns) return; takingRuns = true; try { await coord.takeRunRequests(path.join(d, 'run-requests'), runFor); } catch { /* next tick */ } finally { takingRuns = false; } }
 function takeProposals() { const d = coordDir(); if (d) { try { coord.takeProposals(path.join(d, 'proposals'), proposeFor); } catch { /* next tick */ } } }
@@ -593,7 +586,7 @@ app.whenReady().then(() => {
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
-  product = setupProduct({ app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => { tellCoordinator(ev); notifier.event(ev); }, heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, ownWatcher: ownWatcherOn, send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => refresh(true) });
+  product = setupProduct({ app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => { tellCoordinator(ev); notifier.event(ev); }, heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, send: (ch, payload) => { if (ch === 'studio-changed') writeSessionsSoon(); if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { writeSessionsSoon(); refresh(true); } });
   protocol.handle('lab', handle);
   jira = createJira({
     cacheFile: path.join(app.getPath('userData'), 'jira-titles.json'),
@@ -690,7 +683,6 @@ app.whenReady().then(() => {
     if (stopped) return { workspace: stopped.cwd, mode, resume: stopped.name ?? 'the loop', command: show(argsFor(stopped)), sessions: [] };
     return { workspace, mode, command: show(argsFor(null)), sessions: near.map((s) => ({ name: s.name, state: s.state, id: s.id })) };
   });
-  ipcMain.handle('coordinator-watcher', (_e, on) => setWatcher(!!on));
   ipcMain.handle('coordinator-sessions', () => attachable());
   ipcMain.handle('coordinator-attach', (_e, job) => attachSession(job));
   ipcMain.handle('coordinator-own', () => startOwn());
@@ -735,11 +727,11 @@ app.whenReady().then(() => {
     return { ok: true };
   });
   ipcMain.handle('console-open', (e, size) => openConsole(e.sender, size ?? {}));
-  ipcMain.on('console-input', (_e, data) => { if (term && typeof data === 'string' && data.length < 100_000) term.pty.write(data); });
+  ipcMain.on('console-input', (_e, data) => { feedPty(term, data); });
   ipcMain.on('console-resize', (_e, size) => { try { if (term) term.pty.resize(Math.max(40, Math.min(300, size.cols | 0)), Math.max(10, Math.min(120, size.rows | 0))); } catch { /* closed meanwhile */ } });
   ipcMain.handle('console-close', () => { closeConsole(); return true; });
   ipcMain.handle('session-open', (e, key, size) => openSession(e.sender, key, size ?? {}));
-  ipcMain.on('session-input', (_e, key, data) => { const t = sessionTerms.get(String(key)); if (t && typeof data === 'string' && data.length < 100_000) t.pty.write(data); });
+  ipcMain.on('session-input', (_e, key, data) => { feedPty(sessionTerms.get(String(key)), data); });
   ipcMain.on('session-resize', (_e, key, size) => { try { sessionTerms.get(String(key))?.pty.resize(Math.max(40, Math.min(300, size.cols | 0)), Math.max(10, Math.min(120, size.rows | 0))); } catch { /* closed meanwhile */ } });
   ipcMain.handle('session-close', (_e, key) => { closeSession(String(key)); return true; });
   // the coordinator in a terminal window of its own: the panel lets go first (one attach per session). Under the window

@@ -6,13 +6,14 @@
 // Coordinator checks (no TEST_LAB_COORDINATOR_JOB): background sessions kept as state.json files under
 // TEST_LAB_SESSIONS_HOME/.claude/jobs, as Claude Code keeps them. `--bg` starts one (or, with --resume, continues a
 // stopped one; continuing a live one starts a copy, as Claude Code does), `stop` stops one, `agents --json` lists the
-// live ones. Every command but `agents` is logged, one JSON line { argv, cwd }, to TEST_LAB_CLAUDE_LOG.
+// live ones. Every command but `agents` is logged, one JSON line { argv, cwd, loop }, to TEST_LAB_CLAUDE_LOG (loop: which
+// of the coordinator's files were in its folder at that moment).
 // Tester sessions (a `--bg` start with --settings, as Test Lab starts a ticket's run): the session plays a run as a
 // script that moves on only when it is asked (`agents --json`, `attach`), so no process is left behind: it works, asks
 // permission (not in acceptEdits mode), asks a question, works, writes the verdict file its brief names and ends its
 // turn. A waiting session is answered by a key typed in `attach` (or the file "answer" in its job folder). It runs the
 // settings file's own hooks the way Claude Code does (SessionStart with CLAUDE_ENV_FILE, PreToolUse before a command),
-// and writes a transcript with usage. Markers in the brief: [fake:fail] [fake:leak] [fake:path] [fake:stall] (ends
+// and writes a transcript with usage. Markers in the brief: [fake:fail] [fake:leak] [fake:quote] [fake:path] [fake:stall] (ends
 // its turn without a verdict) [fake:slow] (keeps working) [fake:spend] (records a large usage) [fake:push] (tries to
 // publish). TEST_LAB_FAKE_STEP_MS: how long each working step lasts (default 150).
 'use strict';
@@ -131,6 +132,8 @@ function advance(id) {
     if (/\[fake:slow\]/.test(p) || /\[fake:spend\]/.test(p)) return to('slow', working);
     if (t.mode === 'acceptEdits' || t.mode === 'bypassPermissions') return to('ask', { state: 'blocked', status: 'waiting', waitingFor: 'input needed', needs: 'answer: Which environment should this be verified on?' });
     const cmd = t.mode === 'auto' ? 'npm run seed:staging -- --market uk' : 'npx playwright test checkout';
+    // [fake:quote]: what it asks quotes a secret from its environment, as a real command line can
+    if (/\[fake:quote\]/.test(p)) { const sec = Object.values(shellEnv(st))[0] ?? 'no-secret'; return to('perm', { state: 'blocked', status: 'waiting', waitingFor: 'permission prompt', detail: `curl with ${sec}`, needs: `approve Bash: curl -u admin:${sec} https://staging.example.test/seed` }); }
     return to('perm', { state: 'blocked', status: 'waiting', waitingFor: 'permission prompt', needs: `approve Bash: ${cmd}` });
   }
   if (t.step === 'perm') { const a = answered(); if (!a) return st; bash(st, t.mode === 'auto' ? 'npm run seed:staging -- --market uk' : 'npx playwright test checkout'); return to('ask', { state: 'blocked', status: 'waiting', waitingFor: 'input needed', needs: 'answer: Which environment should this be verified on?' }); }
@@ -169,7 +172,7 @@ function attachTester(id) {
 // what Test Lab asks to know whether runs can start: the version and the sign-in
 if (cmd === '--version') { process.stdout.write('2.1.355 (Claude Code)\n'); process.exit(0); }
 if (cmd === 'auth' && argv[1] === 'status') { process.stdout.write(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'max' })); process.exit(0); }
-if (cmd !== 'agents' && process.env.TEST_LAB_CLAUDE_LOG) fs.appendFileSync(process.env.TEST_LAB_CLAUDE_LOG, `${JSON.stringify({ argv, cwd: process.cwd() })}\n`);
+if (cmd !== 'agents' && process.env.TEST_LAB_CLAUDE_LOG) fs.appendFileSync(process.env.TEST_LAB_CLAUDE_LOG, `${JSON.stringify({ argv, cwd: process.cwd(), loop: ['sessions.json', 'wait-events.js', 'events', 'run-requests'].filter((n) => fs.existsSync(path.join(process.cwd(), '.testlab', 'coordination', n))) })}\n`);
 
 if (cmd === 'agents') {
   if (forced) { process.stdout.write(JSON.stringify([{ id: forced, pid: process.pid, name: 'fake loop', state: 'working' }])); process.exit(0); }
@@ -228,7 +231,15 @@ if (cmd === undefined && config) {
     if (k.includes('2')) process.exit(0);
     if (k.includes('1') || k.includes('\r')) { const c = readConfig(); (c.projects ??= {})[key(process.cwd())] = { ...(c.projects[key(process.cwd())] ?? {}), hasTrustDialogAccepted: true }; fs.writeFileSync(config, JSON.stringify(c)); process.stdout.write('\r\nWelcome to Claude Code.\r\n> '); }
   });
+// a file "fail-attach" in the session's folder: attaching fails with a line of its own, as Claude Code's does
+} else if (cmd === 'attach' && !forced && fs.existsSync(path.join(jobs, job, 'fail-attach'))) { process.stdout.write(`Error: could not attach to ${job}: its socket is not answering\r\n`); setTimeout(() => process.exit(1), 100);
 } else if (cmd === 'attach' && !forced && read(job)?.tester) attachTester(job);
+// TEST_LAB_TUI_COORD=1: a coordinator Test Lab started has a terminal too (a plain screen; Ctrl-C leaves it)
+else if (cmd === 'attach' && !forced && process.env.TEST_LAB_TUI_COORD === '1' && read(job)) {
+  process.stdin.setRawMode?.(true); process.stdin.resume();
+  const draw = () => process.stdout.write(`\x1b[2J\x1b[H${read(job)?.name ?? job} · coordinator session ${job}\r\n\r\n> `);
+  process.stdin.on('data', (d) => { if (String(d) === '\x03') process.exit(0); }); process.stdout.on('resize', draw); setInterval(draw, 1000); draw();
+}
 else if (cmd !== 'attach' || job !== forced) process.exit(2);
 else {
 const draw = () => {
