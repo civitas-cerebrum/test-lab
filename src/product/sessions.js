@@ -111,7 +111,7 @@ const WAITS = { 'permission prompt': 'It asks permission for an action.', 'input
 function waitText(s, needs = null) {
   const own = String(needs ?? '').replace(/\s+/g, ' ').trim();
   if (own) return clip(own.charAt(0).toUpperCase() + own.slice(1), 300);
-  return WAITS[s?.waitingFor] ?? (s?.waitingFor ? `It waits: ${clip(s.waitingFor, 120)}.` : 'It waits for you.');
+  return WAITS[s?.waitingFor] ?? (s?.waitingFor ? `It needs you: ${clip(s.waitingFor, 120)}.` : 'It needs your answer.');
 }
 
 // ── the transcript as events ──
@@ -174,8 +174,8 @@ function usageInto(lines, seen) {
 }
 
 // What was added to a file since the last read, whole lines only.
-function tail(file, st) {
-  let size; try { size = fs.statSync(file).size; } catch { return []; }
+function tail(file, st, upTo = Infinity) {
+  let size; try { size = Math.min(fs.statSync(file).size, upTo); } catch { return []; }
   if (size < st.pos) { st.pos = 0; st.rest = ''; } // replaced by a shorter file: from the start
   if (size === st.pos) return [];
   const fd = fs.openSync(file, 'r');
@@ -185,6 +185,17 @@ function tail(file, st) {
     st.rest = text.slice(cut + 1);
     return cut < 0 ? [] : text.slice(0, cut).split('\n');
   } finally { fs.closeSync(fd); }
+}
+
+// Test Lab's folder inside a project (.testlab: the runs' verdicts and evidence, the coordinator's exchange files) is
+// kept out of git locally (.git/info/exclude), never through a tracked .gitignore.
+function excludeLocally(repo) {
+  try {
+    const git = path.join(repo, '.git'); if (!fs.statSync(git).isDirectory()) return;
+    const ex = path.join(git, 'info', 'exclude'); fs.mkdirSync(path.dirname(ex), { recursive: true });
+    const had = fs.existsSync(ex) ? fs.readFileSync(ex, 'utf8') : '';
+    if (!had.split('\n').some((l) => ['/.testlab/', '.testlab/', '/.testlab', '.testlab'].includes(l.trim()))) fs.appendFileSync(ex, `${had && !had.endsWith('\n') ? '\n' : ''}# Test Lab's own files\n/.testlab/\n`);
+  } catch { /* not a git checkout */ }
 }
 
 const projectDir = (cwd, home) => path.join(home, '.claude', 'projects', String(cwd).replace(/[^A-Za-z0-9]/g, '-'));
@@ -212,7 +223,8 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
   // the guard is copied out of the app (a packaged app's files are inside an archive Node cannot run from)
   const putGuard = () => { const src = fs.readFileSync(path.join(__dirname, 'run-hook.js')); fs.mkdirSync(path.dirname(guard), { recursive: true }); let had = null; try { had = fs.readFileSync(guard); } catch { /* first time */ } if (!had || !had.equals(src)) fs.writeFileSync(guard, src); return guard; };
   const secretsFile = (dir) => path.join(dir, 'secrets.json');
-  const dropSecrets = (dir) => { try { fs.rmSync(secretsFile(dir), { force: true }); } catch { /* gone */ } };
+  // true when the file was still there (the session's start hook had not taken it)
+  const dropSecrets = (dir) => { try { const was = fs.existsSync(secretsFile(dir)); fs.rmSync(secretsFile(dir), { force: true }); return was; } catch { return false; } };
   // Before every start and every continue: the secrets, for the SessionStart hook to pick up, in a file only this user reads
   function putSecrets(dir, secrets) {
     dropSecrets(dir);
@@ -221,12 +233,16 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
     if (Object.keys(safe).length) fs.writeFileSync(secretsFile(dir), JSON.stringify(safe), { mode: 0o600 });
     return left; // names that could not be handed over (a value with a line break)
   }
+  // the folders a run reads without a question; the guard reads this file at every call, so it can be widened later
+  const setRoots = (dir, roots) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'hook.json'), JSON.stringify({ roots: [...new Set(roots.filter(Boolean))] }, null, 1)); };
+  // where Claude Code keeps a session's own files (large tool results it spills to disk and reads back)
+  const ownFiles = ({ cwd, sessionId }) => path.join(projectDir(cwd, home()), sessionId);
   // Written once per session and kept at the same path: a continued session reads the path it was started with.
   function prepare({ dir, roots, autonomy }) {
     const n = node(); if (!n) return { ok: false, error: 'Node.js was not found on this computer. A run needs it (for the project\'s tests and for Test Lab\'s own guard): install Node.js, then run again.' };
     fs.mkdirSync(dir, { recursive: true });
     const script = putGuard();
-    fs.writeFileSync(path.join(dir, 'hook.json'), JSON.stringify({ roots }, null, 1));
+    setRoots(dir, roots);
     const settingsFile = path.join(dir, 'settings.json');
     fs.writeFileSync(settingsFile, JSON.stringify(settingsFor({ node: n, script, dir, autonomy }), null, 1));
     return { ok: true, settingsFile };
@@ -277,27 +293,34 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
     if (!JOB.test(String(job ?? ''))) return null;
     try { const s = JSON.parse(fs.readFileSync(path.join(home(), '.claude', 'jobs', job, 'state.json'), 'utf8')); return typeof s.needs === 'string' && s.needs.trim() ? s.needs : null; } catch { return null; }
   }
-  // Reads one session's transcript as it grows: its events, and the usage of it and of its experts.
-  function reader({ cwd, sessionId }) {
-    const dirOf = () => projectDir(cwd, home());
+  const transcript = ({ cwd, sessionId }) => path.join(projectDir(cwd, home()), `${sessionId}.jsonl`);
+  // how much of a session's transcript is written: where a continued run's own part starts
+  const size = (at) => { try { return fs.statSync(transcript(at)).size; } catch { return 0; } };
+  // Reads one session's transcript as it grows: its events, and the usage of it and of its experts. from: where this
+  // run's part of the transcript starts (a continued session carries its earlier runs); what is before it is read for
+  // the usage and for what the later lines refer to, and gives no events.
+  function reader({ cwd, sessionId, from = 0 }) {
+    const file = transcript({ cwd, sessionId });
     const main = { pos: 0, rest: '' }; const carry = { first: true, tasks: new Map() };
     const usage = new Map(); const subs = new Map();
+    while (main.pos < from) { const lines = tail(file, main, from); if (!lines.length && main.pos < from) break; usageInto(lines, usage); transcriptEvents(lines, carry); }
+    if (from > 0) { main.pos = Math.max(main.pos, Math.min(from, size({ cwd, sessionId }))); main.rest = ''; carry.first = true; }
     return {
       events() {
-        const lines = tail(path.join(dirOf(), `${sessionId}.jsonl`), main);
+        const lines = tail(file, main);
         usageInto(lines, usage);
         return transcriptEvents(lines, carry);
       },
       // estimated: this session's messages and its experts' (their transcripts sit beside it)
       spent() {
-        let names = []; const sub = path.join(dirOf(), sessionId, 'subagents');
+        let names = []; const sub = path.join(path.dirname(file), sessionId, 'subagents');
         try { names = fs.readdirSync(sub).filter((n) => n.endsWith('.jsonl')); } catch { names = []; }
         for (const n of names) { if (!subs.has(n)) subs.set(n, { pos: 0, rest: '' }); usageInto(tail(path.join(sub, n), subs.get(n)), usage); }
         return estimateUsd([...usage.values()]);
       },
     };
   }
-  return { list, start, resume, stop, gone, needsOf, reader, prepare, dropSecrets, guard: () => guard };
+  return { list, start, resume, stop, gone, needsOf, reader, size, prepare, setRoots, ownFiles, dropSecrets, guard: () => guard };
 }
 
-module.exports = { createSessionDriver, testerArgs, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, tail };
+module.exports = { createSessionDriver, testerArgs, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, tail, excludeLocally };

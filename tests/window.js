@@ -76,7 +76,8 @@ function electronBin() {
   fs.mkdirSync(path.join(fakeHome, '.claude', 'jobs', job), { recursive: true });
   fs.writeFileSync(path.join(fakeHome, '.claude', 'jobs', job, 'state.json'), JSON.stringify({ sessionId: '00000000-0000-4000-8000-000000000001', cwd: repo, name: 'fake loop', state: 'working' }));
   const tuiBin = standIn('fake-claude-tui.js');
-  const extra = { studio: { TEST_LAB_LEGACY_SETUP: '1' }, setup: { TEST_LAB_USERDATA: path.join(T, 'userdata-setup') }, console: { TEST_LAB_SESSIONS_HOME: fakeHome, TEST_LAB_COORDINATOR_JOB: job, TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_TUI_LOG: path.join(T, 'tui-sizes.log'), TEST_LAB_TUI_KEYS: path.join(T, 'tui-keys.log'), TEST_LAB_TERMINAL_BIN: standIn('fake-terminal.js'), TEST_LAB_TERMINAL_LOG: path.join(T, 'terminal.log') } };
+  const sessHome = (name) => { const h = path.join(T, `home-${name}`); fs.mkdirSync(path.join(h, '.claude', 'jobs'), { recursive: true }); return h; };
+  const extra = { studio: { TEST_LAB_LEGACY_SETUP: '1', TEST_LAB_SESSIONS_HOME: sessHome('studio') }, setup: { TEST_LAB_USERDATA: path.join(T, 'userdata-setup') }, console: { TEST_LAB_SESSIONS_HOME: fakeHome, TEST_LAB_COORDINATOR_JOB: job, TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_TUI_LOG: path.join(T, 'tui-sizes.log'), TEST_LAB_TUI_KEYS: path.join(T, 'tui-keys.log'), TEST_LAB_TERMINAL_BIN: standIn('fake-terminal.js'), TEST_LAB_TERMINAL_LOG: path.join(T, 'terminal.log') } };
   // The persistent coordinator, three launches against the stand-in claude, each with its own sessions folder and log:
   //   coordinator          nothing remembered: one is started in ready mode (the shared data folder: studio made a project)
   //   coordinator-continue a stopped coordinator is remembered: it is continued, no new one is started
@@ -148,7 +149,11 @@ function electronBin() {
       if (!fs.existsSync(path.join(to, 'projects'))) { console.log('— coordinator-project\n[h] FAILED the studio step left no project to copy (see the studio step above)'); failed = true; continue; }
       for (const pid of fs.readdirSync(path.join(to, 'projects'))) { const f = path.join(to, 'projects', pid, 'state.json'); try { fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), on: true })); } catch { /* no state */ } } }
     const r = await new Promise((resolve) => {
-      const child = require('node:child_process').spawn(electron, ['--use-mock-keychain', root], { env: { ...process.env, T, TEST_LAB_CONFIG: path.join(T, 'no-config', 'config.json'), TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${harness}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: standIn('fake-claude.js'), TEST_LAB_SESSIONS_HOME: emptyHome, ...extra[step] } });
+      const child = require('node:child_process').spawn(electron, ['--use-mock-keychain', root], { env: { ...process.env, T, TEST_LAB_CONFIG: path.join(T, 'no-config', 'config.json'), TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${harness}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: tuiBin, TEST_LAB_SESSIONS_HOME: emptyHome,
+        // every launch runs against the stand-in claude, never the real one: a ticket's run is a session of the stand-in,
+        // looked at often and moving fast; only the coordinator steps let Test Lab start a coordinator by itself
+        TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_CLAUDE_CONFIG: allTrusted, TEST_LAB_CLAUDE_LOG: path.join(T, `claude-${step}.log`), TEST_LAB_LETS_CODE_BIN: standIn('fake-lets-code.js'), TEST_LAB_LETS_CODE_LOG: path.join(T, `lets-code-${step}.log`),
+        TEST_LAB_SESSION_POLL_MS: '250', TEST_LAB_FAKE_STEP_MS: '250', ...(step.startsWith('coordinator') ? {} : { TEST_LAB_AUTO_COORDINATOR: '0' }), ...extra[step] } });
       let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
       child.on('exit', () => resolve(out));
     });

@@ -5,7 +5,7 @@
 document.getElementById('help').innerHTML = icon('help');
 document.getElementById('gear').innerHTML = icon('gear');
 
-const SHORTCUTS = [['/', 'find a ticket'], ['j k  ↓ ↑', 'next / previous ticket'], ['1–7', 'ticket tabs'], ['← →  Home End', 'move in the tab row'], ['r', 'run · pause · resume'], ['c', 'console'], [',', 'Settings'], ['Esc', 'close or clear'], ['?', 'these shortcuts']];
+const SHORTCUTS = [['/', 'find a ticket'], ['j k  ↓ ↑', 'next / previous ticket'], ['1–6', 'ticket tabs'], ['s', 'sessions'], ['← →  Home End', 'move in the tab row'], ['r', 'run · pause · resume'], ['c', 'console'], [',', 'Settings'], ['Esc', 'close or clear'], ['?', 'these shortcuts']];
 function toggleHelp(open = document.getElementById('help-pop').hidden) {
   const pop = document.getElementById('help-pop');
   if (open) pop.innerHTML = `<b>Shortcuts</b>${SHORTCUTS.map(([k, what]) => `<div class="kr"><span>${esc(what)}</span><span>${k.split('  ').map((x) => `<kbd>${esc(x)}</kbd>`).join(' ')}</span></div>`).join('')}`;
@@ -84,7 +84,8 @@ function sizeSwitcher(sel) {
 }
 function renderSwitcher() {
   const el = document.getElementById('switcher'); const d = studio.data;
-  for (const b of document.querySelectorAll('#top .navtab')) b.classList.toggle('on', (b.dataset.act === 'loop') === (studio.view === 'loop' || !studio.open));
+  const tab = studio.view === 'sessions' ? 'sessions' : studio.view === 'loop' || !studio.open ? 'loop' : 'studio';
+  for (const b of document.querySelectorAll('#top .navtab')) { b.classList.toggle('on', b.dataset.act === tab); if (b.dataset.act === 'sessions') { const n = (typeof ss !== 'undefined' ? ss.list : []).filter((x) => x.state === 'needs-you').length; b.dataset.n = n || ''; b.title = n ? `${n} session${n === 1 ? ' needs' : 's need'} you (s)` : 'Every session Test Lab started for a ticket (s)'; } }
   if (!d?.projects?.length || studio.builder) { el.innerHTML = ''; el.dataset.html = ''; return; } // cleared: the next draw puts it back
   const html = `<span class="sel"><select data-s-change="project" aria-label="Project">${d.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === studio.pid ? 'selected' : ''}>${esc(p.name || p.jira.projectKey)}</option>`).join('')}<option disabled>──────</option><option value="__edit">Edit this project's setup…</option><option value="__new">+ New project…</option></select>${icon('chevron')}</span>`;
   if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }

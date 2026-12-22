@@ -2,7 +2,7 @@
    approved. Secrets typed here go straight to the main process; this window never gets one back. */
 'use strict';
 
-const studio = { view: 'tickets', loopLane: null, open: false, data: null, pid: null, status: null, sel: null, events: [], eventsRun: null, filter: null, filterResult: null, builder: null, note: null, busy: null, showTools: false, pane: 'overview', picks: {}, drafts: {}, defectEdits: {}, kept: {}, allFiles: false };
+const studio = { view: 'tickets', loopLane: null, open: false, data: null, pid: null, status: null, sel: null, events: [], eventsRun: null, filter: null, filterResult: null, builder: null, note: null, busy: null, showTools: false, pane: 'overview', defectEdits: {}, kept: {}, allFiles: false };
 const S = () => window.lab.studio;
 // The setup: three steps, for a new project and for "run setup again" (step 11). The longer builder stays only for
 // the studio window check, behind a flag (TEST_LAB_LEGACY_SETUP, development only, never in the packaged app): it builds
@@ -96,8 +96,6 @@ async function openQueries(pid) {
 // the project switcher's "+ New project…" and "Edit this project's setup…"
 function startNew() { studio.open = true; studio.builder = newBuilder(); const d = studio.data; if (d?.projects[0]) Object.assign(studio.builder.jira, { site: d.projects[0].jira.site, email: d.projects[0].jira.email }); renderStudio(); }
 async function startEdit() { studio.open = true; studio.builder = newBuilder(project()); renderStudio(); const r = await S().jiraConnect({ site: studio.builder.jira.site, email: studio.builder.jira.email, token: '' }); if (r.ok) Object.assign(studio.builder.jira, { me: r.me, projects: r.projects }); else studio.builder.step = 2; await enterStep(); renderStudio(); }
-// Choose a tab on the ticket page. From the keyboard the focus follows the tab; from a click into the assistant the
-// focus goes to its box.
 // The run's files for the ticket (scenarios, evidence, bugs, documents), read from disk as the board reads them
 async function fetchDet(key, force = false) {
   if (!key || (!force && studio.det?.key === key) || studio.detLoading === key) return;
@@ -164,7 +162,6 @@ function setPane(id, { focusTab = false, focusInput = false } = {}) {
   studio.pane = id; renderStudio();
   if (DET_TABS.includes(id) && studio.sel) fetchDet(studio.sel, true);
   if (focusTab) document.getElementById(`s-tab-${id}`)?.focus();
-  if (id === 'assistant' && studio.sel) { loadCtx(studio.sel); const box = paneOf(studio.sel); const l = box?.querySelector('.t-log'); if (l) l.scrollTop = l.scrollHeight; if (focusInput) box?.querySelector('#ticket-in')?.focus(); }
 }
 // The old board is retired (step 12): leaving Projects goes to the Loop page, which sits beside the same ticket list
 // the one setup entry (Settings → Privacy, the app menu): the 3-step setup of the active project, or a new one
@@ -569,18 +566,14 @@ async function createProject() {
 }
 
 /* ---------- project board ---------- */
-function requestHtml(q) {
-  if (q.kind === 'permission') return `<div class="s-req"><b>May it do this?</b><div class="tx"><span class="faint">${esc(q.tool)}</span> ${esc(q.text)}</div><div class="frow2"><button class="btn primary" data-s="allow" data-id="${esc(q.id)}">allow</button><button class="btn" data-s="deny" data-id="${esc(q.id)}">don't allow</button></div></div>`;
-  // picks and typed drafts live outside the status object: a run event reloads the status and redraws this block,
-  // and a partly answered set of questions must survive that
-  const picks = studio.picks[q.id] ?? {};
-  const done = q.questions.filter((x) => picks[x.question] != null).length;
-  const progress = q.questions.length > 1 ? `<div class="faint" style="margin-top:6px">${done} of ${q.questions.length} answered${done ? '' : ''} · the run continues once every question has an answer</div>` : '';
-  return `<div class="s-req"><b>The run needs you</b>${q.questions.map((x, qi) => {
-    const got = picks[x.question];
-    return `<div class="q">${got != null ? '<span class="g pass">✓</span> ' : ''}${esc(x.question)}</div><div class="frow2">${x.options.map((o) => `<button class="btn ${got === o.label ? 'primary' : ''}" data-s="choose" data-id="${esc(q.id)}" data-q="${qi}" data-label="${esc(o.label)}" title="${esc(o.description)}">${esc(o.label)}</button>`).join('')}</div><div class="s-row"><input type="text" class="wide" data-answer="${esc(q.id)}:${qi}" value="${esc(studio.drafts[`${q.id}:${qi}`] ?? (got != null && !x.options.some((o) => o.label === got) ? got : ''))}" placeholder="or type your answer"><button class="btn ${got != null && !x.options.some((o) => o.label === got) ? 'primary' : ''}" data-s="answer-text" data-id="${esc(q.id)}" data-q="${qi}">answer</button></div>`;
-  }).join('')}${progress}</div>`;
+// A run that waits for the person: what it waits for, in the session's own words, and the way to its terminal. The
+// answer is given there, as the person, never from a button here.
+function waitingHtml(t, active) {
+  const text = active?.key === t.key && active.waiting ? active.waiting : t.waiting?.text ?? 'It needs your answer.';
+  return `<div class="s-req"><b>The run needs you</b><div class="tx">${esc(text)}</div><div class="frow2"><button class="btn primary" data-s="open-session" data-key="${esc(t.key)}">Open its session</button><span class="dim">You answer in the session's own terminal, as you would in Claude Code.</span></div></div>`;
 }
+// the ticket's latest run that is a session of its own (runs from before sessions have none)
+const sessionRun = (t) => [...(t?.runs ?? [])].reverse().find((r) => r.job && r.sessionId) ?? null;
 const EV = { you: ['you', 'you'], say: ['say', 'agent'], note: ['peer', 'hand-back'], task: ['task', 'expert'], tool: ['tool', 'ran'], status: ['task', 'status'], turn: ['task', 'turn'], error: ['bad', 'error'] };
 // The run as plain steps (renderer/activity.js); "show details" switches to the raw lines
 // the run as plain steps; with details on, each step keeps its label and shows its own lines under it
@@ -654,10 +647,10 @@ function runRowHtml(t, active, canRun) {
 }
 // The ticket page: key, title and one status line, then the tab row at the top. Overview is the default tab: the
 // "Will test" line with the run controls and the one state card (#pin) the ticket's state calls for.
-const TICKET_TABS = [['overview', 'Overview'], ['activity', 'Activity'], ['assistant', 'Assistant'], ['scenarios', 'Scenarios'], ['evidence', 'Evidence'], ['bugs', 'Bugs'], ['docs', 'Docs']];
+const TICKET_TABS = [['overview', 'Overview'], ['activity', 'Activity'], ['scenarios', 'Scenarios'], ['evidence', 'Evidence'], ['bugs', 'Bugs'], ['docs', 'Docs']];
 // Overview's marker: what on it needs a look (shown as a sign, said in the tab's accessible name)
 function overviewMark(t, active) {
-  if (t.state === 'needs-you' || active?.requests?.length) return ['needs', '⚠', 'needs your answer'];
+  if (t.state === 'needs-you') return ['needs', '⚠', 'needs your answer'];
   if (t.state === 'awaiting-approval') return ['ready', '●', 'ready to post'];
   if (t.state === 'paused') return ['paused', '⏸', 'paused'];
   if (DIDNT.includes(t.state)) return ['didnt', '●', "didn't finish"];
@@ -669,7 +662,7 @@ function bugsOf(t, dd = ddOf(t)) { return bugRows(t, dd); }
 function bugStateHtml(b) {
   if (b.state === 'filed') return b.url ? `<a class="jira" data-href="${esc(b.url)}" title="Open ${esc(b.key ?? '')} in Jira">filed ${esc(b.key ?? '')}</a>` : `<span>filed ${esc(b.key ?? '')}</span>`;
   if (b.state === 'not filed') return `<span class="g fail">not filed${b.error ? `: ${esc(b.error)}` : ''}</span>`;
-  if (b.state === 'proposed') return '<span class="chip info">proposed by the assistant</span>';
+  if (b.state === 'proposed') return '<span class="chip info">proposed by the coordinator</span>';
   if (b.state === 'to file') return '<span class="faint">filed with the post</span>';
   return `<span class="faint">${esc(b.state)}</span>`;
 }
@@ -707,7 +700,7 @@ function bugsHtml(t, bugs) {
 // The one state card, by priority: the run's question, the draft, a pause, the posted record, a run that didn't finish.
 function pinHtml(t, active) {
   const d = t.draft;
-  if (active?.requests?.length) return `<section class="pin q" id="pin" data-pin="question">${active.requests.map(requestHtml).join('')}</section>`;
+  if (t.state === 'needs-you') return `<section class="pin q" id="pin" data-pin="question">${waitingHtml(t, active)}</section>`;
   if (d && t.state === 'awaiting-approval') return `<section class="pin" id="pin" data-pin="draft">${draftHtml(t, d)}</section>`;
   if (t.state === 'paused') return '<section class="pin q" id="pin" data-pin="paused"><div class="pin-h"><span class="what warn">Paused</span><span class="aside">at a safe point, its session kept</span></div><div>Held between two steps of the run. Nothing runs on this ticket until you resume; other tickets and auto-run carry on.</div></section>';
   if (t.posted) return postedHtml(t);
@@ -751,13 +744,13 @@ function outcomeText(d) {
 function overviewHtml(t, active, canRun) {
   const d = t.draft;
   const extra = t.state === 'queued' && !t.runs?.length ? '<div class="dim">Not run yet.</div>'
-    : active && !active.requests?.length ? '<div><span class="g run">●</span> Running <a data-s="pane" data-pane="activity">activity ›</a></div>' : '';
+    : active && t.state !== 'needs-you' ? `<div><span class="g run">●</span> Running in a Claude Code session of its own <a data-s="pane" data-pane="activity">activity ›</a> <a data-s="open-session" data-key="${esc(t.key)}">open its session ›</a></div>` : '';
   const pin = pinHtml(t, active);
   return `${runRowHtml(t, active, canRun)}${pin}${extra}
     ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}
     ${d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${window.DOMPurify.sanitize(window.marked.parse(outcomeText(d)), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></section>` : ''}`;
 }
-// A ticket in the loop's lanes that no project owns: the same ticket page, read-only (no runs, posts or assistant
+// A ticket in the loop's lanes that no project owns: the same ticket page, read-only (no runs or posts
 // here; those belong to a project). Esc or "back" returns to where it was opened from.
 const FOREIGN_TABS = [['overview', 'Overview'], ['scenarios', 'Scenarios'], ['evidence', 'Evidence'], ['bugs', 'Bugs'], ['docs', 'Docs']];
 function openForeignTicket(it) { studio.foreign = { key: it.ticket, title: it.title ?? '', status: it.event?.status ?? null, lane: it.lane }; studio.pane = 'overview'; studio.open = true; renderStudio(); if (typeof renderSwitcher === 'function') renderSwitcher(); }
@@ -790,10 +783,8 @@ function ticketPane() {
     return `<button role="tab" id="s-tab-${id}" aria-controls="s-panel" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" aria-label="${esc(label)}" data-tab="${id}" data-s="pane" data-pane="${id}" class="${tab === id ? 'on' : ''}">${name}${n ? `<span class="n" aria-hidden="true">${n}</span>` : ''}${m ? `<span class="mk ${m[0]}" aria-hidden="true">${m[1]}</span>` : ''}</button>`;
   };
   const body = tab === 'overview' ? overviewHtml(t, active, canRun)
-    : tab === 'assistant' ? assistantHtml(t.key)
     : tab === 'activity' ? (studio.showTools ? `<div class="s-log">${studio.events.length ? stepsHtml2(t, active, true) : '<div class="dim">No run yet.</div>'}</div>` : stepsHtml2(t, active))
-      + `
-      ${active ? '<div class="s-say"><input type="text" id="s-say" placeholder="Tell the agent something…  (Enter to send)"><button class="btn" data-s="say">send</button></div>' : ''}`
+      + (sessionRun(t) ? `<div class="s-say dim">${active ? 'To tell it something, or to answer it:' : 'To ask it about this run:'} <a data-s="open-session" data-key="${esc(t.key)}">open its session ›</a></div>` : '')
     : tab === 'bugs' ? bugsHtml(t, bugs)
     : detPanel(tab, t);
   return `<div class="s-thead"><a class="jira" data-href="${esc(browse(t.key))}">${esc(t.key)}</a> <b>${esc(t.summary)}</b>
@@ -801,14 +792,14 @@ function ticketPane() {
     <div class="tabrow"><div class="tabs" role="tablist" aria-label="${esc(t.key)}">${TICKET_TABS.map(tabBtn).join('')}</div><span class="grow"></span>${tab === 'activity' ? `<button class="btn" data-s="tools" aria-pressed="${!!studio.showTools}" title="The run's own lines: which expert did what, and the commands">${studio.showTools ? 'hide' : 'show'} details</button>` : ''}</div>
     <div role="tabpanel" id="s-panel" class="s-panel" aria-labelledby="s-tab-${tab}" tabindex="0">${body}</div>`;
 }
-// One defect to file: its summary and body are the owner's to edit before approving; one the ticket assistant
+// One defect to file: its summary and body are the owner's to edit before approving; one the coordinator
 // proposed says so, with the evidence that goes on it.
 function defectHtml(t, x, i) {
   const e = studio.defectEdits[`${t.key}:${i}`];
   const where = `bug${x.parent ? ` under ${esc(x.parent)}` : x.link ? `, linked to ${esc(t.key)} (${esc(x.link)})` : ''}${x.labels?.length ? ` · ${esc(x.labels.join(', '))}` : ''}`;
   const origin = x.origin && x.origin !== 'unknown' ? ` · ${esc(x.origin)}` : '';
   const sev = x.severity ? `${sevChip(x.severity)} ` : '';
-  return `<div class="s-item s-defect" data-defect="${i}"><span class="grow">${x.by === 'assistant' ? '<span class="chip info" title="The ticket assistant proposed this bug; nothing is filed until you approve">proposed by the assistant</span> ' : ''}${sev}<input type="text" class="s-dsum" data-defect-summary="${i}" value="${esc(e?.summary ?? x.summary)}" spellcheck="true" aria-label="Summary of the bug">
+  return `<div class="s-item s-defect" data-defect="${i}"><span class="grow">${x.by === 'assistant' ? '<span class="chip info" title="The coordinator proposed this bug; nothing is filed until you approve">proposed by the coordinator</span> ' : ''}${sev}<input type="text" class="s-dsum" data-defect-summary="${i}" value="${esc(e?.summary ?? x.summary)}" spellcheck="true" aria-label="Summary of the bug">
     <div class="faint">${where}${origin}${x.edited || e ? ' · edited' : ''}</div>
     ${x.attachments?.length ? `<div class="faint">evidence on the new issue:</div>${defectAttachments(x, i)}` : ''}
     <details ${e ? 'open' : ''}><summary class="faint">body</summary><textarea data-defect-body="${i}" rows="10" spellcheck="true">${esc(e?.body ?? x.body)}</textarea></details></span><span class="s-dacts"><span class="faint">filed with the post</span><button class="btn" data-s="drop-defect" data-i="${i}" title="Leave this bug out: it is not filed. It stays listed with restore until the draft is posted or closed.">don't file</button></span></div>`;
@@ -858,7 +849,7 @@ function confirmPostHtml(t, d) {
 function draftHtml(t, d) {
   const verdict = d.verdict === 'pass' ? '<span class="g pass">Passed.</span>' : d.verdict === 'fail' ? '<span class="g fail">Failed.</span>' : '<span class="g warn">Blocked.</span>';
   const nothing = d.text == null && !d.defects?.length && !d.move && !d.pr;
-  const head = d.by === 'assistant' ? '<b>Proposed by the ticket assistant.</b>' : `<b>${verdict}</b>`;
+  const head = d.by === 'assistant' ? '<b>Proposed by the coordinator.</b>' : `<b>${verdict}</b>`;
   return `<div class="pin-h"><span class="what">Ready to post to ${esc(t.key)}</span><span class="aside">nothing is sent until you press the button</span><span class="fp" title="What you approve is exactly what is sent">${shortSha(d.sha)}</span></div><div class="s-draft"${d.by === 'assistant' ? ' data-by="assistant"' : ''}>${head} ${esc(d.summary)} ${d.stageName ? `<span class="faint">· stage ${esc(d.stageName)}</span>` : ''}
     ${(d.warnings ?? []).map((w) => `<div class="s-warn">⚠ ${esc(w)}</div>`).join('')}
     ${(d.notes ?? []).map((w) => `<div class="faint">${esc(w)}</div>`).join('')}
@@ -947,10 +938,9 @@ function renderStudio() {
   for (const id of ['body']) { const e = document.getElementById(id); if (e) { e.inert = studio.open; e.hidden = studio.open; } } // the retired board: out of sight and of the Tab order
   const el = $('#studio');
   el.hidden = !studio.open;
-  if (!studio.open) { renderStatus(); return; }
+  if (!studio.open) { renderStatus(); placeSessionTerm(); return; }
   const draftEl = $('#studio [data-draft]'); const typed = draftEl && document.activeElement === draftEl ? draftEl.value : null; const draftCaret = typed != null ? caretOf(draftEl) : null;
   const dEl = document.activeElement?.closest?.('#studio') && (document.activeElement.dataset.defectSummary != null ? `[data-defect-summary="${document.activeElement.dataset.defectSummary}"]` : document.activeElement.dataset.defectBody != null ? `[data-defect-body="${document.activeElement.dataset.defectBody}"]` : null); const dCaret = dEl ? caretOf(document.activeElement) : null;
-  const asking = document.activeElement?.id === 'ticket-in' && el.contains(document.activeElement); const askCaret = asking ? caretOf(document.activeElement) : null;
   const d = studio.data;
   // Choosing an option re-renders the screen; keep every scrolled area where it was (a new step starts at the top).
   const view = studio.builder ? `step:${studio.builder.step}` : `board:${studio.pid}`;
@@ -958,21 +948,20 @@ function renderStudio() {
   studio.lastView = view;
   holdScroll(el, () => {
   const loopBeside = studio.view === 'loop' && !studio.builder && project();
-  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
+  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${studio.view === 'sessions' && !studio.builder ? sessionsPageHtml() : studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
   });
   if (typed != null) { const n = $('#studio [data-draft]'); if (n) { n.value = typed; restoreCaret(n, draftCaret); } }
-  if (asking) restoreCaret($('#studio #ticket-in'), askCaret);
   if (dEl) restoreCaret($(`#studio ${dEl}`), dCaret);
   renderStatus();
   placePreview();
+  placeSessionTerm();
 }
 
 /* ---------- events ---------- */
 document.addEventListener('input', (e) => {
   // typing in the search filters your own tickets at once; Jira is asked only on Enter
   if (e.target?.id === 's-find' && e.target.closest('#studio')) { studio.q = e.target.value; studio.jira = null; const at = caretOf(e.target); renderStudio(); const n = $('#s-find'); if (n) { n.focus(); restoreCaret(n, at); } return; }
-  if (e.target?.dataset?.answer && e.target.closest('#studio')) studio.drafts[e.target.dataset.answer] = e.target.value;
   // a defect being edited: kept until approval, so a redraw (a live run updates the view) does not lose it
   const di = e.target?.dataset?.defectSummary ?? e.target?.dataset?.defectBody;
   if (di != null && e.target.closest('#studio')) { const t = studio.status?.tickets.find((x) => x.key === studio.sel); const x = t?.draft?.defects?.[Number(di)]; if (x) { const k = `${t.key}:${di}`; const was = studio.defectEdits[k] ?? { summary: x.summary, body: x.body }; studio.defectEdits[k] = { ...was, [e.target.dataset.defectSummary != null ? 'summary' : 'body']: e.target.value }; } }
@@ -1015,6 +1004,7 @@ document.addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-s]');
   if (!btn || !btn.closest('#studio, #top')) return;
   const a = btn.dataset.s; const b = studio.builder;
+  if (a.startsWith('session') && await sessionsClick(btn)) return;
   if (a === 'close') return closeStudio();
   if (a === 'new') return startNew();
   if (a === 'edit') return startEdit();
@@ -1104,21 +1094,7 @@ document.addEventListener('click', async (e) => {
   }
   if (a === 'pause') return act('pause', () => S().pause(pid));
   if (a === 'resume') { const r = await act('resume', () => S().resume(pid, t.key)); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }
-  if (a === 'allow' || a === 'deny') return act('answer', () => S().answer(pid, btn.dataset.id, { allow: a === 'allow' }));
-  if (a === 'choose' || a === 'answer-text') {
-    const req = studio.status.active?.requests.find((x) => x.id === btn.dataset.id); if (!req) return;
-    const qi = Number(btn.dataset.q); const value = a === 'choose' ? btn.dataset.label : $(`#studio [data-answer="${btn.dataset.id}:${qi}"]`)?.value.trim();
-    if (!value) return;
-    const answers = studio.picks[req.id] = { ...(studio.picks[req.id] ?? {}), [req.questions[qi].question]: value };
-    if (a === 'choose') delete studio.drafts[`${req.id}:${qi}`];
-    // an answer typed into another question's box and not yet submitted counts too: pressing one "answer" (or picking
-    // the last option) sends everything once every question has something
-    const full = { ...Object.fromEntries(req.questions.map((x, i) => [x.question, String(studio.drafts[`${req.id}:${i}`] ?? '').trim()]).filter(([, v]) => v)), ...answers };
-    if (Object.keys(full).length < req.questions.length) return renderStudio();
-    const r = await act('answer', () => S().answer(pid, req.id, full));
-    if (!r || r.ok !== false) { delete studio.picks[req.id]; for (const k of Object.keys(studio.drafts)) if (k.startsWith(`${req.id}:`)) delete studio.drafts[k]; }
-    return r;
-  }
+  if (a === 'open-session') { const tk = (studio.status?.tickets ?? []).find((x) => x.key === btn.dataset.key); return openSessionOf(pid, btn.dataset.key, sessionRun(tk)?.id ?? null); }
   // an attachment opens in Test Lab's viewer (videos play, images show), with the other attachments a step away
   if (a === 'view-attachment') {
     const kind = (n) => { const ext = String(n).split('.').pop().toLowerCase(); return ['mp4', 'webm', 'mov'].includes(ext) ? 'video' : ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) ? 'image' : ext === 'md' ? 'doc' : 'text'; };
@@ -1156,7 +1132,6 @@ document.addEventListener('click', async (e) => {
   if (a === 'restore-defect') return act('drop', () => S().restoreDefect(pid, t.key, Number(btn.dataset.j)));
   if (a === 'all-files') { studio.allFiles = !studio.allFiles; return renderStudio(); }
   if (a === 'drop-attachment') return act('drop', () => S().dropAttachment(pid, t.key, Number(btn.dataset.i)));
-  if (a === 'say') { const box = $('#s-say'); const v = box?.value.trim(); if (v) { box.value = ''; await S().send(pid, v); } return; }
   if (a === 'attach-file') {
     const i = (t.draft?.attachments ?? []).findIndex((x) => x.path === btn.dataset.path);
     return act('drop', () => (i >= 0 ? S().dropAttachment(pid, t.key, i) : S().attachFile(pid, t.key, btn.dataset.path)));
@@ -1168,8 +1143,10 @@ document.addEventListener('keydown', (e) => {
   if (!studio.open) return;
   if (document.querySelector('#sheet:not([hidden])')) return;
   // the console (and its terminal) keeps its own keyboard while it is open over Projects
-  if (e.target?.closest?.('#chat, #chat-console')) return;
+  if (e.target?.closest?.('#chat, #chat-console, #session-console')) return;
   e.stopPropagation();
+  // the Sessions page: j / k, Enter and Esc are its own; s opens it from anywhere in Projects
+  if (!document.querySelector('#overlay .dialog') && sessionsKey(e)) { e.preventDefault(); return; }
   // the preview in place: Esc closes it, ← → step through its list
   if (state.viewer && !e.metaKey && !e.ctrlKey) { if (e.key === 'Escape') { e.preventDefault(); state.viewer = null; showViewer(); return; } if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); stepViewer(e.key === 'ArrowLeft' ? -1 : 1); return; } }
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
@@ -1177,14 +1154,14 @@ document.addEventListener('keydown', (e) => {
   // Esc in the search: clear it (a second Esc leaves the box)
   if (e.target.id === 's-find' && e.key === 'Escape') { e.preventDefault(); if (e.target.value || studio.jira) { studio.q = ''; studio.jira = null; renderStudio(); $('#s-find')?.focus(); } else e.target.blur(); return; }
   if (e.key === '/' && !typing && !studio.builder && !document.querySelector('#overlay .dialog')) { e.preventDefault(); $('#s-find')?.focus(); $('#s-find')?.select(); return; }
-  // the ticket's tablist: ← → move (wrapping), Home and End go to the ends; 1–7 choose a tab from anywhere on the page
+  // the ticket's tablist: ← → move (wrapping), Home and End go to the ends; 1–6 choose a tab from anywhere on the page
   const ids = TICKET_TABS.map(([id]) => id);
   if (e.target.getAttribute?.('role') === 'tab' && e.target.closest('#studio') && ['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) {
     e.preventDefault(); const i = ids.indexOf(studio.pane);
     const to = e.key === 'Home' ? 0 : e.key === 'End' ? ids.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + ids.length) % ids.length;
     return setPane(ids[to], { focusTab: true });
   }
-  if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && /^[1-7]$/.test(e.key) && studio.sel && !studio.builder && !document.querySelector('#overlay .dialog')) { e.preventDefault(); return setPane(ids[Number(e.key) - 1]); }
+  if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && /^[1-6]$/.test(e.key) && studio.sel && !studio.builder && !document.querySelector('#overlay .dialog')) { e.preventDefault(); return setPane(ids[Number(e.key) - 1]); }
   // the rest of the shortcuts list: j/k (↑ ↓) next and previous ticket, r the ticket's run control, c the console,
   // "," Settings, Esc closes the console
   const free = !typing && !e.metaKey && !e.ctrlKey && !e.altKey && !studio.builder && !document.querySelector('#overlay .dialog');
@@ -1198,10 +1175,10 @@ document.addEventListener('keydown', (e) => {
   }
   if (free && e.key === 'r') { const b = document.querySelector('#studio [data-runrow] .runctl button:not([data-s=stop])'); if (b) { e.preventDefault(); b.click(); } return; }
   if (free && e.key === 'c') { e.preventDefault(); return openChat(); }
+  if (free && e.key === 's') { e.preventDefault(); return showSessions(); }
   if (free && e.key === ',') { e.preventDefault(); return openSettings(); }
   // Projects is home: Esc never closes it, it only leaves a text box
   if (e.key === 'Escape' && typing) e.target.blur();
-  else if (e.key === 'Enter' && e.target.id === 's-say') { e.preventDefault(); $('#studio [data-s="say"]')?.click(); }
 }, true);
 
 let studioTimer = null;

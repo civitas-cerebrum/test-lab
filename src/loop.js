@@ -227,4 +227,21 @@ async function control({ action, claudeBin, workspace, cwd = workspace, job, coo
   return { ok: false, error: 'Unknown action' };
 }
 
-module.exports = { startDecision, transcript, health, pendingQuestion, control, listSessions, sessionsNear, printedJob, parseTranscript, tailLines };
+// A message to the live coordinator goes through the machine's own session channel (the lets-code hook), which hands
+// it to that session as information. Nothing else can reach a running session safely: resuming it would start a
+// second copy. The channel addresses a Claude Code session by its process (claude:<pid>); the pid comes from Claude
+// Code's own list of sessions, matched on the session id, so only a session running right now can be addressed.
+async function sendToCoordinator({ bin = 'lets-code', claudeBin = 'claude', sessionId, text, waitSeconds = 10 }) {
+  if (!sessionId) return { ok: false, error: 'No running coordinator session was found on this machine' };
+  const body = String(text ?? '').trim();
+  if (!body) return { ok: false, error: 'The message is empty' };
+  if (body.length > 4000) return { ok: false, error: 'The message is too long (4,000 characters at most)' };
+  const pid = ((await listSessions(claudeBin)) ?? []).find((a) => a.sessionId === sessionId)?.pid ?? null;
+  if (!Number.isInteger(pid)) return { ok: false, error: 'The coordinator session is not running right now' };
+  const missing = await new Promise((res) => { try { const l = launcher(bin); const c = spawn(l.file, [...l.pre, '--version'], { stdio: 'ignore' }); c.on('error', (e) => res(e.code === 'ENOENT')); c.on('close', () => res(false)); } catch { res(true); } });
+  if (missing) return { ok: false, error: 'The session channel (lets-code) is not installed on this machine' };
+  const r = await run(bin, ['message', `claude:${pid}`, '--wait', String(waitSeconds), '--', body], { timeoutMs: (waitSeconds + 15) * 1000 });
+  return r.code === 0 ? { ok: true, note: r.out.slice(0, 300) } : { ok: false, error: r.out.slice(0, 300) || `lets-code stopped with code ${r.code}` };
+}
+
+module.exports = { sendToCoordinator, startDecision, transcript, health, pendingQuestion, control, listSessions, sessionsNear, printedJob, parseTranscript, tailLines };

@@ -341,12 +341,14 @@ document.addEventListener('change', async (e) => {
 // A notification's click brings what it is about to the front: whatever else is open (Settings, the console, the
 // studio, the coordinator's question unless the click is about the coordinator) is closed first.
 window.lab.onNotificationOpen(async (t) => {
-  const keep = t?.screen === 'ticket' || t?.screen === 'studio' ? 'studio' : t?.screen === 'settings' ? 'sheet' : 'chat';
+  const keep = t?.screen === 'ticket' || t?.screen === 'studio' || t?.screen === 'session' ? 'studio' : t?.screen === 'settings' ? 'sheet' : 'chat';
   if (keep !== 'sheet' && sheet.mode) closeSheet();
   if (keep !== 'chat' && typeof chat !== 'undefined' && chat.open) closeChat();
   if (keep !== 'studio' && typeof studio !== 'undefined' && studio.open) closeStudio();
   if (keep !== 'chat' && typeof chat !== 'undefined' && chat.allow && !chat.allow.busy) { chat.allow = null; renderAllow(); }
   if (t?.screen === 'ticket' && typeof openProjectTicket === 'function') openProjectTicket(t.pid, t.key);
+  // a session that waits: its own terminal, where the answer is given
+  else if (t?.screen === 'session' && typeof openSessionOf === 'function') openSessionOf(t.pid, t.key, t.runId ?? null);
   else if (t?.screen === 'settings') openSettings();
   else if (t?.screen === 'studio' && typeof openStudio === 'function') openStudio();
   else if ((t?.screen === 'console' || t?.screen === 'coordinator') && typeof openChat === 'function') { await refreshHealth(); openChat(); }

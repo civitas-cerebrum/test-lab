@@ -1,4 +1,4 @@
-// Wires the product into the app: the vault, projects, the engine, the pipeline, and the calls the window makes.
+// Wires the product into the app: the vault, projects, the session driver, the pipeline, and the calls the window makes.
 // Secret values go one way only, from a form field into the vault; no call returns one.
 const path = require('node:path');
 const { pkgDir } = require('../pkgdir');
@@ -6,10 +6,9 @@ const { createVault } = require('./vault');
 const { createProjects, triggerJql, generatedJql, tokenName } = require('./projects');
 const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover');
-const { createEngine, createFakeEngine } = require('./engine');
 const { createSearch } = require('./search.js');
 const { createPipeline } = require('./pipeline');
-const { createTicketAgents } = require('./ticket-agent');
+const { createSessionDriver } = require('./sessions');
 const { createGithub } = require('./github');
 const { createAchilles } = require('./achilles');
 const { widenPath, claudeStatus } = require('./claude');
@@ -29,7 +28,7 @@ async function checkClaudeKey(key) {
 }
 
 // notifyEvent: Test Lab's notifier (src/notify.js); without one, a plain notification as before
-function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProjectsChanged = () => {}, heldElsewhere = () => null, relay = null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null }) {
+function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsHome = () => require('node:os').homedir(), onProjectsChanged = () => {}, heldElsewhere = () => null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null }) {
   const data = app.getPath('userData');
   const dev = !app.isPackaged;
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
@@ -40,7 +39,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   const achilles = createAchilles({ bundledDir: pluginPath, dataDir: path.join(data, 'achilles'), ...(dev && process.env.TEST_LAB_NPM_REGISTRY ? { registry: process.env.TEST_LAB_NPM_REGISTRY } : {}) });
   const autoUpdate = () => { try { return JSON.parse(require('node:fs').readFileSync(path.join(data, 'achilles', 'settings.json'), 'utf8')).auto !== false; } catch { return true; } };
   if (autoUpdate()) achilles.update().then((r) => { send('studio-changed', { achilles: true }); if (r.updated) notify({ kind: 'update', id: `achilles:${r.version ?? r.note ?? Date.now()}`, target: { screen: 'studio' }, title: 'Achilles was updated', body: r.note }); }).catch(() => {});
-  const engine = demo ? createFakeEngine() : createEngine({ pluginPath: () => achilles.current().dir });
+  const claudeOverride = dev ? process.env.TEST_LAB_CLAUDE_BIN ?? null : null;
   const jiraBase = dev ? process.env.TEST_LAB_JIRA_BASE ?? null : null;
   const jiraWith = ({ site, email, token }) => createJiraClient({ site, email, token, baseUrl: jiraBase });
   // A project's own token, or else the token the terminal QA pipeline already has on this computer for the same
@@ -50,12 +49,18 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   const jiraFor = (p) => { const token = tokenFor(p.jira.site, p.jira.email); if (!token) throw new Error('The Jira token for this project is not stored. Open the project setup and enter it.'); return jiraWith({ ...p.jira, token }); };
   const notify = (ev) => { if (notifyEvent) { notifyEvent(ev); return; } try { if (Notification.isSupported() && !(dev && process.env.TEST_LAB_HARNESS)) new Notification({ title: ev.title, body: String(ev.body ?? '').slice(0, 220) }).show(); } catch { /* no notifications here */ } };
   const githubFor = () => { const token = vault.get('github:token'); return token ? createGithub({ token }) : null; };
-  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  // A ticket's run is a Claude Code background session. Claude Code mode: the person's installed Claude Code and its
+  // sign-in. API-key mode: the same program as it ships inside Test Lab (the Agent SDK's copy), with the key.
+  const bundledClaude = () => path.join(pkgDir(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`), process.platform === 'win32' ? 'claude.exe' : 'claude');
+  const sessionBin = () => (claudeOverride ?? (readEngine() === 'api-key' ? bundledClaude() : claude.path ?? 'claude'));
+  const sessions = createSessionDriver({ bin: sessionBin, home: sessionsHome, dataDir: data });
+  // under the window checks the stand-in's runs take seconds, so they are looked at more often
+  const timing = dev && Number(process.env.TEST_LAB_SESSION_POLL_MS) > 0 ? { pollMs: Number(process.env.TEST_LAB_SESSION_POLL_MS), goneEveryMs: 100 } : {};
+  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
   const engineFile = path.join(data, 'engine.json');
   const readEngine = () => { try { const j = JSON.parse(require('node:fs').readFileSync(engineFile, 'utf8')); return j.mode === 'api-key' ? 'api-key' : 'claude-code'; } catch { return 'claude-code'; } };
-  const claudeOverride = dev ? process.env.TEST_LAB_CLAUDE_BIN ?? null : null;
   let claude = { installed: false, checked: false };
   const pathReady = widenPath().catch(() => {});
   const recheckClaude = async () => { await pathReady; claude = { ...(await claudeStatus(claudeOverride)), checked: true }; return claude; };
@@ -176,8 +181,6 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-run', P((pid, key, opts) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.run(pid, String(key), { again: opts?.again === true }); }));
   ipcMain.handle('studio-stop', P((pid, key) => pipeline.stop(pid, key == null ? null : String(key))));
   ipcMain.handle('studio-pause', P((pid) => pipeline.pause(pid)));
-  ipcMain.handle('studio-send', P((pid, text) => pipeline.send(pid, text)));
-  ipcMain.handle('studio-answer', P((pid, id, payload) => pipeline.answer(pid, String(id), payload)));
   ipcMain.handle('studio-events', P((pid, runId) => ({ ok: true, events: pipeline.events(pid, runId) })));
   ipcMain.handle('studio-draft-edit', P((pid, key, text) => pipeline.editDraft(pid, String(key), text)));
   ipcMain.handle('studio-draft-drop-defect', P((pid, key, i) => pipeline.dropDefect(pid, String(key), Number(i))));
@@ -197,11 +200,17 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   ipcMain.handle('studio-enqueue', P((pid, key) => (/^[A-Z][A-Z0-9]+-\d+$/.test(String(key)) ? pipeline.enqueue(pid, String(key)) : { ok: false, error: 'That is not a ticket key' })));
   ipcMain.handle('studio-resume', P((pid, key) => { if (!canRun()) return { ok: false, error: whyNot() }; return pipeline.resume(pid, String(key)); }));
   ipcMain.handle('studio-requeue', P((pid, key) => pipeline.requeue(pid, String(key))));
-  // the ticket assistant's "continue the run with this": the run's own session takes the message; posting still waits for approval
-  ipcMain.handle('studio-follow-up', P((pid, key, text) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.followUp(pid, String(key), String(text ?? '').slice(0, 8000)); }));
+  // The Sessions view. The window names a session by Test Lab's own key for it ("run:<project>:<run>"), never by a
+  // Claude Code job id: which session that is, and whether Test Lab started it, is decided here from the run records.
+  const runKey = (k) => { const m = /^run:([a-z0-9-]{1,64}):([A-Z][A-Z0-9]+-\d+-[a-z0-9]+)$/.exec(String(k ?? '')); return m && projects.get(m[1]) ? { pid: m[1], runId: m[2] } : null; };
+  const allSessions = () => projects.all().projects.flatMap((p) => pipeline.sessions(p.id));
+  ipcMain.handle('sessions-list', safe(() => ({ ok: true, sessions: allSessions() })));
+  ipcMain.handle('session-stop', safe((k) => { const r = runKey(k); return r ? pipeline.stopSession(r.pid, r.runId) : { ok: false, error: 'No such session' }; }));
+  ipcMain.handle('session-continue', safe((k) => { const r = runKey(k); if (!r) return { ok: false, error: 'No such session' }; if (!canRun()) return { ok: false, error: whyNot() }; return pipeline.continueSession(r.pid, r.runId); }));
 
-  const ticketAgents = createTicketAgents({ engine, pipeline, projects, authFor: () => authFor(), dataDir: data, canRun, whyNot, relay });
-  return { projects, pipeline, jiraFor, ticketAgents, close: () => { ticketAgents.close(); pipeline.close(); } };
+  // for the session terminals (src/main.js): the live job behind a key, the program to attach with, the project's mask
+  const sessionFor = (k) => { const r = runKey(k); const a = r ? pipeline.attachable(r.pid, r.runId) : null; return a ? { ...a, pid: r.pid, runId: r.runId, bin: sessionBin(), mask: pipeline.maskFor(r.pid) } : null; };
+  return { projects, pipeline, jiraFor, sessionFor, allSessions, close: () => pipeline.close() };
 }
 
 module.exports = { setupProduct, tokenName };

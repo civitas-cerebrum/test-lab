@@ -1,5 +1,5 @@
 /* The QA loop's console: the coordinator session's own terminal, with start / stop / restart and the banners that say
-   when the loop waits for you or is not running. Questions about a ticket go to that ticket's assistant, in its pane. */
+   when the loop waits for you or is not running. A ticket's own run is answered in its session (the Sessions page). */
 'use strict';
 
 const chat = { mode: 'console', health: null, act: null, acting: false, startInfo: null, open: false, co: null };

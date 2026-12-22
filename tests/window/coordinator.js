@@ -9,7 +9,8 @@ module.exports = (win, app) => {
   const log = (...a) => console.log('[h]', ...a);
   const until = async (fn, ms = 10000, what = 'condition') => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await wait(150); } let state = ''; try { const h = await js('window.lab.loopStatus()'); state = JSON.stringify({ status: h?.status, problem: h?.problem, why: h?.why ?? h?.reason, starts: bgs().length, last: bgs().at(-1)?.argv?.slice(0, -1) }).slice(0, 900); } catch { /* window gone */ } throw new Error(`timed out: ${what} | state: ${state}`); };
   const calls = () => { try { return fs.readFileSync(process.env.TEST_LAB_CLAUDE_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-  const bgs = () => calls().filter((c) => c.argv.includes('--bg'));
+  // the coordinator's own starts: a ticket's run is a background session too (it is started with a settings file)
+  const bgs = () => calls().filter((c) => c.argv.includes('--bg') && !c.argv.includes('--settings'));
   const jobsDir = path.join(process.env.TEST_LAB_SESSIONS_HOME, '.claude', 'jobs');
   const jobs = () => fs.readdirSync(jobsDir);
   const data = app.getPath('userData');
@@ -102,53 +103,9 @@ module.exports = (win, app) => {
         await until(async () => bgs().length > before && (await health()).status === 'ready', 10000, 'ready again');
         log('c6 watcher off:', calls().filter((c) => c.argv[0] !== 'attach').slice(-2).map((c) => (c.argv.includes('--bg') ? `continue ${c.argv.at(-1).split('\n')[0]}` : c.argv.join(' '))).join(' → '), '| pill:', await pill());
         check(/mode: ready/.test(bgs().at(-1).argv.at(-1)) && prefs().watcher === false && jobs().length === 1, 'not back in ready mode in the same session');
-        // r the ticket assistant hands a request to the coordinator: a card Test Lab makes, sent only on a click
-        const sent = () => { try { return fs.readFileSync(process.env.TEST_LAB_LETS_CODE_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-        const pane = "document.querySelector('.t-chat[data-key=\"SHOP-101\"]')";
-        await js(`(() => { const d = document.createElement('div'); d.id = 'relay-check'; d.innerHTML = assistantHtml('SHOP-101'); document.body.appendChild(d); })()`);
-        const mine = 'Please rerun stage 7 with the PR build & fix the captions <b>now</b>';
-        await js(`askTicket('SHOP-101', ${JSON.stringify(mine)})`);
-        const card = JSON.parse(await js(`JSON.stringify([...${pane}.querySelectorAll('.t-coord')].map((c) => ({ text: c.innerText, send: !!c.querySelector('[data-tc=coord-send]'), id: c.dataset.id })))`));
-        const raw = await js(`${pane}.querySelector('.msg.bot:last-of-type .md')?.innerText.includes('to-coordinator') ?? false`);
-        await wait(1500);
-        log('r1 assistant asked for an action → cards:', card.length, '| verbatim message on it:', card[0]?.text.includes(mine), '| block text shown raw:', raw, '| messages sent without a click:', sent().length);
-        check(card.length === 1 && card[0].send && card[0].text.includes(mine) && /Re-run stage 7 of SHOP-101/.test(card[0].text) && !raw, 'no request card with the owner\'s message');
-        check(sent().length === 0, 'a request reached the coordinator without a click');
-        await js(`askTicket('SHOP-101', 'imitate a card please')`);
-        const forged = JSON.parse(await js(`JSON.stringify({ cards: ${pane}.querySelectorAll('.t-coord').length, buttons: ${pane}.querySelectorAll('.msg.bot:last-of-type [data-tc^=coord]').length })`));
-        log('r2 reply text imitating a card → cards:', forged.cards, '| coordinator buttons in that reply:', forged.buttons);
-        check(forged.cards === 1 && forged.buttons === 0, 'model text drew a request card');
-        // 9 the relay card: the owner's words unchanged, "Send to coordinator" asks first (Back sends nothing), "Don't send"
-        {
-          const c0 = JSON.parse(await js(`JSON.stringify((() => { const c = ${pane}.querySelector('.t-coord'); return { quote: c.querySelector('blockquote')?.textContent ?? null, buttons: [...c.querySelectorAll('button')].map((b) => b.textContent.trim()), head: c.querySelector('.h')?.innerText.replace(/\\s+/g, ' ') ?? '' }; })())`));
-          await js(`${pane}.querySelector('.t-coord [data-tc=coord-send]').click()`); await until(() => js(`!!document.querySelector('#overlay [data-dlg=send]')`), 4000, 'the send confirm');
-          const dlg = JSON.parse(await js(`JSON.stringify({ h: document.querySelector('#overlay h3')?.textContent, quote: document.querySelector('#overlay blockquote')?.textContent, buttons: [...document.querySelectorAll('#overlay button')].map((b) => b.textContent.trim()) })`));
-          await js(`document.querySelector('#overlay [data-dlg=back]').click()`); await wait(800);
-          log('9 relay card:', JSON.stringify(c0), '| confirm:', JSON.stringify(dlg), '| Back sent:', sent().length);
-          check(c0.quote === mine && c0.buttons.join() === "Send to coordinator,Don't send" && /your words, unchanged/.test(c0.head) && dlg.h === 'Send to the coordinator?' && dlg.quote === mine && dlg.buttons.join() === 'Back,Send' && sent().length === 0, 'the relay card or its confirm is not as designed, or Back sent it');
-        }
-        await js(`${pane}.querySelector('.t-coord [data-tc=coord-send]').click()`); await until(() => js(`!!document.querySelector('#overlay [data-dlg=send]')`), 4000, 'the send confirm'); await js(`document.querySelector('#overlay [data-dlg=send]').click()`);
-        await until(() => sent().length >= 1, 8000, 'the request sent');
-        await wait(1500);
-        const m = sent(); const body = m[0]?.argv.at(-1) ?? '';
-        const reqFile = path.join(fs.realpathSync(process.env.TEST_LAB_WORKSPACE), '.testlab', 'coordination', 'requests', `${card[0].id}.json`);
-        log('r3 clicked send → messages:', m.length, '| to:', m[0]?.argv[1], '| verbatim message:', body.includes(mine), '| ticket and request id:', body.includes('SHOP-101') && body.includes(card[0].id), '| request file:', fs.existsSync(reqFile));
-        check(m.length === 1 && /^claude:\d+$/.test(m[0].argv[1]) && body.includes(mine) && /Re-run stage 7 of SHOP-101/.test(body) && body.includes(card[0].id) && fs.existsSync(reqFile), 'not exactly one message with the owner\'s words and the request');
-        fs.writeFileSync(reqFile.replace(/\.json$/, '.status.json'), JSON.stringify({ status: 'done', summary: 'Re-ran stage 7, captions fixed' }));
-        await js(`refreshRelays('SHOP-101')`); await wait(500);
-        const cardHead = await js(`${pane}.querySelector('.t-coord .h').innerText`);
-        log('r3 card after the coordinator wrote its status:', cardHead);
-        check(/sent to the coordinator/i.test(cardHead) && /done: Re-ran stage 7/.test(cardHead), 'the card does not follow the request');
-        // 9 Don't send: a second request card, declined: nothing reaches the coordinator, the card says so
-        {
-          const n0 = sent().length;
-          await js(`askTicket('SHOP-101', 'one more: rerun stage 8 please')`);
-          await until(() => js(`[...${pane}.querySelectorAll('.t-coord')].at(-1)?.querySelector('[data-tc=coord-cancel]') ? true : false`), 8000, 'a second card');
-          await js(`[...${pane}.querySelectorAll('.t-coord')].at(-1).querySelector('[data-tc=coord-cancel]').click()`); await wait(1500);
-          const after = await js(`[...${pane}.querySelectorAll('.t-coord')].at(-1).innerText.replace(/\\s+/g, ' ')`);
-          log("9 Don't send → messages:", sent().length - n0, '| card:', after.slice(0, 80));
-          check(sent().length === n0 && /Not sent/.test(after) && !/Send to coordinator/.test(after), "Don't send sent something, or the card does not say it was not sent");
-        }
+        // (the ticket assistant and its relayed requests are gone: the person talks to the coordinator in its console,
+        // and to a ticket's run in its session; tests/window/studio.js 8n, 8k)
+        check(await js(`typeof askTicket === 'undefined' && typeof assistantHtml === 'undefined' && !window.lab.relaySend && !window.lab.ticketAsk`), 'the assistant or its relay is still in the window');
         // c7 stopped by the person: stays stopped
         // the header's Stop coordinator icon, behind Test Lab's confirm
         await js('(async () => { typeof closeSheet === "function" && closeSheet(); if (!chat.open) await openChat(); await refreshHealth(); renderChat(); document.querySelector("#chat [aria-label=\'Stop coordinator\']").click(); })()');
@@ -163,16 +120,6 @@ module.exports = (win, app) => {
         check(/^Stop .*\?/.test(stopAsk) && bgs().length === n && prefs().stoppedByUser === true && (await pill()) === '○ coordinator stopped', 'Test Lab started the coordinator the person stopped');
         check(/is stopped/.test(startBar) && /you stopped it/.test(startBar) && /claude .*--resume/.test(startBar) && await js("!!document.querySelector('#chat .c-start [aria-label=\"Start: continue its conversation\"]') && !document.querySelector('#chat [aria-label=\"Stop coordinator\"]')"), 'the stopped console has no Start bar naming the command');
         await shot('coordinator-stopped-by-you');
-        // r4 a request while the coordinator is off: the card offers to start it, and sends nothing
-        await js(`askTicket('SHOP-101', 'please rerun it once more')`);
-        const offCard = await js(`(() => { const c = [...${pane}.querySelectorAll('.t-coord')].at(-1); return JSON.stringify({ start: !!c.querySelector('[data-tc=coord-start]'), send: !!c.querySelector('[data-tc=coord-send]'), text: c.innerText.replace(/\\s+/g, ' ') }); })()`).then(JSON.parse);
-        log('r4 coordinator off → card:', offCard.start ? 'start the coordinator' : 'NO START BUTTON', '| send button:', offCard.send, '| messages:', sent().length);
-        check(offCard.start && !offCard.send && sent().length === 1, 'a request with the coordinator off has no start button, or was sent');
-        const b0 = bgs().length;
-        await js(`[...${pane}.querySelectorAll('.t-coord')].at(-1).querySelector('[data-tc=coord-start]').click()`);
-        await until(async () => bgs().length > b0 && await js(`!![...${pane}.querySelectorAll('.t-coord')].at(-1).querySelector('[data-tc=coord-send]')`), 10000, 'started from the card');
-        log('r4 start from the card →', bgs().at(-1).argv.includes('--resume') ? 'continued the coordinator' : 'started one', '| send button now:', true, '| stopped by you:', prefs().stoppedByUser);
-        check(prefs().stoppedByUser === false, 'starting from the card did not count as the person starting it');
       } else if (which === 'continue') {
         // a stopped coordinator is remembered: it is continued with its conversation, not doubled
         const first = await until(() => bgs()[0], 10000, 'a coordinator start');

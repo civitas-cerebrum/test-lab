@@ -15,8 +15,7 @@ const { readSteps } = require('./trace');
 const { coordination, sessions: allSessions, forceCoordinator, rememberIn, remember, sessionsHome } = require('./coordination');
 const coord = require('./coordinator');
 const legacy = require('./legacy');
-const { createAssistant, sendToCoordinator, TICKET_SYSTEM } = require('./assistant');
-const { ticketContext } = require('./product/ticket');
+const { ticketReach } = require('./product/ticket');
 const os = require('node:os');
 const loop = require('./loop');
 
@@ -63,7 +62,6 @@ let product = null;
 let model = null;
 let digest = '';
 let jira = null;
-const assistants = new Map(); // ticket key -> its assistant
 
 // A window started from the Finder or Start menu gets a short PATH, so the usual install places are checked too.
 function findBin(name, override) {
@@ -86,6 +84,27 @@ function loadPty() {
     for (const arch of ['arm64', 'x64']) { try { fs.chmodSync(path.join(dir, 'prebuilds', `darwin-${arch}`, 'spawn-helper'), 0o755); } catch { /* another platform */ } }
   }
   return require('node-pty');
+}
+// A tester session's terminal, in the Sessions view: the same `claude attach`, for a session Test Lab started for a
+// ticket's run. The window names it by Test Lab's key for the run; the job to attach is looked up here, from the
+// project's own run records, and only while Test Lab is watching that session. What it prints passes the project's
+// mask chunk by chunk (a secret split across two chunks, or one the session's own screen redraws, can still show).
+const sessionTerms = new Map(); // key -> { pty, job }
+function closeSession(key) { const t = sessionTerms.get(key); if (t) { sessionTerms.delete(key); try { t.pty.kill(); } catch { /* gone */ } } }
+async function openSession(sender, key, { cols = 100, rows = 30 } = {}) {
+  key = String(key ?? ''); closeSession(key);
+  const s = product?.sessionFor(key);
+  if (!s) return { ok: false, error: 'This session is not running. Continue it to talk to it.' };
+  if (!/^[a-f0-9]{6,12}$/.test(s.job) || !((await loop.listSessions(s.bin)) ?? []).some((x) => x.id === s.job)) return { ok: false, error: 'Claude Code no longer lists this session.' };
+  let pty;
+  const l = launcher(s.bin);
+  try { pty = loadPty().spawn(l.file, [...l.pre, 'attach', s.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } }); }
+  catch (err) { return { ok: false, error: `The terminal could not start: ${String(err.message ?? err).slice(0, 200)}` }; }
+  const mine = { pty, job: s.job };
+  sessionTerms.set(key, mine);
+  pty.onData((d) => { if (sessionTerms.get(key) === mine && !sender.isDestroyed()) sender.send('session-data', { key, data: s.mask(d) }); });
+  pty.onExit(() => { if (sessionTerms.get(key) === mine) { sessionTerms.delete(key); if (!sender.isDestroyed()) sender.send('session-exit', key); } });
+  return { ok: true, secrets: !!s.secrets };
 }
 function closeConsole() { if (term) { const t = term; term = null; try { t.pty.kill(); } catch { /* gone */ } } }
 async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
@@ -157,13 +176,8 @@ function productHealth() {
     const ref = { pid: proj.id, project: proj.name };
     if (st.active) {
       const key = st.active.key;
-      const reqs = st.active.requests ?? [];
-      if (reqs.length) {
-        const questions = reqs.flatMap((r) => (r.kind === 'permission'
-          ? [{ question: `Allow ${r.tool ?? 'a tool'}: ${String(r.text ?? '').slice(0, 300)}`, options: ['allow', 'deny'] }]
-          : (r.questions ?? []).map((q) => ({ question: String(q.question ?? ''), options: (q.options ?? []).map((o) => String(o?.label ?? o)) }))));
-        return { status: 'needs-you', label: 'waiting for you', reason: `${proj.name}: open the ticket to answer it (the board's ticket page or the Projects view).`, questions, product: { ...ref, key } };
-      }
+      // a tester that waits is answered in its own session's terminal: the coordinator panel only points there
+      if (st.active.waiting) return { status: 'needs-you', label: 'needs you', reason: `${proj.name}: ${key} needs you. Open its session to answer it.`, questions: [{ question: String(st.active.waiting).slice(0, 400), options: [] }], product: { ...ref, key, runId: st.active.runId } };
       return { status: 'working', label: `running ${key}`, reason: `${proj.name} is testing ${key}.`, product: { ...ref, key } };
     }
     if (st.on && !st.auto && !watching) watching = { status: 'idle', label: `watching ${proj.name}`, reason: `${proj.name} checks Jira for tickets to test.`, product: ref };
@@ -201,7 +215,8 @@ let legacyCoordDir = null; // <data>/coordination: where the exchange files used
 let startProblem = null; // why the last start could not happen: { kind: 'trust' | 'failed', folder, why, next }
 const claudeConfig = () => (!app.isPackaged && process.env.TEST_LAB_CLAUDE_CONFIG) || path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json');
 let ensuring = false; let ensureFailedAt = 0; let ensureWhy = null; let ensureKey = null; let continueFailed = null; // the job whose continue failed
-const AUTO_ALLOWED = () => !HARNESS || !!process.env.TEST_LAB_CLAUDE_BIN;
+// (and a window check that is not about the coordinator says so, so that none is started beside what it checks)
+const AUTO_ALLOWED = () => !HARNESS || (!!process.env.TEST_LAB_CLAUDE_BIN && process.env.TEST_LAB_AUTO_COORDINATOR !== '0');
 const claudeBin = () => findBin('claude', process.env.TEST_LAB_CLAUDE_BIN);
 const loopWorkspace = () => loadSettings().workspace ?? model?.workspace ?? null;
 // One coordinator in the checkout (or the active project's folder); the other projects' folders are passed to it.
@@ -319,7 +334,7 @@ async function askAttached(c, on, list) {
   if (!list.some((x) => x.id === c.job)) return on ? { ok: false, error: `${who} is stopped. Start it in the console first, or let Test Lab start its own session in Settings → Coordinator.` } : { ok: true, note: `${who} is stopped, so nothing watches Jira.` };
   if (legacy.present && !!c.watching === on) { setAsked(null); return { ok: true, note: on ? `${who} already watches Jira.` : `${who} is not watching Jira.` }; }
   if (asked && asked.job === c.job && asked.on === on && Date.now() - asked.at < 60e3) return { ok: true, note: `${who} was asked a moment ago.` };
-  const r = await sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: c.sessionId, text: coord.askWatcher(on) });
+  const r = await loop.sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: c.sessionId, text: coord.askWatcher(on) });
   if (!r.ok) return { ok: false, error: `${who} could not be asked: ${r.error}. Tell it in the console instead: "${on ? 'start' : 'stop'} the QA pipeline".` };
   setAsked({ job: c.job, on, at: Date.now() });
   return { ok: true, note: `Asked ${who} to ${on ? 'start' : 'stop'} its ticket watcher.` };
@@ -400,76 +415,11 @@ async function switchWatcher(on) {
 // assistant uses), on a ticket a project here has. This Test Lab may not have that path yet: the proposal is then
 // answered with why, and nothing else happens.
 function proposeFor(key, input) {
-  if (typeof product?.pipeline?.propose !== 'function') return { ok: false, error: 'This Test Lab cannot take proposed bugs yet (it needs the ticket assistant\'s propose-bugs change). Show the bug to the owner instead.' };
+  if (typeof product?.pipeline?.propose !== 'function') return { ok: false, error: 'This Test Lab cannot take proposed bugs yet (it needs the propose-bugs change). Show the bug to the owner instead.' };
   for (const p of product.projects.all().projects ?? []) if (product.pipeline.status(p.id).tickets.some((t) => t.key === key)) return product.pipeline.propose(p.id, key, input);
   return { ok: false, error: `${key} is not a ticket of a Test Lab project on this computer, so it has no approval queue.` };
 }
 function takeProposals() { const d = coordDir(); if (d) { try { coord.takeProposals(path.join(d, 'proposals'), proposeFor); } catch { /* next tick */ } } }
-
-// Requests the assistants hand to the coordinator. Each is made by Test Lab from a to-coordinator block in a reply,
-// with the owner's own message attached here (not by the model), and is sent only when the owner clicks send.
-const relays = new Map(); // id -> request
-const relayDir = () => path.join(coordDir(), 'requests');
-function relayPublic(q) {
-  let status = null; try { status = JSON.parse(fs.readFileSync(path.join(relayDir(), `${q.id}.status.json`), 'utf8')); } catch { /* not yet */ }
-  const pr = prefs.read(); const co = coordination(model).coordinator;
-  const up = !!co && !!running?.has(co.job);
-  return { id: q.id, key: q.key, text: q.text, userText: q.userText, state: q.state, sentAt: q.sentAt ?? null, via: q.via ?? null, error: q.error ?? null,
-    progress: status ? { status: String(status.status ?? '').slice(0, 20), summary: String(status.summary ?? '').slice(0, 300) } : null,
-    coordinator: { up, name: co?.name ?? null, off: !up && (!pr.keepRunning || pr.stoppedByUser), why: !pr.keepRunning ? 'Keep running is off.' : pr.stoppedByUser ? 'You stopped it.' : null } };
-}
-// One stored request: from the ticket agent's request_coordinator tool, or a to-coordinator block of the tool-less assistant.
-function relayStore(key, text, userText) {
-  const id = `rq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-  const q = { id, key, text: String(text).slice(0, 2000), userText: String(userText ?? '').slice(0, 8000), state: 'pending', at: new Date().toISOString() };
-  relays.set(id, q); if (relays.size > 200) relays.delete(relays.keys().next().value);
-  return relayPublic(q);
-}
-const relaysFrom = (key, userText, reply) => coord.requestBlocks(reply).map((text) => relayStore(key, text, userText));
-async function sendRelay(id, edited) {
-  const q = relays.get(String(id));
-  if (!q) return { ok: false, error: 'That request is gone; ask the assistant again.' };
-  if (q.state !== 'pending') return { ok: false, error: `That request was already ${q.state}.` };
-  if (typeof edited === 'string' && edited.trim()) q.text = edited.trim().slice(0, 2000);
-  const pr = prefs.read();
-  const co = coordination(model);
-  const list = await loop.listSessions(claudeBin());
-  const c = co.coordinator; const up = !!c && !!list?.some((x) => x.id === c.job);
-  if (!up && (!pr.keepRunning || pr.stoppedByUser)) return { ok: false, off: true, error: 'The coordinator is not running and Test Lab is not keeping it running. Start it first.' };
-  const flight = co.tickets.find((t) => t.ticket === q.key || t.subtask === q.key);
-  let project = null; let runs = [];
-  try { for (const p of product.projects.all().projects ?? []) { const t = product.pipeline.status(p.id).tickets.find((x) => x.key === q.key); if (t) { project = p.name; runs = (t.runs ?? []).slice(-3).map((r) => r.id); } } } catch { /* no projects */ }
-  if (flight?.run?.run) runs.push(flight.run.run);
-  ensureCoordDir();
-  const file = path.join(relayDir(), `${q.id}.json`);
-  fs.mkdirSync(relayDir(), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify({ id: q.id, ticket: q.key, request: q.text, ownerMessage: q.userText, confirmedAt: new Date().toISOString() }, null, 2));
-  const body = coord.relayMessage({ id: q.id, key: q.key, request: q.text, userText: q.userText, runs, project, file });
-  q.state = 'sending';
-  let r;
-  if (up) { r = await sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: c.sessionId, text: body }); q.via = 'message'; }
-  else if (c && c.owned === false) r = { ok: false, error: `${c.name ?? 'The coordinator'} is a session you started outside Test Lab and it is not running: Test Lab does not continue it with a new prompt. Start it yourself, then send again.` };
-  else { r = await startCoordinator(c?.sessionId ? c : null, body); q.via = c?.sessionId ? 'continued the coordinator with it' : 'started the coordinator with it'; setTimeout(() => { refresh(true); watchHealth(); }, 1500); }
-  if (r.ok) { q.state = 'sent'; q.sentAt = new Date().toISOString(); } else { q.state = 'pending'; q.error = r.error; try { fs.rmSync(file); } catch { /* gone */ } }
-  return r.ok ? { ok: true, request: relayPublic(q) } : { ok: false, error: r.error, request: relayPublic(q) };
-}
-
-// What the assistant is told each turn: only what the window already shows. No file contents, no secret values.
-// The board's reading of a ticket, cut down for the ticket assistant: results, defects, writes, criteria.
-function boardBrief(d) {
-  const clip = (v, n) => { const t = String(v ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
-  return {
-    title: d.ticket?.title ?? null, jiraStatus: d.ticket?.jiraStatus ?? null,
-    criteria: d.criteria ?? null,
-    stages: (d.stages ?? []).slice(-10).map((x) => ({ stage: x.stage ?? x.name ?? null, outcome: x.outcome ?? null, at: x.at ?? null, runId: x.runId ?? null })),
-    scenarios: (d.scenarios ?? []).slice(0, 60).map((x) => ({ id: x.id, title: x.title ?? null, result: x.result ?? x.status ?? null })),
-    defects: (d.bugs ?? []).map((b) => ({ id: b.id, verdict: b.verdict, severity: b.severity, title: b.title, steps: b.steps, expected: b.expected, actual: b.actual, rootCause: b.rootCause, nextAction: b.nextAction, filed: b.filed })),
-    writes: (d.writes ?? []).slice(0, 20), reworks: (d.reworks ?? []).map((r) => ({ key: r.key, title: r.title ?? null, status: r.status ?? null })),
-    verification: d.verification ?? null,
-    runs: (d.runs ?? []).slice(-6).map((r) => ({ id: r.id ?? r.run ?? null, workflow: r.workflow ?? null, outcome: r.outcome ?? r.status ?? null, dir: r.dir })),
-    answered: clip(JSON.stringify(d.answered ?? []), 3000),
-  };
-}
 
 // Only files under the roots the model reads are ever served or opened, and never a secrets file.
 function allowed(p) {
@@ -621,7 +571,7 @@ app.whenReady().then(() => {
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
-  product = setupProduct({ app, ipcMain, safeStorage, Notification, notifyEvent: (ev) => notifier.event(ev), heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => refresh(true) });
+  product = setupProduct({ app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => notifier.event(ev), heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => refresh(true) });
   protocol.handle('lab', handle);
   jira = createJira({
     cacheFile: path.join(app.getPath('userData'), 'jira-titles.json'),
@@ -676,52 +626,12 @@ app.whenReady().then(() => {
   ipcMain.handle('jira-test', (_e, creds) => jira.test(creds ?? {}));
   ipcMain.handle('jira-refresh', async () => { const n = await fetchTitles(true); return { updated: n, ...jira.status() }; });
   ipcMain.handle('coordination', () => coordination(model));
-  // The ticket assistant: one conversation per ticket, fed everything Test Lab knows about that ticket on every message.
-  const ticketChat = (key) => {
-    if (!assistants.has(key)) {
-      if (assistants.size >= 12) { const [old, a] = assistants.entries().next().value; a.stop(); assistants.delete(old); }
-      assistants.set(key, createAssistant({ dir: path.join(app.getPath('userData'), 'assistant'), bin: process.env.TEST_LAB_ASSISTANT_BIN || findBin('claude', process.env.TEST_LAB_CLAUDE_BIN), system: TICKET_SYSTEM, tag: 'ticket' }));
-    }
-    return assistants.get(key);
-  };
-  const KEY_RE = /^[A-Z][A-Z0-9]+-\d+$/;
-  const readTicket = async (key) => {
-    let board = null;
-    try { const d = ticketDetail(model, key); if (d) board = boardBrief(d); } catch { board = null; }
+  // Which project on this computer has a ticket, and whether the coordinator has it (the ticket page's Activity tab)
+  ipcMain.handle('ticket-context', (_e, key) => {
+    if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key)) || !product) return { ok: false, error: 'That is not a ticket key' };
     const co = coordination(model);
-    const flight = co.tickets.find((t) => t.ticket === key || t.subtask === key);
-    const coordinator = co.coordinator || flight ? { running: !!co.coordinator, name: co.coordinator?.name ?? null, state: co.coordinator?.state ?? null, inFlight: flight ?? null } : null;
-    return ticketContext({ key, projects: product.projects, pipeline: product.pipeline, jiraFor: product.jiraFor, board, coordinator, workspace: model?.workspace ?? null });
-  };
-  ipcMain.handle('ticket-context', async (_e, key) => {
-    if (!KEY_RE.test(String(key)) || !product) return { ok: false, error: 'That is not a ticket key' };
-    const { context, reach } = await readTicket(String(key));
-    return { ok: true, sources: context.sources, jiraError: context.jira?.error ?? null, reach, size: JSON.stringify(context).length };
+    return { ok: true, reach: ticketReach({ key: String(key), projects: product.projects, pipeline: product.pipeline, coordinator: !!co.coordinator || co.tickets.some((t) => t.ticket === key || t.subtask === key) }) };
   });
-  ipcMain.handle('ticket-ask', async (e, key, text) => {
-    const k = String(key); const body = String(text ?? '').trim().slice(0, 8000);
-    if (!KEY_RE.test(k) || !product) return { ok: false, error: 'That is not a ticket key' };
-    if (!body) return { ok: false, error: 'Nothing to send' };
-    const toWindow = (ev) => { if (!e.sender.isDestroyed()) e.sender.send('ticket-chat-event', { key: k, ...ev }); };
-    // a ticket a project on this computer has: an agent session forked from its run, with the run's own access
-    const agents = product.ticketAgents;
-    // TEST_LAB_ASSISTANT_BIN names a stand-in for the answer-only assistant (the window checks): it keeps that path
-    if (agents?.covers(k) && !process.env.TEST_LAB_ASSISTANT_BIN) {
-      if (agents.busy(k)) return { ok: false, error: 'Still answering the previous message' };
-      const { context } = await readTicket(k);
-      // the agent session asks through its request_coordinator tool; its requests come back with the turn
-      return agents.ask(k, body, context, toWindow);
-    }
-    const a = ticketChat(k);
-    if (a.busy()) return { ok: false, error: 'Still answering the previous message' };
-    const { context } = await readTicket(k);
-    const r = await a.ask(body, context, toWindow);
-    return { ...r, requests: relaysFrom(k, body, r.text) };
-  });
-  ipcMain.handle('ticket-answer', (_e, key, id, payload) => product?.ticketAgents?.answer(String(key), String(id), payload) ?? { ok: false, error: 'No assistant session' });
-  ipcMain.handle('ticket-stop', (_e, key) => { assistants.get(String(key))?.stop(); product?.ticketAgents?.stop(String(key)); return true; });
-  ipcMain.handle('ticket-reset', (_e, key) => { assistants.get(String(key))?.reset(); assistants.delete(String(key)); product?.ticketAgents?.reset(String(key)); return true; });
-  ipcMain.handle('coordinator-send', (_e, text) => sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: findBin('claude', process.env.TEST_LAB_CLAUDE_BIN), sessionId: coordination(model).coordinator?.sessionId ?? null, text }));
   // tests shorten the poll (unpackaged only)
   setInterval(watchHealth, !app.isPackaged && Number(process.env.TEST_LAB_HEALTH_MS) >= 200 ? Number(process.env.TEST_LAB_HEALTH_MS) : 20_000); watchHealth();
   ipcMain.handle('loop-status', () => loopStatus());
@@ -796,9 +706,6 @@ app.whenReady().then(() => {
     return shell.openExternal(url).then(() => ({ ok: true }), (err) => ({ ok: false, error: err.message }));
   });
   ipcMain.handle('coordinator-retry', async () => { startProblem = null; ensureFailedAt = 0; continueFailed = null; await ensureNow({ check: false }); return { ok: true }; });
-  ipcMain.handle('relay-get', (_e, ids) => (Array.isArray(ids) ? ids.slice(0, 50).map((id) => relays.get(String(id))).filter(Boolean).map(relayPublic) : []));
-  ipcMain.handle('relay-send', (_e, id, edited) => sendRelay(id, edited));
-  ipcMain.handle('relay-cancel', (_e, id) => { const q = relays.get(String(id)); if (q?.state === 'pending') q.state = 'cancelled'; return q ? { ok: true, request: relayPublic(q) } : { ok: false }; });
   ipcMain.handle('coordinator-keep', (_e, on) => {
     // switching it on is the person asking for a coordinator, so an earlier stop no longer holds
     prefs.set(on ? { keepRunning: true, stoppedByUser: false } : { keepRunning: false });
@@ -809,6 +716,10 @@ app.whenReady().then(() => {
   ipcMain.on('console-input', (_e, data) => { if (term && typeof data === 'string' && data.length < 100_000) term.pty.write(data); });
   ipcMain.on('console-resize', (_e, size) => { try { if (term) term.pty.resize(Math.max(40, Math.min(300, size.cols | 0)), Math.max(10, Math.min(120, size.rows | 0))); } catch { /* closed meanwhile */ } });
   ipcMain.handle('console-close', () => { closeConsole(); return true; });
+  ipcMain.handle('session-open', (e, key, size) => openSession(e.sender, key, size ?? {}));
+  ipcMain.on('session-input', (_e, key, data) => { const t = sessionTerms.get(String(key)); if (t && typeof data === 'string' && data.length < 100_000) t.pty.write(data); });
+  ipcMain.on('session-resize', (_e, key, size) => { try { sessionTerms.get(String(key))?.pty.resize(Math.max(40, Math.min(300, size.cols | 0)), Math.max(10, Math.min(120, size.rows | 0))); } catch { /* closed meanwhile */ } });
+  ipcMain.handle('session-close', (_e, key) => { closeSession(String(key)); return true; });
   // the coordinator in a terminal window of its own: the panel lets go first (one attach per session). Under the window
   // checks only a stubbed terminal (TEST_LAB_TERMINAL_BIN) may run; nothing opens on the screen.
   ipcMain.handle('console-popout', async () => {
@@ -843,5 +754,6 @@ app.whenReady().then(() => {
   app.on('activate', () => { if (!win) createWindow(); });
 });
 
-app.on('before-quit', () => { for (const a of assistants.values()) a.stop(); closeConsole(); product?.close(); });
+// quitting closes Test Lab's terminals, not the sessions behind them: testers keep working and are found again at the next start
+app.on('before-quit', () => { closeConsole(); for (const k of [...sessionTerms.keys()]) closeSession(k); product?.close(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

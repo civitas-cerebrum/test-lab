@@ -76,7 +76,7 @@ function bash(st, command) {
   say(st, 'user', [{ type: 'tool_result', tool_use_id: id, is_error: !!refused, content: refused ?? 'ok' }]);
   return !refused;
 }
-const outOf = (prompt) => prompt.match(/write the verdict file at:?\s*(\S+\.json)/i)?.[1] ?? null;
+const outOf = (prompt) => prompt.match(/write (?:the|a new) verdict file at:?\s*(\S+\.json)/i)?.[1] ?? null;
 function startTester(id, sessionId, prompt) {
   const arg = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : null; };
   const st = { sessionId, cwd: process.cwd(), name: arg('--name'), state: 'working', status: 'busy', waitingFor: null, startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), fan: [],
@@ -166,6 +166,9 @@ function attachTester(id) {
   draw();
 }
 
+// what Test Lab asks to know whether runs can start: the version and the sign-in
+if (cmd === '--version') { process.stdout.write('2.1.355 (Claude Code)\n'); process.exit(0); }
+if (cmd === 'auth' && argv[1] === 'status') { process.stdout.write(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'max' })); process.exit(0); }
 if (cmd !== 'agents' && process.env.TEST_LAB_CLAUDE_LOG) fs.appendFileSync(process.env.TEST_LAB_CLAUDE_LOG, `${JSON.stringify({ argv, cwd: process.cwd() })}\n`);
 
 if (cmd === 'agents') {

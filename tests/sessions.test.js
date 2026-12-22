@@ -95,7 +95,7 @@ function standIn(dir) {
   // s5 what a session says, as a state
   assert.deepEqual([{ state: 'working', status: 'busy', waitingFor: null }, { state: 'blocked', status: 'waiting', waitingFor: 'permission prompt' }, { state: 'working', status: 'waiting', waitingFor: 'input needed' }, { state: 'done', status: 'idle' }, { state: 'failed' }, { state: 'stopped' }, null].map(S.phaseOf), ['working', 'waiting', 'waiting', 'idle', 'gone', 'gone', 'gone']);
   assert.equal(S.waitText({ waitingFor: 'permission prompt' }, 'approve Write: /x/y.txt'), 'Approve Write: /x/y.txt', 'the session\'s own line when it has one');
-  assert.equal(S.waitText({ waitingFor: 'input needed' }), 'It asked a question.'); assert.equal(S.waitText({ waitingFor: 'something new' }), 'It waits: something new.');
+  assert.equal(S.waitText({ waitingFor: 'input needed' }), 'It asked a question.'); assert.equal(S.waitText({ waitingFor: 'something new' }), 'It needs you: something new.');
   assert.equal(S.jobOf('backgrounded · 1a2b3c4d · SHOP-101 · after merge\n  claude attach 1a2b3c4d   open it'), '1a2b3c4d');
   assert.equal(S.copyOf('background session 1a2b3c4d keeps its own saved options, so the flags you passed started a copy as 9f8e7d6c'), '9f8e7d6c'); assert.equal(S.copyOf('backgrounded · 1a2b3c4d · x'), null);
   console.log('s5 a session\'s word as a state: working, waiting (with its own line about what it needs), turn over, gone; the id a start prints; a copy is recognised');

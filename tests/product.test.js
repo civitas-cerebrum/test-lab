@@ -6,9 +6,9 @@ const { createJiraClient, adfText } = require(`${APP}/src/product/jira.js`);
 const { discoverJira, discoverRepo } = require(`${APP}/src/product/discover.js`);
 const { createProjects, triggerJql } = require(`${APP}/src/product/projects.js`);
 const { createPipeline, commentWarnings, leadWithVerdict } = require(`${APP}/src/product/pipeline.js`);
-const { createFakeEngine } = require(`${APP}/src/product/engine.js`);
+const { sessionKit } = require('./session-kit.js');
 const { createVault } = require(`${APP}/src/product/vault.js`);
-const { publishes } = require(`${APP}/src/product/engine.js`);
+const { publishes } = require(`${APP}/src/product/run-hook.js`);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = fn(); if (v) return v; await wait(40); } throw new Error('timed out waiting'); };
 (async () => {
@@ -88,10 +88,16 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   const back = projects.save(saved.project); assert(back.ok); Object.assign(saved, back);
   console.log('3c preview address: a missing one and a malformed one get different messages; a valid one is kept trimmed');
   assert(!fs.readFileSync(`${dir}/projects.json`, 'utf8').includes('hunter2'));
-  const notes = []; const noteEvents = []; let started = null; let starts = 0;
-  const fake = createFakeEngine();
-  const engine = { start: (o) => { started = o; starts += 1; return fake.start(o); } };
-  const pipe = createPipeline({ dir: `${dir}/state`, projects, vault, engine, jiraFor: () => client, onChange: () => {}, notify: (n) => { notes.push(n.title); noteEvents.push(n); } });
+  const notes = []; const noteEvents = [];
+  // every run below is a background session of the stand-in claude, started, watched and stopped by the real driver
+  const kit = sessionKit(T, 'prod1');
+  // a bug proposed for a ticket, as a proposal file of the coordinator reaches the pipeline, answered in its words
+  const bugTool = ({ pipeline, pid: p0, key }) => ({ handler: async (args) => { const r = pipeline.propose(p0, key, args ?? {}); return { isError: !r.ok, text: require(`${APP}/src/coordinator.js`).proposalAnswer(key, r) }; } });
+  const mk = (o) => createPipeline({ projects, vault, sessions: kit.driver, timing: kit.timing, jiraFor: () => client, onChange: () => {}, ...o });
+  // the person answers a waiting session in its terminal; here every wait is answered until the ticket reaches one of the states
+  const counting = (fn) => ({ ...kit.driver, start: (o) => { fn(); return kit.driver.start(o); } });
+  const answered = (pp, key, states = ['awaiting-approval', 'posted'], id = pid) => () => { kit.answer(pp, id); const x = pp.status(id).tickets.find((y) => y.key === key); return x && states.includes(x.state) ? x : null; };
+  const pipe = mk({ dir: `${dir}/state`, notify: (n) => { notes.push(n.title); noteEvents.push(n); } });
   assert((await pipe.poll(pid)).ok);
   let st = pipe.status(pid);
   assert.deepEqual(st.tickets.map((t) => t.key).sort(), ['SHOP-101', 'SHOP-102', 'SHOP-104']);
@@ -101,17 +107,25 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   // two starts in the same moment (the queue's tick and a "run now" click) start one run, not two
   const [twin1, twin2, twin3] = await Promise.all([pipe.run(pid, 'SHOP-101'), pipe.run(pid, 'SHOP-101'), pipe.run(pid, 'SHOP-102')]);
   assert(twin1.ok && twin2.ok && twin2.already, 'a repeat start of the same ticket is not an error'); assert.equal(twin3.ok, false, "one at a time");
-  assert.equal(starts, 1, 'the ticket started once');
+  assert.equal(kit.starts().length, 1, 'the ticket started once');
+  const started = kit.starts()[0]; const job1 = pipe.attachable(pid, twin1.runId).job; const shell = kit.envOf(job1);
   console.log('4a two starts at once: one run (repeat answered already running, another ticket refused)');
   assert.equal((await pipe.run(pid, 'SHOP-102')).ok, false, 'one at a time');
-  assert.equal(started.env.BROWSERSTACK_ACCESS_KEY, 'bs-secret-fixture'); assert.equal(started.env.FLAGS_HOST, 'https://flags.example.test'); assert(!started.prompt.includes('bs-secret') && started.prompt.includes('BROWSERSTACK_ACCESS_KEY') && started.prompt.includes('real-device'), 'property names, not secret values, in the prompt'); console.log('   properties reach the run as environment variables; the prompt names them only');
-  assert.equal(started.env.ADMIN_PASSWORD, 'hunter2-fixture'); assert(!started.prompt.includes('hunter2'), 'password must not be in the prompt'); assert(started.prompt.includes('ADMIN_PASSWORD')); assert(started.prompt.includes('As a shopper'));
-  let req = await until(() => pipe.status(pid).active?.requests[0]);
-  assert.equal(req.kind, 'permission'); assert.equal(pipe.status(pid).tickets.find((t) => t.key === 'SHOP-101').state, 'needs-you');
-  pipe.answer(pid, req.id, { allow: true });
-  req = await until(() => pipe.status(pid).active?.requests.find((x) => x.kind === 'question'));
-  pipe.answer(pid, req.id, { [req.questions[0].question]: 'staging' });
+  assert.equal(shell.BROWSERSTACK_ACCESS_KEY, 'bs-secret-fixture'); assert.equal(shell.FLAGS_HOST, 'https://flags.example.test'); assert(!started.prompt.includes('bs-secret') && started.prompt.includes('BROWSERSTACK_ACCESS_KEY') && started.prompt.includes('real-device'), 'property names, not secret values, in the prompt'); console.log('   properties reach the session\'s shell as environment variables; the prompt names them only');
+  for (const secret of ['bs-secret-fixture', 'hunter2-fixture']) { assert(!JSON.stringify(kit.calls()).includes(secret), `${secret} on a command line`); assert(!fs.readFileSync(started.argv[started.argv.indexOf('--settings') + 1], 'utf8').includes(secret), `${secret} in the settings file`); }
+  assert.equal(started.cwd, fs.realpathSync(`${dir}/repo`), 'the session runs in the project\'s folder'); assert.equal(started.argv[started.argv.indexOf('--permission-mode') + 1], 'manual', 'a supervised project: every action asks'); assert.equal(started.argv[started.argv.indexOf('--name') + 1], 'SHOP-101 · Test');
+  assert.equal(shell.ADMIN_PASSWORD, 'hunter2-fixture'); assert(!started.prompt.includes('hunter2'), 'password must not be in the prompt'); assert(started.prompt.includes('ADMIN_PASSWORD')); assert(started.prompt.includes('As a shopper'));
+  let req = await until(() => pipe.sessions(pid).find((x) => x.state === 'needs-you'));
+  assert.equal(req.waiting, 'Approve Bash: npx playwright test checkout', 'what it waits for, in the session\'s own words');
+  { const w = pipe.status(pid); assert.equal(w.tickets.find((t) => t.key === 'SHOP-101').state, 'needs-you'); assert.equal(w.tickets.find((t) => t.key === 'SHOP-101').waiting.text, req.waiting); assert.equal(w.active.waiting, req.waiting); }
+  assert.deepEqual([req.key, req.stage, req.live, req.id], ['SHOP-101', 'Test', true, `run:${pid}:${twin1.runId}`]);
+  kit.answer(pipe, pid);
+  req = await until(() => pipe.sessions(pid).find((x) => x.state === 'needs-you' && /Which environment/.test(x.waiting)));
+  kit.answer(pipe, pid);
   let t = await until(() => pipe.status(pid).tickets.find((x) => x.key === 'SHOP-101' && x.state === 'awaiting-approval'));
+  // the verdict was read, so the session was stopped: Claude Code no longer lists it, and it can be reopened to talk to
+  await until(async () => !(await kit.driver.list()).some((x) => x.id === job1)); assert.equal(pipe.attachable(pid, twin1.runId), null);
+  assert.deepEqual([pipe.sessions(pid)[0].state, pipe.sessions(pid)[0].verdict, pipe.sessions(pid)[0].continues], ['finished', 'pass', 'talk']);
   assert.equal(jira.writes.length, 0, 'nothing is posted before approval');
   console.log('4 run asked a permission and a question, then drafted:', t.draft.verdict, '|', t.draft.summary, '| writes so far:', jira.writes.length, '| notices:', notes.join(' / '));
   assert(t.draft.text.startsWith('✓ Passed: Works as described.\n\n**Works on staging.**'), `the comment opens with the verdict line: ${t.draft.text.split('\n')[0]}`); assert.deepEqual(t.draft.warnings, []);
@@ -135,7 +149,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   }
   // what notifies: each question after a minute, only while it waits; the draft once, by its fingerprint; each opens the ticket
   { const asks = noteEvents.filter((n) => n.kind === 'needs-you'); const ready = noteEvents.filter((n) => n.kind === 'approval');
-    assert.equal(asks.length, 2, 'the permission and the question'); assert(asks.every((n) => n.delayMs === 60000 && n.still() === false && n.target.key === 'SHOP-101' && n.target.pid === pid), 'a question notifies after a minute, and not once answered');
+    assert.equal(asks.length, 2, 'the permission and the question'); assert(asks.every((n) => n.delayMs === 60000 && n.still() === false && n.target.screen === 'session' && n.target.key === 'SHOP-101' && n.target.pid === pid && n.target.runId === twin1.runId), 'a waiting session notifies after a minute, not once answered, and opens that session');
     assert.equal(ready.length, 1); assert.equal(ready[0].id, `${pid}:SHOP-101:${t.draft.sha}`); assert.deepEqual(ready[0].target, { screen: 'ticket', pid, key: 'SHOP-101' });
     assert(noteEvents.every((n) => n.kind && n.id && n.title), 'every notification has a kind and an id');
     const before = noteEvents.length; assert.equal((await pipe.post(pid, 'SHOP-101', 'deadbeefdeadbeef')).ok, false); assert.equal(noteEvents.length, before, 'a refused approval click is not a failed post'); }
@@ -200,9 +214,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
 
   // 6 a failing ticket goes back; reject posts nothing; events are kept
   await pipe.run(pid, 'SHOP-104'); fs.appendFileSync; // (fake passes unless told otherwise)
-  req = await until(() => pipe.status(pid).active?.requests[0]); pipe.answer(pid, req.id, { allow: false, reason: 'no' });
-  req = await until(() => pipe.status(pid).active?.requests.find((x) => x.kind === 'question')); pipe.answer(pid, req.id, { x: 'staging' });
-  t = await until(() => pipe.status(pid).tickets.find((x) => x.key === 'SHOP-104' && x.state === 'awaiting-approval'));
+  t = await until(answered(pipe, 'SHOP-104'));
   const before = jira.writes.length; assert(pipe.reject(pid, 'SHOP-104').ok); assert.equal((await pipe.post(pid, 'SHOP-104', t.draft.sha)).ok, false); assert.equal(jira.writes.length, before);
   const evs = pipe.events(pid, t.runs.at(-1).id); assert(evs.length > 5); assert.deepEqual(pipe.events(pid, '../../x'), []);
   console.log('6 reject posts nothing; run log has', evs.length, 'events; odd run id refused');
@@ -227,26 +239,26 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   // 7b a run that was going when Test Lab closed: the next start says so once (the Settings hint promises it)
   { const d7 = `${dir}/state7b`; fs.mkdirSync(path.join(d7, pid), { recursive: true });
     fs.writeFileSync(path.join(d7, pid, 'state.json'), JSON.stringify({ on: false, tickets: { 'SHOP-150': { key: 'SHOP-150', state: 'running', runs: [{ id: 'SHOP-150-r1' }] }, 'SHOP-151': { key: 'SHOP-151', state: 'needs-you', runs: [{ id: 'SHOP-151-r1' }] }, 'SHOP-152': { key: 'SHOP-152', state: 'posted', runs: [] } } }));
-    const told = []; createPipeline({ dir: d7, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {}, notify: (n) => told.push(n) }).close();
+    const told = []; mk({ dir: d7, notify: (n) => told.push(n) }).close();
     console.log('7b closed mid-run → next start tells:', told.map((n) => `${n.kind} ${n.title} → ${n.target?.screen}:${n.target?.key}`).join(' | '));
     assert.deepEqual(told.map((n) => [n.kind, n.target?.screen, n.target?.key]), [['unfinished', 'ticket', 'SHOP-150'], ['unfinished', 'ticket', 'SHOP-151']]);
     assert(told.every((n) => /closed while/.test(n.body) && n.id.endsWith(':interrupted')), 'it says why, once per run');
-    const again = []; createPipeline({ dir: d7, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {}, notify: (n) => again.push(n) }).close();
+    const again = []; mk({ dir: d7, notify: (n) => again.push(n) }).close();
     assert.equal(again.length, 0, 'told once, not at every start'); }
 
   // 8 auto posting
   const p2 = projects.save({ ...saved.project, id: pid, workflow: { ...saved.project.workflow, posting: 'auto' }, agent: { autonomy: 'autonomous' } }); assert(p2.ok);
-  const pipe2 = createPipeline({ dir: `${dir}/state`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {} });
+  const pipe2 = mk({ dir: `${dir}/state` });
   const n0 = jira.writes.length; pipe2.requeue(pid, 'SHOP-104'); await pipe2.run(pid, 'SHOP-104').catch(() => {});
-  req = await until(() => pipe2.status(pid).active?.requests.find((x) => x.kind === 'question')); pipe2.answer(pid, req.id, { x: 'staging' });
-  await until(() => pipe2.status(pid).tickets.find((x) => x.key === 'SHOP-104' && x.state === 'posted'));
+  req = await until(() => pipe2.sessions(pid).find((x) => x.state === 'needs-you')); assert.match(req.waiting, /Which environment/, 'no permission is asked: the first wait is the question');
+  { const a = kit.starts().at(-1).argv; assert.equal(a[a.indexOf('--permission-mode') + 1], 'acceptEdits', '"without asking" is acceptEdits with allow rules, never bypass'); assert(JSON.parse(fs.readFileSync(a[a.indexOf('--settings') + 1], 'utf8')).permissions.allow.includes('Bash')); }
+  await until(answered(pipe2, 'SHOP-104', ['posted']));
   console.log('8 auto mode + autonomous: no permission asked, posted without approval:', jira.writes.slice(n0).map((w) => w.kind).join(', '));
   // 8b a careless agent prints its environment and quotes a secret: masked in the log, the window and the draft
   const leaky = projects.save({ ...projects.get(pid), notes: 'Team note. [fake:leak]' }); assert(leaky.ok);
-  const pipe3 = createPipeline({ dir: `${dir}/state3`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {} });
+  const pipe3 = mk({ dir: `${dir}/state3` });
   pipe3.requeue(pid, 'SHOP-104'); await pipe3.poll(pid); const r3 = await pipe3.run(pid, 'SHOP-104'); assert(r3.ok, JSON.stringify(r3));
-  const answerAll3 = () => { const a = pipe3.status(pid).active; for (const q of a?.requests ?? []) pipe3.answer(pid, q.id, q.kind === 'permission' ? { allow: true } : { [q.questions[0].question]: 'staging' }); return ['awaiting-approval', 'posted'].includes(pipe3.status(pid).tickets.find((t) => t.key === 'SHOP-104')?.state); };
-  await until(answerAll3, 8000);
+  await until(answered(pipe3, 'SHOP-104'), 8000);
   const evText = fs.readFileSync(fs.readdirSync(`${dir}/state3`, { recursive: true }).map((f) => `${dir}/state3/${f}`).find((f) => f.endsWith('.jsonl')), 'utf8');
   const draft3 = pipe3.status(pid).tickets.find((t) => t.key === 'SHOP-104').draft.text;
   for (const s of ['hunter2-fixture', 'bs-secret-fixture']) { assert(!evText.includes(s), `${s} in the event log`); assert(!draft3.includes(s), `${s} in the draft`); }
@@ -255,15 +267,15 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   console.log('8b leaked secrets masked in the event log, the draft and what reached Jira; plain values kept');
   pipe3.close(); projects.save({ ...projects.get(pid), notes: '' });
   // 8c the pipeline hands the engine the sign-in mode it is given: Claude Code path and no key, or a key and no path
-  { let seen = null; const spy = { start: (o) => { seen = o; return createFakeEngine().start(o); } };
-    const p4 = createPipeline({ dir: `${dir}/state4`, projects, vault, engine: spy, jiraFor: () => client, onChange: () => {}, authFor: () => ({ apiKey: null, claudePath: '/usr/local/bin/claude' }) });
+  { let seen = null; const spy = { ...kit.driver, start: (o) => { seen = o; return kit.driver.start(o); } };
+    const p4 = mk({ dir: `${dir}/state4`, sessions: spy, authFor: () => ({ apiKey: null, claudePath: '/usr/local/bin/claude' }) });
     p4.requeue(pid, 'SHOP-102'); await p4.poll(pid); await p4.run(pid, 'SHOP-102'); await until(() => seen);
-    assert.equal(seen.claudePath, '/usr/local/bin/claude'); assert.equal(seen.apiKey, null); p4.stop(pid); p4.close(); }
-  { const { runEnv } = require(`${APP}/src/product/engine.js`); const keep = process.env.ANTHROPIC_API_KEY; process.env.ANTHROPIC_API_KEY = 'sk-ant-from-shell'; process.env.CLAUDECODE = '1';
-    const e1 = runEnv({ claudePath: '/x/claude', apiKey: 'sk-ant-vault', env: { A: '1' } }); const e2 = runEnv({ claudePath: null, apiKey: 'sk-ant-vault', env: {} });
-    assert(!('ANTHROPIC_API_KEY' in e1) && !('CLAUDECODE' in e1) && e1.A === '1'); assert.equal(e2.ANTHROPIC_API_KEY, 'sk-ant-vault');
+    assert.equal(seen.auth.claudePath, '/usr/local/bin/claude'); assert.equal(seen.auth.apiKey, null); await p4.stop(pid); p4.close(); }
+  { const { runEnv } = require(`${APP}/src/product/sessions.js`); const keep = process.env.ANTHROPIC_API_KEY; process.env.ANTHROPIC_API_KEY = 'sk-ant-from-shell'; process.env.CLAUDECODE = '1';
+    const e1 = runEnv({ claudePath: '/x/claude', apiKey: 'sk-ant-vault' }); const e2 = runEnv({ claudePath: null, apiKey: 'sk-ant-vault' });
+    assert(!('ANTHROPIC_API_KEY' in e1) && !('CLAUDECODE' in e1)); assert.equal(e2.ANTHROPIC_API_KEY, 'sk-ant-vault'); assert(!JSON.stringify(e1).includes('hunter2'), 'the project\'s secrets are never in the environment claude starts with');
     if (keep === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = keep; delete process.env.CLAUDECODE; }
-  console.log('8c Claude Code mode: the engine gets the installed binary and no key, and shell keys are stripped; API-key mode passes the key');
+  console.log('8c Claude Code mode: the session is started with the installed binary and no key, and shell keys are stripped; API-key mode passes the key');
   // 9 publishing is refused whatever the spelling
   for (const c of ['git push origin main', 'git -C . push', '/usr/bin/git push -f', 'cd x && git  push', 'gh pr create', 'npm publish']) assert(publishes(c), c);
   for (const c of ['git status', 'npx playwright test', 'echo pushed', 'gh --version', 'git stash push -m wip', 'git add src/push.ts', 'git commit -m "fix push button"', 'git log --grep push', 'git -C . log --oneline']) assert(!publishes(c), c);
@@ -293,10 +305,10 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const sv = projects.save(base); assert(sv.ok, JSON.stringify(sv.problems)); const P = sv.project;
     assert.deepEqual(P.practices.defects.labels, ['qa-found']);
     assert(stageJql(P, allStages(P)[0]).includes('status not in ("Done")') && stageJql(P, allStages(P)[0]).includes('labels not in ("no-qa")'));
-    let spied = null; const eng = { start: (o) => { spied = o; return createFakeEngine().start(o); } };
+    const spied = { get prompt() { return kit.starts().at(-1).prompt; } };
     const notes5 = [];
-    const pipe5 = createPipeline({ dir: `${dir}/state5`, projects, vault, engine: eng, jiraFor: () => client, githubFor: () => createGithub({ token: 'gh-stub-token', base: jira.url }), onChange: () => {}, notify: (n) => notes5.push(n) });
-    const answer = (pp) => () => { const a = pp.status(pid).active; for (const q of a?.requests ?? []) pp.answer(pid, q.id, q.kind === 'permission' ? { allow: true } : { [q.questions[0].question]: 'staging' }); return null; };
+    const pipe5 = mk({ dir: `${dir}/state5`, githubFor: () => createGithub({ token: 'gh-stub-token', base: jira.url }), notify: (n) => notes5.push(n) });
+    const answer = (pp) => () => kit.answer(pp, pid);
     jira.issues['SHOP-102'].fields.status.name = 'Ready for QA';
     await pipe5.poll(pid);
     assert.equal(pipe5.status(pid).tickets.find((x) => x.key === 'SHOP-102').stage, 'main');
@@ -336,7 +348,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     pipe5.reject(pid, 'SHOP-102'); pipe5.close();
     // a draft the checks flag is never posted automatically
     const sv2 = projects.save({ ...projects.get(pid), workflow: { ...projects.get(pid).workflow, posting: 'auto' }, stages: [], notes: 'Team note. [fake:path]', practices: { ...projects.get(pid).practices, comments: { maxWords: 5 } } }); assert(sv2.ok);
-    const pipe6 = createPipeline({ dir: `${dir}/state6`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, githubFor: () => null, onChange: () => {} });
+    const pipe6 = mk({ dir: `${dir}/state6` });
     jira.issues['SHOP-101'].fields.status.name = 'Ready for QA'; await pipe6.poll(pid); const n2 = jira.writes.length;
     assert((await pipe6.run(pid, 'SHOP-101')).ok);
     tk = await until(() => { answer(pipe6)(); return pipe6.status(pid).tickets.find((x) => x.key === 'SHOP-101' && x.state === 'awaiting-approval'); }, 8000);
@@ -346,37 +358,47 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     console.log('13 auto posting holds a flagged draft:', tk.draft.warnings.join(' | '));
     pipe6.close();
   }
-  // 13b a run interrupted by closing Test Lab resumes in its own Claude Code session and finishes with a draft
+  // 13b closing Test Lab stops no session: the next start finds the run's session again and the run finishes as the
+  // same run. A session that ended meanwhile without a verdict is a run that did not finish: ▶ continues it in its
+  // own session, with nothing on the command line but the session and the message.
   {
-    let resumed = null; const fake7 = createFakeEngine();
-    const spy7 = { start: (o) => { if (o.resume) resumed = o; return fake7.start(o); } };
-    const pA = createPipeline({ dir: `${dir}/state7`, projects, vault, engine: spy7, jiraFor: () => client, onChange: () => {} });
+    const tk7 = (pp) => pp.status(pid).tickets.find((t) => t.key === 'SHOP-104');
+    const pA = mk({ dir: `${dir}/state7` });
     pA.requeue(pid, 'SHOP-104'); await pA.poll(pid); assert((await pA.run(pid, 'SHOP-104')).ok);
-    await until(() => pA.status(pid).tickets.find((t) => t.key === 'SHOP-104').runs.at(-1)?.sessionId, 4000);
-    const first = pA.status(pid).tickets.find((t) => t.key === 'SHOP-104').runs.at(-1);
-    await pA.stop(pid); pA.close();
-    // Test Lab closed mid-run: the next start marks it interrupted
-    const stateFile = fs.readdirSync(`${dir}/state7`, { recursive: true }).map((f) => `${dir}/state7/${f}`).find((f) => f.endsWith('state.json') && JSON.parse(fs.readFileSync(f, 'utf8')).tickets?.['SHOP-104']);
-    const fsState = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-    fsState.tickets['SHOP-104'].state = 'running';
-    fs.writeFileSync(stateFile, JSON.stringify(fsState));
-    const pB = createPipeline({ dir: `${dir}/state7`, projects, vault, engine: spy7, jiraFor: () => client, onChange: () => {} });
-    assert.equal(pB.status(pid).tickets.find((t) => t.key === 'SHOP-104').state, 'interrupted');
-    { const tI = pB.status(pid).tickets.find((t) => t.key === 'SHOP-104'); assert.equal(tI.resumable, true, 'an interrupted run with a session can be continued'); assert(typeof tI.lastStep === 'string' && tI.lastStep && !/orchestrator|inspector/.test(tI.lastStep), `the last step is plain: ${tI.lastStep}`);
-      assert(pB.status(pid).tickets.filter((t) => !['failed', 'interrupted', 'stopped'].includes(t.state)).every((t) => t.resumable === false), 'only a run that did not finish can be continued'); }
+    const first = tk7(pA).runs.at(-1); assert(first.sessionId && first.job && first.sdir, 'the run records its session');
+    await until(() => pA.sessions(pid).find((x) => x.state === 'needs-you'));
+    pA.close();
+    assert((await kit.driver.list()).some((x) => x.id === first.job), 'closing Test Lab stops no session');
+    const told7 = []; const pA2 = mk({ dir: `${dir}/state7`, notify: (n) => told7.push(n) });
+    assert.equal(tk7(pA2).state, 'running', 'found again, not marked as cut off');
+    const done7 = await until(answered(pA2, 'SHOP-104'), 8000);
+    assert.equal(done7.runs.at(-1).id, first.id, 'the same run finished; no second one'); assert(!told7.some((n) => n.kind === 'unfinished'));
+    { const ev = pA2.events(pid, first.id); assert.equal(ev.filter((e) => e.kind === 'you' && e.system).length, 1, 'its events are read again once, not twice'); assert(ev.some((e) => e.kind === 'turn' && /VERDICT/.test(e.text))); }
+    // the session ends while Test Lab is closed, before a verdict
+    pA2.requeue(pid, 'SHOP-104'); assert((await pA2.run(pid, 'SHOP-104')).ok); const cut = tk7(pA2).runs.at(-1);
+    await until(() => pA2.sessions(pid).find((x) => x.state === 'needs-you')); pA2.close();
+    assert((await kit.driver.stop(cut.job)).ok);
+    const pB = mk({ dir: `${dir}/state7`, notify: (n) => told7.push(n) });
+    await until(() => tk7(pB).state === 'failed', 4000); assert(/ended before it wrote a verdict/.test(tk7(pB).error)); assert(told7.some((n) => n.kind === 'unfinished' && n.target.key === 'SHOP-104'));
+    { const tI = tk7(pB); assert.equal(tI.resumable, true, 'a run that did not finish, with a session, can be continued'); assert(typeof tI.lastStep === 'string' && tI.lastStep && !/orchestrator|inspector/.test(tI.lastStep), `the last step is plain: ${tI.lastStep}`);
+      assert(pB.status(pid).tickets.filter((t) => !['failed', 'interrupted', 'stopped'].includes(t.state)).every((t) => t.resumable === false), 'only a run that did not finish can be continued');
+      assert.equal(pB.sessions(pid).find((x) => x.runId === cut.id).continues, 'run'); }
     const r7 = await pB.resume(pid, 'SHOP-104'); assert(r7.ok, JSON.stringify(r7));
-    assert.equal(resumed.resume, first.sessionId, 'resumed in the interrupted run\'s session'); assert(/do not start over/.test(resumed.prompt) && /delegate_qa/.test(resumed.prompt));
-    const answer7 = () => { const a = pB.status(pid).active; for (const q of a?.requests ?? []) pB.answer(pid, q.id, q.kind === 'permission' ? { allow: true } : { [q.questions[0].question]: 'staging' }); return pB.status(pid).tickets.find((t) => t.key === 'SHOP-104').state === 'awaiting-approval'; };
-    await until(answer7, 8000);
+    const resumed = kit.starts().at(-1);
+    assert.equal(resumed.resume, cut.sessionId, 'continued in the run\'s own session'); assert(/do not start over/.test(resumed.prompt) && /delegate_qa/.test(resumed.prompt));
+    assert.deepEqual(resumed.argv.slice(0, 3), ['--bg', '--resume', cut.sessionId]); assert.equal(resumed.argv.length, 4, 'a continue passes no other option (Claude Code would start a copy)');
+    await until(answered(pB, 'SHOP-104'), 8000);
+    assert.equal(tk7(pB).runs.at(-1).job, cut.job, 'the same session, not a copy');
+    { const ev = pB.events(pid, tk7(pB).runs.at(-1).id); assert(ev.length && !ev.some((e) => e.kind === 'tool' && /delegate_qa/.test(e.tool)), 'the continued run shows its own part of the session, not the earlier run again'); }
     const runs7 = pB.status(pid).tickets.find((t) => t.key === 'SHOP-104').runs;
-    assert.equal(runs7.at(-1).resumedFrom, first.id);
+    assert.equal(runs7.at(-1).resumedFrom, cut.id);
     assert.equal((await pB.resume(pid, 'SHOP-102')).ok, false, 'nothing to resume');
-    console.log('13b an interrupted run resumed in session', first.sessionId, 'and finished with a draft; a ticket with no run is refused');
+    console.log('13b Test Lab closed mid-run: the session went on and the same run finished; a session that ended without a verdict was continued in session', cut.sessionId, 'with no other option; a ticket with no run is refused');
   { // 13p (window loop: a query saved while auto-run's poll was out) a poll that asked Jira with the old query does not
     // land after the new query's poll: it asks again with the query the project has now
     const was = projects.get(pid); const issue = (key) => ({ key, summary: key, status: 'Ready for QA', type: 'Story', assignee: null });
     const slow = { search: async (jql) => { const bugsOnly = /issuetype in \("Bug"\)/.test(jql); if (!bugsOnly) await wait(300); return bugsOnly ? [issue('SHOP-104')] : [issue('SHOP-101'), issue('SHOP-104')]; } };
-    const pP = createPipeline({ dir: `${dir}/state13p`, projects, vault, engine: createFakeEngine(), jiraFor: () => slow, onChange: () => {} });
+    const pP = mk({ dir: `${dir}/state13p`, jiraFor: () => slow });
     await pP.poll(pid);
     const old = pP.poll(pid); await wait(50);
     assert(projects.save({ ...was, workflow: { ...was.workflow, jql: 'project = "SHOP" AND status in ("Ready for QA") AND issuetype in ("Bug")' } }).ok);
@@ -388,11 +410,10 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   // 13k the run's comment names the bugs filed with it: the bugs go first, then the one comment with their keys (no edit
   // afterwards); a comment Jira refuses after the bugs went is kept for Retry posting, never sent with the bugs again
   {
-    const { bugTool } = require(`${APP}/src/product/ticket-agent.js`);
-    const pK = createPipeline({ dir: `${dir}/state13k`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {} });
+    const pK = mk({ dir: `${dir}/state13k` });
     jira.issues['SHOP-104'].fields.status.name = 'Ready for QA'; pK.requeue(pid, 'SHOP-104'); await pK.poll(pid); assert((await pK.run(pid, 'SHOP-104')).ok);
     const tK = () => pK.status(pid).tickets.find((x) => x.key === 'SHOP-104');
-    await until(() => { for (const q of pK.status(pid).active?.requests ?? []) pK.answer(pid, q.id, q.kind === 'permission' ? { allow: true } : { [q.questions[0].question]: 'staging' }); return tK().state === 'awaiting-approval'; }, 8000);
+    await until(() => { kit.answer(pK, pid); return tK().state === 'awaiting-approval'; }, 8000);
     const tool = bugTool({ pipeline: pK, pid, key: 'SHOP-104' });
     for (const summary of ['K1 total wrong', 'K2 badge stale']) assert(!(await tool.handler({ summary, steps: ['Open the cart'], actual: 'Wrong.', severity: 'medium', origin: 'introduced', evidence: [] })).isError);
     assert(tK().draft.text && tK().draft.defects.length >= 2, 'a run draft with its comment and two proposed bugs');
@@ -405,7 +426,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     console.log('13k one post: bugs first, then the comment naming', sent.filter((z) => z.kind === 'issue').map((z) => z.key).join(', '), '| order:', kinds.join());
     // the comment refused after the bugs were filed: posted with the comment failed and retryable; retry sends it once
     jira.issues['SHOP-104'].fields.status.name = 'Ready for QA'; pK.requeue(pid, 'SHOP-104'); await pK.poll(pid); assert((await pK.run(pid, 'SHOP-104')).ok);
-    await until(() => { for (const q of pK.status(pid).active?.requests ?? []) pK.answer(pid, q.id, q.kind === 'permission' ? { allow: true } : { [q.questions[0].question]: 'staging' }); return tK().state === 'awaiting-approval'; }, 8000);
+    await until(() => { kit.answer(pK, pid); return tK().state === 'awaiting-approval'; }, 8000);
     assert(!(await tool.handler({ summary: 'K3 coupon lost', steps: ['Apply a coupon'], actual: 'Gone.', severity: 'low', origin: 'introduced', evidence: [] })).isError);
     const w1 = jira.writes.length; jira.fails.comment = 1;
     const r2 = await pK.post(pid, 'SHOP-104', tK().draft.sha); assert(r2.ok, JSON.stringify(r2));
@@ -420,10 +441,10 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   }
   // 13h a write Jira refused is recorded per write; retry sends only the failed writes, once (no second comment or bug)
   {
-    const pR = createPipeline({ dir: `${dir}/state13h`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {} });
+    const pR = mk({ dir: `${dir}/state13h` });
     jira.issues['SHOP-104'].fields.status.name = 'Ready for QA'; pR.requeue(pid, 'SHOP-104'); await pR.poll(pid); assert((await pR.run(pid, 'SHOP-104')).ok);
     const tR = () => pR.status(pid).tickets.find((x) => x.key === 'SHOP-104');
-    await until(() => { for (const q of pR.status(pid).active?.requests ?? []) pR.answer(pid, q.id, q.kind === 'permission' ? { allow: true } : { [q.questions[0].question]: 'staging' }); return tR().state === 'awaiting-approval'; }, 8000);
+    await until(() => { kit.answer(pR, pid); return tR().state === 'awaiting-approval'; }, 8000);
     assert(tR().draft.attachments.length && tR().draft.move, 'the draft has an attachment and a move');
     const w0 = jira.writes.length; jira.fails.attach = 1; jira.fails.transition = 1;
     const r = await pR.post(pid, 'SHOP-104', tR().draft.sha); assert(r.ok, JSON.stringify(r));
@@ -441,7 +462,6 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     // a proposed bug's evidence refused by Jira: the retry finds the file from the failed write itself (the assistant's
     // draft is gone once posted) and uploads it to the new issue; a refused link or a write without a token is not offered
     {
-      const { bugTool } = require(`${APP}/src/product/ticket-agent.js`);
       const ev = path.join(projects.get(pid).repo, '.achilles', 'runs', 'qa-13h', 'evidence'); fs.mkdirSync(ev, { recursive: true }); fs.writeFileSync(path.join(ev, 'fee.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
       const r0 = await bugTool({ pipeline: pR, pid, key: 'SHOP-104' }).handler({ summary: 'Retry: fee lost', steps: ['Open checkout'], actual: 'Wrong.', severity: 'low', defect: 'D3', origin: 'pre-existing', evidence: [path.join(ev, 'fee.png')] });
       assert(!r0.isError, r0.text); assert.equal(tR().state, 'awaiting-approval');
@@ -460,9 +480,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   }
   // 13c pause keeps the run resumable (play continues its session); stop ends it for good (only a fresh replay)
   {
-    let resumed = null; const fake8 = createFakeEngine();
-    const spy8 = { start: (o) => { resumed = o.resume ? o : null; return fake8.start(o); } };
-    const pC = createPipeline({ dir: `${dir}/state8`, projects, vault, engine: spy8, jiraFor: () => client, onChange: () => {} });
+    const pC = mk({ dir: `${dir}/state8` });
     const tk8 = () => pC.status(pid).tickets.find((t) => t.key === 'SHOP-104');
     pC.requeue(pid, 'SHOP-104'); await pC.poll(pid); assert((await pC.run(pid, 'SHOP-104')).ok);
     await until(() => tk8().runs.at(-1)?.sessionId, 4000);
@@ -470,14 +488,17 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert((await pC.pause(pid)).ok);
     await until(() => tk8().state === 'paused', 4000);
     assert(/Paused by you/.test(tk8().error)); assert.equal(pC.status(pid).active, null);
-    assert((await pC.resume(pid, 'SHOP-104')).ok); assert.equal(resumed?.resume, session, 'play continues the paused session');
-    assert(/paused you/.test(resumed.prompt));
+    assert(!(await kit.driver.list()).some((x) => x.sessionId === session), 'a paused run\'s session is stopped');
+    const step = process.env.TEST_LAB_FAKE_STEP_MS; process.env.TEST_LAB_FAKE_STEP_MS = '60000'; // the stand-in keeps working, so the stop below finds a run without a verdict
+    assert((await pC.resume(pid, 'SHOP-104')).ok); let resumed = kit.starts().at(-1); assert.equal(resumed.resume, session, 'play continues the paused session');
+    assert(/was paused/.test(resumed.prompt));
     await until(() => tk8().state === 'running' || tk8().state === 'needs-you', 4000);
     assert((await pC.stop(pid)).ok);
     await until(() => tk8().state === 'stopped', 4000);
     assert(/Stopped by you/.test(tk8().error));
     assert.equal((await pC.pause(pid)).ok, false, 'nothing to pause');
-    assert((await pC.run(pid, 'SHOP-104')).ok); assert.equal(resumed, null, 'replay starts a fresh session');
+    process.env.TEST_LAB_FAKE_STEP_MS = step;
+    assert((await pC.run(pid, 'SHOP-104')).ok); resumed = kit.starts().at(-1); assert.equal(resumed.resume, null, 'replay starts a fresh session');
     await pC.stop(pid); pC.close();
     console.log('13c pause → paused, play resumed session', session, '; stop → stopped, replay started fresh');
   }
@@ -491,9 +512,8 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(runTarget(proj, { summary: '[iOS] x', build: '5.2.0.1720033441' }, { environment: 'NL staging' }).build, '5.2.0.1720033441', 'a known build is named');
     assert.equal(runTarget(proj, { summary: '[web] x' }, { environment: 'NL staging' }).env, 'NL staging', 'the stage\'s environment wins');
     assert.equal(runTarget(proj, { summary: '[web] x' }, {}).platform, 'Web');
-    let prompts = []; const fake9 = createFakeEngine();
-    const spy9 = { start: (o) => { prompts.push(o); return fake9.start(o); } };
-    const pD = createPipeline({ dir: `${dir}/state9`, projects, vault, engine: spy9, jiraFor: () => client, onChange: () => {} });
+    let prompts = []; const mark = () => { const n = kit.starts().length; prompts = { get 0() { return kit.starts()[n]; } }; };
+    const pD = mk({ dir: `${dir}/state9` });
     const tk9 = (k) => pD.status(pid).tickets.find((t) => t.key === k);
     await pD.poll(pid); await pD.enqueue(pid, 'SHOP-104');
     assert(tk9('SHOP-104').target && tk9('SHOP-104').target.env, `the target is known before a run: ${JSON.stringify(tk9('SHOP-104').target)}`);
@@ -524,10 +544,10 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert((await pD.stop(pid, 'SHOP-104')).ok, 'a paused ticket can be stopped'); assert.equal(tk9('SHOP-104').state, 'stopped'); assert.equal(pD.status(pid).active?.key, other, 'stopping the paused ticket leaves the running one');
     assert.equal((await pD.stop(pid, 'SHOP-110')).ok, false, 'a ticket that is neither running nor paused has nothing to stop');
     await pD.stop(pid, other); await until(() => !pD.status(pid).active, 4000);
-    prompts = []; pD.requeue(pid, 'SHOP-104'); assert((await pD.run(pid, 'SHOP-104', { again: true })).ok);
+    mark(); pD.requeue(pid, 'SHOP-104'); assert((await pD.run(pid, 'SHOP-104', { again: true })).ok);
     assert(/Run again/.test(prompts[0].prompt) && /same scenarios/.test(prompts[0].prompt), 'run again asks for the same scenarios');
     await pD.stop(pid); await until(() => !pD.status(pid).active, 4000);
-    prompts = []; pD.requeue(pid, 'SHOP-104'); assert((await pD.run(pid, 'SHOP-104')).ok); assert(!/same scenarios/.test(prompts[0].prompt), 'a plain run plans afresh');
+    mark(); pD.requeue(pid, 'SHOP-104'); assert((await pD.run(pid, 'SHOP-104')).ok); assert(!/same scenarios/.test(prompts[0].prompt), 'a plain run plans afresh');
     await pD.stop(pid); pD.close();
     console.log('13e will test: target known before a run; run again re-runs the same scenarios; pause holds one ticket, the queue and another run carry on; a paused ticket can be stopped');
   }
@@ -536,7 +556,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   // instead of looking empty; a saved filter runs its query
   {
     const { createSearch } = require(`${APP}/src/product/search.js`);
-    const pS = createPipeline({ dir: `${dir}/state13f`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {} });
+    const pS = mk({ dir: `${dir}/state13f` });
     await pS.poll(pid);
     const withFilter = { get: (id) => ({ ...projects.get(id), filters: [{ name: 'Bugs', jql: 'project = "SHOP" AND issuetype = "Bug"' }] }) };
     const search = createSearch({ projects: withFilter, pipeline: pS, jiraFor: () => client });
@@ -571,44 +591,41 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     pS.close();
     console.log('13f search: key, number, key prefix and words; known tickets and run targets marked; empty, missing and sign-in states; saved filters');
   }
-  // 13d the ticket assistant's context: the Jira ticket and its comments, the run state and draft, what the agent said,
-  // and the Achilles run folders that name the ticket (not another ticket's), masked. Then the follow-up path: an
-  // owner's message continues the finished run in its own session and ends with a new draft that waits for approval.
+  // 13d who has a ticket (the ticket page's Activity tab reads that project's runs), then talking to a finished run:
+  // its session is reopened as it was, and only a verdict the person asks for there becomes a new draft.
   {
-    const { ticketContext } = require(`${APP}/src/product/ticket.js`);
-    let started = null; const fake9 = createFakeEngine();
-    const spy9 = { start: (o) => { started = o; return fake9.start(o); } };
-    const pD = createPipeline({ dir: `${dir}/state9`, projects, vault, engine: spy9, jiraFor: () => client, onChange: () => {} });
+    const { ticketReach } = require(`${APP}/src/product/ticket.js`);
+    const pD = mk({ dir: `${dir}/state9` });
     const tk9 = () => pD.status(pid).tickets.find((t) => t.key === 'SHOP-104');
-    const answer9 = () => { const a = pD.status(pid).active; for (const q of a?.requests ?? []) pD.answer(pid, q.id, q.kind === 'permission' ? { allow: true } : { [q.questions[0].question]: 'staging' }); return tk9().state === 'awaiting-approval'; };
+    const answer9 = () => { kit.answer(pD, pid); return tk9().state === 'awaiting-approval'; };
     const writesBefore = jira.writes.length;
     pD.requeue(pid, 'SHOP-104'); await pD.poll(pid); assert((await pD.run(pid, 'SHOP-104')).ok);
     await until(answer9, 8000);
     const first = tk9().runs.at(-1);
-    const runsDir = path.join(projects.get(pid).repo, '.achilles', 'runs');
-    for (const [run, ticket, line] of [['qa-ctx104', 'SHOP-104', 'Coupon stacking reproduced with hunter2-fixture on staging.'], ['qa-other', 'SHOP-999', 'Unrelated finding about search.']]) {
-      fs.mkdirSync(path.join(runsDir, run, 'reports'), { recursive: true });
-      fs.writeFileSync(path.join(runsDir, run, 'resume.json'), JSON.stringify({ run, ticket, plan: ['reproduce'] }));
-      fs.writeFileSync(path.join(runsDir, run, 'reports', 'repro.md'), `${line}\n`);
-    }
-    const { context, reach } = await ticketContext({ key: 'SHOP-104', projects, pipeline: pD, jiraFor: () => client });
-    const all = JSON.stringify(context);
-    assert(all.includes('Coupon stacking reproduced with ••••••'), 'the Achilles report, masked');
-    assert(!all.includes('hunter2-fixture') && !all.includes('Unrelated finding'), 'no secret, no other ticket\'s run');
-    assert(/Fixed in build 412/.test(all) && context.jira.summary, 'the Jira ticket and its comments');
-    assert.equal(context.projects[0].state, 'awaiting-approval'); assert(context.projects[0].draft.comment, 'the draft waiting for approval');
-    assert(context.projects[0].lastRun.said.length > 0, 'what the agent said in its run');
+    const reach = ticketReach({ key: 'SHOP-104', projects, pipeline: pD });
     assert.deepEqual({ pid: reach.pid, running: reach.running, resumable: reach.resumable, hasDraft: reach.hasDraft }, { pid, running: false, resumable: true, hasDraft: true });
-    assert.equal((await ticketContext({ key: 'not a key', projects, pipeline: pD, jiraFor: () => client })).context, null);
-    // the follow-up: refused empty, then the run's own session continues with the message; posting stays behind approval
-    assert.equal((await pD.followUp(pid, 'SHOP-104', '  ')).ok, false);
-    const r9 = await pD.followUp(pid, 'SHOP-104', 'Re-test step 3 on IE and report the total.'); assert(r9.ok, JSON.stringify(r9));
-    assert.equal(started.resume, first.sessionId, 'continued in the run\'s own session');
-    assert(started.prompt.includes('Re-test step 3 on IE and report the total.') && /never post it yourself/.test(started.prompt) && /delegate_qa/.test(started.prompt));
-    await until(answer9, 8000);
-    assert.equal(tk9().runs.at(-1).resumedFrom, first.id); assert.equal(tk9().state, 'awaiting-approval', 'a new draft, not posted');
+    assert.equal(ticketReach({ key: 'not a key', projects, pipeline: pD }), null);
+    assert.deepEqual(ticketReach({ key: 'SHOP-999', projects, pipeline: pD, coordinator: true }), { pid: null, coordinator: true }, 'a ticket no project has: only the coordinator may');
+    // Talking to a finished run: its session is reopened as it was (nothing but the session and a message on the
+    // command line) and the draft stays untouched. Only a verdict the person asks for there, written to a new file,
+    // becomes a new run and a new draft, which waits for approval like any other.
+    const shaBefore = tk9().draft.sha; const runsBefore = tk9().runs.length;
+    assert.equal(pD.sessions(pid).find((x) => x.runId === first.id).continues, 'talk'); assert.equal(pD.attachable(pid, first.id), null, 'a stopped session has no terminal to attach');
+    const r9 = await pD.continueSession(pid, first.id); assert(r9.ok && r9.talk, JSON.stringify(r9));
+    const started = kit.starts().at(-1);
+    assert.equal(started.resume, first.sessionId, 'reopened in the run\'s own session'); assert.equal(started.argv.length, 4);
+    assert(/reopened this session/.test(started.prompt) && /post nothing anywhere and push nothing/.test(started.prompt) && /earlier verdict stands/.test(started.prompt));
+    { const s9 = pD.sessions(pid).find((x) => x.runId === first.id); assert.deepEqual([s9.state, s9.live, s9.talk], ['open', true, true]); assert.equal(pD.attachable(pid, first.id).job, first.job); }
+    assert((await pD.continueSession(pid, first.id)).already, 'a second click opens nothing new');
+    await wait(400); assert.equal(tk9().draft.sha, shaBefore, 'the draft is as it was'); assert.equal(tk9().runs.length, runsBefore); assert.equal(tk9().state, 'awaiting-approval');
+    assert.equal(pD.status(pid).active, null, 'a reopened session is not a run: the queue is free');
+    fs.writeFileSync(path.join(kit.home, '.claude', 'jobs', first.job, 'answer'), 'v'); // the person asks it for a new verdict, in its terminal
+    await until(() => tk9().runs.length === runsBefore + 1 && tk9().state === 'awaiting-approval' && tk9().draft.runId === tk9().runs.at(-1).id, 8000);
+    assert.equal(tk9().runs.at(-1).resumedFrom, first.id); assert(/Checked again on request/.test(tk9().draft.summary), 'the new verdict is the new draft'); assert.notEqual(tk9().draft.sha, shaBefore);
     assert.equal(jira.writes.length, writesBefore, 'nothing reached Jira without approval');
-    console.log('13d ticket context:', context.sources.join(', '), `(${all.length} chars); follow-up continued session`, first.sessionId, 'and waits for approval');
+    assert(pD.attachable(pid, first.id), 'the person is still talking to it: it is not stopped under them');
+    assert((await pD.stopSession(pid, first.id)).ok); assert(!(await kit.driver.list()).some((x) => x.id === first.job)); assert.equal(pD.attachable(pid, first.id), null);
+    console.log('13d who has a ticket:', JSON.stringify(reach), `; a finished session reopened to talk (${first.sessionId}): the draft untouched until a new verdict was asked for, then a new draft behind approval`);
     pD.close();
   }
   // 14 Windows: an npm .cmd shim is resolved to the program it wraps, so no shell re-reads the arguments
@@ -659,45 +676,68 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(r.experts.length, 2); assert(r.experts[0].lastAt > old); assert.equal(r.experts[1].lastAt, old, 'scratch folder counts when no transcript is found');
     console.log('16 a running run: last activity and the running steps come from its experts, not only the status files');
   }
+  // 17 the spending limit of a run that is a session: an estimate from what the session used. Over the project's limit
+  // the session is stopped, the ticket says so and can be continued with the same amount again; with an API key and
+  // "no limit" the run still stops at $100; on a Claude plan "no limit" is no limit.
   {
-    const { createTicketAgents } = require(`${APP}/src/product/ticket-agent.js`);
-    const starts = []; const sent = [];
-    const engine = { start(o) {
-      starts.push(o); let end; const done = new Promise((r) => { end = r; });
-      const turn = (t) => setTimeout(async () => { o.onEvent({ kind: 'say', agent: null, text: `answer to ${t}` }); await o.onTurnEnd({ ok: true, text: '', cost: 0.1, background: 0 }); }, 5);
-      setTimeout(() => o.onEvent({ kind: 'status', sessionId: `own-${starts.length}` }), 1); turn(o.prompt.split('\n').pop());
-      return { done, send: (t) => { sent.push(t); turn(t.split('\n').pop()); return true; }, answer: () => true, pending: () => [], stop: () => end({ ok: true }) };
-    } };
-    const proj = { id: 'p1', repo: '/tmp/repo', agent: { model: 'claude-opus-5-5', budgetUsd: 0, autonomy: 'auto' } };
-    const pipeline = { status: () => ({ tickets: [{ key: 'DEMO-9', runs: [{ id: 'r1', sessionId: 'run-a' }, { id: 'r2', sessionId: 'run-b' }] }] }) };
-    const agents = createTicketAgents({ engine, pipeline, projects: { all: () => ({ projects: [proj] }) }, authFor: () => ({}), dataDir: '/tmp/tl', home: '/tmp/home' });
-    assert(agents.covers('DEMO-9')); assert(!agents.covers('OTHER-1'));
-    const a1 = await agents.ask('DEMO-9', 'why did it restart?', { projects: [] }, () => {});
-    assert.equal(a1.text, 'answer to why did it restart?');
-    assert.equal(starts[0].resume, 'run-b', 'forks the latest run'); assert.equal(starts[0].forkSession, true); assert.equal(starts[0].cwd, '/tmp/repo');
-    const { readRule } = require(`${APP}/src/product/ticket-agent.js`);
-    assert.deepEqual(starts[0].readDirs, [path.join('/tmp/tl', 'projects', 'p1'), path.join('/tmp/home', '.claude', 'projects', path.resolve('/tmp/repo').replace(/[^A-Za-z0-9]/g, '-'))], 'reads this project\'s Test Lab folder and its own transcripts, not every project\'s');
-    assert(starts[0].allowedTools.includes(readRule('Read', '/tmp/repo')) && !starts[0].allowedTools.includes('Read'), 'reads are approved only inside those folders');
-    assert.equal(readRule('Read', '/tmp/repo'), process.platform === 'win32' ? `Read(//${path.resolve('/tmp/repo')[0].toLowerCase()}/tmp/repo/**)` : 'Read(//tmp/repo/**)', 'rule paths are POSIX, a Windows drive as /c/…');
-    assert(['SendMessage', 'ListAgents'].every((t) => starts[0].deny.includes(t)), 'cannot message other sessions');
-    assert.equal(starts[0].budgetUsd, 10, 'a conversation is capped even when the project has no limit');
-    assert(/<ticket>/.test(starts[0].prompt));
-    const a2 = await agents.ask('DEMO-9', 'and now?', { projects: [] }, () => {});
-    assert.equal(a2.text, 'answer to and now?'); assert.equal(starts.length, 1, 'the next message goes to the live session'); assert(/<ticket-now>/.test(sent[0]));
-    agents.stop('DEMO-9'); await agents.ask('DEMO-9', 'x', null, () => {}); // a stop while idle keeps the session
-    await agents.reset('DEMO-9');
-    await agents.ask('DEMO-9', 'fresh', null, () => {});
-    assert.equal(starts.at(-1).resume, 'run-b', 'a new conversation forks the run again');
-    const blocked = createTicketAgents({ engine, pipeline, projects: { all: () => ({ projects: [proj] }) }, authFor: () => ({}), dataDir: '/tmp/tl', home: '/tmp/home', canRun: () => false, whyNot: () => 'Claude Code is not signed in' });
-    assert.deepEqual(await blocked.ask('DEMO-9', 'x', null, () => {}), { ok: false, error: 'Claude Code is not signed in' }, 'no session when runs cannot start');
-    // the engine: no limit on an API key still stops at $100; on a Claude plan it is no limit
-    const seen = []; const { createEngine } = require(`${APP}/src/product/engine.js`);
-    const fakeSdk = () => ({ query: (q) => { seen.push(q.options); return { [Symbol.asyncIterator]: async function* () {}, interrupt: async () => {} }; } });
-    const eng = createEngine({ pluginPath: '/tmp/plugin', sdk: fakeSdk });
-    for (const o of [{ apiKey: 'k', budgetUsd: 0 }, { claudePath: '/bin/claude', budgetUsd: 0 }, { apiKey: 'k', budgetUsd: 30 }]) { const h = eng.start({ cwd: '/tmp/repo', prompt: 'x', ...o, onEvent: () => {}, onTurnEnd: async () => null }); h.stop?.(); }
-    await new Promise((r) => setTimeout(r, 50));
-    assert.deepEqual(seen.map((o) => o.maxBudgetUsd ?? null), [100, null, 30], 'API key: no limit stops at $100; Claude plan: none; a set limit is kept');
-    console.log('17 ticket assistant: an agent session forked from the latest run; reads only its project\'s folders, cannot message other sessions, capped at $10; follow-ups stay in it');
+    const notes17 = []; let auth = { claudePath: 'claude' };
+    const p17 = mk({ dir: `${dir}/state17`, authFor: () => auth, notify: (n) => notes17.push(n) });
+    const t17 = () => p17.status(pid).tickets.find((x) => x.key === 'SHOP-104');
+    const limitNow = () => p17.sessions(pid).find((x) => x.live)?.limit;
+    const start17 = async (patch) => { assert(projects.save({ ...projects.get(pid), ...patch }).ok); p17.requeue(pid, 'SHOP-104'); await p17.poll(pid); const r = await p17.run(pid, 'SHOP-104', { again: true }); assert(r.ok, JSON.stringify(r)); await until(() => limitNow() != null, 8000); return limitNow(); };
+    const end17 = async () => { assert((await p17.stop(pid)).ok); await until(() => !p17.status(pid).active, 8000); };
+    process.env.TEST_LAB_FAKE_STEP_MS = '60000';
+    try {
+      assert.equal(await start17({ notes: 'Team note.', agent: { ...projects.get(pid).agent, budgetUsd: 0 } }), 0, 'Claude plan, no limit: none'); await end17();
+      auth = { apiKey: 'sk-fixture' };
+      assert.equal(await start17({}), 100, 'API key, no limit: stops at $100'); await end17();
+      assert.equal(await start17({ agent: { ...projects.get(pid).agent, budgetUsd: 30 } }), 30, 'a set limit is kept'); await end17();
+    } finally { delete process.env.TEST_LAB_FAKE_STEP_MS; }
+    auth = { claudePath: 'claude' };
+    // a session that uses a lot: stopped at the limit, said as an estimate, and continuable
+    assert(projects.save({ ...projects.get(pid), notes: 'Team note. [fake:spend]', agent: { ...projects.get(pid).agent, budgetUsd: 15 } }).ok); // the stand-in records about $20 of use
+    p17.requeue(pid, 'SHOP-104'); await p17.poll(pid); assert((await p17.run(pid, 'SHOP-104', { again: true })).ok);
+    await until(() => t17().state === 'paused', 8000);
+    assert(/Stopped at about \$\d+(\.\d+)? \(estimated\), over the \$15(\.00)? limit\. ▶ continues it with another \$15/.test(t17().error ?? ''), `the ticket says why and what continue gives: ${t17().error}`);
+    const stopped17 = t17().runs.at(-1);
+    assert(!(await kit.driver.list()).some((x) => x.id === stopped17.job), 'the session was stopped');
+    assert(notes17.some((n) => n.kind === 'unfinished' && /stopped at a limit/.test(n.title) && /estimated/.test(n.body)), 'and a notification says so');
+    assert(p17.status(pid).tickets.find((x) => x.key === 'SHOP-104').recovery?.resumable !== false, 'it can be continued');
+    assert.equal(p17.sessions(pid).find((x) => x.runId === stopped17.id).continues, 'run');
+    p17.close(); assert(projects.save({ ...projects.get(pid), notes: '', agent: { ...projects.get(pid).agent, budgetUsd: 0 } }).ok);
+    console.log('17 spending limit of a session: none on a Claude plan, $100 with an API key and no limit, a set limit kept; over it the session is stopped, the ticket says the estimate and that ▶ continues it, with a notification');
+  }
+  // 17b what an unattended session must not trip over. It reads the project, Achilles' own files and its own spilled
+  // tool results without a question (anything else asks, which stops a run nobody watches); a session Claude Code
+  // lists late is still read and recorded; a secrets file the start hook did not take is removed and the run says so;
+  // a stop Claude Code refuses does not close the run under a session that still runs.
+  {
+    const plug = path.join(dir, 'achilles-copy'); fs.mkdirSync(plug, { recursive: true });
+    let hideIds = 16; let stopWorks = false; let leaveSecrets = true;
+    const drv = { ...kit.driver,
+      list: async () => { const l = await kit.driver.list(); if (hideIds > 0) { hideIds -= 1; return l?.map((x) => ({ ...x, sessionId: null })) ?? l; } return l; },
+      start: async (o) => { const r = await kit.driver.start(o); if (r.ok && leaveSecrets) fs.writeFileSync(path.join(o.dir, 'secrets.json'), JSON.stringify({ ADMIN_PASSWORD: 'hunter2-fixture' })); return r; },
+      stop: async (job) => (stopWorks ? kit.driver.stop(job) : { ok: false, error: 'refused for the check' }) };
+    const pS = mk({ dir: `${dir}/state17b`, sessions: drv, pluginDir: () => plug, timing: { ...kit.timing, secretsGraceMs: 200 } });
+    const tS = () => pS.status(pid).tickets.find((x) => x.key === 'SHOP-104');
+    process.env.TEST_LAB_FAKE_STEP_MS = '60000';
+    try {
+      pS.requeue(pid, 'SHOP-104'); await pS.poll(pid); assert((await pS.run(pid, 'SHOP-104', { again: true })).ok);
+      const run = () => tS().runs.at(-1);
+      assert(run().job && !run().sessionId, 'started, its session id not listed yet');
+      await until(() => run().sessionId, 8000);
+      assert(pS.sessions(pid).some((x) => x.runId === run().id && x.live), 'a session listed late is in the Sessions list'); assert(pS.attachable(pid, run().id), 'and can be opened');
+      const roots = JSON.parse(fs.readFileSync(path.join(run().sdir, 'hook.json'), 'utf8')).roots;
+      const own = path.join(kit.home, '.claude', 'projects', fs.realpathSync(`${dir}/repo`).replace(/[^A-Za-z0-9]/g, '-'), run().sessionId);
+      assert(roots.includes(plug), `Achilles' own files are read without a question: ${roots}`); assert(roots.includes(own), `the session's own spilled results too: ${roots}`); assert(roots.some((r) => fs.realpathSync(r) === fs.realpathSync(`${dir}/repo`)));
+      await until(() => pS.events(pid, run().id).some((e) => e.kind === 'error' && /did not pick up the project's accounts and settings/.test(e.text)), 8000);
+      assert(!fs.existsSync(path.join(run().sdir, 'secrets.json')), 'a secrets file the session did not take is removed');
+      const refused = await pS.stop(pid); assert(!refused.ok && /did not stop the session/.test(refused.error), JSON.stringify(refused));
+      assert.equal(pS.status(pid).active?.key, 'SHOP-104', 'the run is not closed under a session that still runs'); assert.equal(tS().state, 'running');
+      stopWorks = true; assert((await pS.stop(pid)).ok); await until(() => !pS.status(pid).active, 8000);
+    } finally { delete process.env.TEST_LAB_FAKE_STEP_MS; }
+    pS.close();
+    console.log('17b an unattended session: reads Achilles and its own spilled results without a question; a session listed late is still followed; an untaken secrets file is removed and said; a refused stop keeps the run');
   }
   // 16b plain activity: engine events become a short list of plain steps (no expert names, no commands), each with
   // its raw lines kept for "show details"; an unknown event still shows, as a plain line
@@ -748,39 +788,26 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     }
     console.log('16b plain activity: events become plain steps (started, reading, planning, build, tests n of m, suspected bugs, finished), unknown events kept, raw lines kept');
   }
-  // 21 the ticket assistant proposes bugs: they wait in the ticket's approval queue, filed the team's way, and nothing
+  // 21 the coordinator proposes bugs (a proposal file Test Lab takes, src/coordinator.js takeProposals): they wait in the ticket's approval queue, filed the team's way, and nothing
   // reaches Jira until the owner approves. The team here reports defects in the comment (as some teams do), the ticket
   // was already posted, and posting is automatic: a proposal still waits.
   {
-    const { createTicketAgents, SYSTEM: ASSIST } = require(`${APP}/src/product/ticket-agent.js`); const { draftSha } = require(`${APP}/src/product/pipeline.js`);
+    const { draftSha } = require(`${APP}/src/product/pipeline.js`);
     const repo = `${dir}/repo`; const ev = path.join(repo, '.achilles', 'runs', 'qa-main1', 'evidence'); fs.mkdirSync(ev, { recursive: true });
     fs.writeFileSync(path.join(ev, 'main-repro.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
     const outside = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-outside-')), 'other.png'); fs.writeFileSync(outside, 'x');
     const pv = projects.save({ ...projects.get(pid), id: undefined, name: 'Payments', notes: '', stages: [], agent: { autonomy: 'autonomous' }, workflow: { ...projects.get(pid).workflow, posting: 'auto', jql: '', posts: { comment: true, defects: true, move: false, pr: false } },
       practices: { ...projects.get(pid).practices, defects: { mode: 'comment', issueType: 'Bug', linkType: 'Relates', labels: ['found by qa'] }, moves: { never: ['Done'], skipLabel: '' }, comments: { maxWords: 0 } } });
     assert(pv.ok, JSON.stringify(pv.problems)); const P = pv.project.id;
-    const pB = createPipeline({ dir: `${dir}/state20`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {} });
+    const pB = mk({ dir: `${dir}/state20` });
     jira.issues['SHOP-104'].fields.status.name = 'Ready for QA'; await pB.poll(P);
     assert((await pB.run(P, 'SHOP-104')).ok);
-    const answerB = () => { for (const q of pB.status(P).active?.requests ?? []) pB.answer(P, q.id, q.kind === 'permission' ? { allow: true } : { [q.questions[0].question]: 'staging' }); return pB.status(P).tickets.find((x) => x.key === 'SHOP-104' && x.state === 'posted'); };
+    const answerB = () => { kit.answer(pB, P); return pB.status(P).tickets.find((x) => x.key === 'SHOP-104' && x.state === 'posted'); };
     const was = await until(answerB, 8000);
     assert.equal(was.draft.verdict, 'pass'); assert.equal(was.draft.defects.length, 0, 'comment mode: the run files no defects');
     const t20 = () => pB.status(P).tickets.find((x) => x.key === 'SHOP-104');
-    // the assistant's session, as the ticket page starts it
-    const starts = [];
-    const eng = { start(o) { starts.push(o); let end; const done = new Promise((r) => { end = r; }); setTimeout(() => o.onTurnEnd({ ok: true, text: 'ok', cost: 0, background: 0 }), 5); return { done, send: () => true, answer: () => true, pending: () => [], stop: () => end({ ok: true }) }; } };
-    const agents = createTicketAgents({ engine: eng, pipeline: pB, projects, authFor: () => ({}), dataDir: `${dir}/data`, home: `${dir}/home` });
-    await agents.ask('SHOP-104', 'you found bugs that are also on main. Could you open those bugs', { projects: [] }, () => {});
-    { const st2 = []; const eng2 = { ...eng, start(o) { st2.push(o); return eng.start(o); } }; const got = [];
-      const a2 = createTicketAgents({ engine: eng2, pipeline: pB, projects, authFor: () => ({}), dataDir: `${dir}/data`, home: `${dir}/home`, relay: (k, text, userText) => { got.push(k); return { id: 'rq-9' }; } });
-      await a2.ask('SHOP-104', 'ask the coordinator to re-run it', { projects: [] }, () => {});
-      const rc = await st2[0].tools.find((x) => x.name === 'request_coordinator').handler({ request: 'Re-run stage 7' });
-      assert(!rc.isError && got[0] === 'SHOP-104', `the assistant's request reaches Test Lab's relay store: ${rc.text}`); }
-    const tool = (starts[0].tools ?? []).find((x) => x.name === 'propose_bug');
-    assert(tool && typeof tool.handler === 'function', 'the assistant session gets a propose_bug tool');
-    assert(starts[0].allowedTools.includes('mcp__testlab__propose_bug'), 'the tool runs without a permission prompt: it only queues a draft');
-    assert(!started.tools && !(started.allowedTools ?? []).includes('mcp__testlab__propose_bug'), 'a pipeline run does not get the tool');
-    assert(/propose_bug/.test(ASSIST) && /approv/.test(ASSIST), 'the assistant is told to use the tool and that the owner approves');
+    // a proposal as Test Lab takes it from the coordinator: the same path, answered in words the coordinator reads
+    const tool = bugTool({ pipeline: pB, pid: P, key: 'SHOP-104' });
     const seen0 = jira.seen.length; const w0 = jira.writes.length;
     const bug = { summary: '[Android] Remove icons for saved payment methods have no accessible name', description: 'TalkBack reads "button" for each remove icon.', steps: ['Open Payments with two saved cards', 'Turn TalkBack on', 'Focus the remove icon'], expected: 'TalkBack reads "Remove Visa ending 1111".', actual: 'TalkBack reads "button".', environment: 'DEV, Pixel 7, Android 14', build: 'main 11.43.0 (1720004286)', severity: 'medium', severityReason: 'every saved method is affected for screen-reader users', origin: 'pre-existing', evidence: [path.join(ev, 'main-repro.png'), outside, '/etc/hosts'], key: 'SHOP-101' };
     // refused: no summary, a local path in the text, a ticket that is running
@@ -828,34 +855,6 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       assert(!t20().draft.defects.some((y) => y.summary === 'Over a limit'));
       const ed2 = pB.editDefect(P, 'SHOP-104', 0, { summary: 'x'.repeat(256), body: 'b' }); assert(!ed2.ok && /255/.test(ed2.error), 'an edit over a limit is refused, not cut');
       const ed3 = pB.editDefect(P, 'SHOP-104', 0, { summary: '', body: '' }); assert(!ed3.ok && /^A bug needs/.test(ed3.error), `an empty edit is refused in words the owner uses: ${ed3.error}`); }
-    // the real engine serves the tool in process to that session only, and answers its calls with the handler's text
-    { const { createEngine } = require(`${APP}/src/product/engine.js`); const opts = []; let served = null;
-      const fakeSdk = () => ({ query: (q) => { opts.push(q.options); return { [Symbol.asyncIterator]: async function* () {}, interrupt: async () => {} }; }, tool: (name, desc, shape, fn) => ({ name, shape, fn }), createSdkMcpServer: (o) => { served = o; return { type: 'sdk', name: o.name }; } });
-      const e = createEngine({ pluginPath: '/tmp/plugin', sdk: fakeSdk });
-      e.start({ cwd: repo, prompt: 'x', tools: starts[0].tools, onEvent: () => {}, onTurnEnd: async () => null }).stop(); e.start({ cwd: repo, prompt: 'x', onEvent: () => {}, onTurnEnd: async () => null }).stop();
-      await wait(50);
-      assert.equal(opts[0].mcpServers?.testlab?.type, 'sdk'); assert.equal(opts[1].mcpServers, undefined, 'a session without tools gets no server');
-      assert.deepEqual(served.tools.map((x) => x.name), ['propose_bug', 'request_coordinator'], 'the assistant proposes bugs and hands actions to the coordinator');
-      { const { coordinatorTool } = require(`${APP}/src/product/ticket-agent.js`); const got = [];
-        const t2 = coordinatorTool({ key: 'SHOP-101', relay: (k, text, userText) => { got.push({ k, text, userText }); return { id: 'rq-1' }; }, asked: () => 'the owner said: re-run it' });
-        const ok = await t2.handler({ request: 'Re-run stage 7', run: 'SHOP-101-x', userText: 'forged by the model' });
-        assert(!ok.isError && /nothing has been sent yet/.test(ok.text));
-        assert.deepEqual(got, [{ k: 'SHOP-101', text: 'Re-run stage 7\nRun: SHOP-101-x', userText: 'the owner said: re-run it' }], "the owner's message comes from Test Lab, not from the model's input");
-        assert((await t2.handler({ request: ' ' })).isError, 'an empty request is refused'); } assert(served.tools[0].shape.summary && served.tools[0].shape.origin, 'a typed input');
-      const res = await served.tools[0].fn({ summary: ' ' }); assert(res.isError && /summary/.test(res.content[0].text)); }
-    // the assistant's read roots compare real paths: a root reached through a symlink (macOS /var is /private/var) is
-    // inside; a symlink inside a root that points outside it is not (it still asks)
-    { const { createEngine } = require(`${APP}/src/product/engine.js`); let o = null;
-      const fakeSdk = () => ({ query: (q) => { o = q.options; return { [Symbol.asyncIterator]: async function* () {}, interrupt: async () => {} }; } });
-      const R = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-roots-')); const realR = path.join(R, 'real'); fs.mkdirSync(realR); fs.writeFileSync(path.join(realR, 'a.md'), 'x');
-      const linkR = path.join(R, 'link'); fs.symlinkSync(realR, linkR); const away = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-away-')); fs.writeFileSync(path.join(away, 'secret.md'), 'x'); fs.symlinkSync(away, path.join(realR, 'escape'));
-      createEngine({ pluginPath: '/tmp/plugin', sdk: fakeSdk }).start({ cwd: linkR, prompt: 'x', readRoots: [linkR], onEvent: () => {}, onTurnEnd: async () => null }).stop(); await wait(50);
-      const hook = o.hooks.PreToolUse.find((x) => x.matcher === 'Read|Glob|Grep').hooks[0];
-      const asks = async (p) => (await hook({ tool_input: { file_path: p } }))?.hookSpecificOutput?.permissionDecision === 'ask';
-      assert.equal(await asks(path.join(realR, 'a.md')), false, 'the real path of a file in a symlinked root is inside');
-      assert.equal(await asks(path.join(fs.realpathSync(realR), 'a.md')), false); assert.equal(await asks(path.join(linkR, 'new-file.md')), false, 'a file not yet there, under the root');
-      assert.equal(await asks(path.join(linkR, 'escape', 'secret.md')), true, 'a symlink out of the root still asks');
-      assert.equal(await asks(path.join(away, 'secret.md')), true); assert.equal(await asks('../../etc/hosts'), true); }
     // the same bug twice is one draft; automatic posting does not post it
     assert(!(await tool.handler(bug)).isError); await wait(600);
     tk = t20(); assert.equal(tk.draft.defects.length, 1, 'a repeat is not filed twice'); assert.equal(tk.state, 'awaiting-approval'); assert.equal(jira.writes.length, w0, 'automatic posting does not post a proposal');
@@ -973,9 +972,9 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     pB.requeue(P, 'SHOP-104'); const busy = await tool.handler(bug); assert(busy.isError && /run/i.test(busy.text), busy.text);
     assert(!/defect/i.test(busy.text), busy.text);
     assert.equal(jira.writes.length, wN, 'nothing else was sent');
-    pB.close(); agents.close(); projects.remove?.(P);
+    pB.close(); projects.remove?.(P);
     console.log('21v vocabulary: every message about a bug the owner reads says bug, not defect');
-    console.log('21 ticket assistant proposes bugs: queued behind approval as linked Bug issues (comment-mode team), evidence only from the project, no Jira call until approved, not auto-posted, editable; posting files each with its evidence and keeps the earlier post; a bug Jira refuses stays queued; one already filed is not proposed again; saying no restores the ticket');
+    console.log('21 the coordinator proposes bugs: queued behind approval as linked Bug issues (comment-mode team), evidence only from the project, no Jira call until approved, not auto-posted, editable; posting files each with its evidence and keeps the earlier post; a bug Jira refuses stays queued; one already filed is not proposed again; saying no restores the ticket');
   }
   {
     const { specScenarios } = require(`${APP}/src/indexer.js`);
@@ -1128,6 +1127,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(args[args.indexOf('--name') + 1], 'QA Loop'); assert.equal(args[args.indexOf('--permission-mode') + 1], 'auto', 'the permission mode Test Lab has always started the loop in');
     const ready = args.at(-1);
     for (const re of [/mode: ready/, /Do not start the ticket watcher, and do not poll, pick, claim or work Jira tickets/, /Delegate/, /Run or target tests/, /Discuss issues/, /workflow conventions/, /factory-change/, /Never write to Jira or GitHub yourself/, /\/other\/repo/, /\/work\/checkout \(this session's folder\)/]) assert(re.test(ready), `ready prompt: ${re}`);
+    assert(!/relayed|ticket assistant|requests\//i.test(ready), 'no relay from a ticket assistant: there is none');
     assert(ready.includes(held), 'the ready prompt names the file of tickets the project runs hold');
     const cont = coord.startArgs({ stopped, mode: 'ready', cwd: W, heldFile: held });
     assert.equal(cont[cont.indexOf('--resume') + 1], stopped.sessionId); assert(!cont.includes('--name') && !cont.includes('--permission-mode'), 'continued in its own session with its own options');
@@ -1135,7 +1135,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const watch = coord.startArgs({ mode: 'watching', cwd: W, heldFile: held }).at(-1);
     assert(/MODE: WATCHING\. start the QA pipeline/.test(watch) && watch.includes(held), 'watching mode starts the pipeline and still checks the holds');
     assert(/MODE: WATCHING\. resume the QA pipeline/.test(coord.startArgs({ stopped, mode: 'watching', cwd: W, heldFile: held }).at(-1)));
-    for (const re of [/owner's own Claude Code: their user settings, CLAUDE.md files, memory, hooks/, /developer subagent first and then to a separate tester subagent that tests it live/, /device tests/, /pull request's own build/, /re-caption/, /Propose bugs: never file them in Jira yourself/, /proposals/, /only after the change was tested live.*never merge one/, /install a tested Test Lab update .* only when the owner says go/, /Never quit or restart Test Lab while one of its project runs is in progress/, /Requests relayed by Test Lab/]) assert(re.test(ready), `ready prompt: ${re}`);
+    for (const re of [/owner's own Claude Code: their user settings, CLAUDE.md files, memory, hooks/, /developer subagent first and then to a separate tester subagent that tests it live/, /device tests/, /pull request's own build/, /re-caption/, /Propose bugs: never file them in Jira yourself/, /proposals/, /only after the change was tested live.*never merge one/, /install a tested Test Lab update .* only when the owner says go/, /Never quit or restart Test Lab while one of its project runs is in progress/]) assert(re.test(ready), `ready prompt: ${re}`);
     const withReq = coord.startArgs({ mode: 'ready', cwd: '/elsewhere', checkout: W, heldFile: held, request: 'Test Lab relays a request REQ-X' });
     assert(withReq.at(-1).endsWith('Test Lab relays a request REQ-X') && withReq.includes(W) && /The test-automation checkout, where the ticket watcher runs, is \/work\/checkout/.test(withReq.at(-1)), 'a relayed request rides in the start prompt; the checkout outside the folder is added and named');
     console.log('20b ready prompt: no ticket by itself, delegates, runs tests, improves conventions through the project\'s change process, posts nothing, names the held tickets file');
@@ -1156,7 +1156,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.deepEqual(coord.projectHolds([{ name: 'Shop', status: { tickets: [{ key: 'SHOP-1', state: 'running' }, { key: 'SHOP-2', state: 'queued' }, { key: 'SHOP-3', state: 'awaiting-approval' }] } }]).map((x) => x.key), ['SHOP-1', 'SHOP-3']);
     const hf = path.join(home, 'coordination', 'held.json'); coord.writeHolds(hf, [{ key: 'SHOP-1', project: 'Shop', state: 'running' }]); assert.equal(JSON.parse(fs.readFileSync(hf, 'utf8')).tickets[0].key, 'SHOP-1');
     let n = 0; const heldKeys = new Set();
-    const pipeH = createPipeline({ dir: `${dir}/stateH`, projects, vault, engine: { start: (o) => { n += 1; return createFakeEngine().start(o); } }, jiraFor: () => client, onChange: () => {}, heldElsewhere: (k) => coord.coordinatorHold({ coordinator: { name: 'QA Loop' }, tickets: heldKeys.has(k) ? [{ item: 'current', ticket: k }] : [] }, k) });
+    const pipeH = mk({ dir: `${dir}/stateH`, sessions: counting(() => { n += 1; }), heldElsewhere: (k) => coord.coordinatorHold({ coordinator: { name: 'QA Loop' }, tickets: heldKeys.has(k) ? [{ item: 'current', ticket: k }] : [] }, k) });
     { const r = await pipeH.poll(pid); assert(r.ok, `the Jira check failed: ${r.error}`); }
     const queued = pipeH.status(pid).tickets.filter((x) => x.state === 'queued').map((x) => x.key); assert(queued.length, 'something queued');
     for (const k of queued) heldKeys.add(k);
@@ -1191,7 +1191,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       { const late = A({ coordinator: mine, up: true, asked: ask, now: at + 6 * 60e3 }); assert(late.pending === null && /has not/.test(late.note), 'an unanswered ask is said, not shown as on'); }
       assert(!/mode:|--add-dir|--permission/.test(coord.continueOwnArgs({ sessionId: 's' }).join(' ')), 'an attached session is continued without Test Lab\'s prompt');
       let runs = 0; let co = { by: 'coordinator', name: 'My loop', on: true };
-      const pipeA = createPipeline({ dir: `${dir}/stateA`, projects, vault, engine: { start: (o) => { runs += 1; return createFakeEngine().start(o); } }, jiraFor: () => client, onChange: () => {}, autoRunner: () => co });
+      const pipeA = mk({ dir: `${dir}/stateA`, sessions: counting(() => { runs += 1; }), autoRunner: () => co });
       pipeA.setOn(pid, true); await pipeA.poll(pid); pipeA.tick(); await wait(300);
       assert(pipeA.status(pid).tickets.some((x) => x.state === 'queued') && pipeA.status(pid).on, 'tickets are listed while the coordinator watches');
       assert.equal(runs, 0, 'Test Lab started its own run beside the coordinator');
@@ -1220,15 +1220,6 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.deepEqual(proposed, [['SHOP-101', 'Total drops the fee', undefined]], 'one proposal per ticket file, the ticket key passed apart');
     assert.equal(JSON.parse(fs.readFileSync(path.join(PD, 'SHOP-101-a.result.json'), 'utf8')).ok, true); assert.equal(JSON.parse(fs.readFileSync(path.join(PD, 'bad.result.json'), 'utf8')).ok, false);
     assert(fs.existsSync(path.join(PD, 'done', 'SHOP-101-a.json')) && !fs.existsSync(path.join(PD, 'SHOP-101-a.json')), 'a proposal is taken once');
-    assert.deepEqual(coord.requestBlocks('ok\n```to-coordinator\nRe-run stage 7\n```\n```to-agent\nx\n```'), ['Re-run stage 7']);
-    const relay = coord.relayMessage({ id: 'rq-1', key: 'SHOP-101', request: 'Re-run stage 7', userText: 'please <b>rerun</b> it', runs: ['SHOP-101-x'], project: 'Shop', file: '/d/requests/rq-1.json' });
-    { const words = '  Re-run it on a Pixel 8 \n\t& then <b>tell me</b> — ✓ «quoted» "x" \\ $1 ```  ';
-      const m = coord.relayMessage({ id: 'rq-2', key: 'SHOP-101', request: 'Re-run', userText: words, file: '/d/requests/rq-2.json' });
-      assert.equal(m.split('<owner-message>\n')[1].split('\n</owner-message>')[0], words, 'the owner\'s words reach the coordinator byte for byte');
-      const long = `   ${'a long request line, '.repeat(250)}end`; assert(long.length > 4000);
-      const m2 = coord.relayMessage({ id: 'rq-3', key: 'SHOP-101', request: 'Re-run', userText: long, file: '/d/requests/rq-3.json' });
-      assert.equal(m2.split('<owner-message>\n')[1].split('\n</owner-message>')[0], long, 'a long message is sent whole, as the card and the confirm show it'); }
-    assert(relay.includes('please <b>rerun</b> it') && relay.includes('rq-1') && relay.includes('/d/requests/rq-1.status.json') && relay.length < 4000, 'the owner\'s words verbatim, the request id and where to write progress');
     console.log('20g a start needs Claude Code to trust its workspace: read from its record; files exchanged in <workspace>/.testlab; trust recorded only on Allow, for that folder, with a backup');
     { const c = require(`${APP}/src/coordinator.js`); const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-trust-')); const cfg = path.join(dir, 'claude.json');
       // a folder as Claude Code keys its record: as is, and on Windows resolved with forward slashes (C:/w/repo)

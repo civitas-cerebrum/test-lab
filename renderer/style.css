@@ -616,7 +616,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .s-dacts { display: flex; gap: 8px; align-items: center; }
 .s-dropped { display: flex; gap: 6px; align-items: center; }
 .t-card-sum { margin-bottom: 4px; }
-#coord-ask { margin: 10px 16px 0; flex: none; border-color: color-mix(in srgb, var(--warn, #d9a441) 60%, var(--line)); }
+#coord-ask { margin: 10px 16px 0; flex: none; border-color: color-mix(in srgb, var(--yellow) 60%, var(--line)); }
 #coord-ask .frow2 { display: flex; gap: 8px; margin-top: 8px; }
 
 /* the preview in place, over the ticket's panel */
@@ -754,3 +754,38 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .s-bug > summary .did { color: var(--dim); font-variant-numeric: tabular-nums; }
 .s-bug > summary .bt { flex: 1 1 auto; }
 .s-timeline .s-stage { border: 0; border-radius: 0; padding: 0; margin: 0; background: none; }
+
+/* ---------- Sessions: every session Test Lab started, and each one's own terminal ---------- */
+#session-console { position: fixed; z-index: 26; display: flex; flex-direction: column; background: #0b0d10; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+#session-console[hidden] { display: none; }
+#session-console .term { flex: 1; min-height: 0; padding: 6px 0 0 8px; position: relative; overflow: hidden; }
+#session-console .term-in { width: 100%; height: 100%; }
+body.resizing-x #session-console, body.resizing-y #session-console { pointer-events: none; }
+.ss-page { display: flex; flex-direction: column; gap: 6px; height: 100%; min-height: 0; padding: 16px 22px; box-sizing: border-box; overflow: auto; }
+.ss-page.open { overflow: hidden; }
+.ss-head h2 { margin: 0 0 4px; font-size: 17px; }
+.ss-head { margin-bottom: 8px; }
+.ss-row { display: grid; grid-template-columns: 18px 96px minmax(120px, 2fr) minmax(70px, 130px) minmax(160px, 3fr); gap: 10px; align-items: baseline; width: 100%; text-align: left; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: inherit; font: inherit; cursor: pointer; }
+.ss-row:hover, .ss-row.sel { border-color: var(--accent); }
+.ss-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ss-row.ro { cursor: default; opacity: 0.8; }
+.ss-row.ro:hover { border-color: var(--line); }
+.ss-row .k { font-weight: 600; white-space: nowrap; }
+.ss-row .t, .ss-row .w { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-row .st { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ss-row .w { color: var(--dim); }
+.ss-row .w b { color: var(--text); font-weight: 600; }
+.ss-row[data-state="needs-you"] { border-left: 3px solid var(--yellow); }
+.ss-co { padding: 8px 10px; }
+.ss-none { padding: 14px 10px; }
+.ss-bar { display: flex; gap: 10px; align-items: center; min-height: 34px; }
+.ss-bar .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ss-meta { color: var(--dim); }
+.ss-meta b { color: var(--text); }
+.ss-hint { font-size: 12px; }
+.ss-note { padding: 4px 0; }
+.ss-slot { flex: 1; min-height: 160px; border-radius: 6px; background: #0b0d10; }
+.ss-off { max-width: 760px; padding: 6px 0; }
+.ss-off h4 { margin: 14px 0 6px; }
+.ss-steps { margin: 0 0 10px; padding-left: 22px; }
+.navtab[data-n]:not([data-n=""])::after { content: attr(data-n); margin-left: 6px; padding: 0 6px; border-radius: 9px; background: var(--yellow); color: #111; font-size: 11px; font-weight: 700; }

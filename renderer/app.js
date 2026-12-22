@@ -11,7 +11,7 @@ const state = {
   ticket: null, hit: null, tab: 'overview', detail: null, detailSig: '', kind: 'all',
   open: new Set(), lazy: {}, lists: {}, viewer: null, showWorking: false, stepInfo: {}, stepsCache: new Map(), onboarded: false,
 };
-const TABS = ['overview', 'scenarios', 'evidence', 'bugs', 'docs', 'posts', 'assistant', 'activity'];
+const TABS = ['overview', 'scenarios', 'evidence', 'bugs', 'docs', 'posts', 'activity'];
 
 // ---------- formatting ----------
 function ago(iso) {
@@ -578,9 +578,9 @@ function drawDetail() {
   const d = state.detail;
   const tk = state.model.tickets[state.ticket];
   if (d?.projectOnly) {
-    // a ticket a project tested that has no folders on the board: only its assistant and its runs
-    if (!['assistant', 'activity'].includes(state.tab)) state.tab = 'assistant';
-    const only = ['assistant', 'activity'];
+    // a ticket a project tested that has no folders on the board: only its runs
+    state.tab = 'activity';
+    const only = ['activity'];
     el.innerHTML = `<div class="d-head">
       <div class="d-top"><span class="d-key">${keyLink(d.key, 'span')}</span><span id="d-runctl">${(state.runCtlHtml = runCtlHtml())}</span><span class="dim">${esc(d.project ?? '')}</span>
         <button class="x" data-act="close">esc ✕</button></div>
@@ -589,7 +589,7 @@ function drawDetail() {
       <div id="d-verdict">${(state.verdictHtml = verdictHtml())}</div>
       <div class="tabs">${only.map((t) => `<button class="${state.tab === t ? 'on' : ''}" data-tab="${t}"><span class="faint">${TABS.indexOf(t) + 1}</span> ${t}</button>`).join('')}</div>
     </div>
-    <div class="d-body" data-tab="${state.tab}">${state.tab === 'assistant' ? tabAssistant() : tabActivity()}</div>`;
+    <div class="d-body" data-tab="${state.tab}">${tabActivity()}</div>`;
     return;
   }
   if (!d || !tk) { el.innerHTML = `<div class="d-head"><div class="d-top"><span class="d-key">${esc(state.ticket)}</span><button class="x" data-act="close">esc ✕</button></div><div class="d-title dim">reading files…</div></div>`; return; }
@@ -601,7 +601,7 @@ function drawDetail() {
     scenarios: d.scenarios.length, evidence: scopedFiles(d).filter((f) => !f.working && (f.kind === 'image' || f.kind === 'video')).length,
     bugs: Math.max(d.bugs.filter((b) => b.verdict === 'bug' || b.verdict === 'real-in-source').length, d.reworks.length), docs: docs.ticket.length + docs.reports.length, posts: d.writes.length,
   };
-  const content = { overview: tabOverview, scenarios: tabScenarios, evidence: tabEvidence, bugs: tabBugs, docs: tabDocs, posts: tabPosts, assistant: tabAssistant, activity: tabActivity }[state.tab](d);
+  const content = { overview: tabOverview, scenarios: tabScenarios, evidence: tabEvidence, bugs: tabBugs, docs: tabDocs, posts: tabPosts, activity: tabActivity }[state.tab](d);
   const focus = focusSub(d);
   if (focus) {
     const ft = focus.tk;
@@ -660,7 +660,7 @@ async function refreshRunCtl(key = state.ticket) {
   state.verdictHtml = vh;
   const ask = askHtml(); const askEl = $('#d-ask');
   // never redraw under the person typing an answer
-  if (askEl && ask !== state.askHtml && !document.activeElement?.matches?.('#d-ask .ask-text')) askEl.innerHTML = ask;
+  if (askEl && ask !== state.askHtml) askEl.innerHTML = ask;
   state.askHtml = ask;
   // replace the buttons only when they change: a run sends many events, and swapping a button between mousedown and
   // mouseup swallows the click
@@ -668,44 +668,12 @@ async function refreshRunCtl(key = state.ticket) {
   if (el && html !== state.runCtlHtml) el.innerHTML = html;
   state.runCtlHtml = html;
 }
-// What the ticket's run is waiting on (a question or a permission), on the ticket itself, answerable here: the same
-// requests the Projects view shows, so a question is never only reachable from one view.
+// What the ticket's run is waiting on, on the ticket itself: the session's own words and the way to its terminal,
+// where the answer is given (the same as the Projects view shows).
 function askHtml() {
-  const c = state.runCtl; const reqs = c && c.key === state.ticket ? c.active?.requests ?? [] : [];
-  if (!reqs.length) return '';
-  const pick = state.askPicks ?? {};
-  const one = (r) => {
-    const a = (act, extra = '') => `data-act="${act}" data-pid="${esc(c.pid)}" data-id="${esc(r.id)}" ${extra}`;
-    if (r.kind === 'permission') return `<div class="q"><b>May it do this?</b> <span class="faint">${esc(r.tool ?? '')}</span> ${esc(r.text ?? '')}</div>
-      <div class="frow2"><button class="btn primary" ${a('ask-allow')}>allow</button><button class="btn" ${a('ask-deny')}>don't allow</button></div>`;
-    return (r.questions ?? []).map((x, qi) => `<div class="q">${pick[r.id]?.[x.question] != null ? '<span class="g pass">✓</span> ' : ''}${esc(x.question)}</div><div class="frow2">${(x.options ?? []).map((o) => {
-      const on = pick[r.id]?.[x.question] === o.label;
-      return `<button class="btn ${on ? 'primary' : ''}" ${a('ask-choose', `data-q="${qi}" data-label="${esc(o.label)}"`)} title="${esc(o.description ?? '')}">${esc(o.label)}</button>`;
-    }).join('')}<input class="ask-text" data-ask-text="${esc(r.id)}:${qi}" value="${esc(state.askDrafts?.[`${r.id}:${qi}`] ?? '')}" placeholder="or type your answer"><button class="btn" ${a('ask-text', `data-q="${qi}"`)}>answer</button></div>`).join('');
-  };
-  const many = reqs.reduce((n, r) => n + (r.kind === 'permission' ? 1 : (r.questions ?? []).length), 0);
-  const got = reqs.reduce((n, r) => n + Object.keys(pick[r.id] ?? {}).length, 0);
-  return `<div class="s-req ask"><b>⚠ The run needs you</b>${many > 1 ? ` <span class="faint">· ${got} of ${many} answered; it continues once all are answered</span>` : ''}${reqs.map(one).join('')}${state.askNote ? `<div class="g fail">${esc(state.askNote)}</div>` : ''}</div>`;
-}
-async function askAnswer(el) {
-  const c = state.runCtl; if (!c) return;
-  const { act, pid, id } = el.dataset;
-  const S = window.lab.studio;
-  const req = (c.active?.requests ?? []).find((x) => x.id === id); if (!req) return;
-  let r;
-  if (act === 'ask-allow' || act === 'ask-deny') r = await S.answer(pid, id, { allow: act === 'ask-allow' });
-  else {
-    const qi = Number(el.dataset.q); const q = req.questions[qi];
-    const value = act === 'ask-choose' ? el.dataset.label : $(`[data-ask-text="${id}:${qi}"]`)?.value.trim();
-    if (!value) return;
-    state.askPicks = { ...(state.askPicks ?? {}), [id]: { ...(state.askPicks?.[id] ?? {}), [q.question]: value } };
-    const answers = { ...Object.fromEntries(req.questions.map((x, i) => [x.question, String(state.askDrafts?.[`${id}:${i}`] ?? '').trim()]).filter(([, v]) => v)), ...state.askPicks[id] };
-    if (Object.keys(answers).length < req.questions.length) { const h = askHtml(); state.askHtml = h; const e = $('#d-ask'); if (e) e.innerHTML = h; return; }
-    r = await S.answer(pid, id, answers);
-  }
-  state.askNote = r && r.ok === false ? r.error ?? 'That did not work.' : null;
-  if (!state.askNote && state.askPicks) delete state.askPicks[id];
-  await refreshRunCtl();
+  const c = state.runCtl; const w = c && c.key === state.ticket ? c.active?.waiting : null;
+  if (!w) return '';
+  return `<div class="s-req ask"><b>⚠ The run needs you</b><div class="q">${esc(w)}</div><div class="frow2"><button class="btn primary" data-act="open-session" data-pid="${esc(c.pid)}" data-key="${esc(c.key)}">Open its session</button><span class="dim">You answer in the session's own terminal.</span></div></div>`;
 }
 // The run's verdict on the ticket page: the draft waiting for approval (verdict, summary, what would be posted), or the
 // verdict that was posted. Approving and editing stay in the Projects view, one click away.
@@ -718,12 +686,12 @@ function verdictHtml() {
   const waiting = t?.state === 'awaiting-approval' ? d : null; const openPosted = open.replace('review, edit and post →', 'open in Projects →');
   if (waiting?.by === 'assistant') {
     const n = d.defects?.length ?? 0;
-    return `<div class="s-draft verdict" data-by="assistant"><b>BUGS PROPOSED BY THE ASSISTANT</b> <span>${n} bug ${n === 1 ? 'ticket' : 'tickets'}: ${(d.defects ?? []).map((x) => esc(x.summary)).join(' · ')}</span>
+    return `<div class="s-draft verdict" data-by="assistant"><b>BUGS PROPOSED BY THE COORDINATOR</b> <span>${n} bug ${n === 1 ? 'ticket' : 'tickets'}: ${(d.defects ?? []).map((x) => esc(x.summary)).join(' · ')}</span>
       <div class="dim" style="margin-top:6px">Ready to post: nothing is posted yet. On approval Test Lab files ${n === 1 ? 'it' : 'each'} as ${esc(d.defects?.[0]?.type ?? 'an issue')}${d.defects?.[0]?.parent ? ` under ${esc(c.key)}` : ` linked to ${esc(c.key)}`}.</div><div class="frow2">${open}</div></div>`;
   }
   if (waiting) {
     const proposed = (d.defects ?? []).filter((x) => x.by === 'assistant').length;
-    const parts = [d.text != null ? 'a comment' : null, (() => { const n = d.defects?.length ? d.defects.length : (d.bugs ?? []).length; return n ? `${n} ${n === 1 ? 'bug' : 'bugs'}${proposed ? ` (${proposed} proposed by the assistant)` : ''}` : null; })(), d.attachments?.length ? `${d.attachments.length} attachments` : null, d.move ? `a move to ${d.move.to ?? d.move}` : null].filter(Boolean);
+    const parts = [d.text != null ? 'a comment' : null, (() => { const n = d.defects?.length ? d.defects.length : (d.bugs ?? []).length; return n ? `${n} ${n === 1 ? 'bug' : 'bugs'}${proposed ? ` (${proposed} proposed by the coordinator)` : ''}` : null; })(), d.attachments?.length ? `${d.attachments.length} attachments` : null, d.move ? `a move to ${d.move.to ?? d.move}` : null].filter(Boolean);
     const comment = d.text ? `<details class="v-comment"><summary class="dim">the comment it would post</summary><div class="md">${window.DOMPurify.sanitize(window.marked.parse(d.text), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></details>` : '';
     return `<div class="s-draft verdict"><b>VERDICT</b> ${glyph(d.verdict)} <span>${esc(d.summary ?? '')}</span>
       <div class="dim" style="margin-top:6px">Ready to post: nothing is posted yet.${parts.length ? ` On approval Test Lab posts ${parts.join(', ')}.` : ''}</div>${comment}<div class="frow2">${open}</div></div>`;
@@ -752,7 +720,7 @@ window.lab.studio.onChanged(() => { clearTimeout(runCtlTimer); if (state.ticket)
 // at the top; the loop's own questions still open in the console.
 async function openWaiting() {
   const h = await window.lab.loopStatus();
-  if (h?.status === 'needs-you' && h.product?.key) { await openTicket(h.product.key); await refreshRunCtl(h.product.key); return; }
+  if (h?.status === 'needs-you' && h.product?.key) { await openSessionOf(h.product.pid, h.product.key, h.product.runId ?? null); return; } // a waiting tester: its own terminal
   openChat();
 }
 async function openTicket(key, hit = null) {
@@ -770,7 +738,7 @@ async function loadDetail(force = false) {
   if (!force && sig === state.detailSig && state.detail) return;
   let d = await window.lab.ticket(key);
   if (!d && !state.model.tickets[key]) {
-    // not on the board: a project's ticket still opens, with its assistant and activity
+    // not on the board: a project's ticket still opens, with its activity
     const c = await window.lab.ticketContext(key);
     if (c?.ok && c.reach?.pid) { tk.ctx.set(key, c); d = { key, projectOnly: true, project: c.reach.project, summary: c.reach.summary ?? '' }; }
   }
@@ -866,13 +834,14 @@ document.addEventListener('click', (e) => {
     else if (act === 'steps') { const box = el.closest('.stepsbox'); if (box) loadSteps(box); }
     else if (act === 'settings') { if (sheet.mode) closeSheet(); else openSettings(); }
     else if (act === 'loop') showLoop();
+    else if (act === 'sessions') showSessions();
     else if (act === 'help') toggleHelp();
     else if (act === 'needs') openNeeds();
     else if (act === 'coord-ok') openCoordinatorAsk();
     else if (act === 'studio') { studio.view = 'tickets'; studio.foreign = null; openStudio(); }
     else if (act === 'console' || act === 'health') { if (chat.open) closeChat(); else openChat(); }
     else if (act === 'open-project') { if (typeof openProjectTicket === 'function') openProjectTicket(el.dataset.pid, el.dataset.key); }
-    else if (act === 'ask-allow' || act === 'ask-deny' || act === 'ask-choose' || act === 'ask-text') askAnswer(el);
+    else if (act === 'open-session') openSessionOf(el.dataset.pid, el.dataset.key);
     else if (act === 'unrouted') { state.showUnrouted = !state.showUnrouted; renderMain(); }
     else if (act === 'expand') { state.expanded.add(el.dataset.key); if (at('#detail')) renderDetail(); else if (at('#studio')) renderStudio(); else renderMain(); }
     return;
@@ -928,7 +897,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === ',') openSettings();
   else if (e.key === 'p') openStudio();
   else if (e.key === 'c') { e.preventDefault(); openChat(); }
-  else if (state.ticket && /^[1-8]$/.test(e.key) && (!state.detail?.projectOnly || Number(e.key) > 6)) { state.tab = TABS[Number(e.key) - 1]; renderDetail(); onTicketTab(); }
+  else if (state.ticket && /^[1-7]$/.test(e.key) && (!state.detail?.projectOnly || Number(e.key) === 7)) { state.tab = TABS[Number(e.key) - 1]; renderDetail(); onTicketTab(); }
 });
 
 async function load() {
@@ -953,4 +922,3 @@ window.lab.onOpenOnboarding(() => { if (studio.data?.legacySetup) openOnboarding
 setInterval(() => { if (state.model) renderLoop(); }, 30_000);
 load();
 // a typed answer on the board's question panel is kept across redraws
-document.addEventListener('input', (e) => { const k = e.target?.dataset?.askText; if (k) state.askDrafts = { ...(state.askDrafts ?? {}), [k]: e.target.value }; });

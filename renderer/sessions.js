@@ -1,0 +1,198 @@
+/* The Sessions view: every Claude Code session Test Lab started for a ticket, and the QA coordinator. Each ticket's
+   run is a session of its own; opening one shows where it is and gives its own terminal, the same way the
+   coordinator's console does. What is typed there goes to that session as you. A session that has stopped shows what
+   it did last, and one button brings it back. */
+'use strict';
+
+const ss = { list: [], open: null, sel: 0, note: null, busy: null, last: null, lastFor: null, loaded: false, timer: null, placed: false };
+const SS_STATE = {
+  working: ['●', 'run', 'working'],
+  'needs-you': ['◐', 'warn', 'needs you'],
+  open: ['●', 'run', 'open to talk to'],
+  finished: ['✓', 'pass', 'finished'],
+  stopped: ['○', 'idle', 'stopped'],
+  failed: ['✗', 'fail', "didn't finish"],
+};
+const ssOrder = { 'needs-you': 0, working: 1, open: 1, failed: 2, stopped: 3, finished: 3 };
+const ssSorted = () => [...ss.list].sort((a, b) => (ssOrder[a.state] ?? 9) - (ssOrder[b.state] ?? 9) || String(b.startedAt).localeCompare(String(a.startedAt)));
+const ssOf = (id) => ss.list.find((x) => x.id === id) ?? null;
+const ssLong = (from, to = null) => { const m = ((to ? Date.parse(to) : Date.now()) - Date.parse(from)) / 60e3; return !from || Number.isNaN(m) ? '' : m < 1 ? 'under a minute' : m < 90 ? `${Math.round(m)} min` : `${(m / 60).toFixed(1)} h`; };
+const ssCost = (s) => (s.cost > 0 ? ` · about $${Number(s.cost).toFixed(2)} (estimated)` : '');
+
+// A session's terminal: `claude attach` in the main process, drawn here. One at a time (the open session's).
+// Claude Code repaints its whole screen when the terminal's size changes, so after attaching (and after a resize has
+// settled) the size is sent one column narrow and then as it is: the session redraws at the width shown here.
+const sterm = { term: null, fit: null, key: null, attached: false, sent: null, timer: null, back: null, drew: null };
+function stermSize({ repaint = false, wait = 180 } = {}) {
+  clearTimeout(sterm.timer);
+  sterm.timer = setTimeout(() => {
+    if (!sterm.attached || !sterm.term) return;
+    const cols = sterm.term.cols; const rows = sterm.term.rows; const key = sterm.key;
+    if (!repaint && sterm.sent && sterm.sent.cols === cols && sterm.sent.rows === rows) return;
+    sterm.sent = { cols, rows };
+    window.lab.sessions.resize(key, { cols: Math.max(40, cols - 1), rows });
+    clearTimeout(sterm.back);
+    const back = () => { clearTimeout(sterm.back); sterm.drew = null; if (sterm.attached && sterm.key === key) window.lab.sessions.resize(key, { cols, rows }); };
+    sterm.drew = () => setTimeout(back, 30); sterm.back = setTimeout(back, 1000);
+  }, wait);
+}
+function stermEnsure() {
+  if (sterm.term) return;
+  const host = $('#session-console');
+  sterm.term = new window.Terminal({ fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace', fontSize: 12.5, cursorBlink: true, scrollback: 5000, allowProposedApi: false, theme: { background: '#0b0d10', foreground: '#cdd5de' } });
+  sterm.fit = new window.FitAddon.FitAddon(); sterm.term.loadAddon(sterm.fit);
+  sterm.term.open(host.querySelector('.term-in'));
+  sterm.term.onData((d) => { if (sterm.attached) window.lab.sessions.input(sterm.key, d); });
+  sterm.term.onResize(() => stermSize());
+  window.lab.sessions.onData((m) => { if (m.key === sterm.key) { sterm.term.write(m.data); sterm.drew?.(); } });
+  window.lab.sessions.onExit((key) => { if (key === sterm.key) { sterm.attached = false; ss.note = 'The terminal closed. The session itself is not stopped by that.'; refreshSessions(); } });
+  new ResizeObserver(() => { if (!host.hidden) { try { sterm.fit.fit(); } catch { /* not laid out yet */ } } }).observe(host);
+}
+async function stermDetach() { if (sterm.key) { const k = sterm.key; sterm.key = null; sterm.attached = false; await window.lab.sessions.close(k); } }
+async function stermAttach(key) {
+  stermEnsure();
+  if (sterm.key === key && sterm.attached) return { ok: true };
+  if (sterm.opening === key) return { ok: true }; sterm.opening = key;
+  await stermDetach();
+  sterm.key = key; sterm.term.reset(); try { sterm.fit.fit(); } catch { /* not laid out */ }
+  const r = await window.lab.sessions.open(key, { cols: sterm.term.cols, rows: sterm.term.rows });
+  sterm.opening = null;
+  if (sterm.key !== key) return r; // another session was opened meanwhile
+  sterm.attached = !!r.ok; sterm.secrets = !!r.secrets;
+  if (r.ok) { sterm.sent = null; setTimeout(() => stermSize({ repaint: true }), 400); sterm.term.focus(); } else sterm.key = null;
+  return r;
+}
+// the terminal is one element kept outside the page's own HTML (which is redrawn often): it is laid over its slot
+function placeSessionTerm() {
+  const host = $('#session-console'); if (!host) return;
+  const slot = $('#studio .ss-slot');
+  const show = !!slot && studio.open && studio.view === 'sessions' && !!ss.open && sterm.attached && sterm.key === ss.open;
+  host.hidden = !show; if (!show) return;
+  const r = slot.getBoundingClientRect();
+  Object.assign(host.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+  try { sterm.fit.fit(); } catch { /* not laid out yet */ }
+}
+window.addEventListener('resize', () => placeSessionTerm());
+
+async function refreshSessions() {
+  const r = await window.lab.sessions.list();
+  if (r?.ok) { ss.list = r.sessions; ss.loaded = true; }
+  const cur = ss.open ? ssOf(ss.open) : null;
+  // the open session ended (its verdict was read, or it was stopped): its terminal goes, what it did last is shown
+  if (ss.open && sterm.key === ss.open && (!cur || !cur.live)) await stermDetach();
+  // and one that is live gets its terminal, also when it came back to life while it was open here
+  if (cur?.live && studio.view === 'sessions' && sterm.key !== cur.id) { const a = await stermAttach(cur.id); ss.note = a.ok ? null : a.error; }
+  if (cur && !cur.live && ss.lastFor !== cur.id) loadLast(cur);
+  if (studio.open && studio.view === 'sessions') { renderStudio(); placeSessionTerm(); }
+  if (typeof renderSwitcher === 'function') renderSwitcher();
+}
+// what a stopped session did last, in plain steps, from its run's record
+async function loadLast(s) {
+  ss.lastFor = s.id; ss.last = null;
+  const r = await window.lab.studio.events(s.pid, s.runId);
+  if (ss.lastFor !== s.id) return;
+  ss.last = r?.ok ? plainSteps(r.events, { state: s.state === 'finished' ? 'awaiting-approval' : s.ticketState }).slice(-8) : [];
+  if (studio.open && studio.view === 'sessions') renderStudio();
+}
+function showSessions(openId = null) {
+  if (state.viewer) { state.viewer = null; showViewer(); }
+  studio.open = true; studio.view = 'sessions'; studio.foreign = null; studio.builder = null;
+  ss.open = openId; ss.note = null; ss.lastFor = null; ss.last = null;
+  renderStudio(); renderSwitcher();
+  if (!studio.data) loadStudio().then(() => { if (studio.view === 'sessions') { renderStudio(); renderSwitcher(); } });
+  refreshSessions();
+  clearInterval(ss.timer); ss.timer = setInterval(() => { if (studio.open && studio.view === 'sessions') refreshSessions(); else leaveSessions(); }, 4000);
+}
+function leaveSessions() { clearInterval(ss.timer); ss.timer = null; stermDetach(); placeSessionTerm(); }
+// from a ticket page or a notification: the session of that run (or the ticket's latest one)
+async function openSessionOf(pid, key, runId = null) {
+  showSessions(); await refreshSessions();
+  const s = (runId ? ss.list.find((x) => x.pid === pid && x.runId === runId) : null) ?? ssSorted().find((x) => x.pid === pid && x.key === key) ?? null;
+  if (s) { ss.open = s.id; ss.note = null; await refreshSessions(); }
+}
+
+function ssRowHtml(s, i) {
+  const [g, cls, word] = SS_STATE[s.state] ?? SS_STATE.stopped;
+  const what = s.state === 'needs-you' ? esc(s.waiting ?? 'It needs your answer.') : s.state === 'finished' ? `verdict: ${esc(s.verdict ?? '?')}` : s.state === 'open' ? 'reopened by you; it waits for your message' : s.state === 'working' ? `for ${esc(ssLong(s.startedAt))}` : s.endedAt ? `${esc(agoShort(s.endedAt))}` : '';
+  return `<button class="ss-row${i === ss.sel ? ' sel' : ''}" data-s="session-open" data-key="${esc(s.id)}" data-state="${esc(s.state)}"><span class="g ${cls}" aria-hidden="true">${g}</span><span class="k">${esc(s.key)}</span><span class="t">${esc(s.summary)}</span><span class="st">${esc(s.stage)}</span><span class="w"><b>${esc(word)}</b>${what ? ` · ${what}` : ''}</span></button>`;
+}
+function ssCoordinatorHtml() {
+  const h = typeof chat !== 'undefined' ? chat.health : null; const co = h?.coordinator;
+  if (!co) return '<div class="ss-co dim">No QA coordinator is running. <a data-act="console">Open the coordinator panel</a> to start one.</div>';
+  const word = h.status === 'needs-you' ? 'needs you' : h.status === 'working' ? 'working' : h.status === 'idle' ? 'idle' : (h.label ?? h.status ?? '');
+  return `<button class="ss-row co" data-act="console"><span class="g ${h.status === 'needs-you' ? 'warn' : h.status === 'working' ? 'run' : 'idle'}" aria-hidden="true">${h.status === 'needs-you' ? '◐' : '●'}</span><span class="k">Coordinator</span><span class="t">${esc(co.name ?? 'QA coordinator')}</span><span class="st">${h.attached ? 'started by you' : 'started by Test Lab'}</span><span class="w"><b>${esc(word)}</b> · opens in the coordinator panel</span></button>`;
+}
+function ssListHtml() {
+  const rows = ssSorted();
+  // tickets a coordinator you attached is testing inside its own session: there is no session of their own to open
+  const inside = (typeof chat !== 'undefined' && chat.health?.attached ? (state.model?.items ?? []).filter((i) => i.status === 'active' && i.ticket) : []);
+  return `<div class="ss-page"><div class="ss-head"><h2>Sessions</h2><div class="dim">Each ticket is tested in a Claude Code session of its own. Open one to see where it is and to talk to it. <span class="faint">j / k to move, Enter to open.</span></div></div>
+    ${ssCoordinatorHtml()}
+    ${rows.length ? rows.map(ssRowHtml).join('') : `<div class="dim ss-none">${ss.loaded ? 'No ticket has been tested in a session yet. Run a ticket from Projects, or switch auto pick-up on.' : 'Loading…'}</div>`}
+    ${inside.map((i) => `<div class="ss-row ro"><span class="g run" aria-hidden="true">●</span><span class="k">${esc(i.ticket)}</span><span class="t">${esc(i.title ?? '')}</span><span class="st"></span><span class="w">inside ${esc(chat.health.coordinator?.name ?? 'the coordinator')}: talk to it in the coordinator panel</span></div>`).join('')}</div>`;
+}
+function ssDetailHtml(s) {
+  const [g, cls, word] = SS_STATE[s.state] ?? SS_STATE.stopped;
+  const busy = ss.busy === s.id;
+  const cont = s.continues === 'run'
+    ? ['Continue the run', 'Starts this session again in Claude Code. It goes on where it stopped and writes its verdict for the ticket.']
+    : ['Continue to talk to it', 'Starts this session again in Claude Code, with its whole conversation. It waits for your message; the ticket\'s draft stays as it is unless you ask it for a new verdict.'];
+  const head = `<div class="ss-bar"><button class="btn" data-s="sessions-back" title="Back to all sessions">← sessions</button>
+      <span class="who"><b>${esc(s.key)}</b> ${esc(s.summary)}</span><span class="grow"></span>
+      ${s.live ? `<button class="btn danger" data-s="session-stop" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''}>Stop</button>` : `<button class="btn primary" data-s="session-continue" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''} title="${esc(cont[1])}">${busy ? 'starting…' : cont[0]}</button>`}
+      <button class="btn" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Open ticket</button></div>
+    <div class="ss-meta"><span class="g ${cls}" aria-hidden="true">${g}</span> <b data-ss-state="${esc(s.state)}">${esc(word)}</b>${s.state === 'needs-you' && s.waiting ? ` · ${esc(s.waiting)}` : ''} · ${esc(s.stage)} · started ${esc(agoShort(s.startedAt))}${s.verdict ? ` · verdict: ${esc(s.verdict)}` : ''}${ssCost(s)}${s.project ? ` · ${esc(s.project)}` : ''}</div>`;
+  if (s.live) {
+    return `<div class="ss-page open">${head}
+      ${sterm.secrets ? '<div class="ss-hint">Terminal output is live; secrets a command prints may show here.</div>' : ''}
+      <div class="ss-hint faint">What you type goes to this session as you. Esc belongs to the session while the terminal has the keyboard; use ← sessions to go back.</div>
+      ${ss.note ? `<div class="g fail ss-note">${esc(ss.note)}</div>` : ''}<div class="ss-slot" aria-label="The session's terminal"></div></div>`;
+  }
+  const steps = ss.lastFor === s.id && ss.last ? ss.last : null;
+  return `<div class="ss-page open">${head}
+    ${ss.note ? `<div class="g fail ss-note">${esc(ss.note)}</div>` : ''}
+    <div class="ss-off"><p>This session is not running${s.state === 'finished' ? ': its verdict was read and Test Lab stopped it' : ''}. Its conversation is kept.</p>
+      <p class="dim">${esc(cont[1])} While it works it uses your Claude plan or API key.</p>
+      <h4>What it did last</h4>${steps == null ? '<div class="dim">Loading…</div>' : steps.length ? `<ol class="ss-steps">${steps.map((x) => `<li>${esc(x.label)}${x.count > 1 ? ` <span class="faint">×${x.count}</span>` : ''}</li>`).join('')}</ol>` : '<div class="dim">Nothing was recorded for this run.</div>'}
+      <div class="dim">The full record is on the ticket: <a data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">open ${esc(s.key)}</a>, Activity tab.</div></div></div>`;
+}
+function sessionsPageHtml() {
+  const s = ss.open ? ssOf(ss.open) : null;
+  if (ss.open && !s && ss.loaded) { ss.open = null; }
+  return s ? ssDetailHtml(s) : ssListHtml();
+}
+
+async function sessionsClick(btn) {
+  const a = btn.dataset.s; const key = btn.dataset.key;
+  if (a === 'session-open') { ss.open = key; ss.note = null; ss.sel = Math.max(0, ssSorted().findIndex((x) => x.id === key)); await refreshSessions(); return true; }
+  if (a === 'sessions-back') { ss.open = null; ss.note = null; await stermDetach(); renderStudio(); placeSessionTerm(); return true; }
+  if (a === 'session-stop') {
+    const s = ssOf(key); if (!s) return true;
+    const what = s.talk ? 'The session stops where it is. Its conversation is kept, and the ticket\'s draft stays as it is.' : 'The session stops where it is and its conversation is kept. The ticket\'s run ends; if it has not written its verdict, the ticket shows "stopped" and can be run again.';
+    if (await confirmDialog(`<h3>Stop the session of ${esc(s.key)}?</h3><div class="dim">${what}</div>`, [['no', 'Keep it running'], ['yes', 'Stop', 'danger']]) !== 'yes') return true;
+    ss.busy = key; renderStudio(); const r = await window.lab.sessions.stop(key); ss.busy = null; ss.note = r.ok ? null : `Not stopped: ${r.error}`; await refreshSessions(); return true;
+  }
+  if (a === 'session-continue') {
+    ss.busy = key; ss.note = null; renderStudio();
+    const r = await window.lab.sessions.continue(key); ss.busy = null; ss.note = r.ok ? null : `Not continued: ${r.error}`;
+    // a continued run is a new run of the ticket: the same session, listed under its new run
+    await refreshSessions();
+    if (r.ok && !ssOf(key)?.live) { const s0 = ssOf(key); const now = s0 ? ss.list.find((x) => x.pid === s0.pid && x.key === s0.key && x.live) : null; if (now) { ss.open = now.id; await refreshSessions(); } }
+    return true;
+  }
+  return false;
+}
+// j / k and Enter in the list; Esc back from a session (when the terminal does not have the keyboard)
+function sessionsKey(e) {
+  if (!studio.open || studio.view !== 'sessions' || e.metaKey || e.ctrlKey || e.altKey) return false;
+  if (e.target?.closest?.('#session-console')) return false;
+  const rows = ssSorted();
+  if (ss.open) { if (e.key === 'Escape') { sessionsClick({ dataset: { s: 'sessions-back' } }); return true; } return false; }
+  if (e.key === 'j' || e.key === 'ArrowDown') { ss.sel = Math.min(rows.length - 1, ss.sel + 1); renderStudio(); return true; }
+  if (e.key === 'k' || e.key === 'ArrowUp') { ss.sel = Math.max(0, ss.sel - 1); renderStudio(); return true; }
+  if (e.key === 'Enter' && rows[ss.sel] && !e.target?.closest?.('button, a, input, select, textarea')) { sessionsClick({ dataset: { s: 'session-open', key: rows[ss.sel].id } }); return true; }
+  return false;
+}
+// the list is kept current wherever the person is: the Sessions tab in the header counts the ones waiting for them
+window.lab.studio.onChanged(({ event } = {}) => { if (event) return; clearTimeout(ss.soon); ss.soon = setTimeout(refreshSessions, 250); });
+setTimeout(refreshSessions, 800);

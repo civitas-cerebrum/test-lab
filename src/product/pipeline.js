@@ -1,5 +1,5 @@
 // The loop the product owns. It polls Jira for every stage the team set up (the main test stage and any others: test
-// planning, pre-merge, confirming fixes, sign-off), runs one ticket at a time through the engine, and holds what the
+// planning, pre-merge, confirming fixes, sign-off), runs one ticket at a time, each in a Claude Code background session of its own, and holds what the
 // run wants to send behind one approval: the comment, the defects filed the team's way, the attachments, the status
 // move and a pull-request comment are fingerprinted together, so what is posted is exactly what the person saw. Only
 // this file writes to Jira or GitHub, and it checks every write against what the team said it may do.
@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { NEED_DELAY_MS } = require('../notify');
+const S = require('./sessions');
 const { tokenName, allStages, stageJql } = require('./projects');
 const { plainSteps } = require('../../renderer/activity.js');
 const { buildOf } = require('../../renderer/build-text.js');
@@ -15,6 +16,7 @@ const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex').s
 const now = () => new Date().toISOString();
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
 const VERDICTS = ['pass', 'fail', 'blocked'];
+const API_KEY_CAP_USD = 100;
 const IN_HAND = ['running', 'needs-you', 'posting', 'awaiting-approval'];
 
 // What each kind of stage asks of the run.
@@ -200,7 +202,7 @@ const realish = (p) => { let at = path.resolve(p); const rest = []; for (;;) { c
 const inside = (child, parent) => { const r = path.relative(parent, child); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
 
 // heldElsewhere(key): why another worker (the QA coordinator) holds the ticket, or null. A held ticket is not started.
-function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () => null, onChange, notify = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null }) {
+function createPipeline({ dir, projects, vault, sessions, pluginDir = () => null, timing = {}, jiraFor, githubFor = () => null, onChange, notify = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null }) {
   // Every secret a run of this project can see. Anything the agent prints is masked with these before it is stored,
   // shown or drafted; what it already sent to Claude cannot be taken back, which is why the brief asks it not to print them.
   const secretsOf = (project) => [vault.get('claude:api-key'), vault.get(tokenName(project.jira.site, project.jira.email)), vault.get('github:token'),
@@ -209,7 +211,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     .sort((a, b) => b.length - a.length);
   const masker = (secrets) => (text) => (typeof text !== 'string' || !secrets.length ? text : secrets.reduce((t, s) => t.split(s).join('••••••'), text));
   const maskDeep = (mask, v) => (typeof v === 'string' ? mask(v) : Array.isArray(v) ? v.map((x) => maskDeep(mask, x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, maskDeep(mask, x)])) : v);
-  const live = new Map(); // project id -> { key, runId, handle, requests: Map }
+  const live = new Map(); // project id -> the slot of its one run: { pid, key, runId, job, sessionId, sdir, outFile, reader, waiting, … }
+  const talks = new Map(); // `${pid}:${sessionId}` -> the slot of a finished session reopened to talk to
   const file = (pid) => path.join(dir, pid, 'state.json');
   const load = (pid) => { try { const j = JSON.parse(fs.readFileSync(file(pid), 'utf8')); return { on: !!j.on, lastPoll: j.lastPoll ?? null, lastError: j.lastError ?? null, tickets: j.tickets ?? {} }; } catch { return { on: false, lastPoll: null, lastError: null, tickets: {} }; } };
   const save = (pid, st) => { fs.mkdirSync(path.dirname(file(pid)), { recursive: true }); const tmp = `${file(pid)}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(st, null, 1)); fs.renameSync(tmp, file(pid)); onChange(pid); };
@@ -217,13 +220,195 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   const eventsFile = (pid, runId) => path.join(dir, pid, 'runs', `${runId}.jsonl`);
   const stageOf = (project, id) => allStages(project).find((s) => s.id === id) ?? allStages(project)[0];
 
-  // a run that was in flight when the app closed did not finish; this start says so, once per run (it is marked now,
-  // so the next start does not tell again)
+  // ── a run is a Claude Code background session (src/product/sessions.js) ──
+  // Test Lab starts it, looks at it every few seconds (Claude Code's own list of sessions, the verdict file, the
+  // session's transcript) and stops it when its verdict is read. The person talks to it in its terminal; nothing here
+  // answers for them. Only sessions recorded on this project's own runs are ever stopped or continued.
+  const T = { pollMs: 5000, stallMs: 10 * 60e3, maxWorkMs: 3 * 3600e3, talkIdleMs: 30 * 60e3, needDelayMs: NEED_DELAY_MS, goneTries: 40, goneEveryMs: 500, secretsGraceMs: 20e3, ...timing };
+  const money = (n) => `$${Number(n).toFixed(2)}`;
+  const span = (ms) => (ms >= 3600e3 ? `${Math.round(ms / 360e3) / 10} hours` : ms >= 60e3 ? `${Math.round(ms / 60e3)} minutes` : `${Math.round(ms / 1000)} seconds`);
+  const validVerdict = (f) => { try { const v = JSON.parse(fs.readFileSync(f, 'utf8')); return v && VERDICTS.includes(v.verdict) && typeof v.comment === 'string' && v.comment.trim() ? v : null; } catch { return null; } };
+  const runDir = (project, runId) => path.join(project.repo, '.testlab', 'runs', runId);
+  const sessionDir = (pid, runId) => path.join(dir, pid, 'sessions', runId);
+  // what the session's shell gets: the project's properties and its accounts. They reach it through the session's
+  // start hook only (never a command line, never the settings file).
+  const shellEnv = (project) => {
+    const env = {};
+    for (const x of project.properties ?? []) { const v = x.secret ? vault.get(`prop:${project.id}:${x.name}`) : x.value; if (v) env[x.name] = v; }
+    for (const a of project.accounts) { env[`${a.env}_USERNAME`] = a.username; const pw = vault.get(`account:${project.id}:${a.env}`); if (pw) env[`${a.env}_PASSWORD`] = pw; }
+    return env;
+  };
+  // The spending limit, in estimated dollars. A background session has no limit of its own, so Test Lab adds up what
+  // the transcript records and stops the session at the project's limit. An API key is billed per token: there "no
+  // limit" still stops at API_KEY_CAP_USD, so a run that loops cannot run up a bill unseen.
+  // What a run reads without a question: the project, the code it tests before a merge, Achilles' own files, and
+  // (once the session is known) the folder where Claude Code keeps that session's spilled tool results. Anything
+  // else asks the person first, which stops an unattended run until someone looks: so this list is not shorter than
+  // what a run needs.
+  const rootsFor = (project, readDirs, sessionId) => [project.repo, ...readDirs, pluginDir(), sessionId ? sessions.ownFiles({ cwd: project.repo, sessionId }) : null].filter(Boolean);
+  const readDirsOf = (project, stage) => { const pm = project.practices.preMerge; return stage?.purpose === 'pre-merge' && pm.where === 'local' ? pm.codeRepos.filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }) : []; };
+  // the session is known (now, or a while after the start on a slow machine): its transcript is read from here on,
+  // its files join what the run may read, and the run records it
+  function knowSession(slot, sessionId, { from = 0, resumed = false } = {}) {
+    const project = projects.get(slot.pid); if (!project || !sessionId) return;
+    slot.sessionId = sessionId;
+    slot.reader = sessions.reader({ cwd: project.repo, sessionId, from }); slot.base = resumed ? slot.reader.spent() : 0;
+    const lim = limitOf(project); slot.allow = lim > 0 ? slot.base + lim : 0;
+    try { sessions.setRoots(slot.sdir, rootsFor(project, slot.readDirs ?? [], sessionId)); } catch { /* the guard keeps the list it has */ }
+    if (!slot.talk) update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((x) => x.id === slot.runId); if (r) Object.assign(r, { sessionId, from, base: slot.base }); });
+  }
+  const limitOf = (project) => { const a = authFor() ?? {}; return project.agent.budgetUsd > 0 ? project.agent.budgetUsd : !a.claudePath && a.apiKey ? API_KEY_CAP_USD : 0; };
+  const spentOf = (slot) => { try { return slot.reader ? Math.max(0, Math.round((slot.reader.spent() - slot.base) * 100) / 100) : 0; } catch { return 0; } };
+  const slotOf = (pid, sessionId) => (live.get(pid)?.sessionId === sessionId ? live.get(pid) : talks.get(`${pid}:${sessionId}`) ?? null);
+  const runOf = (pid, runId) => { for (const t of Object.values(load(pid).tickets)) { const r = (t.runs ?? []).find((x) => x.id === runId); if (r) return { ...r, key: t.key }; } return null; };
+  function emit(slot, raw) {
+    if (slot.talk) return; // a reopened session is read in its terminal; the run's record stays as the run left it
+    const ev = maskDeep(slot.mask, raw);
+    try { fs.mkdirSync(path.dirname(eventsFile(slot.pid, slot.runId)), { recursive: true }); fs.appendFileSync(eventsFile(slot.pid, slot.runId), `${JSON.stringify(ev)}\n`); } catch { /* the disk is full or gone: the run goes on */ }
+    onChange(slot.pid, { runId: slot.runId, event: ev });
+  }
+  const drain = (slot) => { try { for (const ev of slot.reader?.events() ?? []) emit(slot, ev); } catch { /* an unreadable transcript: no events */ } };
+  function setWaiting(slot, text, delayMs = T.needDelayMs) {
+    const id = `${slot.runId}:${sha(text)}`;
+    slot.waiting = { id, text, since: now() };
+    if (!slot.talk) update(slot.pid, (st) => { const t = st.tickets[slot.key]; if (t && (t.state === 'running' || t.state === 'needs-you')) { t.state = 'needs-you'; t.waiting = { text, since: slot.waiting.since, runId: slot.runId }; } });
+    emit(slot, { at: now(), kind: 'note', agent: null, text: `Waiting for you: ${text}` });
+    notify({ kind: 'needs-you', id, target: { screen: 'session', pid: slot.pid, key: slot.key, runId: slot.runId }, delayMs, still: () => slot.waiting?.id === id && !slot.done, title: `${slot.key} is waiting for you`, body: `${text} Open its session to answer.` });
+    if (slot.talk) onChange(slot.pid);
+  }
+  function clearWaiting(slot) {
+    slot.waiting = null;
+    if (!slot.talk) update(slot.pid, (st) => { const t = st.tickets[slot.key]; if (t) { if (t.state === 'needs-you') t.state = 'running'; delete t.waiting; } }); else onChange(slot.pid);
+  }
+  // The run is over: what it wrote is read, its record closed. stop: the session is stopped too (a finished run's
+  // session is not left idling; "continue" on it brings it back to talk to).
+  function end(slot, { failure = null, paused = false, stop = false } = {}) {
+    if (slot.done) return; slot.done = true;
+    drain(slot);
+    const cost = spentOf(slot); const v = validVerdict(slot.outFile);
+    emit(slot, v ? { at: now(), kind: 'turn', ok: true, subtype: 'success', cost, text: `VERDICT: ${v.verdict}` } : failure === 'Stopped by you.' || paused ? { at: now(), kind: 'status', text: failure ?? 'Paused by you.', live: true } : { at: now(), kind: 'error', text: failure ?? 'The run ended without a verdict.' });
+    if (stop && slot.job) sessions.stop(slot.job).catch(() => {});
+    finishRun(slot.pid, slot.key, slot.runId, slot.outFile, cost, failure, paused);
+  }
+  // the person's stop or pause: the session is stopped first, then the run closed (a verdict already written still counts)
+  async function halt(slot, how) {
+    slot.stopped = how;
+    if (!slot.job) return { ok: true }; // still starting: startRun stops it the moment Claude Code names it
+    const out = await sessions.stop(slot.job);
+    // Claude Code refused and still lists it: the session runs on, so the run is not closed under it
+    if (!out.ok && (await sessions.list())?.some((x) => x.id === slot.job)) { slot.stopped = null; return { ok: false, error: `Claude Code did not stop the session: ${out.error}` }; }
+    end(slot, { failure: how === 'pause' ? null : 'Stopped by you.', paused: how === 'pause' });
+    return { ok: true };
+  }
+  // a limit was reached: the session is stopped and the ticket waits, continuable, with the reason
+  async function limit(slot, why) {
+    await sessions.stop(slot.job);
+    if (slot.talk) { slot.done = true; talks.delete(slot.id); onChange(slot.pid); } else end(slot, { failure: why, paused: true });
+    notify({ kind: 'unfinished', id: `${slot.runId}:limit:${Date.now()}`, target: { screen: 'ticket', pid: slot.pid, key: slot.key }, title: `${slot.key}: stopped at a limit`, body: why });
+  }
+  // One look at one session. s: Claude Code's entry for it (null when it is no longer listed).
+  async function look(slot, s) {
+    if (slot.done || slot.stopped) return;
+    const project = projects.get(slot.pid); if (!project) return;
+    const phase = S.phaseOf(s); const t0 = slot.seenAt ?? Date.now(); slot.seenAt = Date.now();
+    if (!slot.reader && s?.sessionId) knowSession(slot, s.sessionId);
+    // The session's start hook takes the secrets file and removes it. One still there a while after the start was not
+    // taken: it is removed now, and the run's record says its commands are without those values.
+    if (!slot.secretsSeen && Date.now() - slot.at >= T.secretsGraceMs) { slot.secretsSeen = true; if (sessions.dropSecrets(slot.sdir)) emit(slot, { at: now(), kind: 'error', text: 'The session did not pick up the project\'s accounts and settings (its start hook did not run), so its commands run without them. Stop the run and start it again; if it happens again, check that Node.js is installed.' }); }
+    if (slot.allow == null) { const l0 = limitOf(project); slot.allow = l0 > 0 ? slot.base + l0 : 0; }
+    drain(slot);
+    const v = slot.outFile ? validVerdict(slot.outFile) : null;
+    // the verdict counts when it reads whole on two looks in a row and the session is no longer working (a file
+    // caught half-written does not parse; one still being improved is not taken from under the session)
+    slot.verdictLooks = v && phase !== 'working' ? (slot.verdictLooks ?? 0) + 1 : 0;
+    if (v && (slot.verdictLooks >= 2 || phase === 'gone')) return slot.talk ? talkVerdict(slot) : end(slot, { stop: phase !== 'gone' });
+    if (phase === 'gone') {
+      slot.goneLooks = (slot.goneLooks ?? 0) + 1; if (slot.goneLooks < 2) return;
+      if (slot.talk) { slot.done = true; talks.delete(slot.id); onChange(slot.pid); return; }
+      return end(slot, { failure: 'The session ended before it wrote a verdict. ▶ continues it where it stopped.' });
+    }
+    slot.goneLooks = 0;
+    if (phase === 'working') slot.worked = (slot.worked ?? 0) + (slot.seenAt - t0);
+    const lim = slot.allow > 0 ? slot.allow - slot.base : 0;
+    if (lim > 0 && spentOf(slot) >= lim) return limit(slot, `Stopped at about ${money(spentOf(slot))} (estimated), over the ${money(lim)} limit. ▶ continues it with another ${money(lim)}.`);
+    if ((slot.worked ?? 0) >= T.maxWorkMs) return limit(slot, `Stopped after ${span(T.maxWorkMs)} of work without a verdict. ▶ continues it for another ${span(T.maxWorkMs)}.`);
+    if (phase === 'waiting') { slot.idleSince = null; const text = S.waitText(s, sessions.needsOf(slot.job)); if (slot.waiting?.text !== text) setWaiting(slot, text); return; }
+    if (phase === 'working') { slot.idleSince = null; if (slot.waiting) clearWaiting(slot); return; }
+    // its turn is over and no verdict is there. Nothing is typed into it for the person: after a while the ticket says so.
+    slot.idleSince ??= Date.now();
+    if (slot.waiting && !slot.waiting.stall) clearWaiting(slot);
+    if (slot.talk) { if (Date.now() - slot.idleSince >= T.talkIdleMs) { slot.done = true; talks.delete(slot.id); await sessions.stop(slot.job); onChange(slot.pid); } return; }
+    if (!slot.waiting && Date.now() - slot.idleSince >= T.stallMs) { setWaiting(slot, 'It finished its turn without writing a verdict. Open its session to see why and tell it what to do, or stop it.', 0); slot.waiting.stall = true; }
+  }
+  let looking = false;
+  async function watch() {
+    const slots = [...live.values(), ...talks.values()].filter((x) => x.job && !x.done);
+    if (looking || !slots.length) return; looking = true;
+    try {
+      const listed = await sessions.list(); if (!listed) return; // Claude Code did not answer: nothing is concluded from that
+      for (const slot of slots) { try { await look(slot, listed.find((x) => x.id === slot.job) ?? null); } catch { /* one session's trouble does not stop the others */ } }
+    } finally { looking = false; }
+  }
+  const watcher = setInterval(() => { watch().catch(() => {}); }, T.pollMs);
+  // a session is continued only once Claude Code no longer lists it (continuing a listed one starts a copy)
+  async function unlisted(job) {
+    const listed = await sessions.list();
+    if (!job || !listed?.some((x) => x.id === job)) return true;
+    await sessions.stop(job);
+    return sessions.gone(job, { tries: T.goneTries, everyMs: T.goneEveryMs });
+  }
+  // A finished session, reopened to talk to. The ticket's draft stays as it is; only a new verdict the person asks
+  // for (written to a new file) becomes a new run and a new draft.
+  async function talk(pid, key, runId) {
+    const project = projects.get(pid); const r = runOf(pid, runId);
+    if (!project || !r?.sessionId || !r.sdir) return { ok: false, error: 'This run has no session to continue.' };
+    const id = `${pid}:${r.sessionId}`; if (talks.has(id)) return { ok: true, already: true };
+    const newRun = `${key}-${Date.now().toString(36)}`; const outFile = path.join(runDir(project, newRun), 'verdict.json');
+    const slot = { id, talk: true, pid, key, runId: newRun, of: runId, job: null, sessionId: r.sessionId, sdir: r.sdir, outFile, mask: masker(secretsOf(project)), waiting: null, startedAt: now(), base: 0, allow: 0, at: Date.now() };
+    talks.set(id, slot);
+    const fail = (error) => { talks.delete(id); return { ok: false, error }; };
+    try {
+      if (!(await unlisted(r.job))) return fail('The session is still closing. Try again in a moment.');
+      const from = sessions.size({ cwd: project.repo, sessionId: r.sessionId });
+      const out = await sessions.resume({ cwd: project.repo, sessionId: r.sessionId, auth: authFor(), dir: r.sdir, secrets: shellEnv(project),
+        prompt: `The QA owner reopened this session to talk with you about ${key}. Your earlier verdict stands; this conversation does not change it. Wait for their message and answer it. The rules of the brief at the start of this conversation still hold: post nothing anywhere and push nothing. Only if they ask you to test again or to change the verdict, write a new verdict file at ${outFile} (the same format as before) and end with the VERDICT line; Test Lab then shows it to them as a new draft.` });
+      if (!out.ok) return fail(out.error);
+      slot.reader = sessions.reader({ cwd: project.repo, sessionId: r.sessionId, from }); slot.base = slot.reader.spent(); const lim = limitOf(project); slot.allow = lim > 0 ? slot.base + lim : 0;
+      slot.job = out.job; onChange(pid);
+      return { ok: true, talk: true };
+    } catch (err) { return fail(String(err.message ?? err)); }
+  }
+  // the reopened session wrote a new verdict: a new run of the ticket, drafted like any other. Not while the ticket
+  // has a run of its own or is being posted; one verdict per reopening.
+  function talkVerdict(slot) {
+    const { pid, key } = slot; const outFile = slot.outFile; slot.outFile = null; slot.verdictLooks = 0;
+    const project = projects.get(pid); const t0 = load(pid).tickets[key];
+    if (!project || !t0 || live.get(pid)?.key === key || starting.get(pid) === key || ['running', 'needs-you', 'posting', 'queued'].includes(t0.state)) return;
+    update(pid, (st) => { const t = st.tickets[key]; const stage = stageOf(project, t.stage ?? 'main'); t.runs.push({ id: slot.runId, startedAt: slot.startedAt, stage: stage.id, target: runTarget(project, t, stage), job: slot.job, sessionId: slot.sessionId, sdir: slot.sdir, resumedFrom: slot.of, talk: true }); });
+    finishRun(pid, key, slot.runId, outFile, spentOf(slot), null);
+  }
+
+  // At start: a run whose session Test Lab started is found again and watched on (the session went on while Test Lab
+  // was closed; its events are read again from where the run began). A run from an earlier build, which ran inside
+  // Test Lab itself, did not survive the close; this start says so, once per run.
   for (const p of projects.all().projects) {
     const cut = [];
-    update(p.id, (st) => { for (const t of Object.values(st.tickets)) if (t.state === 'running' || t.state === 'needs-you') { t.state = 'interrupted'; t.error = 'Test Lab was closed while this ran.'; cut.push(t); } });
+    update(p.id, (st) => {
+      for (const t of Object.values(st.tickets)) if (t.state === 'running' || t.state === 'needs-you') {
+        const r = t.runs?.at(-1);
+        if (r?.job && r.sessionId && r.sdir && !live.has(p.id)) {
+          try { fs.rmSync(eventsFile(p.id, r.id), { force: true }); } catch { /* read again below */ }
+          const slot = { pid: p.id, key: t.key, runId: r.id, job: r.job, sessionId: r.sessionId, sdir: r.sdir, outFile: path.join(runDir(p, r.id), 'verdict.json'), mask: masker(secretsOf(p)), waiting: null, adopted: true, at: Date.parse(r.startedAt) || Date.now() };
+          slot.reader = sessions.reader({ cwd: p.repo, sessionId: r.sessionId, from: r.from ?? 0 }); slot.base = r.base ?? 0; slot.allow = null; // the limit is read at the first look (the sign-in mode is not known this early)
+          live.set(p.id, slot); t.state = 'running'; delete t.waiting;
+          continue;
+        }
+        t.state = 'interrupted'; t.error = 'Test Lab was closed while this ran.'; delete t.waiting; cut.push(t);
+      }
+    });
     for (const t of cut) notify({ kind: 'unfinished', id: `${p.id}:${t.key}:${t.runs?.at(-1)?.id ?? 'run'}:interrupted`, target: { screen: 'ticket', pid: p.id, key: t.key }, title: `${t.key}: the run did not finish`, body: `${t.error} Open it to run it again.` });
   }
+  setTimeout(() => { watch().catch(() => {}); }, 50);
 
   // the queries a poll asks with: when they change while Jira answers (a query saved in Settings), the answer is
   // stale and the poll asks again, so an old query's late answer never re-queues what the new one leaves
@@ -308,7 +493,14 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     update(pid, (st) => {
       const t = st.tickets[key]; if (!t) return;
       const run = t.runs.find((r) => r.id === runId); if (run) { run.endedAt = now(); run.cost = cost; run.verdict = valid ? v.verdict : null; if (valid && typeof v.build === 'string' && v.build.trim()) run.build = clip(v.build.trim(), 200); }
-      if (!valid || !project) { const stopped = failure === 'Stopped by you.'; t.state = paused && run?.sessionId ? 'paused' : stopped || paused ? 'stopped' : 'failed'; t.error = paused ? (run?.sessionId ? 'Paused by you. ▶ continues the run where it stopped.' : 'Paused before the run had a session to continue; ↻ starts it again.') : stopped ? 'Stopped by you. ↻ starts a fresh run.' : failure || 'The run ended without a verdict.'; return; }
+      if (!valid || !project) {
+        const stopped = failure === 'Stopped by you.'; const can = !!(run?.sessionId && run?.job);
+        t.state = paused && can ? 'paused' : stopped || paused ? 'stopped' : 'failed'; delete t.waiting;
+        // paused by the person, or stopped by a limit (the reason is the failure text): either way ▶ continues it
+        t.error = paused ? (can ? (failure && !stopped ? failure : 'Paused by you. ▶ continues the run where it stopped.') : 'Paused before the run had a session to continue; ↻ starts it again.') : stopped ? 'Stopped by you. ↻ starts a fresh run.' : failure || 'The run ended without a verdict.';
+        return;
+      }
+      delete t.waiting;
       const mask = masker(secretsOf(project));
       v = maskDeep(mask, v);
       const stage = stageOf(project, t.stage ?? 'main'); const pr = project.practices;
@@ -327,7 +519,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       t.draft.sha = draftSha(t.draft);
       t.state = 'awaiting-approval'; t.error = null;
     });
-    live.delete(pid);
+    if (live.get(pid)?.runId === runId) live.delete(pid);
     const t = load(pid).tickets[key];
     if (t?.state === 'awaiting-approval') {
       const nothing = !t.draft.text && !t.draft.defects.length && !t.draft.move && !t.draft.pr;
@@ -363,48 +555,57 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     let prs = [];
     if (stage.purpose === 'pre-merge' || stage.posts.pr) prs = await jira.pullRequests?.(issue.id).catch(() => []) ?? [];
     // resuming: the last run that recorded its Claude Code session continues in that session, with a new verdict file
-    const before = resume ? [...(known?.runs ?? [])].reverse().find((r) => r.sessionId) : null;
+    // (a run from before runs were sessions has a session id and no job: it ran without this guard and is not continued)
+    const before = resume ? [...(known?.runs ?? [])].reverse().find((r) => r.sessionId && r.job && r.sdir) : null;
     if (resume && !before) return { ok: false, error: 'This ticket has no run to resume; start it again instead.' };
     const runId = `${key}-${Date.now().toString(36)}`;
-    const outDir = path.join(dir, pid, 'out', runId);
-    fs.mkdirSync(outDir, { recursive: true }); fs.mkdirSync(path.dirname(eventsFile(pid, runId)), { recursive: true });
+    // the run's own folder (its verdict and evidence) is inside the project, where the session may write without a
+    // question; the session's settings and the guard stay in Test Lab's data folder, where it may not
+    const outDir = runDir(project, runId);
+    fs.mkdirSync(outDir, { recursive: true }); S.excludeLocally(project.repo); fs.mkdirSync(path.dirname(eventsFile(pid, runId)), { recursive: true });
     const outFile = path.join(outDir, 'verdict.json');
-    const env = {};
-    for (const x of project.properties ?? []) { const v = x.secret ? vault.get(`prop:${project.id}:${x.name}`) : x.value; if (v) env[x.name] = v; }
-    for (const a of project.accounts) { env[`${a.env}_USERNAME`] = a.username; const pw = vault.get(`account:${project.id}:${a.env}`); if (pw) env[`${a.env}_PASSWORD`] = pw; }
-    const slot = { key, runId, handle: null, requests: new Map(), nudged: false, cost: 0 };
+    const sdir = before?.sdir ?? sessionDir(pid, runId);
+    const slot = { pid, key, runId, job: null, sessionId: before?.sessionId ?? null, sdir, outFile, mask: masker(secretsOf(project)), waiting: null, base: 0, allow: 0, reader: null, at: Date.now() };
     live.set(pid, slot);
-    update(pid, (st) => { const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); t.state = 'running'; t.error = null; t.draft = null; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), stage: stage.id, target: runTarget(project, t, stage), ...(before ? { resumedFrom: before.id } : {}) }); });
+    update(pid, (st) => { const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); t.state = 'running'; t.error = null; t.draft = null; delete t.waiting; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), stage: stage.id, target: runTarget(project, t, stage), sdir, ...(before ? { resumedFrom: before.id, sessionId: before.sessionId } : {}) }); });
     const history = load(pid).tickets[key]?.history ?? [];
-    const log = fs.createWriteStream(eventsFile(pid, runId), { flags: 'a' });
-    const mask = masker(secretsOf(project));
-    const onEvent = (raw) => {
-      const ev = maskDeep(mask, raw);
-      log.write(`${JSON.stringify(ev)}\n`);
-      if (ev.kind === 'status' && ev.sessionId) update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (r) r.sessionId = String(ev.sessionId).slice(0, 100); });
-      if (ev.kind === 'question' || ev.kind === 'permission') { slot.requests.set(ev.id, ev); update(pid, (st) => { if (st.tickets[key]) st.tickets[key].state = 'needs-you'; }); notify({ kind: 'needs-you', id: `${runId}:${ev.id}`, target: { screen: 'ticket', pid, key }, delayMs: NEED_DELAY_MS, still: () => slot.requests.has(ev.id), title: `${key} is waiting for you`, body: ev.kind === 'question' ? ev.questions?.[0]?.question ?? '' : `Allow: ${ev.text}` }); }
-      if (ev.kind === 'request-closed') { slot.requests.delete(ev.id); if (!slot.requests.size) update(pid, (st) => { if (st.tickets[key]?.state === 'needs-you') st.tickets[key].state = 'running'; }); }
-      onChange(pid, { runId, event: ev });
+    const fail = (error) => {
+      slot.done = true; if (live.get(pid) === slot) live.delete(pid);
+      emit(slot, { at: now(), kind: 'error', text: error });
+      update(pid, (st) => { const t = st.tickets[key]; t.state = 'failed'; t.error = error; const r = t.runs.find((x) => x.id === runId); if (r) r.endedAt = now(); });
+      setTimeout(() => tick(), 500);
+      return { ok: false, error };
     };
-    const onTurnEnd = async (turn) => {
-      slot.cost = turn.cost ?? slot.cost;
-      if (fs.existsSync(outFile)) return { finish: true };
-      if (!turn.ok) return { finish: true };
-      if (turn.background > 0) return null; // the orchestrator is still working; its hand-back starts the next turn
-      if (!slot.nudged) { slot.nudged = true; return { say: `Write the verdict file now at ${outFile}, then end with the VERDICT line. If you cannot reach a verdict, write "blocked" and say why in the comment.` }; }
-      return { finish: true };
-    };
-    const pm = project.practices.preMerge;
-    const readDirs = stage.purpose === 'pre-merge' && pm.where === 'local' ? pm.codeRepos.filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }) : [];
+    const readDirs = readDirsOf(project, stage); slot.readDirs = readDirs;
+    const prompt = before
+      ? `${known?.state === 'paused' ? `This session was paused while you were verifying ${key} (by the QA owner, or by Test Lab at the run's spending or time limit) and has now been continued` : `This session stopped while you were verifying ${key} and has now been continued`}. Go on from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation says.`
+      : `${SYSTEM}\n\n${runPrompt({ project, issue, outFile, stage, history, prs })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
+    let started; let from = 0;
     try {
-      const prompt = before && note
-        ? `The QA owner has a follow-up about ${key}, after your earlier work in this conversation:\n\n<follow-up>\n${clip(String(note), 6000)}\n</follow-up>\n\nDo what it asks, within the rules of the brief at the start of this conversation. A follow-up adds to the verify-change workflow and never replaces it: pass its instructions on to the orchestrator as additions to the steps they belong to (a build to use, extra checks, videos, limits), and say that every step of the workflow still runs. Anything for Jira or the pull request (a comment, a defect, a status move) still goes only into the verdict file, which the owner reads and approves before Test Lab sends it; never post it yourself. If the follow-up needs the Achilles orchestrator, resume its run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line. If the follow-up changes nothing in the verdict, write the same verdict again, with a comment that says what you checked.`
-        : before
-        ? `${known?.state === 'paused' ? `The QA owner paused you while you were verifying ${key} and has now pressed play` : `Test Lab was closed while you were verifying ${key}`}, so this conversation stopped part-way. Continue from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation describes.`
-        : `${runPrompt({ project, issue, outFile, stage, history, prs })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
-      slot.handle = engine.start({ cwd: project.repo, prompt, resume: before?.sessionId ?? null, systemAppend: SYSTEM, model: project.agent.model, budgetUsd: project.agent.budgetUsd, ...authFor(), env, autonomy: project.agent.autonomy, extraDirs: [outDir], readDirs, onEvent, onTurnEnd });
-    } catch (err) { live.delete(pid); log.end(); update(pid, (st) => { st.tickets[key].state = 'failed'; st.tickets[key].error = err.message; }); return { ok: false, error: err.message }; }
-    slot.handle.done.then((r) => { log.end(); if (live.get(pid) === slot) finishRun(pid, key, runId, outFile, slot.cost, r?.ok === false && !slot.stopped ? r.error : slot.stopped ? 'Stopped by you.' : null, slot.stopped === 'pause'); });
+      const prep = sessions.prepare({ dir: sdir, roots: rootsFor(project, readDirs, before?.sessionId ?? null), autonomy: project.agent.autonomy });
+      if (!prep.ok) return fail(prep.error);
+      if (before) {
+        if (!(await unlisted(before.job))) return fail('The session is still closing. Try again in a moment.');
+        from = sessions.size({ cwd: project.repo, sessionId: before.sessionId });
+        started = await sessions.resume({ cwd: project.repo, sessionId: before.sessionId, prompt, auth: authFor(), dir: sdir, secrets: shellEnv(project) });
+      } else {
+        started = await sessions.start({ cwd: project.repo, dir: sdir, secrets: shellEnv(project), auth: authFor(),
+          args: S.testerArgs({ name: `${key} · ${stage.name}`, model: project.agent.model, autonomy: project.agent.autonomy, settingsFile: prep.settingsFile, pluginDir: pluginDir(), addDirs: readDirs, prompt }) });
+      }
+    } catch (err) { return fail(String(err.message ?? err)); }
+    if (!started.ok) return fail(started.trust ? `Claude Code does not trust ${project.repo} yet. Open a terminal in that folder, run "claude" once and accept its question, then run the ticket again.` : started.error);
+    // which session it is (its transcript is named by it): Claude Code lists it a moment after it names the job
+    // (when it takes longer than this, the first look that sees it listed picks it up)
+    let sid = before?.sessionId ?? null;
+    for (let i = 0; i < 12 && !sid; i += 1) { sid = (await sessions.list())?.find((x) => x.id === started.job)?.sessionId ?? null; if (!sid) await new Promise((r) => setTimeout(r, 250)); }
+    update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (r) r.job = started.job; });
+    if (sid) knowSession(slot, sid, { from, resumed: !!before });
+    emit(slot, { at: now(), kind: 'status', sessionId: slot.sessionId, text: `${before ? 'Session resumed' : 'Session started'} · ${project.agent.model} · Claude Code session ${started.job}`, plugin: true });
+    if (started.left?.length) emit(slot, { at: now(), kind: 'error', text: `Not handed to the run (a value with a line break cannot be passed to it): ${started.left.join(', ')}` });
+    slot.job = started.job;
+    // stopped or paused by the person while Claude Code was still starting it
+    if (slot.stopped) { await sessions.stop(started.job); end(slot, { failure: slot.stopped === 'pause' ? null : 'Stopped by you.', paused: slot.stopped === 'pause' }); return { ok: true, runId }; }
+    watch().catch(() => {});
     return { ok: true, runId };
   }
 
@@ -449,13 +650,13 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const last = t.runs?.at(-1);
     if (!DIDNT_STATES.includes(t.state)) return { resumable: false };
     // read once per run (a run that did not finish writes no more events)
-    if (last && lastSteps.has(last.id)) return { resumable: !!last.sessionId, lastStep: lastSteps.get(last.id) };
+    if (last && lastSteps.has(last.id)) return { resumable: !!(last.sessionId && last.job), lastStep: lastSteps.get(last.id) };
     let lastStep = null;
     try { const ev = fs.readFileSync(eventsFile(pid, last.id), 'utf8').split('\n').filter(Boolean).slice(-1500).map((l) => JSON.parse(l)); lastStep = plainSteps(ev, { state: 'running' }).at(-1)?.label ?? null; } catch { lastStep = null; }
     // no events on disk (Test Lab closed before they were written): the run had at least started
     if (!lastStep && last) lastStep = 'Started the run';
     if (last && lastStep) lastSteps.set(last.id, lastStep);
-    return { resumable: !!last?.sessionId, lastStep };
+    return { resumable: !!(last?.sessionId && last?.job), lastStep };
   }
 
   // Retry posting: only the writes Jira refused, each once, from the posted draft; the comment and the filed bugs that
@@ -666,23 +867,21 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   return {
     poll, run, post, tick, propose,
     resume: (pid, key) => run(pid, key, { resume: true }),
-    // a message from the owner for a finished run: the run's own session continues with it and ends with a new draft
-    followUp: (pid, key, note) => { const body = String(note ?? '').trim(); if (!body) return Promise.resolve({ ok: false, error: 'The message is empty' }); return run(pid, key, { resume: true, note: body }); },
+
     // masks the project's secrets in text Test Lab passes on (the ticket assistant's context)
     maskFor: (pid) => { const p = projects.get(pid); return p ? masker(secretsOf(p)) : (x) => x; },
     status(pid) {
       const st = load(pid); const slot = live.get(pid); const project = projects.get(pid);
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, removed: 7, skipped: 8 };
       const co = autoOf(project);
-      return { on: co ? co.on : !!st.on, auto: co, lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, requests: [...slot.requests.values()] } : null,
+      return { on: co ? co.on : !!st.on, auto: co, lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, waiting: slot.waiting?.text ?? null, cost: spentOf(slot) } : null,
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
         tickets: Object.values(st.tickets).map((t) => ({ ...t, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
     auto: (pid) => autoOf(projects.get(pid)),
     setOn(pid, on) { update(pid, (st) => { st.on = !!on; }); if (on) tick(); return { ok: true }; },
     events(pid, runId) { if (!/^[A-Z][A-Z0-9]+-\d+-[a-z0-9]+$/.test(String(runId))) return []; try { return fs.readFileSync(eventsFile(pid, runId), 'utf8').split('\n').filter(Boolean).slice(-1500).map((l) => JSON.parse(l)); } catch { return []; } },
-    send(pid, text) { const slot = live.get(pid); return slot?.handle?.send(String(text).slice(0, 8000)) ? { ok: true } : { ok: false, error: 'No run is in progress' }; },
-    answer(pid, id, payload) { const slot = live.get(pid); return slot?.handle?.answer(id, payload) ? { ok: true } : { ok: false, error: 'That request is no longer open' }; },
+
     // stop: the running ticket's run, or (with a key) a paused ticket, which then can no longer be continued
     async stop(pid, key = null) {
       const slot = live.get(pid);
@@ -690,10 +889,44 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         if (load(pid).tickets[key]?.state !== 'paused') return { ok: false, error: `${key} is not running or paused` };
         update(pid, (st) => { st.tickets[key].state = 'stopped'; st.tickets[key].error = 'Stopped by you.'; }); return { ok: true };
       }
-      if (!slot) return { ok: false, error: 'No run is in progress' }; slot.stopped = 'stop'; await slot.handle.stop(); return { ok: true };
+      if (!slot) return { ok: false, error: 'No run is in progress' };
+      return halt(slot, 'stop');
     },
-    // pause: the same as stop for the engine, but the ticket stays resumable in the run's session
-    async pause(pid) { const slot = live.get(pid); if (!slot) return { ok: false, error: 'No run is in progress' }; slot.stopped = 'pause'; await slot.handle.stop(); return { ok: true }; },
+    // pause: the session is stopped the same way, and the ticket stays resumable in it
+    async pause(pid) { const slot = live.get(pid); if (!slot) return { ok: false, error: 'No run is in progress' }; return halt(slot, 'pause'); },
+    // Every session Test Lab started for this project's tickets, one entry per session (its latest run), newest first.
+    sessions(pid) {
+      const st = load(pid); const project = projects.get(pid); const out = []; const seen = new Set();
+      for (const t of Object.values(st.tickets)) for (const r of [...(t.runs ?? [])].reverse()) {
+        if (!r.sessionId || !r.job || seen.has(r.sessionId)) continue; seen.add(r.sessionId);
+        const slot = slotOf(pid, r.sessionId); const last = t.runs.at(-1).id === r.id;
+        const state = slot ? (slot.waiting ? 'needs-you' : slot.talk ? 'open' : 'working') : r.verdict ? 'finished' : last && t.state === 'failed' ? 'failed' : 'stopped';
+        out.push({ id: `run:${pid}:${r.id}`, pid, project: project?.name ?? '', key: t.key, summary: t.summary ?? '', stage: (project ? stageOf(project, r.stage ?? t.stage ?? 'main') : null)?.name ?? t.stageName ?? '', runId: r.id, state, live: !!slot, talk: !!slot?.talk,
+          waiting: slot?.waiting?.text ?? null, waitingSince: slot?.waiting?.since ?? null, startedAt: r.startedAt, endedAt: slot ? null : r.endedAt ?? null, verdict: r.verdict ?? null, cost: slot ? spentOf(slot) : r.cost ?? null, limit: slot ? (slot.allow > 0 ? slot.allow - slot.base : 0) : null, ticketState: t.state,
+          // what "continue" would do: a run that did not finish goes on as the ticket's run; a finished one is only talked to
+          continues: slot ? null : last && ['paused', 'failed', 'interrupted', 'stopped'].includes(t.state) ? 'run' : 'talk' });
+      }
+      return out.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
+    },
+    // the live session behind a run, for the terminal: only a session Test Lab started and still watches
+    attachable(pid, runId) { const r = runOf(pid, runId); const slot = r?.sessionId ? slotOf(pid, r.sessionId) : null; return slot?.job ? { job: slot.job, key: slot.key, cwd: projects.get(pid)?.repo ?? null, secrets: !!projects.get(pid) && secretsOf(projects.get(pid)).length > 0 } : null; },
+    // stop a session from the Sessions view: the ticket's run through the same path as the ticket page, a reopened one directly
+    async stopSession(pid, runId) {
+      const r = runOf(pid, runId); const slot = r?.sessionId ? slotOf(pid, r.sessionId) : null;
+      if (!slot) return { ok: false, error: 'That session is not running' };
+      if (!slot.talk) return halt(slot, 'stop');
+      slot.done = true; talks.delete(slot.id); const out = await sessions.stop(slot.job); onChange(pid); return out.ok ? { ok: true } : out;
+    },
+    // continue a session that is not running: the ticket's unfinished run goes on (its verdict lands on the ticket);
+    // a finished one is reopened only to talk, and its draft stays as it is
+    continueSession(pid, runId) {
+      const r = runOf(pid, runId); if (!r) return Promise.resolve({ ok: false, error: 'No such run' });
+      const t = load(pid).tickets[r.key];
+      if (slotOf(pid, r.sessionId)) return Promise.resolve({ ok: true, already: true });
+      if (t.runs.at(-1).id === runId && ['paused', 'failed', 'interrupted', 'stopped'].includes(t.state)) return run(pid, r.key, { resume: true });
+      return talk(pid, r.key, runId);
+    },
+    watch,
     editDraft(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The comment is empty' }; return changeDraft(pid, key, (d) => { if (d.text == null) return false; d.text = clip(body, 30000); d.edited = true; return true; }); },
     // "don't file" sets a bug aside: it is not sent, and restore puts it back until the draft is sent or closed
     // "don't file" sets a bug aside; "restore" puts it back where it was in the list
@@ -729,7 +962,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     // with a past keeps its record and leaves the queue, as one that left the status does (a Jira check does not requeue it)
     dequeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'queued' || live.get(pid)?.key === key || starting.get(pid) === key) return; if (!t.runs?.length && t.manual) delete st.tickets[key]; else { t.state = 'removed'; t.manual = false; } ok = true; }); return ok ? { ok: true } : { ok: false, error: 'That ticket is not waiting in the queue' }; },
     requeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t && !['running', 'needs-you', 'posting'].includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.error = null; ok = true; } }); if (ok) tick(); return { ok }; },
-    close() { clearInterval(timer); for (const slot of live.values()) slot.handle?.stop().catch(() => {}); },
+    // The sessions go on when Test Lab closes: a tester keeps working, and the next start finds it again.
+    close() { clearInterval(timer); clearInterval(watcher); },
   };
 }
 
