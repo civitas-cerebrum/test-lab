@@ -462,7 +462,8 @@ body.plain-titlebar #studio .s-head { padding-left: 16px; }
 @media (prefers-reduced-motion: reduce) { .need-sign { animation: none; } }
 
 /* resizing the QA loop panel and its sections */
-#chat .c-edge { position: absolute; left: -3px; top: 0; bottom: 0; width: 7px; cursor: ew-resize; z-index: 2; }
+/* the grab strip lies left of the panel: the console's terminal covers the panel itself from its first pixel */
+#chat .c-edge { position: absolute; left: -6px; top: 0; bottom: 0; width: 7px; cursor: ew-resize; z-index: 2; }
 #chat .c-edge:hover, body.resizing-x #chat .c-edge { background: color-mix(in srgb, var(--accent) 45%, transparent); }
 #chat .c-split { flex: none; height: 7px; margin: -4px 0 -3px; position: relative; z-index: 2; cursor: ns-resize; }
 #chat .c-split::after { content: ''; position: absolute; left: 50%; top: 2px; width: 36px; height: 3px; margin-left: -18px; border-radius: 2px; background: var(--line); }

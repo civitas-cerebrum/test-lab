@@ -186,7 +186,7 @@ if (argv.includes('--bg')) {
     if (a >= 0) for (let k = a + 1; k < argv.length && !argv[k].startsWith('--'); k += 1) dirs.push(argv[k]);
     if (!isTrusted(process.cwd())) { process.stderr.write(`Error: Workspace not trusted. Run \`claude\` in ${process.cwd()} once and accept the trust prompt, then retry.\n`); process.exit(1); }
     const no = dirs.find((d) => !isTrusted(d));
-    if (no) { process.stderr.write(`Error: Added folder not trusted: ${no}. Start claude there once and accept the trust prompt.\n`); process.exit(1); }
+    if (no) { process.stderr.write(`Added folder not trusted: ${no}. Leave out its --add-dir or, if you trust it and everything in its repository or folder, start claude there once and accept the trust prompt.\n`); process.exit(1); }
     // Claude Code refusing although its record says trusted (a record kept under another key, say)
     if (fs.existsSync(path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'refuse-trust'))) { process.stderr.write(`Error: ${process.cwd()} is not trusted. Start claude there once and accept the trust prompt.\n`); process.exit(1); }
   }
@@ -205,7 +205,7 @@ if (argv.includes('--bg')) {
       write(id, { ...had.st, sessionId: crypto.randomUUID(), state: had.st.tester ? 'working' : 'idle', fan, updatedAt: new Date().toISOString(), ...(had.st.tester ? { tester: { ...had.st.tester, step: 'slow' } } : {}) });
       process.stdout.write(`background session ${had.id} keeps its own saved options, so the flags you passed started a copy as ${id}\n`); process.exit(0);
     }
-    if (had && had.st.state === 'stopped' && had.st.tester) { resumeTester(had.id, had.st, prompt); process.stdout.write(`backgrounded · ${had.id} · ${had.st.name}\n`); process.exit(0); }
+    if (had && had.st.state === 'stopped' && had.st.tester) { resumeTester(had.id, had.st, prompt); process.stdout.write(`note: woke session ${had.id} with its saved options (--add-dir, --name, --model, --permission-mode, --settings).\nbackgrounded · ${had.id} · ${had.st.name}\n`); process.exit(0); }
     if (had && had.st.state === 'stopped') { write(had.id, { ...had.st, state: 'idle', fan, updatedAt: new Date().toISOString() }); process.stdout.write(`Continued ${had.id}\n`); process.exit(0); }
     // a live session continued again: a copy, as Claude Code does
     const id = crypto.randomBytes(4).toString('hex');

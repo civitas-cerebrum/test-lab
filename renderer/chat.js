@@ -262,7 +262,9 @@ function closeChat({ remember = true } = {}) { if (remember) rememberPanel(false
 
 document.addEventListener('keydown', (e) => {
   if (e.target.closest?.('#chat-console, #session-console')) return; // a terminal gets every key: Esc there belongs to its session
-  if (e.key === 'Escape' && chat.open && !sheet.mode && !state.viewer) { e.preventDefault(); e.stopPropagation(); closeChat(); }
+  // Esc closes a panel that lies over the page; one docked beside it is part of the page, and Esc there is the page's
+  // own (the search box, a dialog, back from a session). Inside the panel Esc closes it either way.
+  if (e.key === 'Escape' && chat.open && !sheet.mode && !state.viewer && !document.querySelector('#overlay .dialog') && (!docks() || e.target.closest?.('#chat'))) { e.preventDefault(); e.stopPropagation(); closeChat(); }
 }, true);
 document.addEventListener('click', async (e) => {
   const b = e.target.closest?.('[data-chat]');

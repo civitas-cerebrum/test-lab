@@ -73,7 +73,7 @@ function settingsFor({ node, script, dir, autonomy = 'auto' }) {
 //             (what a run had before it was a session); Achilles comes from Test Lab's copy either way
 function testerArgs({ name, model, autonomy, settingsFile, pluginDir = null, addDirs = [], isolated = true, prompt }) {
   return ['--bg',
-    ...(addDirs.length ? ['--add-dir', ...addDirs] : []), // unverified against real Claude Code together with --bg
+    ...(addDirs.length ? ['--add-dir', ...addDirs] : []), // each must be a folder Claude Code trusts, or it refuses the start
     ...(isolated ? ['--setting-sources', 'project,local'] : []), // unverified against real Claude Code together with --bg
     ...(pluginDir ? ['--plugin-dir', pluginDir] : []), // unverified beside an Achilles the person installed themselves
     '--model', model,

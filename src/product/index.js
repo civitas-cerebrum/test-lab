@@ -59,7 +59,10 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // flagged and how long a run may work: TEST_LAB_SESSION_POLL_MS, TEST_LAB_STALL_MS, TEST_LAB_MAX_WORK_MS, TEST_LAB_NEED_DELAY_MS (unpackaged only)
   const envMs = (name) => (dev && Number(process.env[name]) > 0 ? Number(process.env[name]) : null);
   const timing = { ...(envMs('TEST_LAB_SESSION_POLL_MS') ? { pollMs: envMs('TEST_LAB_SESSION_POLL_MS'), goneEveryMs: 100 } : {}), ...(envMs('TEST_LAB_STALL_MS') ? { stallMs: envMs('TEST_LAB_STALL_MS') } : {}), ...(envMs('TEST_LAB_MAX_WORK_MS') ? { maxWorkMs: envMs('TEST_LAB_MAX_WORK_MS') } : {}), ...(envMs('TEST_LAB_NEED_DELAY_MS') ? { needDelayMs: envMs('TEST_LAB_NEED_DELAY_MS') } : {}) };
-  const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  // a folder a run is given to read (--add-dir) must be one Claude Code trusts, read the way it reads it; a folder
+  // inside the project's own (trusted) folder needs no entry of its own
+  const trustedDir = (d, cwd) => { const C = require('../coordinator.js'); const rel = path.relative(path.resolve(cwd), path.resolve(d)); if (!rel.startsWith('..') && !path.isAbsolute(rel)) return true; return C.trusted((dev && process.env.TEST_LAB_CLAUDE_CONFIG) || path.join(process.env.CLAUDE_CONFIG_DIR || require('node:os').homedir(), '.claude.json'), d); };
+  const pipeline = createPipeline({ trustedDir, dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
   const engineFile = path.join(data, 'engine.json');
@@ -182,7 +185,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     if (setAutoRunner && pipeline.auto(pid)) { pipeline.setOn(pid, false); return setAutoRunner(!!on); }
     if (on && !canRun()) return { ok: false, error: whyNot() };
     return pipeline.setOn(pid, !!on); }));
-  ipcMain.handle('studio-run', P((pid, key, opts) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.run(pid, String(key), { again: opts?.again === true }); }));
+  ipcMain.handle('studio-run', P((pid, key, opts) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.run(pid, String(key), { again: opts?.again === true, withoutUntrusted: opts?.withoutUntrusted === true }); }));
   ipcMain.handle('studio-restore-draft', P((pid, key) => pipeline.restoreDraft(pid, String(key))));
   ipcMain.handle('studio-stop', P((pid, key) => pipeline.stop(pid, key == null ? null : String(key))));
   ipcMain.handle('studio-pause', P((pid) => pipeline.pause(pid)));

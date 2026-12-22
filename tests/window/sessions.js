@@ -65,6 +65,19 @@ module.exports = (win, app) => {
         check(!!x?.hit && x.right <= 1480, `the panel's close button is cut off at 1480: ${JSON.stringify(x)}`);
         check(foc !== 'coordinator console' && l1480.docked && l1480.page <= l1480.chat + 1 && l1480.page >= 640, `at 1480 the panel covers the page or took the keyboard: ${JSON.stringify({ foc, l1480 })}`);
       }
+      // a3 the panel's width is the person's: dragged with the mouse, it is kept (and the page follows it)
+      {
+        const e = await rect('#chat .c-edge'); check(e?.hit, `the panel's edge cannot be grabbed: ${e?.topIs}`); const w0 = await js(`Math.round(document.getElementById('chat').getBoundingClientRect().width)`);
+        await R.focusOn(); const top = await js(`(() => { const t = document.elementFromPoint(${e.x}, 400); return t?.className + ' in #' + t?.closest('[id]')?.id; })()`);
+        win.webContents.sendInputEvent({ type: 'mouseMove', x: e.x, y: 400 }); await wait(40); win.webContents.sendInputEvent({ type: 'mouseDown', x: e.x, y: 400, button: 'left', clickCount: 1 }); await wait(60);
+        for (const dx of [20, 40, 60]) { win.webContents.sendInputEvent({ type: 'mouseMove', x: e.x + dx, y: 400, button: 'left', modifiers: ['leftButtonDown'] }); await wait(40); }
+        win.webContents.sendInputEvent({ type: 'mouseUp', x: e.x + 60, y: 400, button: 'left', clickCount: 1 }); await wait(250);
+        await js('renderChat()'); await wait(200);
+        const m = JSON.parse(await js(`JSON.stringify({ w: Math.round(document.getElementById('chat').getBoundingClientRect().width), kept: sizes.widthDock, stored: Object.values(localStorage).some((v) => /"widthDock":\\d+/.test(v)), page: Math.round(document.getElementById('studio').getBoundingClientRect().right), chat: Math.round(document.getElementById('chat').getBoundingClientRect().left) })`));
+        log('a3 the panel dragged 60 px narrower:', w0, '→', JSON.stringify(m), '| under the pointer:', top, e.x);
+        check(m.w === w0 - 60 && m.kept === m.w && m.stored && m.page <= m.chat + 1, `the panel's width is not kept, or the page does not follow it: ${w0} → ${JSON.stringify(m)}`);
+        await js(`(() => { delete sizes.widthDock; saveSizes(); renderChat(); })()`); await wait(200);
+      }
       // b a secret quoted in what a waiting session asks (a command line with a password) is shown nowhere
       check(await setProject(`p.notes = 'Team note. [fake:quote]'; p.agent.autonomy = 'supervised'`), 'the project was not saved');
       await start('SHOP-104');
@@ -89,6 +102,15 @@ module.exports = (win, app) => {
         check(!Object.values(seen).some(Boolean) && !files.length, `the secret is readable: ${JSON.stringify(seen)} ${files.join(', ')}`);
         check(/admin:••••••/.test(card) && /admin:••••••/.test(row) && notes.some((n) => /admin:••••••/.test(n)), 'what it asks is not shown masked on the card, the row and the notification');
         await shot('sessions-secret-masked');
+        // and the same line in what the coordinator's own session asks: its panel, the header, the status the tray reads
+        const cj = await js('chat.health.coordinator.job'); const cf = path.join(jobsDir, cj, 'state.json'); const was = fs.readFileSync(cf, 'utf8');
+        fs.writeFileSync(cf, JSON.stringify({ ...JSON.parse(was), state: 'blocked', needs: `approve Bash: curl -u admin:${SECRET} https://staging.example.test/seed` }));
+        const own = await until(async () => { await js('refreshHealth()'); const h = await js('window.lab.loopStatus()'); return /curl -u admin/.test(JSON.stringify(h)) ? h : null; }, 15000, 'the coordinator\'s ask').catch(() => null);
+        await js('renderChat(); renderStatus?.()'); await wait(400);
+        const asks = await js(`document.querySelector('#chat .c-needs')?.innerText ?? ''`); const inDom = await js(`document.documentElement.outerHTML.includes(${JSON.stringify(SECRET)})`);
+        log('b the same in what the coordinator asks → status has it:', JSON.stringify(own ?? {}).includes(SECRET), '| DOM:', inDom, '| panel:', asks.slice(0, 100));
+        check(own && !JSON.stringify(own).includes(SECRET) && !inDom && /admin:••••••/.test(JSON.stringify(own)), `the coordinator's own ask shows the secret: ${asks}`);
+        fs.writeFileSync(cf, was); await until(async () => { await js('refreshHealth()'); return !/curl -u admin/.test(JSON.stringify(await js('window.lab.loopStatus()'))); }, 15000, 'the coordinator\'s ask gone').catch(() => {}); await js('renderChat()');
       }
       // c opened by a row, by Enter, from the ticket and from a notification: the keyboard is the session's each time
       {
@@ -107,6 +129,28 @@ module.exports = (win, app) => {
         log('c Esc in the terminal with the panel open →', JSON.stringify(st), '| reached the session:', typed().slice(before).includes('\x1b'));
         check(st.chat && st.open && typed().slice(before).includes('\x1b'), `Esc in a session's terminal closed the panel or left the session: ${JSON.stringify(st)}`);
         await shot('sessions-terminal-1480');
+        // beside a docked panel Esc is the page's own: back from a session whose terminal does not have the keyboard,
+        // out of a dialog, out of the search box; the panel stays open and is not remembered as closed
+        {
+          const esc = {};
+          await js('document.activeElement?.blur?.()'); await key('Escape'); await wait(400); esc.session = await state();
+          await click('.ss-row[data-state="needs-you"]'); await attached(); await click('[data-s=session-stop]'); await until(`!!document.querySelector('#overlay .dialog')`, 5000, 'the stop question');
+          const dlgFocus = await js(`document.activeElement?.dataset?.dlg ?? null`); await key('Escape'); await wait(400); esc.dialog = { ...(await state()), dialog: await js(`!!document.querySelector('#overlay .dialog')`), live: await js('!!ssOf(ss.open)?.live') };
+          await js(`openProjectTicket(${JSON.stringify(pid)}, null)`); await wait(400); await click('#s-find'); await key('Escape'); await wait(300); esc.search = await state();
+          const stored = await js(`localStorage.getItem('testlab.coordPanel')`);
+          log('c Esc beside the docked panel →', JSON.stringify({ session: [esc.session.open, esc.session.chat], dialog: [esc.dialog.dialog, esc.dialog.live, esc.dialog.chat, dlgFocus], search: esc.search.chat, stored }));
+          check(esc.session.open === null && esc.session.chat && !esc.dialog.dialog && esc.dialog.live && esc.dialog.chat && dlgFocus === 'no' && esc.search.chat && stored !== 'closed', `Esc beside a docked panel closed it, or did not do the page's own: ${JSON.stringify(esc)}`);
+          // the ticket page beside the panel: nothing runs under it, its button is in reach
+          const tp = {};
+          for (const w of [1480, 1280]) {
+            await size(w); await js(`openProjectTicket(${JSON.stringify(pid)}, 'SHOP-104')`); await until(`!!document.querySelector('#studio .s-req [data-s=open-session]')`, 8000, 'the ticket page'); await wait(300);
+            const b = await rect('#studio .s-req [data-s=open-session]'); await shot(`sessions-ticket-${w}`);
+            tp[w] = { ...JSON.parse(await js(`JSON.stringify({ docked: document.body.classList.contains('docked'), chat: Math.round(document.getElementById('chat').getBoundingClientRect().left), over: [...document.querySelectorAll('#studio *')].filter((e) => e.getClientRects().length && e.getBoundingClientRect().right > document.getElementById('chat').getBoundingClientRect().left + 1 && getComputedStyle(e).position !== 'fixed').length })`)), button: !!b?.hit };
+          }
+          log('c the ticket page beside the panel:', JSON.stringify(tp));
+          check([1480, 1280].every((w) => tp[w].docked && tp[w].over === 0 && tp[w].button), `the ticket page runs under the panel: ${JSON.stringify(tp)}`);
+          await size(1480); await js(`openSessionOf(${JSON.stringify(pid)}, 'SHOP-104')`); await attached(); await wait(200);
+        }
         // the layout beside the panel, at three widths: docked where both fit, and below that the list's first columns
         // and the back button stay in reach
         const lay = {};
@@ -225,6 +269,23 @@ module.exports = (win, app) => {
         log('g no coordinator, its folder removed → events:', ev.join(', ') || 'none', '| sessions.json:', sj ? `last event ${sj.lastEvent}` : 'missing');
         check(ev.length === 1 && sj?.lastEvent >= 1 && fs.existsSync(path.join(cdir, 'wait-events.js')), 'an event raised while no coordinator runs is lost');
         await stopAll();
+      }
+      // h a code folder Claude Code does not trust: the run is not started, the ticket names the folder and offers the
+      // run without it; Claude Code's trust record is not touched
+      {
+        const other = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'testlab-untrusted-')); const cfg = fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8');
+        check(await setProject(`p.notes = 'Team note. [fake:slow]'; p.practices.preMerge = { where: 'local', codeRepos: [${JSON.stringify(other)}] }`), 'the project was not saved');
+        await js(`window.lab.studio.poll(${JSON.stringify(pid)})`); const t5 = await ticket('SHOP-105'); const n0 = calls().filter((c) => c.argv.includes('--settings')).length;
+        await js(`window.lab.studio.requeue(${JSON.stringify(pid)}, 'SHOP-105')`); const r = await js(`window.lab.studio.run(${JSON.stringify(pid)}, 'SHOP-105')`);
+        await js(`openProjectTicket(${JSON.stringify(pid)}, 'SHOP-105')`); await until(`!!document.querySelector('#pin [data-s=run-without]')`, 8000, 'the choice to run without the folder');
+        const pin = await js(`document.getElementById('pin').innerText.replace(/\\s+/g, ' ')`); await shot('sessions-untrusted-folder');
+        log('h a pre-merge run with an untrusted code folder (stage', t5?.stageName, ') →', r.ok ? 'STARTED' : 'not started', '|', pin.slice(0, 200));
+        check(!r.ok && calls().filter((c) => c.argv.includes('--settings')).length === n0 && pin.includes(`Claude Code does not trust ${other}`) && /Run without that folder/.test(pin), `an untrusted folder is not said with the choice to run without it: ${pin}`);
+        await click('#pin [data-s=run-without]'); await until(async () => (await ticket('SHOP-105')).state === 'running', 15000, 'the run without the folder');
+        const last = calls().filter((c) => c.argv.includes('--settings')).at(-1).argv;
+        log('h "Run without that folder" → started with --add-dir:', last.includes('--add-dir'), '| trust record unchanged:', fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8') === cfg);
+        check(!last.includes('--add-dir') && !last.includes(other) && fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8') === cfg, 'the run without the folder passed it, or trust was added');
+        await stopAll(); fs.rmSync(other, { recursive: true, force: true });
       }
       check(!R.opened.length, `something was opened outside the window: ${JSON.stringify(R.opened)}`);
     } catch (err) { log('FAILED', err.message); }

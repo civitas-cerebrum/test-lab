@@ -774,6 +774,25 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       await pS.stop(pid); pS.close(); assert(projects.save({ ...wasS, notes: wasS.notes ?? '' }).ok);
       console.log('17c a turn that ended without a result is flagged after the stall time (a minute by default):', tS.waiting.text);
     }
+    // 17d a code folder the run is given to read (--add-dir) that Claude Code does not trust: Claude Code would refuse
+    // the start, so nothing is started; the ticket names the folder, and the person may run without it. Trust is
+    // never added by Test Lab.
+    {
+      const other = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-other-')); const was = projects.get(pid); const trust = new Set();
+      const sv = projects.save({ ...was, notes: 'Team note.', stages: [{ id: 'pre', name: 'Before merge', purpose: 'pre-merge', statuses: ['In Review'], onPass: null, onFail: null, posts: { comment: true, defects: false, move: false, pr: false } }], practices: { ...was.practices, preMerge: { where: 'local', codeRepos: [other] } } }); assert(sv.ok, JSON.stringify(sv));
+      const starts = []; const spy = { ...kit.driver, start: (o) => { starts.push(o.args); return kit.driver.start(o); } };
+      const pT = mk({ dir: `${dir}/stateT`, sessions: spy, trustedDir: (d) => trust.has(d) });
+      await pT.poll(pid); const tT = () => pT.status(pid).tickets.find((x) => x.key === 'SHOP-105'); assert.equal(tT()?.stage, 'pre', JSON.stringify(tT()));
+      const r1 = await pT.run(pid, 'SHOP-105');
+      assert(!r1.ok && r1.error.includes(`Claude Code does not trust ${other}, a code folder this project's runs read. Nothing was started.`) && /Or run without it: the session then cannot read that folder\./.test(r1.error), `the refusal does not name the folder and the choice: ${r1.error}`);
+      assert.equal(starts.length, 0, 'a session was started with a folder Claude Code does not trust'); assert.deepEqual(tT().untrusted, [other]); assert.equal(tT().state, 'failed');
+      pT.requeue(pid, 'SHOP-105'); const r2 = await pT.run(pid, 'SHOP-105', { withoutUntrusted: true }); assert(r2.ok, JSON.stringify(r2));
+      assert(starts.length === 1 && !starts[0].includes('--add-dir') && !starts[0].includes(other), 'run without it still passed the folder'); assert(!tT().untrusted, 'the note about the folder outlived the run it was about');
+      await pT.stop(pid); trust.add(other); pT.requeue(pid, 'SHOP-105'); assert((await pT.run(pid, 'SHOP-105')).ok);
+      assert.deepEqual(starts[1].slice(starts[1].indexOf('--add-dir'), starts[1].indexOf('--add-dir') + 2), ['--add-dir', other], 'a trusted folder is not passed');
+      await pT.stop(pid); pT.close(); assert(projects.save({ ...projects.get(pid), stages: was.stages, practices: was.practices, notes: was.notes ?? '' }).ok); fs.rmSync(other, { recursive: true, force: true });
+      console.log('17d an untrusted --add-dir folder: nothing started, the folder named, run without it on request; a trusted one is passed');
+    }
   }
   // 16b plain activity: engine events become a short list of plain steps (no expert names, no commands), each with
   // its raw lines kept for "show details"; an unknown event still shows, as a plain line
@@ -1302,9 +1321,12 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
         await pR.stop(pid); await until(() => pR.status(pid).active?.key === 'SHOP-104', 8000);
         assert.equal(pR.status(pid).on, false, 'the ask switched auto pick-up on'); assert(!tkR('SHOP-104').asked, 'the ask is used up once it runs');
         // a ticket the pickup filter did not bring (an Epic): it may run, as by hand in the window, but its result waits
+        // (the project posts by itself here: only the hold keeps this result back)
+        const wasR = projects.get(pid); assert(projects.save({ ...wasR, workflow: { ...wasR.workflow, posting: 'auto' }, practices: { ...wasR.practices, comments: { ...wasR.practices.comments, maxWords: 400 } } }).ok);
         { const r = await R('SHOP-107'); assert(r.ok && r.queued && /outside .* pickup filter, so its result is not posted automatically: the draft waits for the owner's approval/.test(r.message), JSON.stringify(r)); }
         await pR.stop(pid); const t7 = await until(answered(pR, 'SHOP-107', ['awaiting-approval', 'posted']), 15000);
         await wait(600); assert.equal(tkR('SHOP-107').state, 'awaiting-approval', 'a ticket from outside the filter was posted automatically'); assert.equal(jira.writes.length, w0, 'and Jira got nothing');
+        assert(!tkR('SHOP-107').holdPost, 'the hold is for the asked-for run only'); assert(projects.save({ ...projects.get(pid), workflow: wasR.workflow, practices: wasR.practices }).ok);
         // run again: "rerun" only, and not over a draft that waits unless the request says so; the draft is kept and comes back
         { const r = await R('SHOP-107'); assert(!r.ok && /was already tested .* \(awaiting-approval\)\. Ask for "rerun"/.test(r.error)); }
         { const r = await R('SHOP-107', { action: 'rerun' }); assert(!r.ok && /SHOP-107 has a draft that waits for the owner's approval.*"discardDraft": true/.test(r.error) && tkR('SHOP-107').draft?.sha === t7.draft.sha, `a waiting draft was discarded without a word: ${JSON.stringify(r)}`); }

@@ -163,5 +163,8 @@ function standIn(dir) {
   fs.rmSync(`${home}/fail-start`);
   assert.deepEqual((await driver.list()).filter((x) => x.cwd === repo), [], 'nothing left running');
   console.log('s6 a run as a session: started with its options, secrets only through the start hook (not in argv, settings or state), permission then question shown with the session\'s own words, verdict read, publishing refused by rule and by guard, a copy never kept, stop, continue as the same session');
+  // a misspelt window step is an error, not "all window checks passed" (it stops before anything is launched)
+  { const r = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, 'window.js'), 'no-such-step'], { encoding: 'utf8', timeout: 20000 });
+    assert.equal(r.status, 2, `an unknown window step ended with ${r.status}: ${r.stdout}`); assert(/Unknown step: no-such-step/.test(r.stderr) && !/passed/.test(r.stdout)); console.log('s7 an unknown window step is an error'); }
   console.log('all session checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

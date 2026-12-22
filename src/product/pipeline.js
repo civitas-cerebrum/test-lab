@@ -205,7 +205,7 @@ const inside = (child, parent) => { const r = path.relative(parent, child); retu
 // A turn that ended with no usable verdict (none, a broken file, a session that just stopped talking) is flagged to the
 // owner after this long idle, and a run is stopped after MAX_WORK_MS of work; both can be set for a check (timing).
 const STALL_MS = 60e3; const MAX_WORK_MS = 3 * 3600e3;
-function createPipeline({ dir, projects, vault, sessions: driver, pluginDir = () => null, timing = {}, jiraFor, githubFor = () => null, onChange, notify = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null }) {
+function createPipeline({ trustedDir = () => true, dir, projects, vault, sessions: driver, pluginDir = () => null, timing = {}, jiraFor, githubFor = () => null, onChange, notify = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null }) {
   // Every secret a run of this project can see. Anything the agent prints is masked with these before it is stored,
   // shown or drafted; what it already sent to Claude cannot be taken back, which is why the brief asks it not to print them.
   const secretsOf = (project) => [vault.get('claude:api-key'), vault.get(tokenName(project.jira.site, project.jira.email)), vault.get('github:token'),
@@ -577,7 +577,7 @@ function createPipeline({ dir, projects, vault, sessions: driver, pluginDir = ()
     starting.set(pid, key);
     try { return await startRun(pid, key, opts); } finally { starting.delete(pid); }
   }
-  async function startRun(pid, key, { resume = false, note = null, again = false } = {}) {
+  async function startRun(pid, key, { resume = false, note = null, again = false, withoutUntrusted = false } = {}) {
     const project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
     const jira = jiraFor(project);
@@ -609,7 +609,18 @@ function createPipeline({ dir, projects, vault, sessions: driver, pluginDir = ()
       setTimeout(() => tick(), 500);
       return { ok: false, error };
     };
-    const readDirs = readDirsOf(project, stage); slot.readDirs = readDirs;
+    // Claude Code refuses a start whose --add-dir folder it does not trust. Trust is the person's to give, never added
+    // here: the run is not started, says which folder, and can be run without it (the session then cannot read it).
+    // (A continued session keeps the folders it was started with.)
+    let readDirs = readDirsOf(project, stage);
+    const noTrust = (dirs) => { const r = fail(`Claude Code does not trust ${dirs.join(', ')}, a code folder this project's runs read. Nothing was started. To use it, open a terminal in that folder, run "claude" once and accept its question, then run the ticket again. Or run without it: the session then cannot read that folder.`); update(pid, (st) => { const t = st.tickets[key]; if (t) t.untrusted = dirs; }); return { ...r, untrusted: dirs }; };
+    update(pid, (st) => { delete st.tickets[key]?.untrusted; });
+    if (!before) {
+      const no = readDirs.filter((d) => { try { return !trustedDir(d, project.repo); } catch { return false; } });
+      if (no.length && !withoutUntrusted) return noTrust(no);
+      if (no.length) { readDirs = readDirs.filter((d) => !no.includes(d)); emit(slot, { at: now(), kind: 'note', text: `Run without ${no.join(', ')}: Claude Code does not trust it, so this session cannot read it.` }); }
+    }
+    slot.readDirs = readDirs;
     const prompt = before
       ? `${known?.state === 'paused' ? `This session was paused while you were verifying ${key} (by the QA owner, or by Test Lab at the run's spending or time limit) and has now been continued` : `This session stopped while you were verifying ${key} and has now been continued`}. Go on from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation says.`
       : `${SYSTEM}\n\n${runPrompt({ project, issue, outFile, stage, history, prs })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
@@ -626,6 +637,7 @@ function createPipeline({ dir, projects, vault, sessions: driver, pluginDir = ()
           args: S.testerArgs({ name: `${key} · ${stage.name}`, model: project.agent.model, autonomy: project.agent.autonomy, settingsFile: prep.settingsFile, pluginDir: pluginDir(), addDirs: readDirs, prompt }) });
       }
     } catch (err) { return fail(String(err.message ?? err)); }
+    { const m = /Added folder not trusted: (.+?)\. /.exec(started.error ?? ''); if (!started.ok && m) return noTrust([m[1]]); }
     if (!started.ok) return fail(started.trust ? `Claude Code does not trust ${project.repo} yet. Open a terminal in that folder, run "claude" once and accept its question, then run the ticket again.` : started.error);
     // which session it is (its transcript is named by it): Claude Code lists it a moment after it names the job
     // (when it takes longer than this, the first look that sees it listed picks it up)
@@ -907,6 +919,8 @@ function createPipeline({ dir, projects, vault, sessions: driver, pluginDir = ()
     maskFor: (pid) => { const p = projects.get(pid); return p ? masker(secretsOf(p)) : (x) => x; },
     // text that leaves for the coordinator's files is masked like everything a run prints
     mask(pid, v) { const p = projects.get(pid); return p ? maskDeep(masker(secretsOf(p)), v) : v; },
+    // with every project's secrets: for what belongs to no one project (the coordinator's own words)
+    maskAny(v) { return maskAll(v); },
     status(pid) {
       const st = load(pid); const slot = live.get(pid); const project = projects.get(pid);
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, removed: 7, skipped: 8 };

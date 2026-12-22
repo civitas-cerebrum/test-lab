@@ -168,6 +168,9 @@ function loopStatus() {
   const events = co.coordinator ? loop.transcript({ coordinator: co.coordinator }).events : [];
   const pr = prefs?.read() ?? {};
   let h = loop.health({ model, coordinator: co.coordinator, events, running, mode: coord.modeOf(pr), seeWatcher: legacy.present });
+  // what the coordinator's session asks is Claude Code's text too (a command line can quote a password): masked here,
+  // before the panel, the header, the notification or the tray read it
+  try { if (product?.pipeline?.maskAny) h = product.pipeline.maskAny(h); } catch { /* the product is not set up yet */ }
   if (h.status === 'down' && pr.stoppedByUser) h = { ...h, label: 'stopped by you', reason: 'You stopped the coordinator. Test Lab does not start it again until you start it (or switch "keep running" off and on).' };
   else if (h.status === 'down' && ensuring) h = { ...h, label: 'starting', reason: 'Test Lab is starting the coordinator.' };
   else if (h.status === 'down' && startProblem) h = { ...h, label: startProblem.kind === 'trust' ? 'needs your OK' : 'could not start', reason: `${startProblem.why} ${startProblem.next}`, problem: startProblem };
