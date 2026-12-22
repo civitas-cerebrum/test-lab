@@ -2,7 +2,7 @@
    approved. Secrets typed here go straight to the main process; this window never gets one back. */
 'use strict';
 
-const studio = { view: 'tickets', loopLane: null, open: false, data: null, pid: null, status: null, sel: null, events: [], eventsRun: null, filter: null, filterResult: null, builder: null, note: null, busy: null, showTools: false, pane: 'overview', defectEdits: {}, kept: {}, allFiles: false };
+const studio = { draftTyped: {}, defectTimers: {}, view: 'tickets', loopLane: null, open: false, data: null, pid: null, status: null, sel: null, events: [], eventsRun: null, filter: null, filterResult: null, builder: null, note: null, busy: null, showTools: false, pane: 'overview', defectEdits: {}, kept: {}, allFiles: false };
 const S = () => window.lab.studio;
 // The setup: three steps, for a new project and for "run setup again" (step 11). The longer builder stays only for
 // the studio window check, behind a flag (TEST_LAB_LEGACY_SETUP, development only, never in the packaged app): it builds
@@ -79,6 +79,7 @@ async function findTickets(text) {
 }
 // From the QA LOOP panel: straight to a project's ticket, where its run is followed and answered.
 async function openProjectTicket(pid, key) {
+  if (key && typeof panelGivesWay === 'function') panelGivesWay();
   studio.foreign = null; studio.view = 'tickets'; studio.open = true; renderStudio(); await loadStudio();
   if (studio.data?.projects.some((x) => x.id === pid)) { studio.pid = pid; studio.builder = null; studio.sel = key; studio.eventsRun = undefined; await loadStatus(); }
   renderStudio();
@@ -719,12 +720,15 @@ function bugsHtml(t, bugs) {
     return `<details class="s-bug" data-keep="${esc(id)}"${studio.kept[id] ? ' open' : ''}><summary>${sevChip(b.severity) || '<span class="chip sev" title="Severity">unrated</span>'}${b.id ? `<span class="did" title="The run's defect id">${esc(b.id)}</span>` : ''}<span class="bt">${esc(b.title ?? '')}</span><span class="grow"></span><span class="bstate">${bugStateHtml(b)}</span></summary>${inner}</details>`;
   }).join('')}</div>${t.state === 'awaiting-approval' ? '<div class="dim"><a data-s="pane" data-pane="overview">change in the draft ↑</a></div>' : ''}`;
 }
-// A draft that a new run or a new verdict replaced is kept (one deep): what it said, and a way back to it.
+// Drafts that were set aside (by a new run, a new verdict, or by bringing another one back) are kept, newest first:
+// one line each, above the ticket's card, with the way back.
+const EARLIER_WHY = { 'a new run started': 'A new run started', 'its session wrote a new verdict': 'Its session wrote a new verdict', 'you brought an earlier draft back': 'You brought an earlier draft back', 'a new run': 'A new run started', 'a new verdict from its session': 'Its session wrote a new verdict' };
 function earlierDraftHtml(t) {
-  const d = t.draftBefore; if (!d) return '';
+  const list = t.earlier ?? []; if (!list.length) return '';
   const busy = ['running', 'needs-you', 'posting', 'queued'].includes(t.state);
-  return `<section class="pin-earlier" id="earlier-draft"><div><b>The draft was replaced</b> by ${esc(d.replacedBy ?? 'a newer one')}${d.replacedAt ? `, ${esc(agoShort(d.replacedAt))}` : ''}. The earlier draft (${esc(d.verdict ?? 'no verdict')}${d.summary ? `: ${esc(d.summary)}` : ''}) is kept.</div>
-    <span class="frow2"><button class="btn" data-s="restore-draft" ${busy ? 'disabled title="Once this ticket\'s run has ended"' : 'title="Puts the earlier draft back for your approval. The one it replaces is kept in its place. Nothing is posted."'}>Bring the earlier draft back</button></span></section>`;
+  const line = (d, i) => `<div class="pe-row"><span class="grow">${i === 0 ? `<b>${esc(EARLIER_WHY[d.why] ?? 'The draft was set aside')}${d.setAsideAt ? `, ${esc(agoShort(d.setAsideAt))}` : ''}.</b> The draft before it is kept: ` : `<span class="faint">set aside ${esc(agoShort(d.setAsideAt))}:</span> `}${esc(d.verdict ?? 'no verdict')}${d.summary ? `, "${esc(d.summary)}"` : ''}${d.edited ? ' <span class="faint">(with your edits)</span>' : ''}</span>
+    <button class="btn" data-s="restore-draft" data-i="${i}" ${busy ? 'disabled title="Once this ticket\'s run has ended"' : 'title="Puts this draft back for your approval. The draft it replaces is kept here in its place. Nothing is posted."'}>Bring this draft back</button></div>`;
+  return `<section class="pin-earlier" id="earlier-draft" aria-label="Earlier drafts">${list.slice(0, studio.earlierAll === t.key ? list.length : 1).map(line).join('')}${list.length > 1 && studio.earlierAll !== t.key ? `<a data-s="earlier-all" class="faint">${list.length - 1} older draft${list.length === 2 ? '' : 's'} kept ›</a>` : ''}</section>`;
 }
 // The one state card, by priority: the run's question, the draft, a pause, the posted record, a run that didn't finish.
 function pinHtml(t, active) {
@@ -735,7 +739,7 @@ function pinHtml(t, active) {
   if (t.state === 'paused' && t.limit) return `<section class="pin q" id="pin" data-pin="limit"><div class="pin-h"><span class="what warn">Stopped at a limit</span><span class="aside">its session kept</span></div><div>${esc(t.error ?? '')}</div><div class="dim">Nothing runs on this ticket until you continue it; other tickets and auto pick-up carry on.</div></section>`;
   if (t.state === 'paused') return '<section class="pin q" id="pin" data-pin="paused"><div class="pin-h"><span class="what warn">Paused</span><span class="aside">at a safe point, its session kept</span></div><div>Held between two steps of the run. Nothing runs on this ticket until you resume; other tickets and auto pick-up carry on.</div></section>';
   if (t.posted) return postedHtml(t);
-  if (DIDNT.includes(t.state)) return `<section class="pin rec" id="pin" data-pin="recovery"><div class="pin-h"><span class="what bad">Didn't finish</span><span class="aside">${esc(t.state === 'stopped' ? 'stopped by you' : t.state === 'interrupted' ? 'Test Lab was closed during the run' : 'the run ended early')}</span></div>${t.error && t.error !== 'Stopped by you.' ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${t.lastStep ? `<div class="laststep dim">Stopped at: ${esc(t.lastStep)}</div>` : ''}${canRunNow(t) ? `<div class="frow2"><span class="runctl" role="group" aria-label="Recovery">${t.resumable ? ibtn('play', 'Continue where it stopped', 'data-s="resume"', 'primary') : ''}${ibtn('replay', 'Start over', 'data-s="start-over"')}</span>${t.untrusted?.length ? `<button class="btn" data-s="run-without" title="Starts the run without ${esc(t.untrusted.join(', '))}. The session cannot read that folder; nothing about Claude Code's trust is changed.">Run without that folder</button>` : ''}</div>` : '<div class="faint">It can be continued once the ticket that is running now is done.</div>'}</section>`;
+  if (DIDNT.includes(t.state)) return `<section class="pin rec" id="pin" data-pin="recovery"><div class="pin-h"><span class="what bad">${t.notStarted ? (t.notStarted === 'continued' ? 'Was not continued' : 'Did not start') : 'Didn\'t finish'}</span><span class="aside">${esc(t.notStarted ? 'no session was started, nothing was tested' : t.state === 'stopped' ? 'stopped by you' : t.state === 'interrupted' ? 'Test Lab was closed during the run' : 'the run ended early')}</span></div>${t.error && t.error !== 'Stopped by you.' ? `<div class="g fail s-msg">${t.notStarted ? `${t.notStarted === 'continued' ? 'Was not continued' : 'Did not start'}: ` : ''}${esc(t.error)}</div>` : ''}${t.lastStep ? `<div class="laststep dim">Stopped at: ${esc(t.lastStep)}</div>` : ''}${canRunNow(t) ? `<div class="frow2"><span class="runctl" role="group" aria-label="Recovery">${t.resumable ? ibtn('play', 'Continue where it stopped', 'data-s="resume"', 'primary') : ''}${ibtn('replay', 'Start over', 'data-s="start-over"')}</span>${t.untrusted?.length ? `<button class="btn" data-s="run-without" title="Starts the run without ${esc(t.untrusted.join(', '))}. The session cannot read that folder; nothing about Claude Code's trust is changed.">Run without that folder</button>` : ''}</div>` : '<div class="faint">It can be continued once the ticket that is running now is done.</div>'}</section>`;
   return '';
 }
 // "19h ago", "3d ago": the posted line's short age
@@ -776,7 +780,7 @@ function overviewHtml(t, active, canRun) {
   const d = t.draft;
   const extra = t.state === 'queued' && !t.runs?.length ? '<div class="dim">Not run yet.</div>'
     : active && t.state !== 'needs-you' ? `<div><span class="g run">●</span> Running in a Claude Code session of its own <a data-s="pane" data-pane="activity">activity ›</a> <a data-s="open-session" data-key="${esc(t.key)}">open its session ›</a></div>` : '';
-  const pin = pinHtml(t, active) + earlierDraftHtml(t);
+  const pin = earlierDraftHtml(t) + pinHtml(t, active); // what happened to the draft comes first: it is not below the fold
   return `${runRowHtml(t, active, canRun)}${pin}${extra}
     ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}
     ${d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${window.DOMPurify.sanitize(window.marked.parse(outcomeText(d)), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></section>` : ''}`;
@@ -885,7 +889,7 @@ function draftHtml(t, d) {
     ${(d.warnings ?? []).map((w) => `<div class="s-warn">⚠ ${esc(w)}</div>`).join('')}
     ${(d.notes ?? []).map((w) => `<div class="faint">${esc(w)}</div>`).join('')}
     <div class="dim">${nothing ? 'This stage posts nothing; posting only marks it done.' : `Posting sends what is below to ${esc(t.key)}, exactly as shown.`}</div>
-    ${d.text != null ? `<div class="s-part">Comment</div><textarea data-draft rows="9" spellcheck="true">${esc(d.text)}</textarea>${d.defects?.length ? `<div class="faint">The keys of the new bugs are added at the end ("Bugs filed: …"), once Jira gives them.</div>` : ''}` : ''}
+    ${d.text != null ? `<div class="s-part">Comment</div><textarea data-draft rows="9" spellcheck="true">${esc(studio.draftTyped[t.key]?.text ?? d.text)}</textarea>${d.defects?.length ? `<div class="faint">The keys of the new bugs are added at the end ("Bugs filed: …"), once Jira gives them.</div>` : ''}` : ''}
     ${d.filed?.length ? `<div class="s-part">Filed from this draft · ${d.filed.length}</div>${d.filed.map((f) => `<div class="s-item s-filed"><span class="grow"><b>${esc(f.summary)}</b> <span class="faint">filed · ${esc(f.key ?? '')} <a class="jira" data-href="${esc(f.url ?? '')}">open in Jira</a></span></span></div>`).join('')}` : ''}
     ${d.dropped?.length ? `<div class="s-part">Not filed · ${d.dropped.length}</div>${d.dropped.map((x, j) => `<div class="s-item s-dropped"><span class="grow faint">${esc(x.summary)}</span><span class="faint">Not filed</span><span class="faint" aria-hidden="true">·</span><button class="link-btn" data-s="restore-defect" data-j="${j}" title="Put it back with the bugs filed with the post">restore</button></div>`).join('')}` : ''}
     ${d.defects?.length ? `<div class="s-part">Bugs · ${d.defects.length} filed with the post</div>${d.defects.map((x, i) => defectHtml(t, x, i)).join('')}`
@@ -990,12 +994,29 @@ function renderStudio() {
 }
 
 /* ---------- events ---------- */
+// What was typed into a draft, saved (an empty comment is not: the draft keeps its last words until there are some).
+async function saveTyped(key) {
+  const v = studio.draftTyped[key]; if (!v) return; clearTimeout(v.timer); const text = v.text;
+  if (!text.trim()) return;
+  const r = await S().draftEdit(v.pid, key, text);
+  if (studio.draftTyped[key]?.text === text && r?.ok !== false) delete studio.draftTyped[key];
+}
+async function saveTypedDefect(k) {
+  clearTimeout(studio.defectTimers[k]); delete studio.defectTimers[k];
+  const e = studio.defectEdits[k]; if (!e || !e.summary.trim() || !e.body.trim()) return;
+  const key = k.slice(0, k.lastIndexOf(':')); const i = Number(k.slice(k.lastIndexOf(':') + 1));
+  await S().editDefect(studio.pid ?? project()?.id, key, i, e);
+}
+const saveAllTyped = () => Promise.all([...Object.keys(studio.draftTyped).map(saveTyped), ...Object.keys(studio.defectTimers).map(saveTypedDefect)]);
 document.addEventListener('input', (e) => {
   // typing in the search filters your own tickets at once; Jira is asked only on Enter
   if (e.target?.id === 's-find' && e.target.closest('#studio')) { studio.q = e.target.value; studio.jira = null; const at = caretOf(e.target); renderStudio(); const n = $('#s-find'); if (n) { n.focus(); restoreCaret(n, at); } return; }
+  // the draft's comment as it is typed: kept here at once and saved a moment after the last key, so it is still there
+  // after another ticket was opened, after a run again, and in a draft that is brought back
+  if (e.target?.dataset?.draft != null && e.target.closest('#studio') && studio.sel) { const key = studio.sel; clearTimeout(studio.draftTyped[key]?.timer); studio.draftTyped[key] = { pid: studio.pid ?? project()?.id, text: e.target.value, timer: setTimeout(() => saveTyped(key), 700) }; }
   // a defect being edited: kept until approval, so a redraw (a live run updates the view) does not lose it
   const di = e.target?.dataset?.defectSummary ?? e.target?.dataset?.defectBody;
-  if (di != null && e.target.closest('#studio')) { const t = studio.status?.tickets.find((x) => x.key === studio.sel); const x = t?.draft?.defects?.[Number(di)]; if (x) { const k = `${t.key}:${di}`; const was = studio.defectEdits[k] ?? { summary: x.summary, body: x.body }; studio.defectEdits[k] = { ...was, [e.target.dataset.defectSummary != null ? 'summary' : 'body']: e.target.value }; } }
+  if (di != null && e.target.closest('#studio')) { const t = studio.status?.tickets.find((x) => x.key === studio.sel); const x = t?.draft?.defects?.[Number(di)]; if (x) { const k = `${t.key}:${di}`; const was = studio.defectEdits[k] ?? { summary: x.summary, body: x.body }; studio.defectEdits[k] = { ...was, [e.target.dataset.defectSummary != null ? 'summary' : 'body']: e.target.value }; clearTimeout(studio.defectTimers[k]); studio.defectTimers[k] = setTimeout(() => saveTypedDefect(k), 700); } }
   const path = e.target.dataset?.b;
   if (path && studio.builder) { if (studio.note) { studio.note = null; $('#studio .s-navnote')?.remove(); } setPath(studio.builder, path, e.target.value); if (path === 'repo') studio.builder.repoInfo = null; if (/^jira\.(site|email)$/.test(path)) { studio.builder.jira.me = null; studio.builder.disc = null; } }
 });
@@ -1034,6 +1055,7 @@ document.addEventListener('click', async (e) => {
   if (link) { e.preventDefault(); window.lab.openExternal(link.dataset.href); return; }
   const btn = e.target.closest('[data-s]');
   if (!btn || !btn.closest('#studio, #top')) return;
+  if (Object.keys(studio.draftTyped).length || Object.keys(studio.defectTimers).length) await saveAllTyped(); // what was typed is saved before anything acts on the draft
   const a = btn.dataset.s; const b = studio.builder;
   if (a.startsWith('session') && await sessionsClick(btn)) return;
   if (a === 'close') return closeStudio();
@@ -1069,7 +1091,7 @@ document.addEventListener('click', async (e) => {
     return;
   }
   const pid = studio.pid; const t = ticket();
-  if (a === 'select') { studio.view = 'tickets'; if (studio.sel !== btn.dataset.key) { studio.pane = 'overview'; studio.det = null; if (state.viewer) { state.viewer = null; showViewer(); } } studio.sel = btn.dataset.key; studio.eventsRun = undefined; studio.note = null; await loadStatus(); return renderStudio(); }
+  if (a === 'select') { if (typeof panelGivesWay === 'function') panelGivesWay(); studio.view = 'tickets'; if (studio.sel !== btn.dataset.key) { studio.pane = 'overview'; studio.det = null; if (state.viewer) { state.viewer = null; showViewer(); } } studio.sel = btn.dataset.key; studio.eventsRun = undefined; studio.note = null; await loadStatus(); return renderStudio(); }
   if (a === 'filter') { studio.jira = null; const i = btn.dataset.i; studio.filter = i === '' ? null : i === 'sprint' ? 'sprint' : Number(i); studio.filterResult = null; renderStudio(); if (studio.filter != null) { studio.filterResult = studio.filter === 'sprint' ? await S().find(pid, 'sprint') : await S().filter(pid, studio.filter); renderStudio(); } return; }
   if (a === 'ask-jira') return findTickets(studio.q);
   if (a === 'find-clear') { studio.q = ''; studio.jira = null; renderStudio(); return $('#s-find')?.focus(); }
@@ -1101,6 +1123,16 @@ document.addEventListener('click', async (e) => {
       else if (c.was) { const note = studio.note; await S().savePosting({ pid, posting: c.was }); await loadStudio(); studio.note = note; renderStudio(); }
       return;
     }
+    // an attached session stands for the switch here: the click sends it a message. The first time for that session,
+    // the person sees exactly what is sent, and can leave it; after that the switch just asks.
+    const au = studio.status.auto;
+    if (au && au.owned === false && au.up && au.job && !localStorage.getItem(`attachedAsk:${au.job}`)) {
+      const on = !studio.status.on; const text = await window.lab.coordinatorAskText(on);
+      const yes = await confirmDialog(`<h3>Ask ${esc(au.name)} to ${on ? 'start' : 'stop'} its ticket watcher?</h3><div id="attached-ask">This sends one message to ${esc(au.name)} asking it to ${on ? 'start' : 'stop'} its ticket watcher. Test Lab does not test tickets itself while ${esc(au.name)} does.</div><div class="s-part">The message</div><pre class="ask-text" id="attached-ask-text">${esc(text)}</pre><div class="faint">Asked once for this session: later clicks on the switch send their message at once.</div>`, [['no', 'Not now'], ['send', 'Send the message', 'primary']]);
+      if (yes !== 'send') return;
+      localStorage.setItem(`attachedAsk:${au.job}`, '1');
+      return act('toggle', () => S().on(pid, on));
+    }
     return act('toggle', () => S().on(pid, !studio.status.on));
   }
   if (a === 'foreign-back') { studio.foreign = null; studio.pane = 'overview'; return showLoop(); }
@@ -1128,7 +1160,7 @@ document.addEventListener('click', async (e) => {
   // run again: the same scenarios on the latest build; a draft that waits is discarded only after a yes
   if (a === 'again') {
     if (t.state === 'awaiting-approval' && t.draft) {
-      const yes = await confirmDialog(`<h3>Run ${esc(t.key)} again?</h3><div>The draft waiting now is discarded: the comment${t.draft.defects?.length ? `, ${t.draft.defects.length} bug${t.draft.defects.length === 1 ? '' : 's'}` : ''}${t.draft.attachments?.length ? `, ${t.draft.attachments.length} attachment${t.draft.attachments.length === 1 ? '' : 's'}` : ''}, with your edits.</div>`, [['keep', 'Keep the draft'], ['again', 'Discard and run again', 'danger']]);
+      const yes = await confirmDialog(`<h3>Run ${esc(t.key)} again?</h3><div>The draft waiting now is set aside, not posted. It is kept with the ticket and can be brought back: the comment${t.draft.defects?.length ? `, ${t.draft.defects.length} bug${t.draft.defects.length === 1 ? '' : 's'}` : ''}${t.draft.attachments?.length ? `, ${t.draft.attachments.length} attachment${t.draft.attachments.length === 1 ? '' : 's'}` : ''}, with your edits.</div>`, [['keep', 'Keep the draft'], ['again', 'Set aside and run again', 'primary']]);
       if (yes !== 'again') return;
     }
     const r = await act('run', async () => { await S().requeue(pid, t.key); return S().run(pid, t.key, { again: true }); });
@@ -1170,7 +1202,8 @@ document.addEventListener('click', async (e) => {
     if (yes !== 'post') return;
     return act('approve', () => S().approve(pid, t.key, fp));
   }
-  if (a === 'restore-draft') return act('restore-draft', () => S().restoreDraft(pid, t.key));
+  if (a === 'earlier-all') { studio.earlierAll = t.key; return renderStudio(); }
+  if (a === 'restore-draft') { delete studio.draftTyped[t.key]; return act('restore-draft', () => S().restoreDraft(pid, t.key, Number(btn.dataset.i) || 0)); }
   if (a === 'reject') { for (const k of Object.keys(studio.defectEdits)) if (k.startsWith(`${t.key}:`)) delete studio.defectEdits[k]; return act('reject', () => S().reject(pid, t.key)); }
   if (a === 'drop-defect') { const gone = Number(btn.dataset.i); shiftEdits(t.key, [gone]); return act('drop', () => S().dropDefect(pid, t.key, gone)); }
   if (a === 'restore-defect') return act('drop', () => S().restoreDefect(pid, t.key, Number(btn.dataset.j)));

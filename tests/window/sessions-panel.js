@@ -1,0 +1,169 @@
+// Part of the sessions step's harness (tests/window/sessions.js, case "panel"); fictional data only. The coordinator's
+// panel and the pages beside it: where it opens by itself and where it gives way, what `c` does when it is open, how
+// every page lays out beside it at each width, whose question it shows, what a first switch of an attached session
+// would send, what becomes of a paste, and that a draft keeps what is typed into it.
+const fs = require('node:fs'); const path = require('node:path');
+module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, ticket, setProject, start, stopAll, attached, toList, pid }) => {
+  const { wait, js, click, key, type, focusIs, size } = R;
+  const P = JSON.stringify(pid);
+  const panel = (o) => js(`(() => { ${o === 'max' ? 'sizes.widthDock = 99999;' : o === 'default' ? 'delete sizes.widthDock;' : ''} if (chat.open) { applyPanelWidth(document.getElementById('chat')); layoutDock(); placeConsole(); } window.dispatchEvent(new Event('resize')); return true; })()`);
+  // everything a person can press or type into on the page, and whether the panel is over any of it
+  const under = () => js(`(() => { const c = document.getElementById('chat'); const co = c && !c.hidden && chat.open ? c.getBoundingClientRect() : null; const out = []; const page = document.getElementById('studio').getBoundingClientRect();
+    for (const e of document.querySelectorAll('#studio button, #studio input, #studio select, #studio textarea, #studio a[data-s]')) { if (!e.getClientRects().length) continue; const b = e.getBoundingClientRect(); if (b.width < 2 || b.bottom < 0 || b.top > innerHeight) continue;
+      if (co && b.right > co.left + 1) out.push((e.dataset.s || e.dataset.b || e.id || e.tagName) + ' right ' + Math.round(b.right) + ' > panel ' + Math.round(co.left)); }
+    return { n: out.length, first: out.slice(0, 3), page: Math.round(page.width), panel: co ? Math.round(co.width) : 0, scrolls: document.getElementById('studio').scrollWidth > document.getElementById('studio').clientWidth + 1 }; })()`);
+
+  // p1 a narrow window: the panel does not open by itself over the page; asked for, it lies over it, and gives way
+  // when the person goes to a ticket or a session (not remembered as closed). In a wide window it opens by itself.
+  {
+    // (the window starts wide in the checks: the decision is taken again as on a launch in a narrow window)
+    await until('chat.open', 12000, 'the panel at launch').catch(() => {}); await js(`(() => { closeChat({ remember: false }); chat.byDefault = false; })()`);
+    await size(1000); await js('panelByDefault()'); await wait(1200);
+    const narrow = await js(`({ open: chat.open, remembered: localStorage.getItem(PANEL_KEY) })`);
+    await js(`openStudio()`); await until(`!!document.querySelector('#studio .s-ticket[data-key]')`, 10000, 'the board');
+    await js('openChat()'); await until('chat.open && con.attached', 10000, 'the panel, asked for'); await wait(300);
+    const over = await js(`!document.body.classList.contains('docked')`);
+    await click('#studio .s-ticket[data-key] .k, #studio .s-ticket[data-key]'); await wait(500);
+    const afterTicket = await js(`({ open: chat.open, sel: studio.sel, remembered: localStorage.getItem(PANEL_KEY) })`);
+    await js('openChat()'); await until('chat.open', 8000, 'the panel again'); await toList(); await js(`openSessionOf(${P}, studio.sel)`); await wait(600);
+    const afterSession = await js(`({ open: chat.open, remembered: localStorage.getItem(PANEL_KEY) })`);
+    await size(1480); await until('chat.open', 8000, 'the panel by itself in a wide window').catch(() => {}); await wait(300);
+    const wide = await js(`({ open: chat.open, docked: document.body.classList.contains('docked') })`); const foc = await focusIs();
+    log('p1 at 1000 px the panel by itself:', JSON.stringify(narrow), '| asked for, it overlays:', over, '| after a ticket click:', JSON.stringify(afterTicket), '| after opening a session:', JSON.stringify(afterSession), '| at 1480:', JSON.stringify(wide), '| keyboard:', foc);
+    check(!narrow.open && narrow.remembered !== 'closed', `below 1200 px the panel opened by itself over the page: ${JSON.stringify(narrow)}`);
+    check(over && !afterTicket.open && !!afterTicket.sel && afterTicket.remembered !== 'closed' && !afterSession.open && afterSession.remembered !== 'closed', `an overlaid panel does not give way to a ticket or a session, or is remembered as closed: ${JSON.stringify({ afterTicket, afterSession })}`);
+    check(wide.open && wide.docked && foc !== 'coordinator console', `in a wide window the panel is not open by default beside the page: ${JSON.stringify(wide)} ${foc}`);
+  }
+  // p2 `c` with the panel already open: the keyboard goes to the coordinator's console (the panel stays)
+  {
+    await js(`openStudio()`); await wait(300); await js(`document.activeElement?.blur?.()`); await until('con.attached', 10000, 'the console attached');
+    const before = await focusIs(); await key('c'); await wait(400); const after = await focusIs(); const open = await js('chat.open');
+    log('p2 c with the panel open: keyboard', before, '→', after, '| panel open:', open);
+    check(open && before !== 'coordinator console' && after === 'coordinator console', `c with the panel open did not put the keyboard in the console: ${before} → ${after}, open ${open}`);
+    await js(`document.activeElement?.blur?.()`);
+  }
+  // p3 every page beside the panel, at 1200, 1280 and 1480, with the panel at its default and at its widest: nothing
+  // to press or fill in is under the panel, and the page does not scroll sideways. (Settings covers the panel instead.)
+  {
+    const pages = [
+      ['board', `(async () => { studio.builder = null; studio.sel = null; studio.view = 'tickets'; await openStudio(); renderStudio(); })()`],
+      ['ticket', `(async () => { studio.builder = null; studio.view = 'tickets'; studio.sel = document.querySelector('#studio .s-ticket[data-key]')?.dataset.key ?? studio.status.tickets[0].key; await loadStatus(); renderStudio(); })()`],
+      ['loop', `(async () => { studio.builder = null; showLoop(); })()`],
+      ['sessions', `(async () => { studio.builder = null; showSessions(); await refreshSessions(); })()`],
+      ['new project', `(async () => { studio.view = 'tickets'; await startNew(); })()`],
+      ['edit setup', `(async () => { studio.view = 'tickets'; studio.builder = null; await startEdit(); })()`],
+    ];
+    const bad = []; const seen = [];
+    for (const [name, go] of pages) {
+      await js(go); await wait(350);
+      const steps = /project|setup/.test(name) ? await js('BUILD_STEPS.length') : 1;
+      for (let st = 0; st < steps; st += 1) {
+        if (steps > 1) { await js(`(() => { studio.builder.step = ${st}; studio.note = null; renderStudio(); })()`); await wait(150); }
+        for (const w of [1200, 1280, 1480]) for (const pw of ['default', 'max']) {
+          await size(w); await panel(pw); await wait(200);
+          const u = await under(); seen.push(`${name}${steps > 1 ? `/${st}` : ''}@${w}/${pw}: page ${u.page}, panel ${u.panel}`);
+          if (u.n || u.scrolls || !u.panel || u.page + u.panel > w + 1) bad.push(`${name}${steps > 1 ? ` step ${st}` : ''} at ${w} px, panel ${pw} (${u.panel}): ${u.n} under the panel ${u.first.join('; ')}${u.scrolls ? ' · scrolls sideways' : ''}`);
+          if (name === 'new project' && st === 0 && w === 1280 && pw === 'default') await shot('panel-setup-1280');
+          if (name === 'edit setup' && st === steps - 1 && w === 1200 && pw === 'max') await shot('panel-setup-1200-max');
+        }
+      }
+    }
+    await js(`(() => { studio.builder = null; studio.note = null; renderStudio(); })()`); await size(1480); await panel('default');
+    // Settings lies over everything, the panel included
+    await js(`document.querySelector('[data-act="settings"], #open-settings, [data-open="settings"]')?.click()`); await wait(500);
+    const sheet = await js(`(() => { const s = document.getElementById('sheet'); if (!s || s.hidden) return null; const c = document.getElementById('chat').getBoundingClientRect(); const top = document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2); return { covers: !!top?.closest('#sheet') }; })()`);
+    if (sheet) await key('Escape'); await wait(300);
+    log('p3 pages beside the panel:', seen.length, 'layouts measured |', seen.filter((x) => /@1280\/default|@1200\/max/.test(x)).slice(0, 6).join(' · '), '| Settings over the panel:', JSON.stringify(sheet), '| under the panel:', bad.length ? bad.join(' || ') : 'nothing');
+    check(!bad.length, `a page does not lay out beside the docked panel: ${bad.slice(0, 6).join(' || ')}`);
+    check(!sheet || sheet.covers, 'Settings does not cover the panel');
+  }
+  // p4 the panel's head in its narrowest: the title whole, the session's name on its own line, the buttons in reach
+  {
+    await size(1200); await js(`(() => { sizes.widthDock = 380; applyPanelWidth(document.getElementById('chat')); layoutDock(); placeConsole(); })()`); await wait(300);
+    const head = await js(`(() => { const h = document.querySelector('#chat .c-head'); const b = h.querySelector('b'); const sub = h.querySelector('.c-sub'); const c = document.getElementById('chat').getBoundingClientRect(); const btns = [...h.querySelectorAll('button')].filter((x) => x.getClientRects().length);
+      return { title: b.textContent, whole: b.scrollWidth <= b.clientWidth + 1, sub: sub.textContent, subShown: sub.getBoundingClientRect().width > 80, below: sub.getBoundingClientRect().top >= b.getBoundingClientRect().bottom - 2, buttonsIn: btns.every((x) => x.getBoundingClientRect().right <= c.right + 1 && x.getBoundingClientRect().left >= c.left), panel: Math.round(c.width) }; })()`); await shot('panel-head-narrow');
+    log('p4 the panel head at its narrowest:', JSON.stringify(head));
+    check(head.title === 'Coordinator' && head.whole && head.subShown && head.below && /Claude Code session/.test(head.sub) && head.buttonsIn, `the panel head cuts its title, drops the session's name or loses a button: ${JSON.stringify(head)}`);
+    await size(1480); await panel('default');
+  }
+  // p5 a run waits for the person and so does the coordinator: each question is shown as its own, and both notify.
+  // The run's question is never shown as the coordinator's.
+  {
+    check(await setProject(`p.notes = 'Team note. [fake:quote]'; p.agent.autonomy = 'supervised'`), 'the project was not saved');
+    await start('SHOP-104'); await until(async () => (await ticket('SHOP-104')).state === 'needs-you', 20000, 'the run needs you');
+    await until(() => (global.testLabNotifications ?? []).some((n) => /SHOP-104 needs you/.test(n.title)), 10000, 'the run\'s notification');
+    await js('refreshHealth().then(() => renderChat())'); await wait(500);
+    const alone = await js(`({ needs: document.querySelector('#chat .c-needs')?.innerText ?? '', pill: document.getElementById('loop-pill')?.title ?? '' })`);
+    const cj = await js('chat.health.coordinator.job'); const cf = path.join(jobsDir, cj, 'state.json'); const was = fs.readFileSync(cf, 'utf8'); const Q = 'Which environment should the smoke suite use, staging or the preview?';
+    fs.writeFileSync(cf, JSON.stringify({ ...JSON.parse(was), state: 'blocked', needs: Q }));
+    await until(async () => { await js('refreshHealth()'); return (await js('window.lab.loopStatus()')).own?.status === 'needs-you'; }, 15000, 'the coordinator needs you');
+    await js('renderChat()'); await wait(400);
+    const both = await js(`({ needs: document.querySelector('#chat .c-needs')?.innerText ?? '', own: chat.health.own, shown: chat.health.status, product: !!chat.health.product })`); await shot('panel-both-ask');
+    const told = await until(() => (global.testLabNotifications ?? []).find((n) => /The coordinator needs your answer/.test(n.title)), 12000, 'the coordinator\'s notification').catch(() => null);
+    const runQ = (await ticket('SHOP-104')).waiting ?? '';
+    log('p5 only the run waits → panel says:', JSON.stringify(alone.needs), '| both wait → panel:', both.needs.slice(0, 110), '| own:', JSON.stringify(both.own).slice(0, 160), '| notifications:', (global.testLabNotifications ?? []).map((n) => n.title).join(' / '));
+    check(!alone.needs, `a run's question is shown as the coordinator's: ${alone.needs}`);
+    check(both.needs.includes(Q) && !/curl|Approve/.test(both.needs) && both.own?.questions?.[0]?.question !== runQ, `the coordinator's own question is not shown while a run waits: ${JSON.stringify(both)}`);
+    check(!!told && String(told.body).includes('Which environment') && !/waiting for you/.test(told.title), `the coordinator's question did not notify while a run waited: ${JSON.stringify(told && { title: told.title, body: told.body })}`);
+    fs.writeFileSync(cf, was); await stopAll(); await until(async () => { await js('refreshHealth()'); return (await js('window.lab.loopStatus()')).own?.status !== 'needs-you'; }, 15000, 'the coordinator\'s ask gone').catch(() => {});
+  }
+  // p6 a paste is never cut without a word: too long is said (and nothing of it sent), a second one waits its turn,
+  // and one still being written when the person leaves is finished in the background. The console says it has secrets.
+  {
+    check(await setProject(`p.notes = 'Team note. [fake:slow]'; p.agent.autonomy = 'autonomous'`), 'the project was not saved');
+    await start('SHOP-104'); await until(async () => (await ticket('SHOP-104')).state === 'running' && jobOf('SHOP-104'), 15000, 'the run');
+    await js(`openSessionOf(${P}, 'SHOP-104')`); await attached(15000); await wait(500);
+    const limitSaid = await js(`[...document.querySelectorAll('.ss-hint')].some((x) => /A paste can be up to 4,000,000 characters/.test(x.textContent))`);
+    let before = typed().length; await js(`window.lab.sessions.input(sterm.key, 'y'.repeat(4000001))`);
+    const tooLong = await until(`document.getElementById('ss-paste')?.innerText`, 8000, 'the paste said').catch(() => ''); await wait(600); const leaked = (typed().slice(before).match(/y/g) ?? []).length; await shot('panel-paste-too-long');
+    before = typed().length; await js(`(() => { window.lab.sessions.input(sterm.key, 'a'.repeat(600000)); window.lab.sessions.input(sterm.key, 'TAIL!'); })()`);
+    const queued = await until(`/still being written/.test(document.getElementById('ss-paste')?.innerText ?? '') && document.getElementById('ss-paste').innerText`, 8000, 'the queued paste said').catch(() => '');
+    const order = await until(() => { const t = typed().slice(before); return /TAIL!/.test(t) ? t : null; }, 30000, 'both pastes to arrive').catch(() => typed().slice(before));
+    before = typed().length; await js(`window.lab.sessions.input(sterm.key, 'b'.repeat(600000))`); await wait(60); await click('[data-s=sessions-back]');
+    const left = await until(`document.getElementById('ss-paste')?.innerText`, 8000, 'what became of the paste after leaving').catch(() => '');
+    const whole = await until(() => { const n = (typed().slice(before).match(/b/g) ?? []).length; return n >= 600000 ? n : null; }, 30000, 'the rest of the paste').catch(() => (typed().slice(before).match(/b/g) ?? []).length);
+    log('p6 a paste of 4,000,001 →', tooLong.slice(0, 150), '| reached the session:', leaked, '| a second paste during one →', queued.slice(0, 120), '| order kept:', /^a{600000}TAIL!/.test(order.replace(/[^aTAIL!]/g, '')), '| left mid-paste →', left.slice(0, 150), '| arrived:', whole);
+    check(limitSaid && /Not pasted: 4,000,001 characters is over what the terminal takes at once \(4,000,000 characters\)\. Nothing of it was sent\./.test(tooLong) && leaked === 0, `a paste over the limit is dropped without a word, or partly sent: "${tooLong}" (${leaked} sent, limit stated: ${limitSaid})`);
+    check(/A paste is still being written \([\d,]+ characters to go\)\. This one, 5 characters, follows it\./.test(queued) && /^a{600000}TAIL!$/.test(order.replace(/[^aTAIL!]/g, '')), `a second paste during one is not queued behind it, or not said: "${queued}"`);
+    check(/A paste was still being written when you left: the last [\d,]+ characters are being sent in the background\. Nothing is cut\./.test(left) && whole === 600000, `leaving mid-paste cut it, or said nothing: "${left}" (${whole} of 600000 arrived)`);
+    await js('openChat()'); await until('con.attached', 10000, 'the console'); await wait(300);
+    const warn = await js(`document.getElementById('con-secrets')?.innerText ?? ''`);
+    log('p6 the coordinator console, in a project with secrets, says:', warn);
+    check(warn === 'Terminal output is live; secrets a command prints may show here.', `the coordinator's console has no warning about secrets: "${warn}"`);
+    await stopAll();
+  }
+  // p7 a draft keeps what is typed into it: saved a moment after the last key, still there after another ticket was
+  // opened, kept with the draft when a run again sets it aside (said above the card, not below the fold), and back
+  // with it when it is brought back
+  {
+    check(await setProject(`p.notes = 'Team note.'; p.agent.autonomy = 'autonomous'; p.agent.budgetUsd = null; p.workflow.posting = 'confirm'`), 'the project was not saved');
+    await start('SHOP-104'); const t1 = await until(async () => { const t = await ticket('SHOP-104'); const j = jobOf('SHOP-104'); if (t.state === 'needs-you' && j && !fs.existsSync(path.join(jobsDir, j, 'answer'))) fs.writeFileSync(path.join(jobsDir, j, 'answer'), '1'); return t.state === 'awaiting-approval' && t.draft ? t : null; }, 40000, 'the draft');
+    await js(`openProjectTicket(${P}, 'SHOP-104')`); await until(`!!document.querySelector('#studio [data-draft]')`, 8000, 'the draft\'s comment'); await wait(300);
+    await click('#studio [data-draft]'); await js(`(() => { const e = document.querySelector('#studio [data-draft]'); e.setSelectionRange(e.value.length, e.value.length); })()`); await type(' Typed by the owner.'); await wait(1500);
+    const saved = await ticket('SHOP-104');
+    const other = await js(`studio.status.tickets.find((t) => t.key !== 'SHOP-104')?.key`); await js(`openProjectTicket(${P}, ${JSON.stringify(other)})`); await wait(400); await js(`openProjectTicket(${P}, 'SHOP-104')`); await until(`!!document.querySelector('#studio [data-draft]')`, 8000, 'the draft again');
+    const shown = await js(`document.querySelector('#studio [data-draft]').value`);
+    check(await setProject(`p.notes = 'Team note. [fake:slow]'`), 'the project was not saved');
+    await js(`openProjectTicket(${P}, 'SHOP-104')`); await until(`!!document.querySelector('#studio [data-s=again]')`, 8000, 'run again'); await click('#studio [data-s=again]'); await until(`!!document.querySelector('#overlay [data-dlg=again]')`, 8000, 'the question');
+    const dlg = await js(`document.querySelector('#overlay .dialog').innerText.replace(/\\s+/g, ' ')`); await js(`document.querySelector('#overlay [data-dlg=again]').click()`);
+    await until(async () => (await ticket('SHOP-104')).state === 'running', 15000, 'the new run'); await stopAll(); await js(`openProjectTicket(${P}, 'SHOP-104')`);
+    await until(`!!document.querySelector('#earlier-draft [data-s=restore-draft]:not([disabled])')`, 10000, 'the earlier draft offered'); await wait(300);
+    const place = await js(`(() => { const e = document.getElementById('earlier-draft').getBoundingClientRect(); const p = document.getElementById('pin')?.getBoundingClientRect(); return { text: document.getElementById('earlier-draft').innerText.replace(/\\s+/g, ' '), above: !p || e.bottom <= p.top + 1, inView: e.top >= 0 && e.bottom <= innerHeight }; })()`); await shot('panel-earlier-draft');
+    await click('#earlier-draft [data-s=restore-draft]'); await until(async () => (await ticket('SHOP-104')).state === 'awaiting-approval', 8000, 'the draft back'); await until(`!!document.querySelector('#studio [data-draft]')`, 8000, 'its comment');
+    const back = await js(`document.querySelector('#studio [data-draft]').value`);
+    log('p7 typed into the draft → saved:', / Typed by the owner\.$/.test(saved.draft.text), '(edited', saved.draft.edited, ') | after another ticket:', / Typed by the owner\.$/.test(shown), '| run again asks:', dlg.slice(0, 120), '| earlier draft:', JSON.stringify(place).slice(0, 220), '| brought back with the edit:', / Typed by the owner\.$/.test(back));
+    check(/ Typed by the owner\.$/.test(saved.draft.text) && saved.draft.edited && saved.draft.sha !== t1.draft.sha, `what was typed into the draft is not saved as typed: ${JSON.stringify(saved.draft.text).slice(-80)}`);
+    check(/ Typed by the owner\.$/.test(shown), 'the typed edit is gone after another ticket was opened');
+    check(/set aside, not posted\. It is kept with the ticket and can be brought back/.test(dlg) && !/discard/i.test(dlg), `"Run again" still says the draft is discarded: ${dlg}`);
+    check(/^A new run started, .*\. The draft before it is kept: .*\(with your edits\)/.test(place.text) && place.above && place.inView && !/replaced by/.test(place.text), `the earlier draft is not said above the card, in view: ${JSON.stringify(place)}`);
+    check(/ Typed by the owner\.$/.test(back), `the draft came back without what was typed into it: ${JSON.stringify(back).slice(-80)}`);
+  }
+  // p8 rows of more than one project say whose they are
+  {
+    await toList(); const one = await js(`[...document.querySelectorAll('.ss-row:not(.co) .st .pr')].length`);
+    const two = await js(`(() => { ss.list = [...ss.list, { ...ss.list[0], id: 'run:other:SHOP-900-x', pid: 'other', project: 'Other shop', key: 'SHOP-900' }]; renderStudio(); return [...document.querySelectorAll('.ss-row:not(.co) .st .pr')].map((x) => x.textContent); })()`);
+    log('p8 project names on rows, one project:', one, '| two projects:', two.join(', '));
+    check(one === 0 && two.length >= 2 && two.includes('Other shop'), `rows of two projects do not say whose they are: ${JSON.stringify(two)}`);
+    await js('refreshSessions()');
+  }
+};

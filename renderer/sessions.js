@@ -52,7 +52,9 @@ function stermEnsure() {
   window.lab.sessions.onData((m) => { if (m.key === sterm.key) { sterm.term.write(m.data); sterm.drew?.(); } });
   // the terminal ended by itself (Ctrl-C in it, or `claude attach` failed): said with Claude Code's own last line, and
   // opened again only by the person
-  window.lab.sessions.onExit((key, info = {}) => { if (key === sterm.key) { sterm.attached = false; sterm.key = null; ss.closed = { id: key, line: info.last || null }; refreshSessions(); } });
+  // what became of a paste (too long, queued, finished in the background): said in the session's header lines
+  window.lab.sessions.onNote((key, text) => { ss.paste = { id: key, text }; clearTimeout(ss.pasteTimer); ss.pasteTimer = setTimeout(() => { ss.paste = null; if (studio.view === 'sessions') renderStudio(); }, 30e3); if (studio.view === 'sessions') renderStudio(); });
+  window.lab.sessions.onExit((key, info = {}) => { if (key === sterm.key) { sterm.attached = false; sterm.key = null; ss.closed = { id: key, line: info.last || null }; refreshSessions().then(() => document.querySelector('#studio [data-s="session-reattach"]')?.focus()); } });
   new ResizeObserver(() => { if (!host.hidden) { try { sterm.fit.fit(); } catch { /* not laid out yet */ } } }).observe(host);
 }
 async function stermDetach() { if (sterm.key) { const k = sterm.key; sterm.key = null; sterm.attached = false; await window.lab.sessions.close(k); } }
@@ -117,6 +119,7 @@ function showSessions(openId = null) {
 function leaveSessions() { clearInterval(ss.timer); ss.timer = null; stermDetach(); placeSessionTerm(); }
 // from a ticket page or a notification: the session of that run (or the ticket's latest one)
 async function openSessionOf(pid, key, runId = null) {
+  panelGivesWay();
   showSessions(); await refreshSessions();
   const s = (runId ? ss.list.find((x) => x.pid === pid && x.runId === runId) : null) ?? ssSorted().find((x) => x.pid === pid && x.key === key) ?? null;
   if (s) { ss.open = s.id; ss.note = null; await refreshSessions(); }
@@ -125,8 +128,10 @@ async function openSessionOf(pid, key, runId = null) {
 function ssRowHtml(s, i) {
   const [g, cls, word] = ssMark(s);
   const what = s.state === 'needs-you' ? esc(s.waiting ?? 'It needs your answer.') : s.state === 'finished' ? `${s.ticketState === 'posted' ? 'posted · ' : ''}verdict: ${esc(s.verdict ?? '?')}` : s.state === 'open' ? 'reopened by you; it waits for your message' : s.state === 'working' ? `for ${esc(ssLong(s.startedAt))}` : s.endedAt ? `${esc(agoShort(s.endedAt))}` : '';
-  return `<button class="ss-row${i === ss.sel ? ' sel' : ''}" data-s="session-open" data-key="${esc(s.id)}" data-state="${esc(s.state)}"><span class="g ${cls}" aria-hidden="true">${g}</span><span class="k">${esc(s.key)}</span><span class="t">${esc(s.summary)}</span><span class="st">${esc(s.stage)}</span><span class="w"><b>${esc(word)}</b>${what ? ` · ${what}` : ''}</span></button>`;
+  return `<button class="ss-row${i === ss.sel ? ' sel' : ''}" data-s="session-open" data-key="${esc(s.id)}" data-state="${esc(s.state)}"><span class="g ${cls}" aria-hidden="true">${g}</span><span class="k">${esc(s.key)}</span><span class="t">${esc(s.summary)}</span><span class="st">${ssManyProjects() && s.project ? `<span class="pr">${esc(s.project)}</span> · ` : ''}${esc(s.stage)}</span><span class="w"><b>${esc(word)}</b>${what ? ` · ${what}` : ''}</span></button>`;
 }
+// rows of more than one project: each says whose it is
+const ssManyProjects = () => new Set(ss.list.map((x) => x.pid)).size > 1;
 function ssCoordinatorHtml() {
   // the coordinator's own state: a ticket's session that waits is its own row, below
   const h = typeof chat !== 'undefined' && chat.health ? ownOf(chat.health) : null; const co = h?.coordinator;
@@ -139,6 +144,7 @@ function ssListHtml() {
   // tickets a coordinator you attached is testing inside its own session: there is no session of their own to open
   const inside = (typeof chat !== 'undefined' && chat.health?.attached ? (state.model?.items ?? []).filter((i) => i.status === 'active' && i.ticket) : []);
   return `<div class="ss-page"><div class="ss-head"><h2>Sessions</h2><div class="dim">Each ticket is tested in a Claude Code session of its own. Open one to see where it is and to talk to it. <span class="faint">j / k to move, Enter to open.</span></div></div>
+    ${ss.paste ? `<div class="ss-hint g fail" id="ss-paste" role="status">${esc(ssOf(ss.paste.id)?.key ?? 'A session')}: ${esc(ss.paste.text)}</div>` : ''}
     ${ssCoordinatorHtml()}
     ${rows.length ? rows.map(ssRowHtml).join('') : `<div class="dim ss-none">${ss.loaded ? 'No ticket has been tested in a session yet. Run a ticket from Projects, or switch auto pick-up on.' : 'Loading…'}</div>`}
     ${inside.map((i) => `<div class="ss-row ro"><span class="g run" aria-hidden="true">●</span><span class="k">${esc(i.ticket)}</span><span class="t">${esc(i.title ?? '')}</span><span class="st"></span><span class="w">inside ${esc(chat.health.coordinator?.name ?? 'the coordinator')}: talk to it in the coordinator panel</span></div>`).join('')}</div>`;
@@ -157,8 +163,9 @@ function ssDetailHtml(s) {
   if (s.live) {
     return `<div class="ss-page open">${head}
       ${sterm.secrets ? '<div class="ss-hint">Terminal output is live; secrets a command prints may show here.</div>' : ''}
-      <div class="ss-hint faint">What you type goes to this session as you, Esc included. <b>${SS_LEAVE}</b> goes back to the list (or ← sessions).</div>
-      ${s.newVerdict ? `<div class="ss-hint" id="ss-replaced">It wrote a new verdict (${esc(s.newVerdict)}): the ticket's draft was replaced. The earlier draft is kept on the ticket, where you can bring it back.</div>` : ''}
+      <div class="ss-hint faint">What you type goes to this session as you, Esc included. <b>${SS_LEAVE}</b> goes back to the list (or ← sessions). A paste can be up to 4,000,000 characters; a longer one is not sent, and this line says so.</div>
+      ${ss.paste?.id === s.id ? `<div class="ss-hint g fail" id="ss-paste" role="status">${esc(ss.paste.text)}</div>` : ''}
+      ${s.newVerdict ? `<div class="ss-hint" id="ss-replaced">It wrote a new verdict (${esc(s.newVerdict)}): ${s.ticketState === 'posted' ? 'it was posted to Jira, because this project posts results by itself. The ticket shows what was sent.' : s.ticketState === 'posting' ? 'it is being posted to Jira, because this project posts results by itself.' : 'the ticket\'s draft was replaced and waits for your approval. The earlier draft is kept on the ticket, where you can bring it back.'}</div>` : ''}
       ${ss.note ? `<div class="g fail ss-note">${esc(ss.note)}</div>` : ''}
       ${ss.closed?.id === s.id ? `<div class="ss-closed" id="ss-closed"><div><b>${ss.closed.failed ? 'The terminal could not open.' : 'The terminal closed.'}</b> The session itself goes on.${ss.closed.line ? ` Claude Code's last line: <code>${esc(ss.closed.line)}</code>` : ''}</div><button class="btn primary" data-s="session-reattach" data-key="${esc(s.id)}">Open terminal again</button></div>` : '<div class="ss-slot" aria-label="The session\'s terminal"></div>'}</div>`;
   }
@@ -179,7 +186,7 @@ function sessionsPageHtml() {
 
 async function sessionsClick(btn) {
   const a = btn.dataset.s; const key = btn.dataset.key;
-  if (a === 'session-open') { ss.open = key; ss.note = null; ss.closed = null; ss.sel = Math.max(0, ssSorted().findIndex((x) => x.id === key)); await refreshSessions(); return true; }
+  if (a === 'session-open') { panelGivesWay(); ss.open = key; ss.note = null; ss.closed = null; ss.sel = Math.max(0, ssSorted().findIndex((x) => x.id === key)); await refreshSessions(); return true; }
   if (a === 'sessions-back') { ss.open = null; ss.note = null; ss.closed = null; await stermDetach(); renderStudio(); placeSessionTerm(); return true; }
   if (a === 'session-reattach') { ss.closed = null; ss.note = null; await refreshSessions(); return true; }
   if (a === 'session-stop') {

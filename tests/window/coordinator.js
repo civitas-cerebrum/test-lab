@@ -217,7 +217,15 @@ module.exports = (win, app) => {
         // b2 auto pick-up on: one message to that session; the switch does not claim it is on before it is
         await until(async () => /\(My loop\)/.test(await line()), 8000, 'the header names the session');
         check(await pressed() === 'false', 'auto pick-up shows on while the attached session does not watch');
-        await flip(); await until(() => asks().length, 8000, 'the ask'); await wait(900);
+        // the first click for this session says exactly what is sent, with the message itself; "Not now" sends nothing
+        await flip(); await until(() => js("!!document.querySelector('#overlay #attached-ask')"), 8000, 'the confirm of the first switch');
+        { const d = JSON.parse(await js("JSON.stringify({ h: document.querySelector('#overlay .dialog h3').textContent, says: document.getElementById('attached-ask').textContent, text: document.getElementById('attached-ask-text').textContent, buttons: [...document.querySelectorAll('#overlay [data-dlg]')].map((b) => b.textContent), focus: document.activeElement?.dataset?.dlg ?? null })")); await shot('coordinator-attached-first-switch');
+          log('b2 first switch for an attached session asks:', d.h, '|', d.says, '|', d.buttons.join(' / '), '| focus', d.focus, '| message shown:', d.text.slice(0, 60));
+          check(d.says === 'This sends one message to My loop asking it to start its ticket watcher. Test Lab does not test tickets itself while My loop does.' && /switched auto pick-up on/.test(d.text) && /Start the QA pipeline/.test(d.text) && d.buttons.join('|') === 'Not now|Send the message' && d.focus === 'no', `the first switch of an attached session does not say what it sends: ${JSON.stringify(d)}`);
+          await js("document.querySelector('#overlay [data-dlg=no]').click()"); await wait(1200);
+          check(!asks().length && await pressed() === 'false' && !acted().length, '"Not now" sent the session a message'); }
+        await flip(); await until(() => js("!!document.querySelector('#overlay #attached-ask')"), 8000, 'the confirm again, after Not now'); await js("document.querySelector('#overlay [data-dlg=send]').click()");
+        await until(() => asks().length, 8000, 'the ask'); await wait(900);
         log('b2 auto pick-up on → asked:', asks().length, `"${asks()[0].slice(0, 90)}…"`, '| header:', await line());
         check(asks().length === 1 && /switched auto pick-up on/.test(asks()[0]) && /Start the QA pipeline/.test(asks()[0]) && !acted().length, 'the switch did more, or less, than ask the session once');
         check(await pressed() === 'false' && /asking My loop/.test(await line()), 'the switch claims more than the session does');

@@ -50,6 +50,7 @@ function placeConsole() {
     con.term.onData((d) => { if (con.attached) window.lab.consoleInput(d); });
     con.term.onResize(() => { con.moved = true; sendSize({ why: 'resized' }); });
     window.lab.onConsoleData((d) => { con.term.write(d); con.drew?.(); });
+    window.lab.onConsoleNote((text) => { con.paste = text; consoleBar(); clearTimeout(con.pasteTimer); con.pasteTimer = setTimeout(() => { con.paste = null; consoleBar(); }, 30e3); });
     window.lab.onConsoleExit(() => { con.attached = false; con.note = 'Detached. The session keeps running.'; consoleBar(); });
     new ResizeObserver(() => { if (!host.hidden) { try { con.fit.fit(); } catch { /* not laid out yet */ } } }).observe(host);
   }
@@ -74,14 +75,18 @@ function consoleBar() {
   const bar = $('#chat-console .bar');
   if (!bar) return;
   const say = !con.attached && con.note && con.note !== 'opening…' ? con.note : '';
-  bar.hidden = !say; bar.innerHTML = say ? `<span class="dim">${esc(say)}</span>` : '';
+  // while attached: the one-line warning a tester's terminal has too, and what became of a paste
+  const warn = con.attached && con.secrets ? 'Terminal output is live; secrets a command prints may show here.' : '';
+  const lines = [say ? `<span class="dim">${esc(say)}</span>` : '', warn ? `<span class="dim" id="con-secrets">${esc(warn)}</span>` : '', con.paste ? `<span class="g fail" id="con-paste" role="status">${esc(con.paste)}</span>` : ''].filter(Boolean);
+  const was = bar.hidden; bar.hidden = !lines.length; bar.innerHTML = lines.join('');
+  if (was !== bar.hidden) requestAnimationFrame(() => { try { con.fit.fit(); } catch { /* not laid out */ } });
 }
 async function attachConsole() {
   if (con.opening) return; con.opening = true;
   con.note = 'opening…'; consoleBar();
   con.term.reset();
   const r = await window.lab.consoleOpen({ cols: con.term.cols, rows: con.term.rows });
-  con.attached = !!r.ok; con.note = r.ok ? null : r.error; con.opening = false;
+  con.attached = !!r.ok; con.note = r.ok ? null : r.error; con.opening = false; con.secrets = !!r.secrets;
   consoleBar();
   if (r.ok) { con.sent = null; try { con.fit.fit(); } catch { /* not laid out */ } setTimeout(() => sendSize({ repaint: true }), 400); if (!chat.quiet) con.term.focus(); }
 }
@@ -186,7 +191,7 @@ function renderChat() {
   applyPanelWidth(el); layoutDock();
   const start = !stopped ? '' : `<div class="c-start">${ibtn('play', h.problem ? 'Try starting it again' : 'Start: continue its conversation', `data-chat="${h.problem ? 'retry' : 'start'}"`, 'primary big')}<div class="c-start-t"><div><b>${esc(co?.name ?? 'QA Loop')} is ${h.problem ? 'not running' : 'stopped'}</b> <span class="dim">· ${esc(h.problem ? h.problem.why : h.stoppedByUser ? 'you stopped it · its conversation is kept' : (h.reason ?? 'its conversation is kept'))}</span></div>${chat.startInfo?.command ? `<code>${esc(chat.startInfo.command)}</code>` : ''}</div></div>`;
   holdScroll(el, () => {
-  el.innerHTML = `<div class="c-head"><b>Coordinator</b>${w ? `<span class="pill ${w[0]}">${esc(w[1])}</span>` : ''}<span class="dim c-sub">${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}${modeText}</span><span class="grow"></span>
+  el.innerHTML = `<div class="c-head"><b>Coordinator</b>${w ? `<span class="pill ${w[0]}">${esc(w[1])}</span>` : ''}<span class="dim c-sub" title="${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}">${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}${modeText}</span><span class="grow"></span>
       ${stopped ? '' : ibtn('popout', 'Open in its own window', 'data-chat="popout"')}${stopped ? '' : ibtn('restart', 'Restart coordinator', 'data-chat="restart"')}${stopped ? '' : ibtn('stop', 'Stop coordinator', 'data-chat="stop"', 'danger')}${ibtn('close', 'Close console (the session keeps running)', 'data-chat="close"')}</div>
     <div class="c-edge" data-resize="width" title="Drag to resize the panel · double-click to reset"></div>
     ${needsLine(h) ? `<div class="c-needs" title="${esc(needsLine(h))}"><b class="k">The coordinator asks:</b> ${esc(needsLine(h))}</div>` : ''}${chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : ''}<div class="c-log con"></div>${start || `<div class="c-hint dim">Every key goes to the session, as in a terminal: Esc or Ctrl+C interrupts it, / opens its commands. Closing leaves it running.</div>`}`;
@@ -214,7 +219,7 @@ function layoutDock() {
   if (typeof placeSessionTerm === 'function') placeSessionTerm();
   if (typeof fitHeader === 'function') fitHeader();
 }
-window.addEventListener('resize', () => { if (chat.open) { applyPanelWidth($('#chat')); layoutDock(); placeConsole(); } });
+window.addEventListener('resize', () => { if (chat.open) { applyPanelWidth($('#chat')); layoutDock(); placeConsole(); } else if (docks()) panelByDefault(); }); // (a window made wide enough: the panel that waited opens beside the page)
 function sizeStyle(part) { const h = sizes[part]; return h ? `style="height:${h}px;max-height:none;overflow-y:auto;flex-shrink:0"` : ''; }
 function applyPanelWidth(el) { el.style.width = `${panelWidth()}px`; }
 document.addEventListener('mousedown', (e) => {
@@ -247,17 +252,24 @@ async function refreshCo() { chat.co = await window.lab.coordination(); }
 const PANEL_KEY = 'testlab.coordPanel';
 const rememberPanel = (open) => { try { localStorage.setItem(PANEL_KEY, open ? 'open' : 'closed'); } catch { /* storage off */ } };
 // quiet: opened by Test Lab itself (at start), so it does not take the keyboard from where the person is
-async function openChat({ quiet = false } = {}) { await Promise.all([refreshCo(), refreshHealth()]); if (!hasJob()) return false; chat.quiet = quiet; chat.open = true; if (!quiet) rememberPanel(true); renderChat(); return true; }
+async function openChat({ quiet = false } = {}) {
+  // already open (it is by default): asked for again, the keyboard goes to the coordinator's console
+  if (chat.open && !quiet) { chat.quiet = false; rememberPanel(true); if (con.attached) con.term?.focus(); else renderChat(); return true; }
+  await Promise.all([refreshCo(), refreshHealth()]); if (!hasJob()) return false; chat.quiet = quiet; chat.open = true; if (!quiet) rememberPanel(true); renderChat(); return true;
+}
 // The coordinator is where the owner checks how the testing goes: once there is one, its panel is open unless the
 // owner closed it (remembered).
 async function panelByDefault() {
   if (chat.byDefault || chat.open) return;
   if (!hasJob()) { await Promise.all([refreshCo(), refreshHealth()]); if (!hasJob()) return; }
+  if (chat.health?.panelDefault === false) { chat.byDefault = true; return; } // the window checks open it themselves
+  if (!docks()) return; // a narrow window: it would lie over the page, so it waits until it is asked for (or the window is wider)
   chat.byDefault = true;
-  if (chat.health?.panelDefault === false) return; // the window checks open it themselves
   let was = null; try { was = localStorage.getItem(PANEL_KEY); } catch { /* storage off */ }
   if (was !== 'closed' && !chat.open) openChat({ quiet: true });
 }
+// an overlaid panel makes room when the person goes to a ticket or a session (it is not remembered as closed)
+function panelGivesWay() { if (chat.open && !docks()) closeChat({ remember: false }); }
 function closeChat({ remember = true } = {}) { if (remember) rememberPanel(false); chat.open = false; chat.act = null; chat.startInfo = null; if (con.attached) detachConsole(); renderChat(); }
 
 document.addEventListener('keydown', (e) => {

@@ -43,6 +43,7 @@ module.exports = (win, app) => {
         log(`z${process.env.TEST_LAB_QUIT_N} quit with two terminals attached:`, JSON.stringify(await js('({ session: sterm.attached, coordinator: con.attached })')));
         app.quit(); return;
       }
+      if (which === 'panel') { await require('./sessions-panel.js')({ R, log, check, until, shot, jobsDir, calls, typed, jobOf, ticket, setProject, start, stopAll, state, attached, toList, pid, win }); check(!R.opened.length, `something was opened outside the window: ${JSON.stringify(R.opened)}`); R.done(); app.quit(); return; }
       await size(1480);
       // a1 the coordinator's files are in its folder before it is started, with where every ticket stands: it can
       // answer "how is it going" from its first minute, before any run
@@ -199,7 +200,8 @@ module.exports = (win, app) => {
         check(got === 120000, `a large paste did not arrive whole: ${got} of 120000`);
         // Ctrl-C ends the terminal (not the session): said, with one button to open it again
         await js('sterm.term.focus()'); await key('c', ['control']);
-        await until(`!!document.getElementById('ss-closed')`, 8000, 'the closed terminal said');
+        await until(`!!document.getElementById('ss-closed')`, 8000, 'the closed terminal said'); await wait(300);
+        check(await js(`document.activeElement?.dataset?.s === 'session-reattach'`), `after the terminal closed the keyboard is not on "Open terminal again": ${await focusIs()}`);
         const closed = await js(`document.getElementById('ss-closed').innerText.replace(/\\s+/g, ' ')`); await wait(4500); // past the list's own refresh: it does not open again by itself
         const still = await js(`!!document.getElementById('ss-closed') && !sterm.attached`); await shot('sessions-terminal-closed');
         await click('[data-s=session-reattach]'); await attached(10000, 'opened again'); await wait(250); const foc = await focusIs();
@@ -248,7 +250,7 @@ module.exports = (win, app) => {
         await until(async () => (await ticket('SHOP-104')).draft?.sha !== t1.draft.sha && (await ticket('SHOP-104')).state === 'awaiting-approval', 20000, 'the new verdict'); await wait(900);
         const st = await state(); const said = await js(`document.getElementById('ss-replaced')?.innerText ?? ''`); await shot('sessions-draft-replaced');
         log('f a new verdict asked in a reopened session →', JSON.stringify({ stayed: st.open === id0, attached: st.attached, mark, glyph }), '|', said);
-        check(st.open === id0 && st.attached && /the ticket's draft was replaced\. The earlier draft is kept/.test(said), `the person was moved out of the session, or is not told that the draft was replaced: ${JSON.stringify(st)} ${said}`);
+        check(st.open === id0 && st.attached && /the ticket's draft was replaced and waits for your approval\. The earlier draft is kept/.test(said), `the person was moved out of the session, or is not told that the draft was replaced: ${JSON.stringify(st)} ${said}`);
         check(/^✓ finished$/.test(mark) && glyph === '◇', `a session open to talk to is not told apart from a working one: ${mark} / ${glyph}`);
         await js(`window.lab.sessions.stop(${JSON.stringify(id0)})`); await until(async () => !fs.readdirSync(jobsDir).some((id) => id === job && JSON.parse(fs.readFileSync(path.join(jobsDir, id, 'state.json'), 'utf8')).state !== 'stopped') || true, 3000);
         await js(`openProjectTicket(${JSON.stringify(pid)}, 'SHOP-104')`); await until(`!!document.getElementById('earlier-draft')`, 8000, 'the earlier draft on the ticket');
@@ -256,7 +258,7 @@ module.exports = (win, app) => {
         await until(`!document.querySelector('[data-s=restore-draft]').disabled`, 8000, 'the way back'); await click('[data-s=restore-draft]');
         await until(async () => (await ticket('SHOP-104')).draft?.sha === t1.draft.sha, 8000, 'the earlier draft back');
         log('f on the ticket:', kept.slice(0, 130), '| brought back:', (await ticket('SHOP-104')).draft.sha === t1.draft.sha);
-        check(/The draft was replaced by a new verdict from its session/.test(kept), `the ticket does not say that the draft was replaced: ${kept}`);
+        check(/^Its session wrote a new verdict, .*\. The draft before it is kept: pass/.test(kept) && !/replaced by/.test(kept), `the ticket does not say that the draft was replaced: ${kept}`);
       }
       // g with no coordinator and its folder gone, a run that needs the owner is still written as an event: a
       // coordinator started later reads it
@@ -280,7 +282,7 @@ module.exports = (win, app) => {
         await js(`openProjectTicket(${JSON.stringify(pid)}, 'SHOP-105')`); await until(`!!document.querySelector('#pin [data-s=run-without]')`, 8000, 'the choice to run without the folder');
         const pin = await js(`document.getElementById('pin').innerText.replace(/\\s+/g, ' ')`); await shot('sessions-untrusted-folder');
         log('h a pre-merge run with an untrusted code folder (stage', t5?.stageName, ') →', r.ok ? 'STARTED' : 'not started', '|', pin.slice(0, 200));
-        check(!r.ok && calls().filter((c) => c.argv.includes('--settings')).length === n0 && pin.includes(`Claude Code does not trust ${other}`) && /Run without that folder/.test(pin), `an untrusted folder is not said with the choice to run without it: ${pin}`);
+        check(!r.ok && calls().filter((c) => c.argv.includes('--settings')).length === n0 && pin.includes(`Claude Code does not trust ${other}`) && /Run without that folder/.test(pin) && /^Did not start no session was started, nothing was tested Did not start: Claude Code does not trust/.test(pin) && !/ended early|Didn't finish/.test(pin), `an untrusted folder is not said with the choice to run without it: ${pin}`);
         await click('#pin [data-s=run-without]'); await until(async () => (await ticket('SHOP-105')).state === 'running', 15000, 'the run without the folder');
         const last = calls().filter((c) => c.argv.includes('--settings')).at(-1).argv;
         log('h "Run without that folder" → started with --add-dir:', last.includes('--add-dir'), '| trust record unchanged:', fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8') === cfg);

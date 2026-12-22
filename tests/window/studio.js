@@ -376,7 +376,7 @@ module.exports = (win, app, getProduct = () => null) => {
         await click('#overlay [data-dlg=keep]'); await wait(300);
         const after = await js(`(async () => { await loadStatus(); const t = studio.status.tickets.find((t) => t.key === 'SHOP-101'); return JSON.stringify({ state: t.state, same: t.draft.sha === ${JSON.stringify(sha0)}, open: !!document.querySelector('#overlay [role=dialog]') }); })()`);
         log('2 run again with a draft waiting:', dlg, '| keep the draft:', after);
-        if (!/Keep the draft/.test(dlg) || !/Discard and run again/.test(dlg) || after !== JSON.stringify({ state: 'awaiting-approval', same: true, open: false })) throw new Error(`run again does not confirm, or keeping the draft changed it: ${dlg} ${after}`); }
+        if (!/Keep the draft/.test(dlg) || !/Set aside and run again/.test(dlg) || !/kept with the ticket and can be brought back/.test(dlg) || /discard/i.test(dlg) || after !== JSON.stringify({ state: 'awaiting-approval', same: true, open: false })) throw new Error(`run again does not confirm, or keeping the draft changed it: ${dlg} ${after}`); }
       await js(`(() => { const t = document.querySelector('[data-draft]'); t.value = t.value + '\\n\\n- Checked by a person before posting.'; })()`);
       // 9b the same verdict on the board's ticket page, with the way to approve it
       const boardVerdict = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = verdictHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ verdict: /VERDICT/.test(h) && /Passed/.test(h), waits: /nothing is posted yet/.test(h), open: /data-act="open-project"/.test(h) }); })()`);

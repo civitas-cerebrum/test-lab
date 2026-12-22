@@ -117,8 +117,8 @@ function electronBin() {
   const only = process.argv.slice(2); // e.g. node tests/window.js console
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if ((only.includes('coordinator') || only.includes('coordinator-project') || only.includes('coordinator-attached')) && !only.includes('studio')) only.unshift('studio');
-  if (['search', 'jql', 'settings', 'console', 'posted', 'sessions', 'sessions-quit'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
-  const STEPS = ['studio', 'search', 'jql', 'setup', 'settings', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'instance', 'sessions', 'sessions-quit'];
+  if (['search', 'jql', 'settings', 'console', 'posted', 'sessions', 'sessions-quit', 'sessions-panel'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
+  const STEPS = ['studio', 'search', 'jql', 'setup', 'settings', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'instance', 'sessions', 'sessions-quit', 'sessions-panel'];
   // a misspelt step would run nothing and still say that all checks passed
   { const unknown = only.filter((x) => !STEPS.includes(x)); if (unknown.length) { console.error(`Unknown step: ${unknown.join(', ')}. Steps: ${STEPS.join(', ')}`); process.exit(2); } }
   // --use-mock-keychain: a test launch never asks the real macOS keychain (a fresh install's bundle has no access to it,
@@ -147,11 +147,11 @@ function electronBin() {
     // this project watches Jira itself: no QA pipeline in its checkout (an earlier step may have left the folder)
     // the Sessions page with a coordinator beside it, driven with real mouse and key events: a copy of the studio step's
     // project, its own sessions folder, the coordinator's panel open by default as on a first launch, short waits
-    if (step === 'sessions' || step === 'sessions-quit') {
+    if (step.startsWith('sessions')) {
       const to = path.join(T, `userdata-${step}`); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
       if (!fs.existsSync(path.join(to, 'projects'))) { console.log(`— ${step}\n[h] FAILED the studio step left no project to copy (see the studio step above)`); failed = true; continue; }
       fs.rmSync(path.join(repo, '.achilles', 'pipeline'), { recursive: true, force: true });
-      extra[step] = coEnv(step, { TEST_LAB_TUI_COORD: '1', TEST_LAB_SESSIONS_CASE: step === 'sessions' ? 'all' : 'quit', TEST_LAB_SESSIONS_HOME: coHome(step), TEST_LAB_USERDATA: to, TEST_LAB_PANEL_DEFAULT: '1', TEST_LAB_NEED_DELAY_MS: '1500', TEST_LAB_TUI_KEYS: path.join(T, 'tui-keys-sessions.log') });
+      extra[step] = coEnv(step, { TEST_LAB_TUI_COORD: '1', TEST_LAB_SESSIONS_CASE: step === 'sessions' ? 'all' : step === 'sessions-panel' ? 'panel' : 'quit', TEST_LAB_SESSIONS_HOME: coHome(step), TEST_LAB_USERDATA: to, TEST_LAB_PANEL_DEFAULT: '1', TEST_LAB_NEED_DELAY_MS: '1500', TEST_LAB_TUI_KEYS: path.join(T, `tui-keys-${step}.log`) });
     }
     if (step === 'coordinator-project') fs.rmSync(path.join(repo, '.achilles', 'pipeline'), { recursive: true, force: true });
     if (step === 'coordinator-project') { const to = path.join(T, 'userdata-project'); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
