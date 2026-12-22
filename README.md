@@ -38,7 +38,7 @@ SHOP-101  Checkout with a saved card                      ready for approval
 - [Features](#features)
 - [How it works](#how-it-works)
 - [Quick start](#quick-start)
-- [Onboarding: the workflow builder](#onboarding-the-workflow-builder)
+- [Onboarding: three steps](#onboarding-three-steps)
 - [The board](#the-board)
 - [Safety](#safety)
 - [Attach to an existing QA loop](#attach-to-an-existing-qa-loop)
@@ -51,10 +51,10 @@ SHOP-101  Checkout with a saved card                      ready for approval
 
 Two things in one window:
 
-- **Projects (the product mode).** Press `p` (or **◆ projects**). This part needs nothing else installed: it brings its own agent engine and the Achilles testing method, talks to Jira itself, and keeps its own state. It watches a Jira project, runs one ticket at a time through Claude and Achilles, and holds everything it wants to post behind your approval. On a computer with no project yet, it opens by itself.
+- **Projects.** Start here. It is the first tab, and on a computer with no project yet the setup opens by itself. It needs no QA pipeline: it brings its own agent engine and the Achilles testing method, talks to Jira itself, and keeps its own state. It watches a Jira project, runs one ticket at a time through Claude and Achilles, and holds everything it wants to post behind your approval.
 - **The loop views.** A ticket list with lanes, a ticket detail with scenarios, evidence, bugs, documents and posts, and a QA loop panel. They were built to follow an existing QA loop that runs in a Claude Code terminal and show what is in progress, queued and done. With no loop attached they read the active project's folder, so a ticket whose run left files under `.achilles/` or `docs/evidence/` can be opened here; the board's "scenarios and evidence" button does that.
 
-Runs go through Claude Code on your computer (your Claude Code sign-in) or an Anthropic API key.
+**What it costs.** Test Lab is free to use. Its runs use your own Claude Code plan or Anthropic API key, and a spending limit per ticket stops a run when its estimated cost reaches it.
 
 ## Features
 
@@ -64,8 +64,8 @@ Runs go through Claude Code on your computer (your Claude Code sign-in) or an An
 | **Tests like a QA team** | Each ticket goes to the Achilles orchestrator, which dispatches an inspector, an author, a reviewer and, per suspected defect, an independent reproducer. Tests land in your repository as plain Playwright. |
 | **Evidence for every verdict** | Scenarios, step results from the Playwright trace, screenshots, videos and reports per ticket, in a built-in viewer, attachable to the Jira comment. |
 | **One approval for everything** | The comment, the defects, the attachments, the status move and an optional pull-request comment wait in one draft you can edit. What you approve is exactly what is sent. |
-| **Learns your workflow** | Setup reads your Jira project and repository and proposes statuses, issue types, stages, defect style and test data rules. You correct what is wrong. |
-| **Stages** | Test planning, pre-merge testing on a pull-request preview or locally, the main test, confirming fixes, sign-off. Each stage has its own pickup, moves and permissions and carries what earlier stages found. |
+| **Learns your workflow** | Setup reads your Jira project and repository and proposes the status to test, ticket moves, bug style and never-touch statuses. You correct what is wrong. |
+| **Stages** | Test planning, pre-merge testing on a pull-request preview or locally, the main test, confirming fixes, sign-off. Each stage has its own pickup, moves and permissions and carries what earlier stages found. A new project starts with the main test; the others cannot be added in the setup at the moment. |
 | **Secrets stay local** | Passwords, tokens and secret properties live in the OS keychain, reach a run as environment variables, and are masked as `••••••` in everything Test Lab stores, shows or posts. |
 | **Achilles stays current** | A newer Achilles is downloaded at launch, checked against the npm registry's checksum, and used for the next run. |
 | **Conveniences** | ACTION NEEDED badges, JQL pickup query tested in place, saved filters as board tabs, custom properties for integrations, desktop notifications, keyboard shortcuts, a spending limit per ticket. |
@@ -90,6 +90,10 @@ Runs go through Claude Code on your computer (your Claude Code sign-in) or an An
 
 ## Quick start
 
+**Which download?** Take `Test-Lab-<version>-arm64.dmg`, the full app. `Test-Lab-Launcher-<version>.dmg` is a small macOS app that installs and opens the newest published version each time you start it, and needs Node.js 20 or newer.
+
+**Windows and Linux:** `npx` should work there, but only macOS has been run so far.
+
 You need a Jira Cloud site with an API token, Node.js, npm and git, and Claude Code 2.1.326 or newer signed in (or an Anthropic API key).
 
 **Download** `Test-Lab-<version>-arm64.dmg` (macOS, Apple silicon) from [Releases](https://github.com/civitas-cerebrum/test-lab/releases), open it and drag **Test Lab** onto **Applications**. The app is not signed with an Apple Developer ID, so the first launch needs one extra step: right-click Test Lab in Applications and choose **Open**, or allow it under System Settings → Privacy & Security.
@@ -111,30 +115,23 @@ npm install
 npm start
 ```
 
-The workflow builder opens by itself. Run one ticket from the board, read the draft, approve it, then turn the loop on.
+The three-step setup opens by itself. Choose a ticket, press **Run test**, read the draft, approve it, then turn the loop on.
 
-## Onboarding: the workflow builder
+## Onboarding: three steps
 
-Seven short steps:
+The setup opens by itself on a computer with no project yet. Later, choose "new project" in the header's project list.
 
-1. **Welcome** says what leaves the computer (see [Safety](#safety)).
-2. **Claude.** Runs are driven by Claude Code. By default Test Lab uses **the Claude Code installed on this computer and its sign-in**, shared with your other Claude Code sessions (a QA loop running in a terminal included). The step shows the version and whether it is signed in; if not, run `claude auth login` in a terminal and press "check again". Test Lab never shows a sign-in of its own and never sees the account's e-mail. Alternatively choose **an API key**: Test Lab then uses the Claude Code runtime it ships with and the key, billed to the key's Claude Console organization. In Claude Code mode any `ANTHROPIC_API_KEY` in the environment is removed from runs, so the Claude Code sign-in is used, not the key.
-3. **Jira**: site, e-mail and API token. Test Lab signs in and lists your projects.
-4. **Workflow.** Test Lab reads the project's statuses (grouped by Jira's own category), issue types, people and recent tickets and proposes where tickets wait for a tester, which types to test, where a pass and a fail should move the ticket, and who is a tester or a developer. You correct what is wrong.
-   - **Pickup query**: the Jira query (JQL) built from those choices is shown. "Write my own" turns it into a text box, "test the query" shows how many tickets match.
-   - **Saved filters**: extra named queries that appear as tabs on the board. Their tickets are never picked up by themselves; you add them to the queue with "+ queue".
-   - Both can also be edited, tested and saved in place under **Settings → Jira queries**.
-5. **Application**: the project folder. Test Lab reads it for test tools, environment URLs and account variable names (never values), checks that Node.js, npm and git are present, and lets you name environments, test accounts and **custom properties** (platform API keys, hosts, tenant ids: each becomes an environment variable for every run and everything it starts; secret ones are kept in the keychain and the agent is told only their names and your descriptions), the model, a spending limit per ticket and whether the agent asks before running commands.
-6. **How you work.** Your team's conventions, proposed from what Test Lab read in Jira and the repository. The run is told all of it, and Test Lab itself enforces what it posts and moves.
-   - **Stages**: the main test plus any of test planning, pre-merge testing, confirming fixes and sign-off (or a custom stage with your own instructions). Each picks up its own statuses, has its own pass and fail moves and environment, and may send a comment, defects, the status move and a pull-request comment, each switchable.
-   - **Pre-merge**: on a preview environment per pull request (an address pattern with `{number}` or `{branch}`), or on this computer from the code repositories, checked out in a new git worktree that never switches, resets or changes your own checkouts.
-   - **Defects**: in the ticket comment, as a sub-task of the ticket (for example "Rework"), or as their own issue linked to the ticket, with labels, a format template, and evidence attached.
-   - **Ticket moves**: statuses Test Lab never picks up, comments on or moves into, and a skip label that keeps any ticket out.
-   - **Test data**: use what exists, create and clean up, create with a prefix and keep, or seed with the team's command.
-   - **Credentials**: the test accounts from the Application step (keychain), the repository's own env files per environment, or somewhere you describe.
-   - **Comments**: a word limit, a house style and an optional closing line. A draft over the limit, with a local file path, or mentioning a tool or AI (without a closing line that does) is flagged before you approve it, and never posted automatically.
-   - **Pull-request comments**: pre-merge stages may comment on the GitHub pull request Jira links to the ticket, with a GitHub token kept in the keychain.
-7. **Review** states in a few sentences what will happen.
+1. **Connect Jira.** The first line says whether this computer is ready: Claude Code found and signed in, Node.js and git present, or the one thing to do when something is missing. Then give your Jira site, e-mail and an [API token](https://id.atlassian.com/manage-profile/security/api-tokens), and choose the project to test. A second project signs in with the token you already saved.
+2. **Pick status & project folder.** Choose the status (one or more) your tickets wait in when they are ready to test; Test Lab proposes one from what it read in Jira. Choose the folder with your application or its tests. Test Lab names the test environment and account names it finds there, never their values. The folder must exist. One that is not a git repository works, but a run then cannot read what a ticket changed, compare with the version before it, or commit the tests it writes. "advanced" holds the ticket types, whose tickets, how often Jira is checked, and posting.
+3. **Review.** What leaves the computer, and what you can still change before anything runs:
+   - **Every run**: the spending limit per ticket ($15 for a new project), when a run asks you before a command, and the Claude model.
+   - **Your team's rules**: where a ticket moves after a pass and after a fail, how a bug is reported (in the ticket comment, as a sub-task, or as its own linked issue), the statuses Test Lab never touches, and where test data comes from.
+
+Everything on Review can be changed later under **Settings → Project**, where each choice is saved as you make it. **Environments and test accounts** are there too; passwords go to the operating system's keychain. The pickup query and saved filters are under **Settings → Jira**, and the choice between Claude Code and an API key under **Settings → App**.
+
+**Claude Code or an API key.** By default runs use the Claude Code installed on this computer and its sign-in, shared with your other Claude Code sessions. If it is not signed in, run `claude auth login` in a terminal and press "check again". Test Lab never shows a sign-in of its own and never sees the account's e-mail. With an API key, Test Lab uses the Claude Code runtime it ships with, billed to the key's Claude Console organization. In Claude Code mode any `ANTHROPIC_API_KEY` in the environment is removed from runs, so the sign-in is used, not the key.
+
+**Not in the three steps.** Extra stages (test planning, pre-merge, confirming fixes, sign-off), custom properties, bug labels, a skip label and comment rules cannot be added in the setup at the moment. A project that already has them keeps them.
 
 ## The board
 
@@ -259,7 +256,7 @@ In development the app runs from Electron's own bundle, which `scripts/dev-name.
 
 ## Configuration
 
-**Keys.** `j`/`k` move · `Enter` open · `Esc` close · `/` search · `b` board · `1`–`6` tabs · `r` refresh · `←`/`→` in the viewer · `p` projects · `c` chat · `,` settings
+**Keys** (press `?` in the app for this list). `/` find a ticket · `j`/`k` or `↓`/`↑` next / previous ticket · `1`–`7` ticket tabs · `←`/`→`, `Home`/`End` move in the tab row · `r` go to the run button, `Enter` presses it · `c` console · `,` Settings · `Esc` close or clear · `?` these shortcuts
 
 **Settings and onboarding for an attached loop.** `⚙ settings` (or `,`) edits the files the QA workflow already reads; Test Lab keeps no copy of its own. Its **Jira queries** section edits a project's pickup query and saved filters.
 
@@ -281,7 +278,7 @@ On a machine with no pipeline settings file, a six-step **Getting started** wiza
 ```bash
 npm install          # on macOS also renames the dev Electron bundle to "Test Lab.app", so the Dock and menu bar say Test Lab
 npm start            # run the app
-npm test             # product tests (node tests/product.test.js)
+npm test             # product tests (tests/product.test.js, tests/usability.test.js)
 npm run test:window  # drives the real window against a stand-in Jira and the scripted engine
 npm run index        # what the loop reader sees, without the window
 ```
