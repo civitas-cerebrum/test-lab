@@ -577,7 +577,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   function maybeSent(d, w) {
     const at = w.tried ?? w.at ?? now(); d.tried ??= {};
     if (w.kind === 'defect') { const i = (d.defects ?? []).findIndex((y) => y.summary === w.title); if (i >= 0) (d.dropped ??= []).push({ ...d.defects.splice(i, 1)[0], was: i, unsure: true }); }
-    else if (w.kind === 'comment') d.tried.comment = { at, text: w.text ?? d.text };
+    else if (w.kind === 'comment') d.tried.comment = { at, text: w.was ?? w.text ?? d.text };
     else if (w.kind === 'attachment' && !w.key) (d.tried.files ??= {})[w.path] = at;
     else if (w.kind === 'move') d.tried.move = at;
     else if (w.kind === 'pr-comment' && d.pr) { (d.kept ??= {}).pr = d.pr; d.pr = null; d.notes = [...(d.notes ?? []), `The comment on ${d.kept.pr.url} may have arrived although no answer came. It is not sent again; look at the pull request.`]; }
@@ -605,15 +605,28 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     x.state = 'awaiting-approval';
     x.error = `${why} What had gone out is listed as done; the rest waits for you${s?.doing || !s ? ', and what may have arrived is checked or set aside' : ''}.`;
   }
-  // Whether a write that may have arrived did: read back from Jira (by its text, its name or the status).
+  const nameOf = (p) => path.basename(real(p) ?? p); const sizeOf = (p) => { try { return fs.statSync(p).size; } catch { return null; } };
+  const triedFiles = (writes, on, key) => writes.filter((y) => y.kind === 'attachment' && y.path && (y.key ?? key) === on && (y.ok || y.unsure)).map((y) => y.path);
+  // Whether a write that may have arrived did: read back from Jira (by its text, its name or the status). null: cannot be told.
   const flat = (v) => String(v ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '').slice(0, 2000); // letters and digits only: Jira may lay a comment out its own way
   async function arrived(jira, on, w) {
     const since = Date.parse(w.tried) - 10 * 60e3; const late = (x) => Number.isNaN(since) || !x.created || Date.parse(x.created) >= since;
     if (w.kind === 'comment') { const want = flat(adfText(markdownToAdf(w.text))); return (await jira.comments(on, 50)).some((c) => late(c) && flat(c.text) === want); }
-    if (w.kind === 'attachment') return (await jira.attachments(on)).some((a) => a.name === path.basename(real(w.path) ?? w.path) && late(a));
+    if (w.kind === 'attachment') { // by name and size; another file of this draft that is the same in both (w.others: the paths tried there) may be the one that is there
+      const name = nameOf(w.path); const size = sizeOf(w.path); const like = (await jira.attachments(on)).filter((a) => a.name === name && late(a) && (a.size == null || size == null || a.size === size)); if (!like.length) return false;
+      const same = new Set((w.others ?? []).filter((p) => p !== w.path && nameOf(p) === name && (size == null || like.some((a) => a.size == null) || [null, size].includes(sizeOf(p))))).size;
+      return !same || like.length > same ? true : null;
+    }
     if (w.kind === 'move') return (await jira.issue(on)).status === w.to;
     if (w.kind === 'link') return (await jira.linked(on)).some((l) => l.key === w.to && l.type === w.type);
     return false;
+  }
+
+  // The same, where it must be known: a look that fails leaves the write as it was, one that may have arrived ("tried" stays).
+  async function lookedFor(jira, on, w) {
+    let is; try { is = await arrived(jira, on, w); } catch (err) { throw Object.assign(new Error(`${w.kind === 'attachment' ? w.name ?? 'It' : 'It'} was not sent again, because Jira could not be asked whether it is there: ${err?.message ?? err}`), { unsure: true, tried: w.tried }); }
+    if (is === null) throw Object.assign(new Error(`${nameOf(w.path)} was not sent again: ${on} has a file of this name and size, which may be this one or the other one of this draft`), { unsure: true, tried: w.tried });
+    return is;
   }
 
   // The draft is done with (sent, said no to, or every part of it filed alone): the bugs already filed from it stay in
@@ -682,19 +695,19 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       for (const [w, i] of failed) {
         const gh = w.kind === 'pr-comment' ? githubFor() : null;
         if (w.kind === 'comment' ? !w.text : w.kind === 'attachment' ? !w.path : w.kind === 'move' ? ![stage.onPass, stage.onFail].includes(w.to) || pr.moves.never.includes(w.to) : w.kind === 'pr-comment' ? !gh || !d.pr?.text : w.kind === 'link' ? !w.type || !w.key : true) continue;
-        const on = w.key ?? key; const { error: was, unsure, tried, auto, ...clean } = w; let out;
+        const on = w.key ?? key; const { error: was, unsure, tried, auto, was: before, ...clean } = w; let out;
         const good = (more = {}) => { sent += 1; return { ...clean, ok: true, ...more, retried: now() }; };
         try {
-          if (unsure && await arrived(jira, on, w.kind === 'link' ? { ...w, to: key } : w)) out = good(w.kind === 'comment' ? { url: `${jira.base ?? ''}/browse/${key}` } : {});
+          if (unsure && await lookedFor(jira, on, w.kind === 'link' ? { ...w, to: key } : w.was ? { ...w, text: w.was } : w.kind === 'attachment' ? { ...w, others: triedFiles((load(pid).tickets[key]?.posted?.writes ?? []).filter((_, k) => k !== i), on, key) } : w)) out = good(w.kind === 'comment' ? { url: `${jira.base ?? ''}/browse/${key}` } : {});
           else {
-            const go = () => put(i, { ...w, unsure: true, tried: now() });
+            const go = () => put(i, { ...clean, error: was, unsure: true, tried: now() });
             if (w.kind === 'comment') { go(); const c = await jira.comment(key, w.text); out = good({ url: c.url }); }
             else if (w.kind === 'attachment') { go(); await attachChecked(jira, project, on, w.path); out = good(); }
             else if (w.kind === 'link') { go(); await jira.link(w.type, w.key, key); out = good(); }
             else if (w.kind === 'move') { const tr = (await jira.transitions(key)).find((x) => x.to === w.to); if (tr) { go(); await jira.transition(key, tr.id); out = good(); } else out = { ...clean, error: `Jira offers no move to "${w.to}" from where the ticket is` }; }
             else { go(); const c = await gh.comment(d.pr.url, d.pr.text); out = good({ url: c.url }); }
           }
-        } catch (err) { out = { ...clean, error: saidError(err), ...(err.unsure ? (w.kind === 'pr-comment' ? { retry: false } : { unsure: true, tried: now() }) : {}) }; }
+        } catch (err) { out = { ...clean, error: saidError(err), ...(err.unsure ? (w.kind === 'pr-comment' ? { retry: false } : { unsure: true, tried: err.tried ?? now(), ...(err.tried && before ? { was: before } : {}) }) : {}) }; }
         put(i, out);
       }
       update(pid, (st) => { const x = st.tickets[key]; if (!x?.posted) return; const m = x.posted.writes.find((w) => w.kind === 'move' && w.ok); if (sent && m) { x.posted.movedTo = m.to; x.status = m.to; } x.error = failNote(x.posted.writes); });
@@ -780,7 +793,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (pr.moves.never.includes(now_.status)) return giveBack(`Not posted: ${key} is now in "${now_.status}", which the team said Test Lab never touches.`);
     if (pr.moves.skipLabel && (now_.labels ?? []).includes(pr.moves.skipLabel)) return giveBack(`Not posted: ${key} has the label "${pr.moves.skipLabel}".`);
     // one write that an earlier try may have done already is looked for first: found, it counts as sent
-    const once = async (w, tried, send) => { if (tried && await arrived(jira, key, { ...w, tried })) return { url: `${jira.base ?? ''}/browse/${key}`, found: true }; doing(w); return send(); };
+    const once = async (w, tried, send) => { if (tried && await lookedFor(jira, key, { ...w, tried })) return { url: `${jira.base ?? ''}/browse/${key}`, found: true }; doing({ ...w, others: undefined }); return send(); };
     // the bugs first, then the one comment, which names the new bugs' keys (it is never edited afterwards)
     const known = auto ? knownIn(project) : []; // sent without a person: what goes is looked at once more, files as they are now
     const unfiled = []; // proposed bugs Jira refused: they stay in the queue for another try
@@ -798,10 +811,10 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const text = withBugKeys(d.text, writes); const was = d.tried?.comment;
       try { const c = await once({ kind: 'comment', text: was?.text ?? text }, was?.at, () => { doing({ kind: 'comment', text }); return jira.comment(key, text); }); url = c.url; writes.unshift({ kind: 'comment', ok: true, url: c.url, ...(c.found && was.text !== text ? { note: 'an earlier try had arrived, with the text from before your last edit' } : {}), ...mark('comment') }); }
       catch (err) {
-        const lost = err.unsure ? { unsure: true, tried: now() } : {};
+        const lost = err.unsure ? { unsure: true, tried: err.tried ?? now() } : {}; const before = err.tried && was.text !== text ? { was: was.text } : {}; // a look that failed: what may be there is that earlier try's text
         // nothing went yet: the draft goes back as it was; bugs already filed: the comment waits for Retry posting
-        if (!auto && !writes.some((w) => w.ok)) { update(pid, (st) => { const x = st.tickets[key]; delete x.sending; if (err.unsure) maybeSent(x.draft, { kind: 'comment', text, at: now() }); x.state = 'awaiting-approval'; x.error = `Not posted: ${saidError(err)}`; }); postFailed(pid, key, `Not posted: ${saidError(err)}`); return { ok: false, told: true, error: err.message }; }
-        writes.unshift({ kind: 'comment', ok: false, retry: true, text, ...lost, error: saidError(err) });
+        if (!auto && !writes.some((w) => w.ok)) { update(pid, (st) => { const x = st.tickets[key]; delete x.sending; if (err.unsure) maybeSent(x.draft, { kind: 'comment', text, ...before, at: err.tried ?? now() }); x.state = 'awaiting-approval'; x.error = `Not posted: ${saidError(err)}`; }); postFailed(pid, key, `Not posted: ${saidError(err)}`); return { ok: false, told: true, error: err.message }; }
+        writes.unshift({ kind: 'comment', ok: false, retry: true, text, ...before, ...lost, error: saidError(err) });
       }
       doing(null);
     }
@@ -809,7 +822,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       if (!goes('evidence')) break;
       if (auto) { const why = fileSecret(a, known) ?? unreadEnv(known); if (why) { d.secrets = [...(d.secrets ?? []), why]; break; } }
       const w = { kind: 'attachment', name: a.name, path: a.path };
-      try { await once(w, d.tried?.files?.[a.path], () => attachChecked(jira, project, key, a.path)); writes.push({ ...w, ok: true, ...mark(d.text != null ? 'evidence' : 'bugEvidence') }); } catch (err) { writes.push({ ...w, ok: false, retry: true, ...(err.unsure ? { unsure: true, tried: now() } : {}), error: saidError(err) }); }
+      try { await once({ ...w, others: [...triedFiles([...(d.done ?? []), ...writes, ...(Date.now() - Date.parse(t.posted?.at) < 3600e3 ? t.posted.writes ?? [] : [])], key, key), ...Object.keys(d.tried?.files ?? {})] }, d.tried?.files?.[a.path], () => attachChecked(jira, project, key, a.path)); writes.push({ ...w, ok: true, ...mark(d.text != null ? 'evidence' : 'bugEvidence') }); } catch (err) { writes.push({ ...w, ok: false, retry: true, ...(err.unsure ? { unsure: true, tried: err.tried ?? now() } : {}), error: saidError(err) }); }
       doing(null);
     }
     let moved = null;

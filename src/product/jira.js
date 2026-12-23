@@ -73,6 +73,8 @@ function markdownToAdf(md) {
 const NEVER_LEFT = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'];
 const lostAnswer = (err) => !NEVER_LEFT.includes(err?.cause?.code ?? err?.code);
 const unsureError = (message, unsure) => Object.assign(new Error(message), unsure ? { unsure: true } : {});
+// A server error (any 5xx) may come after the work was done, and so may a "yes" that does not say what was made.
+const unreadable = (who = 'Jira') => unsureError(`${who}'s answer does not say whether it was done`, true);
 
 function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 15000 }) {
   const base = baseFor(site, baseUrl);
@@ -90,10 +92,14 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       throw unsureError(err.name === 'TimeoutError' ? 'Jira did not answer in time' : 'Jira could not be reached', method !== 'GET' && lostAnswer(err)); }
     if (res.status === 401 || res.status === 403) throw new Error(res.status === 401 ? 'Jira refused the sign-in: check the e-mail and the API token' : 'Jira says this account may not do that');
     if (res.status === 404) throw new Error('Jira does not know that address: check the site name');
-    if (!res.ok) { let msg = ''; try { const j = await res.json(); msg = (j.errorMessages ?? []).concat(Object.values(j.errors ?? {})).join('; '); } catch { /* no body */ } throw unsureError(`Jira answered ${res.status}${msg ? `: ${clip(msg, 200)}` : ''}`, method !== 'GET' && [502, 504].includes(res.status)); }
+    if (!res.ok) { let msg = ''; try { const j = await res.json(); msg = (j.errorMessages ?? []).concat(Object.values(j.errors ?? {})).join('; '); } catch { /* no body */ } throw unsureError(`Jira answered ${res.status}${msg ? `: ${clip(msg, 200)}` : ''}`, method !== 'GET' && res.status >= 500); }
     if (res.status === 204) return null;
-    try { return await res.json(); } catch { return null; }
+    if (method === 'GET') { try { return await res.json(); } catch { return null; } }
+    // an empty answer is how Jira says yes to a link or a move; one that breaks off or is no JSON (a proxy's page) says nothing
+    try { const t = await res.text(); return t.trim() ? JSON.parse(t) : null; } catch { throw unreadable(); }
   }
+  // what is read to see whether a write arrived: an answer nobody can read is not "it is not there"
+  const sure = (x, ok) => { if (!ok(x)) throw new Error("Jira's answer could not be read"); return x; };
   const q = (o) => new URLSearchParams(o).toString();
   const shape = (i) => ({
     key: i.key, summary: i.fields?.summary ?? '', status: i.fields?.status?.name ?? null, type: i.fields?.issuetype?.name ?? null,
@@ -143,7 +149,7 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       return { ...shape(i), id: i.id ?? null, description: clip(adfText(i.fields?.description).trim(), 20000) };
     },
     // The latest comments, oldest first, as plain text: read for the ticket assistant, never written from it.
-    comments: async (key, max = 20) => ((await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/comment?${q({ orderBy: '-created', maxResults: max })}`))?.comments ?? [])
+    comments: async (key, max = 20) => sure(await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/comment?${q({ orderBy: '-created', maxResults: max })}`), (r) => Array.isArray(r?.comments)).comments
       .map((c) => ({ author: c.author?.displayName ?? null, created: c.created ?? null, text: clip(adfText(c.body).trim(), 4000) })).reverse(),
     transitions: async (key) => ((await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`))?.transitions ?? []).map((t) => ({ id: t.id, name: t.name, to: t.to?.name ?? null })),
     transition: (key, id) => call('POST', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`, { transition: { id } }),
@@ -151,12 +157,12 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
     // a summary up to Jira's 255 characters goes whole (proposed and edited bugs are refused above it, never cut)
     createIssue: async ({ project, type, summary, markdown, parent = null, labels = [] }) => {
       const fields = { project: { key: project }, issuetype: { name: type }, summary: String(summary ?? '').length > 255 ? clip(summary, 254) : String(summary ?? ''), description: markdownToAdf(markdown), ...(labels.length ? { labels } : {}), ...(parent ? { parent: { key: parent } } : {}) };
-      const r = await call('POST', '/rest/api/3/issue', { fields });
-      return { key: r?.key ?? null, url: r?.key ? `${base}/browse/${r.key}` : null };
+      const r = await call('POST', '/rest/api/3/issue', { fields }); if (!r?.key) throw unreadable();
+      return { key: r.key, url: `${base}/browse/${r.key}` };
     },
     link: (type, from, to) => call('POST', '/rest/api/3/issueLink', { type: { name: type }, inwardIssue: { key: to }, outwardIssue: { key: from } }),
     // What a ticket is linked to, to look before a link whose answer was lost is sent again.
-    linked: async (key) => ((await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'issuelinks' })}`))?.fields?.issuelinks ?? []).map((l) => ({ type: l.type?.name ?? null, key: (l.inwardIssue ?? l.outwardIssue)?.key ?? null })),
+    linked: async (key) => (sure(await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'issuelinks' })}`), (r) => r?.fields).fields.issuelinks ?? []).map((l) => ({ type: l.type?.name ?? null, key: (l.inwardIssue ?? l.outwardIssue)?.key ?? null })),
     linkTypes: async () => ((await call('GET', '/rest/api/3/issueLinkType'))?.issueLinkTypes ?? []).map((t) => ({ name: t.name, outward: t.outward, inward: t.inward })),
     attach: async (key, file) => {
       const fs = require('node:fs'); const path = require('node:path');
@@ -164,11 +170,13 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       let res;
       try { res = await fetch(`${base}/rest/api/3/issue/${encodeURIComponent(key)}/attachments`, { method: 'POST', headers: { authorization: auth, accept: 'application/json', 'X-Atlassian-Token': 'no-check' }, body: form, signal: AbortSignal.timeout(120000) }); }
       catch (err) { throw unsureError('Jira could not be reached', lostAnswer(err)); }
-      if (!res.ok) throw unsureError(`Jira refused the attachment ${path.basename(file)} (${res.status})`, [502, 504].includes(res.status));
+      if (!res.ok) throw unsureError(`Jira refused the attachment ${path.basename(file)} (${res.status})`, res.status >= 500);
+      let made = null; try { made = await res.json(); } catch { made = null; }
+      if (!Array.isArray(made) || !made.length) throw unreadable();
       return true;
     },
     // What a ticket has attached, to look before an upload whose answer was lost is sent again.
-    attachments: async (key) => ((await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'attachment' })}`))?.fields?.attachment ?? []).map((a) => ({ name: a.filename, size: a.size ?? null, created: a.created ?? null })),
+    attachments: async (key) => (sure(await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'attachment' })}`), (r) => r?.fields).fields.attachment ?? []).map((a) => ({ name: a.filename, size: a.size ?? null, created: a.created ?? null })),
     // The pull requests Jira's development panel shows for a ticket (read-only; empty where nothing is connected).
     pullRequests: async (issueId) => {
       if (!issueId) return [];
@@ -179,8 +187,8 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       }
       return out.slice(0, 10);
     },
-    comment: async (key, markdown) => { const c = await call('POST', `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, { body: markdownToAdf(markdown) }); return { id: c?.id ?? null, url: c?.id ? `${base}/browse/${key}?focusedCommentId=${c.id}` : `${base}/browse/${key}` }; },
+    comment: async (key, markdown) => { const c = await call('POST', `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, { body: markdownToAdf(markdown) }); if (!c?.id) throw unreadable(); return { id: c.id, url: `${base}/browse/${key}?focusedCommentId=${c.id}` }; },
   };
 }
 
-module.exports = { createJiraClient, adfText, markdownToAdf, baseFor, lostAnswer, unsureError };
+module.exports = { createJiraClient, adfText, markdownToAdf, baseFor, lostAnswer, unsureError, unreadable };
