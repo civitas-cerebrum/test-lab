@@ -111,6 +111,8 @@ function electronBin() {
     // a newcomer's whole path, with the stand-in claude and no coordinator kept running (that has its own steps)
     'pictures-setup': coEnv('pictures-setup', { TEST_LAB_SESSIONS_HOME: coHome('pictures-setup'), TEST_LAB_USERDATA: coData('pictures-setup', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
     usability: coEnv('usability', { TEST_LAB_SESSIONS_HOME: coHome('usability'), TEST_LAB_USERDATA: coData('usability', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
+    // a new project whose folder Claude Code was not told about, and a coordinator that works in the same folder
+    onboarding: coEnv('onboarding', { TEST_LAB_CLAUDE_CONFIG: trustFile('onboarding', [path.join(T, 'elsewhere')]), TEST_LAB_WORKSPACE: (() => { const w = path.join(T, 'onboarding', 'web-shop'); fs.mkdirSync(path.join(w, '.git'), { recursive: true }); fs.writeFileSync(path.join(w, 'package.json'), '{"name":"web-shop"}'); return w; })(), TEST_LAB_AUTO_COORDINATOR: '1', TEST_LAB_SESSIONS_HOME: coHome('onboarding'), TEST_LAB_USERDATA: coData('onboarding', { 'coordinator-settings.json': { keepRunning: true } }) }),
     custom: coEnv('custom', { TEST_LAB_SESSIONS_HOME: coHome('custom'), TEST_LAB_USERDATA: coData('custom', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
     'custom-run': coEnv('custom-run', { TEST_LAB_GIT_BIN: path.join(__dirname, 'fake-git.js'), TEST_LAB_GH_BIN: path.join(__dirname, 'fake-gh.js'), TEST_LAB_FAKE_GIT: path.join(T, 'fake-git.json'), TEST_LAB_SESSIONS_HOME: coHome('custom-run'), TEST_LAB_USERDATA: coData('custom-run', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
     clicks: coEnv('clicks', { TEST_LAB_SESSIONS_HOME: coHome('clicks'), TEST_LAB_USERDATA: coData('clicks', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
@@ -123,6 +125,8 @@ function electronBin() {
     'coordinator-allow': coEnv('allow', { TEST_LAB_CLAUDE_CONFIG: trustFile('allow', []), TEST_LAB_SESSIONS_HOME: coHome('allow'), TEST_LAB_USERDATA: coData('allow', {}) }),
     // a git checkout inside the (trusted) test folder, as on the live machine
     'coordinator-git': coEnv('git', { TEST_LAB_WORKSPACE: (() => { const w = path.join(T, 'ws-b', 'git-ws'); fs.mkdirSync(path.join(w, '.git'), { recursive: true }); return w; })(), TEST_LAB_SESSIONS_HOME: coHome('git'), TEST_LAB_USERDATA: coData('git', {}) }),
+    // a stopped loop of the person's own is remembered, in another folder than the one Test Lab's own would run in
+    'coordinator-folder': coEnv('folder', { TEST_LAB_SESSIONS_HOME: (() => { const h = coHome('folder', 'c0c0c0c0'); const f = path.join(h, '.claude', 'jobs', 'c0c0c0c0', 'state.json'); const old = path.join(T, 'old-place'); fs.mkdirSync(old, { recursive: true }); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), cwd: old, name: 'My loop' })); return h; })(), TEST_LAB_USERDATA: coData('folder', { 'coordinator.json': { job: 'c0c0c0c0', name: 'My loop', owned: false } }) }),
     instance: { TEST_LAB_USERDATA: (() => { const d = path.join(T, 'userdata-instance'); fs.mkdirSync(d, { recursive: true }); return d; })() },
     'coordinator-adopted': coEnv('adopted', { TEST_LAB_SESSIONS_HOME: coHome('adopted', 'c0c0c0c0'), TEST_LAB_USERDATA: coData('adopted', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop' } }) }),
     'coordinator-attached': coEnv('attached', { TEST_LAB_USERDATA: path.join(T, 'userdata-attached'), TEST_LAB_SESSIONS_HOME: (() => {
@@ -136,7 +140,7 @@ function electronBin() {
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if ((only.includes('coordinator') || only.includes('coordinator-project') || only.includes('coordinator-attached')) && !only.includes('studio')) only.unshift('studio');
   if (['search', 'jql', 'settings', 'console', 'posted', 'permissions', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
-  const STEPS = ['studio', 'search', 'jql', 'setup', 'usability', 'clicks', 'settings', 'permissions', 'custom', 'custom-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
+  const STEPS = ['studio', 'search', 'jql', 'setup', 'usability', 'onboarding', 'clicks', 'settings', 'permissions', 'custom', 'custom-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
   // a misspelt step would run nothing and still say that all checks passed
   { const unknown = only.filter((x) => !STEPS.includes(x)); if (unknown.length) { console.error(`Unknown step: ${unknown.join(', ')}. Steps: ${STEPS.join(', ')}`); process.exit(2); } }
   // --use-mock-keychain: a test launch never asks the real macOS keychain (a fresh install's bundle has no access to it,
@@ -190,7 +194,7 @@ function electronBin() {
       for (const pid of fs.readdirSync(path.join(to, 'projects'))) { const f = path.join(to, 'projects', pid, 'state.json'); try { fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), on: true })); } catch { /* no state */ } } }
     // these build a project of their own and expect the tickets as they are at first: a step before them may have posted
     // SHOP-101 and moved it out of the pickup, so each gets a Jira of its own
-    const own = ['setup', 'usability', 'clicks', 'custom', 'custom-run', 'pictures-setup'].includes(step) ? await require('./jira-stub.js')() : null;
+    const own = ['setup', 'usability', 'onboarding', 'clicks', 'custom', 'custom-run', 'pictures-setup'].includes(step) ? await require('./jira-stub.js')() : null;
     let launches = 0;
     const launch = (more = {}) => new Promise((resolve) => {
       const beat = path.join(T, `beat-${step}-${launches += 1}.json`); const t0 = Date.now();

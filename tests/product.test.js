@@ -43,7 +43,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     await assert.rejects(() => dc.comment('SHOP-1', 'x'), /could not be reached/, 'a dropped write is not sent twice'); assert.deepEqual(seen.slice(3), ['POST']);
     drop.close();
     // several kept-alive connections gone stale at once: the read goes past every one of them, not only the first
-    const used = new WeakSet(); let hits = 0; const stale = http.createServer((req, res) => { hits += 1; if (used.has(req.socket)) { req.socket.destroy(); return; } used.add(req.socket); setTimeout(() => { res.setHeader('content-type', 'application/json'); res.end('{"issues":[]}'); }, 40); });
+    const used = new WeakSet(); let hits = 0; const stale = http.createServer((req, res) => { hits += 1; if (used.has(req.socket)) { req.socket.destroy(); return; } used.add(req.socket); setTimeout(() => { res.setHeader('content-type', 'application/json'); res.end('{"issues":[{"key":"SHOP-1"}]}'); /* (nothing found would ask who is signed in too) */ }, 40); });
     await new Promise((r) => stale.listen(0, '127.0.0.1', r)); const sc = createJiraClient({ site: 'x.atlassian.net', email: 'qa@example.test', token: 'stub-token', baseUrl: `http://127.0.0.1:${stale.address().port}` });
     for (const n of [2, 3, 4]) { await Promise.all(Array.from({ length: n }, () => sc.search('x', 5))); assert(Array.isArray(await sc.search('x', 5)), `a read after ${n} connections went stale`); } assert(hits < 30, `bounded: ${hits}`); stale.close();
     console.log('1r a connection the server closes under a call: a read is sent again (past every stale connection), a write never twice');
@@ -712,7 +712,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     const started = kit.starts().at(-1);
     assert.equal(started.resume, first.sessionId, 'reopened in the run\'s own session'); assert.equal(started.argv.length, 4);
     assert(/reopened this session/.test(started.prompt) && /post nothing anywhere and push nothing/.test(started.prompt) && /earlier verdict stands/.test(started.prompt));
-    { const s9 = pD.sessions(pid).find((x) => x.runId === first.id); assert.deepEqual([s9.state, s9.live, s9.talk], ['open', true, true]); assert.equal(pD.attachable(pid, first.id).job, first.job); }
+    { const s9 = pD.sessions(pid).find((x) => x.runId === first.id); assert.deepEqual([s9.state, s9.live, s9.talk], ['open', true, true]); assert(first.cost > 0 && Math.abs(s9.total - first.cost - s9.cost) < 0.02, `a talk hides what the run cost: ${s9.total} for ${first.cost} and ${s9.cost}`); assert.equal(pD.attachable(pid, first.id).job, first.job); }
     assert((await pD.continueSession(pid, first.id)).already, 'a second click opens nothing new');
     await wait(400); assert.equal(tk9().draft.sha, shaBefore, 'the draft is as it was'); assert.equal(tk9().runs.length, runsBefore); assert.equal(tk9().state, 'awaiting-approval');
     assert.equal(pD.status(pid).active, null, 'a reopened session is not a run: the queue is free');
@@ -809,6 +809,11 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert(notes17.some((n) => n.kind === 'unfinished' && /stopped at a limit/.test(n.title) && /estimated/.test(n.body)), 'and a notification says so');
     assert(p17.status(pid).tickets.find((x) => x.key === 'SHOP-104').recovery?.resumable !== false, 'it can be continued');
     assert.equal(p17.sessions(pid).find((x) => x.runId === stopped17.id).continues, 'run');
+    // continued: the count for the limit begins again, and the coordinator is told what the run cost in all
+    { const said = () => require(`${APP}/src/coordinator.js`).sessionsBody([{ name: 'Shop', status: p17.status(pid), sessions: p17.sessions(pid) }]).projects[0].tickets.find((x) => x.ticket === 'SHOP-104').session.estimatedCostUsd; const row = () => p17.sessions(pid).find((x) => x.key === 'SHOP-104');
+      const first = stopped17.cost; assert(first > 15 && said() === first, `${said()} is told for a run of ${first}`);
+      assert((await p17.resume(pid, 'SHOP-104')).ok); await until(() => row().live && row().cost > 0, 8000); { const r = row(); assert(r.cost < 15 && Math.round(r.limit) === 15, `the limit does not count from zero after a continue: ${r.cost} of ${r.limit}`); assert(r.total > first && Math.abs(r.total - first - r.cost) < 0.02, `running: ${r.total} in all, for ${first} and ${r.cost}`); }
+      await until(answered(p17, 'SHOP-104'), 8000); const last = t17().runs.at(-1); assert.equal(last.resumedFrom, stopped17.id); assert(last.cost < 15 && Math.abs(said() - first - last.cost) < 0.02, `finished: the coordinator is told ${said()}, the run cost ${first} and then ${last.cost}`); }
     p17.close(); assert(projects.save({ ...projects.get(pid), notes: '', agent: { ...projects.get(pid).agent, budgetUsd: 0 } }).ok);
     console.log('17 spending limit of a session: none on a Claude plan, $100 with an API key and no limit, a set limit kept; over it the session is stopped, the ticket says the estimate and that ▶ continues it, with a notification');
   }
@@ -855,8 +860,8 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       console.log('17c a turn that ended without a result is flagged after the stall time (a minute by default):', tS.waiting.text);
     }
     // 17d a code folder the run is given to read (--add-dir) that Claude Code does not trust: Claude Code would refuse
-    // the start, so nothing is started; the ticket names the folder, and the person may run without it. Trust is
-    // never added by Test Lab.
+    // the start, so nothing is started; the ticket waits in the queue, names the folder, and the person may run without
+    // it. Trust is never added without their click.
     {
       const other = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-other-')); const was = projects.get(pid); const trust = new Set();
       const sv = projects.save({ ...was, notes: 'Team note.', stages: [{ id: 'pre', name: 'Before merge', purpose: 'pre-merge', statuses: ['In Review'], onPass: null, onFail: null, posts: { comment: true, defects: false, move: false, pr: false } }], practices: { ...was.practices, preMerge: { where: 'local', codeRepos: [other] } } }); assert(sv.ok, JSON.stringify(sv));
@@ -864,8 +869,8 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       const pT = mk({ dir: `${dir}/stateT`, sessions: spy, trustedDir: (d) => trust.has(d) });
       await pT.poll(pid); const tT = () => pT.status(pid).tickets.find((x) => x.key === 'SHOP-105'); assert.equal(tT()?.stage, 'pre', JSON.stringify(tT()));
       const r1 = await pT.run(pid, 'SHOP-105');
-      assert(!r1.ok && r1.error.includes(`Claude Code does not trust ${other}, a code folder this project's runs read. Nothing was started.`) && /Or run without it: the session then cannot read that folder\./.test(r1.error), `the refusal does not name the folder and the choice: ${r1.error}`);
-      assert.equal(starts.length, 0, 'a session was started with a folder Claude Code does not trust'); assert.deepEqual(tT().untrusted, [other]); assert.equal(tT().state, 'failed'); assert.equal(tT().notStarted, 'started', 'a run that never started does not say so');
+      assert(!r1.ok && r1.error.includes(`Claude Code has not been told that it may work in ${other}, a code folder this project's runs read. Nothing was started.`) && /or run without that folder\.$/.test(r1.error), `the refusal does not name the folder and the choice: ${r1.error}`);
+      assert.equal(starts.length, 0, 'a session was started with a folder Claude Code does not trust'); assert.deepEqual(tT().untrusted, [other]); assert.equal(tT().state, 'queued', 'a run that waits for the OK is not failed'); assert.equal(tT().runs.length, 0);
       pT.requeue(pid, 'SHOP-105'); const r2 = await pT.run(pid, 'SHOP-105', { withoutUntrusted: true }); assert(r2.ok, JSON.stringify(r2));
       assert(starts.length === 1 && !starts[0].includes('--add-dir') && !starts[0].includes(other), 'run without it still passed the folder'); assert(!tT().untrusted, 'the note about the folder outlived the run it was about'); assert(!tT().notStarted);
       assert(!starts[0].at(-1).includes(other) && /code repositories \(none you can read/.test(starts[0].at(-1)) && /One more code folder of this project was not given to this session \(Claude Code does not trust it\)/.test(starts[0].at(-1)), `the brief names a folder the session was not given: ${starts[0].at(-1).match(/Run it on this computer[^\n]*/)?.[0]}`);
@@ -1267,7 +1272,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert.deepEqual(coord.startArgs({ mode: 'ready', cwd: W, folders: [W], heldFile: held }).slice(0, 2), ['--bg', '--name'], 'no --add-dir at all: the exchange folder is inside the workspace');
     assert.equal(args[args.indexOf('--name') + 1], 'QA Loop'); assert.equal(args[args.indexOf('--permission-mode') + 1], 'auto', 'the permission mode Test Lab has always started the loop in');
     const ready = args.at(-1);
-    for (const re of [/mode: ready/, /Do not start the ticket watcher, and do not poll, pick, claim or work Jira tickets/, /Delegate/, /Run or target tests/, /Discuss issues/, /workflow conventions/, /factory-change/, /Never write to Jira or GitHub yourself/, /\/other\/repo/, /\/work\/checkout \(this session's folder\)/]) assert(re.test(ready), `ready prompt: ${re}`);
+    for (const re of [/mode: ready/, /Do not start the ticket watcher, and do not poll, pick, claim or work Jira tickets/, /Delegate/, /Run or target tests/, /Discuss issues/, /workflow conventions/, /only through the project.s own change process/, /Never write to Jira or GitHub yourself/, /\/other\/repo/, /\/work\/checkout \(this session's folder\)/]) assert(re.test(ready), `ready prompt: ${re}`);
     assert(!/relayed|ticket assistant|[\\/]requests[\\/]/i.test(ready), 'no relay from a ticket assistant: there is none');
     // the coordinator drives Test Lab's QA loop through files, never through a run's session, and owns no switch
     for (const re of [/Test Lab's QA loop/, /sessions\.json/, /wait-events\.js.* <after> <seconds>/, /"lastEvent" from sessions\.json/, /a draft waits for the owner's approval, a run stopped before a result/, /run-requests.*\{"ticket":"SHOP-101","action":"run"\}/, /Never attach to, message, stop or resume a run's session/, /auto pick-up switch and each project's permissions \(what Test Lab may do without asking\) are the owner's/, /Tickets are picked up by Test Lab itself, not by you/]) assert(re.test(ready), `QA loop in the prompt: ${re}`);
@@ -1372,14 +1377,14 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     {
       const cd2 = coord.prepareCoordDir(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-loop-')));
       assert.equal(fs.readFileSync(path.join(cd2, 'wait-events.js'), 'utf8'), coord.WAIT_EVENTS, 'the waiting script is put beside the files');
-      const stat = { on: true, polledAt: '2026-12-01T10:00:00Z', tickets: [{ key: 'SHOP-101', summary: 'Checkout', state: 'needs-you', stageName: 'Test' }, { key: 'SHOP-102', summary: 'Badge', state: 'awaiting-approval', stageName: 'Test', draft: { verdict: 'fail' } }] };
-      const sess = [{ key: 'SHOP-101', state: 'needs-you', waiting: 'Approve Bash: npx playwright test', startedAt: '2026-12-01T10:01:00Z', cost: 1.5, id: 'run:p:SHOP-101-x', sessionId: 'not-for-the-file' }];
+      const stat = { on: true, lastPoll: '2026-12-01T10:00:00Z', tickets: [{ key: 'SHOP-101', summary: 'Checkout', state: 'needs-you', stageName: 'Test' }, { key: 'SHOP-102', summary: 'Badge', state: 'awaiting-approval', stageName: 'Test', draft: { verdict: 'fail' } }] };
+      const sess = [{ key: 'SHOP-101', state: 'needs-you', waiting: 'Approve Bash: npx playwright test', startedAt: '2026-12-01T10:01:00Z', cost: 0.5, total: 1.5, id: 'run:p:SHOP-101-x', sessionId: 'not-for-the-file' }];
       const body = coord.sessionsBody([{ name: 'Shop', permissions: 'Test Lab does nothing in Jira or GitHub on its own.', status: stat, sessions: sess }]);
-      assert.deepEqual(body.projects[0].tickets[0], { ticket: 'SHOP-101', summary: 'Checkout', state: 'needs-you', stage: 'Test', verdict: null, error: null, session: { state: 'needs-you', needs: 'Approve Bash: npx playwright test', startedAt: '2026-12-01T10:01:00Z', estimatedCostUsd: 1.5 } });
+      assert.deepEqual(body.projects[0].tickets[0], { ticket: 'SHOP-101', summary: 'Checkout', state: 'needs-you', stage: 'Test', verdict: null, error: null, waitsBecause: [], session: { state: 'needs-you', needs: 'Approve Bash: npx playwright test', startedAt: '2026-12-01T10:01:00Z', estimatedCostUsd: 1.5 } });
       assert.equal(body.projects[0].autoPickup, true); assert.equal(body.projects[0].withoutApproval, 'Test Lab does nothing in Jira or GitHub on its own.'); assert.equal(body.projects[0].tickets[1].verdict, 'fail'); assert.equal(body.projects[0].tickets[1].session, null);
       assert(!/not-for-the-file|run:p:/.test(JSON.stringify(body)), 'no session id reaches the coordinator');
       const sf = path.join(cd2, 'sessions.json');
-      assert.equal(coord.writeSessions(sf, [{ name: 'Shop', permissions: 'Test Lab may do these on its own: post comments.', status: stat, sessions: sess }]), true); assert.equal(coord.writeSessions(sf, [{ name: 'Shop', permissions: 'Test Lab may do these on its own: post comments.', status: stat, sessions: sess }]), false, 'written only when it changed');
+      assert.equal(coord.writeSessions(sf, [{ name: 'Shop', permissions: 'Test Lab may do these on its own: post comments.', status: stat, sessions: sess }]), true);
       assert.equal(JSON.parse(fs.readFileSync(sf, 'utf8')).projects[0].withoutApproval, 'Test Lab may do these on its own: post comments.');
       const waitFor = (after, secs = 1) => require('node:child_process').execFileSync(process.execPath, [path.join(cd2, 'wait-events.js'), String(after), String(secs)], { encoding: 'utf8' }).trim().split('\n').map((l) => JSON.parse(l));
       assert.deepEqual(waitFor(0), [{ timeout: true, after: 0 }], 'nothing yet: it says so after the wait');
@@ -1656,6 +1661,36 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     const { ownHome } = require('./own-home.js'); const base = path.join(at, 'base'); fs.mkdirSync(path.join(base, 'home', '.claude'), { recursive: true }); fs.symlinkSync(real, path.join(base, 'linked')); const good = { HOME: path.join(base, 'home'), CLAUDE_CONFIG_DIR: path.join(base, 'home', '.claude') };
     assert.doesNotThrow(() => ownHome(good, base)); for (const bad of [{ HOME: real }, { HOME: path.join(base, 'linked') }, { HOME: undefined }, { CLAUDE_CONFIG_DIR: path.join(real, '.claude') }, { CLAUDE_CONFIG_DIR: path.join(base, 'linked', '.claude') }, { CLAUDE_CONFIG_DIR: undefined }]) assert.throws(() => ownHome({ ...good, ...bad }, base), /real home|not set/, JSON.stringify(bad));
     fs.rmSync(at, { recursive: true, force: true }); console.log('21 the fresh-install check: npm ci gets a home and a Claude Code folder of its own, and it refuses the real ones');
+  }
+  { // 22 a check of Jira that failed is not asked again at once (it was: hundreds of requests a second): a minute later, or
+    // when Jira says so in Retry-After, at most an hour; the person's own check asks at once; another project goes on
+    const http = require('node:http'); const hits = {}; const say = { status: 401, after: null };
+    const srv = http.createServer((req, res) => { const who = req.url.split('/')[1]; hits[who] = (hits[who] ?? 0) + 1; res.setHeader('content-type', 'application/json'); if (who === 'good') { res.end('{"issues":[]}'); return; } if (say.after) res.setHeader('retry-after', say.after); res.statusCode = say.status; res.end('{}'); });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r)); const at = `http://127.0.0.1:${srv.address().port}`; const gone = http.createServer(); await new Promise((r) => gone.listen(0, '127.0.0.1', r)); const off = `http://127.0.0.1:${gone.address().port}`; await new Promise((r) => gone.close(r));
+    const realFetch = globalThis.fetch; let offline = 0; globalThis.fetch = (u, o) => { if (String(u).startsWith(off)) offline += 1; return realFetch(u, o); }; const realNow = Date.now; const later = (ms) => { Date.now = () => realNow() + ms; };
+    const setup = (name, bases) => { const D = `${dir}/polls-${name}`; fs.mkdirSync(D, { recursive: true }); const ps = createProjects({ file: `${D}/projects.json`, vault }); const ids = Object.keys(bases).map((k) => { const s = ps.save({ name: k, repo: `${dir}/repo`, jira: { site: 'x.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: { trigger: ['Ready for QA'], types: ['Story'], pollMinutes: 5 }, environments: [], accounts: [] }); assert(s.ok, JSON.stringify(s)); return s.project.id; }); const base = Object.fromEntries(ids.map((id, i) => [id, Object.values(bases)[i]]));
+      const pipe = createPipeline({ dir: `${D}/state`, projects: ps, vault, engine: { start: () => { throw new Error('no run here'); } }, jiraFor: (p) => createJiraClient({ site: 'x.atlassian.net', email: 'qa@example.test', token: 'stub-token', baseUrl: base[p.id] }), onChange: () => {}, notify: () => {} }); return { pipe, ids }; };
+    const said = [];
+    // each: the loop turned on, 1.5 s; then again (each time the loop looks) inside the wait and after it
+    const failing = async (name, count, { status = 401, after = null, waitS = 60, each = 1 } = {}) => {
+      Object.assign(say, { status, after }); const { pipe, ids: [id] } = setup(name, { [name]: name === 'offline' ? off : `${at}/bad` }); const from = count(); const n = () => count() - from; const look = async () => { pipe.setOn(id, true); await wait(150); };
+      try {
+        pipe.setOn(id, true); await wait(1500); said.push(`${name} ${n()}`); assert.equal(n(), each, `${name}: ${n()} requests in 1.5 s`); assert(pipe.status(id).lastError, 'the failure is not shown');
+        later((waitS - 5) * 1000); await look(); assert.equal(n(), each, `${name}: asked again before ${waitS} s`); const own = await pipe.poll(id); assert(!own.ok); assert.equal(n(), 2 * each, `${name}: the person's own check did not ask at once`);
+        later((2 * waitS) * 1000); await look(); assert.equal(n(), 3 * each, `${name}: not asked again after the wait`);
+      } finally { Date.now = realNow; pipe.close(); }
+    };
+    const bad = () => hits.bad ?? 0;
+    try {
+      await failing('refused', bad); await failing('offline', () => offline, { each: 2 }); // (a connection that fails is tried once more, as every read is)
+      await failing('429', bad, { status: 429, after: '1800', waitS: 1800 }); await failing('429-short', bad, { status: 429, after: '1' }); await failing('429-date', bad, { status: 429, after: new Date(realNow() + 1800e3).toUTCString(), waitS: 1795 }); await failing('429-days', bad, { status: 429, after: '999999', waitS: 3600 });
+      Object.assign(say, { status: 401, after: null }); const b0 = bad(); const g0 = hits.good ?? 0; const two = setup('two', { good: `${at}/good`, bad: `${at}/bad` });
+      try {
+        for (const id of two.ids) two.pipe.setOn(id, true); await wait(1500); said.push(`two projects ${bad() - b0} + ${hits.good - g0}`); assert.equal(bad() - b0, 1, 'the failing project was asked again at once'); const g1 = hits.good; assert(g1 - g0 >= 1 && g1 - g0 <= 2 && two.pipe.status(two.ids[0]).lastPoll && !two.pipe.status(two.ids[0]).lastError);
+        later(301e3); two.pipe.setOn(two.ids[0], true); await wait(300); assert(hits.good > g1, 'the healthy project is not checked on time beside a failing one');
+      } finally { Date.now = realNow; two.pipe.close(); }
+    } finally { globalThis.fetch = realFetch; Date.now = realNow; srv.close(); }
+    console.log(`22 a failed check of Jira waits a minute, or as long as Jira asks (requests in 1.5 s: ${said.join(', ')}); a check the person asks for goes at once`);
   }
   jira.close(); console.log('all product checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

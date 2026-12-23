@@ -11,13 +11,14 @@ const { createPipeline } = require('./pipeline');
 const { createSessionDriver } = require('./sessions');
 const { createGithub, createPullState, runGh } = require('./github');
 const { createAchilles } = require('./achilles');
-const { widenPath, claudeStatus } = require('./claude');
+const { widenPath, claudeStatus, versionOf } = require('./claude');
 const { createApprovals } = require('./approvals');
 const { setupCustom } = require('./custom-ipc');
 const { createTeam, pluginOf } = require('./team');
 const { createPublisher } = require('./publish');
 const { createReports } = require('./report');
 const { rulesFile, cachedRules, isUrl, RULES_MAX } = require('./team-rules');
+const coord = require('../coordinator.js');
 
 
 async function checkClaudeKey(key) {
@@ -34,7 +35,7 @@ async function checkClaudeKey(key) {
 }
 
 // notifyEvent: Test Lab's notifier (src/notify.js); without one, a plain notification as before
-function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsHome = () => require('node:os').homedir(), onProjectsChanged = () => {}, heldElsewhere = () => null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null, workspace = () => null, reveal = () => {} }) {
+function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsHome = () => require('node:os').homedir(), onProjectsChanged = () => {}, onTrusted = () => {}, heldElsewhere = () => null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null, workspace = () => null, reveal = () => {} }) {
   const data = app.getPath('userData');
   const dev = !app.isPackaged;
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
@@ -59,7 +60,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // Jira e-mail (read from the pipeline's own settings file, never copied into the vault).
   const pipelineToken = (email) => { try { const c = require('../settings').jiraCredentials(); return c.token && c.email && String(c.email).trim().toLowerCase() === String(email ?? '').trim().toLowerCase() ? c.token : null; } catch { return null; } };
   const tokenFor = (site, email) => vault.get(tokenName(site, email)) ?? pipelineToken(email);
-  const jiraFor = (p) => { const token = tokenFor(p.jira.site, p.jira.email); if (!token) throw new Error('The Jira token for this project is not stored. Open the project setup and enter it.'); return jiraWith({ ...p.jira, token }); };
+  const NO_TOKEN = 'No Jira token is saved for this project: enter it in Settings → Jira';
+  const jiraFor = (p) => { const token = tokenFor(p.jira.site, p.jira.email); if (!token) throw Object.assign(new Error(NO_TOKEN), { kind: 'signin' }); return jiraWith({ ...p.jira, token }); };
   const notify = (ev) => { if (notifyEvent) { notifyEvent(ev); return; } try { if (Notification.isSupported() && !(dev && process.env.TEST_LAB_HARNESS)) new Notification({ title: ev.title, body: String(ev.body ?? '').slice(0, 220) }).show(); } catch { /* no notifications here */ } };
   const githubFor = () => { const token = vault.get('github:token'); return token ? createGithub({ token }) : null; };
   // A ticket's run is a Claude Code background session. Claude Code mode: the person's installed Claude Code and its
@@ -72,9 +74,17 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // flagged and how long a run may work: TEST_LAB_SESSION_POLL_MS, TEST_LAB_STALL_MS, TEST_LAB_MAX_WORK_MS, TEST_LAB_NEED_DELAY_MS (unpackaged only)
   const envMs = (name) => (dev && Number(process.env[name]) > 0 ? Number(process.env[name]) : null);
   const timing = { ...(envMs('TEST_LAB_SESSION_POLL_MS') ? { pollMs: envMs('TEST_LAB_SESSION_POLL_MS'), goneEveryMs: 100 } : {}), ...(envMs('TEST_LAB_STALL_MS') ? { stallMs: envMs('TEST_LAB_STALL_MS') } : {}), ...(envMs('TEST_LAB_MAX_WORK_MS') ? { maxWorkMs: envMs('TEST_LAB_MAX_WORK_MS') } : {}), ...(envMs('TEST_LAB_NEED_DELAY_MS') ? { needDelayMs: envMs('TEST_LAB_NEED_DELAY_MS') } : {}) };
+  // Claude Code's own settings, the file main.js reads and the person's Allow writes
+  const claudeConfig = () => (dev && process.env.TEST_LAB_CLAUDE_CONFIG) || path.join(process.env.CLAUDE_CONFIG_DIR || require('node:os').homedir(), '.claude.json');
+  // asked at every look at a project: read again only when the file changed (or after two seconds: a folder can become a checkout)
+  const trustMemo = new Map(); const trustedNow = (d) => {
+    let mark = ''; try { const s = require('node:fs').statSync(claudeConfig()); mark = `${s.mtimeMs}:${s.size}:${s.ino}`; } catch { /* no file: nothing is trusted */ }
+    const m = trustMemo.get(d); if (m && m.mark === mark && Date.now() - m.at < 2000) return m.yes;
+    const yes = coord.trusted(claudeConfig(), d); trustMemo.set(d, { mark, yes, at: Date.now() }); return yes; };
   // a folder a run is given to read (--add-dir) must be one Claude Code trusts, read the way it reads it; a folder
   // inside the project's own (trusted) folder needs no entry of its own
-  const trustedDir = (d, cwd) => { const C = require('../coordinator.js'); const rel = path.relative(path.resolve(cwd), path.resolve(d)); if (!rel.startsWith('..') && !path.isAbsolute(rel)) return true; return C.trusted((dev && process.env.TEST_LAB_CLAUDE_CONFIG) || path.join(process.env.CLAUDE_CONFIG_DIR || require('node:os').homedir(), '.claude.json'), d); };
+  const trustedDir = (d, cwd) => { const rel = path.relative(path.resolve(cwd), path.resolve(d)); if (!rel.startsWith('..') && !path.isAbsolute(rel)) return true; return trustedNow(d); };
+  // the folder a run works in: trusted by its own record, never by being inside itself};
   // under the window checks nothing is fetched: a stand-in answers from a file of { address: { status, type, body, location } }
   const rulesFetch = dev && process.env.TEST_LAB_HARNESS ? async (url) => { let all = {}; try { all = JSON.parse(require('node:fs').readFileSync(process.env.TEST_LAB_RULES_STUB, 'utf8')); } catch { /* none */ } const a = all[url]; if (!a) throw new Error('no network in a check'); return new Response(a.body ?? null, { status: a.status ?? 200, headers: { 'content-type': a.type ?? 'text/plain', ...(a.location ? { location: a.location } : {}) } }); } : fetch;
   // and nothing is ever pushed or opened: git and gh are the stand-ins a check names, or there are none
@@ -85,7 +95,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // automatic posting from an earlier Test Lab is off now: said once, by name, also to someone who turned approval
   // notifications off (they had nothing to approve until now)
   if (projects.askAgain.length) notify({ kind: 'approval', always: true, id: `ask-again:${projects.askAgain.map((p) => p.id).join()}:${Date.now()}`, target: { screen: 'settings' }, title: 'Automatic posting is off: Test Lab asks first now', body: `${projects.askAgain.map((p) => p.name).join(', ')}: every draft waits for you. Turn on what Test Lab may do without asking in Settings → Permissions.` });
-  const pipeline = createPipeline({ team, trustedDir, dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, pluginVersion: () => achilles.current().version, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  const pipeline = createPipeline({ team, trustedDir, trustedRepo: (d) => (demo && !process.env.TEST_LAB_CLAUDE_CONFIG) || trustedNow(d), dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, pluginVersion: () => achilles.current().version, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // the daily report of each project that has one: looked at a moment after the start (what was missed) and every half minute
   const reports = createReports({ dir: data, projects, journal: team.journal, ticketsOf: (pid) => pipeline.status(pid).tickets, mask: (pid, x) => pipeline.mask(pid, x), notify });
   const reportCheck = () => { try { reports.check(); } catch (err) { console.error('daily report:', err.message); } }; setTimeout(reportCheck, 3000).unref?.(); setInterval(reportCheck, 30_000).unref?.();
@@ -94,18 +104,20 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const engineFile = path.join(data, 'engine.json');
   const readEngine = () => { try { const j = JSON.parse(require('node:fs').readFileSync(engineFile, 'utf8')); return j.mode === 'api-key' ? 'api-key' : 'claude-code'; } catch { return 'claude-code'; } };
   let claude = { installed: false, checked: false };
+  let own = { checked: false, version: null }; // Test Lab's own copy, which runs use with an API key: looked at before the first run, not by it
   const pathReady = widenPath().catch(() => {});
-  const recheckClaude = async () => { await pathReady; claude = { ...(await claudeStatus(claudeOverride).catch(() => ({ installed: true, path: null, problem: 'start' }))), checked: true }; return claude; };
+  const recheckClaude = async () => { await pathReady; claude = { ...(await claudeStatus(claudeOverride).catch(() => ({ installed: true, path: null, problem: 'start' }))), checked: true }; if (readEngine() === 'api-key') own = { checked: true, version: await versionOf(claudeOverride ?? bundledClaude(), 20000).catch(() => null) }; return claude; };
   recheckClaude().then(() => send('studio-changed', { engine: true })).catch(() => {});
-  const engineInfo = () => ({ mode: readEngine(), claude: { installed: claude.installed, checked: claude.checked, version: claude.version ?? null, old: !!claude.old, signedIn: !!claude.signedIn, problem: claude.problem ?? null, method: claude.method ?? null, plan: claude.plan ?? null }, keySet: vault.has('claude:api-key') });
+  const engineInfo = () => ({ mode: readEngine(), claude: { installed: claude.installed, checked: claude.checked, version: claude.version ?? null, old: !!claude.old, signedIn: !!claude.signedIn, problem: claude.problem ?? null, method: claude.method ?? null, plan: claude.plan ?? null }, own, keySet: vault.has('claude:api-key') });
+  const OWN_BROKEN = 'The Claude Code that comes inside Test Lab does not start on this computer, so no run can start with an API key. Install Test Lab again, or install Claude Code, sign in and choose it in Settings → App.';
   const whyNot = () => {
     if (demo) return null;
-    if (readEngine() === 'api-key') return vault.has('claude:api-key') ? null : 'Add a Claude API key in the project setup, or switch to Claude Code.';
-    if (!claude.installed) return 'Claude Code is not installed on this computer. Install it, or use an API key in the project setup.';
-    if (claude.problem === 'start') return 'Claude Code was found but did not start. Run "claude --version" in a terminal to see why, then check again in the project setup.';
-    if (claude.problem === 'signin') return 'Claude Code did not say whether it is signed in. Run "claude auth status" in a terminal, then check again in the project setup.';
+    if (readEngine() === 'api-key') return !vault.has('claude:api-key') ? 'No Claude API key is saved. Add it in Settings → App, or switch to Claude Code there.' : own.checked && !own.version ? OWN_BROKEN : null;
+    if (!claude.installed) return 'Claude Code is not installed on this computer. Install it, or use an API key: Settings → App.';
+    if (claude.problem === 'start') return 'Claude Code was found but did not start. Run "claude --version" in a terminal to see why, then press "check again" in Settings → App.';
+    if (claude.problem === 'signin') return 'Claude Code did not say whether it is signed in. Run "claude auth status" in a terminal, then press "check again" in Settings → App.';
     if (claude.old) return `Claude Code ${claude.version} is too old; update it (claude update).`;
-    if (!claude.signedIn) return 'Claude Code is not signed in. Run "claude auth login" in a terminal, then check again in the project setup.';
+    if (!claude.signedIn) return 'Claude Code is not signed in. Run "claude auth login" in a terminal, then press "check again" in Settings → App.';
     return null;
   };
   const canRun = () => !whyNot();
@@ -126,7 +138,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   }));
   ipcMain.handle('studio-engine', safe(async ({ mode, recheck } = {}) => {
     if (mode === 'claude-code' || mode === 'api-key') require('node:fs').writeFileSync(engineFile, JSON.stringify({ mode }));
-    if (recheck) await recheckClaude();
+    if (recheck || (mode === 'api-key' && !own.checked)) await recheckClaude();
     return { ok: true, ...engineInfo() };
   }));
   ipcMain.handle('studio-claude-key-remove', safe(() => { vault.delete('claude:api-key'); return { ok: true }; }));
@@ -242,8 +254,6 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {});
     return { ok: true, project: { ...pub(r.project), pickupJql: triggerJql(r.project) } };
   }));
-  ipcMain.handle('studio-project-remove', safe((id) => { const p = projects.get(String(id)); if (p) { pipeline.setOn(p.id, false); for (const a of p.accounts) vault.delete(`account:${p.id}:${a.env}`); for (const x of p.properties ?? []) vault.delete(`prop:${p.id}:${x.name}`); projects.remove(p.id); approvals.forgetProject(p.id); onProjectsChanged(); } return { ok: true }; }));
-  ipcMain.handle('studio-set-active', safe((id) => { projects.setActive(String(id)); onProjectsChanged(); return { ok: true }; }));
   // what Settings says about the rules file: whether it is there, when it was fetched, and whether all of it is used
   const rulesInfo = (p, source) => {
     if (!source) return null;
@@ -260,7 +270,34 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     },
     more: (p, c) => ({ plugins: c.plugins.dirs.map((d) => pluginOf(d)), rules: rulesInfo(p, c.rules.source), report: reports.status(p.id) }) });
   ipcMain.handle('studio-user-fields', P(async (pid) => ({ ok: true, fields: await jiraFor(projects.get(pid)).userFields() })));
-  ipcMain.handle('studio-status', P((pid) => ({ ok: true, ...pipeline.status(pid) })));
+  // Settings → Project → "remove this project": Test Lab's own things for it go (its settings, its secrets, its list,
+  // drafts and run records), nothing else. Refused while one of its sessions works or a draft is being posted.
+  ipcMain.handle('studio-project-remove', P((id) => {
+    const p = projects.get(id); const why = pipeline.inUse(id); if (why) return { ok: false, error: why };
+    projects.remove(id); const gone = pipeline.forget(id);
+    for (const [h, x] of removedPw) if (h.startsWith(`${id}:`)) { clearTimeout(x.timer); removedPw.delete(h); } // (a password kept for "undo")
+    for (const name of vault.names()) if (name.startsWith(`account:${id}:`) || name.startsWith(`prop:${id}:`)) vault.delete(name);
+    const token = tokenName(p.jira.site, p.jira.email); const shared = projects.all().projects.some((x) => tokenName(x.jira.site, x.jira.email) === token); if (!shared) vault.delete(token);
+    onProjectsChanged(); send('studio-changed', { pid: id }); return { ok: true, tokenKept: shared, ...(gone.ok ? {} : { left: gone.error }) };
+  }));
+  ipcMain.handle('studio-set-active', safe((id) => { projects.setActive(String(id)); onProjectsChanged(); return { ok: true }; }));
+  // the folders runs need the person's OK for, with where Claude Code keeps it (a checkout's root) and whether it can be kept at all
+  const homeDir = () => { try { return require('node:fs').realpathSync(require('node:os').homedir()); } catch { return require('node:os').homedir(); } };
+  const folderInfo = (pid, dirs) => dirs.map((dir) => ({ dir, record: coord.trustRecord(dir), home: coord.trustRecord(dir) === homeDir(), own: dir === projects.get(pid)?.repo }));
+  // a token that is not there is known without asking Jira, also when nothing asks (auto pick-up off)
+  const noToken = (pid) => { const p = projects.get(pid); return p && !tokenFor(p.jira.site, p.jira.email) ? { lastError: NO_TOKEN, lastErrorKind: 'signin' } : {}; };
+  const statusOf = (pid) => ({ ...pipeline.status(pid), ...noToken(pid) }); // for the window and for the coordinator's file: both are told the same
+  ipcMain.handle('studio-status', P((pid) => { const st = statusOf(pid); return { ok: true, ...st, trust: st.trust ? { ...st.trust, folders: folderInfo(pid, st.trust.dirs) } : null }; }));
+  ipcMain.handle('studio-needs-ok', P((pid, key, opts) => ({ ok: true, folders: folderInfo(pid, pipeline.needsOk(pid, String(key), { resume: opts?.resume === true, withoutUntrusted: opts?.withoutUntrusted === true })) })));
+  // The person's Allow, and nothing else: their OK for the folders this project's runs wait for is recorded in Claude
+  // Code's own settings, after a copy of those. shown: the folders the question named; one that no run of this project
+  // waits for is never recorded, whatever the window says, nor one that was not shown.
+  ipcMain.handle('studio-allow-runs', P((pid, key, shown) => {
+    const dirs = [...new Set([...(pipeline.trustOf(pid)?.dirs ?? []), ...(key ? pipeline.needsOk(pid, String(key)) : [])])].filter((d) => Array.isArray(shown) && shown.includes(d));
+    if (!dirs.length) return { ok: true, folders: 0 };
+    for (const dir of dirs) { const r = coord.allowTrust({ configFile: claudeConfig(), folder: dir, backupDir: path.join(data, 'claude-config-backups') }); if (!r.ok) return { ok: false, error: r.error }; }
+    trustMemo.clear(); pipeline.trustGiven({ soon: !!key }); onTrusted(); return { ok: true, folders: dirs.length };
+  }));
   ipcMain.handle('studio-poll', P((pid) => pipeline.poll(pid)));
   ipcMain.handle('studio-on', P((pid, on) => {
     // one switch: where the coordinator works this project's tickets, auto pick-up is that session's ticket watcher
@@ -307,7 +344,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const sessionFor = (k) => { const r = runKey(k); const a = r ? pipeline.attachable(r.pid, r.runId) : null; return a ? { ...a, pid: r.pid, runId: r.runId, bin: sessionBin(), masking: pipeline.terminalMask(r.pid) } : null; };
   // the runs in flight when the app quits (one per project at most): their sessions go on, the quit question says so
   const inFlight = () => projects.all().projects.map((p) => pipeline.status(p.id).active).filter(Boolean).map((a) => ({ key: a.key, waiting: !!a.waiting }));
-  return { projects, pipeline, jiraFor, sessionFor, allSessions, inFlight, whyNot: () => (canRun() ? null : whyNot()), close: () => pipeline.close() };
+  return { projects, pipeline, statusOf, jiraFor, sessionFor, allSessions, inFlight, whyNot: () => (canRun() ? null : whyNot()), close: () => pipeline.close() };
 }
 
 // Test Lab's own files, which no session may edit (run-hook.js, own): the projects with their permissions, the vault, the

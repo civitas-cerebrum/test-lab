@@ -1,0 +1,112 @@
+/* What holds a project up until the person does something: Claude Code was not told that runs may work in the folder,
+   or Jira cannot be read. Said in the header at every width, above the ticket list, and on the ticket. */
+'use strict';
+
+/* ---------- the OK runs need for a folder ---------- */
+const runsNeed = () => studio.status?.trust?.folders ?? [];
+// the coordinator waits for the same OK (its record is one of these folders): it is asked once, for both
+function coordWaitsToo() { const pr = typeof coordProblem === 'function' ? coordProblem() : null; return pr?.kind === 'trust' && runsNeed().some((f) => f.record === (pr.recordAt ?? pr.folder)); }
+const folderWords = (fs) => `${fs.length === 1 ? 'the folder' : `${fs.length} folders`}`;
+const folderCodes = (fs) => fs.map((f) => `<code>${esc(f.dir)}</code>`).join(' and ');
+const HOME_WORDS = 'Claude Code never keeps this OK for your home folder. Choose a project folder inside it: "Edit this project\'s setup…" in the project menu.';
+// Test Lab's own question. Only Allow records anything: the person's OK, in Claude Code's settings, for the folders shown.
+async function allowRuns(pid, key = null, folders = runsNeed()) {
+  if (!folders.length) return true;
+  if (folders.some((f) => f.home)) { await confirmDialog(`<h3>Runs cannot work in your home folder</h3><div>${esc(HOME_WORDS)}</div>`, [['no', 'Close']]); return false; }
+  const inside = folders.filter((f) => f.record !== f.dir); const code = folders.filter((f) => !f.own); let error = null;
+  for (;;) {
+    const yes = await confirmDialog(`<div id="runs-allow"><h3>Let runs work in ${folders.length === 1 ? 'this folder' : 'these folders'}?</h3>
+      ${[...new Set(folders.map((f) => f.record))].map((d) => `<code class="cd-path">${esc(d)}</code>`).join('')}
+      ${inside.length ? `<p class="dim">${folderCodes(inside)} ${inside.length === 1 ? 'is' : 'are'} inside that git checkout; Claude Code keeps its OK for the whole checkout.</p>` : ''}
+      <p>Every test is a Claude Code session ${code.length === folders.length ? 'that reads this code folder' : 'in the project\'s folder'}, and Claude Code has not been told yet that you trust ${folders.length === 1 ? 'it' : 'them'}. Trusting a folder lets Claude Code sessions read and act on files in it.</p>
+      <p class="dim">On Allow, Test Lab records your OK in Claude Code's settings for ${folders.length === 1 ? 'this folder' : 'these folders'} only, after keeping a copy of those settings.${coordWaitsToo() ? ' The QA coordinator works here too: the same OK counts for it.' : ''} Tickets that wait in the queue then go on by themselves if auto pick-up is on.</p>
+      ${studio.status?.trust?.refused ? '<p class="g warn" style="width:auto">Claude Code refused the last start although its settings have your OK. Allow tries again.</p>' : ''}
+      ${error ? `<p class="g fail" style="width:auto" role="alert">${esc(error)}</p>` : ''}</div>`, [['no', 'Not now'], ['allow', error ? 'Try again' : 'Allow', 'primary']]);
+    if (yes !== 'allow') return false;
+    const r = await S().allowRuns(pid, key, folders.map((f) => f.dir));
+    if (r?.ok) break; error = r?.error ?? 'That did not work.';
+  }
+  await loadStatus(); if (typeof refreshHealth === 'function') refreshHealth().catch(() => {});
+  if (studio.open) renderStudio(); else renderStatus();
+  return true;
+}
+// Every way to start or continue a run goes through here: the OK is asked first, and nothing has happened to the ticket
+// when the person says "Not now". Claude Code itself can still refuse a start: then it is asked once more.
+async function withOk(pid, key, opts, fn) {
+  const need = await S().needsOk(pid, key, opts); if (need?.folders?.length && !await allowRuns(pid, key, need.folders)) return null;
+  const r = await fn(); if (!r?.trust) return r;
+  await loadStatus(); const more = await S().needsOk(pid, key, opts); return more?.folders?.length && await allowRuns(pid, key, more.folders) ? fn() : r;
+}
+// above the list, beside the coordinator's own ask (one box when both wait for the same folder)
+function runsAskHtml() {
+  const fs = runsNeed(); if (!fs.length || studio.builder || studio.view === 'sessions') return '';
+  const both = coordWaitsToo(); const n = (studio.status.tickets ?? []).filter((t) => t.needsOk).length;
+  const home = fs.some((f) => f.home);
+  return `<div class="s-note need coord-ask" id="runs-ask" role="status"><div class="ca-text"><b>${both ? 'Runs and the coordinator need your OK.' : 'Runs need your OK.'}</b> ${home ? esc(HOME_WORDS) : `Claude Code asks before it works in a folder. ${fs.some((f) => f.own) ? 'Every test runs' : 'These tests read code'} in ${folderCodes(fs)}.`} ${fs.some((f) => f.own) ? 'Until then no test starts' : 'Until then they do not start; other tests do'}${n ? `; ${n === 1 ? '1 ticket waits' : `${n} tickets wait`} in the queue` : ''}.</div>${home ? '' : `<span class="frow2"><button type="button" class="btn primary" data-s="allow-runs">let runs use ${folderWords(fs)}…</button></span>`}</div>`;
+}
+// on the ticket that waits
+function needsOkHtml(t) {
+  const fs = runsNeed().filter((f) => t.needsOk.includes(f.dir)); const own = fs.some((f) => f.own); const home = fs.some((f) => f.home);
+  return `<section class="pin q" id="pin" tabindex="-1" data-pin="ok"><div class="pin-h"><span class="what warn">Waits for your OK</span><span class="aside">nothing was started; it stays in the queue</span></div>
+    <div>${home ? esc(HOME_WORDS) : `Claude Code has not been told that it may work in ${folderCodes(fs)}${own ? '' : ', a code folder this project\'s runs read'}.`}</div>
+    <div class="frow2">${home ? '' : `<button type="button" class="btn primary" data-s="allow-runs">let runs use ${folderWords(fs)}…</button>`}${own ? '' : `<button type="button" class="btn" data-s="run-without" title="Starts the run without ${esc(t.needsOk.join(', '))}. The session cannot read that folder; nothing about Claude Code's trust is changed.">Run without that folder</button>`}</div></section>`;
+}
+
+/* ---------- Jira cannot be read ---------- */
+// What the header says, and where its click leads: the token's field, the address's field, or another try.
+function jiraTrouble(st) {
+  if (!st?.lastError) return null; const why = st.lastError;
+  if (st.lastErrorKind === 'signin') return /^No Jira token/.test(why) ? { s: 'jira-signin', words: 'No Jira token: enter it…', short: 'Jira token…', b: 'No Jira token is saved for this project.', next: 'Enter it in Settings → Jira.' } : { s: 'jira-signin', words: 'Jira refused the sign-in…', short: 'Jira sign-in…', b: 'Jira refused the sign-in.', next: 'The API token has expired, was withdrawn, or belongs to another e-mail. Enter a new one in Settings → Jira.' };
+  if (st.lastErrorKind === 'site') return { s: 'jira-site', words: 'No Jira at this address…', short: 'Jira address…', b: 'There is no Jira at this project\'s address.', next: 'Check the site in the project\'s setup.' };
+  if (st.lastErrorKind === 'unreachable') return { s: 'poll', words: 'Jira not reachable', short: 'Jira not reachable', b: 'Jira could not be reached.', next: 'Check the network or VPN. The sign-in is not the problem; Test Lab tries again by itself while auto pick-up is on.', retry: true };
+  return { s: 'poll', words: 'Jira answered with an error', short: 'Jira error', b: 'Jira answered with an error.', next: '', retry: true };
+}
+const jiraTroubleTitle = (st, x) => `Jira: ${st.lastError}. ${x.retry ? 'Click to try again.' : x.s === 'jira-site' ? 'Click to open the setup.' : 'Click to open Settings → Jira.'}`;
+function jiraAskHtml() {
+  const st = studio.status; const x = jiraTrouble(st); if (!x || studio.builder || studio.view === 'sessions') return '';
+  return `<div class="s-note need coord-ask" id="jira-ask" role="status"><div class="ca-text"><b>${esc(x.b)}</b> ${x.next ? esc(x.next) : ''}${x.s === 'poll' && !x.next ? ` ${esc(st.lastError)}.` : ''} ${st.lastPoll ? `The list is from the last check that worked, ${esc(ago(st.lastPoll))}; no` : 'No'} new ticket comes in until this is fixed.</div><span class="frow2"><button type="button" class="btn ${x.retry ? '' : 'primary'}" data-s="${x.s}">${x.retry ? 'try again' : x.s === 'jira-site' ? 'check the site…' : 'open Settings → Jira'}</button></span></div>`;
+}
+async function openJiraToken() {
+  await openSettings(); document.querySelector('#sheet [data-group=jira]')?.scrollIntoView({ block: 'start' });
+  document.querySelector('#sheet [data-sheet-jira-token]')?.focus({ preventScroll: true });
+}
+async function attentionClick(a) {
+  if (a === 'allow-runs') { const t = ticket(); await allowRuns(studio.pid, t?.needsOk ? t.key : null); return true; }
+  if (a === 'jira-signin') { await openJiraToken(); return true; }
+  if (a === 'jira-site') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit(); document.querySelector('#studio [data-b="jira.site"]')?.focus(); return true; }
+  return false;
+}
+
+// Settings → Jira: why the token is asked for, beside its box; and once Jira took it, the header and the list follow at once
+function jiraTokenLine(p, j) {
+  if (j?.me || j?.busy) return ''; const x = studio.pid === p.id ? jiraTrouble(studio.status) : null;
+  const why = !p.jiraTokenSet ? 'No API token is saved for this project, so nothing can be read from Jira.' : x?.s === 'jira-signin' ? 'Jira refused the saved token: it has expired, was withdrawn, or belongs to another e-mail.' : '';
+  return why ? `<div class="warnline" id="jira-token-why">${why} Paste a token and press "sign in again".</div>` : '';
+}
+async function jiraSignedIn(pid) {
+  await S().poll(pid); await loadStudio(); sheet.projects = studio.data?.projects ?? sheet.projects;
+  if (sheet.mode === 'settings') renderSheet(); if (studio.open) renderStudio(); else renderStatus();
+}
+
+/* ---------- Settings → Project: remove it from Test Lab ---------- */
+const removeHtml = (p) => `<h4>Remove</h4>${kv('This project', `<span class="frow2"><button type="button" class="btn danger" data-sheet="project-remove" data-pid="${esc(p.id)}">remove from Test Lab…</button>${sheet.removeNote ? `<span class="g fail" id="remove-note" style="width:auto" role="alert">${esc(sheet.removeNote)}</span>` : ''}</span><div class="faint">Takes the project out of Test Lab. The code folder and Jira are not touched.</div>`)}`;
+async function removeProject(p) {
+  if (!p) return; sheet.removeNote = null; const st = await S().status(p.id); const ts = st?.tickets ?? [];
+  const drafts = ts.filter((t) => t.state === 'awaiting-approval').length; const name = esc(p.name || p.jira.projectKey);
+  const others = (sheet.projects ?? []).filter((x) => x.id !== p.id); const same = others.some((x) => x.jira.site.toLowerCase() === p.jira.site.toLowerCase() && x.jira.email.toLowerCase() === p.jira.email.toLowerCase());
+  const yes = await confirmDialog(`<div id="project-remove"><h3>Remove ${name} from Test Lab?</h3>
+    <p><b>What goes</b>, and cannot be brought back:</p><ul>
+      <li>Test Lab's settings for it: stages, rules, environments, permissions, saved filters.</li>
+      <li>Saved sign-ins: test accounts' passwords and secret values${same ? '. The Jira token stays, another project uses it' : ', and the Jira token'}.</li>
+      <li>${drafts ? `<b>${drafts === 1 ? '1 draft that is not posted' : `${drafts} drafts that are not posted`}</b>, and the ticket list with its run records` : 'The ticket list with its run records and drafts'}. Its sessions leave the Sessions list.</li></ul>
+    <p><b>What stays:</b></p><ul>
+      <li>The code folder <code>${esc(p.repo)}</code>, with the tests and run files in it.</li>
+      <li>Jira: tickets, and everything already posted.</li>
+      <li>Past sessions, in Claude Code itself.</li></ul></div>`, [['no', 'Keep it'], ['yes', 'Remove the project', 'danger']]);
+  if (yes !== 'yes') return;
+  const r = await S().projectRemove(p.id);
+  if (!r?.ok) { sheet.removeNote = r?.error ?? 'It was not removed.'; renderSheet(); document.getElementById('remove-note')?.scrollIntoView({ block: 'center' }); return; }
+  localStorage.removeItem(`autoPickupAsked:${p.id}`);
+  closeSheet(); Object.assign(studio, { pid: null, sel: null, filter: null, q: '', jira: null, builder: null, foreign: null, view: 'tickets', status: null });
+  await openStudio(); if (r.left) { studio.note = `${p.name} was removed. ${r.left}`; renderStudio(); }
+}

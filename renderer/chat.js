@@ -100,9 +100,10 @@ async function coordControl(action) {
   const name = esc(chat.health?.coordinator?.name ?? chat.co?.coordinator?.name ?? 'the coordinator');
   if (action === 'start') chat.startInfo = await window.lab.loopStartInfo();
   const info = chat.startInfo;
-  const foreign = !!chat.health?.attached && action !== 'start'; // a session the person started outside Test Lab: said before it is touched
+  const foreign = !!chat.health?.attached && !chat.health.starting && action !== 'start'; // (one Test Lab is starting right now is listed a moment before it is noted as its own)
+  // foreign: a session the person started outside Test Lab: said before it is touched
   const ask = foreign ? [`<h3>${name} was not started by Test Lab. ${action === 'stop' ? 'Stop' : 'Restart'} it anyway?</h3><div class="dim">${action === 'stop' ? 'The session stops where it is and its conversation is kept. A ticket stage it holds stays claimed.' : 'Claude Code restarts the session on the installed version, with its conversation and its own instructions.'} Test Lab never does this by itself: only this click does.</div>`, [['no', action === 'stop' ? 'Keep it running' : 'Back'], ['yes', action === 'stop' ? 'Stop it anyway' : 'Restart it anyway', 'danger']]]
-    : action === 'stop' ? [`<h3>Stop ${name}?</h3><div class="dim">The session stops where it is and its conversation is kept, so it can be continued later. A ticket stage in flight stays claimed. No ticket is picked up until the loop runs again.</div>`, [['no', 'Keep it running'], ['yes', 'Stop', 'danger']]]
+    : action === 'stop' ? [`<h3>Stop ${name}?</h3><div class="dim">The session stops where it is and its conversation is kept, so it can be continued later. ${studio.status?.auto ? 'It is what picks up tickets here, so none is picked up until it runs again. A ticket stage in flight stays claimed.' : 'Runs and auto pick-up go on: they are Test Lab\'s own and do not need it.'}</div>`, [['no', 'Keep it running'], ['yes', 'Stop', 'danger']]]
     : action === 'restart' ? [`<h3>Restart ${name}?</h3><div class="dim">Claude Code restarts the session on the installed version, with its conversation. The restarted session waits; commands it had started keep running.</div>`, [['no', 'Back'], ['yes', 'Restart', 'primary']]]
       : [`<h3>${info?.resume ? `Continue ${esc(info.resume)}?` : 'Start a QA Loop?'}</h3><div class="dim">Runs <code>${esc(info?.command ?? 'claude')}</code>${info?.workspace ? ` in ${esc(info.workspace)}` : ''}. It does not start a second loop while one runs.</div>`, [['no', 'Back'], ['yes', info?.resume ? 'Continue' : 'Start', 'primary']]];
   if (await confirmDialog(ask[0], ask[1]) !== 'yes') return;
@@ -145,8 +146,9 @@ function renderAllow() {
     <div class="frow2"><span class="grow"></span><button class="btn" data-chat="not-now" ${a.busy ? 'disabled' : ''}>Not now</button><button class="btn primary" data-chat="allow" ${a.busy ? 'disabled' : ''}>${a.busy ? 'recording…' : a.error ? 'try again' : 'Allow'}</button></div></div>`;
 }
 async function refreshHealth() {
-  const before = `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}`;
+  const before = `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}`; const book = chat.health?.handbook ?? null;
   chat.health = await window.lab.loopStatus();
+  if (chat.open && book !== (chat.health?.handbook ?? null)) renderChat();
   if (typeof onCoordHealth === 'function') onCoordHealth();
   if (before !== `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}` && state.model && typeof renderLoop === 'function') renderLoop();
   const waiting = waitingRows(chat.health);
@@ -200,7 +202,7 @@ function renderChat() {
       ${stopped ? '' : ibtn('popout', 'Open in its own window', 'data-chat="popout"')}${stopped ? '' : ibtn('restart', 'Restart coordinator', 'data-chat="restart"')}${stopped ? '' : ibtn('stop', 'Stop coordinator', 'data-chat="stop"', 'danger')}${ibtn('close', 'Close console (the session keeps running)', 'data-chat="close"')}</div>
       <span class="dim c-sub" title="${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}">${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}${modeText}</span></div>
     <div class="c-edge" data-resize="width" title="Drag to resize the panel · double-click to reset"></div>
-    ${needsLine(h) ? `<div class="c-needs" title="${esc(needsLine(h))}"><b class="k">The coordinator asks:</b> ${esc(needsLine(h))}</div>` : ''}${chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : ''}<div class="c-log con"></div>${start || `<div class="c-hint dim">Every key goes to the session, as in a terminal: Esc or Ctrl+C interrupts it, / opens its commands. Closing leaves it running.</div>`}`;
+    ${needsLine(h) ? `<div class="c-needs" title="${esc(needsLine(h))}"><b class="k">The coordinator asks:</b> ${esc(needsLine(h))}</div>` : ''}${chat.health?.handbook ? `<div class="c-note dim" id="coord-handbook">${esc(chat.health.handbook)}</div>` : ''}${chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : ''}<div class="c-log con"></div>${start || `<div class="c-hint dim">Every key goes to the session, as in a terminal: Esc or Ctrl+C interrupts it, / opens its commands. Closing leaves it running.</div>`}`;
   });
   placeConsole();
   if (stopped && !chat.startInfo) window.lab.loopStartInfo().then((i) => { chat.startInfo = i; if (chat.open) renderChat(); });

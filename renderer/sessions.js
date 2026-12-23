@@ -219,7 +219,8 @@ async function sessionsClick(btn) {
   }
   if (a === 'session-continue') {
     ss.busy = key; ss.note = null; ss.continuedAt = Date.now(); renderStudio();
-    const r = await window.lab.sessions.continue(key); ss.busy = null; ss.note = r.ok ? null : `Not continued: ${r.error}`;
+    const s = ssOf(key); const go = () => window.lab.sessions.continue(key);
+    const r = (s?.pid ? await withOk(s.pid, s.key, { resume: true }, go) : await go()) ?? { ok: false, asked: true }; ss.busy = null; ss.note = r.ok || r.asked ? null : `Not continued: ${r.error}`;
     // a continued run is a new run of the ticket: the same session, listed under its new run
     await refreshSessions();
     if (r.ok && !ssOf(key)?.live) { const s0 = ssOf(key); const now = s0 ? ss.list.find((x) => x.pid === s0.pid && x.key === s0.key && x.live) : null; if (now) { ss.open = now.id; await refreshSessions(); } }

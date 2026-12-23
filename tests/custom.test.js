@@ -50,7 +50,7 @@ function world(name, over = {}, opts = {}) {
   jira = await require('./jira-stub.js')();
   { // c0 with the section untouched, a run is what it was before the section existed: the same command line, the same
     // settings file, the same guard configuration, the same brief, and the coordinator is told the same. The literal
-    // values below were captured from the code without any customisation point (the branch this one builds on, commit b153329). When the
+    // values below were captured from the code without any customisation point (the branches this one builds on: commit b153329, and eea8da4 for what the coordinator is told). When the
     // brief or a prompt is reworded on purpose, capture its new fingerprint; nothing else here should ever move.
     const project = P.clean(BASE, OLD);
     assert(!('custom' in project), 'an untouched project file has no "custom" key');
@@ -64,9 +64,9 @@ function world(name, over = {}, opts = {}) {
     for (const a of ['supervised', 'auto']) assert.equal(JSON.stringify(S.settingsFor({ ...at, autonomy: a })), JSON.stringify({ permissions: { deny, allow }, hooks }), `settings, ${a}`);
     assert.equal(JSON.stringify(S.settingsFor({ ...at, autonomy: 'autonomous' })), JSON.stringify({ permissions: { deny, allow: [...allow, 'Bash', 'Agent', 'Task', 'Skill', 'mcp__achilles'] }, hooks }), 'settings, without asking');
     assert.equal(sha(PL.runPrompt({ project, issue: ISSUE, outFile: '/work/web-shop/.testlab/runs/SHOP-101-x/verdict.json' })), '3f932ffbcc18ba46dd85008e7b3740d026d5ae79621c86ca2f97789272c5f767', 'the brief');
-    assert.equal(sha(slash(CO.coordinatorPrompt({ cwd: '/work/web-shop', folders: [], heldFile: '/work/web-shop/.testlab/coordination/held.json' }))), '883598faf42256c27624ab37abd2982f4406476efa694d683c0a0b672c104409', 'the coordinator\'s prompt');
-    assert.equal(JSON.stringify(CO.sessionsBody([{ name: 'Web shop', permissions: 'It waits.', status: { on: false, tickets: [{ key: 'SHOP-101', summary: 's', state: 'queued', stageName: 'Test' }] }, sessions: [] }])),
-      '{"note":"Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.","lastEvent":0,"projects":[{"project":"Web shop","autoPickup":false,"withoutApproval":"It waits.","checkedJiraAt":null,"tickets":[{"ticket":"SHOP-101","summary":"s","state":"queued","stage":"Test","verdict":null,"error":null,"session":null}]}]}', 'sessions.json');
+    assert.equal(sha(slash(CO.coordinatorPrompt({ cwd: '/work/web-shop', folders: [], heldFile: '/work/web-shop/.testlab/coordination/held.json' }))), '6fbcea33cfa71e94a5a86933457193b7b0a49b75d0c05ccd90db86d4fb8d8d71', 'the coordinator\'s prompt');
+    assert.equal(JSON.stringify(CO.sessionsBody([{ name: 'Web shop', permissions: 'It waits.', status: { on: false, tickets: [{ key: 'SHOP-101', summary: 's', state: 'queued', stageName: 'Test' }] }, sessions: [] }], { at: '2026-12-01T00:00:00.000Z' })),
+      '{"note":"Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.","writtenAt":"2026-12-01T00:00:00.000Z","lastEvent":0,"projects":[{"project":"Web shop","autoPickup":false,"withoutApproval":"It waits.","checkedJiraAt":null,"jiraError":null,"jiraErrorKind":null,"foldersNeedOk":[],"tickets":[{"ticket":"SHOP-101","summary":"s","state":"queued","stage":"Test","verdict":null,"error":null,"waitsBecause":[],"session":null}]}]}', 'sessions.json');
     console.log('c0 untouched section: project file, command line, settings (three supervision modes), brief, coordinator prompt and sessions.json are what they were');
   }
   { // c0b the same through the whole pipeline: what Test Lab really starts for an untouched project (the command line with

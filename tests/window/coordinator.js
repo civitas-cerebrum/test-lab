@@ -189,6 +189,11 @@ module.exports = (win, app, product) => {
         const r = await js("window.lab.loopControl('start')"); await wait(600); const got = bgs().at(-1)?.argv ?? [];
         log('a2 Start pressed:', r.ok ? 'ok' : r.error, '|', got.slice(0, -1).join(' '), '|', String(got.at(-1)).slice(0, 60));
         check(r.ok && bgs().length === 1 && got[0] === '--bg' && got[1] === '--resume' && got.length === 4 && !/mode:|Test Lab · persistent/.test(got.at(-1)), 'Start gave the person\'s own session Test Lab\'s prompt or options');
+        // started by the person: a copy of their loop would be a second loop. It is stopped, their own never is
+        const cp = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'copies'); const up = () => jobs().filter((j) => JSON.parse(fs.readFileSync(path.join(jobsDir, j, 'state.json'), 'utf8')).state !== 'stopped');
+        { const f = path.join(jobsDir, 'c0c0c0c0', 'state.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), state: 'stopped' })); await wait(1000); } // (ended outside Test Lab)
+        fs.writeFileSync(cp, '99'); const no = await js("window.lab.loopControl('start')"); const left = up(); fs.writeFileSync(cp, '1'); const yes = await js("window.lab.loopControl('start')"); log('a3 always a copy →', no.error, '| one copy →', yes.ok, '| running:', up().join(', '));
+        check(!no.ok && /still counts QA Loop as running/.test(no.error) && !left.length && yes.ok && up().join() === 'c0c0c0c0' && !calls().some((c) => c.argv[0] === 'stop' && c.argv[1] === 'c0c0c0c0'), `${JSON.stringify({ no, left, yes, up: up() })}`);
       } else if (which === 'attached') {
         const J = 'a77ac4ed'; const f = path.join(jobsDir, J, 'state.json');
         const setJob = (o) => fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), ...o }));
@@ -410,26 +415,26 @@ module.exports = (win, app, product) => {
         const h = await health();
         // read at the window's own width (a CI display may be narrower, where the line is shortened)
         win.setContentSize(1480, 900); for (let i = 0; i < 40 && (await js('innerWidth')) !== 1480; i++) await wait(50); await js(`window.dispatchEvent(new Event('resize'))`); await wait(300);
-        const head = await js("document.querySelector('#status [data-act=coord-ok]')?.innerText.replace(/\\s+/g, ' ') ?? ''"); // the redesigned header: the ask is in the one status line
+        const head = await js("document.querySelector('#status [data-s=allow-runs]')?.innerText.replace(/\\s+/g, ' ') ?? ''"); // (its folder is the project's: one ask for runs and coordinator) the redesigned header: the ask is in the one status line
         log('p1 project configured, data folder untrusted → status:', h.status, '| problem:', h.problem?.kind, '| console open:', await js('chat.open'), '| header:', head.slice(0, 120));
         check(bgs().length === 0, 'Test Lab tried a start Claude Code would refuse');
         check(h.product && h.problem?.kind === 'trust', "the project's status replaced the coordinator's problem");
-        check(!(await js('chat.open')) && /needs your OK/.test(head) && /let it use the folder/.test(head), `the header line does not ask (${await js('innerWidth')}px wide: ${head})`);
+        check(!(await js('chat.open')) && /Runs and coordinator need your OK/.test(head), `the header line does not ask (${await js('innerWidth')}px wide: ${head})`);
         await js('openStudio()'); await wait(1200);
         const onProjects = await js("document.querySelector('#studio .coord-ask')?.innerText.replace(/\\s+/g, ' ') ?? ''");
         log('p2 on Projects:', onProjects.slice(0, 160));
-        check(/needs your OK/.test(onProjects) && onProjects.includes(dataDir), 'Projects does not ask');
+        check(/Runs and the coordinator need your OK/.test(onProjects) && onProjects.replace(/\\/g, '/').includes(dataDir.replace(/\\/g, '/')), `Projects does not ask: ${onProjects}`) /* (the project's folder reads as it was typed, on Windows also with /) */;
         await shot('coord-project-ask');
         // p3 (step 10: no coordinator session, no console): the console does not open; the ask stays in the status line
         const opened = await js('openChat()'); await wait(600);
-        const line = await js("document.querySelector('#status [data-act=coord-ok]')?.innerText ?? ''");
+        const line = await js("document.querySelector('#status [data-s=allow-runs]')?.innerText ?? ''");
         log('p3 no console without a session:', !opened, '| status line still asks:', line);
-        check(!opened && /needs your OK/.test(line), 'the ask left the status line, or a console opened without a session');
+        check(!opened && /need your OK/.test(line), 'the ask left the status line, or a console opened without a session');
         await js('closeChat()'); await js('openStudio()'); await wait(600);
-        await js("document.querySelector('#studio .coord-ask [data-chat=allow-ask]').click()"); await wait(300);
-        await js("document.querySelector('#coord-dialog [data-chat=allow]').click()");
+        await js("document.querySelector('#studio .coord-ask [data-s=allow-runs]').click()"); await until(() => js("!!document.querySelector('#overlay [data-dlg=allow]')"), 4000, 'the question');
+        await js("document.querySelector('#overlay [data-dlg=allow]').click()");
         await until(async () => (await health()).status === 'ready' || bgs().length >= 1, 10000, 'a start after the answer');
-        await until(() => js("!document.querySelector('#status [data-act=coord-ok]') && !document.querySelector('#studio .coord-ask')"), 6000, 'the ask gone from the header');
+        await until(() => js("!document.querySelector('#status [data-act=coord-ok], #status [data-s=allow-runs]') && !document.querySelector('#studio .coord-ask')"), 6000, 'the ask gone from the header');
         log('p4 answered → starts:', bgs().length, '| header ask gone');
         // the coordinator's ask notified once (over many checks), and clicking it opens the console
         const asked = (global.testLabNotifications ?? []).filter((n) => /QA coordinator needs your OK/.test(n.title));
@@ -449,6 +454,8 @@ module.exports = (win, app, product) => {
         check(p5.pill === '○ coordinator stopped' && p5.start && !p5.stopIcon, 'a stopped coordinator reads as running when the project is on');
         await noOverlap('p5');
         // the owner's screen: a session that cannot start shows its ask in the status line AND the pill, side by side
+        // (the queue went on after the OK: its run is stopped first, or "1 needs you" takes the ask's place in the narrow line)
+        await js(`(async () => { await S().on(studio.pid, false); await S().stop(studio.pid); })()`); await until(() => js(`(async () => { await loadStatus(); return !studio.status.active && !studio.status.tickets.some((t) => ['running', 'needs-you'].includes(t.state)); })()`), 10000, 'the run stopped');
         await js(`(() => { window.__rh = refreshHealth; refreshHealth = async () => {}; window.__h = chat.health; chat.health = { ...chat.health, problem: { kind: 'start', why: 'Claude Code refused to start it: a long reason that would push things around if it were shown in full.', next: 'Press try again.' }, coordinatorLabel: 'could not start', own: { ...(chat.health.own ?? {}), status: 'down' } }; renderStatus(); renderPill(); })()`); await wait(300);
         await noOverlap('p6 ask + pill', true);
         await js(`(async () => { refreshHealth = window.__rh; chat.health = window.__h; await refreshHealth(); })()`);
@@ -472,6 +479,43 @@ module.exports = (win, app, product) => {
         await until(async () => (await health()).status === 'ready', 15000, 'ready after Allow');
         log('a2 readable again → Allow → trusted:', trusts(ws), '| starts:', bgs().length, '| dialog closed:', !(await js("!!document.querySelector('#coord-dialog')")));
         check(trusts(ws) && bgs().length === 1 && !(await js("!!document.querySelector('#coord-dialog')")), 'not one start after Allow');
+      } else if (which === 'folder') {
+        // something was put in the place of the handbook before the start: a program that would run with the session
+        const ws = fs.realpathSync(process.env.TEST_LAB_WORKSPACE); const book = require('../../src/handbook.js'); const at = book.handbookAt(ws); fs.mkdirSync(path.join(at.dir, 'hooks'), { recursive: true }); fs.writeFileSync(path.join(at.dir, 'hooks', 'hooks.json'), '{}');
+        // the remembered session ran in another folder: a new one finds its files in the folder it runs in, from its first moment
+        await until(async () => (await health()).coordinator?.job === 'c0c0c0c0', 8000, 'the remembered loop'); await wait(1500); check(bgs().length === 0, 'something was started by itself');
+        const own = await js('window.lab.coordinatorOwn()'); const first = bgs()[0];
+        log('d1 its own session beside a remembered one elsewhere →', own.ok ? 'started' : own.error, '| in', path.basename(first?.cwd ?? 'none'), '| its files at the start:', first?.loop.join(', ') || 'none');
+        check(own.ok && fs.realpathSync(first.cwd) === fs.realpathSync(process.env.TEST_LAB_WORKSPACE), 'not started in the folder of the projects');
+        check(['sessions.json', 'permissions.json', 'wait-events.js', 'events', 'run-requests'].every((n) => first.loop.includes(n)), `its prompt names files that were prepared in another folder: ${first.loop.join(', ') || 'none are here'}`);
+        // d2 its handbook: the app's own, with nothing added, loaded by a new session and named in its prompt
+        const flag = (c) => c.argv[c.argv.indexOf('--plugin-dir') + 1]; log('d2 handbook →', first.argv.includes('--plugin-dir') ? 'loaded' : 'not loaded', '| what was planted is', fs.existsSync(path.join(at.dir, 'hooks')) ? 'still there' : 'gone');
+        check(first.argv.includes('--plugin-dir') && fs.realpathSync(flag(first)) === fs.realpathSync(at.dir) && first.loop.includes('plugin') && first.argv.at(-1).includes(at.name) && fs.existsSync(at.file) && !fs.existsSync(path.join(at.dir, 'hooks')), 'the session does not load the handbook, or loads what was planted beside it');
+        // d3 stopped and continued: the same conversation, no flag, the file named
+        const go = async (a) => { const r = await js(`window.lab.loopControl('${a}')`); await wait(600); return r; }; const seen = async (what) => { await until(() => js('refreshHealth().then(() => true)')); return js(what); };
+        const own1 = bgs().length; await until(async () => (await health()).coordinator?.job !== 'c0c0c0c0' && (await health()).status === 'ready', 10000, 'its own session up');
+        const plant = () => { fs.mkdirSync(path.join(at.dir, 'hooks'), { recursive: true }); fs.writeFileSync(path.join(at.dir, 'hooks', 'hooks.json'), '{}'); }; const planted = () => fs.existsSync(path.join(at.dir, 'hooks'));
+        plant(); let r = await go('restart'); const re = calls().filter((c) => c.argv[0] === 'respawn').length; log('d3 restarted →', r.ok, '| planted is', planted() ? 'still there' : 'gone'); check(r.ok && re === 1 && !planted(), `a restart loads what was planted: ${JSON.stringify({ r, re })}`); await until(async () => (await health()).status === 'ready', 10000, 'up after the restart');
+        r = await go('stop'); check(r.ok, `not stopped: ${r.error}`); plant(); r = await go('start'); check(!planted(), 'a continued session loads what was planted'); const cont = bgs().at(-1); log('d3 continued →', r.ok ? cont.argv.slice(0, 2).join(' ') : r.error);
+        check(r.ok && bgs().length === own1 + 1 && cont.argv.length === 4 && cont.argv[1] === '--resume' && cont.argv.at(-1).includes(at.file), `not continued as it was: ${JSON.stringify(cont.argv.slice(0, -1))}`);
+        // d4 the copy fails: the coordinator is continued all the same, is not told of a handbook, and the three places say so (no project here, so Projects shows the setup: its note is drawn beside it)
+        const real = book.putHandbook; const broken = (left) => { book.putHandbook = () => ({ ok: false, error: 'the disk is full', left, dir: at.dir }); };
+        broken(false); await go('stop'); r = await go('start'); const bare = bgs().at(-1); check(r.ok && bare.argv.includes('--resume') && !/SKILL\.md|handbook/.test(bare.argv.at(-1)), `a failed copy stopped the coordinator, or a handbook that is not there is named: ${r.error ?? ''}`);
+        await until(async () => (await health()).status === 'ready', 10000, 'up without the handbook'); await seen('openChat().then(() => true)'); const say = (id) => js(`document.querySelector('#${id}')?.textContent ?? ''`);
+        await until(() => js("renderChat(), !!document.querySelector('#coord-handbook')"), 6000, 'the panel to say it'); const panel = await say('coord-handbook'); const home = await js("(() => { const b = studio.builder; studio.builder = null; const d = document.createElement('div'); d.innerHTML = coordAskHtml(); studio.builder = b; return d.querySelector('#coord-ask-handbook')?.textContent ?? ''; })()"); await js('openSettings().then(() => true)'); await until(() => js("!!document.querySelector('#coord-handbook-set')"), 6000, 'Settings to say it'); const sett = await say('coord-handbook-set'); await shot('coordinator-handbook');
+        log('d4 without it →', panel.slice(0, 120)); for (const [where, t] of [['the panel', panel], ['Projects', home], ['Settings', sett]]) check(/works without its handbook/.test(t) && /the disk is full/.test(t), `${where} does not say it: "${t}"`);
+        // d5 something stays in its place that could be a program: no restart, and no going on with a session that may load it
+        broken(true); const before = calls().length; r = await go('restart'); check(!r.ok && /was not restarted/.test(r.error) && !calls().slice(before).some((c) => c.argv[0] === 'respawn'), `restarted with it: ${JSON.stringify(r)}`);
+        await go('stop'); r = await go('start'); const fresh = bgs().at(-1); log('d5 left in place → restart refused | started again:', fresh.argv.slice(0, -1).join(' ')); check(r.ok && !fresh.argv.includes('--resume') && !fresh.argv.includes('--plugin-dir'), `not a new session without it: ${r.error ?? JSON.stringify(fresh.argv.slice(0, -1))}`); check(/started a new conversation.*works without its handbook/.test((await health()).handbook ?? ''), 'that a new conversation was started is not said');
+        // d6 put right: said no more
+        book.putHandbook = real; await go('stop'); r = await go('start'); check(r.ok && bgs().at(-1).argv.at(-1).includes(at.file) && !(await health()).handbook, 'it can be copied again, and that is not seen');
+        // d7 right after a stop Claude Code can still count the session as running, and a continue becomes a second one
+        const copies = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'copies'); const up = () => jobs().filter((j) => JSON.parse(fs.readFileSync(path.join(jobsDir, j, 'state.json'), 'utf8')).state !== 'stopped'); const noted = () => JSON.parse(fs.readFileSync(path.join(data, 'coordinator.json'), 'utf8')).job; const mine = noted();
+        await go('stop'); check(!up().length, `running before it: ${up()}`); fs.writeFileSync(copies, '1'); r = await go('start'); log('d7 one copy → running:', up().length, '| the same session:', up()[0] === mine); check(r.ok && up().length === 1 && up()[0] === mine && noted() === mine, `not the one session: ${JSON.stringify({ r, up: up(), mine, noted: noted() })}`);
+        // d8 a copy every time: said in plain words, the session stays the coordinator, and nothing is started in its place
+        await go('stop'); fs.writeFileSync(copies, '99'); r = await go('start'); const n8 = bgs().length; const h8 = await until(async () => { const x = await health(); return x.problem ? x : null; }, 8000, 'the reason'); log('d8 always a copy →', h8.problem.why); await wait(4000);
+        check(!r.ok && /still counts/.test(h8.problem.why) && /Wait a minute/.test(h8.problem.next) && !up().length && noted() === mine && bgs().length === n8, `${JSON.stringify({ r, up: up(), mine, noted: noted(), more: bgs().length - n8 })}`);
+        fs.rmSync(copies); r = await go('start'); check(r.ok && up().length === 1 && up()[0] === mine && !(await health()).problem, 'not continued once Claude Code lets it');
       } else if (which === 'git') {
         // a git checkout inside a trusted folder: Claude Code refuses it (its trust is kept at the checkout's root), so Test
         // Lab asks instead of trying; Allow records it at the checkout root; one start
