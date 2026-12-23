@@ -140,6 +140,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     console.log('4c the verdict line: kept when written, added from the verdict and summary when missing, warned when an edit loses or contradicts it');
   }
   // what notifies: each question after a minute, only while it waits; the draft once, by its fingerprint; each opens the ticket
+  await until(() => noteEvents.some((n) => n.kind === 'approval')); // told once the pull request was looked up
   { const asks = noteEvents.filter((n) => n.kind === 'needs-you'); const ready = noteEvents.filter((n) => n.kind === 'approval');
     assert.equal(asks.length, 2, 'the permission and the question'); assert(asks.every((n) => n.delayMs === 60000 && n.still() === false && n.target.key === 'SHOP-101' && n.target.pid === pid), 'a question notifies after a minute, and not once answered');
     assert.equal(ready.length, 1); assert.equal(ready[0].id, `${pid}:SHOP-101:${t.draft.sha}`); assert.deepEqual(ready[0].target, { screen: 'ticket', pid, key: 'SHOP-101' });
@@ -179,6 +180,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     const { buildOf } = require(`${APP}/renderer/build-text.js`);
     assert.deepEqual(buildOf('PR head CI build shop-5.2.0.1720033441-appUk-debug.apk (~/Library/Caches/shop-app/apks/b7c41d2e.../Uk/app/build/outputs/apk/appUk/debug/)'), { pr: null, number: '1720033441', sha: 'b7c41d2e', text: 'build 1720033441 (b7c41d2e)' });
     assert.deepEqual(buildOf('PR: shop/app #40217, head b7c41d2e | Build: shop-5.2.0.1720033441-appUk-debug'), { pr: '#40217', number: '1720033441', sha: 'b7c41d2e', text: 'build 1720033441 (b7c41d2e)' });
+    assert.equal(buildOf(`DEV build, sha256 \`${'d4c1e6680a'.repeat(6)}beef\``), null, 'a file checksum is not a commit');
     assert.equal(buildOf('the latest build from ~/Library/Caches/x/'), null); assert.equal(buildOf(''), null);
     const real = { prs: [], summary: '[Android] Clean up', runs: [{ id: 'X-1-a', endedAt: 'x' }], draft: { verdict: 'pass', text: '✓ Passed: On PR #40217 (build 1720033441, Pixel 7, UK staging) it works.\n\n## QA\n\nPR: shop/app #40217, head b7c41d2e | Build: shop-5.2.0.1720033441-appUk-debug' } };
     assert.deepEqual(testedOf(projects.get(pid), real), { pr: '#40217', build: 'build 1720033441 (b7c41d2e)', platform: 'Android', env: 'UK staging' });

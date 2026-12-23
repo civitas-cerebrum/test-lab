@@ -25,20 +25,23 @@ function bugDoubts({ repo, key, run, refused = [], attached = [], disclose = '' 
     if (!n) return `${nothing}: it has no defect id.`;
     const other = /^([A-Z][A-Z0-9]+-\d+)-D\d+$/i.exec(String(bug.id).trim())?.[1]?.toUpperCase(); if (other && other !== key) return `Its defect id ${String(bug.id).trim()} belongs to ${other}, not to this ticket.`;
     records ??= [...readDefects([repo]).values()].filter((r) => r.ticketKey === key && !r.audit);
-    const r = records.find((x) => defectNo(x.id) === n); if (!r) return `${nothing}.`;
+    const r = records.find((x) => defectNo(x.id) === n); const missing = undecided({ repo, key, n, run, r });
+    if (missing) return `${n} is unconfirmed: it needs ${missing}.`;
+    if (!r) return `${nothing}.`;
     if (r.verdict !== 'bug') return `The independent check of ${n} ended with "${r.verdict}", not "bug".`;
     const at = (x) => Date.parse(x.recordedAt); const early = (x) => !(at(x) >= Date.parse(run.since)); const late = (x) => !!run.until && at(x) > Date.parse(run.until);
     if (early(r)) return `The confirmation of ${n} is from an earlier run, not from this ticket's last one.`;
     if (late(r)) return `The confirmation of ${n} was recorded after this ticket's last run ended, so it is not that run's.`;
-    const j = readJson(r.file) ?? {}; const files = [...(Array.isArray(j.evidence) ? j.evidence : [j.evidence]), ...(Array.isArray(j.video) ? j.video : [j.video])].map((e) => (typeof e === 'string' ? e : e?.path)).filter((e) => typeof e === 'string' && e);
+    const j = readJson(r.file) ?? {}; const film = noFilm(j); const files = [...(Array.isArray(j.evidence) ? j.evidence : [j.evidence]), ...(film ? [] : Array.isArray(j.video) ? j.video : [j.video])].map((e) => (typeof e === 'string' ? e : e?.path)).filter((e) => typeof e === 'string' && e);
     // coarse, by words: half of the title is in what the record says, and no other record of the run says more of it
     const fit = (x) => about(bug.title, x === r ? j : readJson(x.file)); const mine = fit(r);
     if (mine < ABOUT) return `The confirmation of ${n} is about something else: "${r.title.slice(0, 160)}".`;
     const better = records.find((x) => x !== r && !early(x) && !late(x) && fit(x) > mine); if (better) return `The confirmation of ${defectNo(better.id) ?? better.id} fits this bug better than that of ${n}, which it names.`;
+    const open = unsettled(j); if (open) return `The confirmation of ${n} contradicts itself: its verdict is "bug", but ${open}.`;
     if (!files.length) return `The confirmation of ${n} names no evidence.`;
     const gone = files.filter((f) => !fs.existsSync(path.resolve(repo, f))); if (gone.length) return `Its evidence is not there: ${gone.map(base).join(', ')}.`;
     const said = `${bug.title} ${bug.body}`; const lost = refused.filter((x) => files.some((f) => base(f) === base(x.name)) || said.includes(base(x.name)));
-    return lost.length ? `Its evidence could not be attached: ${lost.map((x) => `${x.name} (${x.why})`).join(', ')}.` : null;
+    return lost.length ? `Its evidence could not be attached: ${lost.map((x) => `${x.name} (${x.why})`).join(', ')}.` : film;
   };
   // its text, as a comment's is checked: nobody reads it before it is filed
   const text = (bug) => {
@@ -49,8 +52,92 @@ function bugDoubts({ repo, key, run, refused = [], attached = [], disclose = '' 
     if (!disclose && TOOL.test(all)) return 'Its text mentions a tool or AI; the team did not ask for that.';
     const files = textDoubt(all, attached, []); return files ? `Its text needs a look: ${files}.` : null;
   };
-  return (bug) => unconfirmed(bug) ?? text(bug);
+  // a record in a shape nobody foresaw makes its bug wait; it never costs the run its draft
+  return (bug) => { let why; try { why = unconfirmed(bug); } catch { why = 'Its confirmation could not be understood.'; } return why ?? text(bug); };
 }
+// A record with the verdict "bug" that itself says the bug is not settled: by its fields first, then by its words, which
+// can only add a wait. A cause that may be the account, the data or the environment stays open until the record shows
+// that another one was tried or that it was ruled out; how often the failure was seen says nothing about that. The
+// product's own words are not the record's: "unconfirmed" counts only where the record speaks of the cause or what is next.
+const OUTSIDE = '(?:accounts?|users?|buyers?|test[ -]?data|seed(?:ed)?[ -]data|data ?sets?|environments?|sandbox|staging)';
+const OTHER = '(?:second|other|another|different|fresh|new|spare)';
+const IN_DOUBT = /\bunconfirmed\b|\b(?:not|never) (?:yet |been |independently )*(?:confirmed|verified|proven|settled)\b|\binconclusive\b/i;
+const UNTRIED = new RegExp([`\\bno ${OTHER} (?:[\\w-]+ ){0,3}${OUTSIDE}\\b`, `\\b(?:confirm|re-?test|verify|re-?check|repeat|try|check)\\b (?:[\\w-]+ ){0,3}(?:with|on|using) (?:an?|another|the ${OTHER})\\b[^.;]{0,60}\\b${OUTSIDE}\\b`, `\\b(?:could not|couldn't|cannot|can't|was not|were not|not|never) (?:be |been )?(?:(?:tested|tried|test|try|ruled out|rule out)\\b[^.;]{0,60}|(?:checked|check)\\b[^.;]{0,40}\\b(?:with|on|using|against|${OTHER})\\b[^.;]{0,40})\\b${OUTSIDE}\\b`, `\\b${OUTSIDE}\\b[^.;]{0,40}(?:\\b(?:not|never|cannot)|n't) (?:yet |be |been )*(?:ruled out|excluded)\\b`].join('|'), 'i'); // "not checked for guest users" is what the product leaves out, not what the check did
+const TRIED = new RegExp([`\\b${OUTSIDE}\\b[^.;]{0,60}\\b(?:ruled out|excluded|not the cause)\\b`, `\\b(?:ruled out|excluded)\\b[^.;]{0,60}\\b${OUTSIDE}\\b`, `\\b(?:same|also|too|again|reproduce[sd]?|fail(?:s|ed)?)\\b[^.;]{0,60}\\b(?:with|on|for|using) (?:an? |the )?${OTHER}\\b[^.;]{0,30}\\b${OUTSIDE}\\b`, `\\b${OTHER}\\b[^.;]{0,30}\\b${OUTSIDE}\\b[^.;]{0,30}\\b(?:same|also|too|reproduce[sd]?|fail(?:s|ed)?|shows?|gives?)\\b`].join('|'), 'i');
+// what shows that another one was tried is a plain statement: not "was not ruled out", "whether it fails with another
+// account" or "only this one; another account shows the right total"
+const NO_PROOF = /\b(?:not|never|no|nobody|none|cannot|unknown|unclear|unsure|whether|if|yet|should|would|could|may|might|must|only|right|correct|correctly|works?|fine|todo|to be)\b|n't\b/i;
+const triedIn = (text) => text.split(/(?<=[.;])\s+/).some((x) => TRIED.test(x) && !NO_PROOF.test(x.replace(/\bnot the cause\b/gi, '')));
+// "it may be shown to two users" says whom it hits; only one certain user is a cause
+const MAYBE_OUTSIDE = new RegExp(`\\b(?:likely|probably|possibly|perhaps|presumably|suspect(?:ed|s)?|may be|might be|may have|might have|could be|appears to be|seems to be)\\b[^.;]{0,140}\\b(?:${OUTSIDE.replace('users?|buyers?|', '')}|(?:the|this|that|same|test|one) (?:test )?(?:user|buyer))\\b`, 'i');
+const ANY_OUTSIDE = new RegExp(`\\b${OUTSIDE}\\b`, 'i'); const IN_CODE = /\b(?:source|component|module|class|file|function|line|caller|call site)\b/i;
+const OWN_PART = /\baccounts?[ -](?:service|page|module|component|menu|api|screen|settings|management|app)\b/gi; // the product's own, not the one signed in with
+const AFTER_FIX = /\b(?:the fix|a fix|fixed|unit test|regression test)\b/i; const OTHER_ONE = new RegExp(`\\b${OTHER}\\b`, 'i'); // a check of the fix, unless it asks for another account
+const OUTSIDE_LAYER = /\btest[ -]?data\b|\baccounts?\b|\bbuyer\b|\benvironment\b/i;
+// Newer records say it in fields: who returned the wrong result (failing-party) and, for the account, the test data, the
+// environment and the build, whether that could be the cause and what shows it (other-causes). They decide where they
+// are there; the words then count only against a cause that was called implausible and never tried.
+const CAUSES = [['account', 'account'], ['test-data', 'test data'], ['environment', 'environment'], ['build', 'build']];
+const word = (x) => (typeof x === 'string' ? x.trim() : ''); const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+const shown = (c) => c?.tried?.observed > 0 || !!word(c?.['shown-by']);
+const needsOf = (j) => CAUSES.map(([k, name]) => [j['other-causes']?.[k], name]).filter(([c]) => c?.result === 'not-tested').map(([c, name]) => word(c.needs) || word(c.how) || `another ${name}`);
+function byFields(j) {
+  const rep = isObj(j.reproduction) ? j.reproduction : {}; const outside = j['failing-party'] === 'outside-service'; const causes = j['other-causes'];
+  if (rep.observed > rep.attempts) return `it says it was seen ${rep.observed} of ${rep.attempts} times`;
+  if (rep.method === 'source') return 'it was only read in the source, never seen';
+  if (!isObj(causes)) return outside ? 'an outside service returned the wrong result, and it does not say what else could be the cause' : null;
+  const needs = needsOf(j); if (needs.length) return `it is unconfirmed and needs ${needs.join('; ')}`;
+  if (!['product', 'outside-service'].includes(j['failing-party'])) return 'it does not say who returned the wrong result, the product or an outside service';
+  for (const [k, name] of CAUSES) {
+    const c = causes[k]; if (k === 'build' && c === undefined && (word(j.baseline?.['change-build']?.commit) || j.baseline?.origin === 'not-applicable')) continue;
+    if (c?.result === 'is-the-cause') return `it says the ${name} is the cause`;
+    if (!['ruled-out', 'not-plausible'].includes(c?.result)) return `it does not say whether the ${name} could be the cause`;
+    if (c.result === 'ruled-out' && !shown(c)) return isObj(c.tried) ? `the ${name} is called ruled out, yet it was seen 0 of ${c.tried.attempts} times with ${word(c.tried.with).slice(0, 80) || 'another one'}` : `the ${name} is called ruled out with nothing that shows it`;
+    if (c.result === 'not-plausible' && outside && (k === 'account' || k === 'test-data')) return `an outside service returned the wrong result, and the ${name} was not tried`;
+  }
+  return null;
+}
+// What a check that reached no verdict still needs, or null: from the record it handed back, else from the attempts
+// Achilles keeps beside the records (.achilles/defect-attempts), when the last of them is this run's and newer.
+function undecided({ repo, key, n, run, r }) {
+  const j = r && r.verdict !== 'bug' ? readJson(r.file) : null;
+  if (j && !j.verdict && (j.handover?.status === 'blocked' || j['blocked-reason'])) return needsOf(j).join('; ') || word(j['blocked-reason']).slice(0, 300) || 'more than the check could try';
+  const all = readJson(path.join(repo, '.achilles', 'defect-attempts', key, `${key}-${n}.json`))?.dispatches; const last = Array.isArray(all) ? all.at(-1) : null; const at = Date.parse(last?.at);
+  if (last?.outcome !== 'unconfirmed' || !(at >= Date.parse(run.since)) || (run.until && at > Date.parse(run.until)) || (r && Date.parse(r.recordedAt) >= at)) return null;
+  return (Array.isArray(last.needs) ? last.needs.map(word).filter(Boolean).join('; ').slice(0, 300) : '') || 'more than the check could try';
+}
+// "not-captured" and "skipped" stand where the recording's file would: the bug may be real, but a person decides whether
+// it is filed without a video.
+function noFilm(j) {
+  const v = word(j.video); if (v !== 'not-captured' && v !== 'skipped') return null; const why = word(j[`video-${v}`]).replace(/\.+$/, '').slice(0, 300);
+  return `There is no video of it (${v === 'skipped' ? 'skipped' : 'not captured'}): ${why || 'its confirmation gives no reason'}.`;
+}
+function unsettled(j) {
+  const str = (x) => (typeof x === 'string' ? x : ''); const causes = (Array.isArray(j['root-cause']) ? j['root-cause'] : [j['root-cause']]).map((c) => (typeof c === 'string' ? { explanation: c } : c)).filter((c) => c && typeof c === 'object');
+  const soft = (x) => x.confirmed === false || [x.status, x.confidence, x.certainty].some((v) => /^\s*(?:unconfirmed|suspected|unknown|unverified|inferred|assumed|low)\s*$/i.test(str(v)));
+  if (j.reproduction?.observed === 0) return 'it was never seen in the check';
+  if (j.handover?.status === 'blocked' || j['blocked-reason']) return 'the check was handed back as blocked';
+  if (soft(j)) return 'its own fields say it is not confirmed';
+  if (causes.some(soft)) return 'its cause is marked as not confirmed';
+  const field = byFields(j); if (field) return field;
+  if (isObj(j['other-causes']) && ['account', 'test-data', 'environment'].every((k) => shown(j['other-causes'][k]))) return null;
+  const cause = causes.map((c) => `${str(c.explanation)}.`).join(' '); const asked = str(j.handover?.['next-action']); const next = asked.split(/(?<=[.;])\s+/).filter((x) => !AFTER_FIX.test(x) || OTHER_ONE.test(x)).join(' '); const varied = `${str(j.reproduction?.varied)}. ${str(j['varied-data'])}`;
+  const quote = (re, text) => `"${(text.split(/(?<=[.;])\s+/).find((x) => re.test(x)) ?? re.exec(text)[0]).trim().replace(/\.+$/, '').slice(0, 200)}"`;
+  // where in the code it sits may stay open: that is no doubt about the bug
+  const doubtful = `${cause} ${asked}`.split(/(?<=\.)\s+/).filter((x) => !(IN_CODE.test(x) && !ANY_OUTSIDE.test(x))).join(' ');
+  for (const [re, text] of [[IN_DOUBT, doubtful], [UNTRIED, `${cause} ${next}. ${varied}`]]) if (re.test(text)) return `it says ${quote(re, text)}`;
+  if (triedIn(`${varied}. ${cause} ${str(j.summary)}`)) return null;
+  const at = causes.find((c) => OUTSIDE_LAYER.test(str(c.layer).replace(OWN_PART, ''))); if (at) return `it puts the cause in "${at.layer.slice(0, 80)}" and does not show that another one was tried`;
+  const why = `${cause} ${str(j.summary)}. ${next}`; return MAYBE_OUTSIDE.test(why) ? `the cause may lie outside the product, and it does not show that this was ruled out: ${quote(MAYBE_OUTSIDE, why)}` : null;
+}
+// What a defect's record says, to recognise the defect under another title; '' when there is none.
+function recordOf({ repo, key }, n) {
+  const r = n ? [...readDefects([repo]).values()].find((x) => x.ticketKey === key && defectNo(x.id) === n) : null; const j = r ? readJson(r.file) : null; if (!j) return '';
+  const causes = Array.isArray(j['root-cause']) ? j['root-cause'] : []; const steps = Array.isArray(j.steps) ? j.steps : [j.steps];
+  return [j.summary, j.claim, j.question, j.actual, j.expected, ...steps, ...causes.flatMap((c) => [c?.location, c?.explanation])].filter((x) => typeof x === 'string').join(' ');
+}
+// A title whose words the record has, three in four, is that defect. A title of a few words would fit anything.
+const tellsOf = (record, title) => { const w = wordsOf(title); return !!record && w.length >= 4 && share(w, record) >= NEAR; };
 // Steps: a list, or a "steps" / "to reproduce" line with something after it that is not the next heading.
 const hasSteps = (body) => /^\s*(?:\d+[.)]|[-*•])\s+\S/m.test(body) || /(?:\bsteps?\b[^\n:]*|\breproduc\w*\b[^\n:]*)(?::\**|\n)\s*(?!\**(?:expected|actual)\b)\S/i.test(body) || /\b(?:to reproduce|repro(?:duction)?)\b[ ,]+\w+/i.test(body);
 const ABOUT = 0.5;
@@ -81,16 +168,17 @@ function nearQuery(words) {
 }
 // Why this bug may be in Jira already, or null. not: keys filed from this very draft (its other bugs). Not being able to
 // tell is a reason too.
-async function duplicateDoubt(jira, { project, key, title, not = [] }) {
+// record: what the bug's defect record says, to find it on this ticket under another title.
+async function duplicateDoubt(jira, { project, key, title, record = '', not = [] }) {
   const words = wordsOf(title); if (!words.length) return 'Jira could not be searched for a bug like this one: its title has no words to search for.';
   try {
     const say = (i, where) => `Possibly a duplicate of ${i.key} "${i.summary}" (${i.status ?? 'no status'})${where}.`; const other = (i) => !not.includes(i.key);
     const near = (await jira.searchAll(`project = "${project}" AND statusCategory != Done AND (${nearQuery(words)}) ORDER BY created DESC`)).filter(other).find((i) => share(words, i.summary) >= NEAR);
     if (near) return say(near, '');
     // one on this ticket already, open or closed, needs less to be the same defect
-    const here = (await jira.searchAll(`issue in linkedIssues("${key}") OR parent = "${key}"`)).filter(other).find((i) => share(words, i.summary) >= 0.5);
+    const here = (await jira.searchAll(`issue in linkedIssues("${key}") OR parent = "${key}"`)).filter(other).find((i) => share(words, i.summary) >= 0.5 || (!/story|epic/i.test(i.type ?? '') && tellsOf(record, i.summary)));
     return here ? say(here, `, already on ${key}`) : null;
   } catch (err) { return `Jira could not be searched for a bug like this one: ${err?.message ?? err}.`; }
 }
 
-module.exports = { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, duplicateDoubt, nearQuery };
+module.exports = { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, duplicateDoubt, nearQuery, recordOf, tellsOf };

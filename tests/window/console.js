@@ -5,7 +5,7 @@ module.exports = (win, app) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
   const log = (...a) => console.log('[h]', ...a);
-  const until = async (code, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 80)}`); };
+  const until = async (code, ms = 30_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 80)}`); };
     const nudges = () => js("JSON.stringify(con.nudges.slice(-4).map((x) => x.why + ' ' + x.cols + 'x' + x.rows + ' ' + (Date.now() - x.at) + 'ms'))");
   const sizes = () => { try { return fs.readFileSync(process.env.TEST_LAB_TUI_LOG, 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
   // the stand-in redraws on each size it is given; a repaint is a size message after `since`

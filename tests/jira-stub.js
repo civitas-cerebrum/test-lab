@@ -8,7 +8,7 @@ module.exports = function startJira() {
   add(101, 'Checkout with a saved card', 'Ready for QA', 'Story', 'u1'); add(102, 'Discount codes at checkout', 'Ready for QA', 'Story', 'u1'); add(103, 'Order history page', 'In Progress', 'Story', 'u2');
   add(104, 'Cart badge shows wrong count', 'Ready for QA', 'Bug', 'u1'); add(105, 'Password reset e-mail', 'In Review', 'Story', 'u4'); add(106, 'Guest checkout', 'Done', 'Story', 'u2'); add(107, 'Platform upgrade', 'Ready for QA', 'Epic', 'u3');
   add(108, 'Discount rounding is off', 'In Progress', 'Rework', 'u2'); add(109, 'Saved card not shown', 'Done', 'Rework', 'u4'); add(110, 'Cart icon misaligned', 'To Do', 'Bug', 'u2');
-  const writes = []; const seen = [];
+  const writes = []; const seen = []; const pulls = {};
   // refusals on demand: the next n attachment uploads or moves fail (product checks set them; window checks GET /__fail)
   // (429: not done, for sure). lost.<what>: the write is done but its answer never arrives (the connection is cut)
   // odd.<what>: the write is done and the answer is this, once: a status (500), 'cut' (it breaks off), 'page' (a proxy's), '{}'
@@ -29,6 +29,16 @@ module.exports = function startJira() {
       // a stand-in GitHub for pull-request comments (TEST_LAB_GITHUB_BASE points here)
       const gh = p.match(/^\/repos\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)\/comments$/);
       if (gh && req.method === 'POST') { if (req.headers.authorization !== 'Bearer gh-stub-token') return send(401, {}); writes.push({ kind: 'pr-comment', pr: `${gh[1]}/${gh[2]}#${gh[3]}`, body: JSON.parse(body).body }); if (await wrote('pr')) return; return send(201, { html_url: `https://github.com/${gh[1]}/${gh[2]}/pull/${gh[3]}#c1` }); }
+      // and for reading one: pulls['owner/repo#n'] = { pr, changes: { <commit>: [files] }, contains: [commits that hold the merge], down, slow }
+      const gr = p.match(/^\/repos\/([\w.-]+)\/([\w.-]+)\/(pulls\/(\d+)|commits\/(\w+)|compare\/(.+)\.\.\.(\w+))$/);
+      if (gr && req.method === 'GET') {
+        if (req.headers.authorization !== 'Bearer gh-stub-token') return send(401, {});
+        const x = Object.entries(pulls).find(([k]) => k.startsWith(`${gr[1]}/${gr[2]}#`) && (!gr[4] || k.endsWith(`#${gr[4]}`)))?.[1]; if (!x) return send(404, {});
+        if (x.slow) await new Promise((r) => { setTimeout(r, x.slow); }); if (x.down === true || (x.down && p.includes(x.down))) return send(500, {});
+        if (gr[4]) return send(200, x.pr); if (gr[5]) return send(200, { sha: gr[5], parents: [{ sha: 'ba5e000' }] });
+        if (gr[6] === x.pr.merge_commit_sha) return send(200, { status: x.contains?.includes(gr[7]) ? 'ahead' : 'diverged', files: [] });
+        const files = x.changes?.[gr[7]]; return files ? send(200, { status: 'diverged', files }) : send(404, {});
+      }
       if (req.headers.authorization !== `Basic ${Buffer.from('qa@example.test:stub-token').toString('base64')}`) return send(401, {});
       if (p === '/rest/api/3/myself') return send(200, { accountId: 'u1', displayName: 'Tess Tester', emailAddress: 'qa@example.test' });
       if (p === '/rest/api/3/project/search') {
@@ -91,7 +101,7 @@ module.exports = function startJira() {
       send(404, { errorMessages: ['not found'] });
     });
   });
-  return new Promise((resolve) => srv.listen(Number(process.env.STUB_PORT) || 0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}`, writes, seen, issues, fails, lost, odd, attached, during: (fn) => { onWrite = fn; }, beforeLink: (fn) => { onLink = fn; }, close: () => srv.close() })));
+  return new Promise((resolve) => srv.listen(Number(process.env.STUB_PORT) || 0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}`, writes, seen, issues, fails, lost, odd, attached, pulls, during: (fn) => { onWrite = fn; }, beforeLink: (fn) => { onLink = fn; }, close: () => srv.close() })));
 };
 
 if (require.main === module) module.exports().then((j) => console.log('stub jira on', j.url));
