@@ -22,41 +22,43 @@ Fields named like `state` are in `sessions.json`. "Send to" names the screen tha
 
 **"How is it going?"** Needs you first, then ready to post, then didn't finish and paused, then what is running, then posted. For the order of events, read the files in `events/`.
 
-**"Is it doing anything?"** `running` is working, `needs-you` waits for the owner. Neither, and `autoPickup` false: nothing will start by itself.
-
 **"Why isn't it picking up my ticket?"** Check in this order, and stop at the first that fits:
 1. `writtenAt` is old: Test Lab is closed, and it picks up only while it is open.
-2. `autoPickup` is false: a queued ticket stays queued until somebody starts it.
-3. Another ticket of the project is `running` or `needs-you`. One runs at a time per project; one that needs an answer holds up the rest.
-4. `jiraError` has a text: Jira did not answer the last check.
+2. The ticket is `removed`: the owner took it out, and a Jira check does not bring it back. On the ticket: **Run test**, or **Add to queue**.
+3. `autoPickup` is false: a queued ticket stays queued until somebody starts it.
+4. Another ticket of the project is `running` or `needs-you`. One runs at a time per project; one that needs an answer holds up the rest.
 5. The ticket's `error` says it is held. If you hold it in `held-by-coordinator.json` and are done, take it out.
-6. It was tested before. It comes back by itself only after it left the pickup status and returned, with a Jira check in between. A posted ticket must also come back in another status than the one it had after posting, so a project that leaves tested tickets where they are never gets them back by itself. **Run again** on the ticket tests it, once nothing else of the project runs.
-7. It is not in the list. You cannot see the filter. Possible: another status or issue type, a status Test Lab never touches, no Jira check since it moved, or more than 50 matches. Send to: Settings → **Jira** → **test the query**. A click on "Jira …" in the header checks now.
+6. It is queued behind others, see "Which one is next?".
+7. `jiraError` has a text: Jira did not answer the last check. No text, but `checkedJiraAt` is hours old with auto pick-up on: most likely the Jira token is missing.
+8. It was tested before. It comes back by itself only after it left the pickup status and returned, with a Jira check in between. A posted ticket must also come back in another status than the one it had after posting, so a project that leaves tested tickets where they are never gets them back by itself. **Run again** on the ticket tests it.
+9. It is not in the list. You cannot see the filter. Possible: another status or issue type, a status Test Lab never touches, no Jira check since it moved, or more than 50 matches. Send to: Settings → **Jira** → **test the query**. A click on "Jira …" in the header checks now.
 
-**"Test SHOP-101 now."** You can ask for it, see [what you can do](abilities.md). Or they press **Run test** on the ticket. For one that is not in the list: choose its project in the header, type the key in the search box, press Enter, then **Test this**. A ticket outside the filter is tested, but its result always waits for approval.
+**"Which one is next?"** The one queued longest; a held one is passed over. `sessions.json` lists the `queued` ones newest first, so tickets near the *end* go first. Tickets that one Jira check found together cannot be told apart there: then name none as certain. To put one first: **Run test** on it, at a moment when the project tests nothing. To drop one: type its key in the search box, press Enter, **Remove from queue**.
+
+**"Test SHOP-101 now."** You can ask for it, see [what you can do](abilities.md). Or they press **Run test** on the ticket. For one that is not in the list, also one whose key no project here has: choose the project to test it with in the header, type the key in the search box, press Enter, then **Test this**. When it is outside the pickup filter, its result waits for approval.
 
 **"Test it again."** **Run again** repeats the same scenarios on the latest build. From you it is a `rerun`. A draft that waits would be set aside, so ask the owner first.
 
-**"Go on where it stopped."** Only the owner can: **Continue where it stopped** on the ticket, or **Resume** when it is paused. Never use `rerun` for this: it starts over and spends the full amount again.
+**"Go on where it stopped."** Only the owner can, on the ticket. When it is paused: **Resume**. When it didn't finish: **Continue where it stopped**. Never use `rerun` for this: it starts over and spends the full amount again.
 
-**"Several at once? This one first?"** One at a time per project; two projects can each run one. The ticket queued longest goes first, and there is no other order. With nothing running, **Run test** on a ticket starts it at once.
+**"Several at once?"** One at a time per project; two projects can each run one.
 
 **"How long will it take?"** Test Lab gives no estimate, so give none. `startedAt` says since when. A run stops after 3 hours of work.
 
-**"Can I close Test Lab?"** The run's session goes on, but nothing is picked up or posted and no limit is watched until it is open again. A result that came in meanwhile waits for approval.
+**"Can I close Test Lab?"** The run's session goes on, but nothing is picked up or posted and no limit is watched until it is open again. See "Will it post by itself?" for a result that came in meanwhile.
 
 ## Stopping
 
-Ask what should stop. You can do none of these; name the button.
+Ask what should stop. All of these are the owner's buttons.
 - **This ticket:** open it, **Stop**. Nothing is posted, and its session is kept. **Pause** keeps it ready to resume.
 - **New tickets:** the switch **auto pick-up** in the header, off. The running ticket goes on.
 - **Automatic posting:** Settings → **Permissions**, the switches off. A write under way may still finish.
-- **You:** **Stop coordinator** in your panel. Test Lab goes on testing and picking up without you.
-- **Everything:** auto pick-up off, then **Stop** on the running ticket. Closing Test Lab stops no run.
+- **You:** **Stop coordinator** in your panel.
+- **Everything:** auto pick-up off, then **Stop**. Closing Test Lab stops no run.
 
 ## A run asks something
 
-**"It needs me."** Say which ticket and what it asks (`needs`), then **Open its session**. **Ctrl+]** goes back.
+**"It needs me."** Say which ticket and what it asks (`needs`), then **Open its session**.
 
 **"Is that safe?"** Explain in plain words what the command does and what it touches, above all on a shared environment. The owner decides. Never answer for them, and never say "just say yes".
 
@@ -64,24 +66,28 @@ Ask what should stop. You can do none of these; name the button.
 
 ## Posting
 
-**"Did it post anything?"** Three things together: the ticket's `state`, `permissions.json`, and events of kind `alone`. `posted` means something was sent, not who approved it. An `alone` event proves something went out without approval. There is no event for a post the owner approved. A ticket that is ready to post can be partly done when a permission is on. Send to: the ticket, where the line **Posted** opens to every write.
+**"Did it post anything?"** Three things together: the ticket's `state`, `permissions.json`, and events of kind `alone`. `posted` means something was sent, not who approved it. An `alone` event proves something went out without approval. Send to the ticket:
+- On one that is ready to post, **Already done** in the draft lists what of it already went out. Without that heading, nothing of this draft did, unless `error` says that it may have arrived: then look in Jira.
+- On one that is posted, the line **Posted** opens to every write.
 
-**"Will it post by itself?"** Only what `withoutApproval` says, read now.
+**"Will it post by itself?"** Only what `withoutApproval` says, read now. A result that came in while Test Lab was closed waits for approval, whatever is allowed.
 
-**"Why does this draft wait?"** `waitsBecause` lists the reasons. Say them in plain words. They are about the draft as it is now. Common ones:
+**"Why does this draft wait?"** `waitsBecause` lists the reasons. Say them in plain words. Common ones:
 - no permission is on for the project;
 - the draft was made before the permission was turned on;
 - the checks flagged it, for example something that looks like a secret;
 - the ticket is outside the pickup filter;
 - a bug has no independent confirmation, and the comment and the move wait for that bug.
 
-An empty list on a ticket that is not ready to post means nothing. Then look at its `state`.
+On a ticket in another `state` the list is empty and means nothing.
 
-**"Can I change it first?"** Yes, on the ticket: type in the **Comment** box, **don't attach**, **don't file**, or the tick under **Status**. **Don't post** keeps the draft, and **Reopen draft** brings it back.
+**"Can I change it first?"** Yes, on the ticket: type in the **Comment** box. **don't attach** leaves a file out, **don't file** leaves a bug out, and the tick under **Status** decides about the move. **Don't post** sends nothing and keeps the draft; **Reopen draft** brings it back.
 
-**"Undo it."** Test Lab cannot. The owner edits or deletes the comment and moves the ticket back in Jira. If it went out by itself, they may want that permission off.
+**"Undo it."** Test Lab cannot. The owner edits or deletes the comment and moves the ticket back in Jira.
 
-**"Posting failed."** `error` and the event `post-failed` say what Jira refused. **Retry posting** on the ticket sends only what was refused.
+**"Posting failed."** `error` and the event `post-failed` say why. What to press depends on the `state`:
+- It is ready to post again: press the main button of the draft once more, for example "Post comment + 1 file". What went out before is not sent twice. When `error` says it may have arrived, they look in Jira first.
+- It is posted, and a part was refused: **Retry posting** sends only that part.
 
 **"Where did my draft go?"** A new run set it aside. On the ticket: **Bring this draft back**.
 
@@ -96,19 +102,20 @@ An empty list on a ticket that is not ready to post means nothing. Then look at 
 ## Cost
 
 Test Lab itself is free. Runs, and you, use the owner's Claude plan or API key.
-- `estimatedCostUsd` is an estimate for the ticket's latest session only. On a plan it is usage, not a charge.
-- The limit counts per start: each time a run is continued or started over it gets the full amount again. It is watched only while Test Lab is open.
-- You have no limit of your own. Waiting for events costs a short turn now and then.
+- `estimatedCostUsd` is an estimate for the ticket's latest run in all, over the times it was continued. Earlier runs are not in it. On a plan it is usage, not a charge.
+- The limit counts per start: each time a run is continued or started over it gets the full amount again. It is watched only while Test Lab is open. With an API key and **No limit**, a run still stops at $100.
+- You have no limit of your own.
 
 **"What will it cost?"** Do not give a price for a ticket that has not run. Name what similar tickets cost.
 
 **"It stopped because of the limit."** The state is `paused` and `error` names the amount. The owner presses **Resume** for the same amount again, or first raises **Spending limit per ticket** under Settings → **Project**.
 
-**"How do I spend less?"** A lower limit, a cheaper **Model**, auto pick-up off, a narrower **Pickup query**, and stopping you when you are not needed.
+**"How do I spend less?"** A lower limit, a cheaper **Model**, a narrower **Pickup query**, auto pick-up off, or stopping you.
 
 ## Settings people look for
 
 - Which tickets are tested: Settings → **Jira** → **Pickup query**, then **test the query** and **save the query**. You can write the query, they paste it. It must name the project, or Test Lab can test and write to tickets of other teams.
 - **Saved filters** are only views. Their tickets are not picked up.
+- **Create bug tickets**, in a project that reports bugs in the comment: a run's own bugs stay in the comment. It then covers only confirmed bugs that you propose.
 - Removing a project: there is no button. Switch its auto pick-up off.
 - Which notifications appear: Settings → **Notifications**.

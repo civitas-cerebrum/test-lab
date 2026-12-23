@@ -712,7 +712,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     const started = kit.starts().at(-1);
     assert.equal(started.resume, first.sessionId, 'reopened in the run\'s own session'); assert.equal(started.argv.length, 4);
     assert(/reopened this session/.test(started.prompt) && /post nothing anywhere and push nothing/.test(started.prompt) && /earlier verdict stands/.test(started.prompt));
-    { const s9 = pD.sessions(pid).find((x) => x.runId === first.id); assert.deepEqual([s9.state, s9.live, s9.talk], ['open', true, true]); assert.equal(pD.attachable(pid, first.id).job, first.job); }
+    { const s9 = pD.sessions(pid).find((x) => x.runId === first.id); assert.deepEqual([s9.state, s9.live, s9.talk], ['open', true, true]); assert(first.cost > 0 && Math.abs(s9.total - first.cost - s9.cost) < 0.02, `a talk hides what the run cost: ${s9.total} for ${first.cost} and ${s9.cost}`); assert.equal(pD.attachable(pid, first.id).job, first.job); }
     assert((await pD.continueSession(pid, first.id)).already, 'a second click opens nothing new');
     await wait(400); assert.equal(tk9().draft.sha, shaBefore, 'the draft is as it was'); assert.equal(tk9().runs.length, runsBefore); assert.equal(tk9().state, 'awaiting-approval');
     assert.equal(pD.status(pid).active, null, 'a reopened session is not a run: the queue is free');
@@ -809,6 +809,11 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert(notes17.some((n) => n.kind === 'unfinished' && /stopped at a limit/.test(n.title) && /estimated/.test(n.body)), 'and a notification says so');
     assert(p17.status(pid).tickets.find((x) => x.key === 'SHOP-104').recovery?.resumable !== false, 'it can be continued');
     assert.equal(p17.sessions(pid).find((x) => x.runId === stopped17.id).continues, 'run');
+    // continued: the count for the limit begins again, and the coordinator is told what the run cost in all
+    { const said = () => require(`${APP}/src/coordinator.js`).sessionsBody([{ name: 'Shop', status: p17.status(pid), sessions: p17.sessions(pid) }]).projects[0].tickets.find((x) => x.ticket === 'SHOP-104').session.estimatedCostUsd; const row = () => p17.sessions(pid).find((x) => x.key === 'SHOP-104');
+      const first = stopped17.cost; assert(first > 15 && said() === first, `${said()} is told for a run of ${first}`);
+      assert((await p17.resume(pid, 'SHOP-104')).ok); await until(() => row().live && row().cost > 0, 8000); { const r = row(); assert(r.cost < 15 && Math.round(r.limit) === 15, `the limit does not count from zero after a continue: ${r.cost} of ${r.limit}`); assert(r.total > first && Math.abs(r.total - first - r.cost) < 0.02, `running: ${r.total} in all, for ${first} and ${r.cost}`); }
+      await until(answered(p17, 'SHOP-104'), 8000); const last = t17().runs.at(-1); assert.equal(last.resumedFrom, stopped17.id); assert(last.cost < 15 && Math.abs(said() - first - last.cost) < 0.02, `finished: the coordinator is told ${said()}, the run cost ${first} and then ${last.cost}`); }
     p17.close(); assert(projects.save({ ...projects.get(pid), notes: '', agent: { ...projects.get(pid).agent, budgetUsd: 0 } }).ok);
     console.log('17 spending limit of a session: none on a Claude plan, $100 with an API key and no limit, a set limit kept; over it the session is stopped, the ticket says the estimate and that ▶ continues it, with a notification');
   }
@@ -1373,7 +1378,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       const cd2 = coord.prepareCoordDir(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-loop-')));
       assert.equal(fs.readFileSync(path.join(cd2, 'wait-events.js'), 'utf8'), coord.WAIT_EVENTS, 'the waiting script is put beside the files');
       const stat = { on: true, lastPoll: '2026-12-01T10:00:00Z', tickets: [{ key: 'SHOP-101', summary: 'Checkout', state: 'needs-you', stageName: 'Test' }, { key: 'SHOP-102', summary: 'Badge', state: 'awaiting-approval', stageName: 'Test', draft: { verdict: 'fail' } }] };
-      const sess = [{ key: 'SHOP-101', state: 'needs-you', waiting: 'Approve Bash: npx playwright test', startedAt: '2026-12-01T10:01:00Z', cost: 1.5, id: 'run:p:SHOP-101-x', sessionId: 'not-for-the-file' }];
+      const sess = [{ key: 'SHOP-101', state: 'needs-you', waiting: 'Approve Bash: npx playwright test', startedAt: '2026-12-01T10:01:00Z', cost: 0.5, total: 1.5, id: 'run:p:SHOP-101-x', sessionId: 'not-for-the-file' }];
       const body = coord.sessionsBody([{ name: 'Shop', permissions: 'Test Lab does nothing in Jira or GitHub on its own.', status: stat, sessions: sess }]);
       assert.deepEqual(body.projects[0].tickets[0], { ticket: 'SHOP-101', summary: 'Checkout', state: 'needs-you', stage: 'Test', verdict: null, error: null, waitsBecause: [], session: { state: 'needs-you', needs: 'Approve Bash: npx playwright test', startedAt: '2026-12-01T10:01:00Z', estimatedCostUsd: 1.5 } });
       assert.equal(body.projects[0].autoPickup, true); assert.equal(body.projects[0].withoutApproval, 'Test Lab does nothing in Jira or GitHub on its own.'); assert.equal(body.projects[0].tickets[1].verdict, 'fail'); assert.equal(body.projects[0].tickets[1].session, null);

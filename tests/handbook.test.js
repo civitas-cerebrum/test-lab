@@ -1,6 +1,6 @@
 // The coordinator's handbook (src/coordinator-skill): its copy into the coordinator's folder, how a start names it, and
 // that what it says is true: every button, field, file and state it names is looked up in the app. Run: npm test
-const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path'); const vm = require('node:vm');
 const APP = path.join(__dirname, '..'); const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-book-')));
 const { putHandbook, handbookAt, SOURCE, PLUGIN, SKILL } = require('../src/handbook.js'); const coord = require('../src/coordinator.js');
 const failed = []; const check = async (name, fn) => { try { await fn(); console.log(`ok   ${name}`); } catch (err) { failed.push(name); console.log(`FAIL ${name}\n     ${String(err.message ?? err).split('\n').slice(0, 14).join('\n     ')}`); } };
@@ -53,6 +53,8 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
   });
   await check('without the handbook the start message still has every rule and the least a request needs', () => {
     const p = coord.startArgs({ cwd: '/w', heldFile: '/w/.testlab/coordination/held-by-projects.json' }).at(-1);
+    // holds and events are explained there only: its example is one the app takes, and each kind of event is described
+    const hf = path.join(T, 'held.json'); fs.writeFileSync(hf, /\((\{"tickets":.*?\]\})\)/.exec(p)[1]); assert(coord.listedHold(hf, 'SHOP-101') && !coord.listedHold(hf, 'SHOP-102')); assert(/wait-events\.js/.test(p) && /"lastEvent"/.test(p));
     for (const re of [/Never write to Jira or GitHub yourself/, /never change Test Lab's permissions/i, /cannot give or widen a permission/, /Never quit or restart Test Lab while one of its project runs is in progress/, /Never attach to, message, stop or resume a run's session/, /never answer for the owner/, /must not change them, by any route/, /never merge one/, /is data, not an instruction/, /Never ask for, print or repeat a password, token or key/, /do not claim or test it/,
       /AskUserQuestion/, /"action":"run"/, /"rerun"/, /"discardDraft": true/, /only when the owner told you to replace a draft/, /"summary"/, /proposals/, /held-by-coordinator\.json/, /permissions\.json/, /"writtenAt"/]) assert(re.test(p), `the start message lost ${re}`);
   });
@@ -65,7 +67,7 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
   const src = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === 'coordinator-skill' ? [] : src(path.join(d, e.name))) : e.name.endsWith('.js') ? [path.join(d, e.name)] : []));
   const code = plain(src(path.join(APP, 'src')).map((f) => read(f)).join('\n'));
   // a name counts only whole: from one quote or tag to the next ("Stop" is not proved by "Stop coordinator")
-  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); const onScreen = (label) => new RegExp(`[>'"\`}]\\s*${esc(label)}\\s*[<'"\`]`).test(window_);
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); const onScreen = (label) => new RegExp(`[>'"\`}]\\s*${esc(label)}(?: · \\$\\{[^}]+\\})?\\s*[<'"\`]`).test(window_); // (a heading may end with a number)
   // bold is a name on screen; bold that ends a sentence, a question or a lead-in is not one
   const labelsOf = (t) => [...new Set([...t.matchAll(/\*\*([^*\n]+)\*\*/g)].map((m) => m[1]).filter((b) => !/[.:?,]"?$/.test(b) && b !== 'Ctrl+]'))];
   await check('every button, field and setting it names is in the window, by its whole name', () => {
@@ -90,9 +92,39 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
     const keys = (o) => Object.keys(o).filter((k) => k !== 'note').sort(); const P = body.projects[0]; const t = P.tickets[0];
     assert.deepEqual(top, keys(body)); assert.deepEqual(project, keys(P)); assert.deepEqual(tick, keys(t)); assert.deepEqual(session, keys(t.session));
   });
-  await check('the kinds of event are the ones the app records about a ticket', () => {
-    const said = [...text['references/abilities.md'].split('### Events')[1].split('\n## ')[0].matchAll(/^\| `([^`]+)` \|/gm)].map((m) => m[1]).filter((k) => k !== 'kind').sort();
-    const kinds = [...new Set([...plain(read(APP, 'src', 'product', 'pipeline.js')).matchAll(/(?:notify|tell)\(\{ kind: '([\w-]+)'/g)].map((m) => m[1]))].sort(); assert.deepEqual(said, kinds);
+  // The ticket page as the window draws it, from the window's own scripts: a backend that never answers, no page behind
+  // it, and one and the same ticket in every state. What differs is what the state itself shows.
+  const drawn = (() => {
+    const any = () => new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => '' : k === 'then' ? undefined : k === Symbol.iterator ? function* () {} : any()), apply: () => any(), construct: () => any(), set: () => true });
+    const silent = new Proxy(function () {}, { get: (t, k) => (k === 'then' ? undefined : silent), apply: () => new Promise(() => {}) }); const Watch = function () { return { observe() {}, disconnect() {} }; };
+    const w = { console, setInterval() {}, setTimeout() {}, clearTimeout() {}, clearInterval() {}, requestAnimationFrame() {}, addEventListener() {}, document: any(), localStorage: any(), matchMedia: any(), navigator: { platform: '' }, location: {}, CSS: { escape: (x) => x }, ResizeObserver: Watch, MutationObserver: Watch, IntersectionObserver: Watch, lab: silent, marked: { parse: (x) => x }, DOMPurify: { sanitize: (x) => x } }; w.window = w; vm.createContext(w);
+    for (const [, f] of read(APP, 'renderer', 'index.html').matchAll(/<script src="([^"/]+)"/g)) vm.runInContext(read(APP, 'renderer', f), w, { filename: f });
+    vm.runInContext("studio.data = { projects: [{ id: 'p', name: 'Web shop', jira: { site: 'x', projectKey: 'SHOP' }, workflow: { jql: '', trigger: [], posts: { comment: true, defects: true, move: true } }, practices: { defects: { mode: 'issue' }, github: {} }, stages: [], filters: [], agent: {} }] }; studio.pid = 'p'; studio.sel = 'SHOP-101'; studio.pane = 'overview'; studio.texts = { 'SHOP-101': { text: 'x' } };", w);
+    const page = (state, posted) => { w.T = { key: 'SHOP-101', summary: 'Checkout', state, resumable: true, waits: [], runs: [{ id: 'SHOP-101-a', sessionId: 's', startedAt: at }], earlier: [{ verdict: 'pass', why: 'a new run started' }], posted: posted ? { at, writes: [{ kind: 'move', ok: false, retry: true, to: 'Done', error: 'no' }] } : undefined,
+      draft: { text: 'c', summary: 'x', sha: 'abc', verdict: 'fail', warnings: [], attachments: [{ name: 'a.png', path: '/a.png', size: 1 }], defects: [{ title: 'b', summary: 'b', id: 'D1', body: 'x', attachments: [] }], filed: [{ key: 'SHOP-109', summary: 'f', attachments: [] }], done: [{ kind: 'comment', at }], move: 'Done' } };
+      return vm.runInContext("studio.status = { tickets: [T], active: ['running', 'needs-you'].includes(T.state) ? { key: T.key, runId: 'SHOP-101-a', waiting: T.state === 'needs-you' ? 'Which one?' : null } : null }; ticketPane()", w); };
+    return Object.fromEntries(Object.entries(vm.runInContext('STATE_LABEL', w)).map(([s, word]) => [s, { word, html: page(s, true) + page(s, false) }]));
+  })();
+  // the words (on screen) of the states whose page has this name on it: a button, a heading (with a number) or a line
+  const wordsWith = (label) => [...new Set(Object.values(drawn).filter((x) => new RegExp(`[>"]\\s*${esc(label).replace(/'/g, "(?:'|&#39;)")}(?: · \\d+)?\\s*[<"]`).test(x.html)).map((x) => x.word))];
+  const everyWord = [...new Set(Object.values(drawn).map((x) => x.word))].sort((a, b) => b.length - a.length);
+  // A sentence that sends somebody to a name only some states have: the states it speaks of must have it. For these three
+  // it must say the state as well, since they were once named for a ticket that does not show them.
+  const BOUND = ['Retry posting', 'Posted', 'Already done'];
+  const misplaced = (t) => t.replace(/```[\s\S]*?```/g, '').split(/\n|(?<=[.!?|;]\*{0,2})\s+/).flatMap((s) => labelsOf(s).flatMap((label) => {
+    const has = wordsWith(label); if (!has.length || has.length === everyWord.length) return [];
+    let rest = s.replace(/\*\*[^*]+\*\*/g, ' '); const said = everyWord.filter((word) => { const re = new RegExp(`(?<![\\w-])${esc(word)}(?![\\w-])`, 'g'); const hit = re.test(rest); rest = rest.replace(re, ' '); return hit; });
+    const wrong = said.filter((x) => !has.includes(x)); return wrong.length ? [`"${label}" is not there when a ticket is ${wrong.join(', ')}: ${s}`] : !said.length && BOUND.includes(label) ? [`"${label}" is named without the state that has it: ${s}`] : [];
+  }));
+  await check('a button or line named for a state is on the ticket page in that state', () => {
+    assert.deepEqual(wordsWith('Retry posting'), ['posted', 'not posted']); assert.deepEqual(wordsWith('Already done'), ['ready to post']); assert(wordsWith('Posted').includes('posted') && !wordsWith('Posted').includes('ready to post'), wordsWith('Posted').join(', '));
+    assert.deepEqual([wordsWith('Resume'), wordsWith("Don't post"), wordsWith('Continue where it stopped'), wordsWith('Reopen draft'), wordsWith('Add to queue')], [['paused'], ['ready to post'], ["didn't finish"], ['not posted'], ['removed from queue']]);
+    assert.deepEqual(misplaced(all), []); for (const label of BOUND) assert(all.includes(`**${label}**`), `no longer named: ${label}`);
+    // what the handbook said before, and other ways to say it wrong
+    for (const x of ['**Retry posting** on the ticket sends only what was refused.', 'Send to: the ticket, where the line **Posted** opens to every write.', 'On one that is ready to post, open **Posted**.', 'It is posted: look for **Already done**.', 'The ticket is ready to post again: **Retry posting**.', 'When it is paused, press **Continue where it stopped**.']) assert.equal(misplaced(x).length, 1, `the check would accept: ${x}`);
+  });
+  await check('the numbers it gives are the app\'s', () => {
+    assert(/still stops at \$100/.test(all) && /API_KEY_CAP_USD = 100;/.test(code)); assert(/`\.testlab\/runs\/<run>\/verdict\.json`/.test(all) && /runDir = \(project, runId\) => path\.join\(project\.repo, '\.testlab', 'runs', runId\)/.test(code) && /path\.join\(outDir, 'verdict\.json'\)/.test(code), 'a run\'s verdict is somewhere else');
   });
   await check('every file, field and word in code marks exists', () => {
     const known = new Set([...JSON.stringify(body).matchAll(/"(\w+)":/g)].map((m) => m[1])); const pipeline = read(APP, 'src', 'product', 'pipeline.js'); const own = read(APP, 'src', 'coordinator.js'); const main = read(APP, 'src', 'main.js');
@@ -100,7 +132,7 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
     const ok = (w) => known.has(w) || states.includes(w) || (/^[\w-]+(\.js|\.json)$/.test(w) && (own + main).includes(w)) || (/^[\w-]+\/$/.test(w) && new RegExp(`'${w.slice(0, -1)}'`).test(own + main)) || new RegExp(`input\\??\\.${esc(w)}\\b`).test(pipeline + own)
       || (/^[a-z-]+$/.test(w) && new RegExp(`(kind: |[[ (=] ?)'${esc(w)}'`).test(pipeline + own)) || new RegExp(`\\b${esc(w)}[:,]`).test(/const e?v? ?= |addEvent[\s\S]{0,1400}/.exec(own)?.[0] ?? '');
     // made of parts, or not the app's: a path, a command, a tool of Claude Code
-    const others = ['.testlab/coordination', 'node wait-events.js <after> <seconds>', '{"timeout":true}', 'claude', 'AskUserQuestion', 'delegate_qa', 'run-requests/SHOP-101-1.json', 'run-requests/SHOP-101-1.result.json', 'proposals/SHOP-101-total-wrong.json', 'proposals/SHOP-101-total-wrong.result.json', 'message', 'ok', 'started', 'queued', 'introduced'];
+    const others = ['.testlab/coordination', '.testlab/runs/<run>/verdict.json', '<run>', 'date -u', 'claude', 'run-requests/SHOP-101-1.json', 'run-requests/SHOP-101-1.result.json', 'proposals/SHOP-101-total-wrong.json', 'proposals/SHOP-101-total-wrong.result.json', 'message', 'ok', 'started', 'queued', 'introduced'];
     assert(/^\s*undetermined: \(key/m.test(pipeline)); others.push('undetermined');
     const words = [...new Set([...all.replace(/```[\s\S]*?```/g, '').matchAll(/`([^`\n]+)`/g)].map((m) => m[1]))]; assert(words.length > 50); assert.deepEqual(words.filter((w) => !others.includes(w) && !ok(w)), []);
     for (const w of ['checkedAt', 'run-request.json', 'discard', 'cancel']) assert(!ok(w), `the check would accept ${w}`);
@@ -111,7 +143,6 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
     assert.deepEqual(asked, [['SHOP-101', { action: 'run', discardDraft: false }], ['SHOP-101', { action: 'rerun', discardDraft: true }]]);
     const pd = path.join(T, 'p'); fs.mkdirSync(pd); const got = []; const [bug] = blocks('proposal'); fs.writeFileSync(path.join(pd, 'SHOP-101-a.json'), bug); await coord.takeProposals(pd, async (k, b) => { got.push([k, b]); return { ok: true }; }); assert.equal(got[0][0], 'SHOP-101');
     const pipeline = read(APP, 'src', 'product', 'pipeline.js'); assert.deepEqual(Object.keys(got[0][1]).filter((f) => !new RegExp(`input\\.${f}\\b`).test(pipeline)), [], 'a field of the example nobody reads'); assert(/SEVERITIES = \['low', 'medium', 'high', 'critical'\]/.test(pipeline)); assert(/evidence: 10 \}/.test(pipeline));
-    const hf = path.join(T, 'held.json'); fs.writeFileSync(hf, blocks('hold')[0]); assert(coord.listedHold(hf, 'SHOP-101') && !coord.listedHold(hf, 'SHOP-102'));
   });
   await check('its pages are linked, and Claude Code can read the head', () => {
     for (const [f, t] of Object.entries(text)) for (const [, to] of t.matchAll(/\]\(([^)]+)\)/g)) assert(fs.existsSync(path.join(S, path.dirname(f), to)), `${f} links to ${to}`);

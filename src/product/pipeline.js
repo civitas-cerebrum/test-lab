@@ -373,6 +373,13 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   }
   const limitOf = (project) => { const a = authFor() ?? {}; return project.agent.budgetUsd > 0 ? project.agent.budgetUsd : !a.claudePath && a.apiKey ? API_KEY_CAP_USD : 0; };
   const spentOf = (slot) => { try { return slot.reader ? Math.max(0, Math.round((slot.reader.spent() - slot.base) * 100) / 100) : 0; } catch { return 0; } };
+  // What a run cost with every start before it. A run that was continued has one record per start, and each start counts
+  // from zero (its limit does too). A talk that is open adds to the run it was opened from.
+  const totalOf = (t, r, slot) => {
+    const parts = slot ? [spentOf(slot), slot.runId === r.id ? null : r.cost] : [r.cost]; const seen = new Set([r.id]);
+    for (let x = r; x?.resumedFrom && !seen.has(x.resumedFrom);) { seen.add(x.resumedFrom); x = t.runs.find((y) => y.id === x.resumedFrom); parts.push(x?.cost); }
+    const known = parts.filter((c) => Number.isFinite(c)); return known.length ? Math.round(known.reduce((a, c) => a + c, 0) * 100) / 100 : null;
+  };
   const slotOf = (pid, sessionId) => (live.get(pid)?.sessionId === sessionId ? live.get(pid) : talks.get(`${pid}:${sessionId}`) ?? null);
   const runOf = (pid, runId) => { for (const t of Object.values(load(pid).tickets)) { const r = (t.runs ?? []).find((x) => x.id === runId); if (r) return { ...r, key: t.key }; } return null; };
   function emit(slot, raw) {
@@ -1509,7 +1516,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
         // a session reopened to talk keeps the entry it was opened as, also once it has written a new verdict (a new run)
         const shown = slot?.talk && slot.of && t.runs.some((x) => x.id === slot.of) ? slot.of : r.id;
         out.push({ id: `run:${pid}:${shown}`, newVerdict: !!slot?.talk && t.runs.some((x) => x.id === slot.runId) ? (t.runs.find((x) => x.id === slot.runId).verdict ?? null) : null, pid, project: project?.name ?? '', key: t.key, summary: t.summary ?? '', stage: (project ? stageOf(project, r.stage ?? t.stage ?? 'main') : null)?.name ?? t.stageName ?? '', runId: r.id, latest: last, state, live: !!slot, talk: !!slot?.talk, starting: !!slot && !slot.job, // (starting: reopened, Claude Code has not said yet which session it is: no terminal to open so far)
-          waiting: slot?.waiting?.text ?? null, waitingSince: slot?.waiting?.since ?? null, startedAt: r.startedAt, endedAt: slot ? null : r.endedAt ?? null, verdict: r.verdict ?? null, cost: slot ? spentOf(slot) : r.cost ?? null, limit: slot ? (slot.allow > 0 ? slot.allow - slot.base : 0) : null, ticketState: t.state, why: !slot && last && ['paused', 'failed', 'stopped', 'interrupted'].includes(t.state) ? t.error ?? null : null, limit_: !slot && last && !!t.limit,
+          waiting: slot?.waiting?.text ?? null, waitingSince: slot?.waiting?.since ?? null, startedAt: r.startedAt, endedAt: slot ? null : r.endedAt ?? null, verdict: r.verdict ?? null, cost: slot ? spentOf(slot) : r.cost ?? null, total: totalOf(t, r, slot), limit: slot ? (slot.allow > 0 ? slot.allow - slot.base : 0) : null, ticketState: t.state, why: !slot && last && ['paused', 'failed', 'stopped', 'interrupted'].includes(t.state) ? t.error ?? null : null, limit_: !slot && last && !!t.limit,
           // what "continue" would do: a run that did not finish goes on as the ticket's run; a finished one is only talked to
           continues: slot ? null : last && ['paused', 'failed', 'interrupted', 'stopped'].includes(t.state) ? 'run' : 'talk' });
       }

@@ -2,16 +2,16 @@
 
 ## From which point you can help
 
-You exist only after a project is set up, Claude Code is installed and signed in on this computer, and it trusts the folder you work in. So the first setup is behind them when they talk to you. You can help with everything after it, and with a second project from the beginning. Somebody who uses only a Claude API key and has no Claude Code gets runs, but no coordinator.
+You exist only after a project is set up, Claude Code is installed and signed in on this computer, and it trusts the folder you work in. So their first setup is done when they talk to you. Somebody who uses only a Claude API key and has no Claude Code gets runs, but no coordinator.
 
 ## The first ticket
 
 Look at `sessions.json` before each step, and give only the next step.
 
 1. **Choose one ticket.** Take a queued one that is small and well described. They open it under **Projects** and press **Run test**, or you ask for the run when they want that. If the list is empty, see "Why isn't it picking up my ticket?" in the daily questions.
-2. **Say what to expect.** The run may ask something. The ticket then says "needs you", with the button **Open its session**. They answer in that terminal, as in Claude Code. **Ctrl+]** goes back.
+2. **Say what to expect.** They can do something else: Test Lab shows a notification when the run needs them and when the draft is ready. The computer stays awake and Test Lab open. When the run asks something, the ticket says "needs you": they press **Open its session** and answer in that terminal. **Ctrl+]** goes back. It often asks where to test: the address of the environment that has the change. Do not bring up a pull request's own build unless they do.
 3. **It did not start?** When `error` says that Claude Code does not trust the folder: runs need that OK too, not only you. They open a terminal in that folder, run `claude` once, accept its question, and press **Start over** on the ticket.
-4. **Read the draft.** The ticket is "ready to post". They read the comment, look at the **Evidence** and **Bugs** tabs, and change what is not right: the comment can be edited, **don't attach** leaves a file out, **don't file** leaves a bug out, and the tick under **Status** decides about the move.
+4. **Read the draft.** The ticket is "ready to post". They read the comment, look at the **Evidence** and **Bugs** tabs, and change what is not right ("Can I change it first?" in the daily questions).
 5. **Post it or not.** The main button names what it sends, for example "Post comment + 1 file". A question then lists every write once more. **Don't post** sends nothing and keeps the draft.
 
 ## Only then: auto pick-up
@@ -25,7 +25,7 @@ The switch asks what may go to Jira without asking. For the first days the caref
 
 ## Permissions last
 
-Settings → **Permissions** has four switches per project: **Create bug tickets**, **Post comments on tickets**, **Move tickets** and **Comment on pull requests**. Suggest them only when the owner has read several drafts and changed little in them, or asks. One at a time is wise. **Move tickets** can set off the team's own Jira automation. A switch counts for drafts made after it was turned on.
+Settings → **Permissions** has four switches per project: **Create bug tickets**, **Post comments on tickets**, **Move tickets** and **Comment on pull requests**. Suggest them only when the owner asks, or has read several drafts and changed little in them; then one at a time. **Move tickets** can set off the team's own Jira automation. A switch counts for drafts made after it was turned on.
 
 ## Things a run often asks for
 
