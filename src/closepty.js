@@ -60,17 +60,18 @@ function guardPty(pty) {
   return pty;
 }
 
-// What a terminal prints, in turns. On Windows a pipe that always has more is read on and on before the app gets to
-// anything else, and each piece costs time (secrets are looked up and masked): a session that printed faster than that
-// left no moment for the window, a click or the quit. So the terminal is held while a piece is worked on, everything
-// else gets its turn, and then it goes on. Holding it is safe: the program waits with printing. What came last is
-// handed over before the end is told, so this comes before any onExit of the caller's.
-const MUCH = 16384; const BREATH_MS = 8; // a big piece is followed by a short pause, also for the window that draws it
+// What a terminal prints, in turns. Worked on in the very event it arrived with, a session that printed faster than
+// its secrets were masked left the app no moment for anything else on Windows, also the newest: the window, the buttons
+// and the quit stood still for good. So what arrives is only put down there, and worked on in a turn of its own. When
+// it is a lot, the terminal is held meanwhile (its program waits with printing) and the window gets a short pause to
+// draw. Only then: holding it for every piece moved ordinary output about. What came last is handed over before the
+// end is told, so this comes before any onExit of the caller's.
+const MUCH = 16384; const BREATH_MS = 8;
 function readPty(pty, take) {
   let got = ''; let timer = null; let held = false; let off = false;
   const hold = (yes) => { if (held === yes) return; held = yes; try { if (yes) pty.pause(); else pty.resume(); } catch { /* gone */ } };
   const pass = () => { clearTimeout(timer); timer = null; const x = got; got = ''; try { if (x && !off) take(x); } finally { hold(false); } };
-  const data = pty.onData((d) => { if (off) return; got += d; if (!timer) { hold(true); timer = setTimeout(pass, got.length < MUCH ? 0 : BREATH_MS); } });
+  const data = pty.onData((d) => { if (off) return; got += d; if (got.length >= MUCH) hold(true); if (!timer) timer = setTimeout(pass, got.length < MUCH ? 0 : BREATH_MS); });
   const exit = pty.onExit(pass);
   return { dispose() { off = true; pass(); data.dispose(); exit.dispose(); } };
 }

@@ -23,7 +23,9 @@ const [cmd, job] = argv;
 const forced = process.env.TEST_LAB_COORDINATOR_JOB;
 const jobs = path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', '.claude', 'jobs');
 const read = (id) => { try { return JSON.parse(fs.readFileSync(path.join(jobs, id, 'state.json'), 'utf8')); } catch { return null; } };
-const write = (id, st) => { fs.mkdirSync(path.join(jobs, id), { recursive: true }); fs.writeFileSync(path.join(jobs, id, 'state.json'), JSON.stringify(st)); };
+const write = (id, st) => { fs.mkdirSync(path.join(jobs, id), { recursive: true }); // whole or not at all: the list, asked for by another process just then, would miss a session whose file is half written
+  const to = path.join(jobs, id, 'state.json'); const tmp = `${to}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(st));
+  for (let i = 0; ; i += 1) { try { fs.renameSync(tmp, to); return; } catch (err) { if (i > 40) throw err; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); } } }; // (Windows refuses while someone reads it)
 const all = () => { try { return fs.readdirSync(jobs).map((id) => ({ id, st: read(id) })).filter((x) => x.st); } catch { return []; } };
 // Trust, as Claude Code keeps it: TEST_LAB_CLAUDE_CONFIG stands for ~/.claude.json. A --bg start whose folder or --add-dir
 // folder is not trusted is refused, as Claude Code refuses it; `claude` alone in a folder asks the trust prompt and records
