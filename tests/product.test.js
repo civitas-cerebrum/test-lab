@@ -254,7 +254,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   const pipe3 = createPipeline({ dir: `${dir}/state3`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {} });
   pipe3.requeue(pid, 'SHOP-104'); await pipe3.poll(pid); const r3 = await pipe3.run(pid, 'SHOP-104'); assert(r3.ok, JSON.stringify(r3));
   const answerAll3 = () => { const a = pipe3.status(pid).active; for (const q of a?.requests ?? []) pipe3.answer(pid, q.id, q.kind === 'permission' ? { allow: true } : { [q.questions[0].question]: 'staging' }); return ['awaiting-approval', 'posted'].includes(pipe3.status(pid).tickets.find((t) => t.key === 'SHOP-104')?.state); };
-  await until(answerAll3, 8000);
+  await until(answerAll3, 8000); await until(() => pipe3.status(pid).tickets.find((t) => t.key === 'SHOP-104')?.state === 'posted', 8000); // all of it is out: nothing of it is left for the checks below
   const evText = fs.readFileSync(fs.readdirSync(`${dir}/state3`, { recursive: true }).map((f) => `${dir}/state3/${f}`).find((f) => f.endsWith('.jsonl')), 'utf8');
   const draft3 = pipe3.status(pid).tickets.find((t) => t.key === 'SHOP-104').draft.text;
   for (const s of ['hunter2-fixture', 'bs-secret-fixture']) { assert(!evText.includes(s), `${s} in the event log`); assert(!draft3.includes(s), `${s} in the draft`); }
@@ -292,7 +292,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     const seen0 = jira.seen.length; const d2 = await discoverJira(client, 'SHOP');
     assert.deepEqual(d2.practices.defects.mode, 'subtask'); assert.equal(d2.practices.defects.issueType, 'Rework'); assert.deepEqual(d2.practices.never, ['Done']);
     assert(d2.stageSuggestions.some((x) => x.purpose === 'pre-merge' && x.statuses.includes('In Review')));
-    assert(!jira.seen.slice(seen0).some((x) => !x.startsWith('GET')), 'discovery only reads');
+    assert.deepEqual(jira.seen.slice(seen0).filter((x) => !x.startsWith('GET')), [], 'discovery only reads');
     const base = { ...projects.get(pid), notes: 'Team note. [fake:fail]', agent: { autonomy: 'autonomous' }, workflow: { ...projects.get(pid).workflow, onFail: 'Rework', posts: { comment: true, defects: true, move: true, pr: true } },
       stages: [{ id: 'confirm', name: 'Confirm fixes', purpose: 'confirm', statuses: ['Rework'], onPass: 'Tested', onFail: null, posts: { comment: true, defects: false, move: true, pr: false } }],
       practices: { defects: { mode: 'subtask', issueType: 'Rework', labels: ['qa found'] }, moves: { never: ['Done'], skipLabel: 'no-qa' }, comments: { maxWords: 0 }, github: { prComments: true } } };
