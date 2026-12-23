@@ -15,6 +15,7 @@ const { createJira } = require('./jira');
 const { readSteps } = require('./trace');
 const { coordination, sessions: allSessions, forceCoordinator, rememberIn, remember, sessionsHome } = require('./coordination');
 const coord = require('./coordinator');
+const handbooks = require('./handbook'); // the coordinator's handbook, copied beside its files
 const legacy = require('./legacy');
 const { ticketReach } = require('./product/ticket');
 const os = require('node:os');
@@ -237,7 +238,7 @@ function loopStatus() {
   // the coordinator's own state, whatever the project's status shows (the console and its pill read this)
   // (with its own question: a run that waits has its own, on its ticket and under Sessions, and the two are never mixed)
   const own = { status: h.status, mode: h.mode, label: h.label, reason: h.reason, questions: h.questions ?? null, detail: h.detail ?? null };
-  return { ...pick, own, problem, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, panelDefault: !(HARNESS && process.env.TEST_LAB_PANEL_DEFAULT === '0'), watcher: co.coordinator?.owned === false && !!co.coordinator.watching && !!running?.has(co.coordinator.job), attached: co.coordinator?.owned === false, asked: asked && asked.job === co.coordinator?.job ? asked : null, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, workspaceRecord: w ? coord.trustRecord(w) : null, coordDir: w ? coord.coordDirFor(w) : null }; })(), stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
+  return { ...pick, own, problem, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, panelDefault: !(HARNESS && process.env.TEST_LAB_PANEL_DEFAULT === '0'), watcher: co.coordinator?.owned === false && !!co.coordinator.watching && !!running?.has(co.coordinator.job), attached: co.coordinator?.owned === false, asked: asked && asked.job === co.coordinator?.job ? asked : null, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, workspaceRecord: w ? coord.trustRecord(w) : null, coordDir: w ? coord.coordDirFor(w) : null }; })(), handbook: co.coordinator?.owned === false ? null : handbookProblem, stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
 }
 function productHealth() {
   if (!product) return null;
@@ -314,7 +315,8 @@ const coordDir = () => { const w = coordWorkspace(); return w ? coord.coordDirFo
 function ensureCoordDir(w = coordWorkspace()) { if (!w) return null; try { return coord.prepareCoordDir(w, { legacy: legacyCoordDir }); } catch { return null; } }
 function migrateCoordDir() { if (legacyCoordDir && fs.existsSync(legacyCoordDir) && !fs.existsSync(path.join(legacyCoordDir, 'MOVED.txt'))) ensureCoordDir(); }
 // a session started outside Test Lab goes on under its own instructions: no Test Lab prompt, no extra folders
-const argsFor = (stopped, request = null) => { if (stopped?.owned === false) return coord.continueOwnArgs(stopped); const plan = coordinatorPlan(); const cwd = stopped?.cwd ?? plan.cwd; return coord.startArgs({ stopped, ...plan, heldFile: heldPathOf(cwd), request }); };
+// handbook: where this start has it, or null when it could not be put in place
+const argsFor = (stopped, request = null, handbook = undefined) => { if (stopped?.owned === false) return coord.continueOwnArgs(stopped); const plan = coordinatorPlan(); const cwd = stopped?.cwd ?? plan.cwd; return coord.startArgs({ stopped, ...plan, heldFile: heldPathOf(cwd), handbook: handbook === undefined && cwd ? handbooks.handbookAt(cwd) : handbook ?? null, request }); };
 function writeHolds(w = coordWorkspace()) {
   const dir = w ? coord.coordDirFor(w) : null;
   if (!dir || !product) return;
@@ -332,6 +334,15 @@ function writePermissions(dir = coordDir()) {
   if (!dir || !product || !fs.existsSync(dir)) return;
   try { coord.writePermissions(dir, (product.projects.all().projects ?? []).map((x) => { const m = x.workflow.permissions; return { name: x.name, projectKey: x.jira.projectKey, text: permissionText(x), may: { defects: m.defects, comment: m.comment, move: m.move, pr: m.pr } }; })); } catch { /* next tick */ }
 }
+// The coordinator's handbook, made equal to the app's own right before a session that may load it runs (src/handbook.js).
+// A failed copy never keeps the coordinator from starting: it works without it, and the panel, Projects and Settings say so.
+let handbookProblem = null;
+function prepareHandbook(cwd, { owned = true } = {}) {
+  const book = handbooks.putHandbook(cwd); if (!owned) return book; // a session of the person's own is not told of it
+  handbookProblem = book.ok ? null : `The coordinator works without its handbook: Test Lab could not put it in ${book.dir} (${book.error}). It can still tell you where the tickets stand; how Test Lab itself works, it may not know. Test Lab tries again the next time it starts the coordinator.`;
+  if (handbookProblem) notifier?.event({ kind: 'coordinator', id: `handbook:${book.error}`, target: { screen: 'coordinator' }, title: 'The QA coordinator has no handbook', body: handbookProblem });
+  return book;
+}
 // Start (no coordinator) or continue (a stopped one). Shared by the button and the automatic start, so two never overlap.
 // check: skip a start Claude Code's record says it would refuse. "try again" passes false: Claude Code itself decides.
 async function startCoordinator(c, request = null, { check = true } = {}) {
@@ -344,10 +355,18 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
   const doubt = check ? need.find((f) => !coord.trusted(claudeConfig(), f)) : null;
   const ws = resumeIt ? c.cwd : plan.cwd;
   if (doubt) { startProblem = { ...coord.explainStart({ folder: doubt, workspace: ws }), allow: true, recordAt: coord.trustRecord(doubt) }; return { ok: false, trust: doubt, error: `${startProblem.why} ${startProblem.next}` }; }
+  migrateCoordDir(); ensureCoordDir(ws); writeHolds(ws);
+  const book = prepareHandbook(ws, { owned: c?.owned !== false });
+  // something that is not the handbook stays where a session may have been told to load it from: that session is not
+  // continued (what is there could be a program), a new one is started without it; one of the person's own is left alone
+  if (!book.ok && book.left && resumeIt) {
+    if (c.owned === false) return { ok: false, error: `${c.name ?? 'The session'} was not continued: something in ${book.dir} could not be removed (${book.error}), and it may load it. Remove that folder, then start it again.` };
+    const why = handbookProblem; const r = await startCoordinator(null, request, { check });
+    handbookProblem = `${why} What is there could not be removed either, so Test Lab started a new conversation: the earlier one might have loaded it.`; return r;
+  }
   ensuring = true;
   try {
-    migrateCoordDir(); ensureCoordDir(ws); writeHolds(ws);
-    const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => argsFor(stopped, request) });
+    const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => argsFor(stopped, request, book.ok ? book : null) });
     if (r.ok && r.job && !c) remember({ job: r.job, name: coord.NAME }, { owned: true });
     if (r.ok) startProblem = null;
     else if (/ is already running$/.test(r.error ?? '')) return r; // one loop at a time: not a start problem to show
@@ -738,7 +757,10 @@ app.whenReady().then(() => {
       r = await startCoordinator(co);
       if (r.ok) prefs.set({ stoppedByUser: false });
     } else {
-      r = await loop.control({ action: String(action), claudeBin: claudeBin(), workspace: loopWorkspace(), job: co?.job ?? null, coordinator: co });
+      // a restart loads what the session was started with, so the handbook is put right first
+      const book = action === 'restart' && co?.cwd ? prepareHandbook(co.cwd, { owned: co.owned !== false }) : null;
+      if (book && !book.ok && book.left) r = { ok: false, error: `${co.name ?? 'The coordinator'} was not restarted: something in ${book.dir} could not be removed (${book.error}), and it may load it.` };
+      else r = await loop.control({ action: String(action), claudeBin: claudeBin(), workspace: loopWorkspace(), job: co?.job ?? null, coordinator: co });
       // stopped from Test Lab: it stays stopped until the person starts it again
       if (r.ok && action === 'stop') prefs.set({ stoppedByUser: true });
       closeConsole();

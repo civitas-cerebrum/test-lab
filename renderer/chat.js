@@ -145,8 +145,9 @@ function renderAllow() {
     <div class="frow2"><span class="grow"></span><button class="btn" data-chat="not-now" ${a.busy ? 'disabled' : ''}>Not now</button><button class="btn primary" data-chat="allow" ${a.busy ? 'disabled' : ''}>${a.busy ? 'recording…' : a.error ? 'try again' : 'Allow'}</button></div></div>`;
 }
 async function refreshHealth() {
-  const before = `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}`;
+  const before = `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}`; const book = chat.health?.handbook ?? null;
   chat.health = await window.lab.loopStatus();
+  if (chat.open && book !== (chat.health?.handbook ?? null)) renderChat();
   if (typeof onCoordHealth === 'function') onCoordHealth();
   if (before !== `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}` && state.model && typeof renderLoop === 'function') renderLoop();
   const waiting = waitingRows(chat.health);
@@ -200,7 +201,7 @@ function renderChat() {
       ${stopped ? '' : ibtn('popout', 'Open in its own window', 'data-chat="popout"')}${stopped ? '' : ibtn('restart', 'Restart coordinator', 'data-chat="restart"')}${stopped ? '' : ibtn('stop', 'Stop coordinator', 'data-chat="stop"', 'danger')}${ibtn('close', 'Close console (the session keeps running)', 'data-chat="close"')}</div>
       <span class="dim c-sub" title="${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}">${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}${modeText}</span></div>
     <div class="c-edge" data-resize="width" title="Drag to resize the panel · double-click to reset"></div>
-    ${needsLine(h) ? `<div class="c-needs" title="${esc(needsLine(h))}"><b class="k">The coordinator asks:</b> ${esc(needsLine(h))}</div>` : ''}${chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : ''}<div class="c-log con"></div>${start || `<div class="c-hint dim">Every key goes to the session, as in a terminal: Esc or Ctrl+C interrupts it, / opens its commands. Closing leaves it running.</div>`}`;
+    ${needsLine(h) ? `<div class="c-needs" title="${esc(needsLine(h))}"><b class="k">The coordinator asks:</b> ${esc(needsLine(h))}</div>` : ''}${chat.health?.handbook ? `<div class="c-note dim" id="coord-handbook">${esc(chat.health.handbook)}</div>` : ''}${chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : ''}<div class="c-log con"></div>${start || `<div class="c-hint dim">Every key goes to the session, as in a terminal: Esc or Ctrl+C interrupts it, / opens its commands. Closing leaves it running.</div>`}`;
   });
   placeConsole();
   if (stopped && !chat.startInfo) window.lab.loopStartInfo().then((i) => { chat.startInfo = i; if (chat.open) renderChat(); });

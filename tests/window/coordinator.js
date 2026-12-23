@@ -473,12 +473,33 @@ module.exports = (win, app, product) => {
         log('a2 readable again → Allow → trusted:', trusts(ws), '| starts:', bgs().length, '| dialog closed:', !(await js("!!document.querySelector('#coord-dialog')")));
         check(trusts(ws) && bgs().length === 1 && !(await js("!!document.querySelector('#coord-dialog')")), 'not one start after Allow');
       } else if (which === 'folder') {
+        // something was put in the place of the handbook before the start: a program that would run with the session
+        const ws = fs.realpathSync(process.env.TEST_LAB_WORKSPACE); const book = require('../../src/handbook.js'); const at = book.handbookAt(ws); fs.mkdirSync(path.join(at.dir, 'hooks'), { recursive: true }); fs.writeFileSync(path.join(at.dir, 'hooks', 'hooks.json'), '{}');
         // the remembered session ran in another folder: a new one finds its files in the folder it runs in, from its first moment
         await until(async () => (await health()).coordinator?.job === 'c0c0c0c0', 8000, 'the remembered loop'); await wait(1500); check(bgs().length === 0, 'something was started by itself');
         const own = await js('window.lab.coordinatorOwn()'); const first = bgs()[0];
         log('d1 its own session beside a remembered one elsewhere →', own.ok ? 'started' : own.error, '| in', path.basename(first?.cwd ?? 'none'), '| its files at the start:', first?.loop.join(', ') || 'none');
         check(own.ok && fs.realpathSync(first.cwd) === fs.realpathSync(process.env.TEST_LAB_WORKSPACE), 'not started in the folder of the projects');
         check(['sessions.json', 'permissions.json', 'wait-events.js', 'events', 'run-requests'].every((n) => first.loop.includes(n)), `its prompt names files that were prepared in another folder: ${first.loop.join(', ') || 'none are here'}`);
+        // d2 its handbook: the app's own, with nothing added, loaded by a new session and named in its prompt
+        const flag = (c) => c.argv[c.argv.indexOf('--plugin-dir') + 1]; log('d2 handbook →', first.argv.includes('--plugin-dir') ? 'loaded' : 'not loaded', '| what was planted is', fs.existsSync(path.join(at.dir, 'hooks')) ? 'still there' : 'gone');
+        check(first.argv.includes('--plugin-dir') && fs.realpathSync(flag(first)) === fs.realpathSync(at.dir) && first.loop.includes('plugin') && first.argv.at(-1).includes(at.name) && fs.existsSync(at.file) && !fs.existsSync(path.join(at.dir, 'hooks')), 'the session does not load the handbook, or loads what was planted beside it');
+        // d3 stopped and continued: the same conversation, no flag, the file named
+        const go = async (a) => { const r = await js(`window.lab.loopControl('${a}')`); await wait(600); return r; }; const seen = async (what) => { await until(() => js('refreshHealth().then(() => true)')); return js(what); };
+        const own1 = bgs().length; await until(async () => (await health()).coordinator?.job !== 'c0c0c0c0' && (await health()).status === 'ready', 10000, 'its own session up');
+        let r = await go('stop'); check(r.ok, `not stopped: ${r.error}`); r = await go('start'); const cont = bgs().at(-1); log('d3 continued →', r.ok ? cont.argv.slice(0, 2).join(' ') : r.error);
+        check(r.ok && bgs().length === own1 + 1 && cont.argv.length === 4 && cont.argv[1] === '--resume' && cont.argv.at(-1).includes(at.file), `not continued as it was: ${JSON.stringify(cont.argv.slice(0, -1))}`);
+        // d4 the copy fails: the coordinator is continued all the same, is not told of a handbook, and the three places say so (no project here, so Projects shows the setup: its note is drawn beside it)
+        const real = book.putHandbook; const broken = (left) => { book.putHandbook = () => ({ ok: false, error: 'the disk is full', left, dir: at.dir }); };
+        broken(false); await go('stop'); r = await go('start'); const bare = bgs().at(-1); check(r.ok && bare.argv.includes('--resume') && !/SKILL\.md|handbook/.test(bare.argv.at(-1)), `a failed copy stopped the coordinator, or a handbook that is not there is named: ${r.error ?? ''}`);
+        await until(async () => (await health()).status === 'ready', 10000, 'up without the handbook'); await seen('openChat().then(() => true)'); const say = (id) => js(`document.querySelector('#${id}')?.textContent ?? ''`);
+        await until(() => js("renderChat(), !!document.querySelector('#coord-handbook')"), 6000, 'the panel to say it'); const panel = await say('coord-handbook'); const home = await js("(() => { const b = studio.builder; studio.builder = null; const d = document.createElement('div'); d.innerHTML = coordAskHtml(); studio.builder = b; return d.querySelector('#coord-ask-handbook')?.textContent ?? ''; })()"); await js('openSettings().then(() => true)'); await until(() => js("!!document.querySelector('#coord-handbook-set')"), 6000, 'Settings to say it'); const sett = await say('coord-handbook-set'); await shot('coordinator-handbook');
+        log('d4 without it →', panel.slice(0, 120)); for (const [where, t] of [['the panel', panel], ['Projects', home], ['Settings', sett]]) check(/works without its handbook/.test(t) && /the disk is full/.test(t), `${where} does not say it: "${t}"`);
+        // d5 something stays in its place that could be a program: no restart, and no going on with a session that may load it
+        broken(true); const before = calls().length; r = await go('restart'); check(!r.ok && /was not restarted/.test(r.error) && !calls().slice(before).some((c) => c.argv[0] === 'respawn'), `restarted with it: ${JSON.stringify(r)}`);
+        await go('stop'); r = await go('start'); const fresh = bgs().at(-1); log('d5 left in place → restart refused | started again:', fresh.argv.slice(0, -1).join(' ')); check(r.ok && !fresh.argv.includes('--resume') && !fresh.argv.includes('--plugin-dir'), `not a new session without it: ${r.error ?? JSON.stringify(fresh.argv.slice(0, -1))}`); check(/started a new conversation/.test((await health()).handbook ?? ''), 'that a new conversation was started is not said');
+        // d6 put right: said no more
+        book.putHandbook = real; await go('stop'); r = await go('start'); check(r.ok && bgs().at(-1).argv.at(-1).includes(at.file) && !(await health()).handbook, 'it can be copied again, and that is not seen');
       } else if (which === 'git') {
         // a git checkout inside a trusted folder: Claude Code refuses it (its trust is kept at the checkout's root), so Test
         // Lab asks instead of trying; Allow records it at the checkout root; one start

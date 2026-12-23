@@ -383,6 +383,8 @@ function builderStep() {
 // On Projects (home), above everything: what the coordinator needs from the owner, with the button that does it
 function coordAskHtml() {
   const pr = typeof coordProblem === 'function' ? coordProblem() : null;
+  const book = typeof chat !== 'undefined' && !pr && !studio.builder ? chat.health?.handbook : null;
+  if (book) return `<div class="s-note" id="coord-ask-handbook" role="status">${esc(book)}</div>`;
   if (!pr || (studio.builder && BUILD_STEPS[studio.builder.step] === 'review' && pr.kind === 'trust')) return '';
   return pr.kind === 'trust'
     ? `<div class="s-note need coord-ask" id="coord-ask" role="status"><div class="ca-text"><b>The coordinator needs your OK.</b> Claude Code asks before it works in a folder: let it work in <code>${esc(pr.folder ?? '')}</code>, the folder it runs in. ${esc(pr.next ?? '')}</div><span class="frow2">${typeof canAllow === 'function' && canAllow(chat.health) ? '<button class="btn primary" data-chat="allow-ask">let it use the folder…</button>' : ''}<button class="btn" data-chat="retry">try again</button></span></div>`
