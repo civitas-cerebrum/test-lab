@@ -251,7 +251,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // unread: the env files that are there and cannot be read; what would go out waits, since it was not held against them.
   const knownIn = (project) => { const unread = []; const known = [...envSecrets(project.repo, unread), ...[['the Claude key', 'claude:api-key'], ['the Jira token', tokenName(project.jira.site, project.jira.email)], ['the GitHub token', 'github:token'], ...(project.properties ?? []).filter((x) => x.secret).map((x) => [x.name, `prop:${project.id}:${x.name}`]), ...project.accounts.map((a) => [`${a.env}_PASSWORD`, `account:${project.id}:${a.env}`])].map(([name, id]) => ({ name, value: vault.get(id) })).filter((x) => typeof x.value === 'string' && x.value.length >= 6)]; known.unread = unread; return known; };
   const looksSecret = (what, found) => { const not = found.filter((x) => x.startsWith('it could not')); const has = found.filter((x) => !not.includes(x)); return [has.length ? `${what} has what looks like a secret: ${has.join(', ')}.` : null, ...not.map((x) => `${what} ${x.slice(3)}.`)].filter(Boolean).join(' ') || null; };
-  const unreadEnv = (known) => (known.unread?.length ? `${known.unread.slice(0, 3).join(', ')}${known.unread.length > 3 ? ` and ${known.unread.length - 3} more` : ''} could not be read, so this was not checked for the secrets in ${known.unread.length > 1 ? 'them' : 'it'}.` : null);
+  const unreadEnv = (known) => [unreadFiles(known), known.unread?.more ? 'This project has more than 4,000 folders. Env files in the rest were not looked for, so this was not checked for the secrets in them.' : null].filter(Boolean).join(' ') || null;
+  const unreadFiles = (known) => (known.unread?.length ? `${known.unread.slice(0, 3).join(', ')}${known.unread.length > 3 ? ` and ${known.unread.length - 3} more` : ''} could not be read, so this was not checked for the secrets in ${known.unread.length > 1 ? 'them' : 'it'}.` : null);
   // until: a draft's files share the time. A long file that was looked through is not read again while it stays the same.
   const looked = new Map();
   const fileSecret = (a, known, until = Date.now() + IN_TIME) => {
@@ -261,16 +262,18 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   };
   function markBug(x, known, until = Date.now() + IN_TIME) {
     if (x.secret) { if (x.secret.was) x.hold = x.secret.was; else delete x.hold; delete x.secret; }
-    const why = looksSecret('Its text', secretsIn(`${x.summary}\n${x.body}`, known)) ?? (x.attachments ?? []).map((a) => fileSecret(a, known, until)).find(Boolean) ?? unreadEnv(known); if (why) { x.secret = { was: x.hold ?? null }; x.hold = why; }
+    const why = looksSecret('Its text', secretsIn(`${x.summary}\n${x.body}`, known, { until })) ?? (x.attachments ?? []).map((a) => fileSecret(a, known, until)).find(Boolean) ?? unreadEnv(known); if (why) { x.secret = { was: x.hold ?? null }; x.hold = why; }
     return !!why;
   }
   function markSecrets(project, d, known = knownIn(project)) {
     const until = Date.now() + IN_TIME; for (const x of d.defects ?? []) markBug(x, known, until);
-    d.secrets = [looksSecret('The comment', secretsIn(d.text, known)), looksSecret('The pull-request comment', secretsIn(d.pr?.text, known)), ...(d.attachments ?? []).map((a) => fileSecret(a, known, until)), d.text != null || d.pr || d.attachments?.length ? unreadEnv(known) : null].filter(Boolean);
+    d.secrets = [looksSecret('The comment', secretsIn(d.text, known, { until })), looksSecret('The pull-request comment', secretsIn(d.pr?.text, known, { until })), ...(d.attachments ?? []).map((a) => fileSecret(a, known, until)), d.text != null || d.pr || d.attachments?.length ? unreadEnv(known) : null].filter(Boolean);
   }
   // the lines that say why a draft waits, without a secret that stands in a bug's title or a file's name
-  const holdSaid = (project, t) => { const l = holdOf(project, t); if (!l.length || !(t.draft.secrets?.length || t.draft.changed?.length || t.draft.defects?.some((x) => x.secret))) return l; const known = knownIn(project); return l.map((x) => hideSecrets(x, known)); };
-  const notify = (n) => { const p = n.target?.pid ? projects.get(n.target.pid) : null; let known = []; try { known = p ? knownIn(p) : []; } catch { known = []; } tell({ ...n, id: hideSecrets(n.id, known), title: hideSecrets(n.title, known), body: hideSecrets(n.body, known) }); };
+  const saidOf = (d) => [...(d.secrets ?? []), ...(d.defects ?? []).filter((x) => x.secret).map((x) => `"${x.summary}": ${x.hold}`)]; // what the draft says about secrets
+  // known: asked for only when there is something to cover, since it reads the project's env files
+  const holdSaid = (project, t, knownOf = () => knownIn(project)) => { const l = holdOf(project, t); if (!l.length || !(t.draft.secrets?.length || t.draft.changed?.length || t.draft.defects?.some((x) => x.secret))) return l; const known = knownOf(); return l.map((x) => hideSecrets(x, known)); };
+  const notify = (n) => { const p = n.target?.pid ? projects.get(n.target.pid) : null; let known = []; try { known = p ? knownIn(p) : []; } catch { known = []; } const id = hideSecrets(n.id, known); tell({ ...n, id: id === n.id ? id : crypto.createHash('sha256').update(String(n.id)).digest('hex'), title: hideSecrets(n.title, known), body: hideSecrets(n.body, known) }); };
   const maskDeep = (mask, v) => (typeof v === 'string' ? mask(v) : Array.isArray(v) ? v.map((x) => maskDeep(mask, x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, maskDeep(mask, x)])) : v);
   const live = new Map(); // project id -> { key, runId, handle, requests: Map }
   let closed = false; // Test Lab is closing: a run that is cut off by it did not end by itself
@@ -692,7 +695,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       let now_; try { now_ = await jira.issue(key); } catch (err) { return { ok: false, error: `Could not re-read ${key}: ${err.message}` }; }
       if (pr.moves.never.includes(now_.status)) return { ok: false, error: `Not sent: ${key} is now in "${now_.status}", which the team said Test Lab never touches.` };
       if (pr.moves.skipLabel && (now_.labels ?? []).includes(pr.moves.skipLabel)) return { ok: false, error: `Not sent: ${key} has the label "${pr.moves.skipLabel}".` };
-      let sent = 0;
+      let sent = 0; const known = failed.some(([w]) => w.kind === 'attachment') ? knownIn(project) : [];
       // each write is marked on disk before it goes ("unsure") and settled after, so a retry cut off half-way is looked up
       // in Jira the next time instead of sent again
       const put = (i, w) => update(pid, (st) => { const x = st.tickets[key]; if (x?.posted?.writes?.[i]?.kind === w.kind) { x.posted.writes[i] = w; x.error = failNote(x.posted.writes); } });
@@ -701,6 +704,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         if (w.kind === 'comment' ? !w.text : w.kind === 'attachment' ? !w.path : w.kind === 'move' ? ![stage.onPass, stage.onFail].includes(w.to) || pr.moves.never.includes(w.to) : w.kind === 'pr-comment' ? !gh || !d.pr?.text : w.kind === 'link' ? !w.type || !w.key : true) continue;
         const on = w.key ?? key; const { error: was, unsure, tried, auto, was: before, ...clean } = w; let out;
         const good = (more = {}) => { sent += 1; return { ...clean, ok: true, ...more, retried: now() }; };
+        if (w.kind === 'attachment' && w.path) { const why = fileSecret({ name: w.name ?? nameOf(w.path), path: w.path }, known) ?? unreadEnv(known); if (why && ![...(d.secrets ?? []), w.said].includes(why)) { put(i, { ...w, said: why, error: `Not sent yet: ${why} Retry again if it may go.` }); continue; } } // as at the approval
         try {
           if (unsure && await lookedFor(jira, on, w.kind === 'link' ? { ...w, to: key } : w.was ? { ...w, text: w.was } : w.kind === 'attachment' ? { ...w, others: triedFiles((load(pid).tickets[key]?.posted?.writes ?? []).filter((_, k) => k !== i), on, key) } : w)) out = good(w.kind === 'comment' ? { url: `${jira.base ?? ''}/browse/${key}` } : {});
           else {
@@ -773,6 +777,16 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (t.state !== 'awaiting-approval') return { ok: false, error: 'This draft is not waiting for approval' };
     const d = t.draft;
     if (d.sha !== approvedSha || draftSha(d) !== approvedSha) return { ok: false, error: 'The draft changed after you read it. Read it again, then post.' };
+    // the person approves what the draft says of itself; what its texts and files have by now that it did not say (a file
+    // changed since, a draft of an earlier Test Lab) is shown first, and the next press sends it
+    if (!auto) {
+      const checked = structuredClone(d); markSecrets(project, checked); const seen = saidOf(d); const fresh = saidOf(checked).filter((x) => !seen.includes(x));
+      if (fresh.length) {
+        const error = hideSecrets(`Not posted yet, there is something you have not seen: ${fresh.join(' ')} Post it again if it may go.`, knownIn(project));
+        update(pid, (st) => { const x = st.tickets[key]; if (x?.state !== 'awaiting-approval' || x.draft?.sha !== approvedSha) return; x.draft.secrets = checked.secrets; x.draft.defects?.forEach((y, i) => { const z = checked.defects[i]; if (z?.summary !== y.summary) return; for (const k of ['secret', 'hold']) if (z[k] === undefined) delete y[k]; else y[k] = z[k]; }); x.error = error; });
+        return { ok: false, error };
+      }
+    }
     const jira = jiraFor(project);
     // claim the draft first, in one step: a second approval finds it taken and posts nothing
     let claimed = false;
@@ -1016,10 +1030,10 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     status(pid) {
       const st = load(pid); const slot = live.get(pid); const project = projects.get(pid);
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, removed: 7, skipped: 8 };
-      const co = autoOf(project);
+      const co = autoOf(project); let known = null; const knownOnce = () => (known ??= knownIn(project)); // read once for all tickets
       return { on: co ? co.on : !!st.on, auto: co, lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, requests: [...slot.requests.values()] } : null,
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
-        tickets: Object.values(st.tickets).map((t) => ({ ...t, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), hold: holdSaid(project, t), ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
+        tickets: Object.values(st.tickets).map((t) => ({ ...t, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), hold: holdSaid(project, t, knownOnce), ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
     auto: (pid) => autoOf(projects.get(pid)),
     setOn(pid, on) { update(pid, (st) => { st.on = !!on; }); if (on) tick(); return { ok: true }; },
