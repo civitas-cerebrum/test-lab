@@ -5,7 +5,8 @@
 'use strict';
 const fs = require('node:fs'); const path = require('node:path');
 
-const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+// (native: Windows' short names, such as RUNNER~1, are the long ones for git)
+const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
 function checkoutRoot(dir) {
   for (let at = real(dir); ; at = path.dirname(at)) {
     const git = path.join(at, '.git'); let st = null; try { st = fs.statSync(git); } catch { /* one up */ }

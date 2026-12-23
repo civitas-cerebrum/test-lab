@@ -18,8 +18,8 @@ const TOOL = /(generated (with|by)|co-authored-by|\bclaude\b|chatgpt|\bas an ai\
 // made since the run began. The others are named apart, to say why they do not count.
 const evidenceOf = (j) => [...(Array.isArray(j?.evidence) ? j.evidence : [j?.evidence]), ...(noFilm(j ?? {}) ? [] : Array.isArray(j?.video) ? j.video : [j?.video])].map((e) => (typeof e === 'string' ? e : e?.path)).filter((e) => typeof e === 'string' && e);
 function recordsOf({ repo, key }, since = null) {
-  const own = []; const foreign = []; const at = (() => { try { return fs.realpathSync(repo); } catch { return path.resolve(repo); } })();
-  const ours = (f) => { try { const r = fs.realpathSync(path.resolve(repo, f)); return r.startsWith(at + path.sep) && (since == null || Number.isNaN(Date.parse(since)) || fs.statSync(r).mtimeMs >= Date.parse(since) - 2000); } catch { return false; } };
+  const own = []; const foreign = []; const at = (() => { try { return fs.realpathSync.native(repo); } catch { return path.resolve(repo); } })();
+  const ours = (f) => { try { const r = fs.realpathSync.native(path.resolve(repo, f)); return r.startsWith(at + path.sep) && (since == null || Number.isNaN(Date.parse(since)) || fs.statSync(r).mtimeMs >= Date.parse(since) - 2000); } catch { return false; } };
   recordRoots(repo).forEach((root, i) => { for (const r of readDefects([root]).values()) if (r.ticketKey === key && !r.audit) (i === 0 || evidenceOf(readJson(r.file)).some(ours) ? own : foreign).push(r); });
   const newest = new Map(); for (const r of own) { const was = newest.get(r.id); if (!was || (r.recordedAt ?? '') > (was.recordedAt ?? '')) newest.set(r.id, r); }
   return { own: [...newest.values()], foreign };
