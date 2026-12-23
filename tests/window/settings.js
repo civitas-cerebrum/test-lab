@@ -18,7 +18,7 @@ module.exports = (win, app) => {
           wraps: [...s.querySelectorAll('.kvrow > :first-child')].filter((l) => l.offsetParent && l.getBoundingClientRect().height > parseFloat(getComputedStyle(l).lineHeight) * 1.5).map((l) => l.textContent) }); })()`));
       log('1 Settings page:', JSON.stringify({ ...page, text: undefined })); await shot('1-settings');
       check(page.left === 0 && page.width >= 1000 && page.under >= -1 && page.title === 'Settings', `Settings is not a page under the header: ${JSON.stringify({ ...page, text: undefined })}`);
-      check(JSON.stringify(page.groups) === JSON.stringify(['Jira', 'Project', 'Permissions', 'Notifications', 'Coordinator', 'App']), `Settings sections: ${page.groups}`);
+      check(JSON.stringify(page.groups) === JSON.stringify(['Permissions', 'Jira', 'Project', 'Notifications', 'Coordinator', 'App']), `Settings sections: ${page.groups}`);
       check(!/run onboarding|tabs on (its|the) board|This machine/.test(page.text) && page.setupEntries === 1, `old Settings text, or more than one setup entry: ${page.setupEntries} ${page.text.match(/run onboarding|tabs on (its|the) board|This machine/)?.[0]}`);
       check(!page.wraps.length, `labels wrap: ${page.wraps}`);
       // 2 Jira: the site and account, the pickup query in place (no "edit" first), saved filters and "+ filter"
