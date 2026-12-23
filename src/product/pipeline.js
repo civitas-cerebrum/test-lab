@@ -208,6 +208,7 @@ const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } 
 const realish = (p) => { let at = path.resolve(p); const rest = []; for (;;) { const r = real(at); if (r) return path.join(r, ...rest); const up = path.dirname(at); if (up === at) return path.resolve(p); rest.unshift(path.basename(at)); at = up; } };
 // What a write done without approval says about itself, on the ticket's record.
 const ALONE = { defects: 'filed without approval: bug permission is on', comment: 'posted without approval: comment permission is on', move: 'moved without approval: move permission is on', pr: 'posted without approval: pull-request permission is on', evidence: 'attached without approval: comment permission is on', bugEvidence: 'attached without approval: bug permission is on' };
+const CLOSED_FIRST = 'Test Lab was closed before it was sent';
 const MAYBE = 'It may have arrived all the same: look there before it is sent again.';
 const PR_MAYBE = 'It may have arrived, so it is not sent again: look at the pull request.'; // nothing looks it up on GitHub
 const saidError = (err, maybe = MAYBE) => (err.unsure ? `${err.message}. ${maybe}` : err.message);
@@ -423,6 +424,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       if (v.verdict === 'fail' && !bugs.length && stage.purpose !== 'confirm') unsure.push('it reports a failure, but the run lists no bug');
       t.draft.doubts = { comment: [...unsure, textDoubt(text, attachments, refused)].filter(Boolean).map((x) => hideSecrets(x, known)), pr: [...unsure, textDoubt(prDraft?.text, attachments, refused), prDraft && LOCAL_PATH.test(prDraft.text) ? 'it has a local file path, which nobody else can open' : null, prDraft && !pr.comments.disclose && TOOL.test(prDraft.text) ? 'it mentions a tool or AI; the team did not ask for that' : null].filter(Boolean).map((x) => hideSecrets(x, known)) };
       markSecrets(project, t.draft, known); t.draft.sha = draftSha(t.draft);
+      t.draft.due = true; // not looked at yet for what may go by itself: still there at the next start, Test Lab was closed first
       t.state = 'awaiting-approval'; t.error = null;
     });
     live.delete(pid);
@@ -431,8 +433,12 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       // what the person allowed goes out now, once, from the draft just made; the rest waits in the approval box
       const sha = t.draft.sha;
       inLine(`${pid}:${key}`, async () => {
-        if (!closed) await checkPull(pid, key); const x = load(pid).tickets[key]; if (x?.state !== 'awaiting-approval' || x.draft?.sha !== sha) return; // edited, posted or started again meanwhile
-        if (!x.draft.warnings.length && aloneNow(pid, x.draft).length) await sendAlone(pid, key); else tellWaiting(pid, key);
+        if (!closed) await checkPull(pid, key);
+        const x = load(pid).tickets[key]; const same = x?.state === 'awaiting-approval' && x.draft?.sha === sha; // not edited, posted or started again meanwhile
+        const go = same && !x.draft.warnings.length && aloneNow(pid, x.draft).length > 0;
+        if (go && closed) return; // it stays due, and the next start says why it waits
+        if (go) await sendAlone(pid, key); else if (same) tellWaiting(pid, key);
+        if (!closed || !go) update(pid, (st) => { const d = st.tickets[key]?.draft; if (d?.runId === runId) delete d.due; });
       });
     } else if (t?.state === 'failed') notify({ kind: 'unfinished', id: `${pid}:${key}:${runId}`, target: { screen: 'ticket', pid, key }, title: `${key}: the run did not finish`, body: t?.error ?? '' });
     setTimeout(() => tick(), 500);
@@ -534,17 +540,19 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // One defect to Jira: the issue, its link to the ticket and its own evidence. The writes are recorded; false when Jira
   // refused the issue. doing(w): what is about to be sent, kept on disk before it is.
   async function fileOne(jira, project, key, x, writes, doing = () => {}, auto = false) {
+    const late = () => auto && closed; const unsent = { ok: false, retry: true, error: CLOSED_FIRST }; // Test Lab is closing: what has not started yet is left for Retry posting
     // what it was (who proposed it, the run's defect it is, its severity) stays with the filed write
     const by = { ...(x.by ? { by: x.by } : {}), ...(x.defect ? { defect: x.defect } : {}), ...(x.severity ? { severity: x.severity } : {}) };
     try {
       doing({ kind: 'defect', title: x.summary });
       const made = await jira.createIssue({ project: project.jira.projectKey, type: x.type, summary: x.summary, markdown: x.body, parent: x.parent, labels: x.labels ?? [] });
       writes.push({ kind: 'defect', ok: true, key: made.key, url: made.url, title: x.summary, ...by, ...(auto ? { auto: ALONE.defects } : {}) });
-      const l = { kind: 'link', key: made.key, title: x.summary, type: x.link }; const tried = now(); doing(x.link && made.key ? l : null);
-      if (x.link && made.key) await jira.link(x.link, made.key, key).catch((err) => writes.push({ ...l, ok: false, retry: true, ...(err.unsure ? { unsure: true, tried } : {}), error: saidError(err) }));
+      const l = { kind: 'link', key: made.key, title: x.summary, type: x.link }; const tried = now(); doing(x.link && made.key && !late() ? l : null);
+      if (x.link && made.key && late()) writes.push({ ...l, ...unsent });
+      else if (x.link && made.key) await jira.link(x.link, made.key, key).catch((err) => writes.push({ ...l, ok: false, retry: true, ...(err.unsure ? { unsure: true, tried } : {}), error: saidError(err) }));
       // a proposed bug carries its own evidence: it goes on the new issue, not on the ticket
       for (const a of made.key ? x.attachments ?? [] : []) {
-        const w = { kind: 'attachment', key: made.key, name: a.name, path: a.path, ...(auto ? { auto: ALONE.bugEvidence } : {}) }; const tried = now(); doing({ ...w });
+        const w = { kind: 'attachment', key: made.key, name: a.name, path: a.path, ...(auto ? { auto: ALONE.bugEvidence } : {}) }; if (late()) { writes.push({ ...w, ...unsent }); continue; } const tried = now(); doing({ ...w });
         try { await attachChecked(jira, project, made.key, a.path); writes.push({ ...w, ok: true }); } catch (err) { writes.push({ ...w, ok: false, retry: true, ...(err.unsure ? { unsure: true, tried } : {}), error: saidError(err) }); }
       }
       doing(null);
@@ -609,6 +617,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   function cutOff(x, why) {
     const s = x.sending; delete x.sending; const d = x.draft;
     if (!d) { x.state = 'failed'; x.error = why; return; }
+    delete d.due; for (const y of d.defects ?? []) delete y.due; // this says why the rest waits
     if (s) {
       const writes = s.writes ?? []; const was = s.doing;
       if (was?.kind === 'attachment' && was.key) writes.push({ ...was, ok: false, retry: true, unsure: true, tried: was.at, error: `${why} ${MAYBE}` });
@@ -802,12 +811,13 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     let r;
     try { r = await post(pid, key, load(pid).tickets[key]?.draft?.sha, { auto: true, only }); } catch (err) { r = { ok: false, error: String(err?.message ?? err) }; update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval') x.error = `Not sent on its own: ${r.error}`; }); }
     tellAlone(pid, key, r.writes ?? []);
-    if (!r.told) tellWaiting(pid, key);
+    if (!r.told && !closed) tellWaiting(pid, key); // closing: the next start tells
     return r;
   }
 
   // auto: without the person, only the parts aloneNow gives, asked again before every write (a switch turned off holds
-  // whatever has not gone). Otherwise the person approved exactly this draft and all of it goes.
+  // whatever has not gone, and so does closing Test Lab: a write under way may end, the next one does not start).
+  // Otherwise the person approved exactly this draft and all of it goes.
   async function post(pid, key, approvedSha, { auto = false, only = null } = {}) {
     const project = projects.get(pid);
     const t = load(pid).tickets[key];
@@ -840,7 +850,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const pr = project.practices; const stage = stageOf(project, d.stage ?? t.stage ?? 'main');
     const writes = []; let url = null;
     const doing = (w) => update(pid, (st) => { const s = st.tickets[key]?.sending; if (s) { s.writes = writes; s.doing = w ? { ...w, at: now() } : null; } });
-    const goes = (part) => !auto || aloneNow(pid, d, { only, sent: writes }).includes(part);
+    const goes = (part) => !auto || (!closed && aloneNow(pid, d, { only, sent: writes }).includes(part));
     const mark = (part) => (auto ? { auto: ALONE[part] } : {});
     const giveBack = (error) => { update(pid, (st) => { const x = st.tickets[key]; delete x.sending; x.state = 'awaiting-approval'; x.error = error; }); postFailed(pid, key, error); return { ok: false, told: true, error }; };
     // the team's never-touch rules hold at the moment of posting, not only when the ticket was picked up
@@ -849,14 +859,16 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (pr.moves.never.includes(now_.status)) return giveBack(`Not posted: ${key} is now in "${now_.status}", which the team said Test Lab never touches.`);
     if (pr.moves.skipLabel && (now_.labels ?? []).includes(pr.moves.skipLabel)) return giveBack(`Not posted: ${key} has the label "${pr.moves.skipLabel}".`);
     // one write that an earlier try may have done already is looked for first: found, it counts as sent
-    const once = async (w, tried, send) => { if (tried && await lookedFor(jira, key, { ...w, tried })) return { url: `${jira.base ?? ''}/browse/${key}`, found: true }; doing({ ...w, others: undefined }); return send(); };
+    const once = async (w, tried, send) => { if (tried && await lookedFor(jira, key, { ...w, tried })) return { url: `${jira.base ?? ''}/browse/${key}`, found: true }; if (auto && closed) throw new Error(CLOSED_FIRST); doing({ ...w, others: undefined }); return send(); };
     // the bugs first, then the one comment, which names the new bugs' keys (it is never edited afterwards)
     const known = auto ? knownIn(project) : []; // sent without a person: what goes is looked at once more, files as they are now
     const unfiled = []; // proposed bugs Jira refused: they stay in the queue for another try
     for (const x of d.defects ?? []) {
       if (auto) {
+        if (closed) break;
         if (!bugMayGo(projects.get(pid), d, x, only)) continue;
         const why = await duplicateDoubt(jira, { project: project.jira.projectKey, key, title: x.summary, record: recordOf({ repo: project.repo, key }, defectNo(x.defect)), not: [...writes, ...(d.filed ?? [])].map((w) => w.key).filter(Boolean) });
+        if (closed) break; // before what the search said is used: it may have been cut off
         if (why) { x.hold = why; continue; }
         if (markBug(x, known)) continue;
         if (!bugMayGo(projects.get(pid), d, x, only)) continue; // turned off while Jira was searched
@@ -954,6 +966,18 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     for (const t of cut) notify({ kind: 'approval', id: `${p.id}:${t.key}:${t.draft.sha}:cut`, target: { screen: 'ticket', pid: p.id, key: t.key }, title: `${t.key}: posting was cut off, the rest waits for you`, body: t.error });
   }
 
+  // A draft or a proposed bug that Test Lab was closed on before it could go by itself: it waits, and says so once.
+  for (const p of projects.all().projects) {
+    const late = (t) => t.state === 'awaiting-approval' && t.draft && (t.draft.due || t.draft.defects?.some((y) => y.due)); const told = [];
+    if (Object.values(load(p.id).tickets).some(late)) update(p.id, (st) => { for (const t of Object.values(st.tickets).filter(late)) {
+      const d = t.draft; const some = d.done?.length || d.filed?.length; told.push(t.key);
+      if (d.due && !d.warnings?.length && aloneNow(p.id, d).length) (d.changed ??= []).push(some ? 'Test Lab was closed while this was going out by itself. What had gone out is listed as done; the rest waits for you.' : 'Test Lab was closed before this could go out by itself, so nothing was sent. It waits for you.');
+      for (const y of d.defects ?? []) { if (y.due && bugMayGo(projects.get(p.id), d, y, y.summary)) y.hold = 'Test Lab was closed before it could be filed by itself.'; delete y.due; }
+      delete d.due;
+    } });
+    for (const key of told) tellWaiting(p.id, key);
+  }
+
   const timer = setInterval(tick, 30_000);
 
   // A change to a waiting draft: the warnings and the fingerprint follow it, so an earlier approval no longer fits.
@@ -963,6 +987,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const t = st.tickets[key];
       if (!t?.draft || t.state !== 'awaiting-approval' || !project) return;
       if (fn(t.draft) === false) return;
+      delete t.draft.due; // the person has it in hand: it goes when they post it
       t.draft.warnings = t.draft.text ? commentWarnings(t.draft.text, project.practices, t.draft.verdict) : [];
       markSecrets(project, t.draft); t.draft.sha = draftSha(t.draft); out = t.draft.sha;
     });
@@ -978,13 +1003,16 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const r = queueBug(pid, key, input, madeAt);
       if (!r.ok || r.already) return r;
       const fresh = !madeAt || Date.parse(madeAt) >= startedAt; let d = load(pid).tickets[key]?.draft;
-      if (fresh && d?.defects?.some((y) => y.summary === r.summary && bugMayGo(projects.get(pid), d, y, r.summary))) { await checkPull(pid, key); d = load(pid).tickets[key]?.draft; }
+      // due: as for a run's draft, kept on disk until it was filed or found to wait, so closing Test Lab in between is told
+      const due = (on) => update(pid, (st) => { const y = st.tickets[key]?.draft?.defects?.find((q) => q.summary === r.summary); if (y && on) y.due = true; else if (y) delete y.due; });
+      const late = { ...r, note: 'Not filed on its own, because Test Lab is closing; it waits for the owner in Test Lab.' };
+      if (fresh && d?.defects?.some((y) => y.summary === r.summary && bugMayGo(projects.get(pid), d, y, r.summary))) { due(true); if (!closed) await checkPull(pid, key); if (closed) return late; d = load(pid).tickets[key]?.draft; }
       if (fresh && d && aloneNow(pid, d, { only: r.summary }).length) {
-        const s = await sendAlone(pid, key, { only: r.summary }); const w = (s.writes ?? []).find((x) => x.kind === 'defect' && x.ok);
+        const s = await sendAlone(pid, key, { only: r.summary }); if (closed && !s.writes?.length) return late; due(false); const w = (s.writes ?? []).find((x) => x.kind === 'defect' && x.ok);
         if (w) return { ...r, alone: true, filed: w.key, url: w.url ?? null, note: `Filed as ${w.key}, ${ALONE.defects.replace(/^filed /, '')}.${(s.writes ?? []).some((x) => !x.ok) ? ` ${failNote(s.writes)}` : ''}`, waiting: load(pid).tickets[key]?.state === 'awaiting-approval' ? load(pid).tickets[key].draft?.defects?.length ?? 0 : 0 };
         return { ...r, note: `Not filed on its own (${s.note ?? s.error ?? (load(pid).tickets[key]?.draft?.defects ?? []).find((y) => y.summary === r.summary)?.hold?.replace(/\.$/, '') ?? 'the permission was turned off'}); it waits for the owner in Test Lab.` };
       }
-      const x = d?.defects?.find((y) => y.summary === r.summary); const hold = x?.hold ?? d?.pull?.hold;
+      due(false); const x = d?.defects?.find((y) => y.summary === r.summary); const hold = x?.hold ?? d?.pull?.hold;
       notify({ kind: 'approval', id: `${pid}:${key}:bug:${r.summary}`, target: { screen: 'ticket', pid, key }, title: `${key}: a bug waits for your approval`, body: hold && mayAlone(projects.get(pid), 'defects', x?.at) ? `"${r.summary}" waits for you: ${hold}` : r.summary });
       return { ...r, note: `It waits for the owner's approval in Test Lab.${hold ? ` ${hold}` : ''}` };
     });

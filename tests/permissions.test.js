@@ -549,5 +549,51 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
     tidy(); if (bad.length) throw new Error(`P9: ${bad.length} failed: ${bad.join(' | ')}`);
     console.log('P9 waits with its reason, told, the other bug filed: no confirmation of this run with verdict bug; evidence refused or gone; a possible duplicate, or no search. A comment that cites missing evidence waits too');
   }
+
+  // P10 Test Lab is closed while something goes by itself: a write under way may end, no other starts, and the next start
+  // says why the rest waits. Each check closes it at an exact point (in a save, a lookup or Jira's answer), never by time.
+  {
+    const ALL6 = ['issue', 'issue', 'comment', 'attachment', 'move', 'pr-comment']; const LINKED = ['issue', 'link', 'issue', 'link', 'comment', 'attachment', 'move', 'pr-comment'];
+    const drained = (pipe, L) => pipe.post(L.pid, KEY, 'none'); // takes its turn in the ticket's line: what was in hand has ended
+    const NOTHING = /closed before this could go out by itself, so nothing was sent/; const REST = /closed while this was going out by itself.*the rest waits for you/;
+    // at(close, L): what closes it, as options of the pipeline; sent: what had gone; said: what the next start says
+    const closing = async (name, at, sent, said, { o = {}, all = ALL6, retry = 0 } = {}) => {
+      tidy(); const L = lab(ALL, { fail: true, ...o }); L.pipe.close(); let shut = false; let pipe; const close = () => { if (!shut) { shut = true; pipe.close(); } };
+      const client2 = { ...client }; const more = at(close, L, client2, () => pipe) ?? {}; pipe = L.open(undefined, { jiraFor: () => client2, ...more }); const n = jira.writes.length;
+      jira.issues[KEY].fields.status.name = 'Ready for QA'; pipe.requeue(L.pid, KEY); await pipe.poll(L.pid); assert((await pipe.run(L.pid, KEY)).ok);
+      await until(() => { for (const q of pipe.status(L.pid).active?.requests ?? []) pipe.answer(L.pid, q.id, { x: 'staging' }); return shut; }, `${name}: the close`); await drained(pipe, L); jira.during(null);
+      assert.deepEqual(kinds(since(n)), sent, `${name}: nothing starts after the close`); const k = L.notes.length;
+      const next = L.open(); await drained(next, L); const t = tk(L, next); assert.equal(t.state, 'awaiting-approval', name); assert.match(t.hold.join(' '), said, name); assert.equal(since(n).length, sent.length, `${name}: the next start sends nothing`);
+      assert.equal(L.notes.slice(k).filter((x) => x.kind === 'approval' && said.test(x.body)).length, 1, `${name}: told, once`); next.close(); const m = L.notes.length; const third = L.open(); assert.equal(L.notes.length, m, `${name}: not at every start`);
+      assert((await third.post(L.pid, KEY, tk(L, third).draft.sha)).ok, name); if (retry) { const r = await third.retryPost(L.pid, KEY); assert.equal(r.sent, retry, `${name}: ${JSON.stringify(r)}`); }
+      assert.deepEqual(kinds(since(n)).sort(), [...all].sort(), `${name}: approved, the rest goes, nothing twice`); assert.equal(tk(L, third).state, 'posted'); third.close();
+    };
+    const waiting = (pipe, L) => tk(L, pipe)?.state === 'awaiting-approval';
+    await closing('as the draft appears', (close, L, _, p) => ({ onChange: () => { if (p() && waiting(p(), L)) close(); } }), [], NOTHING);
+    await closing('while the pull request is looked up', (close) => ({ pullState: async () => { close(); return { said: 'Looked.' }; } }), [], NOTHING);
+    await closing('while the ticket is read again', (close, L, c, p) => { c.issue = async (key) => { const r = await client.issue(key); if (p() && tk(L, p())?.state === 'posting') close(); return r; }; }, [], NOTHING);
+    await closing('while Jira is searched for a duplicate', (close, L, c) => { c.searchAll = async () => { close(); throw new Error('cut off'); }; }, [], NOTHING);
+    await closing('while the moves are read', (close, L, c) => { c.transitions = async (key) => { const r = await client.transitions(key); close(); return r; }; }, ALL6.slice(0, 4), REST);
+    for (const [kind, k] of [['issue', 1], ['comment', 3], ['attach', 4], ['transition', 5]]) await closing(`while Jira answers (${kind})`, (close) => { jira.during((w) => { if (w === kind) close(); }); }, ALL6.slice(0, k), REST);
+    const linked = { all: LINKED, o: { project: { practices: { defects: { mode: 'issue', issueType: 'Bug', linkType: 'Relates', labels: [] } } } } };
+    await closing('between a bug and its link', (close) => { jira.during((w) => { if (w === 'issue') close(); }); }, ['issue'], REST, { ...linked, retry: 1 });
+    await closing('while a bug is linked', (close) => { jira.during((w) => { if (w === 'link') close(); }); }, ['issue', 'link'], REST, linked);
+
+    // killed, not closed: the state as it was on disk at that moment says the same
+    { tidy(); const L = lab(ALL, { fail: true }); L.pipe.close(); let pipe = null; const kept = `${L.dir}/kept`; pipe = L.open(undefined, { onChange: () => { if (pipe && waiting(pipe, L) && !fs.existsSync(kept)) fs.cpSync(`${L.dir}/state`, kept, { recursive: true }); } });
+      await runs(L, pipe, { keep: true }); assert(tk(L, pipe).draft.due === undefined && !tk(L, pipe).hold.length, 'a draft that was dealt with is not due'); pipe.close(); const n = jira.writes.length; const next = L.open(kept); assert.match(tk(L, next).hold.join(' '), NOTHING); await drained(next, L); assert.equal(since(n).length, 0); next.close(); }
+    // nothing was allowed: closing it is not the reason it waits
+    { tidy(); const L = lab(NONE, { fail: true }); L.pipe.close(); let pipe = null; pipe = L.open(undefined, { onChange: () => { if (pipe && waiting(pipe, L)) pipe.close(); } }); await runs(L, pipe); const k = L.notes.length; const next = L.open(); assert.deepEqual(tk(L, next).hold, []); assert.equal(L.notes.length, k, 'it was told when it appeared'); next.close(); }
+    // a proposed bug: queued, not filed
+    for (const how of ['look', 'search', 'closed before']) { tidy(); const L = lab(ALL); await runs(L); L.pipe.close(); let pipe; let on = false; const client2 = { ...client, searchAll: async (q) => { if (on && how === 'search') pipe.close(); return client.searchAll(q); } }; pipe = L.open(undefined, { jiraFor: () => client2, pullState: async () => { if (on && how === 'look') pipe.close(); return { said: 'Looked.' }; } });
+      const s = 'Voucher field loses focus after typing'; const n = jira.writes.length; on = true; if (how === 'closed before') pipe.close(); const r = await pipe.propose(L.pid, KEY, { defect: confirmed('D81', s), summary: s, steps: ['Type a code'], actual: 'The caret jumps.' });
+      assert(r.ok && !r.alone, JSON.stringify(r)); assert.match(r.note, /Test Lab is closing/, how); assert.equal(since(n).length, 0, how); const k = L.notes.length; const next = L.open(); assert.match(tk(L, next).hold.join(' '), /closed before it could be filed by itself/, how); assert.equal(L.notes.slice(k).length, 1); assert.equal(since(n).length, 0);
+      assert((await next.post(L.pid, KEY, tk(L, next).draft.sha)).ok); assert.deepEqual(kinds(since(n)), ['issue']); next.close(); }
+    // the person's own Post, pressed just before: all of it was approved, so it goes on for as long as Test Lab lives; cut
+    // off, the rest waits and nothing goes twice
+    { tidy(); const L = lab(NONE, { fail: true }); let t = await runs(L); let n = jira.writes.length; const kept = `${L.dir}/kept`; jira.during((w) => { if (w === 'comment') { L.pipe.close(); fs.cpSync(`${L.dir}/state`, kept, { recursive: true }); } }); assert((await L.pipe.post(L.pid, KEY, t.draft.sha)).ok); jira.during(null); assert.deepEqual(kinds(since(n)), ALL6);
+      n = jira.writes.length; const cut = L.open(kept); t = tk(L, cut); assert.equal(t.state, 'awaiting-approval'); assert.match(t.error, /closed while it was posting/); assert.equal(since(n).length, 0, 'nothing goes by itself'); assert((await cut.post(L.pid, KEY, t.draft.sha)).ok); assert(!kinds(since(n)).some((k) => ['issue', 'comment'].includes(k)), `the comment is found in Jira and not sent twice: ${kinds(since(n))}`); cut.close(); }
+    tidy(); console.log('P10 closing Test Lab stops what goes by itself at the next write; the next start says why the rest waits, once, and nothing is lost or sent twice');
+  }
   jira.close(); fs.rmSync(T, { recursive: true, force: true }); console.log('all permission checks passed'); process.exit(0);
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });
