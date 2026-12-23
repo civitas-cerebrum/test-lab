@@ -2,15 +2,20 @@
 // app for good when the program in it kept printing, so CI runs this file on such a Windows too. Each real case is a
 // process of its own, timed from outside: one that freezes cannot say so itself.
 const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path'); const { spawn } = require('node:child_process');
-const { closePty, guardPty, lives } = require('../src/closepty.js'); const WIN = process.platform === 'win32';
+const { closePty, guardPty, readPty, lives } = require('../src/closepty.js'); const WIN = process.platform === 'win32';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 // a program that prints without a break and does not end when its console closes
 const KID = "for (const s of ['SIGHUP','SIGINT','SIGBREAK','SIGTERM']) try { process.on(s, () => {}); } catch {} const l = ('z'.repeat(110)+'\\r\\n').repeat(200); const go = () => { while (process.stdout.write(l)); process.stdout.once('drain', go); }; go(); setInterval(() => {}, 1000);";
 async function child() {
   const [when, quiet] = [process.argv[3], process.argv[4] === 'quiet']; const pty = require('node-pty');
   if (!WIN) for (const a of ['arm64', 'x64']) { try { fs.chmodSync(path.join(path.dirname(require.resolve('node-pty/package.json')), 'prebuilds', `darwin-${a}`, 'spawn-helper'), 0o755); } catch { /* another platform */ } }
-  const kids = [1, 2].map(() => pty.spawn(process.execPath, ['-e', quiet ? 'setInterval(() => {}, 1000)' : KID], { cols: 120, rows: 30, cwd: __dirname, env: process.env })); let n = 0; for (const k of kids) k.onData((d) => { n += d.length; });
-  if (when !== 'early') { const t = Date.now(); while (n < (quiet ? 0 : 500_000) && Date.now() - t < 15_000) await wait(50); await wait(quiet ? 300 : 1500); }
+  const kids = [1, 2].map(() => pty.spawn(process.execPath, ['-e', quiet ? 'setInterval(() => {}, 1000)' : KID], { cols: 120, rows: 30, cwd: __dirname, env: process.env })); let n = 0; if (when !== 'read') for (const k of kids) k.onData((d) => { n += d.length; });
+  if (!['early', 'read'].includes(when)) { const t = Date.now(); while (n < (quiet ? 0 : 500_000) && Date.now() - t < 15_000) await wait(50); await wait(quiet ? 300 : 1500); }
+  if (when === 'read') { // each piece takes a while, as looking up the secrets does: the clock must go on, and other work with it
+    for (const k of kids) readPty(k, (d) => { n += d.length; for (const t = Date.now(); Date.now() - t < 15;); });
+    let ticks = 0; let most = 0; let at = Date.now(); const c = setInterval(() => { ticks += 1; most = Math.max(most, Date.now() - at); at = Date.now(); }, 50); await wait(5000); clearInterval(c);
+    console.log(JSON.stringify({ took: 0, held: most, ticks, alive: 0, read: n })); for (const k of kids) try { process.kill(k.pid, 'SIGKILL'); } catch { /* gone */ } process.exit(0);
+  }
   // how long this thread was held at most: a clock that should tick every 20 ms
   let held = 0; let last = Date.now(); const clock = setInterval(() => { held = Math.max(held, Date.now() - last); last = Date.now(); }, 20); const t0 = Date.now();
   await Promise.all(kids.map((k) => closePty(k))); const took = Date.now() - t0; const left = kids.filter((k) => lives(k.pid)).length; await wait(300); clearInterval(clock);
@@ -36,6 +41,12 @@ if (process.argv[2] === 'child') child().catch((e) => { console.error(e); proces
     const pty = require('node-pty'); const loose = []; const hear = (e) => loose.push(e.message); process.on('uncaughtException', hear);
     for (let i = 0; i < (WIN ? 40 : 5); i += 1) await Promise.all([1, 2].map(() => new Promise((done) => { const k = guardPty(pty.spawn(process.execPath, ['-e', 'process.stdout.write("x")'], { cols: 80, rows: 30, cwd: __dirname, env: process.env })); try { k.resize(90, 30); } catch { /* the app catches this one */ } k.onExit(() => setTimeout(done, 50)); setTimeout(done, 5000).unref(); })));
     process.off('uncaughtException', hear); assert.deepEqual(loose, [], 'errors nobody caught'); console.log('p3 a program that ends while a new size waits for its first output, and a broken pipe: no error that nobody catches');
+  }
+  { // what a terminal prints is handed over in turns: held while a piece is worked on, the last piece before the end, and let go of it runs on
+    const { EventEmitter } = require('node:events'); const e = new EventEmitter(); const seen = []; const on = (name) => (f) => { e.on(name, f); return { dispose: () => e.off(name, f) }; };
+    const make = () => ({ onData: on('data'), onExit: on('exit'), pause: () => seen.push('hold'), resume: () => seen.push('on') }); const sub = readPty(make(), (d) => seen.push(d)); e.emit('data', 'a'); e.emit('data', 'b'); assert.deepEqual(seen.splice(0), ['hold'], 'a piece is worked on in the turn it came in'); await wait(30); assert.deepEqual(seen.splice(0), ['ab', 'on']);
+    e.on('exit', () => seen.push('end')); e.emit('data', 'the last line'); e.emit('exit'); assert.deepEqual(seen.splice(0), ['hold', 'the last line', 'on', 'end']); e.emit('data', 'c'); sub.dispose(); e.emit('data', 'd'); await wait(30); assert.deepEqual(seen.splice(0), ['hold', 'on'], 'let go of: nothing more is shown, and the program is not left held');
+    const r = await run('read', 'loud'); assert(!r.frozen && r.code === 0 && r.held < 1000 && r.ticks > 20 && r.read > 100_000, `reading two terminals that print without a break: ${JSON.stringify(r)}`); console.log('p4 two terminals that print without a break leave the app its turns:', JSON.stringify(r));
   }
   for (const [when, how] of [...Array(Number(process.env.TEST_LAB_ROUNDS) || 2).fill([['late', 'loud'], ['early', 'loud']]).flat(), ['late', 'quiet'], ['early', 'quiet']]) { const r = await run(when, how); assert(!r.frozen && r.code === 0 && r.held < 1500 && r.took < 6000 && !r.alive, `letting go of two terminals (${when}, ${how}): ${JSON.stringify(r)}`); console.log(`p2 two terminals let go of (${when}, ${how}):`, JSON.stringify(r)); }
   console.log(`all terminal checks passed (${require('node:os').release()})`); process.exit(0);

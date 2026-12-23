@@ -95,7 +95,7 @@ const sessionTerms = new Map(); // key -> { pty, job }
 // process), then the process. What is typed or pasted goes in small pieces, each after the one before: a large paste
 // written in one piece is dropped by the pty.
 function dropPty(t) { if (!t) return; t.queue = ''; clearTimeout(t.pump); for (const s of t.subs ?? []) { try { s.dispose(); } catch { /* gone */ } } t.subs = []; const c = closePty(t.pty); closing.add(c); c.finally(() => closing.delete(c)); }
-const closing = new Set(); const { closePty, guardPty, lives } = require('./closepty'); // terminals on their way out (on Windows that takes a moment, and never this thread)
+const closing = new Set(); const { closePty, guardPty, readPty, lives } = require('./closepty'); // terminals on their way out (on Windows that takes a moment, and never this thread)
 const PASTE_PIECE = 2048; const PASTE_MAX = 4e6;
 // A Windows console takes everything written to it at once, but hands it to the program key by key, some ten thousand
 // characters a second; what it has not handed over yet is lost when the terminal is let go. So there a paste is written
@@ -167,7 +167,7 @@ async function openSession(sender, key, { cols = 100, rows = 30 } = {}) {
   catch (err) { return { ok: false, error: `The terminal could not start: ${String(err.message ?? err).slice(0, 200)}` }; }
   const mine = { pty, job: s.job, tail: '', subs: [] };
   sessionTerms.set(key, mine);
-  mine.subs.push(pty.onData(streamMask(s.mask, s.tail, (out) => { mine.tail = (mine.tail + out).slice(-2000); if (sessionTerms.get(key) === mine && !sender.isDestroyed()) sender.send('session-data', { key, data: out }); })));
+  mine.subs.push(readPty(pty, streamMask(s.mask, s.tail, (out) => { mine.tail = (mine.tail + out).slice(-2000); if (sessionTerms.get(key) === mine && !sender.isDestroyed()) sender.send('session-data', { key, data: out }); })));
   mine.subs.push(pty.onExit((x) => { if (sessionTerms.get(key) === mine) { sessionTerms.delete(key); clearTimeout(mine.pump); if (!sender.isDestroyed()) sender.send('session-exit', key, { code: x?.exitCode ?? null, last: lastLine(mine.tail) }); } }));
   setTimeout(() => sayCutPaste(key, sayTo(sender, 'session-note', key)), 300);
   return { ok: true, secrets: !!s.secrets };
@@ -188,7 +188,7 @@ async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   term = mine;
   // the coordinator's terminal is masked like a tester's, with every project's secrets (it serves them all)
   const P = product?.pipeline;
-  mine.subs.push(pty.onData(streamMask((x) => (P ? P.maskAny(x) : x), P ? P.secretTail() : () => 0, (out) => { if (term === mine && !sender.isDestroyed()) sender.send('console-data', out); })));
+  mine.subs.push(readPty(pty, streamMask((x) => (P ? P.maskAny(x) : x), P ? P.secretTail() : () => 0, (out) => { if (term === mine && !sender.isDestroyed()) sender.send('console-data', out); })));
   mine.subs.push(pty.onExit(() => { if (term === mine) { term = null; clearTimeout(mine.pump); if (!sender.isDestroyed()) sender.send('console-exit'); } }));
   setTimeout(() => sayCutPaste('console', sayTo(sender, 'console-note')), 300);
   return { ok: true, job: co.job, name: co.name, secrets: !!P?.hasSecrets() };

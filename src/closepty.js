@@ -59,4 +59,19 @@ function guardPty(pty) {
   if (typeof agent?.resize === 'function') { const resize = agent.resize; agent.resize = function (...a) { try { return resize.apply(this, a); } catch { /* it has ended */ } }; }
   return pty;
 }
-module.exports = { closePty, guardPty, lives };
+
+// What a terminal prints, in turns. On Windows a pipe that always has more is read on and on before the app gets to
+// anything else, and each piece costs time (secrets are looked up and masked): a session that printed faster than that
+// left no moment for the window, a click or the quit. So the terminal is held while a piece is worked on, everything
+// else gets its turn, and then it goes on. Holding it is safe: the program waits with printing. What came last is
+// handed over before the end is told, so this comes before any onExit of the caller's.
+const MUCH = 16384; const BREATH_MS = 8; // a big piece is followed by a short pause, also for the window that draws it
+function readPty(pty, take) {
+  let got = ''; let timer = null; let held = false; let off = false;
+  const hold = (yes) => { if (held === yes) return; held = yes; try { if (yes) pty.pause(); else pty.resume(); } catch { /* gone */ } };
+  const pass = () => { clearTimeout(timer); timer = null; const x = got; got = ''; try { if (x && !off) take(x); } finally { hold(false); } };
+  const data = pty.onData((d) => { if (off) return; got += d; if (!timer) { hold(true); timer = setTimeout(pass, got.length < MUCH ? 0 : BREATH_MS); } });
+  const exit = pty.onExit(pass);
+  return { dispose() { off = true; pass(); data.dispose(); exit.dispose(); } };
+}
+module.exports = { closePty, guardPty, readPty, lives };
