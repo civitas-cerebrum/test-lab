@@ -8,7 +8,7 @@ const SUPERVISION = [['auto', 'Ask me only about commands it is unsure of'], ['s
 const RUN_LIMITS = [[5, '$5'], [15, '$15'], [30, '$30'], [60, '$60'], [0, 'No limit']];
 const NEW_LIMIT = 15; // a new project starts with a real limit; an existing one keeps what it has
 const HINT = {
-  limit: (v) => `${Number(v) > 0 ? 'A run stops when its estimated cost reaches this.' : 'A run goes on until the work is done (on an API key it still stops at $100).'} On a Claude plan the cost is an estimate of usage, not a charge. Every run also stops after 3 hours of work; ▶ continues it.`,
+  limit: (v) => `${Number(v) > 0 ? 'A run stops when its cost reaches this; each start and each ▶ continue gets the amount again.' : 'A run goes on until the work is done (on an API key it still stops at $100).'} The cost is an estimate, watched while Test Lab is open; on a Claude plan it is usage, not a charge. Every run also stops after 3 hours of work; ▶ continues it.`,
   supervision: (v) => `${v === 'supervised' ? 'Every command, and every change outside the project folder, waits for you.' : v === 'autonomous' ? 'Commands, file changes and the testing tools go ahead without a question; anything outside those still asks.' : 'Reading files and running tests go ahead; anything it is unsure of waits for you.'} In every mode Test Lab refuses pushes, pull requests and publishing.`,
   // the file named a model this Test Lab does not know (written by hand, or by another version): said, never used silently
   unknownModel: (was, now) => `The project file names the model "${esc(was)}", which this Test Lab does not know. Runs use ${esc(RUN_MODELS.find(([id]) => id === now)?.[1] ?? now)} instead, and the next change saved here writes that to the file.`,
