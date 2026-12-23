@@ -28,6 +28,7 @@
   "main": "src/main.js",
   "license": "UNLICENSED",
   "scripts": {
+    "test:hooks": "node --test .claude/hooks/release-guard.test.mjs",
     "start": "electron .",
     "index": "node src/indexer.js --summary",
     "pack": "electron-builder --dir",
