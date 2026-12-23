@@ -109,12 +109,13 @@ function outside(file, roots, cwd) {
 // What an unattended run reads outside its folders without a question, because it is its own or a program's public files.
 // Asking would stop it until somebody looks, for a screenshot its own test has just made. made, as Test Lab wrote it when
 // the session started (never taken from the session's environment, which the project can set):
-//   since, temp   the system's temp folders, and when the session began: what was made there since, by this user
+//   since, temp   the system's temp folders, and when the session began: what was made or written there since, by this user
 //   session       where Claude Code keeps the sessions of this folder: only the folder of this one (its saved tool output)
-//   libraries     node_modules folders above the project and around Achilles: installed packages
+//   libraries     node_modules folders above the project and around Achilles: installed packages; and the copy of Achilles
+//                 that Claude Code keeps when the person installed it too (its experts find that one when they search)
 //   browsers      Playwright's browsers; not what else is kept beside them (a browser profile has sign-ins in it)
 // Every path is judged where it really is, so a link that leads out of these is a question like before.
-const BROWSER = /^(chromium|chromium_headless_shell|chromium-tip-of-tree|chromium_tip_of_tree_headless_shell|firefox|firefox-beta|webkit|ffmpeg|winldd|android)-\d+$/i;
+const BROWSER = /^(chromium|firefox|webkit|ffmpeg|winldd|android)[a-z0-9_.]*-\d+$/i; // (chromium_headless_shell-1260, webkit_mac14_special-2370)
 const SESSION = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 function its(file, made, { cwd, tool = 'Read', sessionId = null, protect = null, uid = process.getuid?.() ?? null } = {}) {
   if (!made || own(file, protect, cwd)) return false;
@@ -122,30 +123,33 @@ function its(file, made, { cwd, tool = 'Read', sessionId = null, protect = null,
   const under = (root) => { const r = real(root); const at = r.endsWith(path.sep) ? r : r + path.sep; return fold(f).startsWith(fold(at)) ? f.slice(at.length).split(path.sep) : null; };
   const id = SESSION.test(String(sessionId ?? '')) ? fold(sessionId) : null;
   if (made.session && id && fold(under(made.session)?.[0] ?? '') === id) return true;
-  if ((made.libraries ?? []).some((d) => path.basename(real(d)) === 'node_modules' && (under(d) || fold(real(d)) === fold(f)))) return true;
+  if ((made.libraries ?? []).some((d) => path.basename(real(d)) === path.basename(d) && (under(d) || fold(real(d)) === fold(f)))) return true;
   if (made.browsers && (BROWSER.test(under(made.browsers)?.[0] ?? '') || (tool === 'Glob' && fold(real(made.browsers)) === fold(f)))) return true;
+  if (process.platform === 'win32' && /^[\\/]tmp([\\/]|$)/.test(String(file)) && !fs.existsSync(f)) return true; // (Git Bash's /tmp is another folder than the one a file tool finds under that name: not there, so Claude Code says so)
   return Number.isFinite(made.since) && (made.temp ?? []).some((dir) => {
     const parts = under(dir); if (!parts) return false;
     const mine = (st) => uid == null || st.uid === uid; // (Windows names no owner here; its temp folder is the user's own)
     // Claude Code's own temp folder holds every session's output: this session's only
     if (/^claude(-\d+)?$/i.test(parts[0]) && (!id || fold(parts[2] ?? '') !== id)) return false;
-    let at = real(dir); let since = /^claude(-\d+)?$/i.test(parts[0]); let st = null;
+    let at = real(dir); let since = false; let st = null;
     for (const name of parts) {
       at = path.join(at, name);
       try { st = fs.lstatSync(at); } catch (err) { return err.code === 'ENOENT'; } // nothing there: nothing to read, and Claude Code says so
       if (st.isSymbolicLink()) return false; // (it leads nowhere now)
-      if (st.birthtimeMs >= made.since && mine(st)) since = true;
+      if ((st.birthtimeMs >= made.since || (st.isFile() && st.mtimeMs >= made.since)) && mine(st)) since = true; // (written anew over an earlier run's file of that name: it keeps the date it was first made)
     }
     return since && mine(st) && !(st.isFile() && st.nlink > 1 && st.birthtimeMs < made.since); // (a second name of an older file is a link too)
   });
 }
 
+// Git Bash on Windows writes C:\work as /c/work; a path a run took from a command may look like that.
+const native = (p, platform = process.platform) => (platform === 'win32' && typeof p === 'string' ? p.replace(/^[\\/]([A-Za-z])(?=[\\/]|$)/, (_m, d) => `${d.toUpperCase()}:`).replace(/^[A-Z]:$/, '$&\\') : p);
 // The places a Read, Glob or Grep looks in. A Glob can name its folder in the pattern itself.
 function placesOf(tool, t) {
-  const at = String(t.file_path ?? t.path ?? '') || null; const home = (p) => (p && /^~(?=[\\/]|$)/.test(p) ? path.join(require('node:os').homedir(), p.slice(1)) : p); // (Claude Code reads ~ as the home folder)
+  const at = native(String(t.file_path ?? t.path ?? '')) || null; const home = (p) => (p && /^~(?=[\\/]|$)/.test(p) ? path.join(require('node:os').homedir(), p.slice(1)) : p); // (Claude Code reads ~ as the home folder)
   if (tool !== 'Glob') return [home(at)].filter(Boolean);
   // the pattern up to its first wildcard, and as far up as it goes after that
-  const parts = home(String(t.pattern ?? '')).split(process.platform === 'win32' ? /[\\/]/ : '/'); const wild = parts.findIndex((x) => /[*?[{]/.test(x)); const cut = wild < 0 ? parts.length : wild;
+  const parts = home(native(String(t.pattern ?? ''))).split(process.platform === 'win32' ? /[\\/]/ : '/'); const wild = parts.findIndex((x) => /[*?[{]/.test(x)); const cut = wild < 0 ? parts.length : wild;
   const fixed = parts.slice(0, cut).join('/') + (cut === 1 && parts.length > 1 ? '/' : ''); const from = path.isAbsolute(fixed) ? fixed : path.join(home(at) ?? '.', cut === 1 && !parts[0] ? '' : fixed);
   return [home(at), path.join(from, ...parts.slice(cut).filter((x) => x === '..'))].filter(Boolean);
 }
@@ -170,9 +174,9 @@ function decide(input, { roots = null, protect = null, made = null } = {}) {
   const tool = input?.tool_name; const t = input?.tool_input ?? {};
   const say = (permissionDecision, permissionDecisionReason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
   if (tool === 'Bash' && publishes(t.command)) return say('deny', PUBLISH_REFUSED);
-  if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool ?? '')) { const where = t.file_path ?? t.notebook_path ?? null; if (where && own(where, protect, input?.cwd || process.cwd())) return say('deny', PROTECTED); }
+  if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool ?? '')) { const where = native(t.file_path ?? t.notebook_path ?? null); if (where && own(where, protect, native(input?.cwd) || process.cwd())) return say('deny', PROTECTED); }
   if (roots && /^(Read|Glob|Grep)$/.test(tool ?? '')) {
-    const cwd = input?.cwd || process.cwd();
+    const cwd = native(input?.cwd) || process.cwd();
     if (placesOf(tool, t).some((where) => outside(where, roots, cwd) && !its(where, made, { cwd, tool, sessionId: input?.session_id, protect }))) return say('ask', 'Outside the ticket\'s folders');
   }
   return {};
@@ -212,4 +216,4 @@ if (require.main === module) {
   process.exit(2);
 }
 
-module.exports = { NEVER, PUBLISH_REFUSED, publishes, decide, own, its, outside, realish, exportLine, handEnv };
+module.exports = { NEVER, PUBLISH_REFUSED, publishes, decide, own, its, native, outside, realish, exportLine, handEnv };
