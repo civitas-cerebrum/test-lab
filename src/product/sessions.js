@@ -54,14 +54,16 @@ const hookCommand = (node, script, mode, dir) => `${q(node)} ${q(script)} ${mode
 //          adds commands and the experts
 //   hooks  PreToolUse: the guard (publishing in any spelling, reads outside the run's folders);
 //          SessionStart: the run's secrets handed to the session's shell
-function settingsFor({ node, script, dir, autonomy = 'auto' }) {
+//   team     a project with a never-use list, call budgets or allow rules of its own: a second guard beside the first
+//            (run-custom.js), for the tools those can name. Without one, nothing of it is in the file.
+function settingsFor({ node, script, dir, autonomy = 'auto', team = null }) {
   const deny = NEVER.map((r) => r.replace(/ \*\)$/, ':*)'));
   const allow = ['Write(.testlab/runs/**)', 'Edit(.testlab/runs/**)', 'Read', 'Glob', 'Grep', 'mcp__achilles__delegate_qa',
     ...(autonomy === 'autonomous' ? ['Bash', 'Agent', 'Task', 'Skill', 'mcp__achilles'] : [])];
   return {
     permissions: { deny, allow },
     hooks: {
-      PreToolUse: [{ matcher: 'Bash|Read|Glob|Grep', hooks: [{ type: 'command', command: hookCommand(node, script, 'pre', dir) }] }],
+      PreToolUse: [{ matcher: 'Bash|Read|Glob|Grep', hooks: [{ type: 'command', command: hookCommand(node, script, 'pre', dir) }] }, ...(team ? [{ matcher: 'Bash|WebFetch|Read|Edit|Write|mcp__.*', hooks: [{ type: 'command', command: hookCommand(node, team.script, 'pre', dir) }] }] : [])],
       SessionStart: [{ hooks: [{ type: 'command', command: hookCommand(node, script, 'env', dir) }] }],
     },
   };
@@ -228,6 +230,7 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
   const guard = path.join(dataDir, 'guard', 'run-hook.js');
   // the guard is copied out of the app (a packaged app's files are inside an archive Node cannot run from)
   const putGuard = () => { const src = fs.readFileSync(path.join(__dirname, 'run-hook.js')); fs.mkdirSync(path.dirname(guard), { recursive: true }); let had = null; try { had = fs.readFileSync(guard); } catch { /* first time */ } if (!had || !had.equals(src)) fs.writeFileSync(guard, src); return guard; };
+  const putTeamGuard = () => { const file = path.join(dataDir, 'guard', 'run-custom.js'); const src = fs.readFileSync(path.join(__dirname, 'run-custom.js')); let had = null; try { had = fs.readFileSync(file); } catch { /* first time */ } if (!had || !had.equals(src)) fs.writeFileSync(file, src); return file; };
   const secretsFile = (dir) => path.join(dir, 'secrets.json');
   // true when the file was still there (the session's start hook had not taken it)
   const dropSecrets = (dir) => { try { const was = fs.existsSync(secretsFile(dir)); fs.rmSync(secretsFile(dir), { force: true }); return was; } catch { return false; } };
@@ -244,13 +247,15 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
   // where Claude Code keeps a session's own files (large tool results it spills to disk and reads back)
   const ownFiles = ({ cwd, sessionId }) => path.join(projectDir(cwd, home()), sessionId);
   // Written once per session and kept at the same path: a continued session reads the path it was started with.
-  function prepare({ dir, roots, autonomy }) {
+  // team: what the second guard goes by (never-use, budgets, allow rules), or null
+  function prepare({ dir, roots, autonomy, team = null }) {
     const n = node(); if (!n) return { ok: false, error: 'Node.js was not found on this computer. A run needs it (for the project\'s tests and for Test Lab\'s own guard): install Node.js, then run again.' };
     fs.mkdirSync(dir, { recursive: true });
     const script = putGuard();
     setRoots(dir, roots);
+    if (team) { const f = path.join(dir, 'team.json'); fs.writeFileSync(`${f}.tmp`, JSON.stringify(team, null, 1)); fs.renameSync(`${f}.tmp`, f); }
     const settingsFile = path.join(dir, 'settings.json');
-    fs.writeFileSync(settingsFile, JSON.stringify(settingsFor({ node: n, script, dir, autonomy }), null, 1));
+    fs.writeFileSync(settingsFile, JSON.stringify(settingsFor({ node: n, script, dir, autonomy, team: team ? { script: putTeamGuard() } : null }), null, 1));
     return { ok: true, settingsFile };
   }
 

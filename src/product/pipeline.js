@@ -624,14 +624,26 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     starting.set(pid, key);
     try { return await startRun(pid, key, opts); } finally { starting.delete(pid); }
   }
-  // A run that may not start now, for a reason of the team's: a ticket in the queue is taken out of it and says why (it
-  // would be asked for again at every tick); any other keeps its state, and the click gets the answer.
+  // A run that may not start now, for a reason of the team's. Later: a ticket in the queue keeps its place, with the reason
+  // and when it is tried again. No: it is taken out of the queue and says why (it would be asked about again at every tick).
+  // A ticket that is not queued keeps its state either way, and the click gets the answer.
+  const toldFix = new Set(); const later = (t) => !!t.deferred && Date.parse(t.deferred.until) > Date.now();
   function notStarted(pid, key, why, continuing) {
-    if (load(pid).tickets[key]?.state === 'queued') {
-      update(pid, (st) => { const t = st.tickets[key]; t.state = 'failed'; t.error = why.error; t.notStarted = continuing ? 'continued' : 'started'; delete t.asked; });
-      notify({ kind: 'unfinished', id: `${pid}:${key}:not-started:${Date.now()}`, target: { screen: 'ticket', pid, key }, title: `${key}: the run did not start`, body: why.error });
-      setTimeout(() => tick(), 500);
+    const t0 = load(pid).tickets[key]; const target = { screen: 'ticket', pid, key }; const waits = t0?.state === 'queued' || (t0?.state === 'awaiting-approval' && t0.rerunAsked);
+    if (why.later) {
+      if (waits) {
+        update(pid, (st) => { st.tickets[key].deferred = { ...why.later, at: now() }; });
+        // said once for a reason, not at every try; what has to be put right is also shown on the desktop, once for the project
+        const said = why.later.fix ? `${pid}:${why.later.reason}` : null;
+        if (t0.deferred?.reason !== why.later.reason) notify({ kind: 'deferred', id: `${pid}:${key}:deferred:${Date.now()}`, target, title: `${key} waits in the queue`, body: why.later.reason });
+        if (said && !toldFix.has(said)) { toldFix.add(said); notify({ kind: 'unfinished', id: `${said}:${Date.now()}`, target, title: 'Runs cannot start', body: why.error }); }
+        onChange(pid);
+      }
+      return { ok: false, deferred: waits, error: why.error };
     }
+    if (t0?.state === 'queued') update(pid, (st) => { const t = st.tickets[key]; t.state = 'failed'; t.error = why.error; t.notStarted = continuing ? 'continued' : 'started'; delete t.asked; delete t.deferred; });
+    else if (waits) update(pid, (st) => { delete st.tickets[key].rerunAsked; delete st.tickets[key].deferred; });
+    if (waits) { notify({ kind: 'unfinished', id: `${pid}:${key}:not-started:${Date.now()}`, target, title: `${key}: the run did not start`, body: why.error }); setTimeout(() => tick(), 500); }
     return { ok: false, error: why.error };
   }
   async function startRun(pid, key, { resume = false, note = null, again = false, withoutUntrusted = false } = {}) {
@@ -649,7 +661,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     const before = resume ? [...(known?.runs ?? [])].reverse().find((r) => r.sessionId && r.job && r.sdir) : null;
     if (resume && !before) return { ok: false, error: 'This ticket has no run to resume; start it again instead.' };
     // the team's rules and tools: everything that can stop the run is asked before anything of the ticket changes
-    const x = team && project.custom ? await team.prepare({ project, key, issue, resume: !!before }) : null;
+    const x = team && project.custom ? await team.prepare({ project, key, issue, resume: !!before, env: shellEnv(project), mask: maskFor(pid, project) }) : null;
     if (x && !x.ok) return notStarted(pid, key, x, !!before);
     if (x && load(pid).tickets[key]?.state === 'posting') return { ok: false, error: `${key} is being posted; run it when that is done.` };
     const runId = `${key}-${Date.now().toString(36)}`;
@@ -661,7 +673,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     const sdir = before?.sdir ?? sessionDir(pid, runId);
     const slot = { pid, key, runId, job: null, sessionId: before?.sessionId ?? null, sdir, outFile, mask: maskFor(pid, project), waiting: null, base: 0, allow: 0, reader: null, at: Date.now(), plugins: before ? before.plugins ?? [] : x?.plugins?.map((p) => p.dir) ?? [] };
     live.set(pid, slot);
-    update(pid, (st) => { const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); t.state = 'running'; t.error = null; if (t.draft) keepDraft(t, 'a new run started'); t.draft = null; delete t.waiting; delete t.limit; delete t.asked; delete t.rerunAsked; delete t.notStarted; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), stage: stage.id, target: runTarget(project, t, stage), sdir, ...(x?.custom ? team.record(x) : {}), ...(before?.plugins ? { plugins: before.plugins } : {}), ...(before ? { resumedFrom: before.id, sessionId: before.sessionId } : {}) }); });
+    update(pid, (st) => { const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); t.state = 'running'; t.error = null; if (t.draft) keepDraft(t, 'a new run started'); t.draft = null; delete t.waiting; delete t.limit; delete t.asked; delete t.rerunAsked; delete t.notStarted; delete t.deferred; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), stage: stage.id, target: runTarget(project, t, stage), sdir, ...(x?.custom ? team.record(x) : {}), ...(before?.plugins ? { plugins: before.plugins } : {}), ...(before ? { resumedFrom: before.id, sessionId: before.sessionId } : {}) }); });
     const history = load(pid).tickets[key]?.history ?? [];
     const fail = (error) => {
       slot.done = true; if (live.get(pid) === slot) live.delete(pid);
@@ -694,7 +706,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       : fresh(x?.custom ? team.brief(x, { rulesFile, size: fresh('').length }) : '');
     let started; let from = 0;
     try {
-      const prep = sessions.prepare({ dir: sdir, roots: rootsFor(project, readDirs, before?.sessionId ?? null, slot.plugins), autonomy: project.agent.autonomy });
+      const prep = sessions.prepare({ dir: sdir, roots: rootsFor(project, readDirs, before?.sessionId ?? null, slot.plugins), autonomy: project.agent.autonomy, team: x?.custom ? team.guard(x, { pid }) : null });
       if (!prep.ok) return fail(prep.error);
       if (before) {
         if (!(await unlisted(before.job))) return fail('The session is still closing. Try again in a moment.');
@@ -891,12 +903,13 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       const off = co ? !co.on : !st.on;
       // a run someone asked for (the coordinator's run request) starts when the project is free, switch on or off
       // (a rerun asked for over a draft that waits: the draft stays approvable until this start)
-      const askedNext = () => Object.values(st.tickets).filter((t) => (t.state === 'queued' && t.asked) || (t.state === 'awaiting-approval' && t.rerunAsked)).sort((a, b) => String(a.askedAt ?? a.queuedAt).localeCompare(String(b.askedAt ?? b.queuedAt))).find((t) => !holder(t.key));
-      if (off) { if (!live.has(p.id) && !starting.has(p.id)) { const asked = askedNext(); if (asked) run(p.id, asked.key, { again: !!asked.askedAgain || !!asked.rerunAsked }).catch(() => {}); } continue; }
+      const askedNext = () => Object.values(st.tickets).filter((t) => (t.state === 'queued' && t.asked) || (t.state === 'awaiting-approval' && t.rerunAsked)).sort((a, b) => String(a.askedAt ?? a.queuedAt).localeCompare(String(b.askedAt ?? b.queuedAt))).find((t) => !later(t) && !holder(t.key));
+      const quiet = team && p.custom ? team.quiet(p) : null; // no run starts in the team's quiet hours: no ticket is even asked about
+      if (off) { if (!quiet && !live.has(p.id) && !starting.has(p.id)) { const asked = askedNext(); if (asked) run(p.id, asked.key, { again: !!asked.askedAgain || !!asked.rerunAsked }).catch(() => {}); } continue; }
       if (!st.lastPoll || Date.now() - Date.parse(st.lastPoll) >= p.workflow.pollMinutes * 60e3) { poll(p.id).then(() => tick()).catch(() => {}); continue; }
       if (co) continue; // the coordinator picks the tickets; the list is only kept fresh
-      if (live.has(p.id) || starting.has(p.id)) continue;
-      const queued = Object.values(st.tickets).filter((t) => t.state === 'queued').sort((a, b) => String(a.queuedAt).localeCompare(String(b.queuedAt)));
+      if (quiet || live.has(p.id) || starting.has(p.id)) continue;
+      const queued = Object.values(st.tickets).filter((t) => t.state === 'queued' && !later(t)).sort((a, b) => String(a.queuedAt).localeCompare(String(b.queuedAt)));
       const next = queued.find((t) => { const why = holder(t.key); if (why) noteHeld(p.id, t.key, why); return !why; });
       if (next) run(p.id, next.key).catch(() => {});
       else { const asked = askedNext(); if (asked) run(p.id, asked.key, { again: true }).catch(() => {}); }
@@ -1008,7 +1021,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       const st = load(pid); const slot = live.get(pid); const project = projects.get(pid);
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, removed: 7, skipped: 8 };
       const co = autoOf(project);
-      return { on: co ? co.on : !!st.on, auto: co, lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, waiting: slot.waiting?.text ?? null, cost: spentOf(slot) } : null,
+      return { on: co ? co.on : !!st.on, auto: co, ...(team && project?.custom ? { quiet: team.quiet(project) } : {}), lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, waiting: slot.waiting?.text ?? null, cost: spentOf(slot) } : null,
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
         tickets: Object.values(st.tickets).map((t) => ({ ...t, earlier: earlierOf(t), draftBefore: undefined, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
@@ -1130,18 +1143,23 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       if (tested && action !== 'rerun') return { ok: false, error: `${key} was already tested in ${name} (${t0.state}). Ask for "rerun" to test it again.` };
       if (tested && t0.state === 'awaiting-approval' && t0.draft && !discardDraft) return { ok: false, error: `${key} has a draft that waits for the owner's approval. Ask the owner first; to replace it anyway send "discardDraft": true with the rerun (the draft is then kept on the ticket among its earlier drafts).` };
       const outside = !t0 || (t0.outside ?? !!t0.manual); // the pickup filter did not bring it
-      const busy = live.get(pid)?.key ?? starting.get(pid);
+      // the team's quiet hours are like another ticket running: what is asked for waits
+      const quiet = team && project.custom ? team.quiet(project) : null;
+      const busy = live.get(pid)?.key ?? starting.get(pid) ?? (quiet ? quiet.text : null); const starts = quiet ? `after the ${quiet.text.replace(/^quiet hours until /, 'quiet hours, at ')}` : `when ${busy} has finished`;
       // a rerun over a draft that waits, while another ticket runs: the draft stays as it is, approvable, until the new
       // run actually starts (the owner may still post or reject it; that ends the ask)
       if (busy && tested && t0.state === 'awaiting-approval' && t0.draft) {
         update(pid, (st) => { const t = st.tickets[key]; t.rerunAsked = true; t.askedAt = now(); });
-        return { ok: true, queued: true, message: `${key} is queued in ${name}; it starts when ${busy} has finished, also with auto pick-up off. Its draft stays as it is, and the owner can still approve it, until the new run starts; it is then kept among the ticket's earlier drafts.` };
+        return { ok: true, queued: true, message: `${key} is queued in ${name}; it starts ${starts}, also with auto pick-up off. Its draft stays as it is, and the owner can still approve it, until the new run starts; it is then kept among the ticket's earlier drafts.` };
       }
       update(pid, (st) => { const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: 'main', stageName: allStages(project)[0].name, runs: [], history: [], manual: true, outside: true });
         t.state = 'queued'; t.queuedAt = now(); t.error = null; t.asked = true; t.askedAgain = action === 'rerun' && (t.runs ?? []).length > 0; });
       const note = outside ? ` It is outside ${name}'s pickup filter, so its result is not posted automatically: the draft waits for the owner's approval.` : '';
-      if (busy) return { ok: true, queued: true, message: `${key} is queued in ${name}; it starts when ${busy} has finished, also with auto pick-up off.${note}` };
+      if (busy) return { ok: true, queued: true, message: `${key} is queued in ${name}; it starts ${starts}, also with auto pick-up off.${note}` };
       const r = await run(pid, key, { again: action === 'rerun' && tested });
+      // not now, or not at all, for a reason of the team's: a draft that waited goes on waiting, and "later" keeps the ask
+      if (!r.ok && project.custom && t0?.state === 'awaiting-approval' && t0.draft) update(pid, (st) => { const t = st.tickets[key]; if (!t || !['queued', 'failed'].includes(t.state) || !t.draft) return; t.state = 'awaiting-approval'; t.error = null; delete t.notStarted; delete t.asked; if (r.deferred) { t.rerunAsked = true; t.askedAt = now(); } });
+      if (r.deferred) return { ok: true, queued: true, message: `${key} is queued in ${name} and waits: ${known()?.deferred?.reason ?? r.error}. It is tried again by itself.${note}` };
       if (!r.ok) { update(pid, (st) => { const t = st.tickets[key]; if (t?.state === 'queued') { delete t.asked; if (!t.runs?.length && t.manual && !t0) delete st.tickets[key]; } }); return { ok: false, error: r.error ?? 'The run did not start.' }; }
       return { ok: true, started: true, message: `${key} is being tested in ${name}, in a session of its own. Its events follow.${note}` };
     },
@@ -1158,7 +1176,9 @@ restoreDraft(pid, key, i = 0) {
       });
       return ok ? { ok: true } : { ok: false, error: 'There is no earlier draft to bring back right now.' };
     },
-    requeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t && !['running', 'needs-you', 'posting'].includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.error = null; ok = true; } }); if (ok) tick(); return { ok }; },
+    requeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t && !['running', 'needs-you', 'posting'].includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.error = null; delete t.deferred; ok = true; } }); if (ok) tick(); return { ok }; },
+    // the team's settings changed: what waited for something to be put right is tried again now
+    retryWaiting(pid) { update(pid, (st) => { for (const t of Object.values(st.tickets)) if (t.deferred?.fix) delete t.deferred; }); toldFix.clear(); setTimeout(() => tick(), 100); },
     // The sessions go on when Test Lab closes: a tester keeps working, and the next start finds it again.
     close() { clearInterval(timer); clearInterval(watcher); },
   };

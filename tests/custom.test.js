@@ -11,6 +11,7 @@ const { createJiraClient } = require(`${APP}/src/product/jira.js`);
 const { sessionKit } = require('./session-kit.js');
 const { createApprovals } = require(`${APP}/src/product/approvals.js`); const { createTeam } = require(`${APP}/src/product/team.js`);
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
+const TEAM = path.join(__dirname, 'fake-team.js');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 8000) => { const t = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t > ms) throw new Error('timed out waiting'); await wait(40); } };
 // a fingerprint that moved says what it is now, so a wording changed on purpose is easy to record
@@ -169,7 +170,8 @@ function world(name, over = {}, opts = {}) {
     // the rules file gone: the click gets the reason and the draft stays where it is; a queued ticket leaves the queue and says why
     fs.rmSync(path.join(w.repo, 'docs', 'qa.md')); save({ rules: { source: 'docs/qa.md' } }); const no = await w.run('SHOP-101');
     assert(!no.ok && /"docs\/qa\.md" was not found .*does not start without the team's rules/.test(no.error) && w.ticket('SHOP-101').state === 'awaiting-approval' && w.ticket('SHOP-101').draft.sha === done.draft.sha, `a draft survives a run that may not start: ${no.error}`);
-    w.pipe.requeue(w.pid, 'SHOP-101'); await until(() => w.ticket('SHOP-101').state === 'queued'); await w.run('SHOP-101'); const q = w.ticket('SHOP-101'); assert(q.state === 'failed' && q.notStarted === 'started' && /was not found/.test(q.error) && w.told.some((e) => e.kind === 'unfinished' && /did not start/.test(e.title)), 'a queued ticket says why it did not start');
+    w.pipe.requeue(w.pid, 'SHOP-101'); await until(() => w.ticket('SHOP-101').state === 'queued'); await w.run('SHOP-101'); const q = w.ticket('SHOP-101'); assert(q.state === 'queued' && /was not found/.test(q.deferred.reason) && w.told.filter((e) => e.kind === 'unfinished' && /Runs cannot start/.test(e.title)).length === 1, 'a queued ticket keeps its place and says what has to be put right');
+    fs.writeFileSync(path.join(w.repo, 'docs', 'qa.md'), 'Back.\n'); w.pipe.retryWaiting(w.pid); assert(!w.ticket('SHOP-101').deferred, 'settings saved: it is tried again');
     await w.close();
 
     // the file: where it may be, how much of it is used
@@ -190,6 +192,76 @@ function world(name, over = {}, opts = {}) {
     const later = await L(url, { fetchImpl: site({}), now: () => at + 23 * 3600e3 }); assert(later.ok && later.cached && /fetched 2026-12-01 10:00 UTC \(it could not be fetched again/.test(team.brief({ plugins: [], rules: later }, { rulesFile: 'x' })), 'within a day the copy stands in, and the brief says from when it is');
     const old = await L(url, { fetchImpl: site({}), now: () => at + 25 * 3600e3 }); assert(!old.ok && /older than a day/.test(old.error)); assert(!(await L('https://rules.example.com/other.md', { fetchImpl: site({}), now: () => at })).ok, 'the copy of another address is not used');
     console.log('c3 plugins and rules: each plugin on the command line, own settings on request, rules in the brief (masked, cut with a note, by path when long), a bad folder, file or address stops the run and nothing else, a day-old copy at most');
+  }
+
+  { // c4 the runner of a team's commands: one argument is one argument, a time limit that takes the children too, masked and short
+    const { runCommand } = require(`${APP}/src/product/custom-exec.js`); const dir = path.join(T, 'c4 dir'); fs.mkdirSync(dir, { recursive: true }); const ctl = (name, v) => { const f = path.join(dir, `${name}.json`); fs.writeFileSync(f, JSON.stringify(v)); return f; };
+    const go = (f, args = [], o = {}) => runCommand({ argv: ['node', TEAM, f, ...args], cwd: dir, timeoutSec: 20, ...o }); const log = (f) => fs.readFileSync(`${f}.log`, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).at(-1);
+    process.env.ANTHROPIC_API_KEY = 'sk-ant-in-the-app'; process.env.CLAUDECODE = '1';
+    const f = ctl('plain', { code: 3, out: `first line\npassword is hunter2-team`, err: 'x'.repeat(900) }); const odd = 'In "test"; $(touch pwned) && %PATH% | {key} \'quoted\'';
+    const r = await go(f, ['{key}', 'status={from}', 'a b'], { values: { key: 'SHOP-101', from: odd }, env: { STAGING_URL: 'https://staging.shop.example.test' }, mask: (x) => x.split('hunter2-team').join('••••••') }); const seen = log(f);
+    assert.deepEqual(seen.argv, ['SHOP-101', `status=${odd}`, 'a b'], 'arguments arrive as they are, whatever is in them'); assert.equal(fs.realpathSync(seen.cwd), fs.realpathSync(dir)); assert(!fs.existsSync(path.join(dir, 'pwned')));
+    assert(seen.env.STAGING_URL && !seen.env.ANTHROPIC_API_KEY && !seen.env.CLAUDECODE, 'what a run gets, and no Claude key'); delete process.env.ANTHROPIC_API_KEY; delete process.env.CLAUDECODE;
+    assert(r.ran && r.code === 3 && r.lines[0] === 'first line' && r.lines[1] === 'password is ••••••' && r.lines[2].length === 301 && !JSON.stringify(r).includes('hunter2-team'), 'masked and cut');
+    assert(/starts with "-"/.test((await go(f, ['{from}'], { values: { from: '--delete' } })).error), 'a value cannot become an option');
+    assert(/was not found on this computer/.test((await runCommand({ argv: ['no-such-program-here'], cwd: dir, timeoutSec: 5 })).error) && /does not exist/.test((await runCommand({ argv: ['node'], cwd: path.join(dir, 'gone'), timeoutSec: 5 })).error));
+    const mark = path.join(dir, 'child.txt'); const t0 = Date.now(); const slow = await go(ctl('slow', { sleep: 60000, child: mark, out: 'thinking' }), [], { timeoutSec: 1 });
+    assert(!slow.ran && /did not finish within 1 second and was stopped/.test(slow.error) && Date.now() - t0 < 6000, `a command that hangs: ${JSON.stringify(slow)}`); await wait(2600); assert(!fs.existsSync(mark), 'what it had started is stopped with it');
+    if (process.platform === 'win32') { fs.writeFileSync(path.join(dir, 'x.cmd'), '@echo %1\r\n'); assert(/cmd\.exe/.test((await runCommand({ argv: ['x.cmd'], cwd: dir, timeoutSec: 5 })).error)); assert((await runCommand({ argv: [path.join(dir, 'x.cmd')], cwd: dir, timeoutSec: 5 })).error); }
+    console.log('c4 a team\'s command: arguments exactly as given (quotes, $(), && and %), no Claude key, stopped with its children at the time limit, its words masked and cut');
+  }
+
+  { // c5 before a run: yes, later (by code or JSON), no; unconfirmed; the queue goes on; quiet hours for clicks, continues and the coordinator
+    const dir = path.join(T, 'c5'); fs.mkdirSync(dir, { recursive: true }); const f = path.join(dir, 'admit.json'); const say = (v) => fs.writeFileSync(f, JSON.stringify(v)); let clock = null;
+    const w = world('c5', { agent: { autonomy: 'autonomous' }, notes: '[fake:slow]' }, { team: { now: () => clock ?? new Date() } }); const put = (admission) => { const r = w.projects.save({ ...w.projects.get(w.pid), custom: { admission } }); assert(r.ok, r.problems?.join()); };
+    const command = { argv: ['node', TEAM, f, '{key}', '{type}', '{from}'], timeoutSec: 20 }; put({ command }); const confirm = () => assert(w.approvals.confirm(w.projects.get(w.pid), 'admission', w.approvals.state(w.projects.get(w.pid), 'admission').hash).ok); say({ code: 0 });
+    await w.pipe.enqueue(w.pid, 'SHOP-101'); const un = await w.run('SHOP-101'); assert(!un.ok && /not confirmed yet, so no run starts in Web shop/.test(un.error) && w.ticket('SHOP-101').state === 'queued' && !fs.existsSync(`${f}.log`) && !w.kit.starts().length, `not confirmed: neither the command nor the run starts: ${un.error}`);
+    confirm(); say({ code: 75, out: 'staging is being deployed' }); const later = await w.run('SHOP-101'); let t = w.ticket('SHOP-101');
+    assert(!later.ok && later.deferred && t.state === 'queued' && !t.runs.length && t.deferred.reason === 'staging is being deployed' && Date.parse(t.deferred.until) - Date.now() > 9 * 60e3, `later by its code: ${JSON.stringify(t.deferred)}`);
+    assert.deepEqual(JSON.parse(fs.readFileSync(`${f}.log`, 'utf8').trim().split('\n').at(-1)).argv, ['SHOP-101', 'Story', 'Ready for QA']);
+    say({ code: 0, out: { defer: 1800, reason: 'nightly import' } }); await w.run('SHOP-101'); t = w.ticket('SHOP-101'); assert(t.deferred.reason === 'nightly import' && Math.abs(Date.parse(t.deferred.until) - Date.now() - 1800e3) < 20e3, 'later by JSON, with its time');
+    const asks = () => fs.readFileSync(`${f}.log`, 'utf8').trim().split('\n').length; const n = asks(); w.pipe.tick(); w.pipe.tick(); await wait(300); assert.equal(asks(), n, 'a waiting ticket is not asked about again at every tick'); assert.equal(w.told.filter((e) => e.kind === 'deferred' && e.body === 'nightly import').length, 1);
+    // the coordinator's request keeps its place too, and starts by itself once the time has come
+    const ask = await w.pipe.request(w.pid, 'SHOP-102'); assert(ask.ok && ask.queued && /waits: nightly import\. It is tried again by itself/.test(ask.message) && w.ticket('SHOP-102').asked, `the coordinator's request: ${JSON.stringify(ask)}`);
+    say({ code: 9, err: 'SHOP-101 has no test data' }); const no = await w.run('SHOP-101'); t = w.ticket('SHOP-101'); assert(!no.ok && !no.deferred && t.state === 'failed' && t.notStarted === 'started' && /said no to SHOP-101 \(code 9\): SHOP-101 has no test data/.test(t.error) && !t.runs.length, `no: ${t.error}`);
+    say({ code: 0 }); const st = path.join(w.kit.data, 'projects', w.pid, 'state.json'); { const j = JSON.parse(fs.readFileSync(st, 'utf8')); j.tickets['SHOP-102'].deferred.until = new Date(Date.now() - 1000).toISOString(); fs.writeFileSync(st, JSON.stringify(j)); }
+    w.pipe.tick(); await until(() => w.kit.starts().length === 1); t = w.ticket('SHOP-102'); assert(t.state === 'running' && !t.deferred, 'a yes: it runs, and nothing of the waiting is left');
+    // the project file edited outside: another command is not run
+    await w.pipe.pause(w.pid); await until(() => w.ticket('SHOP-102').state === 'paused'); put({ command: { ...command, argv: [...command.argv, '--force'] } }); const edited = await w.pipe.resume(w.pid, 'SHOP-102'); assert(!edited.ok && /not the command you confirmed/.test(edited.error) && w.ticket('SHOP-102').state === 'paused', `edited outside: ${edited.error}`);
+
+    // quiet hours: Friday 22:00 to 06:00, seen on Saturday 01:00 (local time)
+    clock = new Date(2026, 11, 5, 1, 0); put({ blackouts: [{ days: ['fri'], from: '22:00', to: '06:00' }] });
+    const cont = await w.pipe.resume(w.pid, 'SHOP-102'); assert(!cont.ok && /quiet hours until 06:00/.test(cont.error) && w.ticket('SHOP-102').state === 'paused', `continue in quiet hours: ${cont.error}`);
+    const click = await w.run('SHOP-101'); assert(!click.ok && /No run starts now: quiet hours until 06:00/.test(click.error)); const q = await w.pipe.request(w.pid, 'SHOP-104'); assert(q.ok && q.queued && /starts after the quiet hours, at 06:00/.test(q.message), q.message);
+    assert.equal(w.pipe.status(w.pid).quiet.text, 'quiet hours until 06:00'); const before = w.kit.starts().length; w.pipe.tick(); await wait(300); assert(w.kit.starts().length === before && !w.ticket('SHOP-104').deferred, 'a tick in quiet hours asks about no ticket');
+    clock = new Date(2026, 11, 5, 6, 0); assert.equal(w.pipe.status(w.pid).quiet, null); w.pipe.tick(); await until(() => w.kit.starts().length === before + 1); assert.equal(w.ticket('SHOP-104').state, 'running', 'after them the asked run starts by itself');
+    await w.close();
+    const { blackoutNow } = require(`${APP}/src/product/custom.js`); const at = (d, h, m = 0) => new Date(2026, 11, d, h, m); const night = [{ days: ['fri'], from: '22:00', to: '06:00' }, { days: ['sat'], from: '06:00', to: '09:30' }];
+    assert.equal(blackoutNow(night, at(4, 21, 59)), null); assert.equal(+blackoutNow(night, at(4, 22)).until, +at(5, 9, 30), 'hours that follow on each other are one wait'); assert.equal(blackoutNow(night, at(5, 9, 30)), null); assert.equal(blackoutNow(night, at(5, 23)), null, 'Saturday night is not Friday night'); assert.equal(blackoutNow([], at(4, 22)), null);
+    console.log('c5 before a run: confirmed or not at all, yes, later (75 or JSON, asked again then, not at every tick), no with its words; quiet hours over midnight stop a click, a continue and a request, which then starts by itself');
+  }
+
+  { // c6 never use, and budgets: in the brief, and refused by the session's second guard; an untouched project has none
+    const RC = require(`${APP}/src/product/run-custom.js`); const never = { accounts: ['owner@example.test'], ids: ['CARD-9'], hosts: ['pay.example.com'] };
+    for (const c of ['curl https://pay.example.com/x', 'curl https://api.pay.example.com', 'curl https://PAY.example.com:8443', 'curl "https://pay".example.com', 'curl https://pay%2Eexample.com', 'ping pay.exam\\ple.com', 'login --user owner@example.test', 'node seed.js --card card-9']) assert(RC.neverUsed(c, never), c);
+    for (const c of ['curl https://notpay.example.com', 'curl https://pay.example.com.evil.test', 'node seed.js CARD-91', 'echo coowner@example.test', 'npm test']) assert(!RC.neverUsed(c, never), c);
+    const H = 'pay.example.com'; for (const [c, n] of [[`curl https://${H}/a`, 1], [`curl https://${H}/a https://${H}/b`, 2], [`for i in 1 2 3; do curl ${H}; done`, 1], [`npm test && /usr/bin/curl -s ${H}`, 1], [`U=${H}; curl https://$U/`, 1], [`curl.exe https://${H}`, 1], [`echo ${H}`, 0], ['curl https://other.example.com', 0]]) assert.equal(RC.callsTo(c, H), n, c);
+    const line = (id, t, n = 1) => JSON.stringify({ id, t, n, name: 'pay' }); const b = { name: 'pay', limit: 2, per: 'hour', host: H }; const H1 = 3600e3;
+    assert.deepEqual(['a', 'b', 'c', 'd'].map((id) => RC.fits([line('a', 0), line('b', 1), line('c', 2), line('d', H1)], b, id).ok), [true, true, false, true], 'a refused call takes no place, and an hour later there is room again'); assert(!RC.fits(['junk'], b, 'x').ok);
+
+    const w = world('c6', { agent: { autonomy: 'autonomous' }, notes: `[fake:bash curl https://${H}/pay] [fake:bash curl https://sandbox.example.com/1] [fake:bash curl https://sandbox.example.com/2] [fake:bash npm test] [fake:bash git -C . push]` });
+    assert(w.projects.save({ ...w.projects.get(w.pid), custom: { admission: { never }, budgets: [{ name: 'card sandbox', limit: 1, per: 'day', host: 'sandbox.example.com' }, { name: 'mail', limit: 5, per: 'run' }] } }).ok);
+    await w.run('SHOP-101'); await until(() => w.kit.starts().length === 1); const brief = w.kit.starts()[0].argv.at(-1);
+    assert(/Never use these/.test(brief) && brief.includes('- Hosts: pay.example.com') && brief.includes('- Accounts: owner@example.test') && /- card sandbox: at most 1 call in any 24 hours to sandbox\.example\.com/.test(brief) && /- mail: at most 5 calls in this run/.test(brief), 'both lists stand in the brief');
+    w.kit.answer(w.pipe, w.pid); await w.settled('SHOP-101'); const run = w.ticket('SHOP-101').runs[0]; const ev = w.pipe.events(w.pid, run.id).filter((e) => e.kind === 'tool-result').map((e) => [e.error, e.text]).filter(([, x]) => /ok|refused|never|budget|push/i.test(x)).slice(-5);
+    assert.deepEqual(ev.map(([e]) => e), [true, false, true, false, true], JSON.stringify(ev)); assert(/never to use the host "pay\.example\.com"/.test(ev[0][1]) && /budget "card sandbox" allows 1 call to sandbox\.example\.com in any 24 hours; 1 is used/.test(ev[2][1]) && !/team/.test(ev[4][1]), JSON.stringify(ev));
+    const settings = JSON.parse(fs.readFileSync(path.join(run.sdir, 'settings.json'), 'utf8')); const plain = S.settingsFor({ node: process.execPath, script: w.kit.driver.guard(), dir: run.sdir, autonomy: 'autonomous' });
+    assert.deepEqual({ ...settings, hooks: { ...settings.hooks, PreToolUse: settings.hooks.PreToolUse.slice(0, 1) } }, plain, 'the first guard, the deny rules and the rest are untouched');
+    assert(fs.existsSync(path.join(w.kit.data, 'projects', w.pid, 'calls.jsonl')), 'a day\'s budget is shared by the project\'s runs');
+    // the rules cannot be read: nothing is run
+    const { spawnSync } = require('node:child_process'); const hook = (d) => JSON.parse(spawnSync(process.execPath, [path.join(w.kit.data, 'guard', 'run-custom.js'), 'pre', d], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'npm test' } }), encoding: 'utf8' }).stdout);
+    assert.deepEqual(hook(run.sdir), {}); fs.writeFileSync(path.join(run.sdir, 'team.json'), '{'); assert.equal(hook(run.sdir).hookSpecificOutput.permissionDecision, 'deny'); assert.equal(hook(path.join(T, 'nowhere')).hookSpecificOutput.permissionDecision, 'deny', 'no rules, no command');
+    await w.close(); console.log('c6 never use and budgets: named in the brief, refused in every spelling tried by a second guard beside the first, counted in file order, shared by a project\'s runs; unreadable rules refuse everything');
   }
   jira.close();
   console.log('all customisation checks passed');

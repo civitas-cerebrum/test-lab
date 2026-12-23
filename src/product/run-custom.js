@@ -1,0 +1,82 @@
+// The second guard of a session: a team's never-use list, its call budgets, and the log of what its allow rules let
+// through. It stands beside run-hook.js (publishing, reads outside the project), which is the same for every run; this one
+// is only in the settings of a run whose project asks for it. Claude Code starts it with Node before a tool call, gives
+// it the call on stdin and takes the strictest answer of the two. Copied out of the app: it needs only Node itself.
+//   node run-custom.js pre <the session's folder>
+// The folder holds team.json (written by Test Lab before every start). When that cannot be read the call is refused:
+// better a run that stops than one that quietly lost its rules.
+const fs = require('node:fs'); const path = require('node:path'); const crypto = require('node:crypto');
+
+const deny = (why) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } });
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// what a command says once its quotes and escapes are gone too: pay".example".com names pay.example.com
+const readings = (text) => { const t = String(text ?? '').toLowerCase(); const out = [t, t.replace(/["'`\\]|\$(?=["'])/g, '')]; try { out.push(decodeURIComponent(t.replace(/%(?![0-9a-f]{2})/g, '%25'))); } catch { /* as it is */ } return out; };
+const word = (v) => new RegExp(`(?<![a-z0-9])${esc(v.toLowerCase())}(?![a-z0-9])`);
+// the host itself and any name under it; not a longer name that only begins with it
+const hostRe = (h) => new RegExp(`(?<![a-z0-9-])${esc(h.toLowerCase())}(?![a-z0-9-]|\\.[a-z0-9])`);
+
+function neverUsed(text, never = {}) {
+  const all = readings(text);
+  for (const [what, list, re] of [['account', never.accounts, word], ['id', never.ids, word], ['host', never.hosts, hostRe]]) for (const v of list ?? []) if (all.some((t) => re(v).test(t))) return { what, value: v };
+  return null;
+}
+
+// How many calls a command makes to a host: the simple commands in it that start curl or one like it and name the host,
+// each once for every address it gives. A loop counts once; what a script or a test sends is not seen here.
+const CALLERS = /^(curl|wget|http|https|xh|xhs|httpie|iwr|irm|invoke-webrequest|invoke-restmethod)(\.exe)?$/;
+const SKIP = /^(sudo|env|command|time|nohup|exec|then|do|else|if|while|until|!|\{|\w+=.*)$/;
+function callsTo(command, host) {
+  const re = hostRe(host); let n = 0; let caller = false;
+  for (const part of readings(command)[1].split(/[;&|\n(){}]+/)) {
+    const words = part.trim().split(/\s+/).filter(Boolean); while (words.length && SKIP.test(words[0])) words.shift();
+    if (!words.length || !CALLERS.test(words[0].split(/[\\/]/).at(-1))) continue;
+    caller = true; n += words.slice(1).filter((w, i, a) => re.test(w) && !/^(-h|--header)$/.test(a[i - 1] ?? '') && !w.startsWith('host:')).length;
+  }
+  // the host stands elsewhere in the command (in a variable, say) than in the call: one call at least
+  return n || ((caller || /\b(curl|wget|xh)\b/.test(readings(command)[1])) && readings(command).some((t) => re.test(t)) ? 1 : 0);
+}
+
+const WINDOW = { hour: 3600e3, day: 24 * 3600e3, run: Infinity };
+// Calls are lines added to a file, in the order they came; which of them fit the budget follows from the file alone, so
+// two calls at the same moment cannot both take the last place. Answers whether the line with this id fits.
+function fits(lines, budget, id) {
+  const taken = [];
+  for (const line of lines) {
+    let j; try { j = JSON.parse(line); } catch { continue; } if (j.name !== budget.name) continue;
+    const used = taken.filter((x) => j.t - x.t < WINDOW[budget.per]).reduce((s, x) => s + x.n, 0);
+    const ok = used + j.n <= budget.limit; if (ok) taken.push(j);
+    if (j.id === id) return { ok, used, again: ok || budget.per === 'run' ? null : (taken.find((x) => j.t - x.t < WINDOW[budget.per])?.t ?? j.t) + WINDOW[budget.per] };
+  }
+  return { ok: false, used: 0, again: null };
+}
+const PER = { hour: 'in any hour', day: 'in any 24 hours', run: 'in this run' };
+
+function decide(input, team, { now = Date.now(), dir = '.' } = {}) {
+  const tool = String(input?.tool_name ?? ''); const t = input?.tool_input ?? {};
+  const text = tool === 'Bash' ? String(t.command ?? '') : tool === 'WebFetch' ? String(t.url ?? '') : null;
+  if (text == null) return {};
+  const bad = neverUsed(text, team.never);
+  if (bad) return deny(`The team said never to use the ${bad.what} "${bad.value}". Do not try it another way: go on without it, or report that part blocked with this reason.`);
+  for (const b of team.budgets ?? []) {
+    if (!b.host) continue;
+    const n = tool === 'Bash' ? callsTo(text, b.host) : hostRe(b.host).test(readings(text)[1]) ? 1 : 0; if (!n) continue;
+    const file = b.per === 'run' ? path.join(dir, 'calls.jsonl') : team.calls; const id = crypto.randomBytes(8).toString('hex');
+    let r; try { fs.appendFileSync(file, `${JSON.stringify({ t: now, id, name: b.name, n })}\n`); r = fits(fs.readFileSync(file, 'utf8').split('\n'), b, id); } catch { return deny(`Test Lab could not count this call against the team's budget "${b.name}", so it is not made. Report that part blocked with this reason.`); }
+    if (!r.ok) return deny(`The team's budget "${b.name}" allows ${b.limit} call${b.limit === 1 ? '' : 's'} to ${b.host} ${PER[b.per]}; ${r.used} ${r.used === 1 ? 'is' : 'are'} used and this would make ${n} more.${r.again ? ` The next is free at ${new Date(r.again).toISOString().slice(new Date(r.again).toISOString().slice(0, 10) === new Date(now).toISOString().slice(0, 10) ? 11 : 0, 16).replace('T', ' ')} UTC.` : ''} Do not go around it: wait, or report that part blocked with this reason.`);
+  }
+  return {};
+}
+
+if (require.main === module) {
+  const [, , mode, dir] = process.argv;
+  if (mode === 'pre') {
+    let raw = ''; try { raw = fs.readFileSync(0, 'utf8'); } catch { /* none */ }
+    let out;
+    try {
+      let team; try { team = JSON.parse(fs.readFileSync(path.join(dir, 'team.json'), 'utf8')); } catch { team = null; }
+      out = team && typeof team === 'object' ? decide(JSON.parse(raw), team, { dir }) : deny("Test Lab could not read the team's rules for this run, so nothing is run or fetched. Report the ticket blocked with this reason.");
+    } catch { out = deny("Test Lab could not check this call against the team's rules, so it is refused."); }
+    process.stdout.write(JSON.stringify(out));
+  }
+}
+module.exports = { decide, neverUsed, callsTo, fits };

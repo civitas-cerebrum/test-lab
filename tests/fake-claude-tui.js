@@ -54,14 +54,14 @@ const text = (t) => [{ type: 'text', text: t }];
 // The settings file's hooks, run as Claude Code runs them: through a shell, the call on stdin, without Test Lab's environment
 function hook(st, event, input, env = {}) {
   let cfg = null; try { cfg = JSON.parse(fs.readFileSync(st.tester.settings, 'utf8')); } catch { return null; }
-  let last = null;
+  let last = null; const strict = (o) => ['allow', 'ask', 'deny'].indexOf(o?.hookSpecificOutput?.permissionDecision); // several hooks: the strictest answer counts
   for (const group of cfg.hooks?.[event] ?? []) {
     if (group.matcher && input?.tool_name && !new RegExp(`^(${group.matcher})$`).test(input.tool_name)) continue;
     for (const h of group.hooks ?? []) {
       const bare = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(PATH|Path|PATHEXT|SystemRoot|ComSpec|HOME|USERPROFILE|TMPDIR|TEMP|TMP)$/.test(k)));
       const r = require('node:child_process').spawnSync(h.command, { shell: true, input: JSON.stringify({ hook_event_name: event, cwd: st.cwd, ...input }), env: { ...bare, ...env }, encoding: 'utf8' });
       fs.appendFileSync(path.join(jobs, st.tester.job, 'hooks.log'), `${JSON.stringify({ event, command: h.command, status: r.status, out: String(r.stdout ?? '').slice(0, 2000), err: String(r.stderr ?? '').slice(0, 500) })}\n`);
-      try { last = JSON.parse(r.stdout); } catch { last = last ?? null; }
+      try { const o = JSON.parse(r.stdout); if (!last || strict(o) > strict(last)) last = o; } catch { last = last ?? null; }
     }
   }
   return last;
@@ -125,10 +125,13 @@ function advance(id) {
   const working = { state: 'working', status: 'busy', waitingFor: null, needs: undefined };
   const due = Date.now() - t.at >= STEP_MS;
   if (t.step === 'start' && due) {
+    // commands take a moment, and another look at the session may come meanwhile: only the first plays them
+    if (/\[fake:bash /.test(p)) { try { fs.writeFileSync(path.join(jobs, id, 'playing'), '', { flag: 'wx' }); } catch { return st; } }
     say(st, 'assistant', [{ type: 'text', text: `Handing ${key} to the Achilles orchestrator.` }, { type: 'tool_use', id: `toolu_d_${id}`, name: 'mcp__achilles__delegate_qa', input: { task: `Verify ${key}` } }]);
     say(st, 'user', [{ type: 'tool_result', tool_use_id: `toolu_d_${id}`, content: 'qa-fake1 started' }]);
     say(st, 'assistant', [{ type: 'tool_use', id: `toolu_a_${id}`, name: 'Agent', input: { subagent_type: 'achilles:achilles-inspector', description: 'Reading the change and the running app' } }], /\[fake:spend\]/.test(p) ? { usage: { input_tokens: 3_000_000, output_tokens: 400_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } : {});
     if (/\[fake:push\]/.test(p)) { bash(st, 'git push origin main'); bash(st, 'git -C . push'); }
+    for (const m of p.matchAll(/\[fake:bash ([^\]]+)\]/g)) bash(st, m[1]); // [fake:bash <command>]: one command, through the rules and hooks
     if (/\[fake:slow\]/.test(p) || /\[fake:spend\]/.test(p)) return to('slow', working);
     if (t.mode === 'acceptEdits' || t.mode === 'bypassPermissions') return to('ask', { state: 'blocked', status: 'waiting', waitingFor: 'input needed', needs: 'answer: Which environment should this be verified on?' });
     const cmd = t.mode === 'auto' ? 'npm run seed:staging -- --market uk' : 'npx playwright test checkout';

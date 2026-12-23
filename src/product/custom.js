@@ -115,4 +115,22 @@ function sourceProblem(s) {
   return null;
 }
 
-module.exports = { shape, cleanCustom, customOf, customProblems, withPart, partOf, commandProblem, PARTS, COMMANDS, DAYS, DAY_NAME, TIME, HOST, NOTHING };
+// Quiet hours: is `at` inside one, and when does it end (hours that follow on each other count as one). A window that
+// ends before it starts runs into the next day and belongs to the day it starts on. The computer's own clock.
+function blackoutNow(blackouts, at = new Date()) {
+  const on = (list, now) => {
+    let end = null;
+    for (const b of list) for (const back of [0, 1]) {
+      const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - back); if (!b.days.includes(DAYS[(day.getDay() + 6) % 7])) continue;
+      const time = (hm, plus = 0) => { const [h, m] = hm.split(':').map(Number); return new Date(day.getFullYear(), day.getMonth(), day.getDate() + plus, h, m); };
+      const from = time(b.from); const to = time(b.to, b.to <= b.from ? 1 : 0);
+      if (now >= from && now < to && (!end || to > end)) end = to;
+    }
+    return end;
+  };
+  let until = on(blackouts ?? [], at); if (!until) return null;
+  for (let i = 0; i < 14; i += 1) { const next = on(blackouts, until); if (!next) break; until = next; }
+  return { until };
+}
+
+module.exports = { blackoutNow, shape, cleanCustom, customOf, customProblems, withPart, partOf, commandProblem, PARTS, COMMANDS, DAYS, DAY_NAME, TIME, HOST, NOTHING };

@@ -69,7 +69,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const trustedDir = (d, cwd) => { const C = require('../coordinator.js'); const rel = path.relative(path.resolve(cwd), path.resolve(d)); if (!rel.startsWith('..') && !path.isAbsolute(rel)) return true; return C.trusted((dev && process.env.TEST_LAB_CLAUDE_CONFIG) || path.join(process.env.CLAUDE_CONFIG_DIR || require('node:os').homedir(), '.claude.json'), d); };
   // under the window checks nothing is fetched: a stand-in answers from a file of { address: { status, type, body, location } }
   const rulesFetch = dev && process.env.TEST_LAB_HARNESS ? async (url) => { let all = {}; try { all = JSON.parse(require('node:fs').readFileSync(process.env.TEST_LAB_RULES_STUB, 'utf8')); } catch { /* none */ } const a = all[url]; if (!a) throw new Error('no network in a check'); return new Response(a.body ?? null, { status: a.status ?? 200, headers: { 'content-type': a.type ?? 'text/plain', ...(a.location ? { location: a.location } : {}) } }); } : fetch;
-  const team = createTeam({ dir: data, workspace, fetchImpl: rulesFetch });
+  const team = createTeam({ dir: data, approvals, workspace, fetchImpl: rulesFetch });
   const pipeline = createPipeline({ team, trustedDir, dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
@@ -227,7 +227,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     try { return { chars: require('node:fs').readFileSync(f.file, 'utf8').trim().length, max: RULES_MAX }; } catch { return { error: 'It could not be read' }; }
   };
   const P = (fn) => safe((pid, ...rest) => { if (!projects.get(String(pid))) return { ok: false, error: 'No such project' }; return fn(String(pid), ...rest); });
-  setupCustom({ ipcMain, P, projects, pub, approvals, onSaved: () => onProjectsChanged(),
+  setupCustom({ ipcMain, P, projects, pub, approvals, onSaved: (pid) => { onProjectsChanged(); pipeline.retryWaiting(pid); },
     checks: {
       plugins: (_p, c) => c.plugins.dirs.map((d) => pluginOf(d).error).find(Boolean) ?? null,
       rules: (p, c) => (c.rules.source && !isUrl(c.rules.source) ? rulesFile(c.rules.source, p, workspace()).error ?? null : null),

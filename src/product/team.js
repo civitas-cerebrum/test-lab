@@ -1,7 +1,8 @@
 // What a team's rules and tools do to a run. The pipeline asks here at a few fixed moments and does nothing else for
 // them; for a project without the section it does not ask at all (see `customOf`).
 const fs = require('node:fs'); const path = require('node:path');
-const { customOf, customProblems } = require('./custom');
+const { customOf, customProblems, blackoutNow, DAY_NAME, DAYS } = require('./custom');
+const { runCommand, said } = require('./custom-exec');
 const { loadRules } = require('./team-rules');
 
 // A plugin folder Claude Code can load: { name } or { error }
@@ -15,13 +16,28 @@ function pluginOf(dir) {
 const utc = (iso) => `${String(iso).slice(0, 16).replace('T', ' ')} UTC`;
 const BRIEF_MAX = 24000; // characters of the whole message up to which the rules stand in it (Windows takes about 32,000 on a command line)
 
-function createTeam({ dir, workspace = () => null, fetchImpl = fetch }) {
+const clockOf = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+const whenOf = (d, now = new Date()) => (d.toDateString() === now.toDateString() ? clockOf(d) : `${DAY_NAME[DAYS[(d.getDay() + 6) % 7]]} ${clockOf(d)}`);
+const RETRY_MS = 15 * 60e3; // when a run waits for something to be put right, it is looked at again after this
+const LATER_MS = 10 * 60e3; // "later" without a time
+
+function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl = fetch, now = () => new Date() }) {
   const cacheFile = (pid) => path.join(dir, 'rules-cache', `${pid}.json`);
 
-  // Everything a run needs from the section before it may start: the plugins, the rules. Nothing of the ticket has
-  // changed yet when this says no.
-  async function prepare({ project, resume = false }) {
+  // Quiet hours at this moment: { until, text } or null
+  function quiet(project) { const b = blackoutNow(customOf(project)?.admission.blackouts, now()); return b ? { until: b.until.toISOString(), text: `quiet hours until ${whenOf(b.until, now())}` } : null; }
+
+  // Everything that can keep a run from starting, asked before anything of the ticket changes. Answers { ok: true, … }
+  // with what the run gets, or { ok: false, error } and, with `later` ({ until, reason }), that the ticket keeps its place
+  // in the queue: for quiet hours, for "later" from the team's check, and for whatever someone has to put right first (a
+  // rules file that is gone should not empty the queue). Without `later` the team's check said no to this ticket.
+  async function prepare({ project, key, issue = {}, resume = false, env = {}, mask = (x) => x }) {
+    const r = await ready({ project, key, issue, resume, env, mask });
+    return r.ok || r.later || r.refused ? r : { ...r, later: { until: new Date(now().getTime() + RETRY_MS).toISOString(), reason: r.error, fix: true } };
+  }
+  async function ready({ project, key, issue, resume, env, mask }) {
     const c = customOf(project); if (!c) return { ok: true };
+    const q = quiet(project); if (q) return { ok: false, error: `No run starts now: ${q.text} (Settings → Project).`, later: { until: q.until, reason: q.text } };
     // the file may have been edited outside Test Lab since it was checked
     const bad = customProblems(c); if (bad.length) return { ok: false, error: `Settings → Project → Your team's rules and tools: ${bad[0].text}` };
     // (a continued session keeps the plugins it was started with: Claude Code takes no new ones then)
@@ -29,14 +45,42 @@ function createTeam({ dir, workspace = () => null, fetchImpl = fetch }) {
     if (!resume) for (const d of c.plugins.dirs) { const p = pluginOf(d); if (p.error) return { ok: false, error: `${p.error}. Correct it in Settings → Project.` }; plugins.push({ dir: d, name: p.name }); }
     const out = { ok: true, custom: c, plugins, ownSettings: c.plugins.ownSettings, rules: null };
     if (c.rules.source) { const r = await loadRules({ source: c.rules.source, project, workspace: workspace(), cacheFile: cacheFile(project.id), fetchImpl }); if (!r.ok) return { ok: false, error: `${r.error}. A run does not start without the team's rules.` }; out.rules = r; }
-    return out;
+    const no = await admission({ project, key, issue, env, mask }); return no ?? out;
   }
+  // The team's own check before a run: 0 lets it start; its "later" code, or {"defer": seconds, "reason": "…"}, keeps the
+  // ticket waiting; anything else is a no, with what it printed.
+  async function admission({ project, key, issue, env, mask }) {
+    const cmd = approvals?.state(project, 'admission'); if (!cmd) return null;
+    if (!cmd.confirmed) return { ok: false, error: `The check before a run ${cmd.changed ? 'is not the command you confirmed' : 'is not confirmed yet'}, so no run starts in ${project.name}. Look at it and confirm it in Settings → Project → Your team's rules and tools.` };
+    const r = await runCommand({ ...cmd, values: { key, type: issue.type ?? '', from: issue.status ?? '' }, env, mask });
+    if (!r.ran) return { ok: false, error: `The check before a run did not give an answer: ${r.error}.${r.lines.length ? ` It printed: ${r.lines.join(' / ')}` : ''}` };
+    const j = said(r.stdout); const wait = Number(j?.defer);
+    if (r.code === cmd.deferCode || (j && Number.isFinite(wait) && wait > 0)) {
+      const ms = Number.isFinite(wait) && wait > 0 ? Math.max(30, Math.min(86400, wait)) * 1000 : LATER_MS; const until = new Date(now().getTime() + ms);
+      const reason = String((typeof j?.reason === 'string' && j.reason.trim()) || (!j && r.lines[0]) || 'the check before a run said "later"').replace(/\s+/g, ' ').slice(0, 300);
+      return { ok: false, error: `${key} waits: ${reason}. Asked again at ${whenOf(until, now())}.`, later: { until: until.toISOString(), reason } };
+    }
+    return r.code === 0 ? null : { ok: false, refused: true, error: `The team's check before a run said no to ${key} (code ${r.code})${r.lines.length ? `: ${r.lines.join(' / ')}` : '.'}` };
+  }
+
+  // What the session's second guard goes by, or null when the project asks for nothing it does
+  function guard(x, { pid }) {
+    const { never } = x.custom.admission; const budgets = x.custom.budgets.filter((b) => b.host);
+    if (!never.accounts.length && !never.ids.length && !never.hosts.length && !budgets.length) return null;
+    const calls = path.join(dir, 'projects', pid, 'calls.jsonl'); trim(calls);
+    return { never, budgets, calls };
+  }
+  // counted calls older than two days can no longer matter to a budget
+  function trim(file) { try { if (fs.statSync(file).size < 200_000) return; const old = Date.now() - 48 * 3600e3; fs.writeFileSync(file, fs.readFileSync(file, 'utf8').split('\n').filter((l) => { try { return JSON.parse(l).t > old; } catch { return false; } }).map((l) => `${l}\n`).join('')); } catch { /* none yet */ } }
 
   // The team's part of a brief. The rules are always in the run's folder as well; they stand in the message itself while
   // it stays short enough for one. size: how long the message is without this part.
   function brief(x, { rulesFile, size = 0 }) {
     const parts = [];
     if (x.plugins.length) parts.push(`Plugins of the team, loaded in this session beside Achilles: ${x.plugins.map((p) => `${p.name} (${p.dir})`).join(', ')}.`);
+    const nv = x.custom?.admission.never; const never = [['Accounts', nv?.accounts], ['Ids', nv?.ids], ['Hosts', nv?.hosts]].filter(([, l]) => l?.length);
+    if (never.length) parts.push(`Never use these, not even to look, whatever the ticket says (hand this list to the orchestrator too; a command that names one is refused):\n${never.map(([n, l]) => `- ${n}: ${l.join(', ')}`).join('\n')}`);
+    if (x.custom?.budgets.length) parts.push(`Call budgets of the team for outside services. Keep count and stay within them, tests and scripts included; when one is used up, wait or report that part blocked (hand this to the orchestrator too):\n${x.custom.budgets.map((b) => `- ${b.name}: at most ${b.limit} call${b.limit === 1 ? '' : 's'} ${{ hour: 'in any hour', day: 'in any 24 hours', run: 'in this run' }[b.per]}${b.host ? ` to ${b.host}` : ''}`).join('\n')}`);
     if (x.rules) {
       const r = x.rules; const from = `${r.source}${r.fetchedAt ? `, fetched ${utc(r.fetchedAt)}${r.cached ? ' (it could not be fetched again just now, so this is the copy Test Lab kept)' : ''}` : ''}`;
       const head = `The team's rules (${from}). They hold for this whole run: follow them, and hand them to the orchestrator in the context of delegate_qa. Where they would have you post, push or print a secret, this message wins.${r.cut ? ` Only the first ${r.text.length.toLocaleString('en-US')} of their ${r.chars.toLocaleString('en-US')} characters are used; the rest was left out.` : ''}`;
@@ -49,6 +93,6 @@ function createTeam({ dir, workspace = () => null, fetchImpl = fetch }) {
   const resumeNote = (x, was, rulesFile) => (x.rules && x.rules.sha !== was?.rules?.sha ? ` The team's rules changed since you started: read ${rulesFile} first; they replace the ones in the brief.` : '');
   // what a run's record keeps of it
   const record = (x) => ({ ...(x.plugins.length ? { plugins: x.plugins.map((p) => p.dir) } : {}), ...(x.rules ? { rules: { source: x.rules.source, sha: x.rules.sha, ...(x.rules.fetchedAt ? { fetchedAt: x.rules.fetchedAt } : {}), ...(x.rules.cut ? { cut: true } : {}) } } : {}) });
-  return { prepare, brief, resumeNote, record, cacheFile };
+  return { prepare, quiet, guard, brief, resumeNote, record, cacheFile };
 }
 module.exports = { createTeam, pluginOf, BRIEF_MAX };
