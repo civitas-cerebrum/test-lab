@@ -1141,6 +1141,8 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       };
     },
     hasSecrets() { return everySecret().length > 0; },
+    // what the coordinator's file says of the team's rules, or null (an untouched project: nothing)
+    teamRules(pid) { const p = projects.get(pid); return team && p?.custom ? team.forCoordinator(p) : null; },
     status(pid) {
       const st = load(pid); const slot = live.get(pid); const project = projects.get(pid);
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, removed: 7, skipped: 8 };

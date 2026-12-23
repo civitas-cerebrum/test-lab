@@ -430,6 +430,16 @@ function world(name, over = {}, opts = {}) {
     put({ signoff: { onlyWhenIAm: 'reporter' } }); await go(); assert(/the reporter is nobody/.test(D().moveBarred), 'a plain field too'); await w.close();
     console.log('c12 the pickup: an OR query reaches Jira as written, the never-touch rules around all of it; sign-off only where you are the chosen field: others get the comment and stay, said in the draft, asked again at the tick and at the post, and not to be undone by the team\'s check');
   }
+
+  { // c13 the coordinator: two more lines and the rules in sessions.json, only for a workspace where a project has some
+    const o = { cwd: '/work/web-shop', folders: [], heldFile: '/work/web-shop/.testlab/coordination/held.json' }; const was = CO.coordinatorPrompt(o).split('\n'); const now = CO.coordinatorPrompt({ ...o, teamRules: true }).split('\n'); const added = now.filter((l) => !was.includes(l));
+    assert(added.length === 2 && now.length === was.length + 2 && now.filter((l) => !added.includes(l)).join('\n') === was.join('\n') && /You cannot change those rules/.test(added[1]) && CO.coordinatorPrompt({ ...o, teamRules: false }) === was.join('\n')); assert(CO.startArgs({ ...o, teamRules: true }).at(-1).includes(added[0]) && !CO.startArgs(o).at(-1).includes(added[0]));
+    const f = path.join(T, 'c13.json'); fs.writeFileSync(f, JSON.stringify({ out: { defer: 900, reason: 'nightly import' } })); const w = world('c13', { agent: { autonomy: 'autonomous' } }, { team: { now: () => new Date(2026, 11, 4, 12) } }); assert.equal(w.pipe.teamRules(w.pid), null);
+    const r = w.projects.save({ ...w.projects.get(w.pid), custom: { rules: { source: 'docs/qa.md' }, publish: { push: [{ remote: 'origin', repo: 'example-shop/web', branch: 'qa/*' }] }, signoff: { onlyWhenIAm: 'assignee' }, admission: { command: { argv: ['node', TEAM, f], timeoutSec: 20 }, blackouts: [{ days: ['fri', 'sat'], from: '22:00', to: '06:00' }], never: { hosts: ['pay.example.com'] } } } }); assert(r.ok, r.problems?.join());
+    fs.mkdirSync(path.join(w.repo, 'docs')); fs.writeFileSync(path.join(w.repo, 'docs', 'qa.md'), 'THE TEXT OF THE RULES'); w.approvals.confirm(w.projects.get(w.pid), 'admission', w.approvals.state(w.projects.get(w.pid), 'admission').hash); await w.pipe.request(w.pid, 'SHOP-104');
+    const body = CO.sessionsBody([{ name: 'Web shop', posting: 'confirm', status: w.pipe.status(w.pid), sessions: [], rules: w.pipe.teamRules(w.pid) }]).projects[0]; assert.deepEqual(body.rules, { rulesFile: 'docs/qa.md', quietHours: ['Friday, Saturday 22:00 to 06:00'], quietNow: null, checkBeforeARun: true, neverUse: { accounts: [], ids: [], hosts: ['pay.example.com'] }, runsMayAskToPublish: ['push qa/* to origin (example-shop/web)'], signsOffOnlyWhereTheOwnerIsThe: 'assignee' }, JSON.stringify(body.rules)); assert(body.tickets.find((t) => t.ticket === 'SHOP-104').waits.reason === 'nightly import' && !JSON.stringify(body).includes('THE TEXT'));
+    await w.close(); console.log('c13 the coordinator: two lines more only when a project has rules, its rules and each ticket\'s wait in sessions.json, the rules file by its place only');
+  }
   jira.close();
   console.log('all customisation checks passed');
   process.exit(0); // (the pipelines' timers)

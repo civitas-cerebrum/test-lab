@@ -286,7 +286,7 @@ const coordDir = () => { const w = coordWorkspace(); return w ? coord.coordDirFo
 function ensureCoordDir() { const w = coordWorkspace(); if (!w) return null; try { return coord.prepareCoordDir(w, { legacy: legacyCoordDir }); } catch { return null; } }
 function migrateCoordDir() { if (legacyCoordDir && fs.existsSync(legacyCoordDir) && !fs.existsSync(path.join(legacyCoordDir, 'MOVED.txt'))) ensureCoordDir(); }
 // a session started outside Test Lab goes on under its own instructions: no Test Lab prompt, no extra folders
-const argsFor = (stopped, request = null) => { if (stopped?.owned === false) return coord.continueOwnArgs(stopped); const plan = coordinatorPlan(); const cwd = stopped?.cwd ?? plan.cwd; return coord.startArgs({ stopped, ...plan, heldFile: heldPathOf(cwd), request }); };
+const argsFor = (stopped, request = null) => { if (stopped?.owned === false) return coord.continueOwnArgs(stopped); const plan = coordinatorPlan(); const cwd = stopped?.cwd ?? plan.cwd; return coord.startArgs({ stopped, ...plan, heldFile: heldPathOf(cwd), request, teamRules: (product?.projects.all().projects ?? []).some((p) => p.custom) }); };
 function writeHolds() {
   const dir = coordDir();
   if (!dir || !product) return;
@@ -456,7 +456,7 @@ let sessionsSoon = null;
 const writeSessionsSoon = () => { clearTimeout(sessionsSoon); sessionsSoon = setTimeout(writeSessions, 200); }; // on every change of a run or a project, not only on the slow tick
 function writeSessions() {
   const dir = product ? loopFiles() : null; if (!dir) return;
-  try { coord.writeSessions(path.join(dir, 'sessions.json'), (product.projects.all().projects ?? []).map((p) => ({ id: p.id, name: p.name, posting: p.workflow?.posting, status: product.pipeline.status(p.id), sessions: product.pipeline.sessions(p.id) })), { mask: (p, v) => product.pipeline.mask(p.id, v) }); } catch { /* next tick */ }
+  try { coord.writeSessions(path.join(dir, 'sessions.json'), (product.projects.all().projects ?? []).map((p) => ({ id: p.id, name: p.name, posting: p.workflow?.posting, status: product.pipeline.status(p.id), sessions: product.pipeline.sessions(p.id), rules: product.pipeline.teamRules(p.id) })), { mask: (p, v) => product.pipeline.mask(p.id, v) }); } catch { /* next tick */ }
 }
 // Written at once (the notification itself may wait a minute to see whether the owner answers first), once per event.
 const toldCoordinator = new Set();

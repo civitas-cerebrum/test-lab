@@ -91,6 +91,22 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
     fs.rmSync(taken, { force: true });
   }
 
+  // What the coordinator is told of a project's rules (sessions.json): to explain them, not to act on them. The rules
+  // file by its place, never its text. null without rules.
+  function forCoordinator(project) {
+    const c = customOf(project); if (!c) return null; const q = quiet(project); const pub = publishes(project);
+    const out = {
+      ...(c.rules.source ? { rulesFile: c.rules.source } : {}),
+      ...(c.admission.blackouts.length ? { quietHours: c.admission.blackouts.map((b) => `${b.days.map((d) => DAY_NAME[d]).join(', ')} ${b.from} to ${b.to}`), quietNow: q?.text ?? null } : {}),
+      ...(c.admission.command.argv.length ? { checkBeforeARun: true } : {}), ...(c.gate.argv.length ? { checkBeforePosting: true } : {}), ...(c.moveProof.argv.length ? { proofBeforeTheMove: true } : {}),
+      ...(Object.values(c.admission.never).some((l) => l.length) ? { neverUse: c.admission.never } : {}),
+      ...(c.budgets.length ? { callBudgets: c.budgets.map((b) => `${b.name}: ${b.limit} per ${b.per}${b.host ? ` to ${b.host}` : ''}`) } : {}),
+      ...(pub ? { runsMayAskToPublish: [...pub.push.map((x) => `push ${x.branch} to ${x.remote} (${x.repo})`), ...pub.pr.map((x) => `pull requests in ${x.repo}`)] } : {}),
+      ...(c.signoff.onlyWhenIAm ? { signsOffOnlyWhereTheOwnerIsThe: c.signoff.onlyWhenIAm } : {}),
+    };
+    return Object.keys(out).length ? out : null;
+  }
+
   // What a run may ask Test Lab to publish, or null: { push: […], pr: […] }
   const publishes = (project) => { const p = customOf(project)?.publish; return p && (p.push.length || p.pr.length) ? p : null; };
   const askFor = (p, folder) => `Write ${path.join(folder, 'publish-requests')}${path.sep}<n>.json with a new number each time (1.json, 2.json, …) and nothing but these fields, then wait for <n>.result.json beside it; it says "done", or "refused" with the reason. Do not look for another way when it is refused; say it in the verdict.${p.push.length ? `\n- A push of a branch of the project folder: {"kind":"push","remote":"…","branch":"…"}. Allowed: ${p.push.map((x) => `${x.branch} to ${x.remote} (${x.repo})`).join('; ')}. Never the main branch, never a force push, a tag or a delete.` : ''}${p.pr.length ? `\n- A pull request: {"kind":"pr","repo":"owner/name","head":"…","base":"…","title":"…","bodyFile":"…"}, its text in a file in ${folder}. Allowed in: ${p.pr.map((x) => x.repo).join(', ')}. The branch has to be there already.` : ''}`;
@@ -118,6 +134,6 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   const check = (project, x) => { const cmd = approvals?.state(project, 'gate'); return cmd ? checkDraft({ ...x, cmd }) : null; };
   const proof = (project, x) => { const cmd = approvals?.state(project, 'moveProof'); return cmd ? prove({ ...x, cmd }) : null; };
 
-  return { journal, collect, publishes, publisher, audit, prepare, gated, check, proof, quiet, guard, brief, resumeNote, record, cacheFile };
+  return { forCoordinator, journal, collect, publishes, publisher, audit, prepare, gated, check, proof, quiet, guard, brief, resumeNote, record, cacheFile };
 }
 module.exports = { createTeam, pluginOf, BRIEF_MAX };

@@ -38,7 +38,7 @@ const modeOf = () => READY;
 //   folders   other folders it serves (the other projects' folders), passed to it with --add-dir when outside cwd
 //   heldFile  the list of tickets Test Lab's project runs hold, which it must not claim: in <cwd>/.testlab/coordination,
 //             inside the folder the session runs in, so the coordinator needs no other folder
-function coordinatorPrompt({ resume = false, cwd, checkout = null, folders = [], heldFile, request = null }) {
+function coordinatorPrompt({ resume = false, cwd, checkout = null, folders = [], heldFile, request = null, teamRules = false }) {
   const mode = READY; // the one mode of Test Lab's own coordinator
   const serves = [`${cwd} (this session's folder)`, ...[checkout, ...folders].filter((f, i, a) => f && f !== cwd && a.indexOf(f) === i)].join('; ');
   const dir = path.dirname(heldFile);
@@ -68,6 +68,11 @@ function coordinatorPrompt({ resume = false, cwd, checkout = null, folders = [],
     `- To have a ticket tested: write ${path.join(dir, 'run-requests')}/<TICKET>-<anything>.json with {"ticket":"SHOP-101","action":"run"} ("rerun" for a ticket that was already tested; a rerun of a ticket whose draft waits for the owner's approval is refused unless the owner told you to replace that draft, and then you add "discardDraft": true). Test Lab starts the run in a session of its own, or queues it behind the one that is running (it then starts by itself, also with auto pick-up off), and writes the outcome next to it as <same name>.result.json. Test Lab refuses what the project's rules do not allow (a status the team never touches, a ticket in hand) and says why; a ticket outside the project's pickup filter is tested but never posted automatically. Tell the owner what the result file says. Do not test a Test Lab project's ticket yourself unless the owner asks you to.`,
     "- A run that needs the owner is answered by the owner, in Test Lab's Sessions page (that session's own terminal). Never attach to, message, stop or resume a run's session, and never answer for the owner. Say which ticket needs them and what it asks.",
     "- The auto pick-up switch and each project's posting setting are the owner's, in Test Lab. You cannot change them and must not try to: when the owner wants one changed, tell them where it is (the header switch; Settings, Posting).",
+    // only when a project has rules of its own: every other setup keeps the prompt it had
+    ...(teamRules ? [
+      `- The team's own rules: a project may have some ("rules" in sessions.json: a rules file to read, quiet hours, checks before a run and before posting, what is never used). They hold for what you do on that project too, and they explain what you see: a ticket with "waits" is put off until then for that reason and is tried again by itself, and one with "stoppedByCheck" waits for the owner to correct its draft or the check. Events of the kinds deferred, gate-blocked, published and publish-refused tell you as it happens.`,
+      '- You cannot change those rules or go around them, and must not try to: the owner does that in Settings, Project. What runs may ask Test Lab to publish is for runs, not for you. A run you ask for in quiet hours is queued and starts by itself after them; do not ask again.',
+    ] : []),
     '',
     'Rules:',
     "- Never write to Jira or GitHub yourself: no comments, status moves, defects, attachments or pull-request comments. Draft what should be posted and show it to the owner. It is posted only through the approval flow: a Test Lab project run's draft waits in Test Lab's approval box, and the QA pipeline's drafts wait for the owner's yes while its posting mode is confirm. Never switch posting to automatic.",
@@ -88,11 +93,11 @@ const inside = (f, d) => { const a = folderKey(f); const b = folderKey(d); retur
 // machine without one starts a new session. --permission-mode auto is what Test Lab's start has always used; a
 // continued session keeps the options it was started with. --add-dir takes several folders, so it comes before
 // the other options and the prompt comes last.
-function startArgs({ stopped = null, mode = READY, cwd, checkout = null, folders = [], heldFile, request = null }) {
+function startArgs({ stopped = null, mode = READY, cwd, checkout = null, folders = [], heldFile, request = null, teamRules = false }) {
   const home = stopped?.cwd ?? cwd;
   const dirs = [...new Set([checkout, ...folders].filter((f) => f && !inside(f, home)))];
   const add = dirs.length ? ['--add-dir', ...dirs] : [];
-  const prompt = coordinatorPrompt({ mode, resume: !!stopped, cwd: home, checkout, folders, heldFile, request });
+  const prompt = coordinatorPrompt({ mode, resume: !!stopped, cwd: home, checkout, folders, heldFile, request, teamRules });
   // A continue passes nothing but the session and the message: Claude Code keeps the options a session was started
   // with, and any other option here makes it start a copy under a new id instead of continuing this one.
   return stopped ? ['--bg', '--resume', stopped.sessionId, prompt] : ['--bg', ...add, '--name', NAME, '--permission-mode', 'auto', prompt];
@@ -324,9 +329,9 @@ const writeIfChanged = (file, text) => { try { if (fs.readFileSync(file, 'utf8')
 // projects: [{ name, posting, status (pipeline.status), sessions (pipeline.sessions) }]. No secrets, no session ids:
 // the coordinator reads states, it does not reach into a session.
 function sessionsBody(projects, { lastEvent = 0 } = {}) {
-  return { note: 'Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.', lastEvent, projects: projects.map(({ name, posting, status, sessions = [] }) => ({
-    project: name, autoPickup: !!status.on, posting: posting === 'auto' ? 'posts by itself' : 'waits for the owner\'s approval', checkedJiraAt: status.polledAt ?? null,
-    tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null,
+  return { note: 'Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.', lastEvent, projects: projects.map(({ name, posting, status, sessions = [], rules = null }) => ({
+    project: name, autoPickup: !!status.on, posting: posting === 'auto' ? 'posts by itself' : 'waits for the owner\'s approval', checkedJiraAt: status.polledAt ?? null, ...(rules ? { rules } : {}),
+    tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null, ...(t.deferred ? { waits: { until: t.deferred.until, reason: t.deferred.reason } } : {}), ...(t.state === 'awaiting-approval' && t.draft?.gate?.blocked ? { stoppedByCheck: `${t.draft.gate.blocked.what}: ${t.draft.gate.blocked.why}` } : {}),
       session: s ? { state: s.state, needs: s.waiting ?? null, startedAt: s.startedAt, estimatedCostUsd: s.cost ?? null } : null }; }),
   })) };
 }
