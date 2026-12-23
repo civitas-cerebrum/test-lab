@@ -2,7 +2,7 @@
 // app for good when the program in it kept printing, so CI runs this file on such a Windows too. Each real case is a
 // process of its own, timed from outside: one that freezes cannot say so itself.
 const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path'); const { spawn } = require('node:child_process');
-const { closePty, lives } = require('../src/closepty.js'); const WIN = process.platform === 'win32';
+const { closePty, guardPty, lives } = require('../src/closepty.js'); const WIN = process.platform === 'win32';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 // a program that prints without a break and does not end when its console closes
 const KID = "for (const s of ['SIGHUP','SIGINT','SIGBREAK','SIGTERM']) try { process.on(s, () => {}); } catch {} const l = ('z'.repeat(110)+'\\r\\n').repeat(200); const go = () => { while (process.stdout.write(l)); process.stdout.once('drain', go); }; go(); setInterval(() => {}, 1000);";
@@ -29,6 +29,13 @@ if (process.argv[2] === 'child') child().catch((e) => { console.error(e); proces
     const lib = (f) => fs.readFileSync(path.join(path.dirname(require.resolve('node-pty/package.json')), 'lib', f), 'utf8'); for (const [f, names] of [['windowsPtyAgent.js', ['prototype._getConsoleProcessList = ', '_conoutSocketWorker', 'prototype.kill = ']], ['windowsConoutConnection.js', ['this._worker = ']], ['windowsTerminal.js', ['_isReady', '_this._agent = ']], ['terminal.js', ['prototype._close = ']]]) for (const n of names) assert(lib(f).includes(n), `node-pty changed: ${n} is not in ${f}; see src/closepty.js`);
     { let there = true; await closePty({ pid: 41, kill: () => seen.push('hang-up') }, { ...o, win: false, alive: () => there, kill: (pid) => { seen.push(`end ${pid}`); there = false; } }); assert.deepEqual(seen.splice(0), ['hang-up', 'end 41'], 'a program that ignores the hang-up is ended'); }
     console.log('p1 the order a terminal is let go in on Windows, once each, also before it printed anything; node-pty still has the parts it uses');
+  }
+  { // errors node-pty throws where nobody can catch them: the app would show a box and stand still behind it
+    const { EventEmitter } = require('node:events'); const inp = new EventEmitter(); const out = new EventEmitter(); const agent = { _inSocket: inp, resize() { throw new Error('Cannot resize a pty that has already exited'); } }; const p = guardPty({ _agent: agent, on: (...a) => out.on(...a) });
+    p._agent.resize(90, 30); inp.emit('error', new Error('write EPIPE')); out.emit('error', new Error('read EPIPE')); guardPty({ on() {} });
+    const pty = require('node-pty'); const loose = []; const hear = (e) => loose.push(e.message); process.on('uncaughtException', hear);
+    for (let i = 0; i < (WIN ? 40 : 5); i += 1) await Promise.all([1, 2].map(() => new Promise((done) => { const k = guardPty(pty.spawn(process.execPath, ['-e', 'process.stdout.write("x")'], { cols: 80, rows: 30, cwd: __dirname, env: process.env })); try { k.resize(90, 30); } catch { /* the app catches this one */ } k.onExit(() => setTimeout(done, 50)); setTimeout(done, 5000).unref(); })));
+    process.off('uncaughtException', hear); assert.deepEqual(loose, [], 'errors nobody caught'); console.log('p3 a program that ends while a new size waits for its first output, and a broken pipe: no error that nobody catches');
   }
   for (const [when, how] of [...Array(Number(process.env.TEST_LAB_ROUNDS) || 2).fill([['late', 'loud'], ['early', 'loud']]).flat(), ['late', 'quiet'], ['early', 'quiet']]) { const r = await run(when, how); assert(!r.frozen && r.code === 0 && r.held < 1500 && r.took < 6000 && !r.alive, `letting go of two terminals (${when}, ${how}): ${JSON.stringify(r)}`); console.log(`p2 two terminals let go of (${when}, ${how}):`, JSON.stringify(r)); }
   console.log(`all terminal checks passed (${require('node:os').release()})`); process.exit(0);

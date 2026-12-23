@@ -95,7 +95,7 @@ const sessionTerms = new Map(); // key -> { pty, job }
 // process), then the process. What is typed or pasted goes in small pieces, each after the one before: a large paste
 // written in one piece is dropped by the pty.
 function dropPty(t) { if (!t) return; t.queue = ''; clearTimeout(t.pump); for (const s of t.subs ?? []) { try { s.dispose(); } catch { /* gone */ } } t.subs = []; const c = closePty(t.pty); closing.add(c); c.finally(() => closing.delete(c)); }
-const closing = new Set(); const { closePty, lives } = require('./closepty'); // terminals on their way out (on Windows that takes a moment, and never this thread)
+const closing = new Set(); const { closePty, guardPty, lives } = require('./closepty'); // terminals on their way out (on Windows that takes a moment, and never this thread)
 const PASTE_PIECE = 2048; const PASTE_MAX = 4e6;
 // A Windows console takes everything written to it at once, but hands it to the program key by key, some ten thousand
 // characters a second; what it has not handed over yet is lost when the terminal is let go. So there a paste is written
@@ -163,7 +163,7 @@ async function openSession(sender, key, { cols = 100, rows = 30 } = {}) {
   if (!/^[a-f0-9]{6,12}$/.test(s.job) || !((await loop.listSessions(s.bin)) ?? []).some((x) => x.id === s.job)) return { ok: false, error: 'Claude Code no longer lists this session.' };
   let pty;
   const l = launcher(s.bin);
-  try { pty = loadPty().spawn(l.file, [...l.pre, 'attach', s.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } }); }
+  try { pty = guardPty(loadPty().spawn(l.file, [...l.pre, 'attach', s.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } })); }
   catch (err) { return { ok: false, error: `The terminal could not start: ${String(err.message ?? err).slice(0, 200)}` }; }
   const mine = { pty, job: s.job, tail: '', subs: [] };
   sessionTerms.set(key, mine);
@@ -182,7 +182,7 @@ async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   closeConsole(); // (one opened while Claude Code was being asked)
   let pty;
   const l = launcher(claudeBin);
-  try { pty = loadPty().spawn(l.file, [...l.pre, 'attach', co.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } }); }
+  try { pty = guardPty(loadPty().spawn(l.file, [...l.pre, 'attach', co.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } })); }
   catch (err) { return { ok: false, error: `The terminal could not start: ${String(err.message ?? err).slice(0, 200)}` }; }
   const mine = { pty, job: co.job, subs: [] };
   term = mine;

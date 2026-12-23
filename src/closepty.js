@@ -47,4 +47,16 @@ function closePty(pty, { win = WIN, kill = end, killSoon = endSoon, listMs = 100
   });
   line = pty.closingNow.catch(() => {}); return pty.closingNow;
 }
-module.exports = { closePty, lives };
+
+// node-pty throws some errors where nobody can catch them: a new size that came before the first output is applied
+// with that output, when the program may have ended ("Cannot resize a pty that has already exited"), and a broken pipe
+// is an event nobody listens to. Electron shows such an error in a box, and Test Lab stands still until someone clicks
+// it away. The end of the program is what counts, and onExit tells it. For every terminal, right after it is opened.
+function guardPty(pty) {
+  const none = () => {}; const agent = pty._agent;
+  try { pty.on('error', none); } catch { /* another node-pty */ }
+  agent?._inSocket?.on?.('error', none);
+  if (typeof agent?.resize === 'function') { const resize = agent.resize; agent.resize = function (...a) { try { return resize.apply(this, a); } catch { /* it has ended */ } }; }
+  return pty;
+}
+module.exports = { closePty, guardPty, lives };
