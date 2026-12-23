@@ -304,7 +304,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('session-continue', safe((k) => { const r = runKey(k); if (!r) return { ok: false, error: 'No such session' }; if (!canRun()) return { ok: false, error: whyNot() }; return pipeline.continueSession(r.pid, r.runId); }));
 
   // for the session terminals (src/main.js): the live job behind a key, the program to attach with, the project's mask
-  const sessionFor = (k) => { const r = runKey(k); const a = r ? pipeline.attachable(r.pid, r.runId) : null; return a ? { ...a, pid: r.pid, runId: r.runId, bin: sessionBin(), mask: pipeline.maskFor(r.pid), tail: pipeline.secretTail(r.pid) } : null; };
+  const sessionFor = (k) => { const r = runKey(k); const a = r ? pipeline.attachable(r.pid, r.runId) : null; return a ? { ...a, pid: r.pid, runId: r.runId, bin: sessionBin(), masking: pipeline.terminalMask(r.pid) } : null; };
   // the runs in flight when the app quits (one per project at most): their sessions go on, the quit question says so
   const inFlight = () => projects.all().projects.map((p) => pipeline.status(p.id).active).filter(Boolean).map((a) => ({ key: a.key, waiting: !!a.waiting }));
   return { projects, pipeline, jiraFor, sessionFor, allSessions, inFlight, whyNot: () => (canRun() ? null : whyNot()), close: () => pipeline.close() };

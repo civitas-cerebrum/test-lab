@@ -576,6 +576,13 @@ function world(name, over = {}, opts = {}) {
     console.log('c15 the seal: rules changed, added to or taken out of the file by another program, and a yes written for a command, start nothing and post nothing until the person has looked; no other save or restart closes that, and rules from before the seal are asked about');
   }
 
+  { // c16 what a terminal shows is masked with one look at the secrets for each piece, however many codes stand in it (one for every bit of text held the app for good), and a secret added meanwhile counts from the next piece on
+    const { streamMask } = require(`${APP}/src/product/sessions.js`); const w = world('c16', {}); const p = w.projects.get(w.pid); w.vault.set('github:token', 'first-fixture-secret'); const m = w.pipe.terminalMask(w.pid); const got = []; const feed = streamMask(m.mask, m.tail, (x) => got.push(x)); const piece = (s) => { m.look(); feed(s); };
+    const lines = Array.from({ length: 2000 }, (_, i) => `\x1b[${1 + (i % 40)};1Hrow ${i} \x1b[31mfirst-fixture-secret\x1b[0m\r\n`).join(''); const real = fs.readFileSync; let reads = 0; fs.readFileSync = (...a) => { reads += 1; return real(...a); };
+    try { piece(lines); } finally { fs.readFileSync = real; } assert(reads < 40, `one piece read ${reads} files`); assert(got.join('').includes('row 1999') && !got.join('').includes('first-fixture-secret'), 'a secret shows');
+    got.length = 0; w.vault.set('github:token', 'second-fixture-secret'); piece('now second-fixture-secret.\r\n'); assert(!got.join('').includes('second-fixture'), got.join('')); assert.equal(p.id, w.pid);
+    console.log('c16 a terminal\'s piece with 6000 codes: one look at the secrets, all masked; a new secret counts from the next piece on');
+  }
   { // c14 the README's example is one Test Lab takes as it stands (paths of the computer it is read on aside), and names every part
     const C = require(`${APP}/src/product/custom.js`); const part = fs.readFileSync(path.join(APP, 'README.md'), 'utf8').replace(/\r\n/g, '\n').split(/^## /m).find((x) => x.startsWith("Your team's rules and tools")); const ex = JSON.parse(/```json\n([\s\S]*?)```/.exec(part)[1]);
     if (process.platform !== 'win32') assert.deepEqual(C.customProblems(C.cleanCustom(ex)), []); const flat = (o, at = '') => Object.entries(o).flatMap(([k, v]) => (v && typeof v === 'object' && !Array.isArray(v) ? flat(v, `${at}${k}.`) : [`${at}${k}`])); assert.deepEqual(flat(ex).filter((k) => !flat(C.NOTHING).includes(k)), []); for (const p of C.PARTS) assert(p.split('.').reduce((o, k) => o?.[k], ex), `the README's example leaves out ${p}`);

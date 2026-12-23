@@ -14,7 +14,7 @@ async function child() {
   if (when === 'read') { // each piece takes a while, as looking up the secrets does: the clock must go on, and other work with it
     for (const k of kids) readPty(k, (d) => { n += d.length; for (const t = Date.now(); Date.now() - t < 15;); });
     let ticks = 0; let most = 0; let at = Date.now(); const c = setInterval(() => { ticks += 1; most = Math.max(most, Date.now() - at); at = Date.now(); }, 50); await wait(5000); clearInterval(c);
-    console.log(JSON.stringify({ took: 0, held: most, ticks, alive: 0, read: n })); for (const k of kids) try { process.kill(k.pid, 'SIGKILL'); } catch { /* gone */ } process.exit(0);
+    const read = n; await Promise.all(kids.map((k) => closePty(k))); await wait(200); console.log(JSON.stringify({ took: 0, held: most, ticks, alive: kids.filter((k) => lives(k.pid)).length, read })); process.exit(0);
   }
   // how long this thread was held at most: a clock that should tick every 20 ms
   let held = 0; let last = Date.now(); const clock = setInterval(() => { held = Math.max(held, Date.now() - last); last = Date.now(); }, 20); const t0 = Date.now();

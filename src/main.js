@@ -153,6 +153,8 @@ function sayCutPaste(key, say) {
   say(`A paste here was cut when Test Lab quit: the last ${count(mine.reduce((n, c) => n + (Number(c.left) || 0), 0))} characters were not sent. Paste it again if it is still needed.`);
 }
 const { streamMask } = require('./product/sessions');
+// what a terminal shows: each piece with the secrets as they are now, looked up once for the piece
+const masked = (m, out) => { if (!m) return out; const feed = streamMask(m.mask, m.tail, out); return (d) => { m.look(); feed(d); }; };
 // the last line a terminal printed, for when it closes by itself (Claude Code's own error is the useful part)
 const lastLine = (text) => String(text ?? '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[\]P^_][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, '').split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean).at(-1)?.slice(0, 240) ?? '';
 function closeSession(key, { finish = false, say } = {}) { const t = sessionTerms.get(key); if (t) { sessionTerms.delete(key); t.of = key; if (finish) letGo(t, say); else dropPty(t); } }
@@ -167,7 +169,7 @@ async function openSession(sender, key, { cols = 100, rows = 30 } = {}) {
   catch (err) { return { ok: false, error: `The terminal could not start: ${String(err.message ?? err).slice(0, 200)}` }; }
   const mine = { pty, job: s.job, tail: '', subs: [] };
   sessionTerms.set(key, mine);
-  mine.subs.push(readPty(pty, streamMask(s.mask, s.tail, (out) => { mine.tail = (mine.tail + out).slice(-2000); if (sessionTerms.get(key) === mine && !sender.isDestroyed()) sender.send('session-data', { key, data: out }); })));
+  mine.subs.push(readPty(pty, masked(s.masking, (out) => { mine.tail = (mine.tail + out).slice(-2000); if (sessionTerms.get(key) === mine && !sender.isDestroyed()) sender.send('session-data', { key, data: out }); })));
   mine.subs.push(pty.onExit((x) => { if (sessionTerms.get(key) === mine) { sessionTerms.delete(key); clearTimeout(mine.pump); if (!sender.isDestroyed()) sender.send('session-exit', key, { code: x?.exitCode ?? null, last: lastLine(mine.tail) }); } }));
   setTimeout(() => sayCutPaste(key, sayTo(sender, 'session-note', key)), 300);
   return { ok: true, secrets: !!s.secrets };
@@ -188,7 +190,7 @@ async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   term = mine;
   // the coordinator's terminal is masked like a tester's, with every project's secrets (it serves them all)
   const P = product?.pipeline;
-  mine.subs.push(readPty(pty, streamMask((x) => (P ? P.maskAny(x) : x), P ? P.secretTail() : () => 0, (out) => { if (term === mine && !sender.isDestroyed()) sender.send('console-data', out); })));
+  mine.subs.push(readPty(pty, masked(P?.terminalMask(), (out) => { if (term === mine && !sender.isDestroyed()) sender.send('console-data', out); })));
   mine.subs.push(pty.onExit(() => { if (term === mine) { term = null; clearTimeout(mine.pump); if (!sender.isDestroyed()) sender.send('console-exit'); } }));
   setTimeout(() => sayCutPaste('console', sayTo(sender, 'console-note')), 300);
   return { ok: true, job: co.job, name: co.name, secrets: !!P?.hasSecrets() };

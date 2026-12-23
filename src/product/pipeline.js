@@ -1692,13 +1692,16 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     maskAny(v) { return maskAll(v); },
     // For text that arrives in pieces (a terminal): how many characters at the end of `text` could be the start of
     // one of the secrets (of one project, or of every project), so they can be held until the next piece.
-    secretTail(pid = null) {
-      return (text) => {
-        let secrets = []; try { secrets = pid ? secretsOf(projects.get(pid)) : everySecret(); } catch { /* none */ }
+    // The secrets are looked up once for a piece, with look(): it reads the project and the vault from disk, and a
+    // piece can hold thousands of the terminal's own codes with a bit of text between each. Looked up for every bit,
+    // a session that printed much held the app for seconds, or for good. When it fails, the last ones known count.
+    terminalMask(pid = null) {
+      let secrets = []; const look = () => { try { secrets = pid ? secretsOf(projects.get(pid)) : everySecret(); } catch { /* the last ones */ } }; look();
+      return { look, mask: (text) => masker(secrets)(text), tail: (text) => {
         let n = 0;
         for (const s of secrets) for (let k = Math.min(s.length - 1, text.length); k > n; k--) if (text.endsWith(s.slice(0, k))) { n = k; break; }
         return n;
-      };
+      } };
     },
     hasSecrets() { return everySecret().length > 0; },
     // what the coordinator's file says of the team's rules, or null (an untouched project: nothing)
