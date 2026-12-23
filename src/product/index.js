@@ -271,12 +271,13 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     more: (p, c) => ({ plugins: c.plugins.dirs.map((d) => pluginOf(d)), rules: rulesInfo(p, c.rules.source), report: reports.status(p.id) }) });
   ipcMain.handle('studio-user-fields', P(async (pid) => ({ ok: true, fields: await jiraFor(projects.get(pid)).userFields() })));
   // Settings → Project → "remove this project": Test Lab's own things for it go (its settings, its secrets, its list,
-  // drafts and run records), nothing else. Refused while one of its sessions works or a draft is being posted.
+  // drafts and run records, its team's rules with every yes given for them), nothing else. Refused while one of its
+  // sessions works, a draft is being posted or the team's check is being asked.
   ipcMain.handle('studio-project-remove', P((id) => {
     const p = projects.get(id); const why = pipeline.inUse(id); if (why) return { ok: false, error: why };
-    projects.remove(id); const gone = pipeline.forget(id);
+    projects.remove(id); approvals.forgetProject(id); const gone = pipeline.forget(id); reportCheck();
     for (const [h, x] of removedPw) if (h.startsWith(`${id}:`)) { clearTimeout(x.timer); removedPw.delete(h); } // (a password kept for "undo")
-    for (const name of vault.names()) if (name.startsWith(`account:${id}:`) || name.startsWith(`prop:${id}:`)) vault.delete(name);
+    for (const name of vault.names()) if (name.startsWith(`account:${id}:`) || name.startsWith(`prop:${id}:`) || ['permissions', 'rules', 'commands'].some((k) => name === `${k}:${id}`)) vault.delete(name);
     const token = tokenName(p.jira.site, p.jira.email); const shared = projects.all().projects.some((x) => tokenName(x.jira.site, x.jira.email) === token); if (!shared) vault.delete(token);
     onProjectsChanged(); send('studio-changed', { pid: id }); return { ok: true, tokenKept: shared, ...(gone.ok ? {} : { left: gone.error }) };
   }));

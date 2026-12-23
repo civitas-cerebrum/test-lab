@@ -98,11 +98,11 @@ async function removeProject(p) {
     <p><b>What goes</b>, and cannot be brought back:</p><ul>
       <li>Test Lab's settings for it: stages, rules, environments, permissions, saved filters.</li>
       <li>Saved sign-ins: test accounts' passwords and secret values${same ? '. The Jira token stays, another project uses it' : ', and the Jira token'}.</li>
-      <li>${drafts ? `<b>${drafts === 1 ? '1 draft that is not posted' : `${drafts} drafts that are not posted`}</b>, and the ticket list with its run records` : 'The ticket list with its run records and drafts'}. Its sessions leave the Sessions list.</li></ul>
+      <li>${drafts ? `<b>${drafts === 1 ? '1 draft that is not posted' : `${drafts} drafts that are not posted`}</b>, and the ticket list with its run records` : 'The ticket list with its run records and drafts'}. Its sessions leave the Sessions list.</li>${p.custom || p.customOpen ? `<li>Your team's rules and tools for it: the settings, the commands you confirmed, and the log of what they did.</li>` : ''}</ul>
     <p><b>What stays:</b></p><ul>
       <li>The code folder <code>${esc(p.repo)}</code>, with the tests and run files in it.</li>
       <li>Jira: tickets, and everything already posted.</li>
-      <li>Past sessions, in Claude Code itself.</li></ul></div>`, [['no', 'Keep it'], ['yes', 'Remove the project', 'danger']]);
+      <li>Past sessions, in Claude Code itself.</li>${p.custom || p.customOpen ? `<li>Your team's own files: its rules file, scripts and plugins, and the daily reports already written.</li>` : ''}</ul></div>`, [['no', 'Keep it'], ['yes', 'Remove the project', 'danger']]);
   if (yes !== 'yes') return;
   const r = await S().projectRemove(p.id);
   if (!r?.ok) { sheet.removeNote = r?.error ?? 'It was not removed.'; renderSheet(); document.getElementById('remove-note')?.scrollIntoView({ block: 'center' }); return; }

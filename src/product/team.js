@@ -151,6 +151,9 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   const check = (project, x) => { const cmd = asked(project, 'gate'); return cmd ? checkDraft({ ...x, cmd: { ...cmd, alive } }) : null; };
   const proof = (project, x) => { const cmd = asked(project, 'moveProof'); return cmd ? prove({ ...x, cmd: { ...cmd, alive } }) : null; };
 
-  return { close, forCoordinator, journal, collect, publishes, publisher, audit, prepare, gated, check, proof, quiet, guard, guardNow, brief, resumeNote, record, cacheFile };
+  // a project taken out of Test Lab: the copy of its rules file goes too (its log and journal are in its own folder)
+  const forget = (pid) => { try { fs.rmSync(cacheFile(pid), { force: true }); } catch { /* a copy nobody reads any more */ } };
+
+  return { forget, close, forCoordinator, journal, collect, publishes, publisher, audit, prepare, gated, check, proof, quiet, guard, guardNow, brief, resumeNote, record, cacheFile };
 }
 module.exports = { createTeam, pluginOf, BRIEF_MAX };

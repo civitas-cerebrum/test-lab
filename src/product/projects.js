@@ -275,7 +275,7 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
       return { ok: true };
     },
     setActive(id) { const all = read(); if (all.projects.some((p) => p.id === id)) { all.active = id; write(all); } },
-    remove(id) { const all = read(); all.projects = all.projects.filter((p) => p.id !== id); if (all.active === id) all.active = all.projects[0]?.id ?? null; write(all); try { seal?.delete(id); rulesSeal?.delete(id); } catch { /* no keychain */ } sealed.delete(id); confirmed.delete(id); },
+    remove(id) { const all = read(); all.projects = all.projects.filter((p) => p.id !== id); if (all.active === id) all.active = all.projects[0]?.id ?? null; write(all); for (const s of [seal, rulesSeal]) { try { s?.delete(id); } catch { /* no keychain */ } } sealed.delete(id); confirmed.delete(id); },
   };
 }
 
