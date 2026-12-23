@@ -210,7 +210,7 @@ const inside = (child, parent) => { const r = path.relative(parent, child); retu
 const STALL_MS = 60e3; const MAX_WORK_MS = 3 * 3600e3;
 function createPipeline({ trustedDir = () => true, dir, projects, vault, sessions: driver, pluginDir = () => null, pluginVersion = () => null, timing = {}, jiraFor, githubFor = () => null, onChange, notify: tell = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null, team = null }) {
   // what happened in a project with rules of its own is also noted for its daily report (src/product/report.js)
-  const journal = (pid, entry) => { if (team && projects.get(pid)?.custom) team.journal.append(pid, entry); };
+  const journal = (pid, entry) => { const p = team && projects.get(pid); if (p?.custom) team.journal.append(pid, maskDeep(masker(secretsOf(p)), entry)); };
   const JOURNAL = { deferred: 'waits', 'gate-blocked': 'blocked' };
   const notify = (ev) => { if (JOURNAL[ev.kind]) journal(ev.target.pid, { what: JOURNAL[ev.kind], key: ev.target.key, why: ev.body }); tell(ev); };
   // Every secret a run of this project can see. Anything the agent prints is masked with these before it is stored,
@@ -355,6 +355,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
           gate: isGated(project) ? async (text) => { const g = await askGate(project, load(pid).tickets[key], { text: null, defects: [], attachments: [], move: null, pr: { url: null, text }, runId }, {}); return !g.ok ? { ok: false, reason: g.error } : g.gate.hold ? { ok: false, reason: `the team's check wants a person to look first: ${g.gate.hold}` } : { ok: true, text: g.draft.pr.text }; } : null });
         const reason = done.ok ? null : slot.mask(done.reason); const at = now();
         note(n, { state: done.ok ? 'done' : 'refused', at, ...(done.ok ? { text: done.text, url: done.url ?? null } : { reason }) });
+        journal(pid, { what: 'publish', key, asked, ok: done.ok, ...(done.ok ? { text: done.text } : { reason }) });
         team.audit.append(pid, { what: 'publish', key, run: runId, asked, ok: done.ok, ...(done.ok ? { text: done.text, repo: done.repo, url: done.url ?? null, ...(done.commit ? { commit: done.commit } : {}) } : { reason }) });
         try { const to = path.join(folder, 'publish-requests', `${n}.result.json`); fs.rmSync(to, { force: true, recursive: true }); fs.writeFileSync(to, `${JSON.stringify(done.ok ? { state: 'done', text: done.text, url: done.url ?? null } : { state: 'refused', reason }, null, 2)}\n`, { flag: 'wx' }); } catch { /* the run took its folder away */ }
         emit(slot, { at, kind: 'note', text: done.ok ? done.text : `Not published (${asked}): ${reason}` });

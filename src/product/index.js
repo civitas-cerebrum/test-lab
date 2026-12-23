@@ -76,7 +76,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const team = createTeam({ dir: data, approvals, publisher, achilles: (c) => achilles.choose(c), workspace, fetchImpl: rulesFetch });
   const pipeline = createPipeline({ team, trustedDir, dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, pluginVersion: () => achilles.current().version, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // the daily report of each project that has one: looked at a moment after the start (what was missed) and every half minute
-  const reports = createReports({ dir: data, projects, journal: team.journal, audit: team.audit, ticketsOf: (pid) => pipeline.status(pid).tickets, mask: (pid, x) => pipeline.mask(pid, x), notify });
+  const reports = createReports({ dir: data, projects, journal: team.journal, ticketsOf: (pid) => pipeline.status(pid).tickets, mask: (pid, x) => pipeline.mask(pid, x), notify });
   const reportCheck = () => { try { reports.check(); } catch (err) { console.error('daily report:', err.message); } }; setTimeout(reportCheck, 3000).unref?.(); setInterval(reportCheck, 30_000).unref?.();
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.

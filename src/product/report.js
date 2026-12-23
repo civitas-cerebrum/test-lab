@@ -14,7 +14,7 @@ const stamp = (d) => `${dayOf(d)} ${two(d.getHours())}:${two(d.getMinutes())}`;
 const line = (x, max = 300) => { const t = String(x ?? '').replace(/\s+/g, ' ').trim(); return (t.length > max ? `${t.slice(0, max)}…` : t).replace(/([\\`*_[\]<>#|])/g, '\\$1'); };
 const slug = (name) => String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'project';
 
-// What happened, one JSON line each: { at, what: 'run' | 'posted' | 'blocked' | 'waits' | 'refused', key, … }
+// What happened, one JSON line each: { at, what: 'run' | 'posted' | 'blocked' | 'waits' | 'refused' | 'publish', key, … }
 function createJournal({ dir }) {
   const file = (pid) => path.join(dir, 'projects', pid, 'journal.jsonl');
   return {
@@ -25,7 +25,7 @@ function createJournal({ dir }) {
   };
 }
 
-function build({ project, from, to, now, events, published = [], tickets = [] }) {
+function build({ project, from, to, now, events, tickets = [] }) {
   const of = (what) => events.filter((e) => e.what === what); const runs = of('run'); const posted = of('posted'); const waiting = tickets.filter((t) => t.state === 'awaiting-approval');
   const cost = runs.reduce((s, r) => s + (Number(r.cost) || 0), 0); const by = (v) => runs.filter((r) => r.verdict === v).length; const cut = runs.filter((r) => r.limit); const bugs = posted.flatMap((p) => p.bugs ?? []);
   const part = (title, list) => (list.length ? `## ${title}\n\n${list.map((x) => `- ${x}`).join('\n')}\n` : null);
@@ -41,12 +41,12 @@ function build({ project, from, to, now, events, published = [], tickets = [] })
     part('Stopped by the check before posting', of('blocked').map((e) => `${e.key}: ${line(e.why)}`)),
     part('Had to wait', of('waits').map((e) => `${e.key}: ${line(e.why)}`)),
     part('Not started', of('refused').map((e) => `${e.key}: ${line(e.why)}`)),
-    part('Published for runs', published.map((e) => `${e.key}: ${e.ok ? line(e.text) : `refused, ${line(e.asked)}: ${line(e.reason)}`}`)),
+    part('Published for runs', of('publish').map((e) => `${e.key}: ${e.ok ? line(e.text) : `refused, ${line(e.asked)}: ${line(e.reason)}`}`)),
     runs.length || posted.length ? null : 'Nothing was tested in this time.\n'].filter(Boolean).join('\n');
 }
 
 // check(): writes what is due. Called every so often and at the start; what was written is remembered in reports.json.
-function createReports({ dir, projects, journal, audit, ticketsOf = () => [], mask = (_pid, x) => x, notify = () => {}, now = () => new Date() }) {
+function createReports({ dir, projects, journal, ticketsOf = () => [], mask = (_pid, x) => x, notify = () => {}, now = () => new Date() }) {
   const file = path.join(dir, 'reports.json'); const read = () => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return j && typeof j === 'object' ? j : {}; } catch { return {}; } };
   const failed = new Map(); // pid -> { day, error }
   // a new file each time: one that is there already, whoever's it is, is never written over
@@ -61,8 +61,8 @@ function createReports({ dir, projects, journal, audit, ticketsOf = () => [], ma
       for (; day <= newest; day = plus(day, 1)) {
         const to = dueAt(day, r.at); const from = dueAt(plus(day, -1), r.at);
         try {
-          const text = build({ project: p, from, to, now: t, events: journal.between(p.id, from, to), published: audit.tail(p.id, 5000).filter((e) => e.what === 'publish' && Date.parse(e.at) > +from && Date.parse(e.at) <= +to).reverse(), tickets: ticketsOf(p.id) });
-          const f = put(r.dir, `test-lab-report-${slug(p.name)}-${day}`, mask(p.id, text)); all[p.id] = { last: day, file: f, at: t.toISOString() }; failed.delete(p.id);
+          const text = build({ project: p, from, to, now: t, events: mask(p.id, journal.between(p.id, from, to)), tickets: mask(p.id, ticketsOf(p.id)) }); // (masked before the text is cut and its signs escaped: a secret would not be known again after that)
+          const f = put(r.dir, `test-lab-report-${slug(p.name)}-${day}`, text); all[p.id] = { last: day, file: f, at: t.toISOString() }; failed.delete(p.id);
         } catch (err) {
           const error = err.code === 'ENOENT' ? `the folder ${r.dir} is not there` : `${r.dir}: ${err.code ?? err.message}`;
           if (failed.get(p.id)?.day !== day) notify({ kind: 'unfinished', id: `${p.id}:report:${day}`, target: { screen: 'studio', pid: p.id }, title: `The daily report of ${p.name} could not be written`, body: `${error}. It is tried again by itself.` });
