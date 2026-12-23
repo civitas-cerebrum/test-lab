@@ -338,23 +338,30 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
 // piece that could be the start of a secret is held back until the next piece arrives. It is held a moment only (a
 // prompt that ends in such letters must not freeze; one that matches four characters or more is held longer), then
 // shown as it is and remembered: when what follows makes it a secret after all, the rest of it is masked, so a secret
-// is never on the screen whole, however slowly it is written. The limit, said in the line above the terminal: a
-// secret the program draws with colour codes or cursor moves inside it still shows.
+// is never on the screen whole, however slowly it is written. The terminal's own codes are not part of the text: one
+// that only erases what follows or shows the cursor goes out at once, ahead of what is held (Windows' console draws a
+// line again and erases its rest in the middle of a write); any other (a colour, a cursor move) lets go of what is
+// held first, so the start of a secret may show, and its rest is masked. The limit, said in the line above the
+// terminal: a secret drawn out of order, or over several lines, still shows.
 const HOLD_MS = 150; const HOLD_LONG_MS = 1000;
+const CODE = /(\x1b\[[0-9;?]*[ -/]*[@-~])/; const QUIET_CODE = /^\x1b\[(?:0?[KJ]|\?25[hl])$/; const CUT_CODE = /\x1b(?:\[[0-9;?]*)?$/;
 function streamMask(mask, tailOf, out, holdMs = HOLD_MS, longMs = HOLD_LONG_MS) {
-  let shown = ''; let held = ''; let timer = null; // shown: let go after the wait, still the start of a possible secret
+  let shown = ''; let held = ''; let cut = ''; let timer = null; // shown: let go of, still the start of a possible secret; cut: a code whose end has not come
   // (what was shown and what is let go of may together be a shorter secret that starts a longer one)
-  const flush = () => { timer = null; if (held) { const all = shown + held; const m = mask(all); out(m.startsWith(shown) ? m.slice(shown.length) : m); shown = all; held = ''; } };
-  return (d) => {
-    clearTimeout(timer); timer = null;
+  const letGo = () => { if (!held) return ''; const all = shown + held; const m = mask(all); const now = m.startsWith(shown) ? m.slice(shown.length) : m; shown = all; held = ''; return now; };
+  const text = (d) => {
     const buf = shown + held + d; let n = 0; try { n = tailOf(buf); } catch { n = 0; }
     const ready = n ? buf.slice(0, -n) : buf;
-    if (ready.length < shown.length || (shown && !ready.length)) { held = buf.slice(shown.length); shown = shown.slice(ready.length); } // still only the start of one
-    else {
-      const m = mask(ready); const now = m.startsWith(shown) ? m.slice(shown.length) : m; // (not: a secret began in what was shown)
-      shown = ''; held = n ? buf.slice(-n) : ''; if (now) out(now);
-    }
-    if (held) timer = setTimeout(flush, shown.length + held.length >= 4 ? longMs : holdMs);
+    if (ready.length < shown.length || (shown && !ready.length)) { held = buf.slice(shown.length); shown = shown.slice(ready.length); return ''; } // still only the start of one
+    const m = mask(ready); const now = m.startsWith(shown) ? m.slice(shown.length) : m; // (not: a secret began in what was shown)
+    shown = ''; held = n ? buf.slice(-n) : ''; return now;
+  };
+  return (d) => {
+    clearTimeout(timer); timer = null;
+    let all = cut + d; cut = ''; const c = CUT_CODE.exec(all); if (c) { cut = c[0]; all = all.slice(0, c.index); }
+    let now = ''; all.split(CODE).forEach((x, i) => { if (x) now += i % 2 ? (QUIET_CODE.test(x) ? x : letGo() + x) : text(x); });
+    if (now) out(now);
+    if (held || cut) timer = setTimeout(() => { timer = null; const last = letGo() + cut; cut = ''; if (last) out(last); }, held && shown.length + held.length >= 4 ? longMs : holdMs);
   };
 }
 

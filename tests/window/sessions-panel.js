@@ -173,12 +173,12 @@ module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, tic
     // the console holds back the start of a secret like a session's terminal does: one that arrives in two writes is masked
     { const cj = await js('chat.health.coordinator.job'); fs.writeFileSync(path.join(jobsDir, cj, 'say'), 'split:hunter2-fixture =====');
       await until(`(window.__craw.match(/split:/g) ?? []).length >= 2`, 8000, 'the two-part line in the console'); fs.rmSync(path.join(jobsDir, cj, 'say'), { force: true }); await wait(300);
-      const raw = await js('window.__craw'); const lines = raw.match(/split:[^\r\n]*/g) ?? [];
-      log('p6 a secret in two writes in the console →', JSON.stringify(lines.slice(0, 2))); check(lines.length >= 2 && !/fixture/.test(raw) && lines.every((l) => /^split:•+ =====/.test(l)), `the console shows a secret that arrived in two writes: ${JSON.stringify(lines.slice(0, 3))}`);
+      const raw = await js('window.__craw'); const plain = raw.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, ''); const lines = plain.match(/split:[^\r\n]*/g) ?? []; // (Windows' console puts its own codes in the line)
+      log('p6 a secret in two writes in the console →', JSON.stringify(lines.slice(0, 2))); check(lines.length >= 2 && !/fixture/.test(plain) && lines.every((l) => (process.platform === 'win32' ? /^split:(?:hunter2)?•+ =====/ : /^split:•+ =====/).test(l)), `the console shows a secret that arrived in two writes: ${JSON.stringify(raw.slice(0, 600))}`);
       // and one whose halves come further apart than anything is held back: its first half may show, never the whole of it
       await js(`window.__craw = ''`); fs.writeFileSync(path.join(jobsDir, cj, 'say-gap'), '1600'); fs.writeFileSync(path.join(jobsDir, cj, 'say'), 'slow:hunter2-fixture =====');
       await until(`/slow:[^=]*=====/.test(window.__craw)`, 12000, 'the slow line in the console'); fs.rmSync(path.join(jobsDir, cj, 'say'), { force: true }); await wait(300);
-      const slow = await js('window.__craw'); const said = slow.match(/slow:[^\r\n]*/)?.[0] ?? '';
+      const slow = (await js('window.__craw')).replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, ''); const said = slow.match(/slow:[^\r\n]*/)?.[0] ?? '';
       log('p6 the same, 1.6 s apart →', JSON.stringify(said)); check(!/fixture/.test(slow) && /•+ =====/.test(slow), `the console shows a secret written slowly: ${JSON.stringify(said)}`); }
     // a run request the coordinator wrote is kept (done/) with the project's secrets masked; an unknown ticket is refused in plain words
     { const rd = path.join(fs.realpathSync(process.env.TEST_LAB_WORKSPACE), '.testlab', 'coordination', 'run-requests'); fs.mkdirSync(rd, { recursive: true }); fs.writeFileSync(path.join(rd, 'SHOP-999-x.json'), JSON.stringify({ ticket: 'SHOP-999', action: 'run', note: 'sign in with hunter2-fixture' }));
