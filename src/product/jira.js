@@ -73,6 +73,7 @@ function markdownToAdf(md) {
 const NEVER_LEFT = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'];
 const lostAnswer = (err) => !NEVER_LEFT.includes(err?.cause?.code ?? err?.code);
 // kind: what the header says and where it leads ('signin': the token; 'site': the address; 'unreachable': Jira did not answer, or only with a server error)
+const refusedSignIn = () => Object.assign(new Error('Jira refused the sign-in: check the e-mail and the API token'), { kind: 'signin' });
 const unsureError = (message, unsure, kind = null) => Object.assign(new Error(message), unsure ? { unsure: true } : {}, kind ? { kind } : {});
 // A server error (any 5xx) may come after the work was done, and so may a "yes" that does not say what was made.
 const unreadable = (who = 'Jira') => unsureError(`${who}'s answer does not say whether it was done`, true);
@@ -91,7 +92,10 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       // pause lets the closes that already arrived be noticed. A server that is not there is asked once more only.
       if (again && err.name !== 'TimeoutError' && err.name !== 'AbortError') { await new Promise((r) => { setTimeout(r, 25); }); return call(method, path, body, lostAnswer(err) ? again - 1 : 0); }
       throw unsureError(err.name === 'TimeoutError' ? 'Jira did not answer in time' : 'Jira could not be reached', method !== 'GET' && lostAnswer(err), 'unreachable'); }
-    if (res.status === 401 || res.status === 403) throw Object.assign(new Error(res.status === 401 ? 'Jira refused the sign-in: check the e-mail and the API token' : 'Jira says this account may not do that'), res.status === 401 ? { kind: 'signin' } : {});
+    // Jira Cloud may take a token it does not accept as nobody signed in, and answer 200 with an empty list or a 400/404:
+    // this header then says so. (A write it answered with yes was done, so that stays a yes.)
+    if ((method === 'GET' || !res.ok) && /AUTHENTICATED_FAILED|AUTHENTICATION_DENIED/.test(res.headers?.get?.('x-seraph-loginreason') ?? '')) throw refusedSignIn();
+    if (res.status === 401 || res.status === 403) throw res.status === 401 ? refusedSignIn() : new Error('Jira says this account may not do that');
     if (res.status === 404) throw Object.assign(new Error('Jira does not know that address: check the site name'), { status: 404, kind: 'site' });
     if (!res.ok) { let msg = ''; try { const j = await res.json(); msg = (j.errorMessages ?? []).concat(Object.values(j.errors ?? {})).join('; '); } catch { /* no body */ } throw unsureError(`Jira answered ${res.status}${msg ? `: ${clip(msg, 200)}` : ''}`, method !== 'GET' && res.status >= 500, res.status >= 500 ? 'unreachable' : null); }
     if (res.status === 204) return null;
@@ -136,7 +140,12 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
     },
     // Custom fields that hold a person (a "Tester" or "QA" picker), which some teams use instead of the assignee.
     userFields: async () => ((await call('GET', '/rest/api/3/field')) ?? []).filter((f) => f.custom && f.schema?.type === 'user' && /^customfield_\d+$/.test(f.id ?? '')).map((f) => ({ id: f.id, name: clip(f.name, 60) })),
-    search: async (jql, max = 50) => ((await call('GET', `/rest/api/3/search/jql?${q({ jql, maxResults: max, fields: 'summary,status,issuetype,assignee,parent,updated,labels' })}`))?.issues ?? []).map(shape),
+    // nothing found, or a query Jira does not take, can also mean that it took nobody as signed in: /myself answers that
+    search: async (jql, max = 50) => {
+      const who = () => call('GET', '/rest/api/3/myself'); let r;
+      try { r = await call('GET', `/rest/api/3/search/jql?${q({ jql, maxResults: max, fields: 'summary,status,issuetype,assignee,parent,updated,labels' })}`); } catch (err) { if (/^Jira answered 400/.test(err.message)) await who(); throw err; }
+      const found = (r?.issues ?? []).map(shape); if (!found.length) await who(); return found;
+    },
     // every issue a query finds; more than max is an error, so nobody takes a part for the whole
     searchAll: async (jql, max = 500) => {
       const all = []; let next = null;
