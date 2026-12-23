@@ -72,7 +72,7 @@ const T = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-
     const B = open(path.join(T, 'data')); // (a fresh start reads the token that Jira no longer takes)
     try {
       await B.call['studio-poll'](p2); st = await B.call['studio-status'](p2); assert.equal(st.lastErrorKind, 'signin'); assert.match(st.lastError, /refused the sign-in/);
-      await B.call['studio-on'](p2, true); const seen0 = jira.seen.length; await wait(1500); const tries = jira.seen.length - seen0; assert(tries <= 3, `a refused check was asked again at once, ${tries} times in 1.5 s`); await B.call['studio-on'](p2, false);
+      await B.call['studio-on'](p2, true); const n0 = jira.denied.length; assert(n0 > 0); B.product.pipeline.trustGiven(); await wait(1500); assert.equal(jira.denied.length, n0, 'a refused check was asked again at once'); await B.call['studio-on'](p2, false);
     } finally { B.product.close(); }
     process.env.TEST_LAB_JIRA_BASE = 'http://127.0.0.1:9'; const C = open(path.join(T, 'data')); process.env.TEST_LAB_JIRA_BASE = jira.url;
     try { await C.call['studio-poll'](pid); st = await C.call['studio-status'](pid); assert.equal(st.lastErrorKind, 'unreachable'); assert.match(st.lastError, /could not be reached/); } finally { C.product.close(); }
