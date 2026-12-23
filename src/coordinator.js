@@ -354,11 +354,13 @@ const read = () => { let names = []; try { names = fs.readdirSync(dir); } catch 
 `;
 const writeIfChanged = (file, text) => { try { if (fs.readFileSync(file, 'utf8') === text) return false; } catch { /* not there */ } fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.tmp`; fs.writeFileSync(tmp, text); fs.renameSync(tmp, file); return true; };
 // projects: [{ name, permissions (in words), status (pipeline.status), sessions (pipeline.sessions) }]. No secrets, no session ids:
-// the coordinator reads states, it does not reach into a session.
-function sessionsBody(projects, { lastEvent = 0 } = {}) {
-  return { note: 'Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.', lastEvent, projects: projects.map(({ name, permissions, status, sessions = [] }) => ({
-    project: name, autoPickup: !!status.on, withoutApproval: permissions ?? null, checkedJiraAt: status.lastPoll ?? null,
-    tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null,
+// the coordinator reads states, it does not reach into a session. writtenAt: written anew at every look (20 s), changed or
+// not, so an old time says that Test Lab is closed. waitsBecause: why a draft is not sent by itself. jiraError: the last
+// Jira check failed with this.
+function sessionsBody(projects, { lastEvent = 0, at = new Date().toISOString() } = {}) {
+  return { note: 'Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.', writtenAt: at, lastEvent, projects: projects.map(({ name, permissions, status, sessions = [] }) => ({
+    project: name, autoPickup: !!status.on, withoutApproval: permissions ?? null, checkedJiraAt: status.lastPoll ?? null, jiraError: status.lastError ?? null,
+    tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null, waitsBecause: t.waits ?? [],
       session: s ? { state: s.state, needs: s.waiting ?? null, startedAt: s.startedAt, estimatedCostUsd: s.cost ?? null } : null }; }),
   })) };
 }

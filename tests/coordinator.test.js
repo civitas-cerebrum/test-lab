@@ -40,6 +40,25 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
     assert((await L.pipe.poll(L.pid)).ok); const at = L.body().projects[0].checkedJiraAt;
     assert(at && Date.now() - Date.parse(at) < 60_000, `after a successful check it says ${at}`); L.pipe.close();
   });
+  await check('sessions.json says when it was written, at every look: an old time means Test Lab is closed', async () => {
+    const L = lab(); const f = path.join(T, 'written', 'sessions.json'); const put = () => coord.writeSessions(f, L.projects.all().projects.map((p) => ({ name: p.name, permissions: '', status: L.pipe.status(p.id), sessions: [] }))); const at = () => Date.parse(JSON.parse(fs.readFileSync(f, 'utf8')).writtenAt);
+    put(); const one = at(); await wait(15); put(); assert(at() > one && Date.now() - at() < 5000, `nothing changed, and the time stayed ${one}`); L.pipe.close();
+  });
+  await check('sessions.json has the last Jira error, and only while it is the last word', async () => {
+    let down = true; const L = lab({ jiraFor: () => ({ ...client, search: (...a) => { if (down) throw new Error('Jira refused the sign-in for hunter2-key'); return client.search(...a); } }) });
+    L.vault.set('github:token', 'hunter2-key'); await L.pipe.poll(L.pid); const f = path.join(T, 'jira-error', 'sessions.json');
+    const put = () => { coord.writeSessions(f, L.projects.all().projects.map((p) => ({ id: p.id, name: p.name, permissions: '', status: L.pipe.status(p.id), sessions: [] })), { mask: (p, v) => L.pipe.mask(p.id, v) }); return JSON.parse(fs.readFileSync(f, 'utf8')).projects[0]; };
+    assert.equal(put().jiraError, 'Jira refused the sign-in for ••••••'); down = false; await L.pipe.poll(L.pid); assert.equal(put().jiraError, null); L.pipe.close();
+  });
+  await check('sessions.json says why a draft waits, without a secret', async () => {
+    const why = (L, k) => L.body().projects[0].tickets.find((t) => t.ticket === k).waitsBecause.join(' | ');
+    { const L = lab(); await L.pipe.poll(L.pid); assert.equal(why(L, 'SHOP-101'), '', 'a queued ticket has no draft'); await L.draft('SHOP-101'); assert.match(why(L, 'SHOP-101'), /^No permission is on for this project, so every draft waits/);
+      const p = L.projects.get(L.pid); assert(L.projects.save(p, { permissions: ALL }).ok); assert.match(why(L, 'SHOP-101'), /drafted before the permissions that are on were switched on/); L.pipe.close(); }
+    { const L = lab({ permissions: { ...NONE, defects: true } }); await L.pipe.poll(L.pid); await L.draft('SHOP-104'); assert.match(why(L, 'SHOP-104'), /not covered by a permission that is on/); L.pipe.close(); }
+    { const L = lab({ permissions: ALL, project: { practices: { comments: { maxWords: 3 } } } }); await L.pipe.poll(L.pid); await L.draft('SHOP-104'); assert.match(why(L, 'SHOP-104'), /words/); assert.match(why(L, 'SHOP-104'), /The checks flagged this draft/); L.pipe.close(); }
+    { fs.writeFileSync(`${T}/repo/.env.test`, 'QA_LOGIN_PASSWORD=tulip-harbour-91\n'); const L = lab({ permissions: ALL }); await L.pipe.poll(L.pid); assert((await L.pipe.enqueue(L.pid, 'SHOP-103')).ok); await L.draft('SHOP-103'); assert.match(why(L, 'SHOP-103'), /outside the pickup filter/); L.pipe.editDraft(L.pid, 'SHOP-103', 'Works. Signed in with tulip-harbour-91.');
+      const w = why(L, 'SHOP-103'); assert(w && !/tulip-harbour/.test(JSON.stringify(L.body())), w); assert.match(w, /what looks like a secret/); fs.rmSync(`${T}/repo/.env.test`); L.pipe.close(); }
+  });
 
   // ── a run the coordinator asks for ──
   await check('an unknown ticket goes to the project of its key, not to the active one; a key no project has is refused', async () => {

@@ -290,6 +290,17 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   const saidOf = (d) => [...(d.secrets ?? []), ...(d.defects ?? []).filter((x) => x.secret).map((x) => `"${x.summary}": ${x.hold}`)]; // what the draft says about secrets
   // known: asked for only when there is something to cover, since it reads the project's env files
   const holdSaid = (project, t, knownOf = () => knownIn(project)) => { const l = holdOf(project, t); if (!l.length || !(t.draft.secrets?.length || t.draft.changed?.length || t.draft.defects?.some((x) => x.secret))) return l; const known = knownOf(); return l.map((x) => hideSecrets(x, known)); };
+  // Why a draft waits, in full, for the coordinator's file (the window shows its parts where they belong): what the checks
+  // flagged, what holdOf says, and the plainest reason of all, which holdOf leaves out: no permission covers it.
+  function waitsSaid(project, t, knownOf) {
+    const d = t.draft; if (t.state !== 'awaiting-approval' || !d || !project) return [];
+    const flagged = d.warnings ?? []; const known = flagged.length ? knownOf() : []; const out = [...flagged.map((x) => hideSecrets(x, known)), ...holdSaid(project, t, knownOf)];
+    const on = ACTIONS.filter((a) => project.workflow.permissions?.[a] === true);
+    if (!on.length) out.push('No permission is on for this project, so every draft waits for the owner.');
+    else if (!on.some((a) => mayAlone(project, a, d.at))) out.push('It was drafted before the permissions that are on were switched on; they cover only what is drafted after that.');
+    else if (!out.length) out.push('What is left in it is not covered by a permission that is on.');
+    return out;
+  }
   const notify = (n) => { const p = n.target?.pid ? projects.get(n.target.pid) : null; let known = []; try { known = p ? knownIn(p) : []; } catch { known = []; } const id = hideSecrets(n.id, known); tell({ ...n, id: id === n.id ? id : crypto.createHash('sha256').update(String(n.id)).digest('hex'), title: hideSecrets(n.title, known), body: hideSecrets(n.body, known) }); };
   const maskDeep = (mask, v) => (typeof v === 'string' ? mask(v) : Array.isArray(v) ? v.map((x) => maskDeep(mask, x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, maskDeep(mask, x)])) : v);
   // a run's mask is read when it is used: an account saved while the run is under way is masked too
@@ -1470,7 +1481,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       const co = autoOf(project); let known = null; const knownOnce = () => (known ??= knownIn(project)); // read once for all tickets
       return { on: co ? co.on : !!st.on, auto: co, lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, waiting: slot.waiting?.text ?? null, cost: spentOf(slot) } : null,
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
-        tickets: Object.values(st.tickets).map((t) => ({ ...t, earlier: earlierOf(t), draftBefore: undefined, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), hold: holdSaid(project, t, knownOnce), ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
+        tickets: Object.values(st.tickets).map((t) => ({ ...t, earlier: earlierOf(t), draftBefore: undefined, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), hold: holdSaid(project, t, knownOnce), waits: waitsSaid(project, t, knownOnce), ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
     auto: (pid) => autoOf(projects.get(pid)),
     setOn(pid, on) { update(pid, (st) => { st.on = !!on; }); if (on) tick(); return { ok: true }; },
