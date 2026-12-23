@@ -51,20 +51,21 @@ function renderStatus() {
   const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
   const need = n('needs-you'); const ready = n('awaiting-approval'); const running = n('running', 'posting'); const paused = n('paused');
   // level 0: in full · 1: short words · 2: without the Jira check · 3: without "Auto pick-up on" (the switch
-  // beside the line shows it) · 4: what needs you and the coordinator's problem, then "…"
+  // beside the line shows it) · 4: what needs you and the coordinator's problem, then "…" · 5: without the "…" ·
+  // 6: the problem as one word (its tooltip says what it is, and the pill has its sign)
   const line = (level) => {
     const short = level > 0;
     const parts = level >= 3 ? [] : [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto pick-up ${st.on ? 'on' : 'off'}</b>${!short && st.auto ? `<span class="dim" id="auto-by" title="${esc(autoLine(st))}">${esc(st.auto.pending ? `asking ${st.auto.name}…` : `(${st.auto.name})`)}</span>` : ''}`];
-    if (co) parts.push(short ? co.replace(/>[^<]*<\/button>$/, `>${coordProblem()?.kind === 'trust' ? 'Coordinator needs your OK…' : 'Coordinator could not start…'}</button>`) : co);
+    if (co) parts.push(short ? co.replace(/>[^<]*<\/button>$/, `>${level >= 6 ? 'Coordinator…' : coordProblem()?.kind === 'trust' ? 'Coordinator needs your OK…' : 'Coordinator could not start…'}</button>`) : co);
     if (need) parts.push(`<a data-act="needs" class="need">${need === 1 ? '1 needs you' : `${need} need you`}</a>`);
-    if (level >= 4) { if (ready || running || paused) parts.push('<span class="faint">…</span>'); return parts.join('<span class="sep" aria-hidden="true"> · </span>'); }
+    if (level >= 4) { if (level === 4 && (ready || running || paused)) parts.push('<span class="faint">…</span>'); return parts.join('<span class="sep" aria-hidden="true"> · </span>'); }
     if (ready) parts.push(`<span${short ? ' title="ready to post"' : ''}>${ready} ${short ? 'ready' : 'ready to post'}</span>`);
     if (running) parts.push(`<span>${running} running</span>`);
     if (paused) parts.push(`<span class="paused">${paused} paused</span>`);
     if (level < 2) parts.push(short ? (studio.busy === 'poll' ? '<span class="faint">Jira…</span>' : jiraShort(st)) : studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : `${st.lastPoll ? `Jira checked ${ago(st.lastPoll)}. ` : ''}Click to check Jira now`)}">${st.lastError ? 'Jira not reachable' : st.lastPoll ? `Jira ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);
     return parts.join('<span class="sep" aria-hidden="true"> · </span>');
   };
-  fitStatus(el, line(0), line(1), line(2), line(3), line(4));
+  fitStatus(el, line(0), line(1), line(2), line(3), line(4), line(5), line(6));
   renderSwitcher();
 }
 // The status line fits the header, whose height never changes (a header that grew moved the page under the pointer):
