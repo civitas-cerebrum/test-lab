@@ -153,6 +153,50 @@ function textDoubt(text, attached, refused) {
   return named.length ? `it names evidence that is not attached: ${named.join(', ')}` : null;
 }
 
+// The words of a comment that say another verdict than the run's, or null. Only what judges the whole ticket counts: a
+// verdict line, "Verdict: …", "do not merge", "ready to merge". What a check found, what is quoted, and what was so
+// before ("failed on the last build, fixed now") is ordinary reporting. lead: the text opens with a verdict line of its
+// own (commentWarnings compares that one), so the line after it is read as the text's own first line.
+const SAYS = { pass: 'pass', passed: 'pass', fail: 'fail', failed: 'fail', blocked: 'blocked', 'needs context': 'blocked' };
+const OWN_LINE = /^(?:[✓✔✅✗✘❌⊘⛔]\s*)?(?:(?:qa|verification|testing|tests?|re-?test)\s+(?:has\s+)?)?(passed(?= with notes\b)|passed|pass|failed|fail|blocked|needs context)(?: with notes)?\s*(?:[:.!;]|[–—-]\s|$)/i;
+const SAID_VERDICT = /\b(?:verdict|(?:qa|test|overall|final|verification) (?:result|outcome)|conclusion)\b\s*(?:[:=–—-]|is\b)?\s*(?:[✓✔✅✗✘❌⊘⛔]\s*)?(passed|pass|failed|fail|blocked)\b/i;
+const BEFORE = /\b(?:earlier|previous(?:ly)?|formerly|originally|initially|at first|no longer|used to|old(?:er)?|(?:last|first|prior) (?:run|time|build|round|test|review|verdict)|yesterday)\b/i;
+const MENDED = /(?<!\bnot )(?<!\bnot yet )(?<!n't )(?<!n’t )\b(?:fixed|resolved|solved)\b|\bnow (?:passes|passed|works)\b|\b(?:passes|works) now\b/i;
+const COUNT = /^\W*(?:\d|none\b|no\b|nothing\b|n\/a\b)/i;
+const WHAT = '(?:pr|pull request|merge request|change|branch|fix|build|ticket|story|release|version)'; const DO = '(?:merge|release|ship|deploy|approve)'; const DONE = '(?:merged|released|shipped|deployed|approved)'; const NOT = "(?:not|n't|n’t)";
+const ABOUT_IT = `(?:^|[:;,–—-]\\s*|\\b(?:so|and|but|this|it|(?:the|this) (?:[\\w-]+ )?${WHAT})\\s*)`; // "orders ready to ship" are the shop's
+const AGAINST = [
+  new RegExp(`(?:^|[:;,.–—(-]\\s*|\\b(?:please|so|and|but|therefore|should|must)\\s+)(?:please\\s+)?(?:do not|don't|don’t|not)\\s+(?:yet\\s+)?${DO}(?=\\s*(?:[.!,;:–—)]|$|yet\\b|until\\b|before\\b|unless\\b|(?:this|it)\\b|(?:the|this) ${WHAT}\\b|(?:in)?to (?:main|master|production)\\b))`, 'i'),
+  new RegExp(`(?:^|\\b(?:the|this) (?:[\\w-]+ )?${WHAT}\\s+|\\bthis\\s+)(?:must|should|can|could|may)\\s*${NOT}\\s+(?:yet\\s+)?be\\s+${DONE}\\b|(?:^|\\b(?:the|this) (?:[\\w-]+ )?${WHAT}\\s+|\\bthis\\s+)cannot\\s+(?:yet\\s+)?be\\s+${DONE}\\b`, 'i'),
+  new RegExp(`${ABOUT_IT}(?:(?:is|looks)\\s*)?(?:still\\s+)?(?:not|n't|n’t)\\s+(?:yet\\s+)?(?:ready|safe|ok|okay|good|fit)\\s+(?:to\\s+(?:be\\s+)?(?:${DO}|${DONE})|for\\s+(?:merge|merging|release|production))\\b`, 'i'),
+  new RegExp(`\\b(?:the|this) (?:[\\w-]+ )?(?:ticket|change|fix|story|pr|pull request|feature)\\s+(?:still\\s+(?:fails|does\\s*${NOT} work)|is\\s+(?:still\\s+)?(?:not\\s+(?:fixed|working)|broken)|does\\s*${NOT}\\s+(?:work|pass|meet))\\b`, 'i'),
+  /\bacceptance criteri(?:a|on)\b[^.!?;]{0,30}\b(?:not (?:all )?met|unmet|fails?|failed)\b/i,
+];
+const FOR = [
+  new RegExp(`${ABOUT_IT}(?:(?:is|looks)\\s+)?(?:now\\s+)?(?:ready|safe|good|ok|okay|fine|cleared|approved)\\s+(?:to\\s+(?:be\\s+)?(?:${DO}|${DONE})|for\\s+(?:merge|merging|release|production))\\b`, 'i'),
+  new RegExp(`(?:^|\\b(?:the|this) (?:[\\w-]+ )?${WHAT}\\s+|\\bthis\\s+)(?:can|may)\\s+be\\s+${DONE}\\b`, 'i'),
+  /^(?:lgtm|please merge)\b/i, /^(?:everything|it all) works\b/i, /\ball (?:the )?(?:acceptance criteria|criteria|checks|scenarios)\s+(?:(?:are|were|have|have been)\s+)?(?:met|pass|passed|green|ok)\b(?!\s+(?:on|in|for|with)\b)/i, /^no (?:bugs|defects|issues|problems)(?: (?:were )?found)?\W*$/i,
+];
+const IF = /\b(?:not|cannot|never|once|after|when|until|unless|if|as soon as|except|apart|but|however|only|before|besides|then|would|should|will|unit|ci|pipeline|main)\b|n't\b|n’t\b/i;
+function saysOtherwise(text, verdict, { lead = false } = {}) {
+  if (!text || !SAYS[verdict]) return null;
+  const plain = String(text).replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/`[^`\n]*`/g, ' ').replace(/"[^"\n]{0,300}"|“[^”\n]{0,300}”/g, ' … ');
+  const lines = plain.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('>') && !l.startsWith('|')).map((l) => ({ item: /^(?:[-*•+]|\d+[.)])\s/.test(l), l: l.replace(/^(?:[-*•+]|\d+[.)]|#+)\s+/, '').replace(/[*_]{1,3}/g, '').trim() })).filter((x) => x.l);
+  const past = (s) => BEFORE.test(s) || MENDED.test(s);
+  for (const [i, { l, item }] of lines.entries()) {
+    // a verdict line of its own: the text's first, or for a run that passed any line that says it failed
+    const own = OWN_LINE.exec(l); const says = own ? SAYS[own[1].toLowerCase()] : null; const rest = own ? l.slice(own[0].length) : '';
+    const list = lead && says === 'pass' && /,|&|\band\b/i.test(rest) && !/\bworks?\b/i.test(rest); // "✓ Passed: login, search" under a failed verdict: what did pass
+    const first = i === (lead ? 1 : 0) && !item && !list;
+    if (says && says !== verdict && (first || (verdict === 'pass' && says === 'fail' && /:\s*$/.test(own[0]))) && !COUNT.test(rest) && !past(l)) return l;
+    for (const s of l.split(/(?<=[.!?;])\s+/)) {
+      const v = SAID_VERDICT.exec(s); if (v && SAYS[v[1].toLowerCase()] !== verdict && !COUNT.test(s.slice(v.index + v[0].length)) && !past(s)) return s;
+      if (verdict === 'pass' ? AGAINST.some((r) => r.test(s)) && !BEFORE.test(s) : FOR.some((r) => r.test(s)) && !IF.test(s) && !BEFORE.test(s)) return s;
+    }
+  }
+  return null;
+}
+
 // Possible duplicates. Words Jira's search leaves out, or that say nothing, are not compared.
 const SMALL = new Set('the and are but for into not such that their then there these they this was will with has have when from its after before'.split(' '));
 const wordsOf = (s) => [...new Set(String(s ?? '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])].filter((w) => (w.length > 2 || /\d/.test(w)) && !SMALL.has(w));
@@ -181,4 +225,4 @@ async function duplicateDoubt(jira, { project, key, title, record = '', not = []
   } catch (err) { return `Jira could not be searched for a bug like this one: ${err?.message ?? err}.`; }
 }
 
-module.exports = { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, duplicateDoubt, nearQuery, recordOf, tellsOf };
+module.exports = { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, saysOtherwise, duplicateDoubt, nearQuery, recordOf, tellsOf };
