@@ -164,19 +164,20 @@ const BEFORE = /\b(?:earlier|previous(?:ly)?|formerly|originally|initially|at fi
 const MENDED = /(?<!\bnot )(?<!\bnot yet )(?<!n't )(?<!n’t )\b(?:fixed|resolved|solved)\b|\bnow (?:passes|passed|works)\b|\b(?:passes|works) now\b/i;
 const COUNT = /^\W*(?:\d|none\b|no\b|nothing\b|n\/a\b)/i;
 const WHAT = '(?:pr|pull request|merge request|change|branch|fix|build|ticket|story|release|version)'; const DO = '(?:merge|release|ship|deploy|approve)'; const DONE = '(?:merged|released|shipped|deployed|approved)'; const NOT = "(?:not|n't|n’t)";
+const ABOUT_IT = `(?:^|[:;,–—-]\\s*|\\b(?:so|and|but|this|it|(?:the|this) (?:[\\w-]+ )?${WHAT})\\s*)`; // "orders ready to ship" are the shop's
 const AGAINST = [
   new RegExp(`(?:^|[:;,.–—(-]\\s*|\\b(?:please|so|and|but|therefore|should|must)\\s+)(?:please\\s+)?(?:do not|don't|don’t|not)\\s+(?:yet\\s+)?${DO}(?=\\s*(?:[.!,;:–—)]|$|yet\\b|until\\b|before\\b|unless\\b|(?:this|it)\\b|(?:the|this) ${WHAT}\\b|(?:in)?to (?:main|master|production)\\b))`, 'i'),
   new RegExp(`(?:^|\\b(?:the|this) (?:[\\w-]+ )?${WHAT}\\s+|\\bthis\\s+)(?:must|should|can|could|may)\\s*${NOT}\\s+(?:yet\\s+)?be\\s+${DONE}\\b|(?:^|\\b(?:the|this) (?:[\\w-]+ )?${WHAT}\\s+|\\bthis\\s+)cannot\\s+(?:yet\\s+)?be\\s+${DONE}\\b`, 'i'),
-  new RegExp(`(?:\\bnot|n't|n’t)\\s+(?:yet\\s+)?(?:ready|safe|ok|okay|good|fit)\\s+(?:to\\s+(?:be\\s+)?(?:${DO}|${DONE})|for\\s+(?:merge|merging|release|production))\\b`, 'i'),
+  new RegExp(`${ABOUT_IT}(?:(?:is|looks)\\s*)?(?:still\\s+)?(?:not|n't|n’t)\\s+(?:yet\\s+)?(?:ready|safe|ok|okay|good|fit)\\s+(?:to\\s+(?:be\\s+)?(?:${DO}|${DONE})|for\\s+(?:merge|merging|release|production))\\b`, 'i'),
   new RegExp(`\\b(?:the|this) (?:[\\w-]+ )?(?:ticket|change|fix|story|pr|pull request|feature)\\s+(?:still\\s+(?:fails|does\\s*${NOT} work)|is\\s+(?:still\\s+)?(?:not\\s+(?:fixed|working)|broken)|does\\s*${NOT}\\s+(?:work|pass|meet))\\b`, 'i'),
   /\bacceptance criteri(?:a|on)\b[^.!?;]{0,30}\b(?:not (?:all )?met|unmet|fails?|failed)\b/i,
 ];
 const FOR = [
-  new RegExp(`\\b(?:ready|safe|good|ok|okay|fine|cleared|approved)\\s+(?:to\\s+(?:be\\s+)?(?:${DO}|${DONE})|for\\s+(?:merge|merging|release|production))\\b`, 'i'),
+  new RegExp(`${ABOUT_IT}(?:(?:is|looks)\\s+)?(?:now\\s+)?(?:ready|safe|good|ok|okay|fine|cleared|approved)\\s+(?:to\\s+(?:be\\s+)?(?:${DO}|${DONE})|for\\s+(?:merge|merging|release|production))\\b`, 'i'),
   new RegExp(`(?:^|\\b(?:the|this) (?:[\\w-]+ )?${WHAT}\\s+|\\bthis\\s+)(?:can|may)\\s+be\\s+${DONE}\\b`, 'i'),
-  /^(?:lgtm|please merge)\b/i, /^(?:everything|it all) works\b/i, /\ball (?:the )?(?:acceptance criteria|criteria|checks|scenarios)\s+(?:(?:are|were|have|have been)\s+)?(?:met|pass|passed|green|ok)\b/i, /^no (?:bugs|defects|issues|problems)(?: (?:were )?found)?\W*$/i,
+  /^(?:lgtm|please merge)\b/i, /^(?:everything|it all) works\b/i, /\ball (?:the )?(?:acceptance criteria|criteria|checks|scenarios)\s+(?:(?:are|were|have|have been)\s+)?(?:met|pass|passed|green|ok)\b(?!\s+(?:on|in|for|with)\b)/i, /^no (?:bugs|defects|issues|problems)(?: (?:were )?found)?\W*$/i,
 ];
-const IF = /\b(?:not|cannot|never|once|after|when|until|unless|if|as soon as|except|apart|but|however|only|before|besides|would|should|will|unit|ci|pipeline|main)\b|n't\b|n’t\b/i;
+const IF = /\b(?:not|cannot|never|once|after|when|until|unless|if|as soon as|except|apart|but|however|only|before|besides|then|would|should|will|unit|ci|pipeline|main)\b|n't\b|n’t\b/i;
 function saysOtherwise(text, verdict, { lead = false } = {}) {
   if (!text || !SAYS[verdict]) return null;
   const plain = String(text).replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/`[^`\n]*`/g, ' ').replace(/"[^"\n]{0,300}"|“[^”\n]{0,300}”/g, ' … ');
