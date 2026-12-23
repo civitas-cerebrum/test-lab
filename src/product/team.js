@@ -4,7 +4,7 @@ const fs = require('node:fs'); const path = require('node:path');
 const { customOf, customProblems, blackoutNow, DAY_NAME, DAYS } = require('./custom');
 const { runCommand, killNow } = require('./custom-exec');
 const { loadRules } = require('./team-rules');
-const { checkDraft, prove } = require('./gate');
+const { checkDraft, prove, openText } = require('./gate');
 const { createPublisher } = require('./publish');
 const { createAudit } = require('./audit');
 const { createJournal } = require('./report');
@@ -43,6 +43,7 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
     return r.ok || r.later || r.refused ? r : { ...r, later: { until: new Date(now().getTime() + RETRY_MS).toISOString(), reason: r.error, fix: true } };
   }
   async function ready({ project, key, issue, resume, env, mask }) {
+    if (project.customOpen) return { ok: false, error: `No run starts in ${project.name}: ${openText(project.customOpen)}.` };
     const c = customOf(project); if (!c) return { ok: true };
     const q = quiet(project); if (q) return { ok: false, error: `No run starts now: ${q.text} (Settings → Project).`, later: { until: q.until, reason: q.text } };
     // the file may have been edited outside Test Lab since it was checked
@@ -62,7 +63,7 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   // ticket waiting; anything else is a no, with what it printed.
   async function admission({ project, key, issue, env, mask }) {
     const cmd = approvals?.state(project, 'admission'); if (!cmd) return null;
-    if (!cmd.confirmed) return { ok: false, error: `The check before a run ${cmd.changed ? 'is not the command you confirmed' : 'is not confirmed yet'}, so no run starts in ${project.name}. Look at it and confirm it in Settings → Project → Your team's rules and tools.` };
+    if (!cmd.confirmed) return { ok: false, error: `The check before a run ${cmd.changed ? 'is not the command you confirmed' : cmd.unsealed ? 'needs your yes once more' : 'is not confirmed yet'}, so no run starts in ${project.name}. Look at it and confirm it in Settings → Project → Your team's rules and tools.` };
     const r = await runCommand({ ...cmd, alive, values: { key, type: issue.type ?? '', from: issue.status ?? '' }, env, mask, fields: { ok: 'flag', problems: 'texts', defer: 'seconds', reason: 'text' } });
     if (!r.ran) return { ok: false, error: `The check before a run did not give an answer: ${r.error}.${r.lines.length ? ` It printed: ${r.lines.join(' / ')}` : ''}` };
     const j = r.said; const wait = Number(j?.defer);
@@ -87,7 +88,9 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
     return { never, budgets, calls, ...(allow.length ? { allow } : {}) };
   }
   // the same for a finished session that is reopened to talk; a rule that would not be taken today is left out
-  function guardNow(project) { const c = customOf(project); return c ? guard({ custom: customProblems(c).some((x) => x.part === 'allow') ? { ...c, allow: [] } : c }, { pid: project.id, autonomy: project.agent.autonomy }) : null; }
+  // rules nobody confirmed allow nothing; what was never to be used stays so, by the confirmed rules and by these
+  function guardNow(project) { const o = project.customOpen; const now_ = customOf(project); const both = (f) => [...new Map([...(o.was ? f(o.was) : []), ...(now_ ? f(now_) : [])].map((v) => [JSON.stringify(v), v])).values()]; const some = o && (now_ ?? o.was);
+    const c = some ? { ...some, allow: [], budgets: both((r) => r.budgets), admission: { ...some.admission, never: Object.fromEntries(['accounts', 'ids', 'hosts'].map((k) => [k, both((r) => r.admission.never[k])])) } } : now_; return c ? guard({ custom: customProblems(c).some((x) => x.part === 'allow') ? { ...c, allow: [] } : c }, { pid: project.id, autonomy: project.agent.autonomy }) : null; }
   // counted calls older than two days can no longer matter to a budget
   function trim(file) { try { if (fs.statSync(file).size < 200_000) return; const old = Date.now() - 48 * 3600e3; fs.writeFileSync(file, fs.readFileSync(file, 'utf8').split('\n').filter((l) => { try { return JSON.parse(l).t > old; } catch { return false; } }).map((l) => `${l}\n`).join('')); } catch { /* none yet */ } }
 
@@ -103,6 +106,7 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   // What the coordinator is told of a project's rules (sessions.json): to explain them, not to act on them. The rules
   // file by its place, never its text. null without rules.
   function forCoordinator(project) {
+    if (project.customOpen) return { notConfirmed: `${openText(project.customOpen)}. Until the owner has done that, no run starts and nothing is posted in this project.` };
     const c = customOf(project); if (!c) return null; const q = quiet(project); const pub = publishes(project);
     const out = {
       ...(c.rules.source ? { rulesFile: c.rules.source } : {}),
@@ -117,7 +121,7 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   }
 
   // What a run may ask Test Lab to publish, or null: { push: […], pr: […] }
-  const publishes = (project) => { const p = customOf(project)?.publish; return p && (p.push.length || p.pr.length) ? p : null; };
+  const publishes = (project) => { if (project?.customOpen) return null; const p = customOf(project)?.publish; return p && (p.push.length || p.pr.length) ? p : null; };
   const askFor = (p, folder) => `Write ${path.join(folder, 'publish-requests')}${path.sep}<n>.json with a new number each time (1.json, 2.json, …, 10.json: no zeros in front, no other name is read) and nothing but these fields, then wait for <n>.result.json beside it; it says "done", or "refused" with the reason. Do not look for another way when it is refused; say it in the verdict.${p.push.length ? `\n- A push of a branch of the project folder: {"kind":"push","remote":"…","branch":"…"}. Allowed: ${p.push.map((x) => `${x.branch} to ${x.remote} (${x.repo})`).join('; ')}. Never the main branch, never a force push, a tag or a delete.` : ''}${p.pr.length ? `\n- A pull request: {"kind":"pr","repo":"owner/name","head":"…","base":"…","title":"…","bodyFile":"…"}, its text in a file in ${folder}. Allowed in: ${p.pr.map((x) => x.repo).join(', ')}. The branch has to be there already.` : ''}`;
   function brief(x, { rulesFile, folder, size = 0 }) {
     const parts = [];
@@ -142,9 +146,10 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   // what a run's record keeps of it
   const record = (x) => ({ ...(x.plugins.length ? { plugins: x.plugins.map((p) => p.dir) } : {}), ...(x.rules ? { rules: { source: x.rules.source, sha: x.rules.sha, ...(x.rules.fetchedAt ? { fetchedAt: x.rules.fetchedAt } : {}), ...(x.rules.cut ? { cut: true } : {}) } } : {}) });
   // The check before posting, and the proof before a passed ticket moves; null when the project has none
-  const gated = (project) => !!approvals?.state(project, 'gate');
-  const check = (project, x) => { const cmd = approvals?.state(project, 'gate'); return cmd ? checkDraft({ ...x, cmd: { ...cmd, alive } }) : null; };
-  const proof = (project, x) => { const cmd = approvals?.state(project, 'moveProof'); return cmd ? prove({ ...x, cmd: { ...cmd, alive } }) : null; };
+  const asked = (project, id) => (project.customOpen ? { confirmed: false, open: project.customOpen, hash: null } : approvals?.state(project, id));
+  const gated = (project) => !!asked(project, 'gate');
+  const check = (project, x) => { const cmd = asked(project, 'gate'); return cmd ? checkDraft({ ...x, cmd: { ...cmd, alive } }) : null; };
+  const proof = (project, x) => { const cmd = asked(project, 'moveProof'); return cmd ? prove({ ...x, cmd: { ...cmd, alive } }) : null; };
 
   return { close, forCoordinator, journal, collect, publishes, publisher, audit, prepare, gated, check, proof, quiet, guard, guardNow, brief, resumeNote, record, cacheFile };
 }

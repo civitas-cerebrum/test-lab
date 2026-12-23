@@ -103,6 +103,7 @@ contextBridge.exposeInMainWorld('lab', {
     revealAudit: (...a) => ipcRenderer.invoke('studio-audit-reveal', ...a),
     userFields: (...a) => ipcRenderer.invoke('studio-user-fields', ...a),
     saveCustom: (...a) => ipcRenderer.invoke('studio-save-custom', ...a),
+    settleRules: (...a) => ipcRenderer.invoke('studio-settle-rules', ...a),
     confirmCommand: (...a) => ipcRenderer.invoke('studio-confirm-command', ...a),
     forgetCommand: (...a) => ipcRenderer.invoke('studio-forget-command', ...a),
     fileAsTickets: (...a) => ipcRenderer.invoke('studio-file-as-tickets', ...a),

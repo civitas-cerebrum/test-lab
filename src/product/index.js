@@ -40,8 +40,11 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
   // what Test Lab may do on its own is sealed in the vault: a switch only a person can turn on (Settings or the setup)
   const seal = { get: (id) => vault.get(`permissions:${id}`), set: (id, text) => vault.set(`permissions:${id}`, text), delete: (id) => vault.delete(`permissions:${id}`) };
-  const projects = createProjects({ file: path.join(data, 'projects.json'), seal });
-  const approvals = createApprovals({ file: path.join(data, 'command-approvals.json') });
+  // and so are the team's rules and the commands the person said yes to: a program that can write files (the coordinator
+  // reads Jira text) can neither loosen the first nor confirm the second
+  const sealFor = (kind) => ({ has: (id) => vault.has(`${kind}:${id}`), get: (id) => vault.get(`${kind}:${id}`), set: (id, text) => vault.set(`${kind}:${id}`, text), delete: (id) => vault.delete(`${kind}:${id}`) });
+  const projects = createProjects({ file: path.join(data, 'projects.json'), seal, rulesSeal: sealFor('rules') });
+  const approvals = createApprovals({ file: path.join(data, 'command-approvals.json'), seal: sealFor('commands') });
   const protect = ownFiles(data);
   const demo = dev && process.env.TEST_LAB_ENGINE === 'fake';
   const pluginPath = pkgDir('@civitas-cerebrum/achilles');

@@ -36,7 +36,9 @@ function carryYes(gate, { key, type }, before, after) { const sum = (text) => su
 // every reason it gave for a person to look first
 const holdsOf = (gate) => [...new Set(Object.values(gate?.passed ?? {}).map((y) => y.hold).filter(Boolean))];
 
-const unconfirmed = (cmd, what) => `${what} ${cmd.changed ? 'is not the command you confirmed' : 'is not confirmed yet'}. Look at it and confirm it in Settings → Project → Your team's rules and tools`;
+// open: the team's rules in the project file are not the ones the person confirmed
+const openText = (open) => `your team's rules and tools ${open.why === 'removed' ? 'were taken out of the project file outside Test Lab' : open.why === 'changed' ? 'were changed outside Test Lab' : 'were not confirmed in this Test Lab yet'}. Look at them and confirm them in Settings → Project → Your team's rules and tools`;
+const unconfirmed = (cmd, what) => cmd.open ? openText(cmd.open) : `${what} ${cmd.changed ? 'is not the command you confirmed' : cmd.unsealed ? 'needs your yes once more (it was given before Test Lab kept it safe, or written by another program)' : 'is not confirmed yet'}. Look at it and confirm it in Settings → Project → Your team's rules and tools`;
 
 // A file the check named to go out instead: only from the run's folder or from beside the file it was given, whatever it
 // links to, and small enough. { file } or { error }
@@ -58,6 +60,7 @@ async function checkDraft({ cmd, draft, key, type = '', from = '', run = '', fol
   const end = (more = {}) => ({ ok: true, error: null, changed: false, draft: d, gate, ...more });
   const block = (what, why, lines = []) => { gate.blocked = { what, why, lines: lines.slice(0, 20) }; return end({ ok: false, error: `the team's check stopped ${what}: ${why}${lines.length ? ` (${lines.slice(0, 3).join(' / ')})` : ''}` }); };
   const stop = (x, why, lines) => block(x.name, why, lines);
+  if (cmd.open) { const why = `${openText(cmd.open)}. Until then nothing is posted`; gate.blocked = { what: 'this draft', why, lines: [] }; return end({ ok: false, error: why }); }
   if (!cmd.confirmed) return block('this draft', `${unconfirmed(cmd, 'the check before posting')}. Until then nothing is posted`);
   const ctx = { key, type, from }; let changed = false; let keep = false; let wants = null; let moves = 0;
   try {
@@ -132,4 +135,4 @@ async function prove({ cmd, values, env = {}, mask = (x) => x }) {
   return r.code === 0 && r.said?.ok !== false ? { ok: true } : { ok: false, error: `not moved: the team's proof said no${r.code ? ` (code ${r.code})` : ''}${words}` };
 }
 
-module.exports = { checkDraft, carryYes, holdsOf, itemsOf, prove, unconfirmed };
+module.exports = { checkDraft, carryYes, holdsOf, itemsOf, prove, unconfirmed, openText };

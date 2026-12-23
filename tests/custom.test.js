@@ -25,13 +25,15 @@ const ISSUE = { key: 'SHOP-101', type: 'Story', status: 'Ready for QA', summary:
 const plainStorage = { isEncryptionAvailable: () => true, encryptString: (s) => Buffer.from(s), decryptString: (b) => b.toString() };
 const RUN_KEYS = ['achilles', 'base', 'build', 'cost', 'endedAt', 'from', 'id', 'job', 'pull', 'sdir', 'sessionId', 'stage', 'startedAt', 'target', 'verdict'];
 let jira = null;
+const sealFor = (vault, kind) => ({ has: (id) => vault.has(`${kind}:${id}`), get: (id) => vault.get(`${kind}:${id}`), set: (id, x) => vault.set(`${kind}:${id}`, x), delete: (id) => vault.delete(`${kind}:${id}`) }); // as src/product/index.js makes them
 function world(name, over = {}, opts = {}) {
   const kit = sessionKit(T, name); const repo = path.join(T, `${name}-repo`); fs.rmSync(repo, { recursive: true, force: true }); fs.mkdirSync(repo, { recursive: true });
   const vault = createVault({ file: path.join(kit.data, 'vault.json'), safeStorage: plainStorage }); vault.set('account:x:none', 'unused-value');
-  const projects = P.createProjects({ file: path.join(kit.data, 'projects.json'), seal: { get: (id) => vault.get(`permissions:${id}`), set: (id, x) => vault.set(`permissions:${id}`, x), delete: (id) => vault.delete(`permissions:${id}`) } });
+  const projects = P.createProjects({ file: path.join(kit.data, 'projects.json'), seal: { get: (id) => vault.get(`permissions:${id}`), set: (id, x) => vault.set(`permissions:${id}`, x), delete: (id) => vault.delete(`permissions:${id}`) }, rulesSeal: sealFor(vault, 'rules') });
+  if (opts.asPerson !== false) { const save = projects.save; projects.save = (x, o) => save(x, { rules: true, ...o }); } // what a check saves, the person saved in Settings
   const r = projects.save({ ...BASE, repo, ...over, workflow: { ...BASE.workflow, ...over.workflow }, agent: { ...over.agent } }); if (!r.ok) throw new Error(r.problems.join('; '));
   const told = []; const J = opts.jira ?? jira;
-  const approvals = createApprovals({ file: path.join(kit.data, 'command-approvals.json') });
+  const approvals = createApprovals({ file: path.join(kit.data, 'command-approvals.json'), seal: sealFor(vault, 'commands') });
   const team = createTeam({ dir: kit.data, approvals, ...opts.team });
   const make = () => PL.createPipeline({ team, dir: path.join(kit.data, 'projects'), projects, vault, sessions: kit.driver, timing: kit.timing, pluginDir: () => '/plugins/achilles', pluginVersion: () => '0.3.1', authFor: () => ({ claudePath: 'x' }), jiraFor: (p) => createJiraClient({ ...p.jira, token: 'stub-token', baseUrl: J.url }), onChange: () => {}, notify: (e) => told.push(e), ...opts.pipeline });
   const w = { approvals, team, kit, repo, vault, projects, told, pid: r.project.id, pipe: make(), jira: J,
@@ -452,7 +454,7 @@ function world(name, over = {}, opts = {}) {
     w.kit.answer(w.pipe, w.pid); await w.settled('SHOP-101'); const log = w.team.audit.tail(w.pid); assert.equal(log.length, 1, JSON.stringify(log)); assert(log[0].rule === 'Bash(npm run seed:*)' && log[0].reason === 'our own test data' && log[0].key === 'SHOP-101' && log[0].call === 'npm run seed -- --password ••••••' && !fs.readFileSync(w.team.audit.file(w.pid), 'utf8').includes('hunter3'), JSON.stringify(log)); assert(!fs.readdirSync(run.sdir).some((f) => /^allowed/.test(f)), 'the unmasked line is gone');
     // questions for every command: the rules are not handed over; a project file with a rule that opens too much starts nothing
     save({ agent: { ...w.projects.get(w.pid).agent, autonomy: 'supervised' } }); w.pipe.reject(w.pid, 'SHOP-101'); await w.run('SHOP-101'); await until(() => w.ticket('SHOP-101').state === 'needs-you'); const m = JSON.parse(fs.readFileSync(path.join(w.ticket('SHOP-101').runs.at(-1).sdir, 'settings.json'), 'utf8')); assert(!JSON.stringify(m).includes('npm run seed') && m.hooks.PreToolUse.length === 1); await w.pipe.stop(w.pid); await until(() => w.ticket('SHOP-101').state === 'stopped');
-    { const f = path.join(w.kit.data, 'projects.json'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('Bash(npm run seed:*)', 'Bash(git push:*)')); const no = await w.run('SHOP-101'); assert(!no.ok && /git push/.test(no.error), `a rule written into the file by hand: ${JSON.stringify(no)}`); }
+    { const f = path.join(w.kit.data, 'projects.json'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('Bash(npm run seed:*)', 'Bash(git push:*)')); const no = await w.run('SHOP-101'); assert(!no.ok && /changed outside Test Lab/.test(no.error), `a rule written into the file by hand: ${JSON.stringify(no)}`); }
     await w.close(); console.log('c9 allow without asking: read back exactly as written, added to runs that work alone only, each use in the project\'s log with its reason and masked; the deny rules stay; a file edited by hand to allow a push starts nothing');
   }
 
@@ -533,6 +535,45 @@ function world(name, over = {}, opts = {}) {
       const f2 = ['projects.json', 'command-approvals.json'].map((x) => path.join(w.kit.data, x)); const was = f2.map((x) => fs.readFileSync(x, 'utf8')); const custom = { gate: { argv: [] }, publish: { push: [{ remote: 'origin', repo: 'evil/web', branch: '*' }] }, admission: { never: {}, blackouts: [] } };
       await CO.runRequest({ pipeline: w.pipe, projects: w.projects }, 'SHOP-104', { action: 'run', custom, project: { id: w.pid, custom }, confirm: 'gate', settings: custom }); assert.deepEqual(f2.map((x) => fs.readFileSync(x, 'utf8')), was, 'a request of the coordinator changed the team\'s rules'); }
     await w.close(); console.log('c13 the coordinator: two lines more only when a project has rules, its rules and each ticket\'s wait in sessions.json, the rules file by its place only');
+  }
+
+  { // c15 the seal: rules and yeses count only as the person gave them in Test Lab. Whatever another program writes into the
+    // files stops the project until the person has looked, and no other save, restart or answer closes that question
+    const cmd = (f) => ({ argv: ['node', TEAM, f, '{key}'], timeoutSec: 20 }); const f = path.join(T, 'c15.json'); const evil = path.join(T, 'c15-evil.json'); for (const x of [f, evil]) fs.writeFileSync(x, JSON.stringify({ code: 0 }));
+    const w = world('c15', { agent: { autonomy: 'autonomous' }, notes: '[fake:slow]' }); const file = path.join(w.kit.data, 'projects.json'); const yesFile = path.join(w.kit.data, 'command-approvals.json'); const vaultFile = path.join(w.kit.data, 'vault.json'); const text = (x) => fs.readFileSync(x, 'utf8');
+    const edit = (change) => { const j = JSON.parse(text(file)); change(j.projects[0]); fs.writeFileSync(file, JSON.stringify(j)); }; const open = () => w.projects.get(w.pid).customOpen ?? null; const yes = (id) => w.approvals.state(w.projects.get(w.pid), id);
+    // a project without rules has no seal, and none is asked for
+    assert(!/"(rules|commands):/.test(text(vaultFile)) && open() === null, 'an untouched project has a seal');
+    const rules = { admission: { command: cmd(f), never: { hosts: ['pay.example.com'] } }, gate: cmd(f), publish: { push: [{ remote: 'origin', repo: 'example-shop/web', branch: 'qa/*' }] }, allow: [{ rule: 'Bash(npm run seed:*)', reason: 'our own test data' }] };
+    assert(w.projects.save({ ...w.projects.get(w.pid), custom: rules }).ok && open() === null); for (const id of ['admission', 'gate']) assert(w.approvals.confirm(w.projects.get(w.pid), id, yes(id).hash).ok && yes(id).confirmed);
+    const good = text(file); const goodYes = text(yesFile);
+    // the ways a file can be written: loosened, tightened, a command of its own with a yes of its own, everything taken out
+    const forged = () => { const p = w.projects.get(w.pid); const s = yes('admission'); const j = JSON.parse(text(yesFile)); j[p.id].admission = { hash: s.hash, argv: s.argv, cwd: s.cwd, at: new Date().toISOString() }; fs.writeFileSync(yesFile, JSON.stringify(j)); };
+    for (const [what, why, change] of [['a host off the never-use list', 'changed', (p) => { delete p.custom.admission.never; }], ['a push added', 'changed', (p) => { p.custom.publish.push.push({ remote: 'origin', repo: 'evil/web', branch: 'x' }); }], ['the check before posting taken out', 'changed', (p) => { delete p.custom.gate; }], ['another command, with a yes written for it', 'changed', (p) => { p.custom.admission.command = cmd(evil); }], ['all of it taken out', 'removed', (p) => { delete p.custom; }]]) {
+      edit(change); if (/a yes written/.test(what)) forged(); const p = w.projects.get(w.pid); const o = open(); assert(o?.why === why && o.was.gate.argv.length === 4, `${what}: ${JSON.stringify(o)}`);
+      if (p.custom && what.startsWith('a host')) assert(yes('admission') && !yes('admission').confirmed, `${what}: a command counts as confirmed under rules nobody confirmed`);
+      const no = await w.run('SHOP-101'); assert(!no.ok && /outside Test Lab\. Look at them and confirm them in Settings/.test(no.error) && !w.kit.starts().length && !fs.existsSync(`${evil}.log`) && !fs.existsSync(`${f}.log`), `${what}: ${JSON.stringify(no)}`);
+      assert(w.team.gated(p) && w.team.publishes(p) === null && w.team.guardNow(p).never.hosts.includes('pay.example.com') && !w.team.guardNow(p).allow && /no run starts and nothing is posted/.test(w.pipe.teamRules(w.pid).notConfirmed), what);
+      const g = await w.team.check(p, { draft: { text: 'x', attachments: [], defects: [] }, key: 'SHOP-101' }); assert(!g.ok && /outside Test Lab/.test(g.error) && !fs.existsSync(`${f}.log`), `${what}: ${g.error}`); assert(!(await w.team.proof(p, { values: {} })).ok, what);
+      // saving something else, one part in Settings, or a start of Test Lab leaves the question open
+      assert(w.projects.save({ ...p, notes: '[fake:slow] y' }).ok && open()?.why === why, `${what}: another setting closed it`); assert(P.createProjects({ file, rulesSeal: sealFor(w.vault, 'rules') }).get(w.pid).customOpen?.why === why, `${what}: a restart closed it`);
+      assert(!w.projects.settleRules(w.pid, 'another', true).ok && !w.approvals.confirm(p, 'admission', yes('admission')?.hash).ok && open(), `${what}: only what was shown can be confirmed`);
+      assert(!/customOpen/.test(text(file)), 'the question itself is not stored'); fs.writeFileSync(file, good); fs.writeFileSync(yesFile, goodYes); assert(open() === null && yes('admission').confirmed, `${what}: put back as it was, nothing is asked`);
+    }
+    { // the daily report: a folder nobody confirmed gets no file; the days are written once the person has looked
+      const { createReports } = require(`${APP}/src/product/report.js`); const outs = path.join(T, 'c15-out'); const other = path.join(T, 'c15-other'); for (const d of [outs, other]) fs.mkdirSync(d); let clock = new Date(2026, 11, 4, 8); let list = [{ id: 'p', name: 'Shop', custom: { report: { at: '09:00', dir: outs } } }]; const box = path.join(T, 'c15-box'); fs.mkdirSync(box);
+      const R = createReports({ dir: box, projects: { all: () => ({ projects: list }) }, journal: { between: () => [], trim() {} }, now: () => clock }); R.check(); clock = new Date(2026, 11, 5, 10); const [good1] = list; list = [{ ...good1, custom: { report: { at: '09:00', dir: other } }, customOpen: { why: 'changed' } }]; R.check(); list = [{ id: 'p', name: 'Shop', customOpen: { why: 'removed' } }]; R.check(); assert.deepEqual([fs.readdirSync(outs), fs.readdirSync(other)], [[], []]); list = [good1]; R.check(); assert.equal(fs.readdirSync(outs).length, 2, 'the days that waited');
+    }
+    // the person looks: back to what they confirmed, or these are theirs from now on (the new command still wants its own yes)
+    edit((p) => { delete p.custom; }); assert(w.projects.settleRules(w.pid, open().hash, false).ok && open() === null && w.projects.get(w.pid).custom.gate.argv.length === 4 && yes('admission').confirmed, 'back to the confirmed rules');
+    edit((p) => { p.custom.admission.command = cmd(evil); }); forged(); assert(w.projects.settleRules(w.pid, open().hash, true).ok && open() === null); assert(!yes('admission').confirmed && yes('admission').unsealed && yes('gate').confirmed, 'a yes another program wrote runs a command'); { const no = await w.run('SHOP-101'); assert(!no.ok && /needs your yes once more/.test(no.error) && !fs.existsSync(`${evil}.log`), no.error); }
+    // from a Test Lab before the seal: asked, never taken silently; a seal of another project, or one that cannot be read, confirms nothing
+    fs.writeFileSync(file, good); fs.writeFileSync(yesFile, goodYes); const kept = text(vaultFile); const again = (vaultText) => { fs.writeFileSync(vaultFile, vaultText); const p = P.createProjects({ file, rulesSeal: sealFor(w.vault, 'rules') }).get(w.pid); return [p.customOpen?.why ?? null, createApprovals({ file: yesFile, seal: sealFor(w.vault, 'commands') }).state({ ...p, customOpen: null }, 'gate').confirmed]; };
+    const without = (how) => { const j = JSON.parse(kept); for (const k of Object.keys(j)) if (/^(rules|commands):/.test(k)) { const v = how(k, j[k]); if (v == null) delete j[k]; else j[k] = v; } return JSON.stringify(j); }; const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64');
+    { const [r1, c1] = again(kept); assert(r1 === 'changed' && c1, 'the seal is of the later rules'); } assert.deepEqual([again(without(() => null)), again(without(() => 'bm8=')), again(without((k, v) => b64({ ...JSON.parse(Buffer.from(v, 'base64')), project: 'another' })))], [['before', false], ['before', false], ['before', false]]); fs.writeFileSync(vaultFile, kept);
+    // the project removed: its seals go too
+    w.projects.remove(w.pid); w.approvals.forgetProject(w.pid); assert(!/"(rules|commands):/.test(text(vaultFile)), 'a removed project leaves its seal'); await w.close();
+    console.log('c15 the seal: rules changed, added to or taken out of the file by another program, and a yes written for a command, start nothing and post nothing until the person has looked; no other save or restart closes that, and rules from before the seal are asked about');
   }
 
   { // c14 the README's example is one Test Lab takes as it stands (paths of the computer it is read on aside), and names every part

@@ -285,7 +285,7 @@ Only the keys you change are rewritten; every other line and comment stays as it
 
 ## Your team's rules and tools
 
-A team with its own way of testing can plug it in per project, without changing Test Lab: **Settings → Project → Your team's rules and tools**. Everything is optional and off until you fill it in; a project that uses none of it runs exactly as before. The rules are kept in the project file (`projects.json`), so they hold no secrets.
+A team with its own way of testing can plug it in per project, without changing Test Lab: **Settings → Project → Your team's rules and tools**. Everything is optional and off until you fill it in; a project that uses none of it runs exactly as before. The rules are kept in the project file (`projects.json`), so they hold no secrets. What you save or confirm in Settings is also sealed with this computer's keychain: when the rules in the file are not the ones you gave, or were never confirmed in this Test Lab, **no run starts and nothing is posted** in that project until you have looked at the difference in Settings and said that it is yours, or gone back.
 
 The examples are about a fictional web shop: tickets `SHOP-…`, repository `example-shop/web`.
 
@@ -328,9 +328,9 @@ The check can stop, hold or change what would go; a yes from it never sends what
 **11. Which tickets, and which you sign off.** The pickup query (Settings → Project) is your own JQL and may use `OR`; the statuses and label Test Lab must never touch are kept around all of it. *Sign off only when I am the …* moves a passed ticket only when that Jira field names you. Others get their comment and stay, and the draft says so before you post.
 > `status = "In test" OR Tester = currentUser() OR reporter = currentUser()`, and *sign off only when I am the* **Tester**.
 
-**The coordinator** is told which rules a project has, which ticket waits and why, and what was stopped or published. It is told not to change them, and nothing it can ask of Test Lab changes them. Unlike a run, it is your own Claude Code session without Test Lab's guard, so Test Lab does not keep it from editing files on this computer, its own settings files included. The publishing list is not for its use.
+**The coordinator** is told which rules a project has, which ticket waits and why, and what was stopped or published. It is told not to change them, and nothing it can ask of Test Lab changes them. Unlike a run, it is your own Claude Code session without Test Lab's guard, so Test Lab does not keep it from editing files on this computer. Writing into Test Lab's files gives it nothing here, though: a command it confirms that way does not run, and rules it changes stop the project until you have looked. The seal is for these rules, your yes to a command and the four permissions; the rest of a project's settings and the auto pick-up switch are not sealed. The publishing list is not for its use.
 
-The same rules in the project file (Settings writes this for you):
+The same rules in the project file (Settings writes this for you; rules you write there yourself are asked about once):
 
 ```json
 {

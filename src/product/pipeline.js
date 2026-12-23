@@ -8,7 +8,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { NEED_DELAY_MS } = require('../notify');
 const S = require('./sessions');
-const { customOf } = require('./custom'); const { carryYes, holdsOf } = require('./gate');
+const { customOf } = require('./custom'); const hasRules = (p) => !!(p?.custom || p?.customOpen); /* rules, or ones that were there and are not confirmed gone */ const { carryYes, holdsOf } = require('./gate');
 const { pending: pendingRequests, answer: answerRequest, readRequest, what, MAX_REQUESTS } = require('./publish');
 const { tokenName, allStages, stageJql, mayAlone, permissionText, ACTIONS } = require('./projects');
 const { adfText, markdownToAdf } = require('./jira');
@@ -578,7 +578,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       if (!(await unlisted(r.job))) return fail('The session is still closing. Try again in a moment.');
       const from = sessions.size({ cwd: project.repo, sessionId: r.sessionId });
       // the team's never-use list, budgets and allow rules as they are today, not as they were when the run started
-      if (team && (project.custom || fs.existsSync(path.join(r.sdir, 'team.json')))) sessions.setTeam({ dir: r.sdir, autonomy: project.agent.autonomy, team: team.guardNow(project) });
+      if (team && (hasRules(project) || fs.existsSync(path.join(r.sdir, 'team.json')))) sessions.setTeam({ dir: r.sdir, autonomy: project.agent.autonomy, team: team.guardNow(project) });
       const out = await sessions.resume({ cwd: project.repo, sessionId: r.sessionId, auth: authFor(), dir: r.sdir, secrets: shellEnv(project),
         prompt: `The QA owner reopened this session to talk with you about ${key}. Your earlier verdict stands; this conversation does not change it. Wait for their message and answer it. The rules of the brief at the start of this conversation still hold: post nothing anywhere and push nothing. Only if they ask you to test again or to change the verdict, write a new verdict file at ${outFile} (the same format as before) and end with the VERDICT line; Test Lab then drafts it like any other. As they have it set now: ${permissionText(project)}` });
       if (!out.ok) return fail(out.error);
@@ -755,7 +755,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   // person reads what will really go, and again at the post for whatever has no yes yet. While it runs the draft is not
   // changed by anyone: an edit is refused with that reason, so a yes always belongs to the text it was given for.
   const gating = new Map(); // `${pid}:${key}` -> the check going on
-  const isGated = (project) => !!(team && project?.custom && team.gated(project));
+  const isGated = (project) => !!(team && hasRules(project) && team.gated(project));
   const moveWhyNot = (project, stage) => (to) => (project.practices.moves.never.includes(to) ? `the team said Test Lab never touches "${to}"` : !stage.posts.move ? 'this stage moves no ticket' : ![stage.onPass, stage.onFail].includes(to) ? `a check may only choose between this stage's own statuses (${[stage.onPass, stage.onFail].filter(Boolean).join(', ') || 'it has none'})` : null);
   const draftRun = (t, d) => (d.runId ? t.runs?.find((r) => r.id === d.runId) ?? { id: d.runId } : null);
   function askGate(project, t, d, { from, only = null }) {
@@ -835,7 +835,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   }
   // The proof the team asks for before a passed ticket moves: null when it may, else the refused write
   async function noProof(project, t, d, stage, from, to) {
-    if (!team || !project.custom || to !== stage.onPass) return null;
+    project = projects.get(project.id) ?? project; if (!team || !hasRules(project) || to !== stage.onPass) return null; // (as the rules are now: the check before may have taken minutes)
     const no = await signoff(project, t.key, stage, to); if (no) return { kind: 'move', ok: false, to, retry: true, error: `not moved: ${no.why}` };
     const shut = () => (closed ? { kind: 'move', ok: false, to, retry: true, error: `not moved: ${CLOSING}` } : null); if (closed) return shut();
     const run = draftRun(t, d); const r = await team.proof(project, { values: { key: t.key, type: t.type ?? '', from: from ?? '', to, run: run?.id ?? '', file: run ? path.join(runDir(project, run.id), 'verdict.json') : '' }, env: shellEnv(project), mask: masker(secretsOf(project)) });
@@ -972,8 +972,8 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     if (resume && !before) return { ok: false, error: 'This ticket has no run to resume; start it again instead.' };
     // the team's rules and tools: everything that can stop the run is asked before anything of the ticket changes
     let x = null;
-    if (team && project.custom) {
-      if (project.custom.admission?.command?.argv?.length) { asking.set(pid, key); onChange(pid); }
+    if (team && hasRules(project)) {
+      if (project.custom?.admission?.command?.argv?.length) { asking.set(pid, key); onChange(pid); }
       try { x = await team.prepare({ project, key, issue, resume: !!before, env: shellEnv(project), mask: maskFor(pid, project) }); } finally { if (asking.delete(pid) && !closed) onChange(pid); }
     }
     if (closed) return { ok: false, error: `The run did not start: ${CLOSING}` };
@@ -1316,7 +1316,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   const unanswered = (d) => (d.gate?.blocked || d.gate?.hold ? d : { ...d, gate: {} });
   function aloneNow(pid, d, { only = null, sent = [], outside = false } = {}) {
     if (outside) return [];
-    const p = projects.get(pid); if (isGated(p) && (!d.gate || d.gate.checking || d.gate.blocked || d.gate.hold)) return []; // the team's check has not said yes to it
+    const p = projects.get(pid); if (p.customOpen || (isGated(p) && (!d.gate || d.gate.checking || d.gate.blocked || d.gate.hold))) return []; // the team's check has not said yes to it
     const did = (k) => sent.some((w) => w.kind === k && w.ok);
     const mine = (x) => bugMayGo(p, d, x, only);
     const open = (d.defects ?? []).filter((x) => !sent.some((w) => w.kind === 'defect' && w.title === x.summary && w.ok));
@@ -1702,12 +1702,12 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     },
     hasSecrets() { return everySecret().length > 0; },
     // what the coordinator's file says of the team's rules, or null (an untouched project: nothing)
-    teamRules(pid) { const p = projects.get(pid); return team && p?.custom ? team.forCoordinator(p) : null; },
+    teamRules(pid) { const p = projects.get(pid); return team && hasRules(p) ? team.forCoordinator(p) : null; },
     status(pid) {
       const st = load(pid); const slot = live.get(pid); const project = projects.get(pid);
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, removed: 7, skipped: 8 };
       const co = autoOf(project); let known = null; const knownOnce = () => (known ??= knownIn(project)); // read once for all tickets
-      return { on: co ? co.on : !!st.on, auto: co, ...(team && project?.custom ? { quiet: team.quiet(project), gated: isGated(project), asking: asking.get(pid) ?? null } : {}), lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, waiting: slot.waiting?.text ?? null, cost: spentOf(slot) } : null,
+      return { on: co ? co.on : !!st.on, auto: co, ...(team && hasRules(project) ? { quiet: team.quiet(project), gated: isGated(project), asking: asking.get(pid) ?? null } : {}), lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, waiting: slot.waiting?.text ?? null, cost: spentOf(slot) } : null,
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
         tickets: Object.values(st.tickets).map((t) => ({ ...t, earlier: earlierOf(t), draftBefore: undefined, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), hold: holdSaid(project, t, knownOnce), ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },

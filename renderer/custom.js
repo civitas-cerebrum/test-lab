@@ -58,14 +58,16 @@ function customHtml(p) {
   // one command: its lines, its folder and time limit, and whether it may run
   const command = (id, path, label, ph, what, waits) => {
     const s = info.commands[id];
-    const say = !s ? '' : s.confirmed ? `<span class="frow2"><span class="dim">Confirmed ${e(new Date(s.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))}: Test Lab runs this command.</span><button type="button" class="link-btn" data-sheet="custom-show" data-id="${id}">show it</button><button type="button" class="link-btn" data-sheet="custom-forget" data-id="${id}">forget the yes</button></span>`
-      : `<div class="g warn s-why" style="width:auto">${s.changed ? 'This is not the command you confirmed.' : 'Not confirmed yet.'} Test Lab does not run it, and ${waits}.</div><span class="frow2"><button type="button" class="btn primary" data-sheet="custom-confirm" data-id="${id}">look at it and confirm</button></span>`;
+    const say = !s || info.open ? '' : s.confirmed ? `<span class="frow2"><span class="dim">Confirmed ${e(new Date(s.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))}: Test Lab runs this command.</span><button type="button" class="link-btn" data-sheet="custom-show" data-id="${id}">show it</button><button type="button" class="link-btn" data-sheet="custom-forget" data-id="${id}">forget the yes</button></span>`
+      : `<div class="g warn s-why" style="width:auto">${s.changed ? 'This is not the command you confirmed.' : s.unsealed ? 'Needs your yes once more: it was given before Test Lab kept it safe, or another program wrote it.' : 'Not confirmed yet.'} Test Lab does not run it, and ${waits}.</div><span class="frow2"><button type="button" class="btn primary" data-sheet="custom-confirm" data-id="${id}">look at it and confirm</button></span>`;
     return row(label, path, `${faint(what)}${lines(`${path}.argv`, ph, `${label}: the program, then one argument on each line`, 3)}
       <span class="s-row c-row">${box(`${path}.cwd`, `folder it runs in (empty: ${p.repo ?? 'the project folder'})`, `${label}: the folder it runs in`, 'flex:1;width:auto')}<label class="frow2 dim">at most ${box(`${path}.timeoutSec`, '60', `${label}: time limit in seconds`, 'width:64px', 'number')} seconds</label></span>
       ${faint(`The program on the first line, then one argument on each line. No shell reads them. It can use ${info.values[id].map((v) => `<code>{${v}}</code>`).join(' ')}.`)}${say}`);
   };
   const on = ['plugins', 'rules', 'gate', 'moveProof', 'admission.command', 'admission.blackouts', 'admission.never', 'budgets', 'publish', 'allow', 'achilles', 'report', 'signoff'].filter((part) => JSON.stringify(cAt(info.custom, part)) !== JSON.stringify(cAt(info.plain, part)));
-  return `<h4 id="sheet-custom">Your team's rules and tools</h4>
+  const o = info.open; const OPEN = { before: "These rules are not confirmed yet. Test Lab now keeps what you confirm safe from other programs, and these were there before, or another program wrote them.", changed: 'Something other than Test Lab changed these rules.', removed: 'Something other than Test Lab took your rules out of the project file.' };
+  const ask = !o ? '' : `<div class="g warn s-why" style="width:auto" role="status" data-rules-open="${o.why}"><b>No run starts and nothing is posted in this project until you have looked.</b> ${OPEN[o.why]}</div><span class="frow2"><button type="button" class="btn primary" data-sheet="custom-look">${o.why === 'removed' ? 'look at what is gone' : 'look at them and confirm'}</button></span>${x.why.open ? `<div class="g warn s-why" style="width:auto">${e(x.why.open)}</div>` : ''}`;
+  return `<h4 id="sheet-custom">Your team's rules and tools</h4>${ask}
     <details class="c-all" data-custom-fold="${e(p.id)}"${x.open ? ' open' : ''}><summary>${on.length ? `In use: ${on.map((k) => e(CUST_NAME[k].replace(/^The |^What /, '').replace(/^./, (l) => l.toUpperCase()))).join(', ')}` : 'None in use. Everything here is optional'}</summary>
     ${row('Plugins for runs', 'plugins', `${lines('plugins.dirs', '/full/path/to/a/plugin/folder', 'Plugin folders, one on each line')}
       ${faint('One folder on each line. Every run loads these Claude Code plugins beside Achilles.')}${safe('What is in a plugin can steer the run.')}${info.plugins.some((y) => y.error || y.name) ? `<div class="${info.plugins.some((y) => y.error) ? 'g warn s-why' : 'dim'}" style="width:auto">${info.plugins.map((y) => e(y.error ?? y.name)).join(', ')}</div>` : ''}
@@ -110,8 +112,23 @@ async function saveCust(p, part) {
   const kept = custValue(x.c, part); const same = JSON.stringify(kept) === JSON.stringify(cAt(x.c, part)); if (same) { const [a, b] = part.split('.'); if (b) x.c[a][b] = structuredClone(r.custom[a][b]); else x.c[a] = structuredClone(r.custom[a]); }
   await loadAppInfo(); renderSheet();
   const id = { gate: 'gate', moveProof: 'moveProof', 'admission.command': 'admission' }[part]; const cmd = id && x.info.commands[id];
-  if (cmd && !cmd.confirmed) await confirmCommand(p, id);
+  if (cmd && !cmd.confirmed && !x.info.open) await confirmCommand(p, id);
   return true;
+}
+// what differs between the rules the person confirmed and those in the file, part by part, each value as it is written
+const flatRule = (v) => (Array.isArray(v) ? v.map((y) => (y && typeof y === 'object' ? flatRule(y) : JSON.stringify(y))).join(', ') : v && typeof v === 'object' ? Object.entries(v).filter(([, y]) => y !== '' && y != null && y !== false && !(Array.isArray(y) && !y.length)).map(([k, y]) => `${k}: ${flatRule(y)}`).join(', ') : String(v));
+const ruleText = (v) => (Array.isArray(v) ? v.map(flatRule) : v && typeof v === 'object' ? Object.entries(v).flatMap(([k, y]) => (Array.isArray(y) && y.some((z) => z && typeof z === 'object') ? y.map((z) => `${k}: ${flatRule(z)}`) : flatRule({ [k]: y }) || [])) : v ? [String(v)] : []);
+function rulesDiffHtml(info) {
+  const was = info.open.was ?? info.plain; const now = info.open.why === 'removed' ? info.plain : info.custom;
+  const side = (title, v) => `<div class="s-part">${title}</div>${ruleText(v).length ? `<ul class="c-audit">${ruleText(v).map((l) => `<li><code>${esc(l)}</code></li>`).join('')}</ul>` : '<div>nothing</div>'}`;
+  return Object.keys(CUST_NAME).filter((k) => JSON.stringify(cAt(was, k)) !== JSON.stringify(cAt(now, k))).map((k) => `<div data-diff="${k}"><b>${esc(CUST_NAME[k])}</b>${info.open.was ? side('You confirmed', cAt(was, k)) : ''}${side('In the project file now', cAt(now, k))}</div>`).join('');
+}
+async function lookAtRules(p) {
+  const x = cust(p); const o = x.info?.open; if (!o || document.querySelector('#overlay .dialog')) return;
+  const go = await confirmDialog(`<h3>${o.why === 'removed' ? 'Your rules are gone from the project file' : "Are these your team's rules?"}</h3><div>${o.was ? 'Only what differs is shown.' : 'Everything in use is shown.'} If you did not make this change, another program did.</div><div class="c-diff">${rulesDiffHtml(x.info)}</div><div class="dim">Commands ask for a yes of their own after this.</div>`,
+    [['no', 'Not now'], ...(o.was ? [['back', 'Go back to what I confirmed']] : []), ['yes', o.why === 'removed' ? 'Go on without them' : 'These are ours', 'primary']]);
+  if (go !== 'yes' && go !== 'back') return;
+  const r = await S().settleRules(p.id, o.hash, go === 'yes'); if (r.custom) { x.info = r; x.c = structuredClone(r.custom); } x.why = r.ok ? {} : { open: r.error }; await loadAppInfo(); renderSheet();
 }
 // the exact program, arguments and folder, as the main process will start them
 const commandHtml = (c) => `<div class="s-part">Program and arguments</div><ol class="c-argv">${c.argv.map((a) => `<li><code>${esc(a) || '<i>empty</i>'}</code></li>`).join('')}</ol><div class="s-part">Folder</div><code>${esc(c.cwd)}</code>`;
@@ -145,6 +162,7 @@ document.addEventListener('click', async (e) => {
     const go = await confirmDialog(`<h3>Log of ${esc(p.name)}</h3><div class="dim">Newest first, the last ${r.entries?.length ?? 0}. A call is noted when Claude Code was about to make it.</div>${r.entries?.length ? `<ul class="c-audit">${r.entries.map(line).join('')}</ul>` : '<div>Nothing yet.</div>'}`, [...(r.entries?.length ? [['reveal', 'Reveal file']] : []), ['ok', 'Close']]);
     if (go === 'reveal') await S().revealAudit(p.id);
   }
+  else if (act === 'custom-look') await lookAtRules(p);
   else if (act === 'custom-confirm') await confirmCommand(p, b.dataset.id);
   else if (act === 'custom-show') { const c = x.info.commands[b.dataset.id]; await confirmDialog(`<h3>${esc(c.name)}</h3><div>Confirmed ${esc(new Date(c.at).toLocaleString())}.</div>${commandHtml(c)}`, [['ok', 'Close']]); }
   else if (act === 'custom-forget') { const r = await S().forgetCommand(p.id, b.dataset.id); if (r.ok) x.info = r; renderSheet(); }

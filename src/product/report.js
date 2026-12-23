@@ -53,8 +53,9 @@ function createReports({ dir, projects, journal, ticketsOf = () => [], mask = (_
   function put(folder, name, text) { for (let i = 1; i < 50; i += 1) { const f = path.join(folder, `${name}${i > 1 ? `-${i}` : ''}.md`); try { fs.writeFileSync(f, text, { flag: 'wx' }); return f; } catch (err) { if (err.code !== 'EEXIST') throw err; } } throw new Error('there are too many files with that name'); }
   function check() {
     const all = read(); const was = JSON.stringify(all); const list = projects.all().projects;
-    for (const pid of Object.keys(all)) if (!list.find((p) => p.id === pid && customOf(p)?.report.at)) delete all[pid]; // switched off: nothing is caught up on later
+    for (const pid of Object.keys(all)) if (!list.find((p) => p.id === pid && (p.customOpen || customOf(p)?.report.at))) delete all[pid]; // switched off: nothing is caught up on later
     for (const p of list) {
+      if (p.customOpen) continue; // a folder nobody confirmed gets nothing; the days are caught up on afterwards
       const r = customOf(p)?.report; if (!r?.at || !r.dir) continue; const t = now(); const today = dayOf(t); const newest = +t >= +dueAt(today, r.at) ? today : plus(today, -1);
       if (!all[p.id]) { all[p.id] = { last: newest, to: dueAt(newest, r.at).toISOString() }; continue; } // the first report is the next one due
       let day = plus(all[p.id].last, 1); if (plus(day, CATCH_UP - 1) < newest) day = plus(newest, 1 - CATCH_UP);
