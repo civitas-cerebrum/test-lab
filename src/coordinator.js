@@ -410,7 +410,7 @@ async function takeRunRequests(dir, run, max = 20, mask = (x) => x) {
 function allowTrust({ configFile, folder, backupDir, now = new Date(), beforeWrite = () => {} }) {
   try { fs.realpathSync(folder); } catch { return { ok: false, error: `The folder ${folder} does not exist.` }; }
   const real = trustRecord(folder); // a checkout's trust is kept at its root
-  if (real === realOf(os.homedir())) return { ok: false, error: 'Claude Code never keeps trust for the home folder; the coordinator needs a project folder.' };
+  if (real === realOf(os.homedir())) return { ok: false, error: 'Claude Code never keeps trust for the home folder. Choose a project folder inside it.' };
   let backup = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let raw = null; try { raw = fs.readFileSync(configFile, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') return { ok: false, error: `Claude Code's settings (${configFile}) could not be read: ${err.message}` }; }

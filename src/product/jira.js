@@ -72,7 +72,8 @@ function markdownToAdf(md) {
 // without looking first. A connection that was never made cannot have done anything.
 const NEVER_LEFT = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'];
 const lostAnswer = (err) => !NEVER_LEFT.includes(err?.cause?.code ?? err?.code);
-const unsureError = (message, unsure) => Object.assign(new Error(message), unsure ? { unsure: true } : {});
+// kind: what the header says and where it leads ('signin': the token; 'site': the address; 'unreachable': Jira did not answer, or only with a server error)
+const unsureError = (message, unsure, kind = null) => Object.assign(new Error(message), unsure ? { unsure: true } : {}, kind ? { kind } : {});
 // A server error (any 5xx) may come after the work was done, and so may a "yes" that does not say what was made.
 const unreadable = (who = 'Jira') => unsureError(`${who}'s answer does not say whether it was done`, true);
 
@@ -89,10 +90,10 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       // a kept-alive connection the server had closed: there can be several, so a read goes on until it gets a new one. The
       // pause lets the closes that already arrived be noticed. A server that is not there is asked once more only.
       if (again && err.name !== 'TimeoutError' && err.name !== 'AbortError') { await new Promise((r) => { setTimeout(r, 25); }); return call(method, path, body, lostAnswer(err) ? again - 1 : 0); }
-      throw unsureError(err.name === 'TimeoutError' ? 'Jira did not answer in time' : 'Jira could not be reached', method !== 'GET' && lostAnswer(err)); }
-    if (res.status === 401 || res.status === 403) throw new Error(res.status === 401 ? 'Jira refused the sign-in: check the e-mail and the API token' : 'Jira says this account may not do that');
-    if (res.status === 404) throw Object.assign(new Error('Jira does not know that address: check the site name'), { status: 404 });
-    if (!res.ok) { let msg = ''; try { const j = await res.json(); msg = (j.errorMessages ?? []).concat(Object.values(j.errors ?? {})).join('; '); } catch { /* no body */ } throw unsureError(`Jira answered ${res.status}${msg ? `: ${clip(msg, 200)}` : ''}`, method !== 'GET' && res.status >= 500); }
+      throw unsureError(err.name === 'TimeoutError' ? 'Jira did not answer in time' : 'Jira could not be reached', method !== 'GET' && lostAnswer(err), 'unreachable'); }
+    if (res.status === 401 || res.status === 403) throw Object.assign(new Error(res.status === 401 ? 'Jira refused the sign-in: check the e-mail and the API token' : 'Jira says this account may not do that'), res.status === 401 ? { kind: 'signin' } : {});
+    if (res.status === 404) throw Object.assign(new Error('Jira does not know that address: check the site name'), { status: 404, kind: 'site' });
+    if (!res.ok) { let msg = ''; try { const j = await res.json(); msg = (j.errorMessages ?? []).concat(Object.values(j.errors ?? {})).join('; '); } catch { /* no body */ } throw unsureError(`Jira answered ${res.status}${msg ? `: ${clip(msg, 200)}` : ''}`, method !== 'GET' && res.status >= 500, res.status >= 500 ? 'unreachable' : null); }
     if (res.status === 204) return null;
     if (method === 'GET') { try { return await res.json(); } catch { return null; } }
     // an empty answer is how Jira says yes to a link or a move; one that breaks off or is no JSON (a proxy's page) says nothing

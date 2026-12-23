@@ -855,8 +855,8 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       console.log('17c a turn that ended without a result is flagged after the stall time (a minute by default):', tS.waiting.text);
     }
     // 17d a code folder the run is given to read (--add-dir) that Claude Code does not trust: Claude Code would refuse
-    // the start, so nothing is started; the ticket names the folder, and the person may run without it. Trust is
-    // never added by Test Lab.
+    // the start, so nothing is started; the ticket waits in the queue, names the folder, and the person may run without
+    // it. Trust is never added without their click.
     {
       const other = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-other-')); const was = projects.get(pid); const trust = new Set();
       const sv = projects.save({ ...was, notes: 'Team note.', stages: [{ id: 'pre', name: 'Before merge', purpose: 'pre-merge', statuses: ['In Review'], onPass: null, onFail: null, posts: { comment: true, defects: false, move: false, pr: false } }], practices: { ...was.practices, preMerge: { where: 'local', codeRepos: [other] } } }); assert(sv.ok, JSON.stringify(sv));
@@ -864,8 +864,8 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       const pT = mk({ dir: `${dir}/stateT`, sessions: spy, trustedDir: (d) => trust.has(d) });
       await pT.poll(pid); const tT = () => pT.status(pid).tickets.find((x) => x.key === 'SHOP-105'); assert.equal(tT()?.stage, 'pre', JSON.stringify(tT()));
       const r1 = await pT.run(pid, 'SHOP-105');
-      assert(!r1.ok && r1.error.includes(`Claude Code does not trust ${other}, a code folder this project's runs read. Nothing was started.`) && /Or run without it: the session then cannot read that folder\./.test(r1.error), `the refusal does not name the folder and the choice: ${r1.error}`);
-      assert.equal(starts.length, 0, 'a session was started with a folder Claude Code does not trust'); assert.deepEqual(tT().untrusted, [other]); assert.equal(tT().state, 'failed'); assert.equal(tT().notStarted, 'started', 'a run that never started does not say so');
+      assert(!r1.ok && r1.error.includes(`Claude Code has not been told that it may work in ${other}, a code folder this project's runs read. Nothing was started.`) && /or run without that folder\.$/.test(r1.error), `the refusal does not name the folder and the choice: ${r1.error}`);
+      assert.equal(starts.length, 0, 'a session was started with a folder Claude Code does not trust'); assert.deepEqual(tT().untrusted, [other]); assert.equal(tT().state, 'queued', 'a run that waits for the OK is not failed'); assert.equal(tT().runs.length, 0);
       pT.requeue(pid, 'SHOP-105'); const r2 = await pT.run(pid, 'SHOP-105', { withoutUntrusted: true }); assert(r2.ok, JSON.stringify(r2));
       assert(starts.length === 1 && !starts[0].includes('--add-dir') && !starts[0].includes(other), 'run without it still passed the folder'); assert(!tT().untrusted, 'the note about the folder outlived the run it was about'); assert(!tT().notStarted);
       assert(!starts[0].at(-1).includes(other) && /code repositories \(none you can read/.test(starts[0].at(-1)) && /One more code folder of this project was not given to this session \(Claude Code does not trust it\)/.test(starts[0].at(-1)), `the brief names a folder the session was not given: ${starts[0].at(-1).match(/Run it on this computer[^\n]*/)?.[0]}`);
