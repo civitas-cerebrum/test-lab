@@ -7,6 +7,7 @@ const { loadRules } = require('./team-rules');
 const { checkDraft, prove } = require('./gate');
 const { createPublisher } = require('./publish');
 const { createAudit } = require('./audit');
+const { createJournal } = require('./report');
 const { parseRule } = require('./allow-rules');
 
 // A plugin folder Claude Code can load: { name } or { error }
@@ -25,7 +26,7 @@ const whenOf = (d, now = new Date()) => (d.toDateString() === now.toDateString()
 const RETRY_MS = 15 * 60e3; // when a run waits for something to be put right, it is looked at again after this
 const LATER_MS = 10 * 60e3; // "later" without a time
 
-function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl = fetch, now = () => new Date(), achilles = null, publisher = createPublisher(), audit = createAudit({ dir }) }) {
+function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl = fetch, now = () => new Date(), achilles = null, publisher = createPublisher(), audit = createAudit({ dir }), journal = createJournal({ dir }) }) {
   const cacheFile = (pid) => path.join(dir, 'rules-cache', `${pid}.json`);
 
   // Quiet hours at this moment: { until, text } or null
@@ -117,6 +118,6 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   const check = (project, x) => { const cmd = approvals?.state(project, 'gate'); return cmd ? checkDraft({ ...x, cmd }) : null; };
   const proof = (project, x) => { const cmd = approvals?.state(project, 'moveProof'); return cmd ? prove({ ...x, cmd }) : null; };
 
-  return { collect, publishes, publisher, audit, prepare, gated, check, proof, quiet, guard, brief, resumeNote, record, cacheFile };
+  return { journal, collect, publishes, publisher, audit, prepare, gated, check, proof, quiet, guard, brief, resumeNote, record, cacheFile };
 }
 module.exports = { createTeam, pluginOf, BRIEF_MAX };

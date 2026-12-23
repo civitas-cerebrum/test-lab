@@ -207,7 +207,11 @@ const inside = (child, parent) => { const r = path.relative(parent, child); retu
 // A turn that ended with no usable verdict (none, a broken file, a session that just stopped talking) is flagged to the
 // owner after this long idle, and a run is stopped after MAX_WORK_MS of work; both can be set for a check (timing).
 const STALL_MS = 60e3; const MAX_WORK_MS = 3 * 3600e3;
-function createPipeline({ trustedDir = () => true, dir, projects, vault, sessions: driver, pluginDir = () => null, pluginVersion = () => null, timing = {}, jiraFor, githubFor = () => null, onChange, notify = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null, team = null }) {
+function createPipeline({ trustedDir = () => true, dir, projects, vault, sessions: driver, pluginDir = () => null, pluginVersion = () => null, timing = {}, jiraFor, githubFor = () => null, onChange, notify: tell = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null, team = null }) {
+  // what happened in a project with rules of its own is also noted for its daily report (src/product/report.js)
+  const journal = (pid, entry) => { if (team && projects.get(pid)?.custom) team.journal.append(pid, entry); };
+  const JOURNAL = { deferred: 'waits', 'gate-blocked': 'blocked' };
+  const notify = (ev) => { if (JOURNAL[ev.kind]) journal(ev.target.pid, { what: JOURNAL[ev.kind], key: ev.target.key, why: ev.body }); tell(ev); };
   // Every secret a run of this project can see. Anything the agent prints is masked with these before it is stored,
   // shown or drafted; what it already sent to Claude cannot be taken back, which is why the brief asks it not to print them.
   const secretsOf = (project) => [vault.get('claude:api-key'), vault.get(tokenName(project.jira.site, project.jira.email)), vault.get('github:token'),
@@ -668,6 +672,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       t.state = 'awaiting-approval'; t.error = null;
     });
     if (live.get(pid)?.runId === runId) live.delete(pid);
+    { const x = load(pid).tickets[key]; const r = x?.runs?.find((y) => y.id === runId); if (r) journal(pid, { what: 'run', key, run: runId, verdict: r.verdict ?? null, cost, state: x.state, ...(valid ? { summary: x.draft?.summary ?? '' } : { why: x.error ?? '' }), ...(!valid && x.limit ? { limit: true } : {}), ...(r.build ? { build: r.build } : {}), ...(r.achilles ? { achilles: r.achilles } : {}) }); }
     // a team's check comes first: only then is it known what would be sent, and whether it may
     if (isGated(project) && load(pid).tickets[key]?.state === 'awaiting-approval') gateDraft(pid, key).then((r) => { const t = load(pid).tickets[key]; if (r && t?.state === 'awaiting-approval' && t.draft?.runId === runId) announce(r); });
     else announce();
@@ -720,7 +725,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     }
     if (t0?.state === 'queued') update(pid, (st) => { const t = st.tickets[key]; t.state = 'failed'; t.error = why.error; t.notStarted = continuing ? 'continued' : 'started'; delete t.asked; delete t.deferred; });
     else if (waits) update(pid, (st) => { delete st.tickets[key].rerunAsked; delete st.tickets[key].deferred; });
-    if (waits) { notify({ kind: 'unfinished', id: `${pid}:${key}:not-started:${Date.now()}`, target, title: `${key}: the run did not start`, body: why.error }); setTimeout(() => tick(), 500); }
+    if (waits) { notify({ kind: 'unfinished', id: `${pid}:${key}:not-started:${Date.now()}`, target, title: `${key}: the run did not start`, body: why.error }); journal(pid, { what: 'refused', key, why: why.error }); setTimeout(() => tick(), 500); }
     return { ok: false, error: why.error };
   }
   async function startRun(pid, key, { resume = false, note = null, again = false, withoutUntrusted = false, byQueue = false } = {}) {
@@ -901,11 +906,13 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
         if (out.length) done.set(i, out);
       }
       update(pid, (st) => { const x = st.tickets[key]; if (!x?.posted) return; x.posted.writes = x.posted.writes.flatMap((w, i) => done.get(i) ?? [w]); if (done.size && x.posted.writes.some((w) => w.kind === 'move' && w.ok)) { x.posted.movedTo = x.posted.writes.find((w) => w.kind === 'move' && w.ok).to; x.status = x.posted.movedTo; } x.error = failNote(x.posted.writes); });
+      if ([...done.values()].flat().some((w) => w.ok)) noteposted(pid, key, [...done.values()].flat(), { retry: true });
       const left = load(pid).tickets[key].posted.writes.filter((w) => !w.ok).length;
       return { ok: true, sent: [...done.values()].flat().filter((w) => w.ok).length, left };
     } finally { retrying.delete(slot); }
   }
 
+  const noteposted = (pid, key, writes, more) => journal(pid, { what: 'posted', key, comment: writes.some((w) => w.kind === 'comment' && w.ok), files: writes.filter((w) => w.kind === 'attachment' && w.ok).length, bugs: writes.filter((w) => w.kind === 'defect' && w.ok).map((w) => ({ key: w.key, title: w.title })), moved: writes.find((w) => w.kind === 'move' && w.ok)?.to ?? null, failed: failNote(writes), ...more });
   // a post that reached Jira or GitHub and failed, all or in part: the draft waits again
   let postFails = 0;
   const postFailed = (pid, key, error) => notify({ kind: 'post-failed', id: `${pid}:${key}:${Date.now()}:${(postFails += 1)}`, target: { screen: 'ticket', pid, key }, title: `${key}: posting failed`, body: String(error ?? '') });
@@ -984,7 +991,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       }
       closeDraft(x, { state: 'posted', writes, sha: approvedSha, url, moved, auto, status: now_.status, note });
     });
-    if (note) postFailed(pid, key, note);
+    noteposted(pid, key, writes, { auto }); if (note) postFailed(pid, key, note);
     return { ok: true, url, movedTo: moved, note, writes };
   }
 
