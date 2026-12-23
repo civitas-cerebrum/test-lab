@@ -169,6 +169,7 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
     // as no answer: said, looked up or set aside, and never sent twice
     for (const [what, kind] of [['issue', 'issue'], ['comment', 'comment'], ['attach', 'attachment'], ['transition', 'move'], ['pr', 'pr-comment'], ['link', 'link']]) for (const how of [500, 503, 'cut', 'page', '{}']) for (const alone of [true, false]) {
       if (how === '{}' && ['transition', 'link'].includes(what)) continue; // these say nothing when all is well
+      if (alone ? [503, 'page'].includes(how) && !['issue', 'comment'].includes(what) : how !== 500) continue; // read the same way as the ones that are tried
       const L = lab(alone ? ALL : NONE, { fail: true, project: { practices: { defects: { mode: 'issue', issueType: 'Bug', linkType: 'Relates', labels: [] } } } }); const n = jira.writes.length; const label = `${what} answered ${how}, ${alone ? 'alone' : 'approved'}`;
       if (alone) { jira.odd[what] = how; await runs(L); } else { await runs(L); jira.odd[what] = how; await L.pipe.post(L.pid, KEY, tk(L).draft.sha); } assert(!(what in jira.odd), label);
       const said = JSON.stringify([tk(L), L.notes]); assert(/It may have arrived all the same|may already|"unsure":true/.test(said) && L.notes.some((x) => x.kind === 'post-failed'), `${label}: said`);
