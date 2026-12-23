@@ -834,7 +834,7 @@ document.addEventListener('click', (e) => {
     else if (act === 'next') stepViewer(1);
     else if (act === 'working') { state.showWorking = !state.showWorking; renderDetail(); }
     else if (act === 'steps') { const box = el.closest('.stepsbox'); if (box) loadSteps(box); }
-    else if (act === 'settings') { if (sheet.mode === 'settings') leaveSheet(); else if (sheet.mode) closeSheet(); else { panelGivesWay(); openSettings(); } }
+    else if (act === 'settings') { if (sheet.mode === 'settings') leaveSheet(); else if (sheet.mode) closeSheet(); else openSettings(); }
     else if (act === 'loop') showLoop();
     else if (act === 'sessions') showSessions();
     else if (act === 'help') toggleHelp();

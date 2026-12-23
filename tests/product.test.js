@@ -536,7 +536,8 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   {
     const pC = mk({ dir: `${dir}/state8` });
     const tk8 = () => pC.status(pid).tickets.find((t) => t.key === 'SHOP-104');
-    pC.requeue(pid, 'SHOP-104'); await pC.poll(pid); assert((await pC.run(pid, 'SHOP-104')).ok);
+    // asked three times at once (as a held key or a hurried hand does): one session is started, one run recorded; the same for a continue below
+    pC.requeue(pid, 'SHOP-104'); await pC.poll(pid); { const n = kit.starts().length; const had = tk8()?.runs?.length ?? 0; const all = await Promise.all([1, 2, 3].map(() => pC.run(pid, 'SHOP-104'))); assert(all.every((r) => r.ok), JSON.stringify(all)); assert.deepEqual([kit.starts().length - n, tk8().runs.length - had], [1, 1], 'a run asked for three times at once starts once'); }
     await until(() => tk8().runs.at(-1)?.sessionId, 4000);
     const session = tk8().runs.at(-1).sessionId;
     // asked three times at once (a key held on the button): Claude Code is told to stop the session once
@@ -546,7 +547,8 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert(/Paused by you/.test(tk8().error)); assert.equal(pC.status(pid).active, null);
     assert(!(await kit.driver.list()).some((x) => x.sessionId === session), 'a paused run\'s session is stopped');
     const step = process.env.TEST_LAB_FAKE_STEP_MS; process.env.TEST_LAB_FAKE_STEP_MS = '60000'; // the stand-in keeps working, so the stop below finds a run without a verdict
-    assert((await pC.resume(pid, 'SHOP-104')).ok); let resumed = kit.starts().at(-1); assert.equal(resumed.resume, session, 'play continues the paused session');
+    { const n = kit.starts().length; const had = tk8().runs.length; const all = await Promise.all([1, 2, 3].map(() => pC.resume(pid, 'SHOP-104'))); assert(all.every((r) => r.ok), JSON.stringify(all)); assert.deepEqual([kit.starts().length - n, tk8().runs.length - had], [1, 1], 'a continue asked for three times at once continues once'); }
+    let resumed = kit.starts().at(-1); assert.equal(resumed.resume, session, 'play continues the paused session');
     assert(/was paused/.test(resumed.prompt));
     await until(() => tk8().state === 'running' || tk8().state === 'needs-you', 4000);
     assert((await pC.stop(pid)).ok);
@@ -594,6 +596,8 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const pD = mk({ dir: `${dir}/state9` });
     const tk9 = (k) => pD.status(pid).tickets.find((t) => t.key === k);
     await pD.poll(pid); await pD.enqueue(pid, 'SHOP-104');
+    // a ticket Jira does not have is said as that, whichever way it was asked for
+    for (const r of [await pD.enqueue(pid, 'SHOP-999'), await pD.run(pid, 'SHOP-999')]) assert(!r.ok && /^Jira has no ticket SHOP-999\b/.test(r.error), `an unknown ticket: ${JSON.stringify(r)}`);
     assert(tk9('SHOP-104').target && tk9('SHOP-104').target.env, `the target is known before a run: ${JSON.stringify(tk9('SHOP-104').target)}`);
     { // remove from the queue: a ticket queued by hand and never run is gone again; one that ran keeps its record, out of the queue;
       // the poll does not put either back; a ticket that is not queued is not touched

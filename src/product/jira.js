@@ -123,7 +123,8 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
     userFields: async () => ((await call('GET', '/rest/api/3/field')) ?? []).filter((f) => f.custom && f.schema?.type === 'user' && /^customfield_\d+$/.test(f.id ?? '')).map((f) => ({ id: f.id, name: clip(f.name, 60) })),
     search: async (jql, max = 50) => ((await call('GET', `/rest/api/3/search/jql?${q({ jql, maxResults: max, fields: 'summary,status,issuetype,assignee,parent,updated,labels' })}`))?.issues ?? []).map(shape),
     issue: async (key) => {
-      const i = await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'summary,status,issuetype,assignee,parent,updated,labels,description' })}`);
+      let i; try { i = await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'summary,status,issuetype,assignee,parent,updated,labels,description' })}`); }
+      catch (err) { if (err.status !== 404) throw err; throw Object.assign(new Error(`Jira has no ticket ${key}, or this account may not see it`), { status: 404 }); } // (the site is known to answer by now: it is the ticket that is not there)
       return { ...shape(i), id: i.id ?? null, description: clip(adfText(i.fields?.description).trim(), 20000) };
     },
     // The latest comments, oldest first, as plain text: read for the ticket assistant, never written from it.
