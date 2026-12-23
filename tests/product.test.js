@@ -1212,7 +1212,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     { // the start decision, one loop at a time: what Start does given Claude Code's session list
       const co = { job: 'abc12345', name: 'QA Loop', sessionId: '00000000-0000-4000-8000-0000000000c0', cwd: '/w' };
       assert.deepEqual(loop.startDecision({ live: null, coordinator: co, workspace: '/w' }).do, 'refuse', 'no session list: nothing is started');
-      assert.match(loop.startDecision({ live: [{ id: 'abc12345', name: 'QA Loop', state: 'working' }], coordinator: co, workspace: '/w' }).error, /QA Loop is already running/);
+      assert.match(loop.startDecision({ live: [{ id: 'abc12345', name: 'QA Loop', state: 'working' }], coordinator: co, workspace: '/w' }).error, /^The coordinator is already running/);
       assert.equal(loop.startDecision({ live: [], coordinator: co, workspace: '/w' }).do, 'continue', 'a stopped coordinator is continued, not duplicated');
       const near = loop.startDecision({ live: [{ id: 'ffff0000', name: 'QA Loop 2', state: 'idle', cwd: '/w' }], coordinator: null, workspace: '/w', cwd: '/w' });
       assert(near.do === 'refuse' && /already exists here/.test(near.error), 'a loop session near the workspace blocks a second one');
@@ -1302,7 +1302,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     pr.set({ keepRunning: true }); assert(!('watcher' in JSON.parse(fs.readFileSync(prefsFile, 'utf8'))), 'the older watcher choice is still saved'); assert(!/ticket watcher/.test(loop.health({ model: { items: [] }, coordinator: { name: 'QA Loop', job: 'abc12345' }, events: [], running: new Set(['abc12345']), mode: 'ready' }).reason), 'the pill still speaks of a ticket watcher switch'); pr.set({ stoppedByUser: true }); assert.equal(coord.createPrefs(prefsFile).read().stoppedByUser, true); pr.set({ stoppedByUser: false });
     console.log('20c health: "ready" when up in ready mode; settings on by default and kept');
     const co = { coordinator: { name: 'QA Loop' }, tickets: [{ item: 'current', ticket: 'SHOP-102', claimedAt: '2026-12-18T09:00:00Z' }, { item: 'run:qa-x', ticket: 'SHOP-101' }] };
-    assert(/SHOP-102 is held by QA Loop/.test(coord.coordinatorHold(co, 'SHOP-102'))); assert.equal(coord.coordinatorHold(co, 'SHOP-101'), null, 'an Achilles run folder is not a coordinator claim (project runs leave them too)');
+    assert(/SHOP-102 is held by the coordinator/.test(coord.coordinatorHold(co, 'SHOP-102'))); assert.equal(coord.coordinatorHold(co, 'SHOP-101'), null, 'an Achilles run folder is not a coordinator claim (project runs leave them too)');
     assert.deepEqual(coord.projectHolds([{ name: 'Shop', status: { tickets: [{ key: 'SHOP-1', state: 'running' }, { key: 'SHOP-2', state: 'queued' }, { key: 'SHOP-3', state: 'awaiting-approval' }] } }]).map((x) => x.key), ['SHOP-1', 'SHOP-3']);
     const hf = path.join(home, 'coordination', 'held.json'); coord.writeHolds(hf, [{ key: 'SHOP-1', project: 'Shop', state: 'running' }]); assert.equal(JSON.parse(fs.readFileSync(hf, 'utf8')).tickets[0].key, 'SHOP-1');
     let n = 0; const heldKeys = new Set();
@@ -1311,10 +1311,10 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     const queued = pipeH.status(pid).tickets.filter((x) => x.state === 'queued').map((x) => x.key); assert(queued.length, 'something queued');
     for (const k of queued) heldKeys.add(k);
     const r = await pipeH.run(pid, queued[0]);
-    assert.equal(r.ok, false); assert(/held by QA Loop/.test(r.error), r.error); assert.equal(n, 0, 'no run started on a ticket the coordinator holds');
+    assert.equal(r.ok, false); assert(/held by the coordinator/.test(r.error), r.error); assert.equal(n, 0, 'no run started on a ticket the coordinator holds');
     pipeH.setOn(pid, true); await wait(300);
     assert.equal(n, 0, 'the queue skips tickets the coordinator holds');
-    const tk = pipeH.status(pid).tickets.find((x) => x.key === queued[0]); assert.equal(tk.state, 'queued', 'a held ticket waits; it is not failed'); assert(/held by QA Loop/.test(tk.error));
+    const tk = pipeH.status(pid).tickets.find((x) => x.key === queued[0]); assert.equal(tk.state, 'queued', 'a held ticket waits; it is not failed'); assert(/held by the coordinator/.test(tk.error));
     pipeH.setOn(pid, false); pipeH.close();
     // 20b auto pick-up and the coordinator are one: where the coordinator works the project, this runner starts nothing
     {
@@ -1537,7 +1537,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       assert(!broken.ok && /not valid JSON/.test(broken.error) && fs.readFileSync(cfg2, 'utf8') === '{ not json', 'an unreadable file is not touched'); }
     console.log('20f coordinator proposals join the approval queue (taken once, outcome written back); relayed requests quote the owner verbatim');
     const own = path.join(home, 'held-by-coordinator.json'); fs.writeFileSync(own, JSON.stringify({ tickets: [{ key: 'SHOP-104', since: '09:00' }] }));
-    assert(/SHOP-104 is held by QA Loop/.test(coord.listedHold(own, 'SHOP-104', 'QA Loop')) && coord.listedHold(own, 'SHOP-101') === null, 'a coordinator without the QA pipeline holds tickets through its own list');
+    assert(/SHOP-104 is held by the coordinator/.test(coord.listedHold(own, 'SHOP-104', 'QA Loop')) && coord.listedHold(own, 'SHOP-101') === null, 'a coordinator without the QA pipeline holds tickets through its own list');
     console.log('20d no double work: a project run refuses a ticket the coordinator holds (', queued.join(', '), '), the queue skips it with the reason; the coordinator is told what the runs hold');
   }
   { console.log('22 notifications: one per event, a kind switched off stays quiet, a waiting one is dropped when its subject is gone, the test notification reports what macOS did');

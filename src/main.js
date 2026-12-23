@@ -183,7 +183,7 @@ function closeConsole({ finish = false, say } = {}) { if (term) { const t = term
 async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   closeConsole();
   const co = coordination(model).coordinator;
-  if (!co) return { ok: false, error: 'No coordinator session is running. The console attaches to a coordinator session; a project\'s runs are followed and answered on their ticket in the Projects view.' };
+  if (!co) return { ok: false, error: 'No coordinator session is running. The panel shows that session; a project\'s runs are followed and answered on their ticket in the Projects view.' };
   const claudeBin = findBin('claude', process.env.TEST_LAB_CLAUDE_BIN);
   if (!/^[a-f0-9]{6,12}$/.test(co.job) || !((await quiet(loop.listSessions(claudeBin))) ?? []).some((s) => s.id === co.job)) return { ok: false, error: 'The coordinator session is not in Claude Code\'s list of sessions' };
   if (leavingApp) return { ok: false, error: LEAVING }; closeConsole(); // (as above)
@@ -285,9 +285,9 @@ async function watchHealth() {
   if (tellNeed) notifier?.event({ kind: 'needs-you', id: `loop:${needSince}`, target: { screen: 'console' }, title: 'The coordinator needs your answer', body: o.questions?.[0]?.question ?? o.reason ?? '' });
   let co = null; try { co = coordination(model).coordinator; } catch { /* no model yet */ }
   const up = !!co && !!running?.has(co.job);
-  if (coordWasUp && !up && !prefs?.read().stoppedByUser) notifier?.event({ kind: 'coordinator', id: `stopped:${co?.job ?? ''}:${Date.now()}`, target: { screen: 'console' }, title: 'The QA coordinator stopped', body: prefs?.read().keepRunning ? 'Test Lab is starting it again; the console says how it goes.' : 'Keep running is off: start it from the console.' });
+  if (coordWasUp && !up && !prefs?.read().stoppedByUser) notifier?.event({ kind: 'coordinator', id: `stopped:${co?.job ?? ''}:${Date.now()}`, target: { screen: 'console' }, title: 'The coordinator stopped', body: prefs?.read().keepRunning ? 'Test Lab is starting it again; its panel says how it goes.' : 'Keep running is off: start it from its panel.' });
   coordWasUp = up;
-  if (startProblem && !up) notifier?.event({ kind: 'coordinator', id: `problem:${startProblem.kind}:${startProblem.folder ?? ''}:${startProblem.why}`, target: { screen: 'coordinator' }, title: startProblem.kind === 'trust' ? 'The QA coordinator needs your OK' : 'The QA coordinator could not start', body: startProblem.why });
+  if (startProblem && !up) notifier?.event({ kind: 'coordinator', id: `problem:${startProblem.kind}:${startProblem.folder ?? ''}:${startProblem.why}`, target: { screen: 'coordinator' }, title: startProblem.kind === 'trust' ? 'The coordinator needs your OK' : 'The coordinator could not start', body: startProblem.why });
 }
 
 // The persistent coordinator. By default Test Lab keeps one running: when none runs it continues the remembered one
@@ -348,7 +348,7 @@ let handbookProblem = null;
 function prepareHandbook(cwd, { owned = true } = {}) {
   const book = handbooks.putHandbook(cwd); if (!owned) return book; // a session of the person's own is not told of it
   handbookProblem = book.ok ? null : `The coordinator works without its handbook: Test Lab could not put it in ${book.dir} (${book.error}). It can still tell you where the tickets stand; how Test Lab itself works, it may not know. Test Lab tries again the next time it starts the coordinator.`;
-  if (handbookProblem) notifier?.event({ kind: 'coordinator', id: `handbook:${book.error}`, target: { screen: 'coordinator' }, title: 'The QA coordinator has no handbook', body: handbookProblem });
+  if (handbookProblem) notifier?.event({ kind: 'coordinator', id: `handbook:${book.error}`, target: { screen: 'coordinator' }, title: 'The coordinator has no handbook', body: handbookProblem });
   return book;
 }
 // Start (no coordinator) or continue (a stopped one). Shared by the button and the automatic start, so two never overlap.
@@ -447,12 +447,12 @@ function tellAuto() {
 // An attached session (started outside Test Lab) is never stopped, continued or given Test Lab's prompt by the switch:
 // it is asked, once per click, in its own conversation, and the switch then shows what it does.
 async function askAttached(c, on, list) {
-  const who = c.name ?? 'The coordinator';
-  if (!list.some((x) => x.id === c.job)) return on ? { ok: false, error: `${who} is stopped. Start it in the console first, or let Test Lab start its own session in Settings → Coordinator.` } : { ok: true, note: `${who} is stopped, so nothing watches Jira.` };
+  const who = loop.called(c.name);
+  if (!list.some((x) => x.id === c.job)) return on ? { ok: false, error: `${who} is stopped. Start it in its panel first, or let Test Lab start its own session in Settings → Coordinator.` } : { ok: true, note: `${who} is stopped, so nothing watches Jira.` };
   if (legacy.present && !!c.watching === on) { setAsked(null); return { ok: true, note: on ? `${who} already watches Jira.` : `${who} is not watching Jira.` }; }
   if (asked && asked.job === c.job && asked.on === on && Date.now() - asked.at < 60e3) return { ok: true, note: `${who} was asked a moment ago.` };
   const r = await loop.sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: c.sessionId, text: coord.askWatcher(on) });
-  if (!r.ok) return { ok: false, error: `${who} could not be asked: ${r.error}. Tell it in the console instead: "${on ? 'start' : 'stop'} the QA pipeline".` };
+  if (!r.ok) return { ok: false, error: `${who} could not be asked: ${r.error}. Tell it in its panel instead: "${on ? 'start' : 'stop'} the QA pipeline".` };
   setAsked({ job: c.job, on, at: Date.now() });
   return { ok: true, note: `Asked ${who} to ${on ? 'start' : 'stop'} its ticket watcher.` };
 }
@@ -471,11 +471,11 @@ async function attachSession(job) {
   if (ensuring) return { ok: false, error: 'Test Lab is starting the coordinator; try again in a moment.' };
   const pick = (await attachable()).find((x) => x.job === String(job));
   if (!pick) return { ok: false, error: 'That session is not one Test Lab can attach to.' };
-  if (pick.current) return { ok: true, note: `${pick.name} is already the coordinator.` };
+  if (pick.current) return { ok: true, note: `${pick.name === 'QA Loop' ? 'That session' : pick.name} is already the coordinator.` };
   const cur = coordination(model).coordinator;
   const list = await loop.listSessions(claudeBin());
   if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so nothing was changed.' };
-  if (cur && cur.owned !== false && list.some((x) => x.id === cur.job)) return { ok: false, error: `${cur.name ?? 'The coordinator'}, which Test Lab started, is still running. Stop it in the console first: two loops would claim the same tickets.` };
+  if (cur && cur.owned !== false && list.some((x) => x.id === cur.job)) return { ok: false, error: `${loop.called(cur.name)}, which Test Lab started, is still running. Stop it in its panel first: two loops would claim the same tickets.` };
   remember({ job: pick.job, name: pick.name }, { owned: false });
   afterSwitch();
   // what the header switch now does is said only where it is true: a project this session tests with its own watcher
@@ -487,7 +487,7 @@ async function startOwn() {
   const cur = coordination(model).coordinator;
   const list = await loop.listSessions(claudeBin());
   if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so nothing was started.' };
-  if (cur && list.some((x) => x.id === cur.job)) return { ok: false, error: `${cur.name ?? 'The coordinator'} is running. Stop it first: two loops would claim the same tickets.` };
+  if (cur && list.some((x) => x.id === cur.job)) return { ok: false, error: `${loop.called(cur.name)} is running. Stop it first: two loops would claim the same tickets.` };
   const r = await startCoordinator(null);
   if (!r.ok) return r;
   prefs.set({ stoppedByUser: false, keepRunning: true }); afterSwitch();
@@ -688,7 +688,7 @@ app.whenReady().then(() => {
   const heldElsewhere = (key) => {
     if (!model) return null;
     const co = coordination(model);
-    return coord.coordinatorHold(co, key) ?? coord.listedHold(path.join(coordDir() ?? legacyCoordDir, 'held-by-coordinator.json'), key, co.coordinator?.name ?? 'the QA coordinator');
+    return coord.coordinatorHold(co, key) ?? coord.listedHold(path.join(coordDir() ?? legacyCoordDir, 'held-by-coordinator.json'), key, co.coordinator?.name);
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
@@ -772,7 +772,7 @@ app.whenReady().then(() => {
     } else {
       // a restart loads what the session was started with, so the handbook is put right first
       const book = action === 'restart' && co?.cwd ? prepareHandbook(co.cwd, { owned: co.owned !== false }) : null;
-      if (book && !book.ok && book.left) r = { ok: false, error: `${co.name ?? 'The coordinator'} was not restarted: something in ${book.dir} could not be removed (${book.error}), and it may load it.` };
+      if (book && !book.ok && book.left) r = { ok: false, error: `${loop.called(co.name)} was not restarted: something in ${book.dir} could not be removed (${book.error}), and it may load it.` };
       else r = await loop.control({ action: String(action), claudeBin: claudeBin(), workspace: loopWorkspace(), job: co?.job ?? null, coordinator: co });
       // stopped from Test Lab: it stays stopped until the person starts it again
       if (r.ok && action === 'stop') prefs.set({ stoppedByUser: true });

@@ -12,7 +12,7 @@ const KINDS = [
   { id: 'alone', label: 'Test Lab filed, commented or moved on its own', hint: 'only what you allowed in Permissions' },
   { id: 'unfinished', label: "A run didn't finish", hint: 'it failed, was stopped at a limit, or its session ended without a result' },
   { id: 'post-failed', label: 'Posting to Jira or GitHub failed', hint: 'the draft waits again' },
-  { id: 'coordinator', label: 'The QA coordinator stopped or needs your OK', hint: 'the console says what to do' },
+  { id: 'coordinator', label: 'The coordinator stopped or needs your OK', hint: 'its panel says what to do' },
   { id: 'update', label: 'Achilles was updated', hint: '' },
 ];
 const NEED_DELAY_MS = 60_000;

@@ -6,6 +6,7 @@
 // the Projects runs never work the same ticket.
 const fs = require('node:fs');
 const path = require('node:path'); const os = require('node:os');
+const { called } = require('./loop');
 
 const READY = 'ready';
 const WATCHING = 'watching';
@@ -165,8 +166,8 @@ function autoRunner({ pipeline, serves = pipeline, coordinator, up = false, pref
   // in a session of its own. Only a session the person attached (started outside Test Lab) stands for the switch.
   if (own) return null;
   if (!pipeline && !(serves && (watching || (coordinator && own && prefs?.watcher)))) return null;
-  if (!coordinator) return prefs?.keepRunning && !prefs.stoppedByUser ? { by: 'coordinator', name: NAME, job: null, owned: true, up: false, on: !!prefs.watcher, pending: null, note: prefs.watcher ? 'It watches Jira once it has started.' : null } : null;
-  const who = coordinator.name ?? 'The coordinator';
+  if (!coordinator) return prefs?.keepRunning && !prefs.stoppedByUser ? { by: 'coordinator', name: called(NAME), job: null, owned: true, up: false, on: !!prefs.watcher, pending: null, note: prefs.watcher ? 'It watches Jira once it has started.' : null } : null;
+  const who = called(coordinator.name);
   const mine = asked && asked.job === coordinator.job ? asked : null;
   if (!own && !seeWatcher) return { by: 'coordinator', name: who, job: coordinator.job, owned: false, up, on: up && !!mine?.on, pending: null, note: up ? `Test Lab cannot see whether ${who} runs its ticket watcher; the switch shows what you last asked of it.` : `${who} is stopped.` };
   // on only while the session is up: a stopped one tests nothing, whatever was chosen for it
@@ -175,7 +176,7 @@ function autoRunner({ pipeline, serves = pipeline, coordinator, up = false, pref
   const pending = waits && now - asked.at < ASK_MS ? (asked.on ? 'on' : 'off') : null;
   const note = !up ? `${who} is stopped.${own && prefs?.watcher ? ' It watches Jira once it runs again.' : ''}`
     : pending ? `Asked ${who} to ${asked.on ? 'start' : 'stop'} its ticket watcher; waiting for it to do so.`
-      : waits ? `${who} was asked to ${asked.on ? 'start' : 'stop'} its ticket watcher and has not. The console shows what it says.` : null;
+      : waits ? `${who} was asked to ${asked.on ? 'start' : 'stop'} its ticket watcher and has not. Its panel shows what it says.` : null;
   return { by: 'coordinator', name: who, job: coordinator.job, owned: own, up, on, pending, note };
 }
 // What an attached session is told when the owner uses the switch. It keeps its own instructions; Test Lab adds none.
@@ -202,8 +203,8 @@ function writeHolds(file, holds) {
 function coordinatorHold(co, key) {
   const t = (co?.tickets ?? []).find((x) => x.item === 'current' && (x.ticket === key || x.subtask === key));
   if (!t) return null;
-  const who = co.coordinator?.name ?? 'the QA coordinator';
-  return `${key} is held by ${who}${t.claimedAt ? `, which claimed it at ${t.claimedAt}` : ''}. Test Lab does not start a project run on a ticket the coordinator holds: both would test it and draft for it. Wait until the coordinator finishes it, or ask it in the console to release it.`;
+  const who = called(co.coordinator?.name, 'the coordinator');
+  return `${key} is held by ${who}${t.claimedAt ? `, which claimed it at ${t.claimedAt}` : ''}. Test Lab does not start a project run on a ticket the coordinator holds: both would test it and draft for it. Wait until the coordinator finishes it, or ask it in its panel to release it.`;
 }
 
 // The folder the coordinator runs in. Claude Code applies the owner's project memory and CLAUDE.md by the session's
@@ -280,10 +281,10 @@ function writePermissions(dir, projects) { // [{ name, projectKey, text, may: { 
 }
 
 // A ticket the coordinator lists as its own in held-by-coordinator.json (the claim of a coordinator without the QA pipeline).
-function listedHold(file, key, who = 'the QA coordinator') {
+function listedHold(file, key, who = 'the coordinator') {
   let j = null; try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
   const t = (Array.isArray(j?.tickets) ? j.tickets : []).find((x) => x && (x.key === key || x === key));
-  return t ? `${key} is held by ${who}, which is working on it${t.since ? ` since ${t.since}` : ''}. Test Lab does not start a project run on a ticket the coordinator holds: both would test it and draft for it. Wait until the coordinator finishes it, or ask it in the console to release it.` : null;
+  return t ? `${key} is held by ${called(who, 'the coordinator')}, which is working on it${t.since ? ` since ${t.since}` : ''}. Test Lab does not start a project run on a ticket the coordinator holds: both would test it and draft for it. Wait until the coordinator finishes it, or ask it in its panel to release it.` : null;
 }
 
 // Whether Claude Code trusts a folder: read (never written) from its own config, where the owner's answer to its trust

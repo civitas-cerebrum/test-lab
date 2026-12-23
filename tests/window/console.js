@@ -46,7 +46,7 @@ module.exports = (win, app) => {
         log('10 console shape:', JSON.stringify(shape));
         const labels = shape.buttons.map((b) => b[0]);
         const red = await js(`(() => { const d = document.createElement('span'); d.style.color = 'var(--red)'; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; })()`); // the theme's red: light and dark differ
-        if (shape.xterms !== 1 || shape.inputs !== 0 || shape.banner || JSON.stringify(labels) !== JSON.stringify(['Open in its own window', 'Restart coordinator', 'Stop coordinator', 'Close console (the session keeps running)']) || !shape.buttons.every((b) => b[1]) || shape.buttons[2][2] !== red || shape.pill !== '● coordinator running' || shape.headPill !== '● coordinator running') throw new Error(`the console is not the terminal with an icon-only header: ${JSON.stringify(shape)}`);
+        if (shape.xterms !== 1 || shape.inputs !== 0 || shape.banner || JSON.stringify(labels) !== JSON.stringify(['Open in its own window', 'Restart coordinator', 'Stop coordinator', 'Close the panel (the session keeps running)']) || !shape.buttons.every((b) => b[1]) || shape.buttons[2][2] !== red || shape.pill !== '● coordinator running' || shape.headPill !== '● coordinator running') throw new Error(`the console is not the terminal with an icon-only header: ${JSON.stringify(shape)}`);
         const keysOf = () => { try { return fs.readFileSync(process.env.TEST_LAB_TUI_KEYS, 'utf8'); } catch { return ''; } };
         const k0 = keysOf().length;
         await js(`con.term.focus()`); await wait(150);
@@ -86,7 +86,7 @@ module.exports = (win, app) => {
       // 10 close kills only the attach: the drawer goes, the session stays listed; reopening attaches again by itself
       {
         const listed = () => js(`window.lab.coordination().then((c) => c.coordinator?.job ?? null)`);
-        await js(`document.querySelector('#chat [aria-label="Close console (the session keeps running)"]').click()`); await wait(500);
+        await js(`document.querySelector('#chat [aria-label="Close the panel (the session keeps running)"]').click()`); await wait(500);
         const closed = JSON.parse(await js(`JSON.stringify({ open: chat.open, attached: con.attached })`)); const still = await listed();
         await js(`openChat()`); await until(`con.attached`, 8000);
         log('10 close → drawer:', closed.open, '| attached:', closed.attached, '| session still listed:', still, '| reopened attaches by itself: true');

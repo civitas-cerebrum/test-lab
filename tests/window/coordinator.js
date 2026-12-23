@@ -108,7 +108,7 @@ module.exports = (win, app, product) => {
         check(pid, 'no project (the studio step makes one)');
         const run = await js(`window.lab.studio.run(${JSON.stringify(pid)}, 'SHOP-150')`);
         log('c5 project run on SHOP-150 held by the coordinator →', run.ok ? 'STARTED' : run.error.slice(0, 110));
-        check(!run.ok && /SHOP-150 is held by QA Loop/.test(run.error), 'a project run started on a ticket the coordinator holds');
+        check(!run.ok && /SHOP-150 is held by the coordinator/.test(run.error), 'a project run started on a ticket the coordinator holds');
         // c5b a switch-on that is refused (here: Claude Code is not signed in) changes nothing else: the first-time
         // confirm was answered with two switches on, so the permissions are put back and the question comes again
         {
@@ -193,7 +193,7 @@ module.exports = (win, app, product) => {
         const cp = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'copies'); const up = () => jobs().filter((j) => JSON.parse(fs.readFileSync(path.join(jobsDir, j, 'state.json'), 'utf8')).state !== 'stopped');
         { const f = path.join(jobsDir, 'c0c0c0c0', 'state.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), state: 'stopped' })); await wait(1000); } // (ended outside Test Lab)
         fs.writeFileSync(cp, '99'); const no = await js("window.lab.loopControl('start')"); const left = up(); fs.writeFileSync(cp, '1'); const yes = await js("window.lab.loopControl('start')"); log('a3 always a copy →', no.error, '| one copy →', yes.ok, '| running:', up().join(', '));
-        check(!no.ok && /still counts QA Loop as running/.test(no.error) && !left.length && yes.ok && up().join() === 'c0c0c0c0' && !calls().some((c) => c.argv[0] === 'stop' && c.argv[1] === 'c0c0c0c0'), `${JSON.stringify({ no, left, yes, up: up() })}`);
+        check(!no.ok && /still counts the coordinator as running/.test(no.error) && !left.length && yes.ok && up().join() === 'c0c0c0c0' && !calls().some((c) => c.argv[0] === 'stop' && c.argv[1] === 'c0c0c0c0'), `${JSON.stringify({ no, left, yes, up: up() })}`);
       } else if (which === 'attached') {
         const J = 'a77ac4ed'; const f = path.join(jobsDir, J, 'state.json');
         const setJob = (o) => fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), ...o }));
@@ -345,7 +345,7 @@ module.exports = (win, app, product) => {
         await js("document.querySelector('#coord-setup [data-chat=allow-ask]').click()"); await wait(300);
         const dlg = await js("document.querySelector('#coord-dialog')?.innerText.replace(/\\s+/g, ' ') ?? ''");
         log('t2b the question:', dlg.slice(0, 260));
-        check(/Let the QA coordinator work in this folder\?/.test(dlg) && dlg.includes(dataDir) && /read and act on files/.test(dlg) && /for this folder only/.test(dlg) && /Allow/.test(dlg) && /Not now/.test(dlg), 'the question is not Test Lab\'s own dialog');
+        check(/Let the coordinator work in this folder\?/.test(dlg) && dlg.includes(dataDir) && /read and act on files/.test(dlg) && /for this folder only/.test(dlg) && /Allow/.test(dlg) && /Not now/.test(dlg), 'the question is not Test Lab\'s own dialog');
         check(!(await js('con.attached')), 'a terminal was shown');
         await js("document.querySelector('#coord-dialog [data-chat=not-now]').click()"); await wait(2500);
         const kept = await js("document.querySelector('#status [data-act=coord-ok]')?.innerText ?? ''"); // the redesign's one status line
@@ -437,7 +437,7 @@ module.exports = (win, app, product) => {
         await until(() => js("!document.querySelector('#status [data-act=coord-ok], #status [data-s=allow-runs]') && !document.querySelector('#studio .coord-ask')"), 6000, 'the ask gone from the header');
         log('p4 answered → starts:', bgs().length, '| header ask gone');
         // the coordinator's ask notified once (over many checks), and clicking it opens the console
-        const asked = (global.testLabNotifications ?? []).filter((n) => /QA coordinator needs your OK/.test(n.title));
+        const asked = (global.testLabNotifications ?? []).filter((n) => /^The coordinator needs your OK/.test(n.title));
         log('p5 notified "needs your OK":', asked.length, 'time(s)');
         check(asked.length === 1, `the coordinator's ask notified ${asked.length} times`);
         await js('closeChat()'); await js('openStudio()'); await wait(300); asked[0].emit('click');
