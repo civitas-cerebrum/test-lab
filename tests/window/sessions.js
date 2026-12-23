@@ -51,7 +51,8 @@ module.exports = (win, app) => {
         await wait(400 + 150 * Number(process.env.TEST_LAB_QUIT_N ?? 0));
         log(`z${process.env.TEST_LAB_QUIT_N} quit with two terminals attached:`, JSON.stringify(await js('({ session: sterm.attached, coordinator: con.attached })')));
         // (the second: the session opened twice at once keeps one terminal, and both kinds are being opened when it quits)
-        if (process.env.TEST_LAB_QUIT_N === '2') { const had = alive().length; await js(`(async () => { const o = () => window.lab.sessions.open(sterm.key, { cols: 80, rows: 24 }); await Promise.all([o(), o()]); })()`); await wait(1500); log('z2 opened twice at once, terminals alive:', alive().length); check(alive().length === had, `the session opened twice at once: ${alive().length} terminals live instead of ${had}`);
+        if (process.env.TEST_LAB_QUIT_N === '2') { const had = alive().length; await js(`(async () => { const o = () => window.lab.sessions.open(sterm.key, { cols: 80, rows: 24 }); await Promise.all([o(), o()]); })()`); await until(() => alive().length === had, 8000, 'the first of the two to close').catch(() => {}); // (closing has up to some four seconds, src/closepty.js)
+          log('z2 opened twice at once, terminals alive:', alive().length); check(alive().length === had, `the session opened twice at once: ${alive().length} terminals live instead of ${had}`);
           await js(`(() => { window.lab.sessions.open(sterm.key, { cols: 80, rows: 24 }); window.lab.consoleOpen({ cols: 80, rows: 24 }); })()`); }
         // (the first of them quits in the middle of a paste: what was cut is put down, to be said at the next opening)
         if (process.env.TEST_LAB_QUIT_N === '1') { const key = await js('sterm.key'); await js(`window.lab.sessions.input(sterm.key, 'a'.repeat(3000000))`); await wait(40);
