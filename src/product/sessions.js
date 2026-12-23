@@ -335,20 +335,25 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
 }
 
 // A terminal's output is masked piece by piece, as it comes. A secret cut in two by the pty would pass, so the end of a
-// piece that could be the start of a secret is held back until the next piece arrives (at most HOLD_MS, then it is
-// shown as it is: a prompt that ends in such letters must not freeze). The limit, said in the line above the terminal:
-// a secret whose halves come further apart than that, or that the program draws with colour codes or cursor moves
-// inside it, still shows.
-const HOLD_MS = 150;
-function streamMask(mask, tailOf, out, holdMs = HOLD_MS) {
-  let held = ''; let timer = null;
-  const flush = () => { timer = null; if (held) { const h = held; held = ''; out(mask(h)); } };
+// piece that could be the start of a secret is held back until the next piece arrives. It is held a moment only (a
+// prompt that ends in such letters must not freeze; one that matches four characters or more is held longer), then
+// shown as it is and remembered: when what follows makes it a secret after all, the rest of it is masked, so a secret
+// is never on the screen whole, however slowly it is written. The limit, said in the line above the terminal: a
+// secret the program draws with colour codes or cursor moves inside it still shows.
+const HOLD_MS = 150; const HOLD_LONG_MS = 1000;
+function streamMask(mask, tailOf, out, holdMs = HOLD_MS, longMs = HOLD_LONG_MS) {
+  let shown = ''; let held = ''; let timer = null; // shown: let go after the wait, still the start of a possible secret
+  const flush = () => { timer = null; if (held) { out(mask(held)); shown += held; held = ''; } };
   return (d) => {
     clearTimeout(timer); timer = null;
-    const buf = held + d; let n = 0; try { n = tailOf(buf); } catch { n = 0; }
-    held = n ? buf.slice(-n) : ''; const now = n ? buf.slice(0, -n) : buf;
-    if (now) out(mask(now));
-    if (held) timer = setTimeout(flush, holdMs);
+    const buf = shown + held + d; let n = 0; try { n = tailOf(buf); } catch { n = 0; }
+    const ready = n ? buf.slice(0, -n) : buf;
+    if (ready.length < shown.length || (shown && !ready.length)) { held = buf.slice(shown.length); shown = shown.slice(ready.length); } // still only the start of one
+    else {
+      const m = mask(ready); const now = m.startsWith(shown) ? m.slice(shown.length) : m; // (not: a secret began in what was shown)
+      shown = ''; held = n ? buf.slice(-n) : ''; if (now) out(now);
+    }
+    if (held) timer = setTimeout(flush, shown.length + held.length >= 4 ? longMs : holdMs);
   };
 }
 

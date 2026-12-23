@@ -171,13 +171,19 @@ function standIn(dir) {
   {
     const SECRETS = ['hunter2-fixture', 'bs-secret-fixture']; const mask = (t) => SECRETS.reduce((x, s) => x.split(s).join('••••••'), t);
     const tailOf = (text) => { let n = 0; for (const s of SECRETS) for (let k = Math.min(s.length - 1, text.length); k > n; k--) if (text.endsWith(s.slice(0, k))) { n = k; break; } return n; };
-    const got = []; const feed = S.streamMask(mask, tailOf, (x) => got.push(x), 60);
+    const got = []; const feed = S.streamMask(mask, tailOf, (x) => got.push(x), 60, 60);
     feed('login as qa with hun'); assert.deepEqual(got, ['login as qa with '], 'the start of a secret was shown before the rest came');
     feed('ter2-fix'); feed('ture ok\r\n'); assert.equal(got.join(''), 'login as qa with •••••• ok\r\n', `a secret split over three writes shows: ${got.join('')}`);
     feed('whole hunter2-fixture and bs-secret-fixture.'); assert.equal(got.join('').includes('fixture'), false);
     got.length = 0; feed('the hunt'); assert.deepEqual(got, ['the ']); await new Promise((r) => setTimeout(r, 140)); assert.deepEqual(got, ['the ', 'hunt'], 'a held end is never shown');
     got.length = 0; feed('b'); feed('s-'); feed('x'); assert.equal(got.join(''), 'bs-x', 'characters were lost or reordered');
-    console.log('s8 terminal masking as a stream: a secret split across writes is masked, a false start is shown after a moment, order kept');
+    // the halves further apart than the wait: what was shown stays, the rest of the secret is masked; also in three pieces, and when it was no secret
+    const slow = async (...parts) => { got.length = 0; feed('\r\n'); for (const x of parts) { feed(x); await new Promise((r) => setTimeout(r, 90)); } return got.join('').trim(); };
+    assert.equal(await slow('pw hunter', '2-fixture ok'), 'pw hunter•••••• ok', 'a secret written slowly shows whole'); assert.equal(await slow('pw hunt', 'er2-', 'fixture ok'), 'pw hunter2-•••••• ok');
+    assert.equal(await slow('pw hunt', 'ing season'), 'pw hunting season'); assert.equal(await slow('hunt', 'hunter2-fixture.'), 'hunt••••••.'); assert.equal(await slow('hunt', 'hunt', 'er2-fixture'), 'hunthunt••••••'); assert.equal(await slow('b', 's', '-', 'secret-fixture!'), 'bs-••••••!');
+    // a longer start is held longer
+    { const g2 = []; const f2 = S.streamMask(mask, tailOf, (x) => g2.push(x), 30, 400); f2('hun'); await new Promise((r) => setTimeout(r, 90)); assert.equal(g2.join(''), 'hun'); f2(' hunt'); await new Promise((r) => setTimeout(r, 90)); assert.equal(g2.join(''), 'hun '); f2('er2-fixture'); assert.equal(g2.join(''), 'hun ••••••'); }
+    console.log('s8 terminal masking as a stream: a secret split across writes is masked however far apart, a false start is shown after a moment, order kept');
   }
   console.log('all session checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

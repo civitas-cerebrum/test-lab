@@ -242,10 +242,11 @@ else if (cmd === 'attach' && !forced && process.env.TEST_LAB_TUI_COORD === '1' &
   process.stdin.setRawMode?.(true); process.stdin.resume();
   // a file "screen" in its job folder is shown as its conversation (the website's pictures use it)
   const screen = () => { try { return fs.readFileSync(path.join(jobs, job, 'screen'), 'utf8').replace(/\r?\n/g, '\r\n'); } catch { return ''; } };
-  const draw = () => process.stdout.write(`\x1b[2J\x1b[H${read(job)?.name ?? job} · coordinator session ${job}\r\n\r\n${screen()}> `);
+  let saying = false; // (no redraw between the two halves of a "say" line)
+  const draw = () => saying || process.stdout.write(`\x1b[2J\x1b[H${read(job)?.name ?? job} · coordinator session ${job}\r\n\r\n${screen()}> `);
   process.stdin.on('data', (d) => { if (String(d) === '\x03') process.exit(0); }); process.stdout.on('resize', draw); setInterval(draw, 1000); draw();
-  // a file "say" in its job folder is printed in two writes, a moment apart (a secret that arrives in two pieces)
-  setInterval(() => { let say = ''; try { say = fs.readFileSync(path.join(jobs, job, 'say'), 'utf8'); } catch { return; } const h = Math.floor(say.length / 2); process.stdout.write(say.slice(0, h)); setTimeout(() => process.stdout.write(`${say.slice(h)}\r\n`), Number(process.env.TEST_LAB_TUI_SAY_GAP ?? 40)); }, 700);
+  // a file "say" in its job folder is printed in two writes (a secret that arrives in two pieces), "say-gap" ms apart
+  setInterval(() => { if (saying) return; let say = ''; let gap = 40; try { gap = Number(fs.readFileSync(path.join(jobs, job, 'say-gap'), 'utf8')) || 40; } catch { /* a moment */ } try { say = fs.readFileSync(path.join(jobs, job, 'say'), 'utf8'); } catch { return; } const h = Math.floor(say.length / 2); saying = true; process.stdout.write(say.slice(0, h)); setTimeout(() => { process.stdout.write(`${say.slice(h)}\r\n`); saying = false; }, gap); }, 700);
 }
 else if (cmd !== 'attach' || job !== forced) process.exit(2);
 else {
