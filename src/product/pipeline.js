@@ -514,12 +514,13 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // ticket, is not done. Past the limit only the numbers are kept (over): all are refused, and the ticket says how many.
   const taken = (r) => [...(r?.published ?? []).map((x) => x.n), ...(r?.over ?? [])];
   const wants = (slot) => { const project = projects.get(slot.pid); return !!(team && !slot.talk && project?.custom && team.publishes(project)) && pendingRequests(runDir(project, slot.runId), taken(runOf(slot.pid, slot.runId))).length > 0; };
+  const publishing = new Set(); // runs something is being published for now, also when they were stopped meanwhile
   function serve(slot) {
     if (slot.serving || !wants(slot)) return slot.serving ?? null;
     const project = projects.get(slot.pid); const { pid, key, runId } = slot; const folder = runDir(project, runId);
     const note = (n, o) => update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (!r) return; const x = (r.published ??= []).find((y) => y.n === n); if (x) Object.assign(x, o); else r.published.push({ n, ...o }); });
     const run = () => runOf(pid, runId);
-    slot.serving = (async () => {
+    publishing.add(slot); slot.serving = (async () => {
       for (const { n, file } of pendingRequests(folder, taken(run()))) {
         if (slot.done || slot.ending || slot.stopped || closed) return; // (a run that is over asks for nothing more, also while its end cannot be saved)
         if ((run()?.published ?? []).length >= MAX_REQUESTS) { // all that wait, in one step: there may be thousands
@@ -544,7 +545,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         notify({ kind: done.ok ? 'published' : 'publish-refused', id: `${pid}:${runId}:publish:${n}`, target: { screen: 'ticket', pid, key }, title: `${key}: ${done.ok ? done.text : `not published: ${asked}`}`, body: reason ?? done.url ?? '' });
         onChange(pid);
       }
-    })().catch(() => {}).finally(() => { slot.serving = null; });
+    })().catch(() => {}).finally(() => { slot.serving = null; publishing.delete(slot); });
     return slot.serving;
   }
   // The time a run has worked is kept on the run (every half minute of work, and when Test Lab closes), so the stop
@@ -1865,6 +1866,9 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const key = live.get(pid)?.key ?? starting.get(pid) ?? Object.values(load(pid).tickets).find((t) => ['running', 'needs-you', 'posting'].includes(t.state))?.key;
       if (key) return load(pid).tickets[key]?.state === 'posting' ? `${key} is being posted. Try again when that is done.` : `${key} is running. Stop it first, or wait until it is done.`;
       const talk = [...talks.values()].find((x) => x.pid === pid); if (talk) return `The session of ${talk.key} is open. Stop it under Sessions first.`;
+      // (what was published has to be on record first, and its record would bring the project's folder back)
+      const late = [...publishing].find((x) => x.pid === pid); if (late) return `Something for ${late.key} is still being published. Try again when that is done.`;
+      const owes = [...adrift].find((x) => x.pid === pid && x.owed?.some((y) => y.must)); if (owes) return `What was done for ${owes.key} is not on record yet${TRIED}`;
       const asked = [...gating.keys()].find((x) => x.startsWith(`${pid}:`)); return asked ? `The team's check is looking at the draft of ${asked.slice(pid.length + 1)}. Try again when it has answered.` : null;
     },
     // Its list, drafts and run records are deleted: the project's own folder in Test Lab's data, and nothing outside it.
@@ -2065,7 +2069,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     // the team's settings changed: what waited for something to be put right is tried again now
     retryWaiting(pid) { update(pid, (st) => { for (const t of Object.values(st.tickets)) if (t.deferred?.fix) delete t.deferred; }); toldFix.clear(); setTimeout(() => tick(), 100); },
     // The sessions go on when Test Lab closes: a tester keeps working, and the next start finds it again.
-    close() { closed = true; for (const slot of talks.values()) if (slot.verdictUnsaved) talkVerdict(slot); team?.close(); clearInterval(timer); clearInterval(watcher); for (const slot of live.values()) keepWorked(slot); },
+    close() { closed = true; for (const slot of [...live.values(), ...adrift]) { try { settle(slot); } catch { /* it could not be saved to the last */ } } for (const slot of talks.values()) if (slot.verdictUnsaved) talkVerdict(slot); team?.close(); clearInterval(timer); clearInterval(watcher); for (const slot of live.values()) keepWorked(slot); },
   };
 }
 

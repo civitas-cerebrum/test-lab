@@ -103,5 +103,13 @@ const draft = async (w, key) => { assert((await w.run(key)).ok); return w.settle
     const box = path.join(w.repo, '.testlab', 'runs', run().id, 'publish-requests'); fs.mkdirSync(box, { recursive: true }); fs.writeFileSync(path.join(box, '1.json'), JSON.stringify({ kind: 'push', remote: 'origin', branch: 'qa/1' })); await until(() => go); assert((await w.pipe.stop(w.pid)).ok); assert.equal(w.pipe.status(w.pid).active, null);
     const j = jam(w); try { go(); await until(() => j.n > 1); assert.equal(run().published[0].state, 'working'); } finally { j.off(); } await until(() => run().published[0].state === 'done'); assert.equal(w.team.audit.tail(w.pid).filter((x) => x.what === 'publish').length, 1); await w.close();
   });
+  await check('m12 a project is not removed while something of a stopped run is still being published; after that nothing of it comes back', async () => {
+    let go; const publisher = { run: () => new Promise((r) => { go = () => r({ ok: true, text: 'pushed qa/1', repo: 'example-shop/web' }); }) }; const start = async (name) => { go = null; const w = world(name, { agent: { autonomy: 'autonomous' }, notes: '[fake:slow]' }, { team: { publisher } }); rules(w, { publish: { push: [{ remote: 'origin', repo: 'example-shop/web', branch: 'qa/*' }] } }); assert((await w.run('SHOP-101')).ok);
+      const box = path.join(w.repo, '.testlab', 'runs', w.ticket('SHOP-101').runs[0].id, 'publish-requests'); fs.mkdirSync(box, { recursive: true }); fs.writeFileSync(path.join(box, '1.json'), JSON.stringify({ kind: 'push', remote: 'origin', branch: 'qa/1' })); await until(() => go); assert((await w.pipe.stop(w.pid)).ok); assert.equal(w.pipe.status(w.pid).active, null); return w; };
+    let w = await start('m12'); const at = path.join(w.kit.data, 'projects', w.pid); assert(/something for SHOP-101 is still being published/i.test(w.pipe.inUse(w.pid) ?? ''), `removable: ${w.pipe.inUse(w.pid)}`); go(); await until(() => !w.pipe.inUse(w.pid)); assert.equal(w.ticket('SHOP-101').runs[0].published[0].state, 'done');
+    assert(w.pipe.forget(w.pid).ok); await wait(300); assert(!fs.existsSync(at), 'its data came back'); await w.close();
+    // the disk takes it again just as Test Lab closes: what was published is recorded with the last try
+    w = await start('m12b'); const j = jam(w); try { go(); await until(() => j.n > 0); assert(/not on record yet/.test(w.pipe.inUse(w.pid) ?? ''), `removable: ${w.pipe.inUse(w.pid)}`); } finally { j.off(); } w.pipe.close(); assert.equal(w.ticket('SHOP-101').runs[0].published[0].state, 'done');
+  });
   jira.close(); console.log('all checks of the combined build passed'); process.exit(0); // (the pipelines' timers)
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });
