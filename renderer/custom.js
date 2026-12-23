@@ -54,11 +54,11 @@ function customHtml(p) {
   return `<h4 id="sheet-custom">Your team's rules and tools</h4>
     <details class="c-all" data-custom-fold${x.open ? ' open' : ''}><summary>${on.length ? `In use: ${on.map((k) => e(CUST_NAME[k].replace(/^The |^What /, '').replace(/^./, (l) => l.toUpperCase()))).join(', ')}` : 'None in use. Everything here is optional'}</summary>
     ${row('Plugins for runs', 'plugins', `${lines('plugins.dirs', '/full/path/to/a/plugin/folder', 'Plugin folders, one on each line')}
-      ${faint('One folder on each line. Every run loads these Claude Code plugins beside Achilles; what is in them can steer the run.')}
+      ${faint('One folder on each line. Every run loads these Claude Code plugins beside Achilles; what is in them can steer the run.')}${info.plugins.some((y) => y.error || y.name) ? `<div class="${info.plugins.some((y) => y.error) ? 'g warn s-why' : 'dim'}" style="width:auto">${info.plugins.map((y) => e(y.error ?? y.name)).join(', ')}</div>` : ''}
       ${tick('plugins.ownSettings', 'Also load my own Claude Code settings and plugins')}
       ${faint('Off: runs behave the same on every computer. On: your personal settings, hooks and plugins take part in every run here. Pushes and publishing stay refused.')}`)}
     ${row('Rules file', 'rules', `${box('rules.source', 'docs/qa-rules.md or https://…', 'Rules file: a path or an https address', 'width:100%')}
-      ${faint('Its text is given to Claude at the start of every run. A path is read from the project folder; an address is fetched before each run, and a run does not start without its rules. The first 20,000 characters are used.')}`)}
+      ${faint('Its text is given to Claude at the start of every run. A path is read from the project folder; an address is fetched before each run, and a run does not start without its rules. The first 20,000 characters are used.')}${rulesSays(info.rules)}`)}
     ${command('gate', 'gate', 'Check before posting', 'node\nscripts/check-post.js\n{kind}\n{file}', 'Your own check sees each comment, bug, file, status move and pull request text before it is sent. When it says no, nothing of that draft is sent and you see why.', 'nothing is posted from this project')}
     ${command('moveProof', 'moveProof', 'Proof before the move', 'node\nscripts/prove-done.js\n{key}', 'Runs before a passed ticket is moved. When it says no, the comment is sent, the ticket stays where it is, and the draft says why.', 'passed tickets are not moved')}
     ${command('admission', 'admission.command', 'Check before a run', 'node\nscripts/may-run.js\n{key}', 'Runs before a ticket\'s run starts or continues. It can say no, or "later": the ticket then waits in the queue with the reason.', 'no run starts in this project')}
@@ -81,6 +81,8 @@ function customHtml(p) {
       ${faint('Other tickets still get their comment, but are not moved after a pass; the draft says so before you post.')}`)}
     </details>`;
 }
+const rulesSays = (r) => (!r ? '' : r.error ? `<div class="g warn s-why" style="width:auto">${esc(r.error)}. No run starts until it is there.</div>` : r.chars == null ? '<div class="dim">Not fetched yet; it is fetched when a run starts.</div>'
+  : `<div class="${r.chars > r.max ? 'g warn s-why' : 'dim'}" style="width:auto">${r.fetchedAt ? `Last fetched ${esc(new Date(r.fetchedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))}. ` : ''}${r.chars > r.max ? `It has ${r.chars.toLocaleString('en-US')} characters; what comes after ${r.max.toLocaleString('en-US')} is not given to Claude.` : `${r.chars.toLocaleString('en-US')} characters, all used.`}</div>`);
 const signFields = (p, cur) => withStored([['', '(no such rule)'], ['assignee', 'assignee'], ['reporter', 'reporter'], ...(cust(p).info?.userFields ?? []).map((f) => [f.id, f.name])], cur);
 
 // One part, sent as it is on screen. Answers whether it was saved.

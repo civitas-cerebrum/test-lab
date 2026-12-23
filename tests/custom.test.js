@@ -9,6 +9,7 @@ const CO = require(`${APP}/src/coordinator.js`);
 const { createVault } = require(`${APP}/src/product/vault.js`);
 const { createJiraClient } = require(`${APP}/src/product/jira.js`);
 const { sessionKit } = require('./session-kit.js');
+const { createApprovals } = require(`${APP}/src/product/approvals.js`); const { createTeam } = require(`${APP}/src/product/team.js`);
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 8000) => { const t = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t > ms) throw new Error('timed out waiting'); await wait(40); } };
@@ -29,8 +30,10 @@ function world(name, over = {}, opts = {}) {
   const projects = P.createProjects({ file: path.join(kit.data, 'projects.json') });
   const r = projects.save({ ...BASE, repo, ...over, workflow: { ...BASE.workflow, ...over.workflow }, agent: { ...over.agent } }); if (!r.ok) throw new Error(r.problems.join('; '));
   const told = []; const J = opts.jira ?? jira;
-  const make = () => PL.createPipeline({ dir: path.join(kit.data, 'projects'), projects, vault, sessions: kit.driver, timing: kit.timing, pluginDir: () => '/plugins/achilles', authFor: () => ({ claudePath: 'x' }), jiraFor: (p) => createJiraClient({ ...p.jira, token: 'stub-token', baseUrl: J.url }), onChange: () => {}, notify: (e) => told.push(e), ...opts.pipeline });
-  const w = { kit, repo, vault, projects, told, pid: r.project.id, pipe: make(), jira: J,
+  const approvals = createApprovals({ file: path.join(kit.data, 'command-approvals.json') });
+  const team = createTeam({ dir: kit.data, approvals, ...opts.team });
+  const make = () => PL.createPipeline({ team, dir: path.join(kit.data, 'projects'), projects, vault, sessions: kit.driver, timing: kit.timing, pluginDir: () => '/plugins/achilles', authFor: () => ({ claudePath: 'x' }), jiraFor: (p) => createJiraClient({ ...p.jira, token: 'stub-token', baseUrl: J.url }), onChange: () => {}, notify: (e) => told.push(e), ...opts.pipeline });
+  const w = { approvals, team, kit, repo, vault, projects, told, pid: r.project.id, pipe: make(), jira: J,
     ticket: (key) => w.pipe.status(w.pid).tickets.find((t) => t.key === key) ?? null,
     run: (key, o) => w.pipe.run(w.pid, key, o),
     // answers what the stand-in asks until the ticket is neither running nor asking
@@ -138,6 +141,55 @@ function world(name, over = {}, opts = {}) {
     await call('studio-save-custom', 'gate', { argv: [], timeoutSec: 60 }); assert(!('custom' in w.projects.get(w.pid)), 'emptied: the key is gone again');
     w.projects.save({ ...w.projects.get(w.pid), notes: '' }); await w.close();
     console.log('c2 one part at a time; a command runs only as it was shown and confirmed: another argument or folder in the file is not confirmed; emptied, the project file is what it was');
+  }
+
+  { // c3 plugins and rules: on the command line and in the brief; a folder or an address that fails stops the run before anything of the ticket changes
+    const TR = require(`${APP}/src/product/team-rules.js`); const TM = require(`${APP}/src/product/team.js`);
+    const w = world('c3', { agent: { autonomy: 'autonomous' } }); const save = (custom) => { const r = w.projects.save({ ...w.projects.get(w.pid), custom }); assert(r.ok, r.problems?.join()); };
+    const plug = path.join(T, 'c3-x', 'team-plugin'); fs.mkdirSync(path.join(plug, '.claude-plugin'), { recursive: true });
+    save({ plugins: { dirs: [plug] } });
+    w.pipe.requeue(w.pid, 'SHOP-101'); const blocked = await w.run('SHOP-101');
+    assert(!blocked.ok && /is not a Claude Code plugin: it has no \.claude-plugin/.test(blocked.error) && !w.ticket('SHOP-101') && !w.kit.starts().length, `a folder that is no plugin: ${blocked.error}`);
+    fs.writeFileSync(path.join(plug, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'shop-qa' }));
+    fs.mkdirSync(path.join(w.repo, 'docs'), { recursive: true }); fs.writeFileSync(path.join(w.repo, 'docs', 'qa.md'), 'Always check the delivery fee.\r\nThe token is stub-token-in-rules.\n');
+    w.vault.set(`account:${w.pid}:X`, 'stub-token-in-rules'); w.projects.save({ ...w.projects.get(w.pid), accounts: [{ label: 'X', username: 'x', env: 'X' }] });
+    save({ plugins: { dirs: [plug], ownSettings: true }, rules: { source: 'docs/qa.md' } });
+    assert((await w.run('SHOP-101')).ok); await until(() => w.kit.starts().length === 1); const a = w.kit.starts()[0].argv; const brief = a.at(-1);
+    assert.deepEqual(a.slice(0, 5), ['--bg', '--plugin-dir', '/plugins/achilles', '--plugin-dir', plug], 'the team\'s plugin beside Achilles; own settings: no --setting-sources'); assert(!a.includes('--setting-sources'));
+    assert(brief.includes(`shop-qa (${plug})`) && /The team's rules \(docs\/qa\.md\)/.test(brief) && brief.includes('Always check the delivery fee.') && brief.indexOf('<team-rules>') < brief.indexOf('Do this:'), 'both are named in the brief, before what to do');
+    const run = w.ticket('SHOP-101').runs[0]; const copy = path.join(w.repo, '.testlab', 'runs', run.id, 'team-rules.md');
+    assert(!brief.includes('stub-token-in-rules') && !fs.readFileSync(copy, 'utf8').includes('stub-token-in-rules') && fs.readFileSync(copy, 'utf8').includes('Always check'), 'a secret in the rules is masked in the brief and in the copy');
+    assert.deepEqual([run.plugins, run.rules.source], [[plug], 'docs/qa.md']); await until(() => JSON.parse(fs.readFileSync(path.join(run.sdir, 'hook.json'), 'utf8')).roots.includes(plug), 4000);
+    // paused, the rules changed, the plugin folder gone: it continues with what it had, and is told of the new rules
+    await w.pipe.pause(w.pid); await until(() => w.ticket('SHOP-101').state === 'paused'); fs.writeFileSync(path.join(w.repo, 'docs', 'qa.md'), 'Never use live cards.\n'); fs.rmSync(plug, { recursive: true });
+    await until(async () => { const r = await w.pipe.resume(w.pid, 'SHOP-101'); return r.ok || (assert(/still closing/.test(r.error), r.error), false); }, 15000); await until(() => w.kit.starts().some((x) => x.argv.includes('--resume')));
+    const cont = w.kit.starts().find((x) => x.argv.includes('--resume')).argv.at(-1); const r2 = w.ticket('SHOP-101').runs.at(-1);
+    assert(/The team's rules changed since you started: read .*team-rules\.md first/.test(cont) && fs.readFileSync(path.join(w.repo, '.testlab', 'runs', r2.id, 'team-rules.md'), 'utf8').startsWith('Never use live cards') && r2.plugins[0] === plug, 'a continued session is told that the rules changed, and keeps its plugins');
+    w.kit.answer(w.pipe, w.pid); const done = await w.settled('SHOP-101');
+    // the rules file gone: the click gets the reason and the draft stays where it is; a queued ticket leaves the queue and says why
+    fs.rmSync(path.join(w.repo, 'docs', 'qa.md')); save({ rules: { source: 'docs/qa.md' } }); const no = await w.run('SHOP-101');
+    assert(!no.ok && /"docs\/qa\.md" was not found .*does not start without the team's rules/.test(no.error) && w.ticket('SHOP-101').state === 'awaiting-approval' && w.ticket('SHOP-101').draft.sha === done.draft.sha, `a draft survives a run that may not start: ${no.error}`);
+    w.pipe.requeue(w.pid, 'SHOP-101'); await until(() => w.ticket('SHOP-101').state === 'queued'); await w.run('SHOP-101'); const q = w.ticket('SHOP-101'); assert(q.state === 'failed' && q.notStarted === 'started' && /was not found/.test(q.error) && w.told.some((e) => e.kind === 'unfinished' && /did not start/.test(e.title)), 'a queued ticket says why it did not start');
+    await w.close();
+
+    // the file: where it may be, how much of it is used
+    const project = { repo: w.repo }; const L = (source, o = {}) => TR.loadRules({ source, project, cacheFile: path.join(T, 'c3-cache', 'p.json'), ...o });
+    fs.writeFileSync(path.join(T, 'outside.md'), 'x'); fs.writeFileSync(path.join(w.repo, 'long.md'), 'a'.repeat(20001)); fs.writeFileSync(path.join(w.repo, '.env.rules'), 'A=1'); fs.writeFileSync(path.join(w.repo, 'bin.md'), Buffer.from([65, 0, 66])); fs.writeFileSync(path.join(w.repo, 'empty.md'), ' \n');
+    for (const [s, re] of [['../outside.md', /outside the project folder/], ['.env.rules', /\.env/], ['bin.md', /not a text file/], ['empty.md', /is empty/], ['docs', /not a file/]]) { const r = await L(s); assert(!r.ok && re.test(r.error), `${s}: ${r.error}`); }
+    if (process.platform !== 'win32') { fs.symlinkSync(path.join(T, 'outside.md'), path.join(w.repo, 'link.md')); assert(/outside the project folder/.test((await L('link.md')).error), 'a link that leads out'); }
+    assert((await L(path.join(T, 'outside.md'), { workspace: T })).ok, 'inside the workspace is fine');
+    const long = await L('long.md'); assert(long.cut && long.text.length === 20000 && long.chars === 20001);
+    const team = TM.createTeam({ dir: T }); const x = { plugins: [], rules: long }; const whole = team.brief(x, { rulesFile: '/r/team-rules.md', size: 1000 }); const byPath = team.brief(x, { rulesFile: '/r/team-rules.md', size: 9000 });
+    assert(/Only the first 20,000 of their 20,001 characters/.test(whole) && whole.includes('<team-rules>') && !byPath.includes('<team-rules>') && /read \/r\/team-rules\.md first/.test(byPath) && /Only the first 20,000/.test(byPath), 'cut: said; a brief that would get too long names the file instead');
+
+    // the address: same host only, a text, a size, a time; the copy stands in for a day
+    const site = (map) => async (u, o) => { const y = map[u]; if (!y) throw new Error('ECONNREFUSED'); assert.equal(o.redirect, 'manual'); return new Response(y.body ?? null, { status: y.status ?? 200, headers: { 'content-type': y.type ?? 'text/plain', ...(y.location ? { location: y.location } : {}) } }); };
+    const url = 'https://rules.example.com/qa.md'; const at = Date.parse('2026-12-01T10:00:00Z');
+    for (const [y, re] of [[{ status: 302, location: 'https://evil.example.net/x' }, /sent this on to evil\.example\.net/], [{ status: 302, location: 'http://rules.example.com/x' }, /http:/], [{ status: 302, location: url }, /elsewhere/], [{ status: 404 }, /answered 404/], [{ type: 'text/html', body: '<p>' }, /web page/], [{ type: 'image/png', body: 'x' }, /image\/png/], [{ body: 'x'.repeat(1024 * 1024 + 1) }, /larger than 1 MB/], [{ body: '' }, /is empty/]]) { const r = await L(url, { fetchImpl: site({ [url]: y }), now: () => at }); assert(!r.ok && re.test(r.error), `${JSON.stringify(y).slice(0, 60)}: ${r.error}`); }
+    const ok = await L(url, { fetchImpl: site({ [url]: { status: 301, location: '/real.md' }, 'https://rules.example.com/real.md': { body: 'Rules from afar' } }), now: () => at }); assert(ok.ok && ok.text === 'Rules from afar' && ok.fetchedAt === '2026-12-01T10:00:00.000Z' && !ok.cached, 'a redirect on the same host is followed');
+    const later = await L(url, { fetchImpl: site({}), now: () => at + 23 * 3600e3 }); assert(later.ok && later.cached && /fetched 2026-12-01 10:00 UTC \(it could not be fetched again/.test(team.brief({ plugins: [], rules: later }, { rulesFile: 'x' })), 'within a day the copy stands in, and the brief says from when it is');
+    const old = await L(url, { fetchImpl: site({}), now: () => at + 25 * 3600e3 }); assert(!old.ok && /older than a day/.test(old.error)); assert(!(await L('https://rules.example.com/other.md', { fetchImpl: site({}), now: () => at })).ok, 'the copy of another address is not used');
+    console.log('c3 plugins and rules: each plugin on the command line, own settings on request, rules in the brief (masked, cut with a note, by path when long), a bad folder, file or address stops the run and nothing else, a day-old copy at most');
   }
   jira.close();
   console.log('all customisation checks passed');

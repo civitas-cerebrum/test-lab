@@ -52,7 +52,7 @@ function practicesBrief(project) {
 }
 
 // given: the code folders this session was actually given (null: all of the project's); notGiven: [{ dir, why }]
-function runPrompt({ project, issue, outFile, stage = allStages(project)[0], history = [], prs = [], given = null, notGiven = [] }) {
+function runPrompt({ project, issue, outFile, stage = allStages(project)[0], history = [], prs = [], given = null, notGiven = [], team = '' }) {
   const pr = project.practices;
   const envList = stage.environment ? project.environments.filter((e) => e.name === stage.environment) : project.environments;
   const envs = (envList.length ? envList : project.environments).map((e) => `- ${e.name}: ${e.url}${e.envFile ? ` (settings and accounts in ${e.envFile} in the repository)` : ''}`).join('\n') || '- none given: ask which environment to use';
@@ -81,7 +81,7 @@ ${accts}
 ${props ? `\nIntegration settings, set as environment variables for this run and for anything it starts (tests, scripts, tools). Use them for the platforms they name; pass them on to the orchestrator in the context of delegate_qa by name only:\n${props}\n` : ''}
 How this team works:
 ${practicesBrief(project)}
-${project.notes ? `\nWhat the team said about how they work:\n${project.notes}\n` : ''}
+${project.notes ? `\nWhat the team said about how they work:\n${project.notes}\n` : ''}${team ? `\n${team}\n` : ''}
 Do this:
 1. Call the delegate_qa tool once, with a task that names ${issue.key}, the stage and what to verify, and asks for the Achilles verify-change workflow run in full (every step, none trimmed; a step that cannot run is reported blocked with its reason), and a context holding the description, the earlier stages, environments, accounts and the team's practices above. The orchestrator works in the background and its hand-back arrives later as a message of its own; wait for it.
 2. If the hand-back asks for context you can answer from this message, answer by calling delegate_qa again with the run id it names. Otherwise ask the person with AskUserQuestion.
@@ -206,7 +206,7 @@ const inside = (child, parent) => { const r = path.relative(parent, child); retu
 // A turn that ended with no usable verdict (none, a broken file, a session that just stopped talking) is flagged to the
 // owner after this long idle, and a run is stopped after MAX_WORK_MS of work; both can be set for a check (timing).
 const STALL_MS = 60e3; const MAX_WORK_MS = 3 * 3600e3;
-function createPipeline({ trustedDir = () => true, dir, projects, vault, sessions: driver, pluginDir = () => null, timing = {}, jiraFor, githubFor = () => null, onChange, notify = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null }) {
+function createPipeline({ trustedDir = () => true, dir, projects, vault, sessions: driver, pluginDir = () => null, timing = {}, jiraFor, githubFor = () => null, onChange, notify = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null, team = null }) {
   // Every secret a run of this project can see. Anything the agent prints is masked with these before it is stored,
   // shown or drafted; what it already sent to Claude cannot be taken back, which is why the brief asks it not to print them.
   const secretsOf = (project) => [vault.get('claude:api-key'), vault.get(tokenName(project.jira.site, project.jira.email)), vault.get('github:token'),
@@ -264,7 +264,8 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   // (once the session is known) the folder where Claude Code keeps that session's spilled tool results. Anything
   // else asks the person first, which stops an unattended run until someone looks: so this list is not shorter than
   // what a run needs.
-  const rootsFor = (project, readDirs, sessionId) => [project.repo, ...readDirs, pluginDir(), sessionId ? sessions.ownFiles({ cwd: project.repo, sessionId }) : null].filter(Boolean);
+  // (own: the team's plugin folders this session was started with)
+  const rootsFor = (project, readDirs, sessionId, own = []) => [project.repo, ...readDirs, pluginDir(), ...own, sessionId ? sessions.ownFiles({ cwd: project.repo, sessionId }) : null].filter(Boolean);
   const isDir = (d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } };
   const codeDirsOf = (project, stage) => { const pm = project.practices.preMerge; return stage?.purpose === 'pre-merge' && pm.where === 'local' ? pm.codeRepos : []; };
   const readDirsOf = (project, stage) => codeDirsOf(project, stage).filter(isDir);
@@ -275,7 +276,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     slot.sessionId = sessionId;
     slot.reader = sessions.reader({ cwd: project.repo, sessionId, from }); slot.base = resumed ? slot.reader.spent() : 0;
     const lim = limitOf(project); slot.allow = lim > 0 ? slot.base + lim : 0;
-    try { sessions.setRoots(slot.sdir, rootsFor(project, slot.readDirs ?? [], sessionId)); } catch { /* the guard keeps the list it has */ }
+    try { sessions.setRoots(slot.sdir, rootsFor(project, slot.readDirs ?? [], sessionId, slot.plugins)); } catch { /* the guard keeps the list it has */ }
     if (!slot.talk) update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((x) => x.id === slot.runId); if (r) Object.assign(r, { sessionId, from, base: slot.base }); });
   }
   const limitOf = (project) => { const a = authFor() ?? {}; return project.agent.budgetUsd > 0 ? project.agent.budgetUsd : !a.claudePath && a.apiKey ? API_KEY_CAP_USD : 0; };
@@ -419,7 +420,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
         const r = t.runs?.at(-1);
         if (r?.job && r.sessionId && r.sdir && !live.has(p.id)) {
           try { fs.rmSync(eventsFile(p.id, r.id), { force: true }); } catch { /* read again below */ }
-          const slot = { pid: p.id, key: t.key, runId: r.id, job: r.job, sessionId: r.sessionId, sdir: r.sdir, outFile: path.join(runDir(p, r.id), 'verdict.json'), mask: maskFor(p.id, p), waiting: null, adopted: true, at: Date.parse(r.startedAt) || Date.now() };
+          const slot = { pid: p.id, key: t.key, runId: r.id, job: r.job, sessionId: r.sessionId, sdir: r.sdir, outFile: path.join(runDir(p, r.id), 'verdict.json'), mask: maskFor(p.id, p), waiting: null, adopted: true, plugins: r.plugins ?? [], at: Date.parse(r.startedAt) || Date.now() };
           slot.reader = sessions.reader({ cwd: p.repo, sessionId: r.sessionId, from: r.from ?? 0 }); slot.base = r.base ?? 0; slot.allow = null; // the limit is read at the first look (the sign-in mode is not known this early)
           live.set(p.id, slot); t.state = 'running'; delete t.waiting;
           continue;
@@ -623,6 +624,16 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     starting.set(pid, key);
     try { return await startRun(pid, key, opts); } finally { starting.delete(pid); }
   }
+  // A run that may not start now, for a reason of the team's: a ticket in the queue is taken out of it and says why (it
+  // would be asked for again at every tick); any other keeps its state, and the click gets the answer.
+  function notStarted(pid, key, why, continuing) {
+    if (load(pid).tickets[key]?.state === 'queued') {
+      update(pid, (st) => { const t = st.tickets[key]; t.state = 'failed'; t.error = why.error; t.notStarted = continuing ? 'continued' : 'started'; delete t.asked; });
+      notify({ kind: 'unfinished', id: `${pid}:${key}:not-started:${Date.now()}`, target: { screen: 'ticket', pid, key }, title: `${key}: the run did not start`, body: why.error });
+      setTimeout(() => tick(), 500);
+    }
+    return { ok: false, error: why.error };
+  }
   async function startRun(pid, key, { resume = false, note = null, again = false, withoutUntrusted = false } = {}) {
     const project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
@@ -637,6 +648,10 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     // (a run from before runs were sessions has a session id and no job: it ran without this guard and is not continued)
     const before = resume ? [...(known?.runs ?? [])].reverse().find((r) => r.sessionId && r.job && r.sdir) : null;
     if (resume && !before) return { ok: false, error: 'This ticket has no run to resume; start it again instead.' };
+    // the team's rules and tools: everything that can stop the run is asked before anything of the ticket changes
+    const x = team && project.custom ? await team.prepare({ project, key, issue, resume: !!before }) : null;
+    if (x && !x.ok) return notStarted(pid, key, x, !!before);
+    if (x && load(pid).tickets[key]?.state === 'posting') return { ok: false, error: `${key} is being posted; run it when that is done.` };
     const runId = `${key}-${Date.now().toString(36)}`;
     // the run's own folder (its verdict and evidence) is inside the project, where the session may write without a
     // question; the session's settings and the guard stay in Test Lab's data folder, where it may not
@@ -644,9 +659,9 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     fs.mkdirSync(outDir, { recursive: true }); S.excludeLocally(project.repo); fs.mkdirSync(path.dirname(eventsFile(pid, runId)), { recursive: true });
     const outFile = path.join(outDir, 'verdict.json');
     const sdir = before?.sdir ?? sessionDir(pid, runId);
-    const slot = { pid, key, runId, job: null, sessionId: before?.sessionId ?? null, sdir, outFile, mask: maskFor(pid, project), waiting: null, base: 0, allow: 0, reader: null, at: Date.now() };
+    const slot = { pid, key, runId, job: null, sessionId: before?.sessionId ?? null, sdir, outFile, mask: maskFor(pid, project), waiting: null, base: 0, allow: 0, reader: null, at: Date.now(), plugins: before ? before.plugins ?? [] : x?.plugins?.map((p) => p.dir) ?? [] };
     live.set(pid, slot);
-    update(pid, (st) => { const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); t.state = 'running'; t.error = null; if (t.draft) keepDraft(t, 'a new run started'); t.draft = null; delete t.waiting; delete t.limit; delete t.asked; delete t.rerunAsked; delete t.notStarted; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), stage: stage.id, target: runTarget(project, t, stage), sdir, ...(before ? { resumedFrom: before.id, sessionId: before.sessionId } : {}) }); });
+    update(pid, (st) => { const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); t.state = 'running'; t.error = null; if (t.draft) keepDraft(t, 'a new run started'); t.draft = null; delete t.waiting; delete t.limit; delete t.asked; delete t.rerunAsked; delete t.notStarted; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), stage: stage.id, target: runTarget(project, t, stage), sdir, ...(x?.custom ? team.record(x) : {}), ...(before?.plugins ? { plugins: before.plugins } : {}), ...(before ? { resumedFrom: before.id, sessionId: before.sessionId } : {}) }); });
     const history = load(pid).tickets[key]?.history ?? [];
     const fail = (error) => {
       slot.done = true; if (live.get(pid) === slot) live.delete(pid);
@@ -671,12 +686,15 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       if (no.length) { readDirs = readDirs.filter((d) => !no.includes(d)); notGiven.push(...no.map((dir) => ({ dir, why: 'Claude Code does not trust it' }))); emit(slot, { at: now(), kind: 'note', text: `Run without ${no.join(', ')}: Claude Code does not trust it, so this session cannot read it.` }); }
     }
     slot.readDirs = readDirs;
+    const rulesFile = path.join(outDir, 'team-rules.md');
+    if (x?.rules) fs.writeFileSync(rulesFile, `${slot.mask(x.rules.text)}\n`);
+    const fresh = (teamPart) => `${SYSTEM}\n\n${runPrompt({ project, issue, outFile, stage, history, prs, given: readDirs, notGiven, team: teamPart })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
     const prompt = before
-      ? `${known?.state === 'paused' ? `This session was paused while you were verifying ${key} (by the QA owner, or by Test Lab at the run's spending or time limit) and has now been continued` : `This session stopped while you were verifying ${key} and has now been continued`}. Go on from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation says.`
-      : `${SYSTEM}\n\n${runPrompt({ project, issue, outFile, stage, history, prs, given: readDirs, notGiven })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
+      ? `${known?.state === 'paused' ? `This session was paused while you were verifying ${key} (by the QA owner, or by Test Lab at the run's spending or time limit) and has now been continued` : `This session stopped while you were verifying ${key} and has now been continued`}. Go on from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation says.${x?.custom ? team.resumeNote(x, before, rulesFile) : ''}`
+      : fresh(x?.custom ? team.brief(x, { rulesFile, size: fresh('').length }) : '');
     let started; let from = 0;
     try {
-      const prep = sessions.prepare({ dir: sdir, roots: rootsFor(project, readDirs, before?.sessionId ?? null), autonomy: project.agent.autonomy });
+      const prep = sessions.prepare({ dir: sdir, roots: rootsFor(project, readDirs, before?.sessionId ?? null, slot.plugins), autonomy: project.agent.autonomy });
       if (!prep.ok) return fail(prep.error);
       if (before) {
         if (!(await unlisted(before.job))) return fail('The session is still closing. Try again in a moment.');
@@ -684,7 +702,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
         started = await sessions.resume({ cwd: project.repo, sessionId: before.sessionId, prompt: slot.mask(prompt), auth: authFor(), dir: sdir, secrets: shellEnv(project) });
       } else {
         started = await sessions.start({ cwd: project.repo, dir: sdir, secrets: shellEnv(project), auth: authFor(),
-          args: S.testerArgs({ name: `${key} · ${stage.name}`, model: project.agent.model, autonomy: project.agent.autonomy, settingsFile: prep.settingsFile, pluginDir: pluginDir(), addDirs: readDirs, prompt: slot.mask(prompt) }) }); // (masked: Jira's own words, a ticket's title, are in it, and a program's arguments are readable by every program of this user)
+          args: S.testerArgs({ name: `${key} · ${stage.name}`, model: project.agent.model, autonomy: project.agent.autonomy, settingsFile: prep.settingsFile, pluginDir: pluginDir(), plugins: slot.plugins, isolated: !x?.ownSettings, addDirs: readDirs, prompt: slot.mask(prompt) }) }); // (masked: Jira's own words, a ticket's title, are in it, and a program's arguments are readable by every program of this user)
       }
     } catch (err) { return fail(String(err.message ?? err)); }
     { const m = /Added folder not trusted: (.+?)\. /.exec(started.error ?? ''); if (!started.ok && m) return noTrust([m[1]]); }

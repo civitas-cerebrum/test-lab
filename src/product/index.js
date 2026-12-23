@@ -14,6 +14,8 @@ const { createAchilles } = require('./achilles');
 const { widenPath, claudeStatus } = require('./claude');
 const { createApprovals } = require('./approvals');
 const { setupCustom } = require('./custom-ipc');
+const { createTeam, pluginOf } = require('./team');
+const { rulesFile, cachedRules, isUrl, RULES_MAX } = require('./team-rules');
 
 
 async function checkClaudeKey(key) {
@@ -30,7 +32,7 @@ async function checkClaudeKey(key) {
 }
 
 // notifyEvent: Test Lab's notifier (src/notify.js); without one, a plain notification as before
-function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsHome = () => require('node:os').homedir(), onProjectsChanged = () => {}, heldElsewhere = () => null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null }) {
+function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsHome = () => require('node:os').homedir(), onProjectsChanged = () => {}, heldElsewhere = () => null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null, workspace = () => null }) {
   const data = app.getPath('userData');
   const dev = !app.isPackaged;
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
@@ -65,7 +67,10 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // a folder a run is given to read (--add-dir) must be one Claude Code trusts, read the way it reads it; a folder
   // inside the project's own (trusted) folder needs no entry of its own
   const trustedDir = (d, cwd) => { const C = require('../coordinator.js'); const rel = path.relative(path.resolve(cwd), path.resolve(d)); if (!rel.startsWith('..') && !path.isAbsolute(rel)) return true; return C.trusted((dev && process.env.TEST_LAB_CLAUDE_CONFIG) || path.join(process.env.CLAUDE_CONFIG_DIR || require('node:os').homedir(), '.claude.json'), d); };
-  const pipeline = createPipeline({ trustedDir, dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  // under the window checks nothing is fetched: a stand-in answers from a file of { address: { status, type, body, location } }
+  const rulesFetch = dev && process.env.TEST_LAB_HARNESS ? async (url) => { let all = {}; try { all = JSON.parse(require('node:fs').readFileSync(process.env.TEST_LAB_RULES_STUB, 'utf8')); } catch { /* none */ } const a = all[url]; if (!a) throw new Error('no network in a check'); return new Response(a.body ?? null, { status: a.status ?? 200, headers: { 'content-type': a.type ?? 'text/plain', ...(a.location ? { location: a.location } : {}) } }); } : fetch;
+  const team = createTeam({ dir: data, workspace, fetchImpl: rulesFetch });
+  const pipeline = createPipeline({ team, trustedDir, dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
   const engineFile = path.join(data, 'engine.json');
@@ -214,8 +219,20 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   }));
   ipcMain.handle('studio-project-remove', safe((id) => { const p = projects.get(String(id)); if (p) { pipeline.setOn(p.id, false); for (const a of p.accounts) vault.delete(`account:${p.id}:${a.env}`); for (const x of p.properties ?? []) vault.delete(`prop:${p.id}:${x.name}`); projects.remove(p.id); approvals.forgetProject(p.id); onProjectsChanged(); } return { ok: true }; }));
   ipcMain.handle('studio-set-active', safe((id) => { projects.setActive(String(id)); onProjectsChanged(); return { ok: true }; }));
+  // what Settings says about the rules file: whether it is there, when it was fetched, and whether all of it is used
+  const rulesInfo = (p, source) => {
+    if (!source) return null;
+    if (isUrl(source)) { const c = cachedRules(team.cacheFile(p.id), source); return { fetchedAt: c?.at ?? null, chars: c?.text.length ?? null, max: RULES_MAX }; }
+    const f = rulesFile(source, p, workspace()); if (f.error) return { error: f.error };
+    try { return { chars: require('node:fs').readFileSync(f.file, 'utf8').trim().length, max: RULES_MAX }; } catch { return { error: 'It could not be read' }; }
+  };
   const P = (fn) => safe((pid, ...rest) => { if (!projects.get(String(pid))) return { ok: false, error: 'No such project' }; return fn(String(pid), ...rest); });
-  setupCustom({ ipcMain, P, projects, pub, approvals, onSaved: () => onProjectsChanged() });
+  setupCustom({ ipcMain, P, projects, pub, approvals, onSaved: () => onProjectsChanged(),
+    checks: {
+      plugins: (_p, c) => c.plugins.dirs.map((d) => pluginOf(d).error).find(Boolean) ?? null,
+      rules: (p, c) => (c.rules.source && !isUrl(c.rules.source) ? rulesFile(c.rules.source, p, workspace()).error ?? null : null),
+    },
+    more: (p, c) => ({ plugins: c.plugins.dirs.map((d) => pluginOf(d)), rules: rulesInfo(p, c.rules.source) }) });
   ipcMain.handle('studio-status', P((pid) => ({ ok: true, ...pipeline.status(pid) })));
   ipcMain.handle('studio-poll', P((pid) => pipeline.poll(pid)));
   ipcMain.handle('studio-on', P((pid, on) => {

@@ -71,11 +71,12 @@ function settingsFor({ node, script, dir, autonomy = 'auto' }) {
 // --add-dir takes several folders, so it comes first and the brief comes last, after an option that takes one value.
 //   isolated  the session reads the project's own Claude Code settings, not the person's user settings and plugins
 //             (what a run had before it was a session); Achilles comes from Test Lab's copy either way
-function testerArgs({ name, model, autonomy, settingsFile, pluginDir = null, addDirs = [], isolated = true, prompt }) {
+//   plugins   the team's own plugin folders, each with an option of its own after Achilles
+function testerArgs({ name, model, autonomy, settingsFile, pluginDir = null, plugins = [], addDirs = [], isolated = true, prompt }) {
   return ['--bg',
     ...(addDirs.length ? ['--add-dir', ...addDirs] : []), // each must be a folder Claude Code trusts, or it refuses the start
     ...(isolated ? ['--setting-sources', 'project,local'] : []), // unverified against real Claude Code together with --bg
-    ...(pluginDir ? ['--plugin-dir', pluginDir] : []), // unverified beside an Achilles the person installed themselves
+    ...(pluginDir ? ['--plugin-dir', pluginDir] : []), ...plugins.flatMap((d) => ['--plugin-dir', d]), // unverified beside an Achilles the person installed themselves
     '--model', model,
     '--permission-mode', permissionModeOf(autonomy),
     '--settings', settingsFile,
