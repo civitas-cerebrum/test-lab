@@ -238,10 +238,10 @@ module.exports = (win, app) => {
         await start('SHOP-104'); await until(async () => (await ticket('SHOP-104')).state === 'paused', 25000, 'the run stopped at its limit');
         await js(`openProjectTicket(${JSON.stringify(pid)}, 'SHOP-104')`); await until(`!!document.querySelector('#pin[data-pin=limit]')`, 8000, 'the limit card');
         const pin = await js(`document.getElementById('pin').innerText.replace(/\\s+/g, ' ')`); await shot('sessions-limit-ticket');
+        const row = await js(`document.querySelector('#studio .s-ticket[data-key="SHOP-104"]')?.innerText.replace(/\\s+/g, ' ')`); check(/reached its limit/.test(row) && !/safe point/.test(row), `the list says a run at its limit was paused: ${row}`);
         await js(`openSessionOf(${JSON.stringify(pid)}, 'SHOP-104')`); await until(`!!document.getElementById('ss-why')`, 8000, 'the reason on the session');
         const why = await js(`document.getElementById('ss-why').innerText.replace(/\\s+/g, ' ')`); await shot('sessions-limit-session');
         log('e stopped at the limit → ticket:', pin.slice(0, 150), '| session:', why.slice(0, 120));
-        const row = await js(`document.querySelector('#studio .s-ticket[data-key="SHOP-104"]')?.innerText.replace(/\\s+/g, ' ')`); check(/reached its limit/.test(row) && !/safe point/.test(row), `the list says a run at its limit was paused: ${row}`);
         check(/Reached its limit/.test(pin) && /Stopped at about \$\d+(\.\d+)? \(estimated\), over the \$5(\.00)? limit/.test(pin) && !/safe point/.test(pin), `the ticket does not say the limit and the amount: ${pin}`);
         check(/^Stopped at about \$\d+(\.\d+)? \(estimated\), over the \$5(\.00)? limit/.test(why), `the session does not say the limit and the amount: ${why}`);
         await js(`window.lab.studio.stop(${JSON.stringify(pid)}, 'SHOP-104')`); await wait(500);
@@ -314,7 +314,7 @@ module.exports = (win, app) => {
         await js(`window.lab.studio.run(${JSON.stringify(pid)}, 'SHOP-105', { again: true })`); await until(async () => (await ticket('SHOP-105')).state === 'running', 15000, 'the run with its code folder gone');
         const gone = await until(`/does not exist/.test(document.getElementById('not-given')?.innerText ?? '') && document.getElementById('not-given').innerText`, 8000, 'the missing folder named on the ticket').catch(() => '');
         log('h on the ticket →', without, '|', gone);
-        check(without.includes(other) && /Claude Code does not trust it/.test(without) && gone.includes(other) && /the folder does not exist\)\. Correct the code folder in the project's setup/.test(gone) && !fs.existsSync(other), `the ticket does not name the code folder its run goes without: "${without}" | "${gone}"`);
+        check(without.includes(other) && /Claude Code does not trust it/.test(without) && gone.includes(other) && /the folder does not exist\)\. Put the folder back at that path/.test(gone) && !fs.existsSync(other), `the ticket does not name the code folder its run goes without: "${without}" | "${gone}"`);
         await stopAll();
       }
       check(!R.opened.length, `something was opened outside the window: ${JSON.stringify(R.opened)}`);
