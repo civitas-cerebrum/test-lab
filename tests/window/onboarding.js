@@ -45,7 +45,7 @@ module.exports = (win, app) => {
       await click('#studio .run-first'); await click('#overlay [data-dlg=allow]'); await until(async () => (await tickets()).some(([k, s]) => k === 'SHOP-101' && ['running', 'needs-you'].includes(s)), 'the ticket whose Run test was pressed starts after Allow');
       const now = JSON.parse(settings()); const was = JSON.parse(before); const added = Object.keys(now.projects).filter((k) => !was.projects[k]); log('o1d Allow → recorded:', added.length, '| header:', await header());
       check(added.length === 1 && now.projects[added[0]].hasTrustDialogAccepted === true && !(await js(`!!document.querySelector('#runs-ask')`)) && !/OK/.test(await header()), 'not only that folder was recorded, or the ask stayed');
-      await until(`!coordProblem()`, 'the same OK counts for the coordinator', 20000); await until(`!!chat.health?.coordinator`, 'the coordinator starts after the one click', 25000);
+      await until(`!coordProblem()`, 'the same OK counts for the coordinator', 20000); await until(`!!chat.health?.coordinator && !chat.health.attached && chat.health.own?.status === 'ready'`, 'the coordinator starts after the one click', 25000);
       // 5 stopping Test Lab's own coordinator holds no run up, and the question says so
       js(`coordControl('stop')`); await until(`!!document.querySelector('#overlay .dialog')`, 'the question before a stop'); const stopQ = await text('#overlay .dialog'); log('o5 stop the coordinator:', stopQ); check(/Runs and auto pick-up go on/.test(stopQ) && !/picked up until/.test(stopQ), 'stopping the coordinator is said to stop the tests'); await click('#overlay [data-dlg=no]'); await wait(200);
       // 3 queued, with auto pick-up off
