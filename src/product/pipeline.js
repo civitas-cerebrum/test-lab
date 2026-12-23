@@ -474,6 +474,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const history = load(pid).tickets[key]?.history ?? [];
     const log = fs.createWriteStream(eventsFile(pid, runId), { flags: 'a' });
     const onEvent = (raw) => {
+      if (raw.kind === 'you') slot.ended = false; // it was told to go on: only its next good turn ends it
       const ev = maskDeep(mask, raw);
       log.write(`${JSON.stringify(ev)}\n`);
       if (ev.kind === 'status' && ev.sessionId) update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (r) r.sessionId = String(ev.sessionId).slice(0, 100); });

@@ -98,7 +98,7 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
     // an empty answer is how Jira says yes to a link or a move; one that breaks off or is no JSON (a proxy's page) says nothing
     try { const t = await res.text(); return t.trim() ? JSON.parse(t) : null; } catch { throw unreadable(); }
   }
-  // what is read to see whether a write arrived: an answer nobody can read is not "it is not there"
+  // what is read to decide on a write: an answer nobody can read is not "it is not there" and not "nothing forbids it"
   const sure = (x, ok) => { if (!ok(x)) throw new Error("Jira's answer could not be read"); return x; };
   const q = (o) => new URLSearchParams(o).toString();
   const shape = (i) => ({
@@ -145,7 +145,8 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       return all;
     },
     issue: async (key) => {
-      const i = await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'summary,status,issuetype,assignee,parent,updated,labels,description' })}`);
+      // without its status nobody can say that the team's never-touch rules allow a write
+      const i = sure(await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'summary,status,issuetype,assignee,parent,updated,labels,description' })}`), (r) => r?.key && r.fields?.status?.name);
       return { ...shape(i), id: i.id ?? null, description: clip(adfText(i.fields?.description).trim(), 20000) };
     },
     // The latest comments, oldest first, as plain text: read for the ticket assistant, never written from it.
