@@ -313,6 +313,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     reader: (o) => { const r = driver.reader(o); return { events: () => maskAll(r.events()), spent: () => r.spent(), turn: () => { const t = r.turn(); return t ? { ...t, why: maskAll(t.why) } : null; }, newTurn: () => r.newTurn() }; } };
   const live = new Map(); // project id -> the slot of its one run: { pid, key, runId, job, sessionId, sdir, outFile, reader, waiting, … }
   const talks = new Map(); // `${pid}:${sessionId}` -> the slot of a finished session reopened to talk to
+  const CLOSING = 'Test Lab was closing'; // said of what a team's command was still being asked about then: its answer sends nothing any more
   let closed = false; // Test Lab is closing: nothing is concluded any more; the next start finds the sessions again
   const file = (pid) => path.join(dir, pid, 'state.json');
   const load = (pid) => { try { const j = JSON.parse(fs.readFileSync(file(pid), 'utf8')); return { on: !!j.on, lastPoll: j.lastPoll ?? null, lastError: j.lastError ?? null, tickets: j.tickets ?? {} }; } catch { return { on: false, lastPoll: null, lastError: null, tickets: {} }; } };
@@ -443,10 +444,10 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     slot.serving = (async () => {
       slot.asked = known().map((x) => x.n);
       for (const { n, file } of pendingRequests(folder, slot.asked)) {
-        if (slot.done || slot.stopped) return;
+        if (slot.done || slot.stopped || closed) return;
         const q = known().length >= MAX_REQUESTS ? { ok: false, reason: `a run may ask ${MAX_REQUESTS} times` } : readRequest(file); if (q.wait) continue;
         slot.asked.push(n); const asked = q.ok ? slot.mask(what(q.r)) : `request ${n}`; note(n, { asked, state: 'working', at: now() });
-        const done = !q.ok ? q : await team.publisher.run(q.r, { allow: team.publishes(projects.get(pid)) ?? { push: [], pr: [] }, repo: project.repo, folder, mask: slot.mask, stopped: () => slot.done || !!slot.stopped, check: (text) => publicDoubt(projects.get(pid) ?? project, text),
+        const done = !q.ok ? q : await team.publisher.run(q.r, { allow: team.publishes(projects.get(pid)) ?? { push: [], pr: [] }, repo: project.repo, folder, mask: slot.mask, stopped: () => (closed ? CLOSING : slot.done || !!slot.stopped), check: (text) => publicDoubt(projects.get(pid) ?? project, text),
           gate: isGated(project) ? async (text) => { const g = await askGate(project, load(pid).tickets[key], { text: null, defects: [], attachments: [], move: null, pr: { url: null, text }, runId }, {}); return !g.ok ? { ok: false, reason: g.error } : g.gate.hold ? { ok: false, reason: `the team's check wants a person to look first: ${g.gate.hold}` } : { ok: true, text: g.draft.pr.text }; } : null });
         const reason = done.ok ? null : slot.mask(done.reason); const at = now();
         note(n, { state: done.ok ? 'done' : 'refused', at, ...(done.ok ? { text: done.text, url: done.url ?? null } : { reason }) });
@@ -820,8 +821,9 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   async function noProof(project, t, d, stage, from, to) {
     if (!team || !project.custom || to !== stage.onPass) return null;
     const no = await signoff(project, t.key, stage, to); if (no) return { kind: 'move', ok: false, to, retry: true, error: `not moved: ${no.why}` };
+    const shut = () => (closed ? { kind: 'move', ok: false, to, retry: true, error: `not moved: ${CLOSING}` } : null); if (closed) return shut();
     const run = draftRun(t, d); const r = await team.proof(project, { values: { key: t.key, type: t.type ?? '', from: from ?? '', to, run: run?.id ?? '', file: run ? path.join(runDir(project, run.id), 'verdict.json') : '' }, env: shellEnv(project), mask: masker(secretsOf(project)) });
-    return r && !r.ok ? { kind: 'move', ok: false, to, retry: true, error: r.error } : null;
+    return r && !r.ok ? { kind: 'move', ok: false, to, retry: true, error: r.error } : shut();
   }
   // first: the verdict it had given before it was asked for ids or continued; only ids are taken from what came after
   // cut: why the run did not come to its own end, in words; what it wrote then never goes out by itself
@@ -1220,12 +1222,15 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
         try { now_ = await jira.issue(key); } catch (err) { return { ok: false, error: `Could not re-read ${key}: ${err.message}` }; }
         const no = untouchable(pr, key, now_); if (no) return { ok: false, error: `Not sent: ${no}` };
         if (!['posted', 'rejected'].includes(load(pid).tickets[key]?.state)) return { ok: false, error: 'Not sent: the ticket was taken up again meanwhile' };
+        if (closed) return { ok: false, error: `Not sent: ${CLOSING}` };
       }
       let sent = 0; const outs = []; const known = failed.some(([w]) => ['comment', 'attachment', 'pr-comment'].includes(w.kind)) ? knownIn(project) : [];
       // each write is marked on disk before it goes ("unsure") and settled after, so a retry cut off half-way is looked up
       // in Jira the next time instead of sent again
       const put = (i, w) => update(pid, (st) => { const x = st.tickets[key]; if (x?.posted?.writes?.[i]?.kind === w.kind) { x.posted.writes[i] = w; x.error = failNote(x.posted.writes); } });
+      let shut = false; // closed while the proof was asked for: what is left waits for another retry
       for (const [w, i] of failed) {
+        if (shut) break;
         const gh = w.kind === 'pr-comment' ? githubFor() : null;
         if (w.kind === 'comment' ? !w.text : w.kind === 'attachment' ? !w.path : w.kind === 'move' ? ![stage.onPass, stage.onFail].includes(w.to) || pr.moves.never.includes(w.to) : w.kind === 'pr-comment' ? !gh || !d.pr?.text : w.kind === 'link' ? !w.type || !w.key : true) continue;
         const on = w.key ?? key; const { error: was, unsure, tried, auto, was: before, ...clean } = w; let out;
@@ -1238,7 +1243,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
             if (w.kind === 'comment') { go(); const c = await jira.comment(key, w.text); out = good({ url: c.url }); }
             else if (w.kind === 'attachment') { go(); await attachChecked(jira, project, on, w.path); out = good(); }
             else if (w.kind === 'link') { go(); await jira.link(w.type, w.key, key); out = good(); }
-            else if (w.kind === 'move') { const tr = (await jira.transitions(key)).find((x) => x.to === w.to); const no = tr ? await noProof(project, t, d, stage, now_.status, w.to) : null; if (no) out = { ...clean, error: no.error }; else if (tr) { go(); await jira.transition(key, tr.id); out = good(); } else out = { ...clean, error: `Jira offers no move to "${w.to}" from where the ticket is` }; }
+            else if (w.kind === 'move') { const tr = (await jira.transitions(key)).find((x) => x.to === w.to); const no = tr ? await noProof(project, t, d, stage, now_.status, w.to) : null; if (no) { out = { ...clean, error: no.error }; shut = closed; } else if (tr) { go(); await jira.transition(key, tr.id); out = good(); } else out = { ...clean, error: `Jira offers no move to "${w.to}" from where the ticket is` }; }
             else { put(i, { ...clean, retry: false, unsure: true, tried: now(), error: `Test Lab was closed before GitHub had answered. ${PR_MAYBE}` }); const c = await gh.comment(d.pr.url, d.pr.text); out = good({ url: c.url }); }
           }
         } catch (err) { out = { ...clean, error: saidError(err, w.kind === 'pr-comment' ? PR_MAYBE : MAYBE), ...(err.unsure ? (w.kind === 'pr-comment' ? { retry: false, unsure: true } : { unsure: true, tried: err.tried ?? now(), ...(err.tried && before ? { was: before } : {}) }) : {}) }; }
@@ -1333,7 +1338,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   // whatever has not gone). Otherwise the person approved exactly this draft and all of it goes.
   async function post(pid, key, approvedSha, { auto = false, only = null } = {}) {
     const project = projects.get(pid);
-    if (gating.has(`${pid}:${key}`)) await gating.get(`${pid}:${key}`); // the team's check may still change what would be sent
+    if (gating.has(`${pid}:${key}`)) { await gating.get(`${pid}:${key}`); if (closed) return { ok: false, error: `Not posted: ${CLOSING}` }; } // the team's check may still change what would be sent
     const t = load(pid).tickets[key];
     if (!project || !t?.draft) return { ok: false, error: 'There is no draft to post' };
     if (t.state !== 'awaiting-approval') return { ok: false, error: 'This draft is not waiting for approval' };
@@ -1363,7 +1368,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     try { now_ = await jira.issue(key); } catch (err) { return giveBack(`Could not re-read ${key}: ${err.message}`); }
     { const no = untouchable(pr, key, now_); if (no) return giveBack(`Not posted: ${no}`); }
     // who may sign off is asked again: someone else may have become the tester since the draft was read
-    if (d.move && team && project.custom && goes('move')) { const no = await signoff(project, key, stage, d.move); if (no && !no.unsure) { update(pid, (st) => bar(st.tickets[key].draft, no.why)); return giveBack(`Not posted yet: ${key} would no longer be moved, because ${no.why}. Read the draft again, then post it.`); } }
+    if (d.move && team && project.custom && goes('move')) { const no = await signoff(project, key, stage, d.move); if (no && !no.unsure) { update(pid, (st) => bar(st.tickets[key].draft, no.why)); return giveBack(`Not posted yet: ${key} would no longer be moved, because ${no.why}. Read the draft again, then post it.`); } if (closed) return giveBack(`Not posted: ${CLOSING}`); }
     // The team's check, once more for whatever has no yes yet: everything is asked about before the first thing is sent.
     // What it changes now was not read by anyone, so the draft waits again instead of going out.
     if (isGated(project)) {
@@ -1377,6 +1382,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       // the check took its time: the ticket is read again, and what goes is looked through for secrets as it is now
       try { now_ = await jira.issue(key); } catch (err) { return giveBack(`Could not re-read ${key}: ${err.message}`); }
       const no = untouchable(pr, key, now_); if (no) return giveBack(`Not posted: ${no}`);
+      if (closed) return giveBack(`Not posted: ${CLOSING}`);
       if (auto) markSecrets(project, d); else { const error = unseen(pid, key, project, d); if (error) return giveBack(error); }
     }
     // one write that an earlier try may have done already is looked for first: found, it counts as sent
@@ -1413,13 +1419,13 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       try { await once({ ...w, others: [...triedFiles([...(d.done ?? []), ...writes, ...(Date.now() - Date.parse(t.posted?.at) < 3600e3 ? t.posted.writes ?? [] : [])], key, key), ...Object.keys(d.tried?.files ?? {})] }, d.tried?.files?.[a.path], () => attachChecked(jira, project, key, a.path)); writes.push({ ...w, ok: true, ...mark(d.text != null ? 'evidence' : 'bugEvidence') }); } catch (err) { writes.push({ ...w, ok: false, retry: true, ...(err.unsure ? { unsure: true, tried: err.tried ?? now() } : {}), error: saidError(err) }); }
       doing(null);
     }
-    let moved = null;
+    let moved = null; let shut = false; // closed while the proof was asked for: what is left stays here
     if (d.move && goes('move')) {
       if (![stage.onPass, stage.onFail].includes(d.move) || pr.moves.never.includes(d.move)) writes.push({ kind: 'move', ok: false, to: d.move, retry: false, error: 'not a move this stage may make' });
       else {
         try {
           const there = d.tried?.move && now_.status === d.move; const tr = there ? null : (await jira.transitions(key)).find((x) => x.to === d.move);
-          const no = tr && goes('move') ? await noProof(project, t, d, stage, now_.status, d.move) : null; // the last thing before the move
+          const no = tr && goes('move') ? await noProof(project, t, d, stage, now_.status, d.move) : null; shut = !!no && closed; // the last thing before the move
           if (no) writes.push(no); else if (tr) { if (goes('move')) { doing({ kind: 'move', to: d.move }); await jira.transition(key, tr.id); moved = d.move; } } else if (there) moved = d.move;
           else writes.push({ kind: 'move', ok: false, to: d.move, retry: true, error: `Jira offers no move to "${d.move}" from where the ticket is` });
           if (moved) writes.push({ kind: 'move', ok: true, to: d.move, ...mark('move') });
@@ -1427,7 +1433,8 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       }
       doing(null);
     }
-    if (d.pr && goes('pr')) {
+    if (d.pr && shut) { if (!auto) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: true, error: CLOSING }); }
+    else if (d.pr && goes('pr')) {
       const gh = githubFor();
       if (!gh) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: false, error: 'No GitHub token is saved' });
       else { doing({ kind: 'pr-comment' }); try { const c = await gh.comment(d.pr.url, d.pr.text); writes.push({ kind: 'pr-comment', ok: true, url: c.url, ...mark('pr') }); } catch (err) { writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: !err.unsure, ...(err.unsure ? { unsure: true } : {}), error: saidError(err, PR_MAYBE) }); } }

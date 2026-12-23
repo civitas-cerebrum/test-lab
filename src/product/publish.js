@@ -57,7 +57,7 @@ function createPublisher({ bins = { git: ['git'], gh: ['gh'] }, timeoutSec = 120
       const head = await start(bins.git, [...quiet, 'ls-remote', '--symref', all[0], 'HEAD'], own, mask); const main = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(head.stdout)?.[1];
       if (!head.ran || head.code !== 0 || !main) return no(`the main branch of ${entry.repo} could not be read, so nothing is pushed (${words(head)})`);
       if (main.toLowerCase() === r.branch.toLowerCase()) return no(`${r.branch} is the main branch of ${entry.repo}; runs never push there`);
-      if (stopped()) return no('the run was stopped');
+      { const why = stopped(); if (why) return no(why === true ? 'the run was stopped' : why); }
       const out = await start(bins.git, [...quiet, 'push', '--porcelain', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', all[0], `${commit}:refs/heads/${r.branch}`], own, mask, { GIT_ALTERNATE_OBJECT_DIRECTORIES: store });
       if (!out.ran || out.code !== 0) return no(`git did not push: ${words(out)}`);
       return { ok: true, text: `pushed ${r.branch} to ${r.remote}`, repo: entry.repo, commit, url: `https://${repoOf(entry.repo)}/tree/${r.branch}` };
@@ -74,7 +74,7 @@ function createPublisher({ bins = { git: ['git'], gh: ['gh'] }, timeoutSec = 120
     // looked through for secrets and local paths before the team's check and, when that changed it, once more
     const why = check(`${title}\n${body}`); if (why) return no(why);
     if (gate) { const g = await gate(body); if (!g.ok) return no(g.reason); const again = g.text !== body ? check(`${title}\n${g.text}`) : null; if (again) return no(`as the team's check wrote it: ${again}`); body = g.text; }
-    if (stopped()) return no('the run was stopped');
+    { const why = stopped(); if (why) return no(why === true ? 'the run was stopped' : why); }
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-pr-'));
     try {
       fs.writeFileSync(path.join(tmp, 'body.md'), `${body}\n`);
