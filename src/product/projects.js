@@ -89,6 +89,10 @@ function cleanPractices(x = {}) {
   };
 }
 
+// A Jira site and an e-mail as a person pastes them: the host of a whole link, without the spaces around it
+const siteOf = (x) => String(x ?? '').trim().slice(0, 2000).replace(/^https?:\/\//i, '').replace(/[/?#].*$/, '').trim().toLowerCase().slice(0, 200);
+const emailOf = (x) => String(x ?? '').trim().slice(0, 200);
+
 // permissions come only from the store below (what the person set), never from the project that is handed in
 function clean(p, old = {}, permissions = null) {
   const wf = p.workflow ?? {};
@@ -97,7 +101,7 @@ function clean(p, old = {}, permissions = null) {
     createdAt: old.createdAt ?? new Date().toISOString(),
     name: str(p.name, 80) || str(p.jira?.projectKey, 20) || 'Project',
     repo: str(p.repo, 1000),
-    jira: { site: str(p.jira?.site, 200).replace(/^https?:\/\//, '').replace(/\/.*$/, ''), email: str(p.jira?.email, 200), projectKey: str(p.jira?.projectKey, 30).toUpperCase() },
+    jira: { site: siteOf(p.jira?.site), email: emailOf(p.jira?.email), projectKey: str(p.jira?.projectKey, 30).toUpperCase() },
     workflow: {
       trigger: list(wf.trigger, 10).map((s) => str(s, 80)).filter(Boolean),
       types: list(wf.types, 20).map((s) => str(s, 80)).filter(Boolean),
@@ -315,8 +319,17 @@ function generatedJql(p) {
   return `${parts.join(' AND ')} ORDER BY updated ASC`;
 }
 
-// The vault name of a Jira token for one site and e-mail.
-const tokenName = (site, email) => `jira:${String(site).toLowerCase()}:${String(email).toLowerCase()}`.replace(/[^a-z0-9:_.-]/g, '_').slice(0, 120);
+// The vault name of a Jira token for one site and e-mail, however the two were typed.
+const vaultText = (s) => s.toLowerCase().replace(/[^a-z0-9:_.-]/g, '_');
+const tokenName = (site, email) => vaultText(`jira:${siteOf(site)}:${emailOf(email)}`).slice(0, 120);
+// An earlier Test Lab stored the token under the text as it was typed (a whole link, a space around the e-mail), where
+// its project never found it. That name among the stored ones, or null. A name is cut at 120 characters: a long link may
+// have pushed the e-mail out, then the same Jira site is enough (Jira checks the two together).
+function strayToken(names, site, email) {
+  const re = (s) => vaultText(s).replace(/[.\\]/g, '\\$&'); const host = `^jira:_*(?:https?:__)?${re(siteOf(site))}`;
+  const whole = new RegExp(`${host}(?:_.*)?:_*${re(emailOf(email))}_*$`); const cut = new RegExp(`${host}_`);
+  return names.find((n) => n !== tokenName(site, email) && whole.test(n)) ?? names.find((n) => n.length === 120 && cut.test(n)) ?? null;
+}
 
 const triggerJql = (p) => p.workflow.jql || generatedJql(p);
 
@@ -348,4 +361,4 @@ function stageJql(p, st) {
 // what the lanes, hints and messages call the project's test environment
 const testEnvName = (p) => String(p?.testEnv ?? '').trim() || p?.environments?.find((e) => e?.name)?.name || 'test env';
 
-module.exports = { asTickets, testEnvName, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, allStages, stageJql, cleanPractices, PURPOSES, ACTIONS, cleanPermissions, changePermissions, mayAlone, permissionText };
+module.exports = { asTickets, testEnvName, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, strayToken, siteOf, emailOf, allStages, stageJql, cleanPractices, PURPOSES, ACTIONS, cleanPermissions, changePermissions, mayAlone, permissionText };

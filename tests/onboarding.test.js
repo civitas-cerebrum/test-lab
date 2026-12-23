@@ -31,6 +31,15 @@ const T = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-
   const status = (p = pid) => call['studio-status'](p); const ticket = async (key, p = pid) => (await status(p)).tickets.find((t) => t.key === key);
   const bgs = () => kit.starts().length; const answer = () => kit.answer(A.product.pipeline, pid);
 
+  { // 0 a whole Jira link, or a space around the e-mail, at Connect: the project finds its token all the same
+    const link = 'https://X.atlassian.net/jira/projects?selected=1'; const B = open(path.join(T, 'data-link')); const c = await B.call['studio-jira-connect']({ site: ` ${link}`, email: ' qa@example.test ', token: 'stub-token' }); assert(c.ok, JSON.stringify(c)); assert.deepEqual([c.site, c.email], ['x.atlassian.net', 'qa@example.test'], 'the window goes on with the cleaned address');
+    const m = await B.call['studio-save-project']({ project: base(checkout('shop-link'), { jira: { site: link, email: ' qa@example.test ', projectKey: 'SHOP' } }) }); assert(m.ok, JSON.stringify(m)); assert.equal(m.project.jiraTokenSet, true, 'the project says it has no token'); assert((await B.call['studio-poll'](m.project.id)).ok); const D = await B.call['studio-jira-discover']({ site: link, email: 'qa@example.test ', projectKey: 'SHOP' }); assert(D.ok, JSON.stringify(D)); B.product.pipeline.close();
+    // one saved this way by an earlier Test Lab finds its token at the next start; somebody else's, or another site's, is left alone
+    const f = path.join(T, 'data-link', 'vault.json'); const good = 'jira:x.atlassian.net:qa_example.test'; const cases = [['jira:https:__x.atlassian.net_jira_projects:qa_example.test', true], ['jira:x.atlassian.net:_qa_example.test_', true], [`jira:https:__x.atlassian.net_jira_software_c_projects_shop_boards_12_backlog_${'x'.repeat(80)}`.slice(0, 120), true], ['jira:https:__y.atlassian.net_x.atlassian.net:qa_example.test', false], ['jira:https:__x.atlassian.net.evil.test_:qa_example.test', false], ['jira:https:__x.atlassian.net_jira:other_example.test', false]];
+    const one = JSON.parse(fs.readFileSync(f, 'utf8')); const token = one[good]; assert(token, Object.keys(one).join());
+    for (const [name, found] of cases) { const v = { ...one, [name]: token }; delete v[good]; fs.writeFileSync(f, JSON.stringify(v)); const C = open(path.join(T, 'data-link')); assert.equal((await C.call['studio-state']()).projects[0].jiraTokenSet, found, name); assert.equal(good in JSON.parse(fs.readFileSync(f, 'utf8')), found, name); C.product.pipeline.close(); }
+    console.log('0 a pasted Jira link and a space around the e-mail: cleaned once at Connect; a token stored under the raw text is found again');
+  }
   { // 1 a folder Claude Code was not told about: nothing starts, nothing fails, the queue waits with the reason
     assert((await call['studio-poll'](pid)).ok); let st = await status();
     assert.deepEqual(st.trust?.folders.map((f) => [f.dir, f.record, f.home, f.own]), [[repo, repo, false, true]], 'the project does not say that its runs need the OK');

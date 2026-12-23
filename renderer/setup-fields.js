@@ -121,7 +121,7 @@ async function connectJira(b) {
   const r = await S().jiraConnect({ site: j.site, email: j.email, token: j.token }); if (studio.builder !== b) return;
   j.busy = false;
   if (!r.ok) { j.me = null; return miss('jira.token', r.error === 'Enter the API token.' ? 'Paste your API token. The link below the box makes one.' : r.error); }
-  Object.assign(j, { me: r.me, projects: r.projects, recent: r.recent ?? [], fromPipeline: !!r.fromPipeline, token: '' });
+  Object.assign(j, { site: r.site ?? j.site, email: r.email ?? j.email, me: r.me, projects: r.projects, recent: r.recent ?? [], fromPipeline: !!r.fromPipeline, token: '' });
   if (!r.projects.some((p) => p.key === b.projectKey)) b.projectKey = r.projects.length === 1 ? r.projects[0].key : '';
   renderStudio(); (document.querySelector('#studio [data-project-find]') ?? document.querySelector('#studio [data-b="projectKey"]'))?.focus();
 }
