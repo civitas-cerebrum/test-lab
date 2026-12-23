@@ -37,8 +37,8 @@ function carryYes(gate, { key, type }, before, after) { const sum = (text) => su
 const holdsOf = (gate) => [...new Set(Object.values(gate?.passed ?? {}).map((y) => y.hold).filter(Boolean))];
 
 // open: the team's rules in the project file are not the ones the person confirmed
-const openText = (open) => `your team's rules and tools ${open.why === 'removed' ? 'were taken out of the project file outside Test Lab' : open.why === 'changed' ? 'were changed outside Test Lab' : 'were not confirmed in this Test Lab yet'}. Look at them and confirm them in Settings → Project → Your team's rules and tools`;
-const unconfirmed = (cmd, what) => cmd.open ? openText(cmd.open) : `${what} ${cmd.changed ? 'is not the command you confirmed' : cmd.unsealed ? 'needs your yes once more (it was given before Test Lab kept it safe, or written by another program)' : 'is not confirmed yet'}. Look at it and confirm it in Settings → Project → Your team's rules and tools`;
+const openText = (open) => `this project's plugins and checks ${open.why === 'removed' ? 'were taken out of the project file outside Test Lab' : open.why === 'changed' ? 'were changed outside Test Lab' : 'were not confirmed in this Test Lab yet'}. Look at them and confirm them in Settings → Project → Advanced: plugins and checks`;
+const unconfirmed = (cmd, what) => cmd.open ? openText(cmd.open) : `${what} ${cmd.changed ? 'is not the command you confirmed' : cmd.unsealed ? 'needs your yes once more (it was given before Test Lab kept it safe, or written by another program)' : 'is not confirmed yet'}. Look at it and confirm it in Settings → Project → Advanced: plugins and checks`;
 
 // A file the check named to go out instead: only from the run's folder or from beside the file it was given, whatever it
 // links to, and small enough. { file } or { error }

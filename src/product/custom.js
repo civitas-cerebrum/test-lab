@@ -1,4 +1,4 @@
-// "Your team's rules and tools": what a team adds to a project without changing Test Lab. One optional key in the
+// "Advanced: plugins and checks": what a team adds to a project without changing Test Lab. One optional key in the
 // project file, `custom`; a project that uses none of it has no such key and behaves as if this file did not exist.
 // Here: the shape, what is refused (each with a sentence), and the pure rules (quiet hours, what a brief says).
 // The file is checked again every time it is used, not only when it is saved: it can be edited outside Test Lab.

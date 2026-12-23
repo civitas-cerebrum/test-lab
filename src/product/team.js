@@ -47,7 +47,7 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
     const c = customOf(project); if (!c) return { ok: true };
     const q = quiet(project); if (q) return { ok: false, error: `No run starts now: ${q.text} (Settings → Project).`, later: { until: q.until, reason: q.text } };
     // the file may have been edited outside Test Lab since it was checked
-    const bad = customProblems(c); if (bad.length) return { ok: false, error: `Settings → Project → Your team's rules and tools: ${bad[0].text}` };
+    const bad = customProblems(c); if (bad.length) return { ok: false, error: `Settings → Project → Advanced: plugins and checks: ${bad[0].text}` };
     // (a continued session keeps the plugins it was started with: Claude Code takes no new ones then)
     const plugins = [];
     if (!resume) for (const d of c.plugins.dirs) { const p = pluginOf(d); if (p.error) return { ok: false, error: `${p.error}. Correct it in Settings → Project.` }; plugins.push({ dir: d, name: p.name }); }
@@ -63,7 +63,7 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   // ticket waiting; anything else is a no, with what it printed.
   async function admission({ project, key, issue, env, mask }) {
     const cmd = approvals?.state(project, 'admission'); if (!cmd) return null;
-    if (!cmd.confirmed) return { ok: false, error: `The check before a run ${cmd.changed ? 'is not the command you confirmed' : cmd.unsealed ? 'needs your yes once more' : 'is not confirmed yet'}, so no run starts in ${project.name}. Look at it and confirm it in Settings → Project → Your team's rules and tools.` };
+    if (!cmd.confirmed) return { ok: false, error: `The check before a run ${cmd.changed ? 'is not the command you confirmed' : cmd.unsealed ? 'needs your yes once more' : 'is not confirmed yet'}, so no run starts in ${project.name}. Look at it and confirm it in Settings → Project → Advanced: plugins and checks.` };
     const r = await runCommand({ ...cmd, alive, values: { key, type: issue.type ?? '', from: issue.status ?? '' }, env, mask, fields: { ok: 'flag', problems: 'texts', defer: 'seconds', reason: 'text' } });
     if (!r.ran) return { ok: false, error: `The check before a run did not give an answer: ${r.error}.${r.lines.length ? ` It printed: ${r.lines.join(' / ')}` : ''}` };
     const j = r.said; const wait = Number(j?.defer);

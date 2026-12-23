@@ -1,4 +1,4 @@
-// The calls behind Settings → Project → "Your team's rules and tools". One part is saved at a time, checked here in the
+// The calls behind Settings → Project → "Advanced: plugins and checks". One part is saved at a time, checked here in the
 // main process; the window only shows what is refused and why. A command is confirmed by its fingerprint: the window
 // can say yes to what is stored and was shown, never to something of its own.
 const fs = require('node:fs');

@@ -1,4 +1,4 @@
-/* Settings → Project → "Your team's rules and tools": what a team adds to a project. Every choice is saved as it
+/* Settings → Project → "Advanced: plugins and checks": what a team adds to a project. Every choice is saved as it
    changes; what is not complete stays in this window and says why (the reason comes from the main process, which does
    the checking). A command is shown exactly as it would be started, and runs only after a yes. */
 'use strict';
@@ -41,7 +41,7 @@ function customUnsaved(p) {
 
 const DAY_SHORT = [['mon', 'Mon'], ['tue', 'Tue'], ['wed', 'Wed'], ['thu', 'Thu'], ['fri', 'Fri'], ['sat', 'Sat'], ['sun', 'Sun']];
 function customHtml(p) {
-  const x = cust(p); if (!x.info) return `<h4 id="sheet-custom">Your team's rules and tools</h4><p class="dim">Reading them…</p>`;
+  const x = cust(p); if (!x.info) return `<h4 id="sheet-custom">Advanced: plugins and checks</h4><p class="dim">Reading them…</p>`;
   const { c, info } = x; const e = (v) => esc(v ?? '');
   // as it stands on the page: the browser tells of a fold only a moment after the click, and a redraw may come in between
   const now = document.querySelector('#sheet [data-custom-fold]'); if (now?.dataset.customFold === p.id) x.open = now.open;
@@ -67,7 +67,7 @@ function customHtml(p) {
   const on = ['plugins', 'rules', 'gate', 'moveProof', 'admission.command', 'admission.blackouts', 'admission.never', 'budgets', 'publish', 'allow', 'achilles', 'report', 'signoff'].filter((part) => JSON.stringify(cAt(info.custom, part)) !== JSON.stringify(cAt(info.plain, part)));
   const o = info.open; const OPEN = { before: "These rules are not confirmed yet. Test Lab now keeps what you confirm safe from other programs, and these were there before, or another program wrote them.", changed: 'Something other than Test Lab changed these rules.', removed: 'Something other than Test Lab took your rules out of the project file.' };
   const ask = !o ? '' : `<div class="g warn s-why" style="width:auto" role="status" data-rules-open="${o.why}"><b>No run starts and nothing is posted in this project until you have looked.</b> ${OPEN[o.why]}</div><span class="frow2"><button type="button" class="btn primary" data-sheet="custom-look">${o.why === 'removed' ? 'look at what is gone' : 'look at them and confirm'}</button></span>${x.why.open ? `<div class="g warn s-why" style="width:auto">${e(x.why.open)}</div>` : ''}`;
-  return `<h4 id="sheet-custom">Your team's rules and tools</h4>${ask}
+  return `<h4 id="sheet-custom">Advanced: plugins and checks</h4>${ask}
     <details class="c-all" data-custom-fold="${e(p.id)}"${x.open ? ' open' : ''}><summary>${on.length ? `In use: ${on.map((k) => e(CUST_NAME[k].replace(/^The |^What /, '').replace(/^./, (l) => l.toUpperCase()))).join(', ')}` : 'None in use. Everything here is optional'}</summary>
     ${row('Plugins for runs', 'plugins', `${lines('plugins.dirs', '/full/path/to/a/plugin/folder', 'Plugin folders, one on each line')}
       ${faint('One folder on each line. Every run loads these Claude Code plugins beside Achilles.')}${safe('What is in a plugin can steer the run.')}${info.plugins.some((y) => y.error || y.name) ? `<div class="${info.plugins.some((y) => y.error) ? 'g warn s-why' : 'dim'}" style="width:auto">${info.plugins.map((y) => e(y.error ?? y.name)).join(', ')}</div>` : ''}
