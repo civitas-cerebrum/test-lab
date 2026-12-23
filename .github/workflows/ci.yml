@@ -23,6 +23,8 @@ jobs:
           node-version: '24'
       - name: Install
         run: npm ci
+      - name: Dev hook tests (release guard)
+        run: npm run test:hooks
       - name: Product tests
         run: npm test
       - name: Window tests

@@ -328,6 +328,8 @@ Window checks never start a real coordinator. With `TEST_LAB_HARNESS` set, Test 
 
 The website lives in [`site/`](site/) and is published to GitHub Pages by [`.github/workflows/pages.yml`](.github/workflows/pages.yml) on every push to `main` that changes it.
 
+With Claude Code, a contributor-only hook (`.claude/hooks/release-guard.mjs`) asks before anything is released. It only loads when Claude Code is started in the repository's root folder, not in a subfolder.
+
 ## License
 
 Not decided yet: `package.json` marks the package `UNLICENSED`. Test Lab is powered by Claude and built on the Claude Agent SDK and [Achilles](https://github.com/civitas-cerebrum/achilles). Third-party licences: [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) (`node scripts/notices.js` regenerates it).
