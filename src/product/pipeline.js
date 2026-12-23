@@ -9,7 +9,7 @@ const crypto = require('node:crypto');
 const { NEED_DELAY_MS } = require('../notify');
 const { tokenName, allStages, stageJql, mayAlone, permissionText, ACTIONS } = require('./projects');
 const { adfText, markdownToAdf } = require('./jira');
-const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, duplicateDoubt, recordOf, tellsOf } = require('./doubts');
+const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, saysOtherwise, duplicateDoubt, recordOf, tellsOf } = require('./doubts');
 const { secretsIn, secretsInFile, envSecrets, hideSecrets, IN_TIME } = require('./secrets');
 const { plainSteps } = require('../../renderer/activity.js');
 const { buildOf } = require('../../renderer/build-text.js');
@@ -222,6 +222,7 @@ function holdOf(project, t) {
   if (d.warnings?.length) return ACTIONS.some(may) ? [...out, 'The checks flagged this draft, so it waits for you although Test Lab may send some of it on its own.'] : out;
   if (d.pull?.hold && ACTIONS.some(may)) out.push(`This draft waits for you: ${d.pull.hold}`);
   if (may('defects')) for (const x of d.defects ?? []) if (x.hold && !x.secret) out.push(`"${x.summary}" waits for you: ${x.hold}`);
+  if (d.doubts?.verdict?.length && ((d.text != null && may('comment')) || (d.move && may('move')) || (d.pr && may('pr')))) out.push(`${d.doubts.verdict.join(' ')} So ${d.move ? 'the texts and the move wait' : 'it waits'} for you.`);
   for (const [part, name] of [['comment', 'comment'], ['pr', 'pull-request comment']]) if (d.doubts?.[part]?.length && (part === 'pr' ? d.pr : d.text != null) && may(part)) out.push(`The ${name} waits for you: ${d.doubts[part].join('; ')}.`);
   if (d.text != null && may('comment') && bugs) out.push(`The comment waits for your decision on ${plural(bugs, 'bug')}: it names their keys.`);
   if (d.move && may('move') && (d.text != null || bugs)) out.push(`The move waits for the ${d.text != null ? 'comment' : plural(bugs, 'bug')}.`);
@@ -277,6 +278,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const until = Date.now() + IN_TIME; for (const x of d.defects ?? []) markBug(x, known, until);
     d.secrets = [looksSecret('The comment', secretsIn(d.text, known, { until })), looksSecret('The pull-request comment', secretsIn(d.pr?.text, known, { until })), ...(d.attachments ?? []).map((a) => fileSecret(a, known, until)), d.text != null || d.pr || d.attachments?.length ? unreadEnv(known) : null].filter(Boolean);
   }
+  const against = (d, known) => [['comment', saysOtherwise(d.text, d.verdict, { lead: !!verdictLineOf(d.text) })], ['pull-request comment', saysOtherwise(d.pr?.text, d.verdict)]].filter(([, x]) => x).map(([name, x]) => `The verdict is ${d.verdict}, but the ${name} says "${hideSecrets(clip(x, 200), known)}".`);
   // the lines that say why a draft waits, without a secret that stands in a bug's title or a file's name
   const saidOf = (d) => [...(d.secrets ?? []), ...(d.defects ?? []).filter((x) => x.secret).map((x) => `"${x.summary}": ${x.hold}`)]; // what the draft says about secrets
   // known: asked for only when there is something to cover, since it reads the project's env files
@@ -423,6 +425,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const unsure = defects.length ? [] : bugs.filter((b) => b.hold).map((b) => `it reports "${b.title}". ${b.hold.replace(/\.$/, '')}`);
       if (v.verdict === 'fail' && !bugs.length && stage.purpose !== 'confirm') unsure.push('it reports a failure, but the run lists no bug');
       t.draft.doubts = { comment: [...unsure, textDoubt(text, attachments, refused)].filter(Boolean).map((x) => hideSecrets(x, known)), pr: [...unsure, textDoubt(prDraft?.text, attachments, refused), prDraft && LOCAL_PATH.test(prDraft.text) ? 'it has a local file path, which nobody else can open' : null, prDraft && !pr.comments.disclose && TOOL.test(prDraft.text) ? 'it mentions a tool or AI; the team did not ask for that' : null].filter(Boolean).map((x) => hideSecrets(x, known)) };
+      // a text that says another verdict than the run's: which one is right is for a person, so only confirmed bugs go
+      const other = against(t.draft, known); if (other.length) t.draft.doubts.verdict = other;
       markSecrets(project, t.draft, known); t.draft.sha = draftSha(t.draft);
       t.draft.due = true; // not looked at yet for what may go by itself: still there at the next start, Test Lab was closed first
       t.state = 'awaiting-approval'; t.error = null;
@@ -763,7 +767,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const open = (d.defects ?? []).filter((x) => !sent.some((w) => w.kind === 'defect' && w.title === x.summary && w.ok));
     const refused = open.some((x) => sent.some((w) => w.kind === 'defect' && w.title === x.summary));
     const bugs = open.filter((x) => mine(x) && !sent.some((w) => w.kind === 'defect' && w.title === x.summary));
-    const out = bugs.length ? ['defects'] : []; if (d.pull?.hold) return []; if (only) return out; if (d.changed?.length) return []; if (d.secrets?.length) return out;
+    const out = bugs.length ? ['defects'] : []; if (d.pull?.hold) return []; if (only) return out; if (d.changed?.length) return []; if (d.secrets?.length || d.doubts?.verdict?.length) return out;
     const may = (a) => mayAlone(p, a, d.at); const free = !refused && open.length === bugs.length && !(d.defects ?? []).some((x) => x.hold); if (!free) return out;
     const comment = d.text != null && !did('comment'); const tried = sent.some((w) => w.kind === 'comment');
     if (comment && !tried && may('comment') && !d.doubts?.comment?.length) out.push('comment');
@@ -989,6 +993,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       if (fn(t.draft) === false) return;
       delete t.draft.due; // the person has it in hand: it goes when they post it
       t.draft.warnings = t.draft.text ? commentWarnings(t.draft.text, project.practices, t.draft.verdict) : [];
+      if (t.draft.doubts?.verdict) t.draft.doubts.verdict = against(t.draft, knownIn(project)); // the line quotes the text as it is now
       markSecrets(project, t.draft); t.draft.sha = draftSha(t.draft); out = t.draft.sha;
     });
     return out ? { ok: true, sha: out } : { ok: false, error: 'This draft is not waiting for approval' };
