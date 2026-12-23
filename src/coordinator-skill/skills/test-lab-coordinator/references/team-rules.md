@@ -5,7 +5,7 @@ A project may have `rules` in `sessions.json`. If it has none, do not bring this
 They bind your own work on that project too: its rules file, the quiet hours, what must never be used, and the checks.
 
 **"Why isn't it starting?"** Besides the usual reasons:
-- `notConfirmed` is there: the rules are new, or something other than Test Lab changed them or took them out. Nothing starts and nothing is posted in that project until the owner opens Settings → **Project** → **Your team's rules and tools**, looks at them and confirms. Say what the text says. Never confirm or repair them yourself.
+- `notConfirmed` is there: the rules are new, or something other than Test Lab changed them or took them out. Nothing starts and nothing is posted in that project until the owner opens Settings → **Project** → **Advanced: plugins and checks**, looks at them and confirms. Say what the text says. Never confirm or repair them yourself.
 - `quietNow` has a text: it is a quiet hour. No run starts, also not with **Run test**. A run that is going carries on.
 - The ticket has `waits` (`until`, `reason`): the team's check said "later", or something it needs is missing, such as the rules file or a yes for a command. Test Lab tries again by itself, except where another session picks up the project's tickets. Tell the owner when and why, and do not ask for the run again.
 - The ticket didn't finish and `error` says that the check before a run said no. The owner solves the reason first.

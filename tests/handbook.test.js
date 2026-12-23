@@ -132,16 +132,16 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
   }));
   await check('a button or line named for a state is on the ticket page in that state', () => {
     assert.deepEqual(wordsWith('Retry posting'), ['posted', 'not posted']); assert.deepEqual(wordsWith('Already done'), ['ready to post']); assert(wordsWith('Posted').includes('posted') && !wordsWith('Posted').includes('ready to post'), wordsWith('Posted').join(', '));
-    assert.deepEqual([wordsWith('Resume'), wordsWith("Don't post"), wordsWith('Continue where it stopped'), wordsWith('Reopen draft'), wordsWith('Add to queue')], [['paused'], ['ready to post'], ["didn't finish"], ['not posted'], ['removed from queue']]);
+    assert.deepEqual([wordsWith('Resume'), wordsWith("Don't post"), wordsWith('Continue'), wordsWith('Reopen draft'), wordsWith('Add to queue')], [['paused'], ['ready to post'], ["didn't finish"], ['not posted'], ['removed from queue']]);
     assert.deepEqual(misplaced(all), []); for (const label of BOUND) assert(all.includes(`**${label}**`), `no longer named: ${label}`);
     // what the handbook said before, and other ways to say it wrong
-    for (const x of ['**Retry posting** on the ticket sends only what was refused.', 'Send to: the ticket, where the line **Posted** opens to every write.', 'On one that is ready to post, open **Posted**.', 'It is posted: look for **Already done**.', 'The ticket is ready to post again: **Retry posting**.', 'When it is paused, press **Continue where it stopped**.']) assert.equal(misplaced(x).length, 1, `the check would accept: ${x}`);
+    for (const x of ['**Retry posting** on the ticket sends only what was refused.', 'Send to: the ticket, where the line **Posted** opens to every write.', 'On one that is ready to post, open **Posted**.', 'It is posted: look for **Already done**.', 'The ticket is ready to post again: **Retry posting**.', 'When it is paused, press **Continue**.']) assert.equal(misplaced(x).length, 1, `the check would accept: ${x}`);
   });
   await check('a ticket that was posted before keeps every way to go on, whatever its later run came to', () => {
     // each of the two pages by itself: joined, one hides what the other lacks
     const buttons = (html) => [...new Set([...html.matchAll(/data-s="([\w-]+)"/g)].map((m) => m[1]))]; const has = (html, label) => new RegExp(`[>"]\\s*${esc(label)}\\s*[<"]`).test(html);
     for (const [s, x] of Object.entries(drawn)) assert.deepEqual(buttons(x.never).filter((b) => !buttons(x.posted).includes(b)), [], `${s}: lost because the ticket was posted before`);
-    for (const s of ['failed', 'interrupted', 'stopped']) { for (const label of ['Continue where it stopped', 'Start over', 'Posted']) assert(has(drawn[s].posted, label), `${s}, posted before: no ${label}`); assert.equal(drawn[s].posted.match(/id="pin"/g).length, 1); assert(!has(drawn[s].never, 'Posted')); }
+    for (const s of ['failed', 'interrupted', 'stopped']) { for (const label of ['Continue', 'Start over', 'Posted']) assert(has(drawn[s].posted, label), `${s}, posted before: no ${label}`); assert.equal(drawn[s].posted.match(/id="pin"/g).length, 1); assert(!has(drawn[s].never, 'Posted')); }
   });
   await check('the numbers it gives are the app\'s', () => {
     assert(/still stops at \$100/.test(all) && /API_KEY_CAP_USD = 100;/.test(code)); assert(/`\.testlab\/runs\/<run>\/verdict\.json`/.test(all) && /runDir = \(project, runId\) => path\.join\(project\.repo, '\.testlab', 'runs', runId\)/.test(code) && /path\.join\(outDir, 'verdict\.json'\)/.test(code), 'a run\'s verdict is somewhere else');

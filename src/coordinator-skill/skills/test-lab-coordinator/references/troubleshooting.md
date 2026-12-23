@@ -5,7 +5,7 @@ Read the ticket's `error` first: it usually has the reason, and often the fix. W
 | What they see | Likely cause | What to do |
 |---|---|---|
 | "Waits for your OK", `foldersNeedOk` is not empty | Claude Code was not told that runs may work in that folder. The tickets stay queued; nothing failed | They press "let runs use the folder…", then **Allow**. It records the OK for that folder only. A code folder a run only reads can be left out: **Run without that folder**. The home folder itself can never be used |
-| "didn't finish", other text | The session ended early, was stopped, or Claude Code is signed out or at its plan's limit | **Continue where it stopped**, else **Start over**. The **Activity** tab shows how far it came |
+| "didn't finish", other text | The session ended early, was stopped, or Claude Code is signed out or at its plan's limit | **Continue**, else **Start over**. The **Activity** tab shows how far it came |
 | "running", but `error` says "The run has ended, but its result could not be saved yet" | The disk is full, or another program holds the file. The run is over, never call it still running | Free some disk space. Test Lab saves it by itself; until then nothing else of the project starts |
 | Another `error` with "could not be saved yet" | The same, for a start that came to nothing or a new verdict of a reopened session. A ticket that reads "running" with it is not running | The same |
 | "needs you", but no question to be seen | Its turn ended without a result | **Open its session** and tell it to finish and write its verdict |
@@ -33,5 +33,5 @@ Say so, and name the screen:
 
 - **Run commands without asking** and an OK for a folder give Claude Code real power there. Say what they do.
 - A comment in Jira notifies other people, and Test Lab cannot take it back.
-- **Start over** loses the progress of the run; **Continue where it stopped** keeps it. Both may spend the full limit again.
+- **Start over** loses the progress of the run; **Continue** keeps it. Both may spend the full limit again.
 - A pass says that what was tested works, on that build. It does not say that everything works.

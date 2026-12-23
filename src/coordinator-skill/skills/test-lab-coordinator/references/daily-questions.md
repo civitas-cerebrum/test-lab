@@ -11,7 +11,7 @@ Fields named like `state` are in `sessions.json`. "Send to" names the screen tha
 | `needs-you` | needs you | The run asked something |
 | `awaiting-approval` | ready to post | A draft waits for the owner |
 | `posting` | posting | Being sent now |
-| `posted` | posted | Something was sent to Jira |
+| `posted` | posted | Something was sent to Jira. While a part of it was refused, the window says "posting failed" |
 | `rejected` | not posted | The owner chose not to post; the draft is kept |
 | `paused` | paused | Paused by the owner, or stopped at a limit (`error` says so) |
 | `failed`, `interrupted`, `stopped` | didn't finish | Ended early, cut off, or stopped by the owner |
@@ -20,7 +20,7 @@ Fields named like `state` are in `sessions.json`. "Send to" names the screen tha
 
 ## Picking up and running
 
-**"How is it going?"** Needs you first, then ready to post, then didn't finish and paused, then what is running, then posted. For the order of events, read the files in `events/`.
+**"How is it going?"** Needs you first, then what could not be posted, then ready to post, then didn't finish and paused, then what is running, then posted. For the order of events, read the files in `events/`.
 
 **"Why isn't it picking up my ticket?"** Check in this order, and stop at the first that fits:
 1. `writtenAt` is old: Test Lab is closed, and it picks up only while it is open.
@@ -39,7 +39,7 @@ Fields named like `state` are in `sessions.json`. "Send to" names the screen tha
 
 **"Test it again."** **Run again** repeats the same scenarios on the latest build. From you it is a `rerun`. A draft that waits would be set aside, so ask the owner first.
 
-**"Go on where it stopped."** Only the owner can, on the ticket. When it is paused: **Resume**. When it didn't finish: **Continue where it stopped**. Never use `rerun` for this: it starts over and spends the full amount again.
+**"Go on where it stopped."** Only the owner can, on the ticket. When it is paused: **Resume**. When it didn't finish: **Continue**. Never use `rerun` for this: it starts over and spends the full amount again.
 
 **"Several at once?"** One at a time per project; two projects can each run one.
 
@@ -81,11 +81,11 @@ Ask what should stop. All of these are the owner's buttons.
 
 On a ticket in another `state` the list is empty and means nothing.
 
-**"Can I change it first?"** Yes, on the ticket: type in the **Comment** box. **don't attach** leaves a file out, **don't file** leaves a bug out, and the tick under **Status** decides about the move. **Don't post** sends nothing and keeps the draft; **Reopen draft** brings it back.
+**"Can I change it first?"** Yes, on the ticket: under the comment, open **Edit the comment** and type. **don't attach** leaves a file out, **don't file** leaves a bug out, and the tick under **Status** decides about the move. **Don't post** sends nothing and keeps the draft; **Reopen draft** brings it back.
 
 **"Undo it."** Test Lab cannot. The owner edits or deletes the comment and moves the ticket back in Jira.
 
-**"Posting failed."** `error` and the event `post-failed` say why. What to press depends on the `state`:
+**"Posting failed."** The ticket stands under "posting failed" in the list, the header counts it, and a line on top of the ticket says why, what was sent and what was not. `error` and the event `post-failed` say it too. A move waits for its comment, also after an approval by hand. What to press depends on the `state`:
 - It is ready to post again: press the main button of the draft once more, for example "Post comment + 1 file". What went out before is not sent twice. When `error` says it may have arrived, they look in Jira first.
 - It is posted, and a part was refused: **Retry posting** sends only that part.
 
@@ -117,5 +117,5 @@ Test Lab itself is free. Runs, and you, use the owner's Claude plan or API key.
 - Which tickets are tested: Settings → **Jira** → **Pickup query**, then **test the query** and **save the query**. You can write the query, they paste it. It must name the project, or Test Lab can test and write to tickets of other teams.
 - **Saved filters** are only views. Their tickets are not picked up.
 - **Create bug tickets**, in a project that reports bugs in the comment: a run's own bugs stay in the comment. It then covers only confirmed bugs that you propose.
-- Removing a project: Settings → **Project** → **remove from Test Lab…**. It asks first and lists what goes, drafts not posted among it, and what stays. Not while one of its tickets runs or is being posted, or a session of it is open.
+- Removing a project: Settings → **Project** → **remove from Test Lab…**. It asks first and lists what goes, drafts not posted among it, and what stays. While a ticket of it runs or is being posted, or a session of it is open, it lists all of that instead and removes nothing.
 - Which notifications appear: Settings → **Notifications**.

@@ -21,7 +21,7 @@ The switch **auto pick-up** in the header has Test Lab test every ticket that ma
 - how many tickets are queued now: it starts working through all of them, and each uses the plan or API key;
 - what is allowed without approval (`withoutApproval`).
 
-The switch asks what may go to Jira without asking. For the first days the careful answer is **Hold each draft for my approval (every switch off)**, then **Switch on**.
+The first time, the switch asks what may go to Jira without asking. **Post automatically** is chosen, with bugs, comments and moves ticked; each can be taken out, and nothing is saved before **Switch on**. For the first days the careful answer is **Hold each draft for my approval**. The header then says what happens to results: "posts by itself", "drafts wait for you", or the part that goes out, such as "posts comments".
 
 ## Permissions last
 
@@ -29,7 +29,8 @@ Settings → **Permissions** has four switches per project: **Create bug tickets
 
 ## Things a run often asks for
 
-All under Settings → **Project**:
+All under Settings → **Project** (the row of links on top of Settings leads to each part):
+- **Tell every run**: what each run should know besides the ticket, such as where feature flags are switched.
 - **+ environment**: where the application runs. Without one, a run asks.
 - **+ test account**: a login for the application. The password goes to this computer's keychain and is never typed in this chat.
 - **Supervision**: how often a run asks before a command.
