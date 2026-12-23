@@ -5,7 +5,7 @@
 const sheet = { mode: null, data: null, step: 0, values: {}, target: null, note: null, busy: false, jiraTest: null };
 let ONBOARD_STEPS = ['welcome', 'machine', 'atlassian', 'accounts', 'services', 'finish'];
 
-async function openSettings() { if (sheet.mode === 'settings') return; if (typeof panelGivesWay === 'function') panelGivesWay(); for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, postNote: null, leaves: false, access: null, held: null, said: null, undos: [], statuses: null, custom: null }); loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); loadCustom(); }
+async function openSettings() { if (sheet.mode === 'settings') return; if (typeof panelGivesWay === 'function') panelGivesWay(); for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, permNote: null, leaves: false, access: null, held: null, said: null, undos: [], statuses: null, custom: null }); loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); loadCustom(); }
 // Settings is about the active project (the switcher picks it)
 const sheetProject = () => (sheet.projects ?? []).find((x) => x.id === (typeof studio !== 'undefined' ? studio.pid : null) ?? sheet.studio?.active) ?? (sheet.projects ?? []).find((x) => x.id === sheet.studio?.active) ?? sheet.projects?.[0] ?? null;
 const filterRow = (f) => ({ ...f, stored: { name: f.name, jql: f.jql } });
@@ -140,7 +140,7 @@ function coordinatorHtml() {
     ${typeof chat !== 'undefined' && chat.togNote ? `<div class="dim">${esc(chat.togNote)}</div>` : ''}
     <p class="dim">The console is that session's own terminal (<code>claude attach</code>). Start, stop and restart are in its header.</p></section>`;
 }
-// The Settings page (the prototype's): Jira, Project, Posting, Coordinator, App. The QA loop workspace's own files
+// The Settings page (the prototype's): Jira, Project, Permissions, Coordinator, App. The QA loop workspace's own files
 // (accounts, tokens, the pipeline's Jira) stay under an "advanced" fold when that workspace is set up the old way.
 const kv = (label, body) => `<div class="kvrow"><span class="dim">${label}</span><div class="kv">${body}</div></div>`;
 function jiraHtml() {
@@ -171,18 +171,20 @@ function projectHtml() {
     <h4>How results are reported</h4>${projectRulesHtml(p)}
     ${accessHtml(p)}${customHtml(p)}</section>`;
 }
-function postingHtml() {
+// Settings → Permissions: what this project lets Test Lab do without asking, one switch each, saved at once
+function permissionsHtml() {
   const p = sheetProject(); if (!p) return '';
-  const auto = p.workflow.posting === 'auto';
-  const r = (v, label) => `<label class="radio"><input type="radio" name="sheet-posting" data-sheet-posting="${v}" ${(v === 'auto') === auto ? 'checked' : ''}> ${label}</label>`;
-  return `<section class="sgroup" data-group="posting"><h3>Posting</h3>
-    ${kv('Before posting', `${r('confirm', 'Ask me every time')}${r('auto', 'Post automatically')}
-      ${auto ? '<div class="g warn s-msg" style="width:auto">Automatic posting is on: auto pick-up will post comments, file bugs and move tickets in Jira without asking.</div>' : ''}${sheet.postNote ? `<div class="dim">${esc(sheet.postNote)}</div>` : ''}`)}</section>`;
+  const on = p.workflow.permissions ?? {};
+  return `<section class="sgroup" data-group="permissions"><h3>Permissions</h3>
+    <p class="dim">Test Lab may do these on its own, in ${esc(p.name)}. Off: it waits in the approval box.</p>
+    ${permRows(on, permSends(p), 'sheet-perm', p.practices, 'data-sheet-tickets')}
+    <p class="faint">A switch turned on counts for what is drafted from then on; what waits now keeps waiting. A draft or bug the checks flag always waits for you, and never-touch statuses stay untouched.</p>${sheet.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(sheet.permNote)}</div>` : ''}</section>`;
 }
-const LEAVES = '<ul class="leaves"><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> reads of tickets; only what you approve in a draft is written (comment, files, bugs, status).</li><li><b>Stays here:</b> accounts and tokens (in the keychain), run folders, files you do not attach.</li></ul>';
+const leavesJira = (on, practices) => { const alone = permWords(on, true, practices); return alone.length ? `reads of tickets; what you approve in a draft, and without asking what you allowed: ${andList(alone)}` : 'reads of tickets; only what you approve in a draft is written (comment, files, bugs, status)'; };
+const leavesHtml = (on, practices) => `<ul class="leaves"><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(on, practices))}.</li><li><b>Stays here:</b> accounts and tokens (in the keychain), run folders, files you do not attach.</li></ul>`;
 function privacyHtml() {
   const p = sheetProject();
-  return kv('Privacy', `<span><button type="button" class="link-btn" data-sheet="leaves" aria-expanded="${sheet.leaves ? 'true' : 'false'}">What leaves this computer</button>${p ? ` · <button type="button" class="link-btn" data-sheet="run-setup" data-pid="${esc(p.id)}">run setup again</button>` : ''}</span>${sheet.leaves ? LEAVES : ''}`);
+  return kv('Privacy', `<span><button type="button" class="link-btn" data-sheet="leaves" aria-expanded="${sheet.leaves ? 'true' : 'false'}">What leaves this computer</button>${p ? ` · <button type="button" class="link-btn" data-sheet="run-setup" data-pid="${esc(p.id)}">run setup again</button>` : ''}</span>${sheet.leaves ? leavesHtml(p?.workflow.permissions, p?.practices) : ''}`);
 }
 function titlesHtml() {
   const j = sheet.data.jira;
@@ -245,7 +247,7 @@ function renderSheet() {
   let head; let body; let foot;
   if (sheet.mode === 'settings') {
     head = '<h2>Settings</h2>';
-    body = jiraHtml() + projectHtml() + postingHtml() + notificationsHtml() + coordinatorHtml() + appHtml()
+    body = jiraHtml() + projectHtml() + permissionsHtml() + notificationsHtml() + coordinatorHtml() + appHtml()
       + (sheet.data.legacy ? `<details class="sgroup-adv"><summary class="dim">advanced: the QA loop workspace's own files</summary>${sheet.data.groups.map((g) => groupHtml(g, { withAsk: true })).join('')}${titlesHtml()}
         <div class="frow2">${targetPick}<span class="grow"></span><span class="note">${esc(sheet.note ?? '')}</span><button class="btn primary" data-sheet="save" ${sheet.busy ? 'disabled' : ''}>save</button></div></details>` : '');
     foot = '';
@@ -259,7 +261,7 @@ function renderSheet() {
   }
   el.classList.toggle('page', sheet.mode === 'settings');
   // a redraw (Jira answering, a save) keeps what is being typed: unsaved field text, the focus and the caret
-  const keyOf = (x) => x?.matches?.('input, textarea, select') ? (x.id ? `#${x.id}` : [...x.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join('')) : null;
+  const keyOf = (x) => x?.matches?.('input, textarea, select, button[id]') ? (x.id ? `#${x.id}` : [...x.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join('')) : null;
   const kept = sheet.jira?.me ? [] : [...el.querySelectorAll('[data-sheet-jira-token]')].map((x) => [keyOf(x), x.value]);
   kept.push(...[...el.querySelectorAll('[data-access$=":password"], [data-sheet-claude-key]')].map((x) => [keyOf(x), x.value]));
   sheet.drawing = true; // a box taken away by the redraw loses the focus too, but nobody left it
@@ -294,15 +296,28 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', async (e) => {
   if (e.target.matches?.('[data-sheet-target]')) { sheet.target = e.target.value; await reloadSheet(); }
-  const envName = e.target.matches?.('[data-sheet-env]'); if (envName) return saving(saveEnvName(e.target));
-  const posting = e.target.dataset?.sheetPosting;
-  if (posting) {
-    const p = sheetProject(); if (!p) return;
-    const r = await window.lab.studio.savePosting({ pid: p.id, posting });
-    if (r.ok) sheet.projects = (await window.lab.studio.state()).projects ?? [];
-    sheet.postNote = r.ok ? 'saved' : r.error;
-    renderSheet(); if (typeof loadStudio === 'function') { await loadStudio(); renderStudio(); }
-  }
+  if (e.target.matches?.('[data-sheet-env]')) return saving(saveEnvName(e.target));
+});
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest?.('#sheet [data-sheet-perm]'); if (!b) return;
+  const p = sheetProject(); if (!p || sheet.permBusy) return;
+  const action = b.dataset.sheetPerm; sheet.permBusy = true;
+  const r = await window.lab.studio.savePermission({ pid: p.id, action, on: b.getAttribute('aria-pressed') !== 'true' });
+  sheet.permBusy = false; sheet.permNote = r.ok ? null : r.error;
+  if (r.ok) sheet.projects = (await window.lab.studio.state()).projects ?? [];
+  renderSheet();
+  if (typeof loadStudio === 'function') { await loadStudio(); renderStudio(); }
+});
+// "file them as tickets": the project's practice changes, from the next run on
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest?.('#sheet [data-sheet-tickets]'); if (!b) return;
+  const p = sheetProject(); if (!p || sheet.permBusy) return;
+  sheet.permBusy = true; b.disabled = true;
+  const r = await window.lab.studio.fileAsTickets(p.id);
+  sheet.permBusy = false; sheet.permNote = r.ok ? null : r.error;
+  if (r.ok) sheet.projects = (await window.lab.studio.state()).projects ?? [];
+  renderSheet(); $('#perm-sheet-perm-defects')?.focus({ preventScroll: true });
+  if (typeof loadStudio === 'function') { await loadStudio(); renderStudio(); }
 });
 document.addEventListener('click', async (e) => {
   const b = e.target.closest?.('[data-sheet]');

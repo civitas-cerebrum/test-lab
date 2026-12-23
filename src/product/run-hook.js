@@ -3,9 +3,10 @@
 // one file without dependencies: Test Lab copies it into its own data folder, outside what a session may write, and
 // Claude Code starts it with Node for every tool call. The product loads the same file for `publishes` and NEVER, so
 // the rule a run is held to is written once.
-//   node run-hook.js pre <session folder>   PreToolUse: refuses publishing; asks before a read outside the run's folders
+//   node run-hook.js pre <session folder>   PreToolUse: refuses publishing and a change to Test Lab's own files; asks before
+//                                           a read outside the run's folders
 //   node run-hook.js env <session folder>   SessionStart: hands the run's secrets to the session's shell, then removes them
-// The session folder holds hook.json ({ roots: [folders a run reads without a question] }) and, for a moment at each
+// The session folder holds hook.json ({ roots: [folders a run reads without a question], protect: [see `own`] }) and, for a moment at each
 // start, secrets.json ({ NAME: value }), which only this script reads.
 'use strict';
 const fs = require('node:fs');
@@ -14,7 +15,7 @@ const path = require('node:path');
 // Never available to a run, whatever the supervision: anything that publishes outside the machine. Posting is the
 // app's job, after the approval gate. These are the session's deny rules; `publishes` below is the second line.
 const NEVER = ['Bash(git push *)', 'Bash(gh pr create *)', 'Bash(gh pr comment *)', 'Bash(gh pr merge *)', 'Bash(gh pr review *)', 'Bash(gh pr edit *)', 'Bash(gh pr close *)', 'Bash(gh pr reopen *)', 'Bash(gh pr ready *)', 'Bash(gh issue *)', 'Bash(gh release *)', 'Bash(gh api *)', 'Bash(npm publish *)'];
-const PUBLISH_REFUSED = 'Publishing (push, pull requests, issues, releases, packages) is not available to a run. Test Lab posts results itself after the person approves them.';
+const PUBLISH_REFUSED = 'Publishing (push, pull requests, issues, releases, packages) is not available to a run. Test Lab posts results itself, as the person approved or allowed.';
 
 // The patterns in NEVER miss `git -C dir push`, `/usr/bin/git push`, `cd x && git push`, an alias in a subshell and the
 // like. Anything that looks like publishing is refused here as well, on every Bash call, whoever approved it.
@@ -48,11 +49,27 @@ function outside(file, roots, cwd) {
   return !roots.some((r) => { const root = fold(realish(r, cwd)); return f === root || f.startsWith(root + path.sep); });
 }
 
+// protect: Test Lab's own files (its projects with their permissions, its vault, the tickets' records, the first verdicts,
+// this guard and the sessions' settings). No session edits them; the permissions are sealed in the vault as well, for a
+// write that goes another way (a command). An entry is a file, { tree: folder } for all that is in it, or
+// { under: folder, name } for that file (or folder, with all that is in it) of each project's folder in it.
+const PROTECTED = 'That file is Test Lab\'s own. What Test Lab may do on its own is set by the owner in Settings → Permissions.';
+function own(file, protect, cwd) {
+  const low = (p) => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p); // both compare names without regard to case
+  const f = low(realish(file, cwd));
+  return (protect ?? []).some((x) => {
+    if (typeof x === 'string') return low(realish(x, cwd)) === f;
+    const at = low(realish(x.tree ?? x.under, cwd)); if (!f.startsWith(at + path.sep)) return x.tree != null && f === at;
+    return x.tree != null || f.slice(at.length + 1).split(path.sep)[1] === low(x.name);
+  });
+}
+
 // What the hook answers for one tool call: {} lets Claude Code decide as it would; a decision overrides it.
-function decide(input, { roots = null } = {}) {
+function decide(input, { roots = null, protect = null } = {}) {
   const tool = input?.tool_name; const t = input?.tool_input ?? {};
   const say = (permissionDecision, permissionDecisionReason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
   if (tool === 'Bash' && publishes(t.command)) return say('deny', PUBLISH_REFUSED);
+  if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool ?? '')) { const where = t.file_path ?? t.notebook_path ?? null; if (where && own(where, protect, input?.cwd || process.cwd())) return say('deny', PROTECTED); }
   if (roots && /^(Read|Glob|Grep)$/.test(tool ?? '')) {
     const where = t.file_path ?? t.path ?? null;
     if (where && outside(where, roots, input?.cwd || process.cwd())) return say('ask', 'Outside the ticket\'s folders');
@@ -85,13 +102,13 @@ if (require.main === module) {
   if (mode === 'env') { try { handEnv(String(dir ?? ''), process.env.CLAUDE_ENV_FILE); } catch { /* the run goes on without them and says so */ } process.exit(0); }
   if (mode === 'pre') {
     let input = null; try { input = JSON.parse(readStdin()); } catch { input = null; }
-    let roots = null; try { roots = JSON.parse(fs.readFileSync(path.join(String(dir ?? ''), 'hook.json'), 'utf8')).roots ?? null; } catch { roots = null; }
+    let held = {}; try { held = JSON.parse(fs.readFileSync(path.join(String(dir ?? ''), 'hook.json'), 'utf8')) ?? {}; } catch { held = {}; }
     // a call the guard cannot read is not let through unseen: Bash is refused, anything else is left to Claude Code
     if (!input) { process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'Test Lab could not read this tool call' } })); process.exit(0); }
-    process.stdout.write(JSON.stringify(decide(input, { roots })));
+    process.stdout.write(JSON.stringify(decide(input, { roots: held.roots ?? null, protect: held.protect ?? null })));
     process.exit(0);
   }
   process.exit(2);
 }
 
-module.exports = { NEVER, PUBLISH_REFUSED, publishes, decide, outside, realish, exportLine, handEnv };
+module.exports = { NEVER, PUBLISH_REFUSED, publishes, decide, own, outside, realish, exportLine, handEnv };

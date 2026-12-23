@@ -62,7 +62,7 @@ function quickReviewHtml(b, env) {
       ${allBuilderStages(b).map((st) => { const own = st.id === 'main' ? b.customJql && b.wf.jql.trim() : st.jql; return `<li>${st.here ? 'Pick up' : '<span class="dim">On a teammate\'s computer, not here:</span> pick up'} ${own ? `what your own query finds: <code>${esc(own)}</code>` : `${st.id === 'main' ? `${esc(b.wf.types.join(' and ') || 'tickets')} in ` : ''}${st.statuses.map((x) => `<b>${esc(x)}</b>`).join(' or ') || '<span class="g fail">no status chosen</span>'}`}${st.id === 'main' && b.wf.assignedTo === 'me' ? ', assigned to you' : ''}${b.stages.length ? ` <span class="faint">(stage "${esc(st.name || 'unnamed')}")</span>` : ` from ${esc(b.projectKey)} on ${esc(b.jira.site)}`}. When a test is done it drafts ${writesOf(b, st)}.</li>`; }).join('')}
       <li>Test in <b>${esc(b.repo || '—')}</b>${env.length ? ` against ${env.map((e) => `${esc(e.name)} (${esc(e.url)})`).join(', ')}` : ''}, one ticket at a time.</li>
       ${b.properties.filter((x) => x.name).length ? `<li>Give every run ${b.properties.filter((x) => x.name).map((x) => `<code>${esc(x.name)}</code>${x.secret ? ' (secret)' : ''}`).join(', ')}.</li>` : ''}
-      <li>${b.wf.posting === 'auto' ? 'Post what a run drafts without asking (a draft the checks flag still waits for you)' : '<b>Send nothing to Jira until you approve the draft</b>'}.</li></ul></div>`;
+      ${permsSummary(b)}</ul></div>`;
 }
 // Is this computer ready for a run: Claude Code (or the API key), Node.js and git. Looked up when the setup opens;
 // what is missing is said with the one thing to do about it.

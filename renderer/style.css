@@ -557,7 +557,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 /* a confirmation over the window */
 #overlay:empty { display: none; }
 .scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, .55); display: flex; align-items: center; justify-content: center; z-index: 60; }
-.dialog { width: 560px; max-width: calc(100vw - 40px); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; box-shadow: 0 20px 60px rgba(0, 0, 0, .5); }
+.dialog { width: 560px; max-width: calc(100vw - 40px); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; box-shadow: 0 20px 60px rgba(0, 0, 0, .5); max-height: calc(100vh - 40px); overflow: auto; }
+.dialog:has(.ap-post) { width: 720px; } .dialog:has(.ap-post) .row { position: sticky; bottom: -18px; margin: 0 -20px -18px; padding: 12px 20px 18px; background: var(--panel); } /* long: its buttons stay in view in a small window */
 .dialog h3 { margin: 0 0 8px; font-size: 14px; }
 .dialog ul { padding-left: 18px; margin: 8px 0; }
 .dialog .row { display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px; }
@@ -851,3 +852,14 @@ body.resizing-x #session-console, body.resizing-y #session-console { pointer-eve
 #sheet .c-part textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 #sheet .c-row input, #sheet .c-part > .frow2 input { flex: 0 1 auto; }
 .c-audit { max-height: 46vh; overflow: auto; margin: 8px 0; padding-left: 0; list-style: none; } .c-audit li { margin: 5px 0; overflow-wrap: anywhere; }
+
+/* Permissions (Settings, the setup and the first auto pick-up): a switch, its name and what it means in one line */
+.ap-post { display: flex; flex-direction: column; } .ap-post .radio { display: flex; gap: 8px; align-items: center; min-height: 28px; cursor: pointer; } .ap-post .radio input { flex: none; width: 16px; height: 16px; margin: 0; }
+.perm { display: flex; gap: 12px; align-items: flex-start; padding: 6px 0; max-width: 860px; }
+.perm > .toggle { flex: none; width: 74px; }
+.s-done { margin: 8px 0; padding: 6px 10px; border-left: 3px solid var(--green); background: color-mix(in srgb, var(--green) 8%, transparent); }
+.s-done .s-part:first-child, .s-hold { margin-top: 0; }
+.s-bug > summary:has(.s-bug-hold) { flex-wrap: wrap; }
+.s-bug > summary:has(.s-bug-hold) .bt { flex: 1 1 0; }
+.s-bug > summary:has(.s-bug-hold) .grow { display: none; }
+.s-bug-hold { flex-basis: 100%; width: auto; white-space: normal; text-align: left; }

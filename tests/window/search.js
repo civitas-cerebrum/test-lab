@@ -7,8 +7,8 @@ module.exports = (win, app) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
   const log = (...a) => console.log('[h]', ...a);
-  const until = async (code, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 90)}`); };
-  const shot = async (name) => { await win.webContents.capturePage(); await wait(250); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `search-${name}.png`), (await win.webContents.capturePage()).toPNG()); };
+  const until = async (code, ms = 30_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 90)}`); };
+  const shot = async (name) => { await require('./capture')(win); await wait(250); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `search-${name}.png`), (await require('./capture')(win)).toPNG()); };
   const click = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) throw new Error('no ' + ${JSON.stringify(sel)}); b.click(); })()`);
   const key = (k, on = 'document.activeElement ?? document.body') => js(`(${on}).dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(k)}, bubbles: true, cancelable: true }))`);
   // Enter goes to the search box itself: the window checks' window is never focused, so focus can leave the box

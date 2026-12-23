@@ -52,7 +52,8 @@ const hookCommand = (node, script, mode, dir) => `${q(node)} ${q(script)} ${mode
 //   deny   publishing, in every mode (deny rules hold whatever the permission mode)
 //   allow  the run's own folder (the verdict and its evidence), the tools every run starts with; "without asking"
 //          adds commands and the experts
-//   hooks  PreToolUse: the guard (publishing in any spelling, reads outside the run's folders);
+//   hooks  PreToolUse: the guard (publishing in any spelling, a change to Test Lab's own files, reads outside the run's
+//          folders);
 //          SessionStart: the run's secrets handed to the session's shell
 //   team     a project with a never-use list, call budgets or allow rules of its own: a second guard beside the first
 //            (run-custom.js), for the tools those can name. Without one, nothing of it is in the file.
@@ -63,7 +64,7 @@ function settingsFor({ node, script, dir, autonomy = 'auto', team = null }) {
   return {
     permissions: { deny, allow },
     hooks: {
-      PreToolUse: [{ matcher: 'Bash|Read|Glob|Grep', hooks: [{ type: 'command', command: hookCommand(node, script, 'pre', dir) }] }, ...(team ? [{ matcher: 'Bash|WebFetch|Read|Edit|Write|mcp__.*', hooks: [{ type: 'command', command: hookCommand(node, team.script, 'pre', dir) }] }] : [])],
+      PreToolUse: [{ matcher: 'Bash|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: hookCommand(node, script, 'pre', dir) }] }, ...(team ? [{ matcher: 'Bash|WebFetch|Read|Edit|Write|mcp__.*', hooks: [{ type: 'command', command: hookCommand(node, team.script, 'pre', dir) }] }] : [])],
       SessionStart: [{ hooks: [{ type: 'command', command: hookCommand(node, script, 'env', dir) }] }],
     },
   };
@@ -131,7 +132,26 @@ const resultText = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.filt
 const roleOf = (t) => String(t ?? 'expert').replace(/^achilles:achilles-/, '').replace(/^achilles[:-]/, '');
 
 // Transcript lines -> the run's events, in the kinds the Activity tab has always shown (you, say, tool, tool-result,
-// task, note). carry keeps what must be remembered between reads: whether the brief was seen, and the experts started.
+// task, note). carry keeps what must be remembered between reads: whether the brief was seen, the experts started, and
+// how the last turn stands (turn: { state, at, why }), which decides whether a run came to its own end:
+//   ended        the model finished its turn (stop_reason end_turn) and nothing was said to it since
+//   open         it is in a turn: a message, a result or a call to a tool came last
+//   broke        the turn ended on an error (Claude Code writes those as an answer too), a cut answer or a refusal
+//   interrupted  the person pressed Esc
+// A line that does not say how it stopped leaves the turn open: what nobody can tell is not called a good end.
+const CUT_OFF = { max_tokens: 'its answer was cut off at the length limit', model_context_window_exceeded: 'its conversation had become too long', refusal: 'Claude declined to go on' };
+const INTERRUPTED = /^\s*\[Request interrupted by user/;
+function turnAfter(j, content) {
+  const at = j.timestamp ?? null;
+  if (j.type === 'user') {
+    const said = typeof content === 'string' ? content : Array.isArray(content) ? content.find((c) => c.type === 'text')?.text ?? '' : '';
+    return { state: INTERRUPTED.test(said) ? 'interrupted' : 'open', at, why: null };
+  }
+  if (j.isApiErrorMessage) return { state: 'broke', at, why: clip(resultText(content).replace(/\s+/g, ' ').trim(), 200) || 'an error' };
+  const stop = j.message?.stop_reason;
+  if (CUT_OFF[stop]) return { state: 'broke', at, why: CUT_OFF[stop] };
+  return { state: (stop === 'end_turn' || stop === 'stop_sequence') && !(Array.isArray(content) && content.some((c) => c.type === 'tool_use')) ? 'ended' : 'open', at, why: null };
+}
 function transcriptEvents(lines, carry = { first: true, tasks: new Map() }) {
   const out = [];
   for (const line of lines) {
@@ -139,6 +159,7 @@ function transcriptEvents(lines, carry = { first: true, tasks: new Map() }) {
     let j; try { j = JSON.parse(line); } catch { continue; }
     if ((j.type !== 'user' && j.type !== 'assistant') || j.isSidechain) continue;
     const at = j.timestamp ?? new Date().toISOString(); const content = j.message?.content;
+    carry.turn = turnAfter(j, content);
     if (j.type === 'assistant') {
       for (const c of Array.isArray(content) ? content : []) {
         if (c.type === 'text' && c.text?.trim()) out.push({ at, kind: 'say', agent: null, text: clip(c.text, 8000) });
@@ -249,16 +270,17 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
     return left; // names that could not be handed over (a value with a line break)
   }
   // the folders a run reads without a question; the guard reads this file at every call, so it can be widened later
-  const setRoots = (dir, roots) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'hook.json'), JSON.stringify({ roots: [...new Set(roots.filter(Boolean))] }, null, 1)); };
+  // protect: Test Lab's own files, which no session edits (run-hook.js, own)
+  const setRoots = (dir, roots, protect = []) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'hook.json'), JSON.stringify({ roots: [...new Set(roots.filter(Boolean))], protect: [...protect, { tree: path.join(dataDir, 'guard') }] }, null, 1)); };
   // where Claude Code keeps a session's own files (large tool results it spills to disk and reads back)
   const ownFiles = ({ cwd, sessionId }) => path.join(projectDir(cwd, home()), sessionId);
   // Written once per session and kept at the same path: a continued session reads the path it was started with.
   // team: what the second guard goes by (never-use, budgets, allow rules), or null
-  function prepare({ dir, roots, autonomy, team = null }) {
+  function prepare({ dir, roots, protect = [], autonomy, team = null }) {
     const n = node(); if (!n) return { ok: false, error: 'Node.js was not found on this computer. A run needs it (for the project\'s tests and for Test Lab\'s own guard): install Node.js, then run again.' };
     fs.mkdirSync(dir, { recursive: true });
     const script = putGuard();
-    setRoots(dir, roots);
+    setRoots(dir, roots, protect);
     if (team) { const f = path.join(dir, 'team.json'); fs.writeFileSync(`${f}.tmp`, JSON.stringify(team, null, 1)); fs.renameSync(`${f}.tmp`, f); }
     const settingsFile = path.join(dir, 'settings.json');
     fs.writeFileSync(settingsFile, JSON.stringify(settingsFor({ node: n, script, dir, autonomy, team: team ? { script: putTeamGuard(), allow: (team.allow ?? []).map((r) => r.rule) } : null }), null, 1));
@@ -321,13 +343,17 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
     const main = { pos: 0, rest: '' }; const carry = { first: true, tasks: new Map() };
     const usage = new Map(); const subs = new Map();
     while (main.pos < from) { const lines = tail(file, main, from); if (!lines.length && main.pos < from) break; usageInto(lines, usage); transcriptEvents(lines, carry); }
-    if (from > 0) { main.pos = Math.max(main.pos, Math.min(from, size({ cwd, sessionId }))); main.rest = ''; carry.first = true; }
+    if (from > 0) { main.pos = Math.max(main.pos, Math.min(from, size({ cwd, sessionId }))); main.rest = ''; carry.first = true; carry.turn = null; }
     return {
       events() {
         const lines = tail(file, main);
         usageInto(lines, usage);
         return transcriptEvents(lines, carry);
       },
+      // how the last turn stands (see transcriptEvents); null when this run's part of the transcript has none yet
+      turn: () => carry.turn ?? null,
+      // the session is about to be told something more: only what comes after this counts as its end
+      newTurn() { carry.turn = null; },
       // estimated: this session's messages and its experts' (their transcripts sit beside it)
       spent() {
         let names = []; const sub = path.join(path.dirname(file), sessionId, 'subagents');

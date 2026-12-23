@@ -40,7 +40,7 @@ function createPublisher({ bins = { git: ['git'], gh: ['gh'] }, timeoutSec = 120
   const start = (bin, args, cwd, mask, more = {}) => runCommand({ argv: [...bin, ...args], cwd, timeoutSec, env: { ...env(), ...more }, mask });
   const words = (r) => r.error ?? (r.lines.slice(0, 4).join(' / ') || `code ${r.code}`);
 
-  async function push(r, { allow, repo: dir, mask }) {
+  async function push(r, { allow, repo: dir, mask, stopped = () => false }) {
     const bad = branchProblem(r.branch); if (bad) return no(bad); if (MAIN.test(r.branch)) return no(`runs never push to ${r.branch}`);
     const listed = allow.push.filter((x) => x.remote === r.remote && fits(x.branch, r.branch));
     if (!listed.length) return no(`the team does not let runs push ${r.branch} to ${r.remote}`);
@@ -57,20 +57,24 @@ function createPublisher({ bins = { git: ['git'], gh: ['gh'] }, timeoutSec = 120
       const head = await start(bins.git, [...quiet, 'ls-remote', '--symref', all[0], 'HEAD'], own, mask); const main = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(head.stdout)?.[1];
       if (!head.ran || head.code !== 0 || !main) return no(`the main branch of ${entry.repo} could not be read, so nothing is pushed (${words(head)})`);
       if (main.toLowerCase() === r.branch.toLowerCase()) return no(`${r.branch} is the main branch of ${entry.repo}; runs never push there`);
+      if (stopped()) return no('the run was stopped');
       const out = await start(bins.git, [...quiet, 'push', '--porcelain', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', all[0], `${commit}:refs/heads/${r.branch}`], own, mask, { GIT_ALTERNATE_OBJECT_DIRECTORIES: store });
       if (!out.ran || out.code !== 0) return no(`git did not push: ${words(out)}`);
       return { ok: true, text: `pushed ${r.branch} to ${r.remote}`, repo: entry.repo, commit, url: `https://${repoOf(entry.repo)}/tree/${r.branch}` };
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   }
 
-  async function pr(r, { allow, folder, mask, gate }) {
+  async function pr(r, { allow, folder, mask, gate, check = () => null, stopped = () => false }) {
     const repo = repoOf(r.repo); if (!repo || !allow.pr.some((x) => repoOf(x.repo) === repo)) return no(`the team does not let runs open pull requests in ${r.repo.slice(0, 100)}`);
     const bad = branchProblem(r.head) ?? branchProblem(r.base); if (bad) return no(bad); if (r.head.toLowerCase() === r.base.toLowerCase()) return no('head and base are the same branch');
     const title = mask(r.title.trim()); if (/[\0-\x1f]/.test(title) || title.length > 255) return no('the title must be one line of at most 255 characters');
     const f = real(path.resolve(folder, r.bodyFile)); const root = real(folder); if (!f || !root || !inside(f, root)) return no("bodyFile must be a file in the run's own folder");
     const st = fs.statSync(f); if (!st.isFile() || st.size > BODY_MAX * 4) return no('bodyFile is not a text file of a sane size');
     let body = mask(fs.readFileSync(f, 'utf8')).trim(); if (!body || body.length > BODY_MAX || body.includes('\0')) return no(`the text of a pull request has 1 to ${BODY_MAX.toLocaleString('en')} characters`);
-    if (gate) { const g = await gate(body); if (!g.ok) return no(g.reason); body = g.text; }
+    // looked through for secrets and local paths before the team's check and, when that changed it, once more
+    const why = check(`${title}\n${body}`); if (why) return no(why);
+    if (gate) { const g = await gate(body); if (!g.ok) return no(g.reason); const again = g.text !== body ? check(`${title}\n${g.text}`) : null; if (again) return no(`as the team's check wrote it: ${again}`); body = g.text; }
+    if (stopped()) return no('the run was stopped');
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-pr-'));
     try {
       fs.writeFileSync(path.join(tmp, 'body.md'), `${body}\n`);

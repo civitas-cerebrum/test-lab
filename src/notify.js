@@ -9,6 +9,7 @@ const path = require('node:path');
 const KINDS = [
   { id: 'needs-you', label: 'A run or the coordinator needs your answer', hint: 'after a minute without an answer' },
   { id: 'approval', label: 'A draft is ready for your approval', hint: 'a run finished, or the coordinator proposed a bug' },
+  { id: 'alone', label: 'Test Lab filed, commented or moved on its own', hint: 'only what you allowed in Permissions' },
   { id: 'unfinished', label: "A run didn't finish", hint: 'it failed, was stopped at a limit, or its session ended without a result' },
   { id: 'post-failed', label: 'Posting to Jira or GitHub failed', hint: 'the draft waits again' },
   { id: 'coordinator', label: 'The QA coordinator stopped or needs your OK', hint: 'the console says what to do' },
@@ -36,7 +37,7 @@ function createNotifier({ Notification, file, onClick = () => {}, setTimer = set
     n.show();
     return n;
   }
-  // { kind, id, title, body, target, delayMs, still } — still(): whether it is still true when the delay is over
+  // { kind, id, title, body, target, delayMs, still, always } — always: said once although its kind is turned off; still(): whether it is still true when the delay is over
   function event(ev) {
     const id = `${ev.kind}:${ev.id}`;
     if (told.has(id) || waiting.has(id)) return { ok: false, why: 'already' };
@@ -46,7 +47,7 @@ function createNotifier({ Notification, file, onClick = () => {}, setTimer = set
       waiting.delete(id);
       if (ev.still && !ev.still()) return { ok: false, why: 'gone' };
       told.add(id);
-      if (!prefs()[ev.kind]) return { ok: false, why: 'off' };
+      if (!prefs()[ev.kind] && !ev.always) return { ok: false, why: 'off' };
       if (!supported()) return { ok: false, why: 'unsupported' };
       try { show(ev); log(ev); return { ok: true }; } catch { return { ok: false, why: 'error' }; }
     };

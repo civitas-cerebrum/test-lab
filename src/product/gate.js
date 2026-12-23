@@ -26,6 +26,9 @@ function itemsOf(d, { key, type, from }) {
 // what a yes is bound to: the command, the kind, the ticket and the content itself (a file's bytes, not its name)
 function sumOf(x, hash) { let content; try { content = x.path ? sha(fs.readFileSync(x.path)) : x.text ?? ''; } catch { content = 'gone'; } return sha(JSON.stringify([hash, x.kind, x.key, x.type, x.from ?? '', x.to ?? '', content])); }
 
+// Test Lab itself added to a comment that has its yes (the keys of the bugs just filed): the yes goes with it
+function carryYes(gate, { key, type }, before, after) { const sum = (text) => sumOf({ kind: 'jira-comment', key, type, text }, gate.hash); const yes = gate.passed?.[sum(before)]; if (yes) gate.passed[sum(after)] = yes; }
+
 const unconfirmed = (cmd, what) => `${what} ${cmd.changed ? 'is not the command you confirmed' : 'is not confirmed yet'}. Look at it and confirm it in Settings → Project → Your team's rules and tools`;
 
 // A file the check named to go out instead: only from the run's folder or from beside the file it was given, whatever it
@@ -69,6 +72,7 @@ async function checkDraft({ cmd, draft, key, type = '', from = '', run = '', fol
       let file = x.path ?? ''; if (x.file) { file = path.join(folder, x.file); fs.writeFileSync(file, x.text); }
       const r = await runCommand({ ...cmd, values: { kind: x.kind, file, key: x.key, type: x.type, from: x.from ?? '', to: x.to ?? '', run }, env, mask });
       if (!r.ran) return stop(x, `it gave no answer: ${r.error}`, r.lines);
+      if (x.path && sumOf(x, cmd.hash) !== sum) return stop(x, 'the file changed while it was being checked; a check names another file in "post" instead');
       const j = said(r.stdout); const problems = (Array.isArray(j?.problems) ? j.problems : []).filter((y) => typeof y === 'string' && y.trim()).slice(0, 20).map((y) => y.trim().replace(/\s+/g, ' ').slice(0, 300));
       const lines = problems.length ? problems : j ? r.errLines : r.lines;
       if (r.code !== 0 || j?.ok === false) return stop(x, r.code !== 0 ? `it said no (code ${r.code})` : 'it said no', lines);
@@ -116,4 +120,4 @@ async function prove({ cmd, values, env = {}, mask = (x) => x }) {
   return r.code === 0 ? { ok: true } : { ok: false, error: `not moved: the team's proof said no (code ${r.code})${words}` };
 }
 
-module.exports = { checkDraft, itemsOf, prove, unconfirmed };
+module.exports = { checkDraft, carryYes, itemsOf, prove, unconfirmed };

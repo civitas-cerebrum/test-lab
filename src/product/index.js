@@ -3,13 +3,13 @@
 const path = require('node:path');
 const { pkgDir } = require('../pkgdir');
 const { createVault } = require('./vault');
-const { createProjects, patched, triggerJql, generatedJql, tokenName } = require('./projects');
+const { createProjects, patched, asTickets, ACTIONS, triggerJql, generatedJql, tokenName } = require('./projects');
 const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover');
 const { createSearch } = require('./search.js');
 const { createPipeline } = require('./pipeline');
 const { createSessionDriver } = require('./sessions');
-const { createGithub } = require('./github');
+const { createGithub, createPullState, runGh } = require('./github');
 const { createAchilles } = require('./achilles');
 const { widenPath, claudeStatus } = require('./claude');
 const { createApprovals } = require('./approvals');
@@ -38,8 +38,13 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const data = app.getPath('userData');
   const dev = !app.isPackaged;
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
-  const projects = createProjects({ file: path.join(data, 'projects.json') });
+  // what Test Lab may do on its own is sealed in the vault: a switch only a person can turn on (Settings or the setup)
+  const seal = { get: (id) => vault.get(`permissions:${id}`), set: (id, text) => vault.set(`permissions:${id}`, text), delete: (id) => vault.delete(`permissions:${id}`) };
+  const projects = createProjects({ file: path.join(data, 'projects.json'), seal });
   const approvals = createApprovals({ file: path.join(data, 'command-approvals.json') });
+  const protect = [path.join(data, 'projects.json'), path.join(data, 'vault.json'), ...['state.json', 'runs', 'sessions'].map((name) => ({ under: path.join(data, 'projects'), name })),
+    // and what a person said yes to, the team's rules as last read, and the records of what the runs did
+    path.join(data, 'command-approvals.json'), path.join(data, 'reports.json'), { tree: path.join(data, 'rules-cache') }, ...['audit.jsonl', 'journal.jsonl'].map((name) => ({ under: path.join(data, 'projects'), name }))];
   const demo = dev && process.env.TEST_LAB_ENGINE === 'fake';
   const pluginPath = pkgDir('@civitas-cerebrum/achilles');
   // New runs use the newest verified Achilles; a run in flight keeps the copy it started with.
@@ -74,7 +79,12 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // and nothing is ever pushed or opened: git and gh are the stand-ins a check names, or there are none
   const publisher = createPublisher(process.env.TEST_LAB_HARNESS ? { bins: dev && process.env.TEST_LAB_GIT_BIN && process.env.TEST_LAB_GH_BIN ? { git: ['node', process.env.TEST_LAB_GIT_BIN], gh: ['node', process.env.TEST_LAB_GH_BIN] } : null } : {});
   const team = createTeam({ dir: data, approvals, publisher, achilles: (c) => achilles.choose(c), workspace, fetchImpl: rulesFetch });
-  const pipeline = createPipeline({ team, trustedDir, dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, pluginVersion: () => achilles.current().version, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  // with a stand-in Jira (checks) nothing outside is asked
+  const pullState = jiraBase && !process.env.TEST_LAB_GITHUB_BASE ? null : createPullState({ token: () => vault.get('github:token') ?? null, gh: jiraBase ? null : runGh });
+  // automatic posting from an earlier Test Lab is off now: said once, by name, also to someone who turned approval
+  // notifications off (they had nothing to approve until now)
+  if (projects.askAgain.length) notify({ kind: 'approval', always: true, id: `ask-again:${projects.askAgain.map((p) => p.id).join()}:${Date.now()}`, target: { screen: 'settings' }, title: 'Automatic posting is off: Test Lab asks first now', body: `${projects.askAgain.map((p) => p.name).join(', ')}: every draft waits for you. Turn on what Test Lab may do without asking in Settings → Permissions.` });
+  const pipeline = createPipeline({ team, trustedDir, dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, pluginVersion: () => achilles.current().version, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // the daily report of each project that has one: looked at a moment after the start (what was missed) and every half minute
   const reports = createReports({ dir: data, projects, journal: team.journal, ticketsOf: (pid) => pipeline.status(pid).tickets, mask: (pid, x) => pipeline.mask(pid, x), notify });
   const reportCheck = () => { try { reports.check(); } catch (err) { console.error('daily report:', err.message); } }; setTimeout(reportCheck, 3000).unref?.(); setInterval(reportCheck, 30_000).unref?.();
@@ -162,10 +172,10 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
       vault.delete(k);
     }
   };
-  ipcMain.handle('studio-save-project', safe(({ project, passwords = {}, secrets = {}, githubToken = '' }) => {
+  ipcMain.handle('studio-save-project', safe(({ project, passwords = {}, secrets = {}, githubToken = '', permissions = null }) => {
     const before = project.id ? projects.get(String(project.id)) : null;
     // the setup knows nothing of the team's rules and tools: they stay as stored, whatever it sends
-    const r = projects.save({ ...project, custom: before?.custom });
+    const r = projects.save({ ...project, custom: before?.custom }, { permissions });
     if (!r.ok) return r;
     const keep = new Set(r.project.properties.filter((x) => x.secret).map((x) => x.name));
     for (const x of before?.properties ?? []) if (x.secret && !keep.has(x.name)) vault.delete(`prop:${r.project.id}:${x.name}`);
@@ -186,14 +196,21 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     onProjectsChanged();
     return { ok: true, project: pub(r.project) };
   }));
-  // Settings → Project / Posting: the move after posting and whether posting asks first (the save refuses a never-touch move)
-  ipcMain.handle('studio-save-posting', safe(({ pid, posting, onPass }) => {
+  // Settings → Permissions: one switch, { pid, action: 'defects' | 'comment' | 'move' | 'pr', on }, or the ones the auto
+  // pick-up dialog changed, { pid, permissions: { [action]: on } }, saved together. Nothing that waits is sent by it.
+  ipcMain.handle('studio-save-permission', safe(({ pid, action, on, permissions = { [action]: on } }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
-    const workflow = { ...p.workflow };
-    if (posting != null) workflow.posting = posting === 'auto' ? 'auto' : 'confirm';
-    if (onPass != null) workflow.onPass = String(onPass);
-    const r = projects.save({ ...p, workflow });
-    if (!r.ok) return { ok: false, error: (r.problems ?? []).join(' ') || r.error };
+    const change = Object.entries(permissions ?? {}); if (!change.length || change.some(([a, x]) => !ACTIONS.includes(a) || typeof x !== 'boolean')) return { ok: false, error: 'No such permission' };
+    const r = projects.setPermissions(p.id, Object.fromEntries(change));
+    if (!r.ok) return r;
+    onProjectsChanged();
+    return { ok: true, project: pub(r.project) };
+  }));
+  // Settings → Permissions, in a project that reports bugs in the comment: "file them as tickets" from now on
+  ipcMain.handle('studio-file-as-tickets', safe(async (pid) => {
+    const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
+    const c = asTickets(p, await jiraFor(p).statuses(p.jira.projectKey)); if (!c.ok) return c;
+    const r = projects.save(c.project); if (!r.ok) return { ok: false, error: (r.problems ?? []).join(' ') || r.error };
     onProjectsChanged();
     return { ok: true, project: pub(r.project) };
   }));

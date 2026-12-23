@@ -15,7 +15,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   const repo = path.join(T, 'repo'); fs.mkdirSync(repo, { recursive: true });
   fs.writeFileSync(path.join(repo, 'playwright.config.ts'), "export default { use: { baseURL: 'https://staging.shop.example.test' } }");
   fs.writeFileSync(path.join(repo, '.env.example'), 'QA_URL=https://qa.shop.example.test\nADMIN_EMAIL=\n');
-  const base = { name: 'Web shop', repo, jira: { site: 'x.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: { trigger: ['Ready for QA'], types: ['Story', 'Bug'], onPass: 'Tested', onFail: 'Rework', posting: 'confirm' }, practices: { defects: { mode: 'subtask', issueType: 'Rework' }, moves: { never: ['Done'] } }, environments: [{ name: 'staging', url: 'https://staging.shop.example.test' }] };
+  const base = { name: 'Web shop', repo, jira: { site: 'x.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: { trigger: ['Ready for QA'], types: ['Story', 'Bug'], onPass: 'Tested', onFail: 'Rework' }, practices: { defects: { mode: 'subtask', issueType: 'Rework' }, moves: { never: ['Done'] } }, environments: [{ name: 'staging', url: 'https://staging.shop.example.test' }] };
 
   // 1 the folder says where each address was read
   assert.deepEqual(discoverRepo(repo).urlFiles, { 'https://staging.shop.example.test': 'playwright.config.ts', 'https://qa.shop.example.test': '.env.example' });
@@ -107,7 +107,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   const n0 = jira.writes.length; assert((await pipe.post(P, 'SHOP-101', kept)).ok); await until(() => tk().state === 'posted'); assert(!jira.writes.slice(n0).some((w) => w.kind === 'move'), 'the move that was switched off is not sent'); assert(jira.writes.length > n0);
   console.log('u4 a draft: the move switches off and on, "don\'t post" keeps it, reopening gives the same draft back; run again keeps it among the earlier drafts');
   { // the coordinator's bugs set aside with "don't post" come back too, and the ticket is itself in between
-    assert(pipe.propose(P, 'SHOP-101', { summary: 'Fee dropped', actual: 'The fee is gone.', origin: 'unknown' }).ok); assert.equal(tk().state, 'awaiting-approval');
+    assert((await pipe.propose(P, 'SHOP-101', { summary: 'Fee dropped', actual: 'The fee is gone.', origin: 'unknown' })).ok); assert.equal(tk().state, 'awaiting-approval');
     pipe.reject(P, 'SHOP-101'); assert.equal(tk().state, 'posted'); assert.equal(tk().shelved.defects.length, 1);
     assert(pipe.reopen(P, 'SHOP-101', 'bugs').ok); assert.equal(tk().state, 'awaiting-approval'); assert.equal(tk().draft.defects[0].summary, 'Fee dropped'); assert(!tk().shelved);
     pipe.reject(P, 'SHOP-101'); assert.equal(tk().state, 'posted'); console.log('u4b proposed bugs that were not filed can be reopened'); }

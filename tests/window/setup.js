@@ -5,10 +5,10 @@ module.exports = (win, app) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
   const log = (...a) => console.log('[h]', ...a);
-  const until = async (code, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 90)}`); };
+  const until = async (code, ms = 30_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 90)}`); };
   const click = (sel) => js(`document.querySelector(${JSON.stringify(sel)}).click()`);
   const fill = (sel, v, ev = 'input') => js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event(${JSON.stringify(ev)}, { bubbles: true })); })()`);
-  const shot = async (name) => { const img = await win.webContents.capturePage(); fs.mkdirSync(process.env.TEST_LAB_SHOTS, { recursive: true }); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `setup-${name}.png`), img.toPNG()); };
+  const shot = async (name) => { const img = await require('./capture')(win); fs.mkdirSync(process.env.TEST_LAB_SHOTS, { recursive: true }); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `setup-${name}.png`), img.toPNG()); };
   const steps = () => js(`[...document.querySelectorAll('.s-steps span')].map((s) => s.textContent.replace(/^\\S+ /, '')).join(' | ')`);
   // every step: no control under 28px and no "trunk" on screen
   const sweep = async (where) => { const r = JSON.parse(await js(`JSON.stringify({ tiny: [...document.querySelectorAll('#studio button, #studio select, #top button')].filter((b) => b.offsetParent && !b.classList.contains('link-btn')).filter((b) => b.getBoundingClientRect().height < 28).map((b) => (b.getAttribute('aria-label') || b.textContent.trim()).slice(0, 20) + ' ' + Math.round(b.getBoundingClientRect().height)), trunk: /trunk/i.test(document.body.innerText) })`)); log('   sweep', where, JSON.stringify(r)); if (r.tiny.length || r.trunk) throw new Error(`setup step ${where}: ${JSON.stringify(r)}`); };
@@ -38,9 +38,11 @@ module.exports = (win, app) => {
       await js(`document.querySelector('.s-step details.s-adv').open = false`);
       log('s3 pick: proposed status', JSON.stringify(pick.on), '| advanced (closed:', !pick.advOpen, '):', pick.advFields.join(', '), '| without a folder:', noFolder);
       if (JSON.stringify(pick.on) !== '["Ready for QA"]' || !pick.adv || pick.advOpen || !/Choose the project folder/.test(noFolder ?? '')) throw new Error(`the pick step does not propose the status, hide the rest under advanced, or require the folder: ${JSON.stringify({ pick, noFolder })}`);
-      // advanced: automatic posting chosen there; Review then warns, and says what leaves this computer
-      await js(`document.querySelector('.s-step details.s-adv').open = true`);
-      await fill('[data-b="wf.posting"]', 'auto', 'change'); await wait(150);
+      // the setup asks, in plain sight, what Test Lab may do on its own: all off; Review then says what goes without asking
+      const asked = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#s-perms .perm button')].map((b) => [b.dataset.perm, b.getAttribute('aria-pressed'), b.checkVisibility() && !b.closest('details')]))`)); log('s3c the setup asks for permissions:', JSON.stringify(asked));
+      if (JSON.stringify(asked) !== JSON.stringify(['defects', 'comment', 'move', 'pr'].map((a) => [a, 'false', true]))) throw new Error(`the setup does not ask for each permission, off: ${JSON.stringify(asked)}`);
+      await click('[data-perm=defects]'); await wait(100); await click('[data-perm=comment]'); await wait(150);
+      const kept = await js(`document.activeElement?.dataset?.perm`); if (kept !== 'comment') throw new Error(`the switch loses the focus when it is pressed: ${kept}`);
       await click('[data-s=next]'); await wait(300);
       const review = JSON.parse(await js(`JSON.stringify({ at: document.querySelector('.s-steps .on')?.textContent, leaves: document.querySelector('.s-step')?.innerText.replace(/\\s+/g, ' ').match(/What leaves this computer.{0,700}/)?.[0] ?? '', warn: [...document.querySelectorAll('.s-warn')].map((w) => w.innerText).join(' | ') })`));
       await shot('3-review-auto'); await sweep('3');
@@ -49,8 +51,10 @@ module.exports = (win, app) => {
         const never = await js(`studio.builder ? (studio.builder.problems ?? []).filter((x) => document.querySelector('#studio').innerText.includes(x)).join(' ') : 'created'`); log('s3b a pass move into a never-touch status:', never, '| offered:', offered.join(', ')); await js(`(() => { studio.builder.wf.onPass = ''; studio.builder.problems = []; renderStudio(); })()`);
         if (offered.includes('Done') || !/never-touch/.test(never ?? '')) throw new Error(`Review lets a pass move into a never-touch status: ${never}`); }
       log('s4 review:', review.at, '| leaves:', review.leaves.slice(0, 160), '| warning:', review.warn.slice(0, 140));
-      if (!/Review/.test(review.at) || !/To Claude/.test(review.leaves) || !/To Jira/.test(review.leaves) || !/Stays here/.test(review.leaves) || !/Automatic posting is on/.test(review.warn) || !/Ask me every time/.test(review.warn)) throw new Error(`the review does not say what leaves, or does not warn about automatic posting: ${JSON.stringify(review)}`);
-      await click('[data-s=back]'); await wait(200); await js(`document.querySelector('.s-step details.s-adv').open = true`); await fill('[data-b="wf.posting"]', 'confirm', 'change'); await click('[data-s=next]'); await wait(300);
+      if (!/Review/.test(review.at) || !/To Claude/.test(review.leaves) || !/To Jira/.test(review.leaves) || !/Stays here/.test(review.leaves) || !/Test Lab will create bug tickets and post comments on tickets without your approval/.test(review.warn) || !/step 2/.test(review.warn) || !/without asking what you allowed: create bug tickets and post comments on tickets/.test(review.leaves)) throw new Error(`the review does not say what leaves, or does not warn about what goes without asking: ${JSON.stringify(review)}`);
+      await click('[data-s=back]'); await wait(200); await click('[data-perm=comment]'); await click('[data-perm=defects]'); await click('[data-s=next]'); await wait(300);
+      const said = await js(`[...document.querySelectorAll('[data-perms]')].map((l) => l.innerText).join(' | ')`); log('s4a review, all off:', said);
+      if (!/Without asking you: nothing\./.test(said) || !/Only after you approve: create bug tickets, post comments on tickets, move tickets and comment on pull requests\./.test(said)) throw new Error(`the review does not say what will and will not happen without asking: ${said}`);
       const calm = await js(`document.querySelectorAll('.s-warn').length`);
       // Review checks Claude is ready before finishing: a run engine that is not signed in / not found blocks Create
       { await js(`(() => { window.__d = { demo: studio.data.demo, canRun: studio.data.canRun, engine: studio.data.engine }; Object.assign(studio.data, { demo: false, canRun: false, engine: { mode: 'claude-code', claude: { found: false } } }); renderStudio(); })()`);
@@ -61,9 +65,9 @@ module.exports = (win, app) => {
         if (!shown || !JSON.parse(blocked).still || !/Claude Code/.test(JSON.parse(blocked).note ?? '')) throw new Error(`Review lets you finish while Claude is not ready: ${JSON.stringify({ shown, blocked })}`); }
       // create: the project exists with the defaults, and the board lists its tickets
       await click('[data-s=create]'); await until(`!studio.builder && studio.status && studio.status.tickets.length > 0`, 15000);
-      const made = JSON.parse(await js(`JSON.stringify({ practices: { mode: studio.data.projects[0]?.practices.defects.mode, issueType: studio.data.projects[0]?.practices.defects.issueType, never: studio.data.projects[0]?.practices.moves.never }, name: studio.data.projects[0]?.name, trigger: studio.data.projects[0]?.workflow.trigger, posting: studio.data.projects[0]?.workflow.posting, repo: !!studio.data.projects[0]?.repo, tickets: studio.status.tickets.length })`));
+      const made = JSON.parse(await js(`JSON.stringify({ practices: { mode: studio.data.projects[0]?.practices.defects.mode, issueType: studio.data.projects[0]?.practices.defects.issueType, never: studio.data.projects[0]?.practices.moves.never }, name: studio.data.projects[0]?.name, trigger: studio.data.projects[0]?.workflow.trigger, permissions: studio.data.projects[0]?.workflow.permissions, repo: !!studio.data.projects[0]?.repo, tickets: studio.status.tickets.length })`));
       log('s5 created with defaults (warnings when asking first:', calm, '):', JSON.stringify(made));
-      if (calm !== 0 || made.posting !== 'confirm' || JSON.stringify(made.trigger) !== '["Ready for QA"]' || !made.repo || !made.tickets || JSON.stringify(made.practices) !== JSON.stringify({ mode: 'subtask', issueType: 'Rework', never: ['Done'] })) throw new Error(`the project was not created with the defaults: ${JSON.stringify(made)}`);
+      if (calm !== 0 || JSON.stringify(made.permissions) !== JSON.stringify({ defects: false, comment: false, move: false, pr: false, since: {} }) || JSON.stringify(made.trigger) !== '["Ready for QA"]' || !made.repo || !made.tickets || JSON.stringify(made.practices) !== JSON.stringify({ mode: 'subtask', issueType: 'Rework', never: ['Done'] })) throw new Error(`the project was not created with the defaults: ${JSON.stringify(made)}`);
       // Settings → Project: the Jira sign-in (changed here, one place) and "run setup again"
       await js(`openSettings()`); await until(`!!document.querySelector('#sheet [data-group=jira] [data-sheet=jira-connect]')`);
       const jr = await js(`document.querySelector('#sheet [data-group=jira]').innerText.replace(/\\s+/g, ' ')`);

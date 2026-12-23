@@ -23,12 +23,12 @@ const ISSUE = { key: 'SHOP-101', type: 'Story', status: 'Ready for QA', summary:
 
 // One project with a pipeline of its own against the stand-in Claude Code and Jira. over: laid over the project.
 const plainStorage = { isEncryptionAvailable: () => true, encryptString: (s) => Buffer.from(s), decryptString: (b) => b.toString() };
-const RUN_KEYS = ['achilles', 'base', 'build', 'cost', 'endedAt', 'from', 'id', 'job', 'sdir', 'sessionId', 'stage', 'startedAt', 'target', 'verdict'];
+const RUN_KEYS = ['achilles', 'base', 'build', 'cost', 'endedAt', 'from', 'id', 'job', 'pull', 'sdir', 'sessionId', 'stage', 'startedAt', 'target', 'verdict'];
 let jira = null;
 function world(name, over = {}, opts = {}) {
   const kit = sessionKit(T, name); const repo = path.join(T, `${name}-repo`); fs.rmSync(repo, { recursive: true, force: true }); fs.mkdirSync(repo, { recursive: true });
   const vault = createVault({ file: path.join(kit.data, 'vault.json'), safeStorage: plainStorage }); vault.set('account:x:none', 'unused-value');
-  const projects = P.createProjects({ file: path.join(kit.data, 'projects.json') });
+  const projects = P.createProjects({ file: path.join(kit.data, 'projects.json'), seal: { get: (id) => vault.get(`permissions:${id}`), set: (id, x) => vault.set(`permissions:${id}`, x), delete: (id) => vault.delete(`permissions:${id}`) } });
   const r = projects.save({ ...BASE, repo, ...over, workflow: { ...BASE.workflow, ...over.workflow }, agent: { ...over.agent } }); if (!r.ok) throw new Error(r.problems.join('; '));
   const told = []; const J = opts.jira ?? jira;
   const approvals = createApprovals({ file: path.join(kit.data, 'command-approvals.json') });
@@ -36,6 +36,7 @@ function world(name, over = {}, opts = {}) {
   const make = () => PL.createPipeline({ team, dir: path.join(kit.data, 'projects'), projects, vault, sessions: kit.driver, timing: kit.timing, pluginDir: () => '/plugins/achilles', pluginVersion: () => '0.3.1', authFor: () => ({ claudePath: 'x' }), jiraFor: (p) => createJiraClient({ ...p.jira, token: 'stub-token', baseUrl: J.url }), onChange: () => {}, notify: (e) => told.push(e), ...opts.pipeline });
   const w = { approvals, team, kit, repo, vault, projects, told, pid: r.project.id, pipe: make(), jira: J,
     ticket: (key) => w.pipe.status(w.pid).tickets.find((t) => t.key === key) ?? null,
+    may: (change) => { const r = projects.setPermissions(w.pid, change); assert(r.ok, r.error); },
     run: (key, o) => w.pipe.run(w.pid, key, o),
     // answers what the stand-in asks until the ticket is neither running nor asking
     settled: (key, ms = 20000) => until(() => { const t = w.ticket(key); if (t && !['running', 'needs-you', 'queued', 'posting'].includes(t.state)) return t; w.kit.answer(w.pipe, w.pid); return null; }, ms),
@@ -47,46 +48,46 @@ function world(name, over = {}, opts = {}) {
   jira = await require('./jira-stub.js')();
   { // c0 with the section untouched, a run is what it was before the section existed: the same command line, the same
     // settings file, the same guard configuration, the same brief, and the coordinator is told the same. The literal
-    // values below were captured from the code before any customisation point was added (commit 1893a71). When the
+    // values below were captured from the code without any customisation point (the branch this one builds on, commit 07a2260). When the
     // brief or a prompt is reworded on purpose, capture its new fingerprint; nothing else here should ever move.
     const project = P.clean(BASE, OLD);
     assert(!('custom' in project), 'an untouched project file has no "custom" key');
-    assert.equal(sha(JSON.stringify(project)), 'ec6de717ddc78e52ad98770ddb5053e9d7ee2147d8a67090065468d23c084c76', 'the stored project');
+    assert.equal(sha(JSON.stringify(project)), '17d20f2661cc0ae621f40c8a35bc57f3084cdf4b4588482031dde9d11b52f068', 'the stored project');
     assert.deepEqual(S.testerArgs({ name: 'SHOP-101 · Test', model: 'claude-opus-5-5', autonomy: 'auto', settingsFile: '/data/s/settings.json', pluginDir: '/data/achilles', addDirs: [], prompt: 'BRIEF' }),
       ['--bg', '--setting-sources', 'project,local', '--plugin-dir', '/data/achilles', '--model', 'claude-opus-5-5', '--permission-mode', 'auto', '--settings', '/data/s/settings.json', '--name', 'SHOP-101 · Test', 'BRIEF']);
     const deny = ['Bash(git push:*)', 'Bash(gh pr create:*)', 'Bash(gh pr comment:*)', 'Bash(gh pr merge:*)', 'Bash(gh pr review:*)', 'Bash(gh pr edit:*)', 'Bash(gh pr close:*)', 'Bash(gh pr reopen:*)', 'Bash(gh pr ready:*)', 'Bash(gh issue:*)', 'Bash(gh release:*)', 'Bash(gh api:*)', 'Bash(npm publish:*)'];
     const allow = ['Write(.testlab/runs/**)', 'Edit(.testlab/runs/**)', 'Read', 'Glob', 'Grep', 'mcp__achilles__delegate_qa'];
-    const hooks = { PreToolUse: [{ matcher: 'Bash|Read|Glob|Grep', hooks: [{ type: 'command', command: '"/usr/bin/node" "/data/guard/run-hook.js" pre "/data/s"' }] }], SessionStart: [{ hooks: [{ type: 'command', command: '"/usr/bin/node" "/data/guard/run-hook.js" env "/data/s"' }] }] };
+    const hooks = { PreToolUse: [{ matcher: 'Bash|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: '"/usr/bin/node" "/data/guard/run-hook.js" pre "/data/s"' }] }], SessionStart: [{ hooks: [{ type: 'command', command: '"/usr/bin/node" "/data/guard/run-hook.js" env "/data/s"' }] }] };
     const at = { node: '/usr/bin/node', script: '/data/guard/run-hook.js', dir: '/data/s' };
     for (const a of ['supervised', 'auto']) assert.equal(JSON.stringify(S.settingsFor({ ...at, autonomy: a })), JSON.stringify({ permissions: { deny, allow }, hooks }), `settings, ${a}`);
     assert.equal(JSON.stringify(S.settingsFor({ ...at, autonomy: 'autonomous' })), JSON.stringify({ permissions: { deny, allow: [...allow, 'Bash', 'Agent', 'Task', 'Skill', 'mcp__achilles'] }, hooks }), 'settings, without asking');
-    assert.equal(sha(PL.runPrompt({ project, issue: ISSUE, outFile: '/work/web-shop/.testlab/runs/SHOP-101-x/verdict.json' })), '1a1904c08848954e3418310f46257904e59910d3a98f2f10ac6a33d5980c94e6', 'the brief');
-    assert.equal(sha(slash(CO.coordinatorPrompt({ cwd: '/work/web-shop', folders: [], heldFile: '/work/web-shop/.testlab/coordination/held.json' }))), '781cc11515c24a45d741e0872bc5f525cccd97afde1590d681e69343b524516c', 'the coordinator\'s prompt');
-    assert.equal(JSON.stringify(CO.sessionsBody([{ name: 'Web shop', posting: 'confirm', status: { on: false, tickets: [{ key: 'SHOP-101', summary: 's', state: 'queued', stageName: 'Test' }] }, sessions: [] }])),
-      '{"note":"Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.","lastEvent":0,"projects":[{"project":"Web shop","autoPickup":false,"posting":"waits for the owner\'s approval","checkedJiraAt":null,"tickets":[{"ticket":"SHOP-101","summary":"s","state":"queued","stage":"Test","verdict":null,"error":null,"session":null}]}]}', 'sessions.json');
+    assert.equal(sha(PL.runPrompt({ project, issue: ISSUE, outFile: '/work/web-shop/.testlab/runs/SHOP-101-x/verdict.json' })), '3f932ffbcc18ba46dd85008e7b3740d026d5ae79621c86ca2f97789272c5f767', 'the brief');
+    assert.equal(sha(slash(CO.coordinatorPrompt({ cwd: '/work/web-shop', folders: [], heldFile: '/work/web-shop/.testlab/coordination/held.json' }))), '23d52a6c0fa437dbe27801acb0625a6023236f881c5673a0b86e1bde797e9c71', 'the coordinator\'s prompt');
+    assert.equal(JSON.stringify(CO.sessionsBody([{ name: 'Web shop', permissions: 'It waits.', status: { on: false, tickets: [{ key: 'SHOP-101', summary: 's', state: 'queued', stageName: 'Test' }] }, sessions: [] }])),
+      '{"note":"Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.","lastEvent":0,"projects":[{"project":"Web shop","autoPickup":false,"withoutApproval":"It waits.","checkedJiraAt":null,"tickets":[{"ticket":"SHOP-101","summary":"s","state":"queued","stage":"Test","verdict":null,"error":null,"session":null}]}]}', 'sessions.json');
     console.log('c0 untouched section: project file, command line, settings (three supervision modes), brief, coordinator prompt and sessions.json are what they were');
   }
   { // c0b the same through the whole pipeline: what Test Lab really starts for an untouched project (the command line with
     // its whole brief, the settings and guard files as written, what the run leaves beside them), and what it records.
-    // Ids, folders and times are replaced by their names. Values captured from commit 1893a71.
+    // Ids, folders and times are replaced by their names. Values captured from commit 07a2260.
     const w = world('c0b', { agent: { autonomy: 'autonomous' } });
     try {
       await w.run('SHOP-101'); await until(() => w.kit.starts().length === 1); w.kit.answer(w.pipe, w.pid);
-      const t = await w.settled('SHOP-101');
+      await w.settled('SHOP-101'); await until(() => w.told.some((x) => x.kind === 'approval')); const t = w.ticket('SHOP-101'); // (told once the pull request was looked up: that is on the draft too)
       const run = t.runs[0]; const start = w.kit.starts()[0]; const job = start.argv[start.argv.indexOf('--settings') + 1];
       const plain = (v) => [[run.id, '<run>'], [run.sessionId, '<session>'], [w.repo, '<repo>'], [w.kit.home, '<home>'], [w.kit.data, '<data>'], [S.projectDir(w.repo, ''), '<folder>'], [process.execPath, '<node>'], [w.pid, '<pid>']].reduce((x, [a, b]) => { for (const y of [a, slash(a), JSON.stringify(a).slice(1, -1)]) x = x.split(y).join(b); return x; }, String(v)).replace(/\\\\|\\(?=[\w.<-])/g, '/');
       const argv = start.argv.map(plain); const file = (n) => plain(fs.readFileSync(path.join(run.sdir, n), 'utf8'));
       assert.deepEqual(argv.slice(0, -1), ['--bg', '--setting-sources', 'project,local', '--plugin-dir', '/plugins/achilles', '--model', 'claude-opus-5-5', '--permission-mode', 'acceptEdits', '--settings', '<data>/projects/<pid>/sessions/<run>/settings.json', '--name', 'SHOP-101 · Test']);
-      same(argv.at(-1), 'f8ab7b068819fa15a900cfc9c730d82a295d8fe6b306328a1dec6f1c71154c34', 'the whole message a run starts with');
+      same(argv.at(-1), 'f96841d531120c08caf10585c33693c6520ad17673b8828efa649454f6c4b9d3', 'the whole message a run starts with');
       const settings = JSON.parse(fs.readFileSync(path.join(run.sdir, 'settings.json'), 'utf8'));
-      assert.deepEqual(Object.keys(settings), ['permissions', 'hooks']); assert.equal(settings.hooks.PreToolUse.length, 1); assert.equal(settings.hooks.PreToolUse[0].matcher, 'Bash|Read|Glob|Grep'); assert.equal(settings.hooks.PreToolUse[0].hooks.length, 1);
-      same(file('settings.json'), '362c5b7dbd68b33d8484a26da51d035398885af1b8032c3e70b47fa109b0bb29', 'the settings file as written');
-      assert.deepEqual(JSON.parse(file('hook.json')).roots.slice(0, 2), ['<repo>', '/plugins/achilles']); assert.deepEqual(Object.keys(JSON.parse(file('hook.json'))), ['roots'], 'the guard configuration holds nothing but the folders');
+      assert.deepEqual(Object.keys(settings), ['permissions', 'hooks']); assert.equal(settings.hooks.PreToolUse.length, 1); assert.equal(settings.hooks.PreToolUse[0].matcher, 'Bash|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit'); assert.equal(settings.hooks.PreToolUse[0].hooks.length, 1);
+      same(file('settings.json'), 'd9f306e0dec707ce5e4d6abe82dd4e45847a542fa6a94e1b1b57b62dfdf6be59', 'the settings file as written');
+      assert.deepEqual(JSON.parse(file('hook.json')).roots.slice(0, 2), ['<repo>', '/plugins/achilles']); assert.deepEqual(Object.keys(JSON.parse(file('hook.json'))), ['roots', 'protect'], 'the guard configuration holds nothing but the folders and Test Lab\'s own files');
       assert.deepEqual(fs.readdirSync(run.sdir).sort(), ['hook.json', 'settings.json'], 'nothing else beside the session');
       assert.deepEqual(fs.readdirSync(path.join(w.kit.data, 'guard')), ['run-hook.js'], 'one guard script');
       assert.deepEqual(fs.readdirSync(path.join(w.repo, '.testlab', 'runs', run.id)).sort(), ['step-1.png', 'verdict.json'], 'nothing else in the run\'s folder');
       assert.deepEqual(Object.keys(run).sort(), RUN_KEYS, 'what is recorded of the run');
-      assert.deepEqual(Object.keys(t.draft).sort(), ['at', 'attachments', 'bugs', 'defects', 'move', 'notes', 'pr', 'runId', 'sha', 'stage', 'stageName', 'summary', 'text', 'verdict', 'warnings'], 'what is recorded of the draft');
+      assert.deepEqual(Object.keys(t.draft).sort(), ['at', 'attachments', 'bugs', 'defects', 'doubts', 'move', 'notes', 'pr', 'pull', 'runId', 'secrets', 'sha', 'stage', 'stageName', 'summary', 'text', 'verdict', 'warnings'], 'what is recorded of the draft');
       assert.equal(PL.draftSha({ text: 'a', defects: [], attachments: [{ path: '/x.png' }], move: 'Tested', pr: null }), 'd77243b2b914f901', `a draft's fingerprint is now ${PL.draftSha({ text: 'a', defects: [], attachments: [{ path: '/x.png' }], move: 'Tested', pr: null })}`);
       assert.deepEqual(fs.readdirSync(w.kit.data).sort(), ['guard', 'projects', 'projects.json', 'vault.json'], 'no new files in Test Lab\'s data folder');
       assert.deepEqual(w.told.map((x) => x.kind), ['needs-you', 'approval'], 'the same events');
@@ -290,10 +291,10 @@ function world(name, over = {}, opts = {}) {
     const asked = kinds(calls()); assert(asked[0] === 'jira-comment' && !asked.includes('attachment'), `only what changed is asked about (the text, and the move when Jira says another status by now): ${asked}`); r = await w.pipe.post(w.pid, 'SHOP-101', D().sha); assert(r.ok && calls().length === asked.length && JSON.stringify(jira.writes.filter((x) => x.kind === 'comment').at(-1).body).includes('Checked by the shop team.'), `then it goes, without a second round: ${r.error}`);
 
     // a hold: no automatic post; unconfirmed: nothing is posted, by itself or by hand
-    const auto = (posting) => { const p = w.projects.get(w.pid); assert(w.projects.save({ ...p, workflow: { ...p.workflow, posting } }).ok); }; auto('auto'); jira.issues['SHOP-101'].fields.status.name = 'Ready for QA'; { const st = path.join(w.kit.data, 'projects', w.pid, 'state.json'); const j = JSON.parse(fs.readFileSync(st, 'utf8')); j.tickets['SHOP-101'].outside = false; fs.writeFileSync(st, JSON.stringify(j)); }
+    const auto = (on) => w.may({ comment: on, defects: on, move: on, pr: on }); auto(true); jira.issues['SHOP-101'].fields.status.name = 'Ready for QA'; { const st = path.join(w.kit.data, 'projects', w.pid, 'state.json'); const j = JSON.parse(fs.readFileSync(st, 'utf8')); j.tickets['SHOP-101'].outside = false; fs.writeFileSync(st, JSON.stringify(j)); }
     say({ code: 0, rules: [{ when: 'kind=jira-comment', out: { ok: true, hold: 'A person signs this one' } }] }); await go(); await wait(200); assert(w.ticket('SHOP-101').state === 'awaiting-approval' && D().gate.hold === 'A person signs this one', 'held for a person'); r = await w.pipe.post(w.pid, 'SHOP-101', D().sha); assert(r.ok, 'the person may post it');
     jira.issues['SHOP-101'].fields.status.name = 'Ready for QA'; say({ code: 0 }); await go(); await until(() => w.ticket('SHOP-101').state === 'posted'); assert(w.ticket('SHOP-101').posted.auto, 'a yes: posted by itself');
-    auto('confirm'); w.approvals.forget(w.pid, 'gate'); await go(); n = wrote(); r = await w.pipe.post(w.pid, 'SHOP-101', D().sha); assert(!r.ok && /not confirmed yet/.test(r.error) && !calls().length && wrote() === n, `unconfirmed: ${r.error}`);
+    auto(false); w.approvals.forget(w.pid, 'gate'); await go(); n = wrote(); r = await w.pipe.post(w.pid, 'SHOP-101', D().sha); assert(!r.ok && /not confirmed yet/.test(r.error) && !calls().length && wrote() === n, `unconfirmed: ${r.error}`);
 
     // the proof: the comment goes, the ticket stays; a retry asks again
     const pf = path.join(dir, 'proof.json'); fs.writeFileSync(pf, JSON.stringify({ code: 4, out: 'No receipt for SHOP-101' })); put({ moveProof: { argv: ['node', TEAM, pf, '{key}', '{to}', '{file}'], timeoutSec: 20 } }); jira.issues['SHOP-101'].fields.status.name = 'Ready for QA'; await go();
@@ -353,10 +354,15 @@ function world(name, over = {}, opts = {}) {
     await w.pipe.reject(w.pid, 'SHOP-101'); assert((await w.run('SHOP-101')).ok); await until(() => w.ticket('SHOP-101').state === 'needs-you'); const folder2 = path.join(repo, '.testlab', 'runs', w.ticket('SHOP-101').runs.at(-1).id); fs.writeFileSync(path.join(folder2, 'pr.md'), 'What was tested.'); n = 0;
     const ask2 = async (r) => { n += 1; const b = path.join(folder2, 'publish-requests'); fs.mkdirSync(b, { recursive: true }); fs.writeFileSync(path.join(b, `${n}.json`), JSON.stringify(r)); await until(() => fs.existsSync(path.join(b, `${n}.result.json`)), 12000); return JSON.parse(fs.readFileSync(path.join(b, `${n}.result.json`), 'utf8')); };
     say({ code: 1, out: 'No ticket link' }); a = await ask2(PR); assert(/the pull request text: it said no.*No ticket link/.test(a.reason), a.reason); say({ code: 0, out: { ok: true, hold: 'Ask Pat' } }); a = await ask2(PR); assert(/look first: Ask Pat/.test(a.reason), a.reason); say({ code: 0, append: '\nSee SHOP-101.' }); a = await ask2(PR); assert(a.state === 'done' && calls().at(-1).body === 'What was tested.\nSee SHOP-101.\n', JSON.stringify(a)); assert.equal(JSON.parse(fs.readFileSync(`${f}.log`, 'utf8').trim().split('\n').at(-1)).argv[0], 'pr-body');
-    w.kit.answer(w.pipe, w.pid); await w.settled('SHOP-101'); await w.close();
+    // nobody reads it first, so it is looked through for secrets and local paths: as the run wrote it (a check that cleans it changes nothing about that), and as the check wrote it
+    { const made = () => calls().filter((c) => c.gh).length; const body = (x) => fs.writeFileSync(path.join(folder2, 'pr.md'), x); const m = made(); const asked = () => fs.readFileSync(`${f}.log`, 'utf8').split('\n').length; say({ code: 0, write: 'All fine.' }); const k = asked();
+      body('Signed in with DB_PASSWORD=Tr1cky-Horse-88x'); a = await ask2(PR); assert(/its text has what looks like a secret: a value for DB_PASSWORD/.test(a.reason) && !a.reason.includes('Tr1cky'), a.reason); body('See /Users/someone/run/step-1.png'); a = await ask2(PR); assert(/its text has a local file path/.test(a.reason), a.reason); body('What was tested.'); a = await ask2({ ...PR, title: 'Tests DB_PASSWORD=Tr1cky-Horse-88x' }); assert(/looks like a secret/.test(a.reason), `the title too: ${a.reason}`); assert.equal(asked(), k, 'refused before the team is asked');
+      say({ code: 0, append: '\nDB_PASSWORD=Tr1cky-Horse-88x' }); a = await ask2(PR); assert(/as the team's check wrote it: its text has what looks like a secret/.test(a.reason), a.reason); say({ code: 0, append: '\nSee /Users/someone/x.png' }); a = await ask2(PR); assert(/as the team's check wrote it: its text has a local file path/.test(a.reason), a.reason);
+      say({ code: 0, sleep: 1200 }); const late = ask2(PR).catch(() => null); await until(() => asked() > k + 2, 12000); await w.pipe.stop(w.pid); a = await late; assert(/the run was stopped/.test(a.reason), JSON.stringify(a)); assert.equal(made(), m, 'none of them was opened'); }
+    await w.close();
     // no stand-ins in a test launch: nothing is started at all; a link in place of a request
     assert(/test launch/.test((await createPublisher({ bins: null }).run(P1, {})).reason)); if (process.platform !== 'win32') { fs.symlinkSync(path.join(folder, 'pr.md'), path.join(dir, '1.json')); assert(/not a plain file/.test(readRequest(path.join(dir, '1.json')).reason)); } delete process.env.TEST_LAB_FAKE_GIT;
-    console.log('c8 publishing: a run\'s request is checked part by part and done by Test Lab from a repository of its own (no hook, ssh program, tag, force, main branch or other address), a pull request text from the run\'s folder through the team\'s check; 20 a run, only while it is live, each on the ticket and in the log; the session itself still cannot push');
+    console.log('c8 publishing: a run\'s request is checked part by part and done by Test Lab from a repository of its own (no hook, ssh program, tag, force, main branch or other address), a pull request text from the run\'s folder through the team\'s check and the look for secrets and local paths, before and after it; 20 a run, only while it is live, each on the ticket and in the log; the session itself still cannot push');
   }
 
   { // c9 allow without asking: only in runs that work alone; every use is in the log, masked; what a rule may not open stays closed
@@ -439,7 +445,7 @@ function world(name, over = {}, opts = {}) {
     const f = path.join(T, 'c13.json'); fs.writeFileSync(f, JSON.stringify({ out: { defer: 900, reason: 'nightly import' } })); const w = world('c13', { agent: { autonomy: 'autonomous' } }, { team: { now: () => new Date(2026, 11, 4, 12) } }); assert.equal(w.pipe.teamRules(w.pid), null);
     const r = w.projects.save({ ...w.projects.get(w.pid), custom: { rules: { source: 'docs/qa.md' }, publish: { push: [{ remote: 'origin', repo: 'example-shop/web', branch: 'qa/*' }] }, signoff: { onlyWhenIAm: 'assignee' }, admission: { command: { argv: ['node', TEAM, f], timeoutSec: 20 }, blackouts: [{ days: ['fri', 'sat'], from: '22:00', to: '06:00' }], never: { hosts: ['pay.example.com'] } } } }); assert(r.ok, r.problems?.join());
     fs.mkdirSync(path.join(w.repo, 'docs')); fs.writeFileSync(path.join(w.repo, 'docs', 'qa.md'), 'THE TEXT OF THE RULES'); w.approvals.confirm(w.projects.get(w.pid), 'admission', w.approvals.state(w.projects.get(w.pid), 'admission').hash); await w.pipe.request(w.pid, 'SHOP-104');
-    const body = CO.sessionsBody([{ name: 'Web shop', posting: 'confirm', status: w.pipe.status(w.pid), sessions: [], rules: w.pipe.teamRules(w.pid) }]).projects[0]; assert.deepEqual(body.rules, { rulesFile: 'docs/qa.md', quietHours: ['Friday, Saturday 22:00 to 06:00'], quietNow: null, checkBeforeARun: true, neverUse: { accounts: [], ids: [], hosts: ['pay.example.com'] }, runsMayAskToPublish: ['push qa/* to origin (example-shop/web)'], signsOffOnlyWhereTheOwnerIsThe: 'assignee' }, JSON.stringify(body.rules)); assert(body.tickets.find((t) => t.ticket === 'SHOP-104').waits.reason === 'nightly import' && !JSON.stringify(body).includes('THE TEXT'));
+    const body = CO.sessionsBody([{ name: 'Web shop', permissions: 'It waits.', status: w.pipe.status(w.pid), sessions: [], rules: w.pipe.teamRules(w.pid) }]).projects[0]; assert.deepEqual(body.rules, { rulesFile: 'docs/qa.md', quietHours: ['Friday, Saturday 22:00 to 06:00'], quietNow: null, checkBeforeARun: true, neverUse: { accounts: [], ids: [], hosts: ['pay.example.com'] }, runsMayAskToPublish: ['push qa/* to origin (example-shop/web)'], signsOffOnlyWhereTheOwnerIsThe: 'assignee' }, JSON.stringify(body.rules)); assert(body.tickets.find((t) => t.ticket === 'SHOP-104').waits.reason === 'nightly import' && !JSON.stringify(body).includes('THE TEXT'));
     await w.close(); console.log('c13 the coordinator: two lines more only when a project has rules, its rules and each ticket\'s wait in sessions.json, the rules file by its place only');
   }
 
