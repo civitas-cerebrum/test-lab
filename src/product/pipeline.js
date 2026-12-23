@@ -1359,6 +1359,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
 
   // Retry posting: only the writes Jira refused, each once, from the posted draft; the comment and the filed bugs that
   // went through are never sent again. One retry at a time per ticket.
+  const MOVE_WAITS = 'it waits for the comment, which Jira did not take';
   const retrying = new Set();
   async function retryPost(pid, key) {
     const project = projects.get(pid); const t = load(pid).tickets[key];
@@ -1406,6 +1407,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
             if (w.kind === 'comment') { go(); const c = await jira.comment(key, w.text); out = good({ url: c.url }); }
             else if (w.kind === 'attachment') { go(); await attachChecked(jira, project, on, w.path); out = good(); }
             else if (w.kind === 'link') { go(); await jira.link(w.type, w.key, key); out = good(); }
+            else if (w.kind === 'move' && (load(pid).tickets[key]?.posted?.writes ?? []).some((x) => x.kind === 'comment' && !x.ok)) out = { ...clean, error: MOVE_WAITS };
             else if (w.kind === 'move') { const tr = (await jira.transitions(key)).find((x) => x.to === w.to); const no = tr ? await noProof(project, t, d, stage, now_.status, w.to) : null; if (no) { out = { ...clean, error: no.error }; shut = closed; } else if (tr) { go(); await jira.transition(key, tr.id); out = good(); } else out = { ...clean, error: `Jira offers no move to "${w.to}" from where the ticket is` }; }
             else { put(i, { ...clean, retry: false, unsure: true, tried: now(), error: `Test Lab was closed before GitHub had answered. ${PR_MAYBE}` }); const c = await gh.comment(d.pr.url, d.pr.text); out = good({ url: c.url }); }
           }
@@ -1590,7 +1592,9 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       doing(null);
     }
     let moved = null; let shut = false; // closed while the proof was asked for: what is left stays here
-    if (d.move && goes('move')) {
+    const noComment = writes.some((w) => w.kind === 'comment' && !w.ok);
+    if (d.move && noComment && !auto) writes.push({ kind: 'move', ok: false, to: d.move, retry: true, error: MOVE_WAITS }); // by hand as by itself: nobody finds the ticket moved with nothing on it that says why
+    else if (d.move && goes('move')) {
       if (![stage.onPass, stage.onFail].includes(d.move) || pr.moves.never.includes(d.move)) writes.push({ kind: 'move', ok: false, to: d.move, retry: false, error: 'not a move this stage may make' });
       else {
         try {
