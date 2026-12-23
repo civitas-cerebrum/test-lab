@@ -89,7 +89,7 @@ function readyHtml() {
   if (!r.node || !r.npm) return line('bad', `<b>${r.node ? 'npm' : 'Node.js'} was not found.</b> Runs use it to execute the tests. Install Node.js from ${outLink('https://nodejs.org', 'nodejs.org')}, then check again.`, true);
   if (!r.git) return line('bad', `<b>git was not found.</b> Runs use it to read what a ticket changed. Install it from ${outLink('https://git-scm.com/downloads', 'git-scm.com')}, then check again.`, true);
   const who = d.demo ? 'demo engine (no Claude needed)' : key ? `Claude API key saved, runs use the Claude Code inside Test Lab${e.own?.version ? ` (${esc(e.own.version)})` : ''}` : `Claude Code ${esc(c.version ?? '')}, signed in${c.plan ? ` (${esc(c.plan)} plan)` : ''}`;
-  return line('ok', `This computer is ready: ${who} · Node.js ${esc(r.node.replace(/^v/, ''))} · git ${esc(r.git.replace(/^git version /, '').split(' ')[0])}${!d.demo && key && c.checked && !c.installed ? '. <span class="dim">There will be no QA coordinator: it needs Claude Code installed on this computer. Runs do not.</span>' : ''}`);
+  return line('ok', `This computer is ready: ${who} · Node.js ${esc(r.node.replace(/^v/, ''))} · git ${esc(r.git.replace(/^git version /, '').split(' ')[0])}${!d.demo && key ? `. <span class="dim">The first run may ask once whether to use this key: answer it in the run\'s session.${c.checked && !c.installed ? ' There will be no QA coordinator: it needs Claude Code installed on this computer.' : ''}</span>` : ''}`);
 }
 // the project list: what was worked in lately first, and a box that narrows a long list as you type
 function projectOptions(b) {

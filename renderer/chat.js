@@ -100,7 +100,8 @@ async function coordControl(action) {
   const name = esc(chat.health?.coordinator?.name ?? chat.co?.coordinator?.name ?? 'the coordinator');
   if (action === 'start') chat.startInfo = await window.lab.loopStartInfo();
   const info = chat.startInfo;
-  const foreign = !!chat.health?.attached && action !== 'start'; // a session the person started outside Test Lab: said before it is touched
+  const foreign = !!chat.health?.attached && !chat.health.starting && action !== 'start'; // (one Test Lab is starting right now is listed a moment before it is noted as its own)
+  // foreign: a session the person started outside Test Lab: said before it is touched
   const ask = foreign ? [`<h3>${name} was not started by Test Lab. ${action === 'stop' ? 'Stop' : 'Restart'} it anyway?</h3><div class="dim">${action === 'stop' ? 'The session stops where it is and its conversation is kept. A ticket stage it holds stays claimed.' : 'Claude Code restarts the session on the installed version, with its conversation and its own instructions.'} Test Lab never does this by itself: only this click does.</div>`, [['no', action === 'stop' ? 'Keep it running' : 'Back'], ['yes', action === 'stop' ? 'Stop it anyway' : 'Restart it anyway', 'danger']]]
     : action === 'stop' ? [`<h3>Stop ${name}?</h3><div class="dim">The session stops where it is and its conversation is kept, so it can be continued later. ${studio.status?.auto ? 'It is what picks up tickets here, so none is picked up until it runs again. A ticket stage in flight stays claimed.' : 'Runs and auto pick-up go on: they are Test Lab\'s own and do not need it.'}</div>`, [['no', 'Keep it running'], ['yes', 'Stop', 'danger']]]
     : action === 'restart' ? [`<h3>Restart ${name}?</h3><div class="dim">Claude Code restarts the session on the installed version, with its conversation. The restarted session waits; commands it had started keep running.</div>`, [['no', 'Back'], ['yes', 'Restart', 'primary']]]

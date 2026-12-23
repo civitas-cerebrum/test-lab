@@ -42,7 +42,7 @@ function runsAskHtml() {
   const fs = runsNeed(); if (!fs.length || studio.builder || studio.view === 'sessions') return '';
   const both = coordWaitsToo(); const n = (studio.status.tickets ?? []).filter((t) => t.needsOk).length;
   const home = fs.some((f) => f.home);
-  return `<div class="s-note need coord-ask" id="runs-ask" role="status"><div class="ca-text"><b>${both ? 'Runs and the coordinator need your OK.' : 'Runs need your OK.'}</b> ${home ? esc(HOME_WORDS) : `Claude Code asks before it works in a folder. ${fs.some((f) => f.own) ? 'Every test runs' : 'These tests read code'} in ${folderCodes(fs)}.`} Until then no test starts${n ? `; ${n === 1 ? '1 ticket waits' : `${n} tickets wait`} in the queue` : ''}.</div>${home ? '' : `<span class="frow2"><button type="button" class="btn primary" data-s="allow-runs">let runs use ${folderWords(fs)}…</button></span>`}</div>`;
+  return `<div class="s-note need coord-ask" id="runs-ask" role="status"><div class="ca-text"><b>${both ? 'Runs and the coordinator need your OK.' : 'Runs need your OK.'}</b> ${home ? esc(HOME_WORDS) : `Claude Code asks before it works in a folder. ${fs.some((f) => f.own) ? 'Every test runs' : 'These tests read code'} in ${folderCodes(fs)}.`} ${fs.some((f) => f.own) ? 'Until then no test starts' : 'Until then they do not start; other tests do'}${n ? `; ${n === 1 ? '1 ticket waits' : `${n} tickets wait`} in the queue` : ''}.</div>${home ? '' : `<span class="frow2"><button type="button" class="btn primary" data-s="allow-runs">let runs use ${folderWords(fs)}…</button></span>`}</div>`;
 }
 // on the ticket that waits
 function needsOkHtml(t) {
