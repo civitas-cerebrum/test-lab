@@ -241,7 +241,8 @@ module.exports = (win, app) => {
         await js(`openSessionOf(${JSON.stringify(pid)}, 'SHOP-104')`); await until(`!!document.getElementById('ss-why')`, 8000, 'the reason on the session');
         const why = await js(`document.getElementById('ss-why').innerText.replace(/\\s+/g, ' ')`); await shot('sessions-limit-session');
         log('e stopped at the limit → ticket:', pin.slice(0, 150), '| session:', why.slice(0, 120));
-        check(/Stopped at a limit/.test(pin) && /Stopped at about \$\d+(\.\d+)? \(estimated\), over the \$5(\.00)? limit/.test(pin) && !/safe point/.test(pin), `the ticket does not say the limit and the amount: ${pin}`);
+        const row = await js(`document.querySelector('#studio .s-ticket[data-key="SHOP-104"]')?.innerText.replace(/\\s+/g, ' ')`); check(/reached its limit/.test(row) && !/safe point/.test(row), `the list says a run at its limit was paused: ${row}`);
+        check(/Reached its limit/.test(pin) && /Stopped at about \$\d+(\.\d+)? \(estimated\), over the \$5(\.00)? limit/.test(pin) && !/safe point/.test(pin), `the ticket does not say the limit and the amount: ${pin}`);
         check(/^Stopped at about \$\d+(\.\d+)? \(estimated\), over the \$5(\.00)? limit/.test(why), `the session does not say the limit and the amount: ${why}`);
         await js(`window.lab.studio.stop(${JSON.stringify(pid)}, 'SHOP-104')`); await wait(500);
       }
@@ -302,7 +303,7 @@ module.exports = (win, app) => {
         await js(`openProjectTicket(${JSON.stringify(pid)}, 'SHOP-105')`); await until(`!!document.querySelector('#pin [data-s=run-without]')`, 8000, 'the choice to run without the folder');
         const pin = await js(`document.getElementById('pin').innerText.replace(/\\s+/g, ' ')`); await shot('sessions-untrusted-folder');
         log('h a pre-merge run with an untrusted code folder (stage', t5?.stageName, ') →', r.ok ? 'STARTED' : 'not started', '|', pin.slice(0, 200));
-        check(!r.ok && calls().filter((c) => c.argv.includes('--settings')).length === n0 && pin.includes(`Claude Code does not trust ${other}`) && /Run without that folder/.test(pin) && /^Did not start no session was started, nothing was tested Did not start: Claude Code does not trust/.test(pin) && !/ended early|Didn't finish|Stopped at:/.test(pin), `an untrusted folder is not said with the choice to run without it, or a run that never started says where it "stopped": ${pin}`);
+        check(!r.ok && calls().filter((c) => c.argv.includes('--settings')).length === n0 && pin.includes(`Claude Code has not been told that it may work in ${other}`) && /Run without that folder/.test(pin) && /^Waits for your OK nothing was started; it stays in the queue/.test(pin) && (await ticket('SHOP-105')).state === 'queued' && !/ended early|Didn't finish|Stopped at:/.test(pin), `an untrusted folder is not said with the choice to run without it, or a run that never started says where it "stopped": ${pin}`);
         await click('#pin [data-s=run-without]'); await until(async () => (await ticket('SHOP-105')).state === 'running', 15000, 'the run without the folder');
         const last = calls().filter((c) => c.argv.includes('--settings')).at(-1).argv;
         log('h "Run without that folder" → started with --add-dir:', last.includes('--add-dir'), '| trust record unchanged:', fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8') === cfg);
