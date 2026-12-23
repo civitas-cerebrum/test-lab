@@ -176,6 +176,7 @@ async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   if (!co) return { ok: false, error: 'No coordinator session is running. The console attaches to a coordinator session; a project\'s runs are followed and answered on their ticket in the Projects view.' };
   const claudeBin = findBin('claude', process.env.TEST_LAB_CLAUDE_BIN);
   if (!/^[a-f0-9]{6,12}$/.test(co.job) || !((await loop.listSessions(claudeBin)) ?? []).some((s) => s.id === co.job)) return { ok: false, error: 'The coordinator session is not in Claude Code\'s list of sessions' };
+  closeConsole(); // (one opened while Claude Code was being asked)
   let pty;
   const l = launcher(claudeBin);
   try { pty = loadPty().spawn(l.file, [...l.pre, 'attach', co.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } }); }

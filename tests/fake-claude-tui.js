@@ -178,6 +178,7 @@ if (cmd === 'auth' && argv[1] === 'status') { process.stdout.write(JSON.stringif
 if (cmd !== 'agents' && process.env.TEST_LAB_CLAUDE_LOG) fs.appendFileSync(process.env.TEST_LAB_CLAUDE_LOG, `${JSON.stringify({ argv, cwd: process.cwd(), loop: ['sessions.json', 'wait-events.js', 'events', 'run-requests'].filter((n) => fs.existsSync(path.join(process.cwd(), '.testlab', 'coordination', n))) })}\n`);
 
 if (cmd === 'agents') {
+  if (fs.existsSync(path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'fail-list'))) process.exit(1); // the list does not answer for now
   if (forced) { process.stdout.write(JSON.stringify([{ id: forced, pid: process.pid, name: 'fake loop', state: 'working' }])); process.exit(0); }
   process.stdout.write(JSON.stringify(all().map((x) => ({ id: x.id, st: x.st.tester ? advance(x.id) : x.st })).filter((x) => x.st.state !== 'stopped').map((x) => ({ id: x.id, pid: process.pid, kind: 'background', name: x.st.name, state: x.st.state, ...(x.st.status ? { status: x.st.status, waitingFor: x.st.waitingFor ?? null } : {}), cwd: x.st.cwd, sessionId: x.st.sessionId, ...(x.st.startedAt ? { startedAt: x.st.startedAt } : {}) }))));
   process.exit(0);

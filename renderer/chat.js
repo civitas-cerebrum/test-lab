@@ -85,9 +85,12 @@ async function attachConsole() {
   if (con.opening) return; con.opening = true;
   con.note = 'opening…'; consoleBar();
   con.term.reset();
-  const r = await window.lab.consoleOpen({ cols: con.term.cols, rows: con.term.rows });
+  let r; try { r = await window.lab.consoleOpen({ cols: con.term.cols, rows: con.term.rows }); } catch (err) { r = { ok: false, error: `The console could not be opened: ${String(err?.message ?? err).slice(0, 200)}` }; }
   con.attached = !!r.ok; con.note = r.ok ? null : r.error; con.opening = false; con.secrets = !!r.secrets;
+  if (!chat.open) { detachConsole(); return; } // closed while it was opening: let go of again
   consoleBar();
+  // Claude Code's list of sessions can fail to answer once (a busy machine): tried again a few times while the panel is open
+  if (r.ok) con.tries = 0; else if ((con.tries = (con.tries ?? 0) + 1) <= 3) setTimeout(() => { if (chat.open && !con.attached && !$('#chat .c-start')) attachConsole(); }, 2000);
   if (r.ok) { con.sent = null; try { con.fit.fit(); } catch { /* not laid out */ } setTimeout(() => sendSize({ repaint: true }), 400); if (!chat.quiet) con.term.focus(); }
 }
 async function detachConsole() { if (con.attached) { con.attached = false; await window.lab.consoleClose(); con.note = 'Detached. The session keeps running.'; consoleBar(); } }
@@ -273,7 +276,7 @@ async function panelByDefault() {
 }
 // an overlaid panel makes room when the person goes to a ticket or a session (it is not remembered as closed)
 function panelGivesWay() { if (chat.open && !docks()) closeChat({ remember: false }); }
-function closeChat({ remember = true } = {}) { if (remember) rememberPanel(false); chat.open = false; chat.act = null; chat.startInfo = null; if (con.attached) detachConsole(); renderChat(); }
+function closeChat({ remember = true } = {}) { if (remember) rememberPanel(false); chat.open = false; chat.act = null; chat.startInfo = null; con.tries = 0; if (con.attached) detachConsole(); renderChat(); }
 
 document.addEventListener('keydown', (e) => {
   if (e.target.closest?.('#chat-console, #session-console')) return; // a terminal gets every key: Esc there belongs to its session

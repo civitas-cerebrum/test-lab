@@ -27,6 +27,14 @@ module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, tic
     const afterTicket = await js(`({ open: chat.open, sel: studio.sel, remembered: localStorage.getItem(PANEL_KEY) })`);
     await js('openChat()'); await until('chat.open', 8000, 'the panel again'); await toList(); await js(`openSessionOf(${P}, studio.sel)`); await wait(600);
     const afterSession = await js(`({ open: chat.open, remembered: localStorage.getItem(PANEL_KEY) })`);
+    // closed again while its console is still being opened: let go of; and a list of sessions that does not answer for a
+    // moment does not leave the open panel without its console
+    { await js('openChat()'); await until('con.attached', 10000, 'the console before'); await js('closeChat({ remember: false })'); await until('!con.attached && !con.opening', 5000, 'the console let go');
+      await js(`(async () => { openChat(); for (let i = 0; i < 400 && !con.opening; i += 1) await new Promise((r) => setTimeout(r, 5)); window.__mid = con.opening; closeChat({ remember: false }); })()`); await until('!con.opening', 15000, 'the opening over'); await wait(300);
+      const mid = await js('({ opening: window.__mid, attached: con.attached })'); const gate = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'fail-list'); fs.writeFileSync(gate, '');
+      await js('openChat()'); const said = await until(`!con.opening && !con.attached && con.note && con.note !== 'opening…' && !/^Detached/.test(con.note) && con.note`, 10000, 'the refusal said').catch(() => ''); fs.rmSync(gate, { force: true });
+      const back = await until('con.attached', 9000, 'the console by itself').then(() => true).catch(() => false); await js('closeChat({ remember: false })');
+      log('p1 closed while opening:', JSON.stringify(mid), '| the list did not answer:', said, '| opened by itself after:', back); check(mid.opening && !mid.attached && !!said && back, `the console after a close while opening, or after a list that did not answer: ${JSON.stringify({ mid, said, back })}`); }
     // every other way to another page makes the panel give way too (it lies over the page there), and none of them is
     // remembered as "closed": the header's tabs, the s key, Settings, and the switcher's "+ New project…"
     const ways = {};
@@ -46,7 +54,7 @@ module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, tic
   }
   // p2 `c` with the panel already open: the keyboard goes to the coordinator's console (the panel stays)
   {
-    await js(`openStudio()`); await wait(300); await js(`document.activeElement?.blur?.()`); await until('con.attached', 10000, 'the console attached');
+    await js(`openStudio()`); await wait(300); await js(`document.activeElement?.blur?.()`); await until('con.attached', 20000, 'the console attached').catch(async (err) => { throw new Error(`${err.message}: ${JSON.stringify(await js('({ open: chat.open, opening: con.opening, note: con.note, tries: con.tries, job: hasJob() })'))}`); });
     const before = await focusIs(); await key('c'); await wait(400); const after = await focusIs(); const open = await js('chat.open');
     log('p2 c with the panel open: keyboard', before, '→', after, '| panel open:', open);
     check(open && before !== 'coordinator console' && after === 'coordinator console', `c with the panel open did not put the keyboard in the console: ${before} → ${after}, open ${open}`);
