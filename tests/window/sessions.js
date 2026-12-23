@@ -133,7 +133,7 @@ module.exports = (win, app) => {
         log('c the keyboard after opening a session by:', JSON.stringify(how));
         check(Object.values(how).every((x) => x === 'session terminal'), `a session's terminal did not take the keyboard: ${JSON.stringify(how)}`);
         // Esc is the session's, also with the coordinator's panel open; the panel stays
-        const before = typed().length; await key('Escape'); await wait(500); const st = await state();
+        const before = typed().length; await key('Escape'); await until(async () => typed().slice(before).includes('\x1b'), 10000, 'Esc in the session').catch(() => {}); await wait(300); const st = await state();
         log('c Esc in the terminal with the panel open →', JSON.stringify(st), '| reached the session:', typed().slice(before).includes('\x1b'));
         check(st.chat && st.open && typed().slice(before).includes('\x1b'), `Esc in a session's terminal closed the panel or left the session: ${JSON.stringify(st)}`);
         await shot('sessions-terminal-1480');

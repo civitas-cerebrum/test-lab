@@ -418,9 +418,10 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     {
       const step = process.env.TEST_LAB_FAKE_STEP_MS; process.env.TEST_LAB_FAKE_STEP_MS = '60000'; // the stand-in keeps working
       pA2.requeue(pid, 'SHOP-104'); assert((await pA2.run(pid, 'SHOP-104')).ok); const long = tk7(pA2).runs.at(-1);
-      await until(() => tk7(pA2).runs.at(-1).sessionId && pA2.sessions(pid).find((x) => x.runId === long.id && x.state === 'working'), 6000); await new Promise((r) => setTimeout(r, 400));
+      await until(() => tk7(pA2).runs.at(-1).sessionId && pA2.sessions(pid).find((x) => x.runId === long.id && x.state === 'working'), 6000);
+      { const list = kit.driver.list; let looks = 0; kit.driver.list = (...a) => { looks += 1; return list.apply(kit.driver, a); }; const t = Date.now(); await until(() => looks >= 4 && Date.now() - t >= 400, 20000); kit.driver.list = list; } // work is counted from one look to the next
       pA2.close(); const file7 = `${dir}/state7/${pid}/state.json`; const kept = JSON.parse(fs.readFileSync(file7, 'utf8')).tickets['SHOP-104'].runs.at(-1).worked;
-      assert(kept >= 100 && kept < 5000, `the run's worked time is not kept when Test Lab closes: ${kept}`);
+      assert(kept >= 100 && kept < 60000, `the run's worked time is not kept when Test Lab closes: ${kept}`);
       { const st = JSON.parse(fs.readFileSync(file7, 'utf8')); st.tickets['SHOP-104'].runs.at(-1).worked = 3 * 3600e3 - 200; fs.writeFileSync(file7, JSON.stringify(st)); } // as if it had worked almost three hours before the close
       const told = []; const pW = mk({ dir: `${dir}/state7`, notify: (n) => told.push(n) });
       await until(() => tk7(pW).state === 'paused', 6000); assert(/^Stopped after 3 hours of work without a verdict/.test(tk7(pW).error), tk7(pW).error); assert(told.some((n) => /stopped at a limit/.test(n.title)));
