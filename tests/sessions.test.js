@@ -181,6 +181,9 @@ function standIn(dir) {
     const slow = async (...parts) => { got.length = 0; feed('\r\n'); for (const x of parts) { feed(x); await new Promise((r) => setTimeout(r, 90)); } return got.join('').trim(); };
     assert.equal(await slow('pw hunter', '2-fixture ok'), 'pw hunter•••••• ok', 'a secret written slowly shows whole'); assert.equal(await slow('pw hunt', 'er2-', 'fixture ok'), 'pw hunter2-•••••• ok');
     assert.equal(await slow('pw hunt', 'ing season'), 'pw hunting season'); assert.equal(await slow('hunt', 'hunter2-fixture.'), 'hunt••••••.'); assert.equal(await slow('hunt', 'hunt', 'er2-fixture'), 'hunthunt••••••'); assert.equal(await slow('b', 's', '-', 'secret-fixture!'), 'bs-••••••!');
+    // a secret that another one starts with: whole in what was shown and let go of, before the longer one is ruled out
+    { const two = ['Passw0rd1', 'Passw0rd']; const g3 = []; const f3 = S.streamMask((t) => two.reduce((x, s) => x.split(s).join('••••••'), t), (text) => { let n = 0; for (const s of two) for (let k = Math.min(s.length - 1, text.length); k > n; k--) if (text.endsWith(s.slice(0, k))) { n = k; break; } return n; }, (x) => g3.push(x), 40, 40);
+      for (const x of ['Passw0r', 'd', ' ok']) { f3(x); await new Promise((r) => setTimeout(r, 80)); } assert(!g3.join('').includes('Passw0rd') && / ok$/.test(g3.join('')), `a short secret inside a longer one shows: ${g3.join('')}`); }
     // a longer start is held longer
     { const g2 = []; const f2 = S.streamMask(mask, tailOf, (x) => g2.push(x), 30, 400); f2('hun'); await new Promise((r) => setTimeout(r, 90)); assert.equal(g2.join(''), 'hun'); f2(' hunt'); await new Promise((r) => setTimeout(r, 90)); assert.equal(g2.join(''), 'hun '); f2('er2-fixture'); assert.equal(g2.join(''), 'hun ••••••'); }
     console.log('s8 terminal masking as a stream: a secret split across writes is masked however far apart, a false start is shown after a moment, order kept');

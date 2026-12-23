@@ -343,7 +343,8 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
 const HOLD_MS = 150; const HOLD_LONG_MS = 1000;
 function streamMask(mask, tailOf, out, holdMs = HOLD_MS, longMs = HOLD_LONG_MS) {
   let shown = ''; let held = ''; let timer = null; // shown: let go after the wait, still the start of a possible secret
-  const flush = () => { timer = null; if (held) { out(mask(held)); shown += held; held = ''; } };
+  // (what was shown and what is let go of may together be a shorter secret that starts a longer one)
+  const flush = () => { timer = null; if (held) { const all = shown + held; const m = mask(all); out(m.startsWith(shown) ? m.slice(shown.length) : m); shown = all; held = ''; } };
   return (d) => {
     clearTimeout(timer); timer = null;
     const buf = shown + held + d; let n = 0; try { n = tailOf(buf); } catch { n = 0; }

@@ -1035,7 +1035,9 @@ function renderStudio() {
   const d = studio.data;
   // Choosing an option re-renders the screen; keep every scrolled area where it was (a new step starts at the top).
   const view = studio.builder ? `step:${studio.builder.step}` : `board:${studio.pid}`;
-  const scrolled = view === studio.lastView ? [...el.querySelectorAll('*')].filter((x) => x.scrollTop > 0).map((x) => [x.className, [...el.getElementsByClassName(x.className.split(' ')[0] || '_')].indexOf(x), x.scrollTop]) : [];
+  // (another ticket starts at its top, and so does one whose draft was just set aside: the line about that is up there)
+  const page = `${studio.sel}:${ticket()?.earlier?.[0]?.setAsideAt ?? ''}`; const samePage = page === studio.lastPage; studio.lastPage = page;
+  const scrolled = view === studio.lastView ? [...el.querySelectorAll('*')].filter((x) => x.scrollTop > 0 && (samePage || studio.builder || !x.closest('.s-pane'))).map((x) => [x.className, [...el.getElementsByClassName(x.className.split(' ')[0] || '_')].indexOf(x), x.scrollTop]) : [];
   const stepped = view !== studio.lastView && (!!studio.builder || /^step:/.test(studio.lastView ?? ''));
   studio.lastView = view;
   studio.drawing = true;
