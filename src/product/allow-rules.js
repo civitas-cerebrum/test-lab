@@ -1,8 +1,9 @@
 // The extra permissions a team gives its unattended runs ("allow without asking"), in Claude Code's own rule syntax.
 // Only shapes Test Lab can read back are taken, so that every use can be matched and logged, and none that would open
 // what the deny rules close. A rule only answers Claude Code's question; the deny rules and the guard hook still decide.
-//   Bash(npm run test:*)   commands that begin like this        Bash(npm run lint)   exactly this command
+//   Bash(npm run test:*)   commands that begin like this (few)  Bash(npm run lint)   exactly this command
 //   Read/Edit/Write(tests/**)   files inside the project folder    WebFetch(domain:docs.example.com)    mcp__server__tool
+const { codeIn, base } = require('./inline-code');
 const SHAPES = 'Bash(npm run test:*), Bash(npm run lint), Write(tests/**), WebFetch(domain:docs.example.com) or mcp__server__tool';
 
 function parseRule(rule) {
@@ -15,40 +16,44 @@ function parseRule(rule) {
   return null;
 }
 
-const base = (w) => String(w).split(/[\\/]/).at(-1).toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, '');
-// programs that run whatever they are given, so allowing one allows everything
-const RUNS_ANYTHING = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'cmd', 'powershell', 'pwsh', 'env', 'sudo', 'su', 'doas', 'xargs', 'eval', 'exec', 'source', '.', 'command', 'builtin', 'nohup', 'time', 'timeout', 'nice', 'watch', 'parallel', 'ssh', 'docker', 'podman', 'kubectl', 'osascript', 'open', 'start', 'awk', 'sed', 'find', 'make']);
-// programs that write, move or delete at any path they are given
-const WRITES_ANYWHERE = new Set(['rm', 'rmdir', 'mv', 'cp', 'tee', 'dd', 'ln', 'install', 'rsync', 'scp', 'sftp', 'tar', 'unzip', 'truncate', 'chmod', 'chown', 'touch', 'mkdir', 'del', 'move', 'copy', 'xcopy', 'robocopy', 'mklink']);
-const INTERPRETERS = new Set(['node', 'python', 'python3', 'ruby', 'perl', 'php', 'deno', 'bun', 'tsx', 'ts-node', 'java']);
-const RUNNERS = new Set(['npx', 'bunx', 'pnpx', 'uvx']);
-const PACKAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'cargo', 'gem', 'twine', 'poetry', 'dotnet', 'mvn', 'gradle']);
-// what a run may never do, as the words a command begins with
-const NEVER_WORDS = [['git', 'push'], ['git', 'send-email'], ['git', 'request-pull'], ['git', 'remote'], ['git', 'config'], ...['npm', 'pnpm', 'yarn', 'bun', 'cargo', 'poetry'].flatMap((p) => [[p, 'publish'], [p, 'unpublish'], [p, 'dist-tag'], [p, 'deprecate']]), ['npm', 'exec'], ['npm', 'x'], ['pnpm', 'dlx'], ['pnpm', 'exec'], ['yarn', 'dlx'], ['yarn', 'npm'], ['gem', 'push'], ['twine', 'upload'], ['dotnet', 'nuget'], ['mvn', 'deploy']];
+// A rule that ends in :* allows whatever follows, so only these beginnings are taken: a script the project itself defines
+// or holds, and Playwright's own runner. Every other program can be allowed as one exact command.
+const PREFIX = [/^(npm|pnpm|yarn) run [\w@][\w@.:/-]*( |$)/, /^npx playwright test( |$)/];
+const PREFIX_SAID = 'npm, pnpm or yarn run <script>, npx playwright test, or a script of the project by its path, such as scripts/seed.sh';
+// what a run may never do, wherever it stands in a command
+const PUBLISHES = /^(push|publish|unpublish|dist-tag|deprecate|deploy|release|upload|semantic-release|release-it|np|twine)$/i;
+const GIT_READS = new Set(['log', 'show', 'diff', 'status', 'blame', 'shortlog', 'describe', 'rev-parse', 'rev-list', 'ls-files', 'ls-tree', 'cat-file', 'merge-base', 'name-rev', 'diff-tree', 'count-objects', 'version']);
+const GH_READS = new Set(['view', 'diff', 'checks', 'list', 'status']);
+const CURL_SAFE = /^(-[sSfLIivkgq46]+|-m|--(silent|show-error|fail|location|head|include|verbose|insecure|max-time|connect-timeout|compressed|globoff|http1\.1|http2|ipv4|ipv6)|\d+)$/;
+// a word that names a place outside the project, also as the value of an option (--to=/x, -C/x)
+const leaves = (w) => [w, w.replace(/^--?[\w-]+=/, ''), w.replace(/^-[A-Za-z]/, '')].some((v) => outOfProject(v));
 
 function commandProblem(p) {
-  const text = p.text; const words = text.trim().split(/\s+/).filter(Boolean); const first = base(words[0] ?? '');
+  const text = p.text; const words = text.trim().split(/\s+/).filter(Boolean);
   if (!words.length || words[0] === '*') return 'would allow every command';
   if (/[;&|<>(){}$`\\\n\r"'!#~]/.test(text)) return 'holds a sign a shell reads (such as | ; > $ or quotes). A rule names one plain command';
-  if (text.includes('*')) return 'has a * in it. Put :* at the end for "commands that begin like this"';
+  if (/[*?[\]]/.test(text)) return 'has a wildcard in it. Put :* at the end for "commands that begin like this"';
   if (/=/.test(words[0])) return 'begins with a variable setting, which hides the real command';
-  if (first === 'gh' || first === 'hub' || first === 'glab') return 'would allow writes to GitHub or GitLab. Runs never do that themselves; use the publish list instead';
-  if (RUNS_ANYTHING.has(first)) return `would allow everything ${first} can start`;
-  if (first === 'curl' || first === 'wget') {
-    if (p.kind === 'prefix') return `would let a run send anything anywhere, or fetch a script and run it, with ${first}. Allow the one exact command instead`;
-    if (words.slice(1).some((w) => /^(-[a-zA-Z]*[oOTdFXKJ]|--(output|remote-name|upload-file|data|form|request|config|post|body|method|directory-prefix|input-file))/.test(w)) || (first === 'wget' && !words.includes('--spider'))) return `writes a file or sends data with ${first}. Only a plain ${first === 'wget' ? '"wget --spider <address>"' : '"curl <address>"'} can be allowed`;
+  // wherever they stand, so also behind npx, env, xargs or find -exec
+  for (const [i, w] of words.entries()) {
+    const name = base(w); const next = (words[i + 1] ?? '').toLowerCase(); const rest = words.slice(i + 1);
+    if (name === 'git' && GIT_READS.has(next) && rest.some((x) => /^(--output|--ext-diff|--textconv|-O|--open-files)/.test(x))) return `writes a file or starts a program through git ${next}`;
+    if (name === 'git' && !GIT_READS.has(next)) return next ? `would allow "git ${next.startsWith('-') ? 'push' : next}", and a run never changes a repository's history, settings or remotes without a question. What only reads can be allowed, such as Bash(git log --oneline)` : 'would allow "git push", which runs may never do';
+    if (['hub', 'glab'].includes(name) || (name === 'gh' && !(next === 'pr' && GH_READS.has((words[i + 2] ?? '').toLowerCase())))) return 'would allow writes to GitHub or GitLab. Runs never do that themselves; use the publish list instead';
+    if (PUBLISHES.test(i ? w : name)) return i ? `would allow "${w}" with ${base(words[0])}, which runs may never do` : `would allow ${name}, which publishes; runs may never do that`;
   }
-  if (WRITES_ANYWHERE.has(first)) {
-    if (p.kind === 'prefix') return `would let ${first} change files outside the project folder. Allow the one exact command instead`;
-    if (words.slice(1).some((w) => !w.startsWith('-') && outOfProject(w))) return 'changes files outside the project folder';
+  const c = codeIn(words); const first = base(words[0]);
+  if (c.code != null || ['sudo', 'su', 'doas', 'ssh'].includes(first)) return `would allow everything ${base(words[c.from ?? 0])} can start`;
+  if (p.kind === 'prefix') {
+    if (words.some((w) => outOfProject(w))) return 'runs a script outside the project folder';
+    const own = /[/]/.test(words[0]) && words[0].replace(/^\.\//, '').split('/').every((x) => /^[\w@][\w@.+-]*$/.test(x));
+    return own || PREFIX.some((r) => r.test(`${words.join(' ')} `)) ? null : `would allow more of ${first} than can be told from it. With :* it takes only ${PREFIX_SAID}. Any other command can be allowed as it is written, without :*`;
   }
-  const second = (words[1] ?? '').toLowerCase();
-  if (INTERPRETERS.has(first) && (!second || second.startsWith('-'))) return `would allow any program written for ${first}. Name the script: Bash(${first} scripts/seed.js:*)`;
-  if (INTERPRETERS.has(first) && first !== 'bun' && outOfProject(words[1])) return 'runs a script outside the project folder';
-  if (RUNNERS.has(first) && (!second || second.startsWith('-'))) return `would download and run any package with ${first}. Name the package: Bash(${first} playwright test:*)`;
-  if ((first === 'git' || PACKAGERS.has(first)) && (!second || second.startsWith('-'))) return `would also allow ${first === 'git' ? 'git push' : `${first} publish`}. Name what it may do: Bash(${first === 'git' ? 'git log' : `${first} run test`}:*)`;
-  const said = [first, ...words.slice(1).map((w) => w.toLowerCase())].join(' ');
-  for (const n of NEVER_WORDS) { const no = n.join(' '); if (said === no || said.startsWith(`${no} `) || no.startsWith(said)) return `would allow "${no}", which runs may never do`; }
+  if (c.script === words.length) return `would allow any program written for ${base(words[c.from])}. Name the script, such as Bash(node scripts/seed.js)`;
+  if (first === 'curl' && words.slice(1).some((w) => !CURL_SAFE.test(w) && !/^https?:\/\//.test(w))) return 'may write a file or send data with curl. Only a plain "curl <address>" can be allowed';
+  if (first === 'wget' && !(words[1] === '--spider' && words.length === 3 && /^https?:\/\//.test(words[2]))) return 'writes a file or sends data with wget. Only a plain "wget --spider <address>" can be allowed';
+  if (!['curl', 'wget'].includes(first) && words.some((w) => /:\/\//.test(w))) return 'fetches something and may run it. Only curl and wget can be allowed with an address';
+  if (words.some((w) => !/^https?:/.test(w) && leaves(w))) return 'reaches outside the project folder';
   return null;
 }
 // a path that is not plainly inside the folder the session works in
@@ -64,7 +69,9 @@ function allowProblem(rule) {
   if (p.tool === 'Bash') { const why = commandProblem(p); return why ? no(why) : null; }
   if (p.kind === 'path') {
     if (outOfProject(p.text)) return no('reaches outside the project folder. Give a path from that folder, such as tests/**');
-    if (/[{}!\\]/.test(p.text)) return no('has a sign in its path that Test Lab does not read. Use plain names, * and **');
+    const [top, ...below] = p.text.split('/');
+    if (!below.length || !/^[\w@][\w@ .+-]*$/.test(top)) return no('does not begin with the plain name of a folder of the project. Name one, such as tests/**; below it, * and ** are fine');
+    if (/[^\w@ .+*?/-]/.test(p.text)) return no('has a sign in its path that Test Lab does not read. Use plain names, * and **');
     if (/(^|\/)(\.git|\.claude|\.testlab|\.husky|\.env[^/]*|\.mcp\.json)(\/|$)/i.test(p.text)) return no('reaches files that steer Claude Code, git or Test Lab itself, or hold secrets');
     return null;
   }
