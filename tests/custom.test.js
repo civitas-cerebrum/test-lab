@@ -207,7 +207,7 @@ function world(name, over = {}, opts = {}) {
     assert(/was not found on this computer/.test((await runCommand({ argv: ['no-such-program-here'], cwd: dir, timeoutSec: 5 })).error) && /does not exist/.test((await runCommand({ argv: ['node'], cwd: path.join(dir, 'gone'), timeoutSec: 5 })).error));
     const mark = path.join(dir, 'child.txt'); const t0 = Date.now(); const slow = await go(ctl('slow', { sleep: 60000, child: mark, out: 'thinking' }), [], { timeoutSec: 1 });
     assert(!slow.ran && /did not finish within 1 second and was stopped/.test(slow.error) && Date.now() - t0 < 6000, `a command that hangs: ${JSON.stringify(slow)}`); await wait(2600); assert(!fs.existsSync(mark), 'what it had started is stopped with it');
-    if (process.platform === 'win32') { fs.writeFileSync(path.join(dir, 'x.cmd'), '@echo %1\r\n'); assert(/cmd\.exe/.test((await runCommand({ argv: ['x.cmd'], cwd: dir, timeoutSec: 5 })).error)); assert((await runCommand({ argv: [path.join(dir, 'x.cmd')], cwd: dir, timeoutSec: 5 })).error); }
+    if (process.platform === 'win32') { fs.writeFileSync(path.join(dir, 'x.cmd'), '@echo %1\r\n'); const said = async (n) => (await runCommand({ argv: [n], cwd: dir, timeoutSec: 5 })).error; assert(/was not found/.test(await said('x.cmd')), 'a bare name is looked up on the PATH, not in the folder'); for (const n of ['.\\x.cmd', path.join(dir, 'x.cmd')]) assert(/cmd\.exe/.test(await said(n)), `${n}: ${await said(n)}`); }
     console.log('c4 a team\'s command: arguments exactly as given (quotes, $(), && and %), no Claude key, stopped with its children at the time limit, its words masked and cut');
   }
 
