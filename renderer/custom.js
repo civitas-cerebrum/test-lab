@@ -40,6 +40,8 @@ const DAY_SHORT = [['mon', 'Mon'], ['tue', 'Tue'], ['wed', 'Wed'], ['thu', 'Thu'
 function customHtml(p) {
   const x = cust(p); if (!x.info) return `<h4 id="sheet-custom">Your team's rules and tools</h4><p class="dim">Reading them…</p>`;
   const { c, info } = x; const e = (v) => esc(v ?? '');
+  // as it stands on the page: the browser tells of a fold only a moment after the click, and a redraw may come in between
+  const now = document.querySelector('#sheet [data-custom-fold]'); if (now?.dataset.customFold === p.id) x.open = now.open;
   const box = (path, ph, label, style = '', type = 'text') => `<input type="${type}" data-custom="${path}" value="${e(cAt(c, path))}" placeholder="${e(ph)}" aria-label="${e(label)}" autocomplete="off" spellcheck="false" style="${style}">`;
   const lines = (path, ph, label, rows = 2) => `<textarea data-custom="${path}" data-lines rows="${Math.max(rows, Math.min(10, cAt(c, path).length + 1))}" placeholder="${e(ph)}" aria-label="${e(label)}" spellcheck="false">${e(cAt(c, path).join('\n'))}</textarea>`;
   const sel = (path, options, label) => `<span class="sel"><select data-custom="${path}" aria-label="${e(label)}">${optionsHtml(options, cAt(c, path))}</select>${icon('chevron')}</span>`;
@@ -60,7 +62,7 @@ function customHtml(p) {
   };
   const on = ['plugins', 'rules', 'gate', 'moveProof', 'admission.command', 'admission.blackouts', 'admission.never', 'budgets', 'publish', 'allow', 'achilles', 'report', 'signoff'].filter((part) => JSON.stringify(cAt(info.custom, part)) !== JSON.stringify(cAt(info.plain, part)));
   return `<h4 id="sheet-custom">Your team's rules and tools</h4>
-    <details class="c-all" data-custom-fold${x.open ? ' open' : ''}><summary>${on.length ? `In use: ${on.map((k) => e(CUST_NAME[k].replace(/^The |^What /, '').replace(/^./, (l) => l.toUpperCase()))).join(', ')}` : 'None in use. Everything here is optional'}</summary>
+    <details class="c-all" data-custom-fold="${e(p.id)}"${x.open ? ' open' : ''}><summary>${on.length ? `In use: ${on.map((k) => e(CUST_NAME[k].replace(/^The |^What /, '').replace(/^./, (l) => l.toUpperCase()))).join(', ')}` : 'None in use. Everything here is optional'}</summary>
     ${row('Plugins for runs', 'plugins', `${lines('plugins.dirs', '/full/path/to/a/plugin/folder', 'Plugin folders, one on each line')}
       ${faint('One folder on each line. Every run loads these Claude Code plugins beside Achilles; what is in them can steer the run.')}${info.plugins.some((y) => y.error || y.name) ? `<div class="${info.plugins.some((y) => y.error) ? 'g warn s-why' : 'dim'}" style="width:auto">${info.plugins.map((y) => e(y.error ?? y.name)).join(', ')}</div>` : ''}
       ${tick('plugins.ownSettings', 'Also load my own Claude Code settings and plugins')}
