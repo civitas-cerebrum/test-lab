@@ -76,6 +76,9 @@ const unsureError = (message, unsure) => Object.assign(new Error(message), unsur
 // A server error (any 5xx) may come after the work was done, and so may a "yes" that does not say what was made.
 const unreadable = (who = 'Jira') => unsureError(`${who}'s answer does not say whether it was done`, true);
 
+// How long Jira asks to be left alone (429, also some 503): seconds, or a date as HTTP allows; 0 when it does not say.
+const retryAfter = (res) => { const v = res.headers.get('retry-after')?.trim(); if (!v) return 0; const ms = /^\d+$/.test(v) ? Number(v) * 1000 : Date.parse(v) - Date.now(); return ms > 0 ? ms : 0; };
+
 function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 15000 }) {
   const base = baseFor(site, baseUrl);
   const auth = `Basic ${Buffer.from(`${email}:${token}`).toString('base64')}`;
@@ -92,7 +95,7 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       throw unsureError(err.name === 'TimeoutError' ? 'Jira did not answer in time' : 'Jira could not be reached', method !== 'GET' && lostAnswer(err)); }
     if (res.status === 401 || res.status === 403) throw new Error(res.status === 401 ? 'Jira refused the sign-in: check the e-mail and the API token' : 'Jira says this account may not do that');
     if (res.status === 404) throw new Error('Jira does not know that address: check the site name');
-    if (!res.ok) { let msg = ''; try { const j = await res.json(); msg = (j.errorMessages ?? []).concat(Object.values(j.errors ?? {})).join('; '); } catch { /* no body */ } throw unsureError(`Jira answered ${res.status}${msg ? `: ${clip(msg, 200)}` : ''}`, method !== 'GET' && res.status >= 500); }
+    if (!res.ok) { let msg = ''; try { const j = await res.json(); msg = (j.errorMessages ?? []).concat(Object.values(j.errors ?? {})).join('; '); } catch { /* no body */ } throw Object.assign(unsureError(`Jira answered ${res.status}${msg ? `: ${clip(msg, 200)}` : ''}`, method !== 'GET' && res.status >= 500), { retryAfterMs: retryAfter(res) }); }
     if (res.status === 204) return null;
     if (method === 'GET') { try { return await res.json(); } catch { return null; } }
     // an empty answer is how Jira says yes to a link or a move; one that breaks off or is no JSON (a proxy's page) says nothing
