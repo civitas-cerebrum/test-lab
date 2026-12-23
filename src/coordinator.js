@@ -369,7 +369,7 @@ function sessionsBody(projects, { lastEvent = 0, at = new Date().toISOString() }
   return { note: 'Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.', writtenAt: at, lastEvent, projects: projects.map(({ name, permissions, status, sessions = [] }) => ({
     project: name, autoPickup: !!status.on, withoutApproval: permissions ?? null, checkedJiraAt: status.lastPoll ?? null, jiraError: status.lastError ?? null, jiraErrorKind: status.lastError ? status.lastErrorKind ?? null : null, foldersNeedOk: status.trust?.dirs ?? [],
     tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null, waitsBecause: t.waits ?? [],
-      session: s ? { state: s.state, needs: s.waiting ?? null, startedAt: s.startedAt, estimatedCostUsd: s.total ?? null } : null }; }),
+      session: s ? { state: s.unsaved ? 'ended' : s.state, needs: s.unsaved ? null : s.waiting ?? null, startedAt: s.startedAt, estimatedCostUsd: s.total ?? null } : null }; }),
   })) };
 }
 const lastEventOf = (dir) => { try { return Math.max(0, ...fs.readdirSync(path.join(dir, 'events')).map((n) => Number(/^(\d+)-/.exec(n)?.[1]) || 0)); } catch { return 0; } };

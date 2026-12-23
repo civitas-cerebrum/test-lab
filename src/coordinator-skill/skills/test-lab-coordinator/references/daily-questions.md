@@ -7,7 +7,7 @@ Fields named like `state` are in `sessions.json`. "Send to" names the screen tha
 | `state` in the file | Say | Meaning |
 |---|---|---|
 | `queued` | queued | Waits. Starts by itself only with auto pick-up on, or when you asked for it |
-| `running` | running | A session is testing it |
+| `running` | running | A session is testing it, unless `error` says that the run has ended |
 | `needs-you` | needs you | The run asked something |
 | `awaiting-approval` | ready to post | A draft waits for the owner |
 | `posting` | posting | Being sent now |

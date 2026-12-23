@@ -76,7 +76,7 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
     assert(/Ctrl\+\]/.test(window_), 'the way back from a session changed');
   });
   await check('the words on screen quoted in the text are in the app', () => {
-    const quotes = ["The draft changed after you read it.", 'build not recorded', 'Tested:', 'Waits for your OK', 'Reached its limit']; for (const q of quotes) { assert(all.includes(q), `no longer quoted: ${q}`); assert((window_ + code).includes(q), `not in the app: ${q}`); }
+    const quotes = ["The draft changed after you read it.", 'build not recorded', 'Tested:', 'Waits for your OK', 'Reached its limit', 'The run has ended, but its result could not be saved yet']; for (const q of quotes) { assert(all.includes(q), `no longer quoted: ${q}`); assert((window_ + code).includes(q), `not in the app: ${q}`); }
     assert(/let runs use \$\{folderWords\(fs\)\}…/.test(window_) && /'the folder'/.test(window_) && all.includes('"let runs use the folder…"'), 'the button for the folder\'s OK is worded otherwise now');
     assert(/`post comment\$\{files \? ` \+ \$\{files\} file/.test(window_) && /Post comment \+ 1 file/.test(all), 'the button that posts is worded otherwise now');
     assert(/\[15, '\$15'\]/.test(window_) && /NEW_LIMIT = 15/.test(window_), 'a new project starts with another limit'); assert(/3 \* 3600e3|3 \* 60 \* 60|180 \* 60/.test(code) || /after 3 hours/.test(window_), 'the hours a run may work');
