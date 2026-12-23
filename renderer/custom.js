@@ -136,7 +136,7 @@ document.addEventListener('click', async (e) => {
   else if (act === 'custom-day') { const row = x.c.admission.blackouts[i]; const d = b.dataset.name; row.days = row.days.includes(d) ? row.days.filter((y) => y !== d) : DAY_SHORT.map(([k]) => k).filter((k) => k === d || row.days.includes(k)); await saving(saveCust(p, 'admission.blackouts')); }
   else if (act === 'custom-log') {
     const r = await S().audit(p.id); const line = (e) => `<li><span class="faint">${esc(new Date(e.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }))} · ${esc(e.key ?? '')}</span> ${e.what === 'publish' ? `<b>${esc(e.ok ? e.text : `refused: ${e.asked}:`)}</b>${e.reason ? ` <span class="dim">${esc(e.reason)}</span>` : ''}` : `<code>${esc(e.call)}</code> <span class="dim">${esc(e.rule)}: ${esc(e.reason)}</span>`}</li>`;
-    const go = await confirmDialog(`<h3>Log of ${esc(p.name)}</h3><div class="dim">Newest first, the last ${r.entries?.length ?? 0}. A call is noted when Claude Code was about to make it.</div>${r.entries?.length ? `<ul class="c-log">${r.entries.map(line).join('')}</ul>` : '<div>Nothing yet.</div>'}`, [...(r.entries?.length ? [['reveal', 'Reveal file']] : []), ['ok', 'Close']]);
+    const go = await confirmDialog(`<h3>Log of ${esc(p.name)}</h3><div class="dim">Newest first, the last ${r.entries?.length ?? 0}. A call is noted when Claude Code was about to make it.</div>${r.entries?.length ? `<ul class="c-audit">${r.entries.map(line).join('')}</ul>` : '<div>Nothing yet.</div>'}`, [...(r.entries?.length ? [['reveal', 'Reveal file']] : []), ['ok', 'Close']]);
     if (go === 'reveal') await S().revealAudit(p.id);
   }
   else if (act === 'custom-confirm') await confirmCommand(p, b.dataset.id);
