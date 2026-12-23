@@ -6,7 +6,8 @@ const base = (w) => String(w ?? '').split(/[\\/]/).at(-1).toLowerCase().replace(
 const KINDS = [
   [/^(sh|bash|rbash|zsh|dash|ksh|mksh|fish|ash|csh|tcsh)$/, { code: (a) => /^[-+][a-z]*c/i.test(a) || /^--(c|co|com|comm|comma|comman|command)(=|$)/.test(a), takes: /^([-+][a-z]*o|--rcfile|--init-file)$/i }],
   [/^cmd$/, { code: (a) => /^\/.*[ckr]/i.test(a), takes: null, option: (a) => a.startsWith('/') }],
-  [/^(powershell|pwsh)$/, { code: (a) => { const n = /^[-/–—]{1,2}(\w+)/.exec(a)?.[1].toLowerCase(); return !!n && (['command', 'encodedcommand', 'commandwithargs'].some((x) => x.startsWith(n)) || n === 'ec' || n === 'cwa'); }, takes: /^[-/–—](ex\w*|ep|w\w*|v\w*|i\w*f\w*|of|ou\w*|if|config\w*|psc\w*)$/i, option: (a) => /^[-/–—]/.test(a) }],
+  [/^(powershell|pwsh)$/, { code: (a) => { const n = /^[-/–—]{1,2}(\w+)/.exec(a)?.[1].toLowerCase(); return !!n && (['command', 'encodedcommand', 'commandwithargs'].some((x) => x.startsWith(n)) || n === 'ec' || n === 'cwa'); }, takes: /^[-/–—](ex\w*|ep|w\w*|v\w*|i\w*f\w*|of|ou\w*|if|config\w*|psc\w*)$/i, option: (a) => /^[-/–—]/.test(a), file: /^[-/–—]{1,2}(f|fi|fil|file)$/i }],
+  [/^(g|m|n)?awk$|^g?sed$/, { code: (a) => !a.startsWith('-') || /^(-e|--expression|--source)/.test(a), takes: /^-[vF]$/, file: /^(-f|--file)$/ }],
   [/^(node|nodejs|bun|tsx|ts-node|electron)[\d.]*$/, { code: (a) => /^-[a-z]*[ep]/i.test(a) || /^--(eval|print)\b/.test(a), takes: /^(-r|-C|--require|--import|--loader|--experimental-loader|--conditions|--preload|--env-file|-P|--project)$/ }],
   [/^deno$/, { code: (a) => a === 'eval' || a === 'repl', takes: null, skip: /^(run|test|serve)$/ }],
   [/^(python|pythonw|pypy|py)[\d.]*$/, { code: (a) => /^-[a-z]*c/i.test(a), takes: /^-[a-z]*[WX]$/ }],
@@ -30,7 +31,7 @@ function codeIn(argv) {
     if (k) {
       const option = k.option ?? ((a) => /^[-+]/.test(a));
       for (let i = j + 1; i < argv.length; i += 1) {
-        const a = argv[i]; if (k.code(a)) return { from: j, code: i };
+        const a = argv[i]; if (k.file?.test(a)) return { from: j, script: i + 1 }; if (k.code(a)) return { from: j, code: i };
         if (k.takes?.test(a)) { i += 1; continue; }
         if (option(a) || k.skip?.test(a)) continue;
         return name === 'powershell' || name === 'cmd' ? { from: j, code: i } : { from: j, script: i }; // (these two read a plain word as a command)

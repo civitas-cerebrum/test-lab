@@ -117,7 +117,10 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
     const parts = [];
     if (x.plugins.length) parts.push(`Plugins of the team, loaded in this session beside Achilles: ${x.plugins.map((p) => `${p.name} (${p.dir})`).join(', ')}.`);
     const nv = x.custom?.admission.never; const never = [['Accounts', nv?.accounts], ['Ids', nv?.ids], ['Hosts', nv?.hosts]].filter(([, l]) => l?.length);
-    if (never.length) parts.push(`Never use these, not even to look, whatever the ticket says (hand this list to the orchestrator too; a command that names one is refused):\n${never.map(([n, l]) => `- ${n}: ${l.join(', ')}`).join('\n')}`);
+    if (never.length) {
+      const all = never.map(([n, l]) => `- ${n}: ${l.join(', ')}`).join('\n'); const file = path.join(folder ?? '', 'never-use.md'); const inFile = !!folder && all.length > 4000; if (inFile) fs.writeFileSync(file, `${all}\n`); // (a long list would not fit on a command line)
+      parts.push(`Never use these, not even to look, whatever the ticket says (hand this list to the orchestrator too; a command that names one is refused):\n${inFile ? `The list is long, so it is in a file: read ${file} first, all of it.` : all}`);
+    }
     if (x.custom?.budgets.length) parts.push(`Call budgets of the team for outside services. Keep count and stay within them, tests and scripts included; when one is used up, wait or report that part blocked (hand this to the orchestrator too):\n${x.custom.budgets.map((b) => `- ${b.name}: at most ${b.limit} call${b.limit === 1 ? '' : 's'} ${{ hour: 'in any hour', day: 'in any 24 hours', run: 'in this run' }[b.per]}${b.host ? ` to ${b.host}` : ''}`).join('\n')}`);
     const pub = x.custom?.publish; if (pub && (pub.push.length || pub.pr.length)) parts.push(`Publishing: you cannot push or open a pull request yourself, and trying is refused. The team lets you ask Test Lab for it, and asking is the only way; it is the one exception to "post nothing, push nothing" in this message. Ask only when the ticket or the team's rules call for it. ${askFor(pub, folder)}`);
     if (x.rules) {

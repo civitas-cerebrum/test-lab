@@ -5,11 +5,13 @@
 const path = require('node:path');
 const { repoProblem, remoteProblem, branchGlobProblem } = require('./publish-rules');
 const { allowProblem } = require('./allow-rules');
+const { codeIn, base } = require('./inline-code');
 
-const str = (v, max = 300) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
-const list = (v, max = 50) => (Array.isArray(v) ? v.slice(0, max) : []);
+// (nothing is cut to size here: what is too long or too much is refused with its limit, see customProblems)
+const str = (v) => (typeof v === 'string' ? v.trim() : '');
+const list = (v) => (Array.isArray(v) ? v : []);
 const pick = (v, allowed, dflt) => (allowed.includes(v) ? v : dflt);
-const whole = (v, min, max, dflt) => { const n = Math.round(Number(v)); return Number.isFinite(n) && v !== '' && v != null ? Math.max(min, Math.min(max, n)) : dflt; };
+const num = (v, dflt) => (v === '' || v == null ? dflt : Number.isFinite(Number(v)) ? Number(v) : String(v));
 
 const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const DAY_NAME = { mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday', fri: 'Friday', sat: 'Saturday', sun: 'Sunday' };
@@ -26,29 +28,31 @@ const COMMANDS = {
   admission: { part: 'admission.command', name: 'Check before a run starts', when: 'before a run of a ticket starts or continues', values: ['key', 'type', 'from'] },
 };
 const PLACEHOLDER = /\{([a-z]+)\}/g;
-const SHELL = /^(sh|bash|zsh|dash|ksh|fish|cmd|powershell|pwsh)(\.exe)?$/i;
+const SHELL = /^(sh|bash|rbash|zsh|dash|ksh|mksh|fish|ash|csh|tcsh|cmd|powershell|pwsh)$/;
+// how much of each a project may hold
+const MAX = { plugins: 8, args: 40, seconds: 600, never: 500, quiet: 20, budgets: 20, publish: 20, allow: 40, calls: 100000 };
 
-// (an argument is kept as typed: a space at its end can matter to a program; only the whole list is bounded)
-const cleanCommand = (x, timeoutSec, more = {}) => ({ argv: list(x?.argv, 40).filter((a) => typeof a === 'string').map((a) => a.slice(0, 1000)).filter((a, i, all) => i <= all.findLastIndex((x) => x !== '')), cwd: str(x?.cwd, 1000), timeoutSec: whole(x?.timeoutSec, 1, 600, timeoutSec), ...more });
-const strings = (v, n = 50, max = 200) => [...new Set(list(v, n).map((x) => str(x, max)).filter(Boolean))];
+// (an argument is kept as typed: a space at its end can matter to a program; empty ones at the end are dropped)
+const cleanCommand = (x, timeoutSec, more = {}) => ({ argv: list(x?.argv).filter((a) => typeof a === 'string').filter((a, i, all) => i <= all.findLastIndex((x) => x !== '')), cwd: str(x?.cwd), timeoutSec: num(x?.timeoutSec, timeoutSec), ...more });
+const strings = (v) => [...new Set(list(v).map(str).filter(Boolean))];
 function shape(x = {}) {
   const ad = x?.admission ?? {}; const nv = ad.never ?? {}; const pb = x?.publish ?? {};
   return {
-    plugins: { dirs: strings(x?.plugins?.dirs, 8, 1000), ownSettings: x?.plugins?.ownSettings === true },
-    rules: { source: str(x?.rules?.source, 1000) },
+    plugins: { dirs: strings(x?.plugins?.dirs), ownSettings: x?.plugins?.ownSettings === true },
+    rules: { source: str(x?.rules?.source) },
     gate: cleanCommand(x?.gate, 60),
     moveProof: cleanCommand(x?.moveProof, 60),
     admission: {
-      command: cleanCommand(ad.command, 30, { deferCode: whole(ad.command?.deferCode, 1, 255, 75) }),
-      blackouts: list(ad.blackouts, 20).map((b) => ({ days: DAYS.filter((d) => list(b?.days, 7).includes(d)), from: str(b?.from, 5), to: str(b?.to, 5) })),
+      command: cleanCommand(ad.command, 30, { deferCode: num(ad.command?.deferCode, 75) }),
+      blackouts: list(ad.blackouts).map((b) => ({ days: DAYS.filter((d) => list(b?.days).includes(d)), from: str(b?.from), to: str(b?.to) })),
       never: { accounts: strings(nv.accounts), ids: strings(nv.ids), hosts: strings(nv.hosts).map((h) => h.toLowerCase()) },
     },
-    budgets: list(x?.budgets, 20).map((b) => ({ name: str(b?.name, 80), limit: whole(b?.limit, 0, 100000, 0), per: pick(b?.per, PER, 'hour'), host: str(b?.host, 253).toLowerCase() })),
-    publish: { push: list(pb.push, 20).map((r) => ({ remote: str(r?.remote, 80), repo: str(r?.repo, 200), branch: str(r?.branch, 200) })), pr: list(pb.pr, 20).map((r) => ({ repo: str(r?.repo, 200) })) },
-    allow: list(x?.allow, 40).map((r) => ({ rule: str(r?.rule, 300), reason: str(r?.reason, 300) })),
-    achilles: { follow: pick(x?.achilles?.follow, ['latest', 'bundled', 'pin'], 'latest'), version: x?.achilles?.follow === 'pin' ? str(x.achilles.version, 20) : '' },
-    report: { at: str(x?.report?.at, 5), dir: str(x?.report?.dir, 1000) },
-    signoff: { onlyWhenIAm: str(x?.signoff?.onlyWhenIAm, 40) },
+    budgets: list(x?.budgets).map((b) => ({ name: str(b?.name), limit: num(b?.limit, 0), per: pick(b?.per, PER, 'hour'), host: str(b?.host).toLowerCase() })),
+    publish: { push: list(pb.push).map((r) => ({ remote: str(r?.remote), repo: str(r?.repo), branch: str(r?.branch) })), pr: list(pb.pr).map((r) => ({ repo: str(r?.repo) })) },
+    allow: list(x?.allow).map((r) => ({ rule: str(r?.rule), reason: str(r?.reason) })),
+    achilles: { follow: pick(x?.achilles?.follow, ['latest', 'bundled', 'pin'], 'latest'), version: x?.achilles?.follow === 'pin' ? str(x.achilles.version) : '' },
+    report: { at: str(x?.report?.at), dir: str(x?.report?.dir) },
+    signoff: { onlyWhenIAm: str(x?.signoff?.onlyWhenIAm) },
   };
 }
 const NOTHING = shape();
@@ -72,9 +76,17 @@ function commandProblem(id, c) {
   if (/\{[a-z]+\}/.test(bin)) return 'The program itself (the first line) cannot hold a {value}';
   if (c.argv.some((a) => /[\0\r\n]/.test(a))) return 'An argument cannot hold a line break';
   if (c.cwd && !path.isAbsolute(c.cwd)) return 'Give the full path of the folder the command runs in, or leave it empty for the project folder';
+  if (c.argv.length > MAX.args) return `It has ${c.argv.length} lines; at most ${MAX.args} (the program and its arguments) are taken`;
+  if (c.argv.some((a) => a.length > 1000)) return 'An argument is longer than 1,000 characters';
+  if (!Number.isInteger(c.timeoutSec) || c.timeoutSec < 1 || c.timeoutSec > MAX.seconds) return `The time limit must be a whole number of seconds from 1 to ${MAX.seconds}`;
+  if (c.deferCode !== undefined && (!Number.isInteger(c.deferCode) || c.deferCode < 1 || c.deferCode > 255)) return 'The exit code for "later" must be a whole number from 1 to 255';
   for (const a of args) for (const [, name] of a.matchAll(PLACEHOLDER)) if (!known.includes(name)) return `{${name}} has no meaning here. This command can use ${known.map((k) => `{${k}}`).join(', ')}`;
-  // sh -c "check {type}" would let a value from Jira be read as shell code
-  if (SHELL.test(path.win32.basename(bin)) && args.some((a) => /^(-[a-z]*c|\/c|\/k|-command|-encodedcommand)$/i.test(a))) return 'Start the program or script itself, not a line for a shell to read (sh -c, cmd /c): values from Jira must never be read as commands';
+  // sh -c "check {type}" or node -e "…{type}…" would let a value from Jira be read as program code; so would a value that
+  // names the script itself, or an option of the program that reads it
+  const at = codeIn(c.argv); const held = (a) => /\{[a-z]+\}/.test(a);
+  if (at.code != null && SHELL.test(base(c.argv[at.from]))) return 'Start the program or script itself, not a line for a shell to read (sh -c, cmd /c): values from Jira must never be read as commands';
+  if (at.code != null && args.some(held)) return `A {value} cannot stand in or after program code given on the line (${c.argv[at.code].slice(0, 30)}): values from Jira must never be read as code. Put the code in a script and give it the {value} as an argument`;
+  if (c.argv.slice(1, (at.script ?? at.program ?? 0) + 1).some(held)) return `A {value} cannot name what ${base(c.argv[at.from])} starts, or stand among its own options. Name the script first, then give it the {value} as an argument`;
   return null;
 }
 // Every reason this part of the project file is refused: [{ part, text }]. Nothing here looks at the disk (whether a
@@ -82,6 +94,16 @@ function commandProblem(id, c) {
 function customProblems(c) {
   const out = []; if (!c) return out;
   const say = (part, text) => { if (text) out.push({ part, text }); };
+  const many = (part, name, l, max) => say(part, l.length > max ? `${name}: ${l.length} are given; at most ${max} are taken` : null);
+  const long = (part, name, v, max) => say(part, v.length > max ? `${name}: "${v.slice(0, 40)}…" has ${v.length.toLocaleString('en')} characters; at most ${max.toLocaleString('en')} are taken` : null);
+  many('plugins', 'Plugins', c.plugins.dirs, MAX.plugins); for (const d of c.plugins.dirs) long('plugins', 'Plugins', d, 1000); long('rules', 'Rules file', c.rules.source, 1000);
+  for (const k of Object.values(COMMANDS)) long(k.part, `${k.name}, its folder`, partOf(c, k.part).cwd, 1000);
+  many('admission.blackouts', 'Quiet hours', c.admission.blackouts, MAX.quiet); many('budgets', 'Budgets', c.budgets, MAX.budgets); many('publish', 'Publishing, pushes', c.publish.push, MAX.publish); many('publish', 'Publishing, pull requests', c.publish.pr, MAX.publish); many('allow', 'Allow without asking', c.allow, MAX.allow);
+  for (const [k, name] of [['accounts', 'accounts'], ['ids', 'ids'], ['hosts', 'hosts']]) { many('admission.never', `Never use, ${name}`, c.admission.never[k], MAX.never); for (const v of c.admission.never[k]) long('admission.never', 'Never use', v, 200); }
+  for (const b of c.budgets) { long('budgets', 'Budget, what it is for', b.name, 80); say('budgets', b.limit !== 0 && (!Number.isInteger(b.limit) || b.limit > MAX.calls) ? `Budget "${b.name.slice(0, 80)}": the number of calls must be a whole number from 1 to ${MAX.calls.toLocaleString('en')}` : null); }
+  for (const x of c.publish.push) { long('publish', 'Publishing, remote', x.remote, 80); long('publish', 'Publishing, repository', x.repo, 200); long('publish', 'Publishing, branch', x.branch, 200); } for (const x of c.publish.pr) long('publish', 'Publishing, repository', x.repo, 200);
+  for (const x of c.allow) { long('allow', 'Allow without asking', x.rule, 300); long('allow', 'Allow without asking, the reason', x.reason, 300); }
+  long('report', 'Daily report, its folder', c.report.dir, 1000);
   for (const d of c.plugins.dirs) if (!path.isAbsolute(d)) say('plugins', `Give the full path of the plugin folder "${d}"`);
   say('rules', sourceProblem(c.rules.source));
   for (const [id, k] of Object.entries(COMMANDS)) { const why = commandProblem(id, partOf(c, k.part)); say(k.part, why && `${k.name}: ${why}`); }
