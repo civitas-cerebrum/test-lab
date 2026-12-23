@@ -822,7 +822,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     // taken from what comes now
     if (before && before.verdict == null) { slot.first = validVerdict(firstFile(pid, before.id)) ?? validVerdict(path.join(runDir(project, before.id), 'verdict.json')); if (slot.first) keepFirst(pid, runId, maskDeep(slot.mask, slot.first)); }
     live.set(pid, slot); let posting = false; // its draft is going out right now (it may have been approved while Jira was read): a run would replace it
-    update(pid, (st) => { if (st.tickets[key]?.state === 'posting') { posting = true; return; } const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); t.state = 'running'; t.error = null; if (t.draft) keepDraft(t, 'a new run started'); t.draft = null; delete t.waiting; delete t.limit; delete t.asked; delete t.rerunAsked; delete t.notStarted; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), stage: stage.id, target: runTarget(project, t, stage), sdir, ...(before ? { resumedFrom: before.id, sessionId: before.sessionId } : {}) }); });
+    update(pid, (st) => { if (st.tickets[key]?.state === 'posting') { posting = true; return; } const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); t.state = 'running'; t.error = null; if (t.draft) keepDraft(t, 'a new run started'); t.draft = null; delete t.waiting; delete t.limit; delete t.asked; delete t.askedAgain; delete t.rerunAsked; delete t.notStarted; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), stage: stage.id, target: runTarget(project, t, stage), sdir, ...(before ? { resumedFrom: before.id, sessionId: before.sessionId } : {}) }); });
     if (posting) { live.delete(pid); fs.rmSync(outDir, { recursive: true, force: true }); return { ok: false, error: `${key} is being posted right now. Start it again when that is done.` }; }
     const history = load(pid).tickets[key]?.history ?? [];
     const fail = (error) => {
@@ -1308,7 +1308,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       if (live.has(p.id) || starting.has(p.id)) continue;
       const queued = Object.values(st.tickets).filter((t) => t.state === 'queued').sort((a, b) => String(a.queuedAt).localeCompare(String(b.queuedAt)));
       const next = queued.find((t) => { const why = holder(t.key); if (why) noteHeld(p.id, t.key, why); return !why; });
-      if (next) run(p.id, next.key).catch(() => {});
+      if (next) run(p.id, next.key, { again: !!next.asked && !!next.askedAgain }).catch(() => {});
       else { const asked = askedNext(); if (asked) run(p.id, asked.key, { again: true }).catch(() => {}); }
     }
   }

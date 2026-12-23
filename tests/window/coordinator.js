@@ -189,6 +189,11 @@ module.exports = (win, app, product) => {
         const r = await js("window.lab.loopControl('start')"); await wait(600); const got = bgs().at(-1)?.argv ?? [];
         log('a2 Start pressed:', r.ok ? 'ok' : r.error, '|', got.slice(0, -1).join(' '), '|', String(got.at(-1)).slice(0, 60));
         check(r.ok && bgs().length === 1 && got[0] === '--bg' && got[1] === '--resume' && got.length === 4 && !/mode:|Test Lab · persistent/.test(got.at(-1)), 'Start gave the person\'s own session Test Lab\'s prompt or options');
+        // started by the person: a copy of their loop would be a second loop. It is stopped, their own never is
+        const cp = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'copies'); const up = () => jobs().filter((j) => JSON.parse(fs.readFileSync(path.join(jobsDir, j, 'state.json'), 'utf8')).state !== 'stopped');
+        { const f = path.join(jobsDir, 'c0c0c0c0', 'state.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), state: 'stopped' })); await wait(1000); } // (ended outside Test Lab)
+        fs.writeFileSync(cp, '99'); const no = await js("window.lab.loopControl('start')"); const left = up(); fs.writeFileSync(cp, '1'); const yes = await js("window.lab.loopControl('start')"); log('a3 always a copy →', no.error, '| one copy →', yes.ok, '| running:', up().join(', '));
+        check(!no.ok && /still counts QA Loop as running/.test(no.error) && !left.length && yes.ok && up().join() === 'c0c0c0c0' && !calls().some((c) => c.argv[0] === 'stop' && c.argv[1] === 'c0c0c0c0'), `${JSON.stringify({ no, left, yes, up: up() })}`);
       } else if (which === 'attached') {
         const J = 'a77ac4ed'; const f = path.join(jobsDir, J, 'state.json');
         const setJob = (o) => fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), ...o }));
@@ -502,6 +507,13 @@ module.exports = (win, app, product) => {
         await go('stop'); r = await go('start'); const fresh = bgs().at(-1); log('d5 left in place → restart refused | started again:', fresh.argv.slice(0, -1).join(' ')); check(r.ok && !fresh.argv.includes('--resume') && !fresh.argv.includes('--plugin-dir'), `not a new session without it: ${r.error ?? JSON.stringify(fresh.argv.slice(0, -1))}`); check(/started a new conversation.*works without its handbook/.test((await health()).handbook ?? ''), 'that a new conversation was started is not said');
         // d6 put right: said no more
         book.putHandbook = real; await go('stop'); r = await go('start'); check(r.ok && bgs().at(-1).argv.at(-1).includes(at.file) && !(await health()).handbook, 'it can be copied again, and that is not seen');
+        // d7 right after a stop Claude Code can still count the session as running, and a continue becomes a second one
+        const copies = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'copies'); const up = () => jobs().filter((j) => JSON.parse(fs.readFileSync(path.join(jobsDir, j, 'state.json'), 'utf8')).state !== 'stopped'); const noted = () => JSON.parse(fs.readFileSync(path.join(data, 'coordinator.json'), 'utf8')).job; const mine = noted();
+        await go('stop'); check(!up().length, `running before it: ${up()}`); fs.writeFileSync(copies, '1'); r = await go('start'); log('d7 one copy → running:', up().length, '| the same session:', up()[0] === mine); check(r.ok && up().length === 1 && up()[0] === mine && noted() === mine, `not the one session: ${JSON.stringify({ r, up: up(), mine, noted: noted() })}`);
+        // d8 a copy every time: said in plain words, the session stays the coordinator, and nothing is started in its place
+        await go('stop'); fs.writeFileSync(copies, '99'); r = await go('start'); const n8 = bgs().length; const h8 = await until(async () => { const x = await health(); return x.problem ? x : null; }, 8000, 'the reason'); log('d8 always a copy →', h8.problem.why); await wait(4000);
+        check(!r.ok && /still counts/.test(h8.problem.why) && /Wait a minute/.test(h8.problem.next) && !up().length && noted() === mine && bgs().length === n8, `${JSON.stringify({ r, up: up(), mine, noted: noted(), more: bgs().length - n8 })}`);
+        fs.rmSync(copies); r = await go('start'); check(r.ok && up().length === 1 && up()[0] === mine && !(await health()).problem, 'not continued once Claude Code lets it');
       } else if (which === 'git') {
         // a git checkout inside a trusted folder: Claude Code refuses it (its trust is kept at the checkout's root), so Test
         // Lab asks instead of trying; Allow records it at the checkout root; one start

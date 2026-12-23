@@ -25,7 +25,7 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
     const seal = { get: (id) => vault.get(`permissions:${id}`), set: (id, x) => vault.set(`permissions:${id}`, x), delete: (id) => vault.delete(`permissions:${id}`) };
     const L = { dir, vault, held: new Set(), auto, projects: createProjects({ file: `${dir}/projects.json`, seal }) };
     const s = L.projects.save(base(project), { permissions }); assert(s.ok, JSON.stringify(s)); L.pid = s.project.id;
-    L.pipe = createPipeline({ dir: `${dir}/state`, projects: L.projects, vault, sessions: engineDriver(createFakeEngine()), timing: quick, jiraFor, onChange: () => {}, notify: () => {}, autoRunner: () => L.auto,
+    L.pipe = createPipeline({ dir: `${dir}/state`, projects: L.projects, vault, sessions: (() => { const d = engineDriver(createFakeEngine()); const start = d.start.bind(d); L.briefs = []; d.start = (o) => { L.briefs.push(JSON.stringify(o)); return start(o); }; return d; })(), timing: quick, jiraFor, onChange: () => {}, notify: () => {}, autoRunner: () => L.auto,
       heldElsewhere: (k) => (L.held.has(k) ? `${k} is held by QA Loop, which is working on it.` : null) });
     L.t = (k) => L.pipe.status(L.pid).tickets.find((x) => x.key === k);
     L.ask = (k, input = {}) => coord.runRequest({ pipeline: L.pipe, projects: L.projects }, k, input);
@@ -99,6 +99,35 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
     const L = lab(); await L.pipe.poll(L.pid); await L.draft('SHOP-101'); assert((await L.pipe.run(L.pid, 'SHOP-102')).ok); L.pipe.setOn(L.pid, true);
     const r = await L.ask('SHOP-101', { action: 'rerun', discardDraft: true }); assert(r.queued && /when no other ticket is queued/.test(r.message) && /Its draft stays as it is, and the owner can still approve it/.test(r.message), JSON.stringify(r));
     L.pipe.setOn(L.pid, false); await L.pipe.stop(L.pid); L.pipe.close();
+  });
+  await check('a rerun that waited in the queue is told to run again, also with auto pick-up on; a ticket back from Jira is not', async () => {
+    for (const on of [false, true]) {
+      const L = lab(); await L.pipe.poll(L.pid); await L.draft('SHOP-101'); assert((await L.pipe.post(L.pid, 'SHOP-101', L.t('SHOP-101').draft.sha)).ok);
+      for (const t of L.pipe.status(L.pid).tickets) if (t.state === 'queued' && t.key !== 'SHOP-102') L.pipe.dequeue(L.pid, t.key);
+      assert((await L.pipe.run(L.pid, 'SHOP-102')).ok); const r = await L.ask('SHOP-101', { action: 'rerun' }); assert(r.ok && r.queued, JSON.stringify(r)); const n = L.briefs.length; L.pipe.setOn(L.pid, on);
+      await L.pipe.stop(L.pid); L.pipe.tick(); await until(() => L.briefs.length > n, 'the rerun'); assert(/SHOP-101/.test(L.briefs[n]) && /Run again: an earlier run of SHOP-101/.test(L.briefs[n]), `auto pick-up ${on ? 'on' : 'off'}: its brief does not say it is a rerun`);
+      await until(() => L.t('SHOP-101').runs.length === 2, 'its run'); assert(!('askedAgain' in L.t('SHOP-101')), 'the ask is still on the ticket, and a later run by Jira would be taken for a rerun'); L.pipe.setOn(L.pid, false); await L.pipe.stop(L.pid); L.pipe.close();
+    }
+  });
+
+  // ── continuing a session Claude Code still counts as running (right after a stop its list can say "stopped" too early) ──
+  await check('a continue that became a copy: only the copy is stopped, and it is tried again; never two, never a new one', async () => {
+    const loop = require(`${APP}/src/loop.js`); const J = 'c0c0c0c0'; const sid = '00000000-0000-4000-8000-0000000000c0'; const bin = require('./stand-in.js')('fake-claude-tui.js', path.join(T, 'bin'));
+    for (const owned of [true, false]) for (const [copies, tries] of [[0, 1], [1, 2], [99, 4]]) {
+      const home = path.join(T, `co${++seq}`); const state = path.join(home, '.claude', 'jobs'); fs.mkdirSync(path.join(state, J), { recursive: true }); fs.writeFileSync(path.join(state, J, 'state.json'), JSON.stringify({ sessionId: sid, cwd: T, name: 'QA Loop', state: 'stopped' })); fs.writeFileSync(path.join(home, 'copies'), String(copies));
+      const log = path.join(home, 'log'); Object.assign(process.env, { TEST_LAB_SESSIONS_HOME: home, TEST_LAB_CLAUDE_LOG: log }); const co = { job: J, name: 'QA Loop', sessionId: sid, cwd: T, owned };
+      const args = (c) => (owned ? coord.startArgs({ stopped: c, cwd: T, heldFile: path.join(T, 'h.json') }) : coord.continueOwnArgs(c)); const go = () => loop.control({ action: 'start', claudeBin: bin, workspace: T, cwd: T, job: J, coordinator: co, args, waits: [20, 20, 20] });
+      const calls = () => fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l).argv); const live = () => fs.readdirSync(state).filter((j) => JSON.parse(fs.readFileSync(path.join(state, j, 'state.json'), 'utf8')).state !== 'stopped'); const what = `${owned ? 'own' : 'attached'}, ${copies} copies`;
+      const r = await go(); assert.equal(calls().filter((a) => a[0] === '--bg').length, tries, what); assert(calls().filter((a) => a[0] === '--bg').every((a) => a.length === 4 && a[1] === '--resume' && a[2] === sid), what); assert(!calls().some((a) => a[0] === 'stop' && a[1] === J), `${what}: the session itself was stopped`);
+      if (copies < 99) { assert(r.ok && r.job === J, `${what}: ${JSON.stringify(r)}`); assert.deepEqual(live(), [J], what); }
+      else { assert(!r.ok && r.copy && /still counts QA Loop as running/.test(r.error) && /Wait a minute/.test(r.next), JSON.stringify(r)); assert.deepEqual(live(), [], `${what}: a copy was left running`); }
+      if (owned && copies === 1) { // a copy that cannot be stopped: said, with its id, and no further session until it is gone
+        fs.writeFileSync(path.join(state, J, 'state.json'), JSON.stringify({ sessionId: sid, cwd: T, name: 'QA Loop', state: 'stopped' })); fs.writeFileSync(path.join(home, 'copies'), '1'); fs.writeFileSync(path.join(home, 'fail-stop'), ''); const n = () => calls().filter((a) => a[0] === '--bg').length; const n0 = n();
+        const f = await go(); const [copy] = live(); assert(!f.ok && f.copy && f.error.includes(copy) && f.next.includes(`claude stop ${copy}`), JSON.stringify(f)); assert.equal(n(), n0 + 1); assert(!(await go()).ok); assert.equal(n(), n0 + 1, 'another session was started beside the copy');
+        fs.rmSync(path.join(home, 'fail-stop')); const g = await go(); assert(g.ok && g.job === J, JSON.stringify(g)); assert.deepEqual(live(), [J]);
+      }
+    }
+    delete process.env.TEST_LAB_SESSIONS_HOME; delete process.env.TEST_LAB_CLAUDE_LOG;
   });
   await check('where an attached session picks up the tickets, the answer does not promise a start', async () => {
     const L = lab({ auto: { by: 'coordinator', name: 'My loop', on: true } }); await L.pipe.poll(L.pid); assert((await L.pipe.run(L.pid, 'SHOP-101')).ok);

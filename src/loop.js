@@ -3,6 +3,7 @@
 // Reads only the session's transcript and job files. It never touches the daemon's sockets or keys.
 const fs = require('node:fs');
 const { launcher } = require('./winbin');
+const { copyOf } = require('./product/sessions');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -211,13 +212,46 @@ function startDecision({ live, coordinator = null, workspace, cwd = workspace })
   if (near.length) return { do: 'refuse', error: `A loop session already exists here (${near.map((s) => `${s.name} · ${s.state}`).join(', ')}). Open it in the console instead of starting a second one: two loops would claim and post twice.` };
   return { do: 'start' };
 }
+// Continuing a session that Claude Code still counts as running starts a copy of it: a second coordinator. The session
+// list is no proof against that (right after a stop it can say "stopped" too early), only Claude Code's answer is. So the
+// copy, which is Test Lab's own doing, is stopped, by the id that answer names and never any other, and the continue is
+// tried again after a wait. The session itself is never stopped here.
+//   { ok, job } · { ok: false, copy: true, error, next } when it stayed a copy, or one could not be stopped
+const COPY_WAITS = [1500, 3000, 6000]; // before the second, third and fourth try
+const strays = new Set(); // copies that could not be stopped: nothing is continued while one of them may run
+async function stopCopy(claudeBin, id) {
+  strays.add(id);
+  for (let i = 0; i < 3; i += 1) {
+    if ((await run(claudeBin, ['stop', id])).code === 0) { strays.delete(id); return true; }
+    const l = await listSessions(claudeBin); if (l && !l.some((s) => s.id === id)) { strays.delete(id); return true; }
+    await new Promise((res) => setTimeout(res, 300));
+  }
+  return false;
+}
+async function continueSession({ claudeBin, coordinator: c, args, waits = COPY_WAITS }) {
+  const name = c.name ?? 'the coordinator'; let up = false;
+  const second = (id) => ({ ok: false, copy: true, error: `Claude Code opened a second session (${id}) instead of continuing ${name}, and Test Lab could not stop it.`, next: `Run "claude stop ${id}" in a terminal, then start the coordinator again. Its own conversation is kept.` });
+  for (const id of [...strays]) if (!(await stopCopy(claudeBin, id))) return second(id);
+  for (let i = 0; i <= waits.length; i += 1) {
+    if (i) {
+      await new Promise((res) => setTimeout(res, waits[i - 1]));
+      up = !!(await listSessions(claudeBin))?.some((s) => s.id === c.job); if (up) continue; // it is still ending, or somebody started it
+    }
+    const r = await run(claudeBin, args, { cwd: c.cwd, timeoutMs: 60000 }); const copy = copyOf(r.out);
+    if (!copy) return r.code === 0 ? { ok: true, note: clip(r.out, 400) || 'Continued.', job: printedJob(r.out) } : { ok: false, error: clip(r.out, 400) || `claude stopped with code ${r.code}` };
+    if (!/^[a-f0-9]{8}$/.test(copy) || copy === c.job) return { ok: false, copy: true, error: `Claude Code opened a second session instead of continuing ${name}, and did not say which one.`, next: 'Run "claude agents" in a terminal, stop the newest session of that name, then start the coordinator again.' };
+    if (!(await stopCopy(claudeBin, copy))) return second(copy);
+  }
+  if (up) return { ok: false, error: `${name} is already running` };
+  return { ok: false, copy: true, error: `Claude Code still counts ${name} as running, so each try to continue it opened a second session. Test Lab stopped those at once; the conversation of ${name} is kept.`, next: 'Wait a minute, then start it again.' };
+}
 // cwd: the folder a new coordinator runs in (the workspace, or a folder that contains it).
-async function control({ action, claudeBin, workspace, cwd = workspace, job, coordinator = null, args }) {
+async function control({ action, claudeBin, workspace, cwd = workspace, job, coordinator = null, args, waits = null }) {
   const ok = (r, done) => (r.code === 0 ? { ok: true, note: clip(r.out, 400) || done, job: printedJob(r.out) } : { ok: false, error: clip(r.out, 400) || `claude stopped with code ${r.code}` });
   if (action === 'start') {
     const d = startDecision({ live: workspace ? await listSessions(claudeBin) : [], coordinator, workspace, cwd });
     if (d.do === 'refuse') return { ok: false, error: d.error };
-    if (d.do === 'continue') return ok(await run(claudeBin, args(coordinator), { cwd: coordinator.cwd, timeoutMs: 60000 }), 'Continued.');
+    if (d.do === 'continue') return continueSession({ claudeBin, coordinator, args: args(coordinator), ...(waits ? { waits } : {}) });
     return ok(await run(claudeBin, args(null), { cwd, timeoutMs: 60000 }), 'Started.');
   }
   if (!/^[a-f0-9]{6,12}$/.test(String(job ?? ''))) return { ok: false, error: 'No coordinator session to act on' };

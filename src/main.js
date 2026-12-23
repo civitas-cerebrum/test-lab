@@ -369,7 +369,11 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
     const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => argsFor(stopped, request, book.ok ? book : null) });
     if (r.ok && r.job && !c) remember({ job: r.job, name: coord.NAME }, { owned: true });
     if (r.ok) startProblem = null;
-    else if (/ is already running$/.test(r.error ?? '')) return r; // one loop at a time: not a start problem to show
+    else if (r.copy) {
+      // it stays the coordinator, stopped. One the person attached has its Start button; "try again" is for Test Lab's own
+      if (c?.owned !== false) startProblem = { kind: 'failed', why: r.error, next: r.next };
+      return { ...r, error: `${r.error} ${r.next}` };
+    } else if (/ is already running$/.test(r.error ?? '')) return r; // one loop at a time: not a start problem to show
     else {
       const named = /trust/i.test(r.error ?? '') ? need.find((f) => String(r.error).includes(f)) ?? ws : null;
       // refused by Claude Code itself: held until the owner presses try again, whatever the record says
@@ -397,7 +401,8 @@ async function ensureCoordinator(list, force = false, check = true) {
   if (d.action === 'none') return;
   const r = await startCoordinator(d.action === 'continue' ? c : null, null, { check });
   ensureKey = null;
-  if (!r.ok) { ensureFailedAt = d.action === 'continue' ? 0 : Date.now(); if (d.action === 'continue' && !r.trust) continueFailed = c.job; ensureWhy = `could not ${d.action}: ${r.error}`; } else ensureFailedAt = 0;
+  // (one that became a copy each time is not lost: it is continued again later, never replaced by a new one)
+  if (!r.ok) { ensureFailedAt = d.action === 'continue' && !r.copy ? 0 : Date.now(); if (d.action === 'continue' && !r.trust && !r.copy) continueFailed = c.job; ensureWhy = `could not ${d.action}: ${r.error}`; } else ensureFailedAt = 0;
   setTimeout(() => { refresh(true); watchHealth();
   // what the coordinator asks for is taken within seconds, not at the next slow tick
   setInterval(() => { takeProposals(); takeRunRequests(); }, 3000); win?.webContents.send('loop-health'); }, 1500);

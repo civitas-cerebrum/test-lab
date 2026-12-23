@@ -217,6 +217,12 @@ if (argv.includes('--bg')) {
       write(id, { ...had.st, sessionId: crypto.randomUUID(), state: had.st.tester ? 'working' : 'idle', fan, updatedAt: new Date().toISOString(), ...(had.st.tester ? { tester: { ...had.st.tester, step: 'slow' } } : {}) });
       process.stdout.write(`background session ${had.id} keeps its own saved options, so the flags you passed started a copy as ${id}\n`); process.exit(0);
     }
+    // a file "copies" with a number: that many continues of a stopped session still find it running, as right after a stop
+    const cf = path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'copies'); const left = fs.existsSync(cf) ? Number(fs.readFileSync(cf, 'utf8')) : 0;
+    if (had && had.st.state === 'stopped' && !had.st.tester && left > 0) {
+      fs.writeFileSync(cf, String(left - 1)); const id = crypto.randomBytes(4).toString('hex'); write(id, { ...had.st, sessionId: crypto.randomUUID(), state: 'idle', fan, updatedAt: new Date().toISOString() });
+      process.stdout.write(`note: session ${had.id} is already running in the background, so this started a copy as ${id}\nbackgrounded · ${id} · ${had.st.name}\n`); process.exit(0);
+    }
     if (had && had.st.state === 'stopped' && had.st.tester) { resumeTester(had.id, had.st, prompt); process.stdout.write(`note: woke session ${had.id} with its saved options (--add-dir, --name, --model, --permission-mode, --settings).\nbackgrounded · ${had.id} · ${had.st.name}\n`); process.exit(0); }
     if (had && had.st.state === 'stopped') { write(had.id, { ...had.st, state: 'idle', fan, updatedAt: new Date().toISOString() }); process.stdout.write(`Continued ${had.id}\n`); process.exit(0); }
     // a live session continued again: a copy, as Claude Code does
@@ -231,6 +237,7 @@ if (argv.includes('--bg')) {
   process.stdout.write(`Started ${id} in the background. claude attach ${id}\n`);
   process.exit(0);
 }
+if (cmd === 'stop' && fs.existsSync(path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'fail-stop'))) { process.stderr.write('Error: could not stop it\n'); process.exit(1); }
 if (cmd === 'stop' || cmd === 'kill') { const st = read(job); if (!st) process.exit(1); write(job, { ...st, state: 'stopped', status: undefined, waitingFor: null, needs: undefined, fan: [] }); process.stdout.write(`stopped ${job}\n`); process.exit(0); }
 if (cmd === 'respawn') process.exit(read(job) ? 0 : 1);
 
