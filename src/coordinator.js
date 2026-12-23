@@ -373,7 +373,12 @@ function sessionsBody(projects, { lastEvent = 0, at = new Date().toISOString() }
 }
 const lastEventOf = (dir) => { try { return Math.max(0, ...fs.readdirSync(path.join(dir, 'events')).map((n) => Number(/^(\d+)-/.exec(n)?.[1]) || 0)); } catch { return 0; } };
 // mask: (project, value) => value with that project's secrets masked (what a session asks can quote a command)
-const writeSessions = (file, projects, { mask = (_p, v) => v } = {}) => { const body = sessionsBody(projects, { lastEvent: lastEventOf(path.dirname(file)) }); body.projects = body.projects.map((b, i) => mask(projects[i], b)); return writeIfChanged(file, JSON.stringify(body, null, 1)); };
+// Called on every change of a run: when only the time would change, it is written again once it is 10 s old
+const writeSessions = (file, projects, { mask = (_p, v) => v, at = new Date().toISOString() } = {}) => {
+  const body = sessionsBody(projects, { lastEvent: lastEventOf(path.dirname(file)), at }); body.projects = body.projects.map((b, i) => mask(projects[i], b));
+  try { const was = JSON.parse(fs.readFileSync(file, 'utf8')); const age = Date.parse(at) - Date.parse(was.writtenAt); if (age >= 0 && age < 10_000 && JSON.stringify({ ...was, writtenAt: at }) === JSON.stringify(body)) return false; } catch { /* not there, or not whole */ }
+  return writeIfChanged(file, JSON.stringify(body, null, 1));
+};
 // A run the coordinator asked for: which project the ticket belongs to (the one that has it in its list, else the one
 // with its key, never just the active one: that would test it under another team's rules),
 // then the pipeline decides under that project's rules (pipeline.request) and words the answer.

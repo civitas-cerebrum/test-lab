@@ -361,8 +361,8 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
   // continued (what is there could be a program), a new one is started without it; one of the person's own is left alone
   if (!book.ok && book.left && resumeIt) {
     if (c.owned === false) return { ok: false, error: `${c.name ?? 'The session'} was not continued: something in ${book.dir} could not be removed (${book.error}), and it may load it. Remove that folder, then start it again.` };
-    const why = handbookProblem; const r = await startCoordinator(null, request, { check });
-    handbookProblem = `${why} What is there could not be removed either, so Test Lab started a new conversation: the earlier one might have loaded it.`; return r;
+    const r = await startCoordinator(null, request, { check });
+    if (r.ok) handbookProblem = `Test Lab started a new conversation with the coordinator: something in ${book.dir} could not be removed (${book.error}), and the earlier one might have loaded it.${handbookProblem ? ' The new one works without its handbook.' : ''}`; return r;
   }
   ensuring = true;
   try {

@@ -30,7 +30,7 @@ Fields named like `state` are in `sessions.json`. "Send to" names the screen tha
 3. Another ticket of the project is `running` or `needs-you`. One runs at a time per project; one that needs an answer holds up the rest.
 4. `jiraError` has a text: Jira did not answer the last check.
 5. The ticket's `error` says it is held. If you hold it in `held-by-coordinator.json` and are done, take it out.
-6. It was tested before. It comes back by itself only after it left the pickup status and returned, with a Jira check in between. **Run again** starts it at once.
+6. It was tested before. It comes back by itself only after it left the pickup status and returned, with a Jira check in between. A posted ticket must also come back in another status than the one it had after posting, so a project that leaves tested tickets where they are never gets them back by itself. **Run again** on the ticket tests it, once nothing else of the project runs.
 7. It is not in the list. You cannot see the filter. Possible: another status or issue type, a status Test Lab never touches, no Jira check since it moved, or more than 50 matches. Send to: Settings → **Jira** → **test the query**. A click on "Jira …" in the header checks now.
 
 **"Test SHOP-101 now."** You can ask for it, see [what you can do](abilities.md). Or they press **Run test** on the ticket. For one that is not in the list: choose its project in the header, type the key in the search box, press Enter, then **Test this**. A ticket outside the filter is tested, but its result always waits for approval.

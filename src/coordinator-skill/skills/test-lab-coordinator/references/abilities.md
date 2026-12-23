@@ -6,7 +6,7 @@ Three kinds, and it is honest to keep them apart.
 
 **You cannot, because there is no way to:** pause, stop or continue a run; take a ticket out of the queue or change its order; approve, edit or post a draft; make Test Lab check Jira now; change a setting. Name the button instead.
 
-**You must not, although a terminal would let you:** write to Jira or GitHub yourself; change a permission or the auto pick-up switch in any file; answer, message, stop or resume a run's session; close or restart Test Lab while a run is in progress. Only the owner's own click does these. If they ask you to, say that it is theirs to do, and where.
+**You must not, although a terminal would let you:** comment, move a ticket, file a bug or attach anything in Jira yourself, or comment on a pull request; change a permission or the auto pick-up switch in any file; answer, message, stop or resume a run's session; close or restart Test Lab while a run is in progress. Only the owner's own click does these. If they ask you to, say that it is theirs to do, and where.
 
 ## The files
 

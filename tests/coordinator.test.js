@@ -41,8 +41,10 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
     assert(at && Date.now() - Date.parse(at) < 60_000, `after a successful check it says ${at}`); L.pipe.close();
   });
   await check('sessions.json says when it was written, at every look: an old time means Test Lab is closed', async () => {
-    const L = lab(); const f = path.join(T, 'written', 'sessions.json'); const put = () => coord.writeSessions(f, L.projects.all().projects.map((p) => ({ name: p.name, permissions: '', status: L.pipe.status(p.id), sessions: [] }))); const at = () => Date.parse(JSON.parse(fs.readFileSync(f, 'utf8')).writtenAt);
-    put(); const one = at(); await wait(15); put(); assert(at() > one && Date.now() - at() < 5000, `nothing changed, and the time stayed ${one}`); L.pipe.close();
+    const L = lab(); const f = path.join(T, 'written', 'sessions.json'); const t0 = Date.now(); const read = () => JSON.parse(fs.readFileSync(f, 'utf8')).writtenAt;
+    const put = (after, name = 'Web shop') => { const at = new Date(t0 + after).toISOString(); return [coord.writeSessions(f, [{ name, permissions: '', status: L.pipe.status(L.pid), sessions: [] }], { at }), read() === at]; };
+    assert.deepEqual(put(0), [true, true]); assert.deepEqual(put(20_000), [true, true], 'nothing changed at the next look, and the time stayed as it was');
+    assert.deepEqual(put(21_000), [false, false], 'written again a second later with nothing new'); assert.deepEqual(put(22_000, 'Shop'), [true, true], 'a change waits for the next look'); L.pipe.close();
   });
   await check('sessions.json has the last Jira error, and only while it is the last word', async () => {
     let down = true; const L = lab({ jiraFor: () => ({ ...client, search: (...a) => { if (down) throw new Error('Jira refused the sign-in for hunter2-key'); return client.search(...a); } }) });

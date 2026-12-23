@@ -25,7 +25,7 @@ Say so, and name the screen:
 - the pickup query and the statuses that are never touched: Settings → **Jira** and Settings → **Project**
 - the spending limit, the model, supervision, environments and test accounts: Settings → **Project**
 - the text of a draft, its files, its earlier versions, and the build: the ticket
-- whether Jira works at all: `jiraError` is empty also when the token is missing or no check was made. `checkedJiraAt` says when the last check was made
+- whether Jira works at all: `jiraError` is empty also when the token is missing or no check was made. `checkedJiraAt` is the last check that Jira answered
 
 ## Before you advise something with consequences
 
