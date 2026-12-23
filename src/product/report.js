@@ -1,4 +1,4 @@
-// The daily report: one Markdown file a day in a folder the team chose, about the 24 hours up to its time. It is written
+// The daily report: one Markdown file a day in a folder the team chose, about the time since the one before it. It is written
 // while Test Lab is open; days missed because it was closed are written at the next look, seven at most. It is only a
 // file. What it tells comes from the project's journal (below), which outlives the tickets' own state: that only keeps
 // the last draft and post of each ticket.
@@ -56,13 +56,13 @@ function createReports({ dir, projects, journal, ticketsOf = () => [], mask = (_
     for (const pid of Object.keys(all)) if (!list.find((p) => p.id === pid && customOf(p)?.report.at)) delete all[pid]; // switched off: nothing is caught up on later
     for (const p of list) {
       const r = customOf(p)?.report; if (!r?.at || !r.dir) continue; const t = now(); const today = dayOf(t); const newest = +t >= +dueAt(today, r.at) ? today : plus(today, -1);
-      if (!all[p.id]) { all[p.id] = { last: newest }; continue; } // the first report is the next one due
+      if (!all[p.id]) { all[p.id] = { last: newest, to: dueAt(newest, r.at).toISOString() }; continue; } // the first report is the next one due
       let day = plus(all[p.id].last, 1); if (plus(day, CATCH_UP - 1) < newest) day = plus(newest, 1 - CATCH_UP);
       for (; day <= newest; day = plus(day, 1)) {
-        const to = dueAt(day, r.at); const from = dueAt(plus(day, -1), r.at);
+        const to = dueAt(day, r.at); const from = all[p.id].to ? new Date(all[p.id].to) : dueAt(plus(day, -1), r.at); // from where the last one ended: the time may have been moved since
         try {
           const text = build({ project: p, from, to, now: t, events: mask(p.id, journal.between(p.id, from, to)), tickets: mask(p.id, ticketsOf(p.id)) }); // (masked before the text is cut and its signs escaped: a secret would not be known again after that)
-          const f = put(r.dir, `test-lab-report-${slug(p.name)}-${day}`, text); all[p.id] = { last: day, file: f, at: t.toISOString() }; failed.delete(p.id);
+          const f = put(r.dir, `test-lab-report-${slug(p.name)}-${day}`, text); all[p.id] = { last: day, to: to.toISOString(), file: f, at: t.toISOString() }; failed.delete(p.id);
         } catch (err) {
           const error = err.code === 'ENOENT' ? `the folder ${r.dir} is not there` : `${r.dir}: ${err.code ?? err.message}`;
           if (failed.get(p.id)?.day !== day) notify({ kind: 'unfinished', id: `${p.id}:report:${day}`, target: { screen: 'studio', pid: p.id }, title: `The daily report of ${p.name} could not be written`, body: `${error}. It is tried again by itself.` });

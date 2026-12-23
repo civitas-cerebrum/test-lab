@@ -24,10 +24,11 @@ function itemsOf(d, { key, type, from }) {
     ...files.map(({ a, on }, i) => ({ id: `file:${i}`, kind: 'attachment', name: `the file ${a.name}`, type, path: a.path, on })),
     ...(d.pr ? [{ id: 'pr', kind: 'pr-body', name: d.pr.url ? 'the pull request comment' : 'the pull request text', type, text: d.pr.title == null ? d.pr.text : issueText({ summary: d.pr.title, body: d.pr.text }), file: 'pull-request.md' }] : []),
     ...(d.move ? [{ id: 'move', kind: 'transition', name: `the move to "${d.move}"`, type, from: from ?? '', to: d.move }] : []),
-  ].map((x) => ({ key, ...x }));
+  ].map((x) => ({ key, from: from ?? '', ...x }));
 }
-// what a yes is bound to: the command, the kind, the ticket and the content itself (a file's bytes, not its name)
-function sumOf(x, hash) { let content; try { content = x.path ? sha(fs.readFileSync(x.path)) : x.text ?? ''; } catch { content = 'gone'; } return sha(JSON.stringify([hash, x.kind, x.key, x.type, x.from ?? '', x.to ?? '', content])); }
+// what a yes is bound to: the command, the kind, the ticket and the content itself (a file's bytes, not its name); for the
+// move also the status it starts from. A text keeps its yes when the ticket moves on: asked again, a check that adds a line would add it twice
+function sumOf(x, hash) { let content; try { content = x.path ? sha(fs.readFileSync(x.path)) : x.text ?? ''; } catch { content = 'gone'; } return sha(JSON.stringify([hash, x.kind, x.key, x.type, x.kind === 'transition' ? x.from ?? '' : '', x.to ?? '', content])); }
 
 // Test Lab itself added to a comment that has its yes (the keys of the bugs just filed): the yes goes with it
 function carryYes(gate, { key, type }, before, after) { const sum = (text) => sumOf({ kind: 'jira-comment', key, type, text }, gate.hash); const yes = gate.passed?.[sum(before)]; if (yes) gate.passed[sum(after)] = yes; }

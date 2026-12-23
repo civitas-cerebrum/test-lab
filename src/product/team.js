@@ -2,7 +2,7 @@
 // them; for a project without the section it does not ask at all (see `customOf`).
 const fs = require('node:fs'); const path = require('node:path');
 const { customOf, customProblems, blackoutNow, DAY_NAME, DAYS } = require('./custom');
-const { runCommand } = require('./custom-exec');
+const { runCommand, killNow } = require('./custom-exec');
 const { loadRules } = require('./team-rules');
 const { checkDraft, prove } = require('./gate');
 const { createPublisher } = require('./publish');
@@ -27,6 +27,8 @@ const RETRY_MS = 15 * 60e3; // when a run waits for something to be put right, i
 const LATER_MS = 10 * 60e3; // "later" without a time
 
 function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl = fetch, now = () => new Date(), achilles = null, publisher = createPublisher(), audit = createAudit({ dir }), journal = createJournal({ dir }) }) {
+  // the team's programs that run right now; closing Test Lab stops them with all they started, and starts none any more
+  const alive = new Set(); const close = () => { alive.closed = true; for (const c of [...alive]) killNow(c); };
   const cacheFile = (pid) => path.join(dir, 'rules-cache', `${pid}.json`);
 
   // Quiet hours at this moment: { until, text } or null
@@ -49,17 +51,19 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
     const plugins = [];
     if (!resume) for (const d of c.plugins.dirs) { const p = pluginOf(d); if (p.error) return { ok: false, error: `${p.error}. Correct it in Settings → Project.` }; plugins.push({ dir: d, name: p.name }); }
     const out = { ok: true, custom: c, plugins, ownSettings: c.plugins.ownSettings, rules: null };
+    // asked before the rest: it may take minutes, and what a run gets is read after it
+    const no = await admission({ project, key, issue, env, mask }); if (no) return no;
     if (c.rules.source) { const r = await loadRules({ source: c.rules.source, project, workspace: workspace(), cacheFile: cacheFile(project.id), fetchImpl }); if (!r.ok) return { ok: false, error: `${r.error}. A run does not start without the team's rules.` }; out.rules = r; }
     // which Achilles: another than the newest has to be there before anything starts (a continued run keeps the one it has)
     if (!resume && achilles && c.achilles.follow !== 'latest') { const a = await achilles(c.achilles); if (a.error) return { ok: false, error: `${a.error}. Change it in Settings → Project, or try again when it can be fetched.` }; out.achilles = a; }
-    const no = await admission({ project, key, issue, env, mask }); return no ?? out;
+    const late = quiet(project); return late ? { ok: false, error: `No run starts now: ${late.text} (Settings → Project).`, later: { until: late.until, reason: late.text } } : out; // begun meanwhile
   }
   // The team's own check before a run: 0 lets it start; its "later" code, or {"defer": seconds, "reason": "…"}, keeps the
   // ticket waiting; anything else is a no, with what it printed.
   async function admission({ project, key, issue, env, mask }) {
     const cmd = approvals?.state(project, 'admission'); if (!cmd) return null;
     if (!cmd.confirmed) return { ok: false, error: `The check before a run ${cmd.changed ? 'is not the command you confirmed' : 'is not confirmed yet'}, so no run starts in ${project.name}. Look at it and confirm it in Settings → Project → Your team's rules and tools.` };
-    const r = await runCommand({ ...cmd, values: { key, type: issue.type ?? '', from: issue.status ?? '' }, env, mask, fields: { ok: 'flag', problems: 'texts', defer: 'seconds', reason: 'text' } });
+    const r = await runCommand({ ...cmd, alive, values: { key, type: issue.type ?? '', from: issue.status ?? '' }, env, mask, fields: { ok: 'flag', problems: 'texts', defer: 'seconds', reason: 'text' } });
     if (!r.ran) return { ok: false, error: `The check before a run did not give an answer: ${r.error}.${r.lines.length ? ` It printed: ${r.lines.join(' / ')}` : ''}` };
     const j = r.said; const wait = Number(j?.defer);
     if (r.code === cmd.deferCode || (j && Number.isFinite(wait) && wait > 0)) {
@@ -82,6 +86,8 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
     const calls = path.join(dir, 'projects', pid, 'calls.jsonl'); trim(calls);
     return { never, budgets, calls, ...(allow.length ? { allow } : {}) };
   }
+  // the same for a finished session that is reopened to talk; a rule that would not be taken today is left out
+  function guardNow(project) { const c = customOf(project); return c ? guard({ custom: customProblems(c).some((x) => x.part === 'allow') ? { ...c, allow: [] } : c }, { pid: project.id, autonomy: project.agent.autonomy }) : null; }
   // counted calls older than two days can no longer matter to a budget
   function trim(file) { try { if (fs.statSync(file).size < 200_000) return; const old = Date.now() - 48 * 3600e3; fs.writeFileSync(file, fs.readFileSync(file, 'utf8').split('\n').filter((l) => { try { return JSON.parse(l).t > old; } catch { return false; } }).map((l) => `${l}\n`).join('')); } catch { /* none yet */ } }
 
@@ -137,9 +143,9 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   const record = (x) => ({ ...(x.plugins.length ? { plugins: x.plugins.map((p) => p.dir) } : {}), ...(x.rules ? { rules: { source: x.rules.source, sha: x.rules.sha, ...(x.rules.fetchedAt ? { fetchedAt: x.rules.fetchedAt } : {}), ...(x.rules.cut ? { cut: true } : {}) } } : {}) });
   // The check before posting, and the proof before a passed ticket moves; null when the project has none
   const gated = (project) => !!approvals?.state(project, 'gate');
-  const check = (project, x) => { const cmd = approvals?.state(project, 'gate'); return cmd ? checkDraft({ ...x, cmd }) : null; };
-  const proof = (project, x) => { const cmd = approvals?.state(project, 'moveProof'); return cmd ? prove({ ...x, cmd }) : null; };
+  const check = (project, x) => { const cmd = approvals?.state(project, 'gate'); return cmd ? checkDraft({ ...x, cmd: { ...cmd, alive } }) : null; };
+  const proof = (project, x) => { const cmd = approvals?.state(project, 'moveProof'); return cmd ? prove({ ...x, cmd: { ...cmd, alive } }) : null; };
 
-  return { forCoordinator, journal, collect, publishes, publisher, audit, prepare, gated, check, proof, quiet, guard, brief, resumeNote, record, cacheFile };
+  return { close, forCoordinator, journal, collect, publishes, publisher, audit, prepare, gated, check, proof, quiet, guard, guardNow, brief, resumeNote, record, cacheFile };
 }
 module.exports = { createTeam, pluginOf, BRIEF_MAX };

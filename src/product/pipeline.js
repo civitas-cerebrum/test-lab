@@ -460,7 +460,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
         const asked = q.ok ? slot.mask(what(q.r)) : `request ${n}`; note(n, { asked, state: 'working', at: now() });
         if (!run()?.published?.some((x) => x.n === n && x.state === 'working')) return; // not on the ticket: not done
         const done = !q.ok ? q : await team.publisher.run(q.r, { allow: team.publishes(projects.get(pid)) ?? { push: [], pr: [] }, repo: project.repo, folder, mask: slot.mask, stopped: () => (closed ? CLOSING : slot.done || !!slot.stopped), check: (text) => publicDoubt(projects.get(pid) ?? project, text),
-          gate: isGated(project) ? async (title, text) => { const g = await askGate(project, load(pid).tickets[key], { text: null, defects: [], attachments: [], move: null, pr: { url: null, title, text }, runId }, {}); return !g.ok ? { ok: false, reason: g.error } : g.gate.hold ? { ok: false, reason: `the team's check wants a person to look first: ${g.gate.hold}` } : { ok: true, title: g.draft.pr.title, text: g.draft.pr.text }; } : null });
+          gate: isGated(project) ? async (title, text) => { const g = await askGate(project, load(pid).tickets[key], { text: null, defects: [], attachments: [], move: null, pr: { url: null, title, text }, runId }, {}); return closed ? { ok: false, reason: CLOSING } : !g.ok ? { ok: false, reason: g.error } : g.gate.hold ? { ok: false, reason: `the team's check wants a person to look first: ${g.gate.hold}` } : { ok: true, title: g.draft.pr.title, text: g.draft.pr.text }; } : null });
         const reason = done.ok ? null : slot.mask(done.reason); const at = now();
         note(n, { state: done.ok ? 'done' : 'refused', at, ...(done.ok ? { text: done.text, url: done.url ?? null } : { reason }) });
         journal(pid, { what: 'publish', key, asked, ok: done.ok, ...(done.ok ? { text: done.text } : { reason }) });
@@ -577,6 +577,8 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     try {
       if (!(await unlisted(r.job))) return fail('The session is still closing. Try again in a moment.');
       const from = sessions.size({ cwd: project.repo, sessionId: r.sessionId });
+      // the team's never-use list, budgets and allow rules as they are today, not as they were when the run started
+      if (team && (project.custom || fs.existsSync(path.join(r.sdir, 'team.json')))) sessions.setTeam({ dir: r.sdir, autonomy: project.agent.autonomy, team: team.guardNow(project) });
       const out = await sessions.resume({ cwd: project.repo, sessionId: r.sessionId, auth: authFor(), dir: r.sdir, secrets: shellEnv(project),
         prompt: `The QA owner reopened this session to talk with you about ${key}. Your earlier verdict stands; this conversation does not change it. Wait for their message and answer it. The rules of the brief at the start of this conversation still hold: post nothing anywhere and push nothing. Only if they ask you to test again or to change the verdict, write a new verdict file at ${outFile} (the same format as before) and end with the VERDICT line; Test Lab then drafts it like any other. As they have it set now: ${permissionText(project)}` });
       if (!out.ok) return fail(out.error);
@@ -802,7 +804,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       for (let i = 0; i < 4; i += 1) {
         const t = load(pid).tickets[key]; if (t?.state !== 'awaiting-approval' || !t.draft) return null;
         update(pid, (st) => { const d = st.tickets[key].draft; d.gate = { ...d.gate, checking: true }; delete d.gate.stale; });
-        const r = await askGate(project, t, t.draft, {}); let took = false;
+        const r = await askGate(project, t, t.draft, {}); let took = false; if (closed) throw new Error(CLOSING); // stopped with Test Lab: no answer, not a no
         update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft?.sha === t.draft.sha) { takeGate(project, x, r); took = true; } else if (x?.draft?.gate) { delete x.draft.gate.checking; x.draft.gate.stale = true; } });
         if (took) { if (!r.ok) notify({ kind: 'gate-blocked', id: `${id}:gate:${Date.now()}`, target: { screen: 'ticket', pid, key }, title: `${key}: the team's check stopped the draft`, body: r.error }); return r; }
       }
@@ -836,7 +838,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     const no = await signoff(project, t.key, stage, to); if (no) return { kind: 'move', ok: false, to, retry: true, error: `not moved: ${no.why}` };
     const shut = () => (closed ? { kind: 'move', ok: false, to, retry: true, error: `not moved: ${CLOSING}` } : null); if (closed) return shut();
     const run = draftRun(t, d); const r = await team.proof(project, { values: { key: t.key, type: t.type ?? '', from: from ?? '', to, run: run?.id ?? '', file: run ? path.join(runDir(project, run.id), 'verdict.json') : '' }, env: shellEnv(project), mask: masker(secretsOf(project)) });
-    return r && !r.ok ? { kind: 'move', ok: false, to, retry: true, error: r.error } : shut();
+    return shut() ?? (r && !r.ok ? { kind: 'move', ok: false, to, retry: true, error: r.error } : null);
   }
   // first: the verdict it had given before it was asked for ids or continued; only ids are taken from what came after
   // cut: why the run did not come to its own end, in words; what it wrote then never goes out by itself
@@ -907,7 +909,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
         if (!closed) await checkPull(pid, key);
         const x = load(pid).tickets[key]; const same = x?.state === 'awaiting-approval' && x.draft?.sha === sha; // not edited, posted or started again meanwhile
         const go = same && !x.draft.warnings.length && aloneNow(pid, closed ? unanswered(x.draft) : x.draft, { outside: !!x.outside }).length > 0;
-        if (go && closed) return; // it stays due, and the next start says why it waits
+        if (closed && (go || (same && looksFirst(project)))) return; // it stays due, and the next start says why it waits (or that it does: the check was cut off with Test Lab)
         if (go) await sendAlone(pid, key); else if (same) tellWaiting(pid, key);
         if (!closed || !go) update(pid, (st) => { const d = st.tickets[key]?.draft; if (d?.runId === runId) delete d.due; });
       });
@@ -943,7 +945,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
         const said = why.later.fix ? `${pid}:${why.later.reason}` : null;
         if (t0.deferred?.reason !== why.later.reason) notify({ kind: 'deferred', id: `${pid}:${key}:deferred:${Date.now()}`, target, title: `${key} waits in the queue`, body: why.later.reason });
         if (said && !toldFix.has(said)) { toldFix.add(said); notify({ kind: 'unfinished', id: `${said}:${Date.now()}`, target, title: 'Runs cannot start', body: why.error }); }
-        onChange(pid);
+        onChange(pid); setTimeout(() => tick(), 50).unref?.(); // the next ticket's turn
       }
       return { ok: false, deferred: waits, error: why.error };
     }
@@ -952,7 +954,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     if (waits) { notify({ kind: 'unfinished', id: `${pid}:${key}:not-started:${Date.now()}`, target, title: `${key}: the run did not start`, body: why.error }); journal(pid, { what: 'refused', key, why: why.error }); setTimeout(() => tick(), 500); }
     return { ok: false, error: why.error };
   }
-  async function startRun(pid, key, { resume = false, again = false, withoutUntrusted = false, byQueue = false } = {}) {
+  async function startRun(pid, key, { resume = false, again = false, withoutUntrusted = false, byQueue = false, tries = 0 } = {}) {
     const project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
     const jira = jiraFor(project);
@@ -968,7 +970,21 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     if (resume && !before) return { ok: false, error: 'This ticket has no run to resume; start it again instead.' };
     // the team's rules and tools: everything that can stop the run is asked before anything of the ticket changes
     const x = team && project.custom ? await team.prepare({ project, key, issue, resume: !!before, env: shellEnv(project), mask: maskFor(pid, project) }) : null;
+    if (closed) return { ok: false, error: `The run did not start: ${CLOSING}` };
     if (x && !x.ok) return notStarted(pid, key, x, !!before, byQueue);
+    if (x) {
+      // the team's check may have taken minutes: the project, the ticket and the switch are looked at again, and when
+      // something changed the start begins anew with it (three times at most; then the ticket waits for its next turn)
+      const p2 = projects.get(pid); let i2; try { i2 = await jira.issue(key); } catch (err) { return { ok: false, error: err.message }; }
+      if (closed || !p2) return { ok: false, error: `The run did not start: ${closed ? CLOSING : 'the project is gone'}` };
+      if (byQueue) { const co = autoOf(p2); const st = load(pid); if (co || !st.on || st.tickets[key]?.state !== 'queued') return { ok: false, error: `${key} did not start: auto pick-up was switched off, or the ticket left the queue, while the team's check was asked` }; }
+      const same = JSON.stringify([project, issue.status, issue.type, issue.labels ?? []]) === JSON.stringify([p2, i2.status, i2.type, i2.labels ?? []]);
+      if (!same) {
+        if (byQueue && i2.status !== issue.status) { await poll(pid); if (load(pid).tickets[key]?.state !== 'queued') return { ok: false, error: `${key} did not start: it is "${i2.status}" now` }; } // the pickup filter decides whether it still is one
+        if (tries < 2) return startRun(pid, key, { resume, again, withoutUntrusted, byQueue, tries: tries + 1 });
+        return notStarted(pid, key, { error: `${key} waits: it or the project kept changing while the team's check was asked`, later: { until: new Date(Date.now() + 60e3).toISOString(), reason: "it or the project kept changing while the team's check was asked" } }, !!before, byQueue);
+      }
+    }
     if (x && load(pid).tickets[key]?.state === 'posting') return { ok: false, error: `${key} is being posted; run it when that is done.` };
     const runId = `${key}-${Date.now().toString(36)}`;
     // the run's own folder (its verdict and evidence) is inside the project, where the session may write without a
@@ -1238,7 +1254,8 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       // the team's check and proof hold for a retry too: what has its yes from the post is not asked about again
       if (isGated(project)) {
         const type = t.type ?? ''; const only = failed.filter(([w]) => w.kind !== 'link').map(([w], i) => (w.kind === 'comment' ? { id: 'comment', kind: 'jira-comment', name: 'the comment', text: d.text != null && String(w.text).startsWith(d.text) ? d.text : w.text, file: 'comment.md' } : w.kind === 'attachment' ? { id: `file:${i}`, kind: 'attachment', name: `the file ${w.name}`, path: w.path } : w.kind === 'pr-comment' ? { id: 'pr', kind: 'pr-body', name: 'the pull request comment', text: d.pr?.text ?? '', file: 'pull-request.md' } : { id: 'move', kind: 'transition', name: `the move to "${w.to}"`, from: now_.status, to: w.to })).map((x) => ({ key, type, ...x }));
-        const g = await askGate(project, t, d, { from: now_.status, only }); if (!g.ok) return { ok: false, error: `Not sent: ${g.error}` };
+        const g = await askGate(project, t, d, { from: now_.status, only }); if (closed) return { ok: false, error: `Not sent: ${CLOSING}` };
+        if (!g.ok) return { ok: false, error: `Not sent: ${g.error}` };
         const fresh = holdsOf(g.gate).filter((h) => ![...holdsOf(d.gate), ...(t.posted.held ?? [])].includes(h));
         if (fresh.length) { update(pid, (st) => { const p = st.tickets[key].posted; p.held = [...(p.held ?? []), ...fresh]; }); return { ok: false, error: `Not sent yet: the team's check asks you to look first: ${fresh.join('; ')}. Retry again if it may go.` }; }
         // the check took its time: the ticket may have been closed, or started again, meanwhile
@@ -1398,7 +1415,8 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     // The team's check, once more for whatever has no yes yet: everything is asked about before the first thing is sent.
     // What it changes now was not read by anyone, so the draft waits again instead of going out.
     if (isGated(project)) {
-      const g = await askGate(project, t, d, { from: now_.status });
+      const g = await askGate(project, t, d, { from: now_.status }); if (closed && !auto) return giveBack(`Not posted: ${CLOSING}`);
+      if (!closed) {
       update(pid, (st) => { const x = st.tickets[key]; if (g.changed) takeGate(project, x, g); else x.draft.gate = g.gate; });
       if (!g.ok) { notify({ kind: 'gate-blocked', id: `${pid}:${key}:gate:${Date.now()}`, target: { screen: 'ticket', pid, key }, title: `${key}: the team's check stopped the draft`, body: g.error }); return giveBack(`Not posted: ${g.error}`); }
       if (g.changed) return giveBack("Not posted yet: the team's check changed what would be sent. Read the draft again, then post it.");
@@ -1410,6 +1428,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       const no = untouchable(pr, key, now_); if (no) return giveBack(`Not posted: ${no}`);
       if (closed && !auto) return giveBack(`Not posted: ${CLOSING}`); // by itself: nothing goes any more, and the next start says so
       if (auto) markSecrets(project, d); else { const error = unseen(pid, key, project, d); if (error) return giveBack(error); }
+      }
     }
     // one write that an earlier try may have done already is looked for first: found, it counts as sent
     const once = async (w, tried, send) => { if (tried && await lookedFor(jira, key, { ...w, tried })) return { url: `${jira.base ?? ''}/browse/${key}`, found: true }; if (auto && closed) throw new Error(CLOSED_FIRST); doing({ ...w, others: undefined }); return send(); };
@@ -1851,7 +1870,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     // the team's settings changed: what waited for something to be put right is tried again now
     retryWaiting(pid) { update(pid, (st) => { for (const t of Object.values(st.tickets)) if (t.deferred?.fix) delete t.deferred; }); toldFix.clear(); setTimeout(() => tick(), 100); },
     // The sessions go on when Test Lab closes: a tester keeps working, and the next start finds it again.
-    close() { closed = true; clearInterval(timer); clearInterval(watcher); for (const slot of live.values()) keepWorked(slot); },
+    close() { closed = true; team?.close(); clearInterval(timer); clearInterval(watcher); for (const slot of live.values()) keepWorked(slot); },
   };
 }
 

@@ -2,7 +2,7 @@
 // {type}…) comes from Jira or a draft, so it only ever becomes text inside one argument, and may not turn an argument
 // into an option. It gets what a run gets, and no Claude or Jira sign-in; it has a time limit, and what it prints is
 // cut and masked before anyone sees or keeps it.
-const path = require('node:path'); const fs = require('node:fs'); const { spawn } = require('node:child_process');
+const path = require('node:path'); const fs = require('node:fs'); const { spawn, spawnSync } = require('node:child_process');
 const { launcher, onPath } = require('../winbin');
 const { runEnv } = require('./sessions');
 
@@ -23,6 +23,8 @@ function fill(argv, values) {
   }
   return { argv: out };
 }
+// at once: Test Lab is closing and does not wait for it
+function killNow(child) { if (WIN) { try { spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 3000 }); } catch { /* gone */ } } else kill(child); }
 function kill(child) {
   try { if (WIN) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => {}); else process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } }
 }
@@ -32,19 +34,22 @@ const plain = (s) => String(s ?? '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[\]P
 
 // { ran, code, said, unread, lines, error }: ran is false when it could not be started or did not end in time (error says why).
 // said: the answer it printed as JSON (`fields`: what it may hold), null when it gave none; unread: why an answer cannot be told.
+// alive: a Set the running programs are kept in, so that closing Test Lab can stop them.
 // lines: what it printed, masked and short enough to show (errLines: only what it wrote as errors).
-function runCommand({ argv, cwd, timeoutSec, values = {}, env = {}, mask: hide = (x) => x, fields = {} }) {
+function runCommand({ argv, cwd, timeoutSec, values = {}, env = {}, mask: hide = (x) => x, fields = {}, alive = null }) {
   const mask = (s) => hide(plain(s));
   return new Promise((resolve) => {
     const no = (error, more = {}) => resolve({ ran: false, code: null, stdout: '', said: null, unread: null, lines: [], error, ...more });
     try { if (!fs.statSync(cwd).isDirectory()) return no(`its folder ${cwd} is not a folder`); } catch { return no(`its folder ${cwd} does not exist`); }
+    if (alive?.closed) return no('Test Lab was closing');
     const f = fill(argv, values); if (f.error) return no(f.error);
     const bin = program(argv[0], cwd); if (!bin) return no(`"${argv[0]}" was not found on this computer`);
     const l = launcher(bin);
     if (l.kind === 'shell') return no(`"${argv[0]}" can only be started through cmd.exe, which would read its arguments again. Name the program or script it starts instead`);
     let child; const out = { stdout: [], stderr: [] }; const size = { stdout: 0, stderr: 0 }; let late = false; let done = false;
     try { child = spawn(l.file, [...l.pre, ...f.argv.slice(1)], { cwd, env: { ...runEnv({ claudePath: 'none' }), ...env }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: !WIN, shell: false }); } catch (err) { return no(`it could not be started (${err.code ?? err.message})`); }
-    const finish = (r) => { if (done) return; done = true; clearTimeout(timer); clearTimeout(hard); resolve(r); };
+    alive?.add(child);
+    const finish = (r) => { alive?.delete(child); if (done) return; done = true; clearTimeout(timer); clearTimeout(hard); resolve(r); };
     const text = (k) => mask(Buffer.concat(out[k]).toString('utf8'));
     const shown = (raw) => { const all = raw.split(/\r?\n/).map((x) => x.trimEnd()).filter((x) => x.trim()); return [...all.slice(0, 12).map((x) => (x.length > 300 ? `${x.slice(0, 300)}…` : x)), ...(all.length > 12 ? [`(${all.length - 12} more lines)`] : [])]; };
     const lines = () => shown(`${text('stdout')}\n${text('stderr')}`);
@@ -78,4 +83,4 @@ function answerIn(stdout, { fields, cut = false, mask = (x) => x }) {
   return { said, unread: null };
 }
 
-module.exports = { runCommand, answerIn, fill };
+module.exports = { runCommand, killNow, answerIn, fill };

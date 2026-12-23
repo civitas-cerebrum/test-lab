@@ -276,14 +276,18 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
   const ownFiles = ({ cwd, sessionId }) => path.join(projectDir(cwd, home()), sessionId);
   // Written once per session and kept at the same path: a continued session reads the path it was started with.
   // team: what the second guard goes by (never-use, budgets, allow rules), or null
-  function prepare({ dir, roots, protect = [], autonomy, team = null }) {
-    const n = node(); if (!n) return { ok: false, error: 'Node.js was not found on this computer. A run needs it (for the project\'s tests and for Test Lab\'s own guard): install Node.js, then run again.' };
-    fs.mkdirSync(dir, { recursive: true });
-    const script = putGuard();
-    setRoots(dir, roots, protect);
+  function setTeam({ dir, autonomy, team = null }) {
+    const n = node(); const script = putGuard();
     if (team) { const f = path.join(dir, 'team.json'); fs.writeFileSync(`${f}.tmp`, JSON.stringify(team, null, 1)); fs.renameSync(`${f}.tmp`, f); }
     const settingsFile = path.join(dir, 'settings.json');
     fs.writeFileSync(settingsFile, JSON.stringify(settingsFor({ node: n, script, dir, autonomy, team: team ? { script: putTeamGuard(), allow: (team.allow ?? []).map((r) => r.rule) } : null }), null, 1));
+    return settingsFile;
+  }
+  function prepare({ dir, roots, protect = [], autonomy, team = null }) {
+    const n = node(); if (!n) return { ok: false, error: 'Node.js was not found on this computer. A run needs it (for the project\'s tests and for Test Lab\'s own guard): install Node.js, then run again.' };
+    fs.mkdirSync(dir, { recursive: true });
+    setRoots(dir, roots, protect);
+    const settingsFile = setTeam({ dir, autonomy, team });
     return { ok: true, settingsFile };
   }
 
@@ -363,7 +367,7 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
       },
     };
   }
-  return { list, start, resume, stop, gone, needsOf, reader, size, prepare, setRoots, ownFiles, dropSecrets, guard: () => guard };
+  return { list, start, resume, stop, gone, needsOf, reader, size, prepare, setTeam, setRoots, ownFiles, dropSecrets, guard: () => guard };
 }
 
 // A terminal's output is masked piece by piece, as it comes. A secret cut in two by the pty would pass, so the end of a
