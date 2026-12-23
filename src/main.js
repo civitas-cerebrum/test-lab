@@ -3,6 +3,7 @@
 // own env files), and its only network use is optional read-only Jira lookups for ticket titles.
 const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, protocol, safeStorage, shell } = require('electron');
 const { setupProduct } = require('./product');
+const { permissionText } = require('./product/projects');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pkgDir } = require('./pkgdir');
@@ -227,12 +228,19 @@ const argsFor = (stopped, request = null) => { if (stopped?.owned === false) ret
 function writeHolds() {
   const dir = coordDir();
   if (!dir || !product) return;
+  writePermissions(dir);
   try {
     const holds = coord.projectHolds((product.projects.all().projects ?? []).map((x) => ({ name: x.name, status: product.pipeline.status(x.id) })));
     const file = path.join(dir, 'held-by-projects.json');
     if (!holds.length && !fs.existsSync(file)) return; // nothing held: no folder needed yet
     ensureCoordDir(); coord.writeHolds(file, holds);
   } catch { /* next tick */ }
+}
+// What the owner allowed Test Lab to do on its own, beside the held tickets: a running coordinator reads it when it matters,
+// so a switch changed in Settings reaches it at once.
+function writePermissions(dir = coordDir()) {
+  if (!dir || !product || !fs.existsSync(dir)) return;
+  try { coord.writePermissions(dir, (product.projects.all().projects ?? []).map((x) => { const m = x.workflow.permissions; return { name: x.name, projectKey: x.jira.projectKey, text: permissionText(x), may: { defects: m.defects, comment: m.comment, move: m.move, pr: m.pr } }; })); } catch { /* next tick */ }
 }
 // Start (no coordinator) or continue (a stopped one). Shared by the button and the automatic start, so two never overlap.
 // request: a relayed request the owner confirmed, handed over in the start (or continue) prompt itself.
@@ -248,7 +256,7 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
   if (doubt) { startProblem = { ...coord.explainStart({ folder: doubt, workspace: ws }), allow: true, recordAt: coord.trustRecord(doubt) }; return { ok: false, trust: doubt, error: `${startProblem.why} ${startProblem.next}` }; }
   ensuring = true;
   try {
-    migrateCoordDir(); writeHolds();
+    migrateCoordDir(); ensureCoordDir(); writeHolds();
     const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => argsFor(stopped, request) });
     if (r.ok && r.job && !c) remember({ job: r.job, name: coord.NAME }, { owned: true });
     if (r.ok) startProblem = null;
@@ -399,12 +407,12 @@ async function switchWatcher(on) {
 // Bugs the coordinator proposes join a ticket's approval queue through the pipeline's propose path (the one the ticket
 // assistant uses), on a ticket a project here has. This Test Lab may not have that path yet: the proposal is then
 // answered with why, and nothing else happens.
-function proposeFor(key, input) {
+async function proposeFor(key, input, when) {
   if (typeof product?.pipeline?.propose !== 'function') return { ok: false, error: 'This Test Lab cannot take proposed bugs yet (it needs the ticket assistant\'s propose-bugs change). Show the bug to the owner instead.' };
-  for (const p of product.projects.all().projects ?? []) if (product.pipeline.status(p.id).tickets.some((t) => t.key === key)) return product.pipeline.propose(p.id, key, input);
+  for (const p of product.projects.all().projects ?? []) if (product.pipeline.status(p.id).tickets.some((t) => t.key === key)) return product.pipeline.propose(p.id, key, input, when);
   return { ok: false, error: `${key} is not a ticket of a Test Lab project on this computer, so it has no approval queue.` };
 }
-function takeProposals() { const d = coordDir(); if (d) { try { coord.takeProposals(path.join(d, 'proposals'), proposeFor); } catch { /* next tick */ } } }
+function takeProposals() { const d = coordDir(); if (d) { coord.takeProposals(path.join(d, 'proposals'), proposeFor).catch(() => { /* next tick */ }); } }
 
 // Requests the assistants hand to the coordinator. Each is made by Test Lab from a to-coordinator block in a reply,
 // with the owner's own message attached here (not by the model), and is sent only when the owner clicks send.
@@ -621,7 +629,7 @@ app.whenReady().then(() => {
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
-  product = setupProduct({ app, ipcMain, safeStorage, Notification, notifyEvent: (ev) => notifier.event(ev), heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => refresh(true) });
+  product = setupProduct({ app, ipcMain, safeStorage, Notification, notifyEvent: (ev) => notifier.event(ev), heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, relay: (key, text, userText) => relayStore(key, text, userText), send: (ch, payload) => { if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { writePermissions(); refresh(true); } });
   protocol.handle('lab', handle);
   jira = createJira({
     cacheFile: path.join(app.getPath('userData'), 'jira-titles.json'),

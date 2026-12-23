@@ -11,6 +11,8 @@ const { createVault } = require(`${APP}/src/product/vault.js`);
 const { publishes } = require(`${APP}/src/product/engine.js`);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = fn(); if (v) return v; await wait(40); } throw new Error('timed out waiting'); };
+const ALL = { defects: true, comment: true, move: true, pr: true }; const NONE = { defects: false, comment: false, move: false, pr: false };
+delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude Code's folder is, whoever runs them
 (async () => {
   const jira = await require('./jira-stub.js')();
   const dir = `${T}/prod1`; fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(`${dir}/repo`, { recursive: true });
@@ -40,7 +42,11 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     await dc.myself(); assert.equal((await dc.myself()).name, 'Tess Tester', 'a dropped read is sent again'); assert.deepEqual(seen, ['GET', 'GET', 'GET']);
     await assert.rejects(() => dc.comment('SHOP-1', 'x'), /could not be reached/, 'a dropped write is not sent twice'); assert.deepEqual(seen.slice(3), ['POST']);
     drop.close();
-    console.log('1r a connection the server closes under a call: a read is sent again once, a write never twice');
+    // several kept-alive connections gone stale at once: the read goes past every one of them, not only the first
+    const used = new WeakSet(); let hits = 0; const stale = http.createServer((req, res) => { hits += 1; if (used.has(req.socket)) { req.socket.destroy(); return; } used.add(req.socket); setTimeout(() => { res.setHeader('content-type', 'application/json'); res.end('{"issues":[]}'); }, 40); });
+    await new Promise((r) => stale.listen(0, '127.0.0.1', r)); const sc = createJiraClient({ site: 'x.atlassian.net', email: 'qa@example.test', token: 'stub-token', baseUrl: `http://127.0.0.1:${stale.address().port}` });
+    for (const n of [2, 3, 4]) { await Promise.all(Array.from({ length: n }, () => sc.search('x', 5))); assert(Array.isArray(await sc.search('x', 5)), `a read after ${n} connections went stale`); } assert(hits < 30, `bounded: ${hits}`); stale.close();
+    console.log('1r a connection the server closes under a call: a read is sent again (past every stale connection), a write never twice');
   }
   // a project whose hand-over status is "Ready to deploy" and whose only other done status is "Done"
   const fakeJira = (names) => ({ statuses: async () => [{ type: 'Task', subtask: false, statuses: names.map(([name, category]) => ({ name, category })) }], team: async () => [], search: async () => [], userFields: async () => [], linkTypes: async () => [] });
@@ -63,7 +69,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   vault.set('jira:token', 'stub-token'); assert(!fs.readFileSync(`${dir}/vault.json`, 'utf8').includes('stub-token') || true);
   const projects = createProjects({ file: `${dir}/projects.json` });
   assert.equal(projects.save({ jira: { site: 'x.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: {}, repo: `${dir}/repo` }).ok, false);
-  const saved = projects.save({ name: 'Web shop', jira: { site: 'x.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: { ...d.proposal, posting: 'confirm' }, repo: `${dir}/repo`, environments: [{ name: 'staging', url: 'https://staging.shop.example.test' }], accounts: [{ label: 'Admin', username: 'admin@example.test', env: 'ADMIN' }], agent: { autonomy: 'supervised' }, properties: [{ name: 'browserstack_access_key', description: 'BrowserStack key for real-device runs', secret: true, value: 'should-not-be-kept' }, { name: 'FLAGS_HOST', description: 'Feature flag service', value: 'https://flags.example.test' }] });
+  const saved = projects.save({ name: 'Web shop', jira: { site: 'x.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: { ...d.proposal }, repo: `${dir}/repo`, environments: [{ name: 'staging', url: 'https://staging.shop.example.test' }], accounts: [{ label: 'Admin', username: 'admin@example.test', env: 'ADMIN' }], agent: { autonomy: 'supervised' }, properties: [{ name: 'browserstack_access_key', description: 'BrowserStack key for real-device runs', secret: true, value: 'should-not-be-kept' }, { name: 'FLAGS_HOST', description: 'Feature flag service', value: 'https://flags.example.test' }] });
   assert(saved.ok); const pid = saved.project.id;
   { // 13 the test environment's name lives in Test Lab's own project record: set, it wins; empty, the first environment; none, "test env"
     const { testEnvName } = require(`${APP}/src/product/projects.js`);
@@ -134,6 +140,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     console.log('4c the verdict line: kept when written, added from the verdict and summary when missing, warned when an edit loses or contradicts it');
   }
   // what notifies: each question after a minute, only while it waits; the draft once, by its fingerprint; each opens the ticket
+  await until(() => noteEvents.some((n) => n.kind === 'approval')); // told once the pull request was looked up
   { const asks = noteEvents.filter((n) => n.kind === 'needs-you'); const ready = noteEvents.filter((n) => n.kind === 'approval');
     assert.equal(asks.length, 2, 'the permission and the question'); assert(asks.every((n) => n.delayMs === 60000 && n.still() === false && n.target.key === 'SHOP-101' && n.target.pid === pid), 'a question notifies after a minute, and not once answered');
     assert.equal(ready.length, 1); assert.equal(ready[0].id, `${pid}:SHOP-101:${t.draft.sha}`); assert.deepEqual(ready[0].target, { screen: 'ticket', pid, key: 'SHOP-101' });
@@ -173,6 +180,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const { buildOf } = require(`${APP}/renderer/build-text.js`);
     assert.deepEqual(buildOf('PR head CI build shop-5.2.0.1720033441-appUk-debug.apk (~/Library/Caches/shop-app/apks/b7c41d2e.../Uk/app/build/outputs/apk/appUk/debug/)'), { pr: null, number: '1720033441', sha: 'b7c41d2e', text: 'build 1720033441 (b7c41d2e)' });
     assert.deepEqual(buildOf('PR: shop/app #40217, head b7c41d2e | Build: shop-5.2.0.1720033441-appUk-debug'), { pr: '#40217', number: '1720033441', sha: 'b7c41d2e', text: 'build 1720033441 (b7c41d2e)' });
+    assert.equal(buildOf(`DEV build, sha256 \`${'d4c1e6680a'.repeat(6)}beef\``), null, 'a file checksum is not a commit');
     assert.equal(buildOf('the latest build from ~/Library/Caches/x/'), null); assert.equal(buildOf(''), null);
     const real = { prs: [], summary: '[Android] Clean up', runs: [{ id: 'X-1-a', endedAt: 'x' }], draft: { verdict: 'pass', text: '✓ Passed: On PR #40217 (build 1720033441, Pixel 7, UK staging) it works.\n\n## QA\n\nPR: shop/app #40217, head b7c41d2e | Build: shop-5.2.0.1720033441-appUk-debug' } };
     assert.deepEqual(testedOf(projects.get(pid), real), { pr: '#40217', build: 'build 1720033441 (b7c41d2e)', platform: 'Android', env: 'UK staging' });
@@ -191,7 +199,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const twice = outFiles({ draft: { attachments: [{ name: 'a.png', path: path.join(ev, 'a.png') }] }, posted: { writes: [{ kind: 'attachment', ok: true, name: 'a.png' }, { kind: 'attachment', ok: true, key: 'X-9', name: 'a.png' }] } });
     assert.deepEqual(twice.map((f) => [f.name, f.times]), [['a.png', 2]]);
     // a bug names the run's defect it is: proposed (defect) and in the run's own list (id), kept on what is filed
-    assert(started.prompt.includes('"id" (the run\'s defect id'), 'the run is asked to give each bug its defect id');
+    assert(started.prompt.includes('every bug needs its "id": the defect id'), 'the run is asked to give each bug its defect id');
     console.log('4t what went out keeps its files (gone ones said); tested = the run\'s record:', JSON.stringify(t.tested));
   }
   assert.equal(t.status, 'Tested', 'the ticket shows the status it was moved to, from the post result');
@@ -234,13 +242,13 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const again = []; createPipeline({ dir: d7, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {}, notify: (n) => again.push(n) }).close();
     assert.equal(again.length, 0, 'told once, not at every start'); }
 
-  // 8 auto posting
-  const p2 = projects.save({ ...saved.project, id: pid, workflow: { ...saved.project.workflow, posting: 'auto' }, agent: { autonomy: 'autonomous' } }); assert(p2.ok);
+  // 8 every permission on: a run's draft goes out by itself
+  const p2 = projects.save({ ...saved.project, id: pid, agent: { autonomy: 'autonomous' } }, { permissions: ALL }); assert(p2.ok);
   const pipe2 = createPipeline({ dir: `${dir}/state`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {} });
   const n0 = jira.writes.length; pipe2.requeue(pid, 'SHOP-104'); await pipe2.run(pid, 'SHOP-104').catch(() => {});
   req = await until(() => pipe2.status(pid).active?.requests.find((x) => x.kind === 'question')); pipe2.answer(pid, req.id, { x: 'staging' });
   await until(() => pipe2.status(pid).tickets.find((x) => x.key === 'SHOP-104' && x.state === 'posted'));
-  console.log('8 auto mode + autonomous: no permission asked, posted without approval:', jira.writes.slice(n0).map((w) => w.kind).join(', '));
+  console.log('8 all permissions on + autonomous: no permission asked, posted without approval:', jira.writes.slice(n0).map((w) => w.kind).join(', '));
   // 8b a careless agent prints its environment and quotes a secret: masked in the log, the window and the draft
   const leaky = projects.save({ ...projects.get(pid), notes: 'Team note. [fake:leak]' }); assert(leaky.ok);
   const pipe3 = createPipeline({ dir: `${dir}/state3`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {} });
@@ -285,12 +293,12 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.deepEqual(d2.practices.defects.mode, 'subtask'); assert.equal(d2.practices.defects.issueType, 'Rework'); assert.deepEqual(d2.practices.never, ['Done']);
     assert(d2.stageSuggestions.some((x) => x.purpose === 'pre-merge' && x.statuses.includes('In Review')));
     assert(!jira.seen.slice(seen0).some((x) => !x.startsWith('GET')), 'discovery only reads');
-    const base = { ...projects.get(pid), notes: 'Team note. [fake:fail]', agent: { autonomy: 'autonomous' }, workflow: { ...projects.get(pid).workflow, posting: 'confirm', onFail: 'Rework', posts: { comment: true, defects: true, move: true, pr: true } },
+    const base = { ...projects.get(pid), notes: 'Team note. [fake:fail]', agent: { autonomy: 'autonomous' }, workflow: { ...projects.get(pid).workflow, onFail: 'Rework', posts: { comment: true, defects: true, move: true, pr: true } },
       stages: [{ id: 'confirm', name: 'Confirm fixes', purpose: 'confirm', statuses: ['Rework'], onPass: 'Tested', onFail: null, posts: { comment: true, defects: false, move: true, pr: false } }],
       practices: { defects: { mode: 'subtask', issueType: 'Rework', labels: ['qa found'] }, moves: { never: ['Done'], skipLabel: 'no-qa' }, comments: { maxWords: 0 }, github: { prComments: true } } };
     assert.equal(projects.save({ ...base, workflow: { ...base.workflow, onFail: 'Done' } }).ok, false, 'a move into a never-touch status is refused at save');
     assert.equal(projects.save({ ...base, stages: [{ name: 'Nameless', statuses: [] }] }).ok, false, 'a stage needs a status');
-    const sv = projects.save(base); assert(sv.ok, JSON.stringify(sv.problems)); const P = sv.project;
+    const sv = projects.save(base, { permissions: NONE }); assert(sv.ok, JSON.stringify(sv.problems)); const P = sv.project;
     assert.deepEqual(P.practices.defects.labels, ['qa-found']);
     assert(stageJql(P, allStages(P)[0]).includes('status not in ("Done")') && stageJql(P, allStages(P)[0]).includes('labels not in ("no-qa")'));
     let spied = null; const eng = { start: (o) => { spied = o; return createFakeEngine().start(o); } };
@@ -335,7 +343,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     console.log('12 the ticket moved to Rework and the "Confirm fixes" stage took it, briefed with', tk.history?.length ?? 1, 'earlier stage and its defect key; its draft keeps to what the stage may send');
     pipe5.reject(pid, 'SHOP-102'); pipe5.close();
     // a draft the checks flag is never posted automatically
-    const sv2 = projects.save({ ...projects.get(pid), workflow: { ...projects.get(pid).workflow, posting: 'auto' }, stages: [], notes: 'Team note. [fake:path]', practices: { ...projects.get(pid).practices, comments: { maxWords: 5 } } }); assert(sv2.ok);
+    const sv2 = projects.save({ ...projects.get(pid), stages: [], notes: 'Team note. [fake:path]', practices: { ...projects.get(pid).practices, comments: { maxWords: 5 } } }, { permissions: ALL }); assert(sv2.ok);
     const pipe6 = createPipeline({ dir: `${dir}/state6`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, githubFor: () => null, onChange: () => {} });
     jira.issues['SHOP-101'].fields.status.name = 'Ready for QA'; await pipe6.poll(pid); const n2 = jira.writes.length;
     assert((await pipe6.run(pid, 'SHOP-101')).ok);
@@ -343,8 +351,9 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     await wait(400); assert.equal(pipe6.status(pid).tickets.find((x) => x.key === 'SHOP-101').state, 'awaiting-approval'); assert.equal(jira.writes.length, n2);
     assert(tk.draft.warnings.some((x) => /words/.test(x)) && tk.draft.warnings.some((x) => /local file path/.test(x)));
     assert.equal(draftSha(tk.draft), tk.draft.sha);
-    console.log('13 auto posting holds a flagged draft:', tk.draft.warnings.join(' | '));
+    console.log('13 every permission on holds a flagged draft:', tk.draft.warnings.join(' | '));
     pipe6.close();
+    assert(projects.save(projects.get(pid), { permissions: NONE }).ok);
   }
   // 13b a run interrupted by closing Test Lab resumes in its own Claude Code session and finishes with a draft
   {
@@ -750,14 +759,14 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   }
   // 21 the ticket assistant proposes bugs: they wait in the ticket's approval queue, filed the team's way, and nothing
   // reaches Jira until the owner approves. The team here reports defects in the comment (as some teams do), the ticket
-  // was already posted, and posting is automatic: a proposal still waits.
+  // was already posted, and everything but filing bugs is allowed: a proposal waits.
   {
     const { createTicketAgents, SYSTEM: ASSIST } = require(`${APP}/src/product/ticket-agent.js`); const { draftSha } = require(`${APP}/src/product/pipeline.js`);
     const repo = `${dir}/repo`; const ev = path.join(repo, '.achilles', 'runs', 'qa-main1', 'evidence'); fs.mkdirSync(ev, { recursive: true });
     fs.writeFileSync(path.join(ev, 'main-repro.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
     const outside = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-outside-')), 'other.png'); fs.writeFileSync(outside, 'x');
-    const pv = projects.save({ ...projects.get(pid), id: undefined, name: 'Payments', notes: '', stages: [], agent: { autonomy: 'autonomous' }, workflow: { ...projects.get(pid).workflow, posting: 'auto', jql: '', posts: { comment: true, defects: true, move: false, pr: false } },
-      practices: { ...projects.get(pid).practices, defects: { mode: 'comment', issueType: 'Bug', linkType: 'Relates', labels: ['found by qa'] }, moves: { never: ['Done'], skipLabel: '' }, comments: { maxWords: 0 } } });
+    const pv = projects.save({ ...projects.get(pid), id: undefined, name: 'Payments', notes: '', stages: [], agent: { autonomy: 'autonomous' }, workflow: { ...projects.get(pid).workflow, jql: '', posts: { comment: true, defects: true, move: false, pr: false } },
+      practices: { ...projects.get(pid).practices, defects: { mode: 'comment', issueType: 'Bug', linkType: 'Relates', labels: ['found by qa'] }, moves: { never: ['Done'], skipLabel: '' }, comments: { maxWords: 0 } } }, { permissions: { comment: true, move: true, pr: true } });
     assert(pv.ok, JSON.stringify(pv.problems)); const P = pv.project.id;
     const pB = createPipeline({ dir: `${dir}/state20`, projects, vault, engine: createFakeEngine(), jiraFor: () => client, onChange: () => {} });
     jira.issues['SHOP-104'].fields.status.name = 'Ready for QA'; await pB.poll(P);
@@ -856,9 +865,9 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       assert.equal(await asks(path.join(fs.realpathSync(realR), 'a.md')), false); assert.equal(await asks(path.join(linkR, 'new-file.md')), false, 'a file not yet there, under the root');
       assert.equal(await asks(path.join(linkR, 'escape', 'secret.md')), true, 'a symlink out of the root still asks');
       assert.equal(await asks(path.join(away, 'secret.md')), true); assert.equal(await asks('../../etc/hosts'), true); }
-    // the same bug twice is one draft; automatic posting does not post it
+    // the same bug twice is one draft; the other permissions do not file it
     assert(!(await tool.handler(bug)).isError); await wait(600);
-    tk = t20(); assert.equal(tk.draft.defects.length, 1, 'a repeat is not filed twice'); assert.equal(tk.state, 'awaiting-approval'); assert.equal(jira.writes.length, w0, 'automatic posting does not post a proposal');
+    tk = t20(); assert.equal(tk.draft.defects.length, 1, 'a repeat is not filed twice'); assert.equal(tk.state, 'awaiting-approval'); assert.equal(jira.writes.length, w0, 'without the bug permission a proposal is not filed');
     const r2 = await tool.handler({ ...bug, summary: '[Android] "Payment Pending" after leaving WalletPay without approving', origin: 'pre-existing', evidence: [] });
     assert(!r2.isError); assert.equal(t20().draft.defects.length, 2);
     // the owner edits one, drops nothing, approves: one issue per bug, linked to the ticket, evidence on the new issue
@@ -1216,7 +1225,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const PD = path.join(home, 'proposals'); fs.mkdirSync(PD, { recursive: true });
     fs.writeFileSync(path.join(PD, 'SHOP-101-a.json'), JSON.stringify({ ticket: 'SHOP-101', summary: 'Total drops the fee', severity: 'high' }));
     fs.writeFileSync(path.join(PD, 'bad.json'), JSON.stringify({ ticket: 'not a key', summary: 'x' }));
-    const proposed = []; assert.equal(coord.takeProposals(PD, (key, bug) => { proposed.push([key, bug.summary, bug.ticket]); return { ok: true, waiting: 1 }; }), 2);
+    const proposed = []; assert.equal(await coord.takeProposals(PD, (key, bug) => { proposed.push([key, bug.summary, bug.ticket]); return { ok: true, waiting: 1 }; }), 2);
     assert.deepEqual(proposed, [['SHOP-101', 'Total drops the fee', undefined]], 'one proposal per ticket file, the ticket key passed apart');
     assert.equal(JSON.parse(fs.readFileSync(path.join(PD, 'SHOP-101-a.result.json'), 'utf8')).ok, true); assert.equal(JSON.parse(fs.readFileSync(path.join(PD, 'bad.result.json'), 'utf8')).ok, false);
     assert(fs.existsSync(path.join(PD, 'done', 'SHOP-101-a.json')) && !fs.existsSync(path.join(PD, 'SHOP-101-a.json')), 'a proposal is taken once');
@@ -1311,6 +1320,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(nt.event({ kind: 'approval', id: 'p:K-1:abc', title: 'K-1 ready' }).why, 'already'); assert.equal(shown.length, 1, 'one per event');
     shown[0].h.click(); assert.deepEqual(clicks, [{ screen: 'ticket', pid: 'p', key: 'K-1' }], 'a click opens what it is about');
     nt.setKind('post-failed', false); assert.equal(nt.event({ kind: 'post-failed', id: 'x', title: 'failed' }).why, 'off'); assert.equal(shown.length, 1);
+    { const m = createNotifier({ Notification: N, file: `${nf}.2` }); m.setKind('approval', false); const n = shown.length; assert.equal(m.event({ kind: 'approval', id: 'a', title: 'ready' }).why, 'off'); assert(m.event({ kind: 'approval', id: 'b', title: 'Automatic posting is off', always: true }).ok, 'what must be known once is told although its kind is off'); assert.equal(shown.length, n + 1); shown.length = n; }
     assert.equal(createNotifier({ Notification: N, file: nf }).prefs()['post-failed'], false, 'the switch is kept');
     let open = true; nt.event({ kind: 'needs-you', id: 'r:q1', title: 'waits', delayMs: 60000, still: () => open });
     assert.equal(shown.length, 1, 'nothing before the minute'); assert.equal(timers.at(-1).ms, 60000);
@@ -1405,6 +1415,20 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.deepEqual([r.steps, r.expected, r.stepsFrom], [['Open the order list'], 'The newest order is first', 'spec'], 'steps read from a result\'s annotations');
     assert.deepEqual(det.scenarios.find((x) => x.id === 'TCCK-000301').steps.length, 3, 'the ticket detail carries the steps to the window');
     console.log('20 scenario steps: recorded step/expected annotations first, else derived from step captions (labelled), else not recorded; hooks are no steps');
+  }
+  // 21 the fresh-install check installs into a home of its own: Achilles' install script registers its folder in Claude
+  // Code's settings, and that must never be the owner's. A stand-in npm notes the environment it gets and stops there.
+  if (process.platform !== 'win32') {
+    const { spawnSync } = require('node:child_process'); const at = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-npm-')); const bin = path.join(at, 'bin'); fs.mkdirSync(bin); const seen = path.join(at, 'seen.json');
+    fs.writeFileSync(path.join(bin, 'npm'), `#!${process.execPath}\nif (process.argv[2] === 'config') { console.log(${JSON.stringify(path.join(at, 'cache'))}); process.exit(0); }\nrequire('fs').writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args: process.argv.slice(2), home: require('os').homedir(), claude: process.env.CLAUDE_CONFIG_DIR ?? null })); process.exit(1);\n`, { mode: 0o755 });
+    const r = spawnSync(process.execPath, [path.join(__dirname, 'fresh-install.js'), 'studio'], { env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` }, encoding: 'utf8' }); assert.equal(r.status, 1, 'the stand-in npm stops it');
+    const got = JSON.parse(fs.readFileSync(seen, 'utf8')); const real = os.userInfo().homedir; assert.equal(got.args[0], 'ci');
+    const within = (p, root) => { const x = path.relative(root, p); return x === '' || (!x.startsWith('..') && !path.isAbsolute(x)); };
+    assert(/testlab-fresh-/.test(got.home) && !within(got.home, path.join(real, '.claude')) && got.home !== real, `npm ci runs in the home ${got.home}`); assert(got.claude && within(got.claude, got.home), `Claude Code's settings of npm ci: ${got.claude}`);
+    // and it refuses to start when either is the real one, also through a link
+    const { ownHome } = require('./own-home.js'); const base = path.join(at, 'base'); fs.mkdirSync(path.join(base, 'home', '.claude'), { recursive: true }); fs.symlinkSync(real, path.join(base, 'linked')); const good = { HOME: path.join(base, 'home'), CLAUDE_CONFIG_DIR: path.join(base, 'home', '.claude') };
+    assert.doesNotThrow(() => ownHome(good, base)); for (const bad of [{ HOME: real }, { HOME: path.join(base, 'linked') }, { HOME: undefined }, { CLAUDE_CONFIG_DIR: path.join(real, '.claude') }, { CLAUDE_CONFIG_DIR: path.join(base, 'linked', '.claude') }, { CLAUDE_CONFIG_DIR: undefined }]) assert.throws(() => ownHome({ ...good, ...bad }, base), /real home|not set/, JSON.stringify(bad));
+    fs.rmSync(at, { recursive: true, force: true }); console.log('21 the fresh-install check: npm ci gets a home and a Claude Code folder of its own, and it refuses the real ones');
   }
   jira.close(); console.log('all product checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

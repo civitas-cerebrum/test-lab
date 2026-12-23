@@ -2,8 +2,8 @@
    Assistant: a conversation about this ticket. Every question is answered from everything Test Lab knows about it
    (the Jira ticket, the project's runs and drafts, what the testing agent said, the Achilles reports), and the person
    acts through it: a message for the testing agent goes to the running run, or continues the finished run in its own
-   session; a fresh run can be started. Each of those waits for a yes here, and anything for Jira still waits for the
-   approval of the draft the run ends with.
+   session; a fresh run can be started. Each of those waits for a yes here, and what the run drafts for Jira waits for
+   approval, except what the project's permissions let Test Lab send on its own.
    Activity: what the agents that tested this ticket said and did, run by run. */
 'use strict';
 
@@ -86,7 +86,7 @@ function cardHtml(key, i) {
   if (!d) return '<div class="t-card" data-card><div class="faint">reading the approval queue…</div></div>';
   const t = d.t; const waiting = t?.state === 'awaiting-approval' ? (t.draft?.defects ?? []).map((x, at) => ({ ...x, at })).filter((x) => x.by === 'assistant') : [];
   // filed: in the ticket's record, and those filed one at a time from the draft that still waits
-  const early = t?.state === 'awaiting-approval' ? (t.draft?.filed ?? []).filter((f) => f.by === 'assistant').map((f) => ({ ok: true, key: f.key, url: f.url, title: f.summary })) : [];
+  const early = t?.state === 'awaiting-approval' ? (t.draft?.filed ?? []).filter((f) => f.by === 'assistant').map((f) => ({ ok: true, key: f.key, url: f.url, title: f.summary, auto: f.auto })) : [];
   const filed = [...(t?.posted?.writes ?? []).filter((w) => w.kind === 'defect' && w.by === 'assistant'), ...early];
   const newest = chatOf(key).msgs.findLastIndex((m) => m.role === 'bot' && m.proposes) === i;
   const why = !t ? 'No project has this ticket.' : d.active || RUN_HOLDS.includes(t.state) ? `A run has ${key} (${t.state}); approve when it has finished.`
@@ -97,8 +97,8 @@ function cardHtml(key, i) {
   const row = (x) => `<div class="t-card-row"><b>${esc(x.summary)}</b> <span class="faint">${esc(x.severity ?? 'no severity')} · ${esc(x.origin && x.origin !== 'unknown' ? x.origin : 'origin not given')} · ${(x.attachments ?? []).length} evidence file${(x.attachments ?? []).length === 1 ? '' : 's'}</span></div>`;
   const setAside = t?.state === 'awaiting-approval' ? (t.draft?.dropped ?? []).filter((x) => x.by === 'assistant') : [];
   const sev = Object.entries(waiting.reduce((m, x) => { const k = x.severity ?? 'no severity'; m[k] = (m[k] ?? 0) + 1; return m; }, {})).map(([k, n]) => `${n} ${k}`).join(' · ');
-  const head = waiting.length || setAside.length ? `<div class="t-card-sum"><b>Proposed ${waiting.length} bug${waiting.length === 1 ? '' : 's'}</b>${sev ? ` · ${esc(sev)}` : ''} <span class="faint">· filed with the post in ${esc(d.project)}; nothing is posted yet</span></div>${waiting.map(row).join('')}${setAside.map((x) => `<div class="t-card-row"><span class="faint">${esc(x.summary)} · Not filed</span></div>`).join('')}` : '<div class="faint">No proposed bug of this ticket waits for approval now.</div>';
-  const done = filed.length ? `<div class="faint">Filed:</div>${filed.map((w) => `<div class="t-card-row">${w.ok ? `filed · <a class="jira" data-href="${esc(w.url ?? '')}">open ${esc(w.key)} in Jira</a>` : '<span class="g fail">not filed</span>'} <span class="faint">${esc(w.title ?? '')}${w.ok ? '' : `: ${esc(w.error ?? '')}`}</span></div>`).join('')}` : '';
+  const head = waiting.length || setAside.length ? `<div class="t-card-sum"><b>Proposed ${waiting.length} bug${waiting.length === 1 ? '' : 's'}</b>${sev ? ` · ${esc(sev)}` : ''} <span class="faint">· filed with the post in ${esc(d.project)}; ${waiting.length === 1 ? 'it waits' : 'they wait'} for you</span></div>${waiting.map(row).join('')}${setAside.map((x) => `<div class="t-card-row"><span class="faint">${esc(x.summary)} · Not filed</span></div>`).join('')}` : '<div class="faint">No proposed bug of this ticket waits for approval now.</div>';
+  const done = filed.length ? `<div class="faint">Filed:</div>${filed.map((w) => `<div class="t-card-row">${w.ok ? `filed · <a class="jira" data-href="${esc(w.url ?? '')}">open ${esc(w.key)} in Jira</a>${w.auto ? ` <span class="faint">${esc(w.auto)}</span>` : ''}` : '<span class="g fail">not filed</span>'} <span class="faint">${esc(w.title ?? '')}${w.ok ? '' : `: ${esc(w.error ?? '')}`}</span></div>`).join('')}` : '';
   const btns = live || (newest && setAside.length) ? `<div class="frow2"><button class="btn" data-tc="card" data-do="review">review / edit →</button></div>${why ? `<div class="g warn">${esc(why)}</div>` : ''}` : '';
   return `<div class="t-card" data-card>${head}${done}${btns}${d.note ? `<div class="g fail">${esc(d.note)}</div>` : ''}</div>`;
 }
@@ -134,9 +134,9 @@ function confirmHtml(key, c) {
   const q = c.confirm; if (!q) return '';
   const r = tk.ctx.get(key)?.reach ?? {};
   const what = q.kind === 'replay'
-    ? `<b>Start a fresh run of ${esc(key)} in ${esc(r.project ?? 'its project')}?</b><div class="dim">A new session tests the ticket from the start, with the project's brief. It ends with a draft that waits for your approval${r.hasDraft ? '; the draft waiting now is replaced' : ''}.</div>`
+    ? `<b>Start a fresh run of ${esc(key)} in ${esc(r.project ?? 'its project')}?</b><div class="dim">A new session tests the ticket from the start, with the project's brief. It ends with a draft${r.hasDraft ? ', which replaces the draft waiting now' : ''}. ${esc(thenWhat(r.may, r.practices))}</div>`
     : r.pid && r.running ? `<b>Send this to the running agent?</b><div class="dim">It reads it between its steps, as from you.</div>`
-      : r.pid ? `<b>Continue ${esc(r.project)}'s last run of ${esc(key)} with this?</b><div class="dim">The run's own Claude Code session picks up with your message, knowing everything it did, and resumes its Achilles run rather than starting over. It ends with a new verdict and draft${r.hasDraft ? ', which replaces the draft waiting now' : ''}. Nothing reaches Jira until you approve that draft.</div>`
+      : r.pid ? `<b>Continue ${esc(r.project)}'s last run of ${esc(key)} with this?</b><div class="dim">The run's own Claude Code session picks up with your message, knowing everything it did, and resumes its Achilles run rather than starting over. It ends with a new verdict and draft${r.hasDraft ? ', which replaces the draft waiting now' : ''}. ${esc(thenWhat(r.may, r.practices))}</div>`
         : `<b>Send this to the coordinator session as a note?</b><div class="dim">It receives it between steps as information, not as an instruction.</div>`;
   return `<div class="c-confirm">${what}${q.text ? `<pre>${esc(q.text)}</pre>` : ''}<div class="frow2"><button class="btn primary" data-tc="yes" ${c.acting ? 'disabled' : ''}>${c.acting ? 'working…' : q.kind === 'replay' ? 'start it' : 'send it'}</button><button class="btn" data-tc="no">cancel</button></div></div>`;
 }
@@ -230,7 +230,7 @@ async function confirmYes(key) {
   else if (r.pid) { res = await S.followUp(r.pid, key, q.text); how = 'continued the run with this'; }
   else { res = await window.lab.sendToCoordinator(q.text); how = 'sent to the coordinator as a note'; }
   c.acting = false; c.confirm = null;
-  if (res?.ok) { if (q.text) c.msgs.push({ role: 'sent', text: q.text, how }); c.msgs.push({ role: 'note', text: q.kind === 'replay' ? 'The run started. The Activity tab follows it.' : r.pid && !r.running ? 'The run continues in its own session; the Activity tab follows it. Its new draft waits for your approval.' : 'Delivered. It reads it between its steps.' }); }
+  if (res?.ok) { if (q.text) c.msgs.push({ role: 'sent', text: q.text, how }); c.msgs.push({ role: 'note', text: q.kind === 'replay' ? 'The run started. The Activity tab follows it.' : r.pid && !r.running ? 'The run continues in its own session; the Activity tab follows it. ' + thenWhat(r.may, r.practices) : 'Delivered. It reads it between its steps.' }); }
   else c.msgs.push({ role: 'note', bad: true, text: `Not done: ${res?.error ?? 'that did not work'}` });
   await loadCtx(key);
   if (typeof refreshRunCtl === 'function') refreshRunCtl(key);

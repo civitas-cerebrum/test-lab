@@ -4,6 +4,7 @@
 // whole context stays a readable prompt.
 const fs = require('node:fs');
 const path = require('node:path');
+const { permissionText, ACTIONS } = require('./projects');
 
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}… [${t.length - n} more characters not shown]` : t; };
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
@@ -73,9 +74,10 @@ function transcript(events, cap = 40000) {
   return { lines: out, earlierNotShown: lines.length - out.length };
 }
 
-function draftOf(d) {
+function draftOf(d, waits = false) {
   if (!d) return null;
-  return { verdict: d.verdict, summary: d.summary, stage: d.stageName, comment: d.text ? clip(d.text, 8000) : null, bugs: d.bugs ?? [], defectsToFile: (d.defects ?? []).map((x) => x.summary), move: d.move ?? null, attachments: (d.attachments ?? []).map((a) => a.name), warnings: d.warnings ?? [] };
+  const gone = waits ? [...(d.filed ?? []).map((x) => `filed ${x.key ?? ''} "${x.summary}"${x.auto ? ` (${x.auto})` : ''}`), ...(d.done ?? []).map((w) => `${w.kind}${w.to ? ` to ${w.to}` : w.name ? ` ${w.name}` : ''}${w.auto ? ` (${w.auto})` : ''}`)] : [];
+  return { ...(gone.length ? { alreadySent: gone } : {}), verdict: d.verdict, summary: d.summary, stage: d.stageName, comment: d.text ? clip(d.text, 8000) : null, bugs: d.bugs ?? [], defectsToFile: (d.defects ?? []).map((x) => x.summary), move: d.move ?? null, attachments: (d.attachments ?? []).map((a) => a.name), warnings: d.warnings ?? [] };
 }
 
 /**
@@ -109,7 +111,8 @@ async function ticketContext({ key, projects, pipeline, jiraFor, board = null, c
       project: project.name, repo: project.repo,
       state: t.state, stage: t.stageName, error: t.error ?? null, jiraStatus: t.status,
       running: !!active, waitingFor: (active?.requests ?? []).map((q) => (q.kind === 'permission' ? `permission: ${q.text}` : (q.questions ?? []).map((x) => x.question).join(' / '))),
-      draft: draftOf(t.draft), posted: t.posted ? { at: t.posted.at, auto: !!t.posted.auto, movedTo: t.posted.movedTo ?? null, writes: (t.posted.writes ?? []).map((w) => `${w.ok ? 'sent' : 'failed'} ${w.kind}${w.key ? ` ${w.key}` : ''}${w.title ? ` "${w.title}"` : ''}${w.error ? `: ${w.error}` : ''}`) } : null,
+      draft: t.state === 'posted' ? draftOf(t.draft) : draftOf(t.draft, true), posted: t.posted ? { at: t.posted.at, auto: !!t.posted.auto, movedTo: t.posted.movedTo ?? null, writes: (t.posted.writes ?? []).map((w) => `${w.ok ? 'sent' : 'failed'} ${w.kind}${w.key ? ` ${w.key}` : ''}${w.title ? ` "${w.title}"` : ''}${w.error ? `: ${w.error}` : ''}${w.auto ? ` (${w.auto})` : ''}`) } : null,
+      permissions: permissionText(project), // as they are now: what Test Lab may do without the owner's approval
       earlierStages: t.history ?? [], runs,
       lastRun: lastTranscript ? { id: last.id, said: lastTranscript.lines, earlierLinesNotShown: lastTranscript.earlierNotShown } : null,
       runBefore: earlier ? { id: t.runs.at(-2).id, said: earlier.lines } : null,
@@ -138,7 +141,7 @@ async function ticketContext({ key, projects, pipeline, jiraFor, board = null, c
   if (own[0]) { const mask = pipeline.maskFor(own[0].project.id); for (const k of ['jira', 'board', 'coordinator', 'workspaceAchilles']) if (ctx[k]) ctx[k] = maskDeep(mask, ctx[k]); }
   const o = own[0];
   const resumable = o && !o.busy && !['running', 'needs-you', 'posting'].includes(o.t.state) && (o.t.runs ?? []).some((r) => r.sessionId);
-  const reach = o ? { pid: o.project.id, project: o.project.name, summary: o.t.summary ?? null, running: !!o.active, resumable: !!resumable, state: o.t.state, busyWith: o.busy && !o.active ? 'another ticket' : null, hasDraft: o.t.state === 'awaiting-approval' } : { pid: null, coordinator: !!coordinator?.running };
+  const reach = o ? { pid: o.project.id, project: o.project.name, summary: o.t.summary ?? null, running: !!o.active, resumable: !!resumable, state: o.t.state, busyWith: o.busy && !o.active ? 'another ticket' : null, hasDraft: o.t.state === 'awaiting-approval', practices: { defects: { mode: o.project.practices?.defects?.mode ?? null } }, may: Object.fromEntries(ACTIONS.map((a) => [a, o.project.workflow?.permissions?.[a] === true])) } : { pid: null, coordinator: !!coordinator?.running };
   return { context: ctx, reach };
 }
 

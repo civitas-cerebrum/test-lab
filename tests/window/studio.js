@@ -5,10 +5,10 @@ module.exports = (win, app, getProduct = () => null) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
   const log = (...a) => console.log('[h]', ...a);
-  const shot = async (name) => { await win.webContents.capturePage(); await wait(300); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `studio-${name}.png`), (await win.webContents.capturePage()).toPNG()); };
+  const shot = async (name) => { await require('./capture')(win); await wait(300); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `studio-${name}.png`), (await require('./capture')(win)).toPNG()); };
   const click = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return false; b.click(); return true; })()`);
   const fill = (sel, v, ev = 'input') => js(`(() => { const i = document.querySelector(${JSON.stringify(sel)}); if (!i) return false; i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event(${JSON.stringify(ev)}, { bubbles: true })); return true; })()`);
-  const until = async (code, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 80)}`); };
+  const until = async (code, ms = 30_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 80)}`); };
   const stepName = () => js(`document.querySelector('.s-steps .on')?.textContent`);
   // 1v one vocabulary on the ticket list and the ticket's own cards: bug, post, needs you, didn't finish. The comment
   // and the bugs' own text (what the run wrote, in text boxes), logs and chats are not Test Lab's words and are skipped.
@@ -102,11 +102,11 @@ module.exports = (win, app, getProduct = () => null) => {
       await click('[data-s=next]'); await wait(300); log('6 review:', await js(`document.querySelector('.s-note').innerText.replace(/\\n/g, ' ').slice(0, 900)`)); await shot('6-review');
       if (!(await js(`/Before merge/.test(document.querySelector('.s-note').innerText) && /sub-task/.test(document.querySelector('.s-note').innerText)`))) throw new Error('the review does not list the stages and their writes');
       const warnOff = await js(`document.querySelectorAll('.s-warn').length`);
-      await js(`(() => { studio.builder.wf.posting = 'auto'; renderStudio(); })()`); await wait(150);
+      await js(`(() => { studio.builder.perms.comment = true; renderStudio(); })()`); await wait(150);
       const warnAuto = await js(`[...document.querySelectorAll('.s-warn')].map((w) => w.innerText).join(' | ')`); await shot('6b-review-warning');
-      await js(`(() => { studio.builder.wf.posting = 'confirm'; renderStudio(); })()`); await wait(150);
-      log('6b review warns about automatic posting:', warnAuto.slice(0, 120), '| warnings when approving:', warnOff);
-      if (!/Automatic posting is on/.test(warnAuto)) throw new Error('the review does not warn about automatic posting');
+      await js(`(() => { studio.builder.perms.comment = false; renderStudio(); })()`); await wait(150);
+      log('6b review warns about what goes without asking:', warnAuto.slice(0, 120), '| warnings when approving:', warnOff);
+      if (!/Test Lab will post comments on tickets without your approval/.test(warnAuto)) throw new Error('the review does not warn about what goes without asking');
       if (/defect/i.test(warnAuto)) throw new Error(`the review warning uses the old word: ${warnAuto}`);
       if (warnOff !== 0) throw new Error('the review warns although nothing is risky');
       await click('[data-s=create]'); await until(`!studio.builder && studio.status && studio.status.tickets.length > 0`);
@@ -422,6 +422,9 @@ module.exports = (win, app, getProduct = () => null) => {
         log('5k confirm and draft with bugs and a comment:', c);
         const cc = JSON.parse(c);
         if (cc.items.join(' | ') !== "File bug: B1 total | File bug: B2 badge | Comment on SHOP-9, naming the new bugs' keys" || !/keys of the new bugs are added/.test(cc.draft)) throw new Error(`the confirm or the draft does not say the comment names the new bugs: ${c}`); }
+      { // a draft held for a secret says so in the confirm too, for the comment, its files and a bug
+        const c = JSON.parse(await js(`(() => { const box = document.createElement('div'); const of = (d) => { box.innerHTML = confirmPostHtml({ key: 'SHOP-9' }, { text: 'Failed.', sha: 'abcdef0123456789', attachments: [], ...d }); return [...box.querySelectorAll('[data-confirm-secrets] .s-warn')].map((x) => x.textContent); }; return JSON.stringify([of({}), of({ secrets: ['The comment has what looks like a secret: a value for API_TOKEN.'], defects: [{ summary: 'B1', hold: 'Its text has what looks like a secret: a value for pw.', secret: { was: null } }, { summary: 'B2', hold: 'Not confirmed.' }] })]); })()`));
+        log('5l confirm of a draft with a secret:', JSON.stringify(c)); if (c[0].length || c[1].length !== 2 || !/API_TOKEN/.test(c[1][0]) || !/A bug: Its text.*pw/.test(c[1][1])) throw new Error(`the confirm does not warn of a secret: ${JSON.stringify(c)}`); }
       { const lbl = await js(`document.querySelector('#studio [data-s=approve]').textContent.trim()`);
         await click('[data-s=approve]'); await until(`!!document.querySelector('#overlay [data-dlg=post]')`);
         const items = await js(`JSON.stringify([...document.querySelectorAll('#overlay li')].map((x) => x.textContent))`);

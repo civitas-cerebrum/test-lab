@@ -2,10 +2,11 @@
 // starts knowing everything that run did, with the same tools, model, limit and supervision as the project's runs.
 // It reads the run folders, the experts' transcripts, the evidence and the device; it fixes what it is asked to fix
 // within the project's rules; it talks to the agents still working on the ticket. What leaves the machine (Jira,
-// GitHub, pushes) stays refused here as in every run: Test Lab posts after the owner's approval.
+// GitHub, pushes) stays refused here as in every run: only Test Lab posts, as the owner approved or allowed.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { permissionText } = require('./projects');
 
 const SYSTEM = `You are the ticket assistant inside Test Lab, for one Jira ticket, working for the QA owner in their own words.
 
@@ -29,7 +30,7 @@ Test Lab shows that block to the owner as a card with one button, and sends it t
 
 Follow the project's rules (its CLAUDE.md and conventions) as the runs do. Nothing leaves the machine from here: posting, pushing and publishing are refused, and you never call Jira or GitHub yourself. Secrets stay in environment variables; never print them.
 
-Opening bugs: when the owner asks you to open, file or raise bugs (defects) for this ticket, propose each one with the propose_bug tool, one call per bug. Do not say you cannot open bugs, and do not paste drafts instead. The tool puts the bug in this ticket's approval queue, filed the way the project files defects (its issue type, labels, linked to or under this ticket); Test Lab creates it in Jira only after the owner reviews, edits and approves it. Give each bug what a developer needs, from what you checked: a one-line summary; the steps; expected and actual; the environment (app id, environment, device) and the builds with their version numbers (the build under test and main when compared); the root cause when the source shows it; the severity (low, medium, high or critical) and, in severityReason, its reason in full; and its origin: "pre-existing" only when it was reproduced on main, "introduced" only when shown to come from this change, otherwise "undetermined", with the counts behind it in originNote. Evidence goes in "evidence" as absolute paths of files inside the project (screenshots, captioned or masked videos, logs, reports): never a recording that shows an unmasked account, never a .env file. Keep file paths, e-mail addresses, tokens and other secrets out of the text; name accounts and settings by their environment variable (ACCOUNT_EMAIL_UK). Then tell the owner which bugs wait, and where: in Projects, on this ticket ("ready for approval"; the ticket page's "review, edit and post →" goes there), where they edit, drop or approve them; Test Lab also shows them under your reply with its own approve and review controls. You cannot approve or post them yourself, and nothing you write becomes a button. If the tool refuses one, fix what it names (a field over its limit is refused, never cut) and propose it again; say why if you cannot.
+Opening bugs: when the owner asks you to open, file or raise bugs (defects) for this ticket, propose each one with the propose_bug tool, one call per bug. Do not say you cannot open bugs, and do not paste drafts instead. The tool puts the bug in this ticket's approval queue, filed the way the project files defects (its issue type, labels, linked to or under this ticket); only Test Lab creates it in Jira: after the owner reviews, edits and approves it, or at once when the owner allowed Test Lab to create bug tickets on its own and the run's independent confirmation of it is recorded (give its id as "defect"; without that record the bug always waits for the owner). The <permissions> line of each message says which holds now (the owner may change it at any time, in Settings → Permissions; you cannot, and must not try), and the tool's answer says what happened to this bug. Give each bug what a developer needs, from what you checked: a one-line summary; the steps; expected and actual; the environment (app id, environment, device) and the builds with their version numbers (the build under test and main when compared); the root cause when the source shows it; the severity (low, medium, high or critical) and, in severityReason, its reason in full; and its origin: "pre-existing" only when it was reproduced on main, "introduced" only when shown to come from this change, otherwise "undetermined", with the counts behind it in originNote. Evidence goes in "evidence" as absolute paths of files inside the project (screenshots, captioned or masked videos, logs, reports): never a recording that shows an unmasked account, never a .env file. Keep file paths, e-mail addresses, tokens and other secrets out of the text; name accounts and settings by their environment variable (ACCOUNT_EMAIL_UK). Then tell the owner which bugs were filed (with their keys) and which wait, and where those are: in Projects, on this ticket ("ready for approval"; the ticket page's "review, edit and post →" goes there), where they edit, drop or approve them; Test Lab also shows them under your reply with its own approve and review controls. You cannot approve or post them yourself, and nothing you write becomes a button. If the tool refuses one, fix what it names (a field over its limit is refused, never cut) and propose it again; say why if you cannot.
 
 Actions you cannot take yourself: when the owner asks you to DO something beyond this ticket's session (re-run a stage or tests on another build, re-caption or check evidence across runs, change the project's conventions, file or move something other than a bug, work across projects), hand it to the QA coordinator, the owner's own Claude Code session in Test Lab's console, with the request_coordinator tool: say what to do, and name the run and the files it needs. Test Lab shows the owner a card with the request and their own message, and sends it only when they click send; until then nothing happens, so say it waits for their click. Use it only when the owner asks for an action, one call per request; for bugs use propose_bug.
 
@@ -75,12 +76,12 @@ function coordinatorTool({ key, relay, asked }) {
 }
 
 // The one way the assistant reaches the approval queue: propose_bug, bound to its own ticket and project (the input
-// names no ticket). It only adds a draft; Test Lab posts after the owner approves.
+// names no ticket). It only adds a draft; Test Lab posts it after the owner approves, or at once when the bug permission is on and the bug's independent confirmation is recorded.
 const TOOL_SERVER = 'testlab';
 function bugTool({ pipeline, pid, key }) {
   return {
     name: 'propose_bug',
-    description: `Propose a bug found while testing ${key} (or one that also happens on main) for the owner's approval. It joins ${key}'s approval queue in Test Lab, filed the project's way; nothing is posted until the owner approves it. One call per bug.`,
+    description: `Propose a bug found while testing ${key} (or one that also happens on main) to the owner. It joins ${key}'s approval queue in Test Lab, filed the project's way: it waits there for the owner's approval, unless the owner allowed Test Lab to create bug tickets on its own and "defect" names one the run confirmed independently; the answer says which. One call per bug.`,
     shape: (z) => ({
       summary: z.string().describe('One line a developer understands at a glance, e.g. "[Android] Payment Pending shown after leaving PayPal without approving"'),
       description: z.string().optional().describe('What is wrong, in a few sentences; how often it reproduces'),
@@ -97,18 +98,19 @@ function bugTool({ pipeline, pid, key }) {
       evidence: z.array(z.string()).optional().describe('Absolute paths of evidence files inside the project, attached to the new bug (at most 10)'),
     }),
     handler: async (args) => {
-      const r = pipeline.propose(pid, key, args ?? {});
+      const r = await pipeline.propose(pid, key, args ?? {});
       if (!r.ok) return { isError: true, text: `Not proposed: ${r.error}` };
-      if (r.filed) return { text: `"${r.summary}" was already filed as ${r.filed}, after the owner's approval. Not proposed again.` };
+      if (r.alone) return { text: `Filed as ${r.filed}${r.url ? ` (${r.url})` : ''}: "${r.summary}". Test Lab filed it at once, without approval, because the owner's bug permission is on. Tell the owner its key.${r.refused.length ? ` Not attached: ${r.refused.join(', ')}.` : ''}` };
+      if (r.filed) return { text: `"${r.summary}" was already filed as ${r.filed}. Not proposed again.` };
       if (r.already) return { text: `"${r.summary}" is already in ${key}'s approval queue (${r.waiting} waiting). Nothing is posted until the owner approves.` };
       const how = r.parent ? `a ${r.type} sub-task of ${key}` : `a ${r.type} linked to ${key} (${r.link})`;
-      return { text: `Added to ${key}'s approval queue as ${how}: "${r.summary}". ${r.waiting} bug${r.waiting === 1 ? '' : 's'} now wait${r.waiting === 1 ? 's' : ''} there. Nothing is posted yet: the owner reviews, edits and approves it in Test Lab, Projects → ${r.project} → ${key} (ready to post; every bug waiting there is filed with the one post).${r.attached.length ? ` Evidence to attach: ${r.attached.join(', ')}.` : ''}${r.refused.length ? ` Not attached: ${r.refused.join(', ')}.` : ''}` };
+      return { text: `Added to ${key}'s approval queue as ${how}: "${r.summary}". ${r.waiting} bug${r.waiting === 1 ? '' : 's'} now wait${r.waiting === 1 ? 's' : ''} there. ${r.note && !/^It waits for the owner's approval in Test Lab\.$/.test(r.note) ? `${r.note} ` : ''}This bug is not posted yet: the owner reviews, edits and approves it in Test Lab, Projects → ${r.project} → ${key} (ready to post; every bug waiting there is filed with the one post).${r.attached.length ? ` Evidence to attach: ${r.attached.join(', ')}.` : ''}${r.refused.length ? ` Not attached: ${r.refused.join(', ')}.` : ''}` };
     },
   };
 }
 
 // relay(key, request, ownerMessage): stores a request for the coordinator and returns it (Test Lab's relay store).
-function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canRun = () => true, whyNot = () => null, home = os.homedir(), relay = null }) {
+function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canRun = () => true, whyNot = () => null, home = os.homedir(), relay = null, protect = [] }) {
   const sessions = new Map(); // ticket key -> session
   const own = new Map(); // ticket key -> the assistant's own session id, kept when its process ends (stop, restart)
   const owner = (key) => {
@@ -142,9 +144,9 @@ function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canR
       readDirs: reads,
       // reads without asking only where the ticket's material is; anywhere else goes through the owner's permission prompt
       allowedTools: [...['Read', 'Glob', 'Grep'].flatMap((t) => [p.repo, ...reads].map((d) => readRule(t, d))), 'mcp__achilles__delegate_qa', `mcp__${TOOL_SERVER}__propose_bug`, `mcp__${TOOL_SERVER}__request_coordinator`],
-      // proposing a bug only adds a draft behind the owner's approval, so it needs no permission prompt
+      // proposing a bug adds a draft behind the owner's approval (or the bug permission they turned on), so it needs no permission prompt
       tools: [bugTool({ pipeline, pid: p.id, key }), coordinatorTool({ key, relay: toRelay, asked: () => s.asked })], toolServer: TOOL_SERVER,
-      deny: DENY, readRoots: [p.repo, ...reads],
+      deny: DENY, readRoots: [p.repo, ...reads], protect,
       onEvent: forward,
       onTurnEnd: async (turn) => { settle({ ok: turn.ok, text: s.reply || turn.text, costUsd: turn.cost ?? null }); return null; },
     });
@@ -157,6 +159,7 @@ function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canR
   // go into the same live session with a short update. Resolves when the agent's turn ends.
   function ask(key, text, context, onEvent) {
     const live = sessions.get(key);
+    const allowed = () => `<permissions>\n${permissionText(projects.get?.(owner(key)?.project?.id) ?? owner(key)?.project)}\n</permissions>\n\n`; // as they are now, with every message
     if (live?.busy) return Promise.resolve({ ok: false, error: 'Still answering the previous message' });
     if (!covers(key)) return Promise.resolve({ ok: false, error: 'No project on this computer has this ticket' });
     if (!canRun()) return Promise.resolve({ ok: false, error: whyNot() ?? 'Runs cannot start yet; see the project setup' });
@@ -164,12 +167,12 @@ function createTicketAgents({ engine, pipeline, projects, authFor, dataDir, canR
       if (live && !live.closed) {
         Object.assign(live, { busy: true, reply: '', onEvent, done: resolve, asked: text, requests: [] });
         const now = context ? { runs: (context.projects ?? []).map((x) => ({ project: x.project, state: x.state, verdict: x.verdict ?? null })), achilles: (context.achillesRuns ?? []).map((r) => ({ run: r.run, updatedAt: r.updatedAt, progress: r.progress })) } : null;
-        if (!live.handle.send(`${now ? `<ticket-now>\n${JSON.stringify(now)}\n</ticket-now>\n\n` : ''}${text}`)) { live.busy = false; live.done = null; resolve({ ok: false, error: 'The assistant session has ended; start a new conversation' }); }
+        if (!live.handle.send(`${now ? `<ticket-now>\n${JSON.stringify(now)}\n</ticket-now>\n\n` : ''}${allowed()}${text}`)) { live.busy = false; live.done = null; resolve({ ok: false, error: 'The assistant session has ended; start a new conversation' }); }
         return;
       }
       // A forked or resumed session keeps the run's own system prompt and does not take a new one, so the assistant's
       // instructions open the conversation's first message (and stay in the system prompt for a fresh session).
-      const s = start(key, `<assistant-instructions>\n${SYSTEM}\n</assistant-instructions>\n\n<ticket>\n${JSON.stringify(context ?? {})}\n</ticket>\n\n${text}`);
+      const s = start(key, `<assistant-instructions>\n${SYSTEM}\n</assistant-instructions>\n\n<ticket>\n${JSON.stringify(context ?? {})}\n</ticket>\n\n${allowed()}${text}`);
       Object.assign(s, { onEvent, done: resolve, asked: text });
     });
   }

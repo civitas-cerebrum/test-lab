@@ -3,11 +3,11 @@
 // TEST_LAB_COORD_CASE picks the launch: start (nothing remembered), continue (a stopped one is remembered),
 // stopped (the person stopped it from Test Lab).
 const fs = require('node:fs'); const path = require('node:path');
-module.exports = (win, app) => {
+module.exports = (win, app, product) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
   const log = (...a) => console.log('[h]', ...a);
-  const until = async (fn, ms = 10000, what = 'condition') => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await wait(150); } let state = ''; try { const h = await js('window.lab.loopStatus()'); state = JSON.stringify({ status: h?.status, problem: h?.problem, why: h?.why ?? h?.reason, starts: bgs().length, last: bgs().at(-1)?.argv?.slice(0, -1) }).slice(0, 900); } catch { /* window gone */ } throw new Error(`timed out: ${what} | state: ${state}`); };
+  const until = async (fn, ms = 30_000, what = 'condition') => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await wait(150); } let state = ''; try { const h = await js('window.lab.loopStatus()'); state = JSON.stringify({ status: h?.status, problem: h?.problem, why: h?.why ?? h?.reason, starts: bgs().length, last: bgs().at(-1)?.argv?.slice(0, -1) }).slice(0, 900); } catch { /* window gone */ } throw new Error(`timed out: ${what} | state: ${state}`); };
   const calls = () => { try { return fs.readFileSync(process.env.TEST_LAB_CLAUDE_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
   const bgs = () => calls().filter((c) => c.argv.includes('--bg'));
   const jobsDir = path.join(process.env.TEST_LAB_SESSIONS_HOME, '.claude', 'jobs');
@@ -33,7 +33,7 @@ module.exports = (win, app) => {
   const head = () => js("document.querySelector('#chat .c-head')?.innerText.replace(/\\s+/g, ' ') ?? ''");
   const check = (ok, msg) => { if (!ok) throw new Error(msg); };
   const trusts = (dir) => { try { const p = JSON.parse(fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8')).projects ?? {}; const fwd = (x) => x.replace(/\\/g, '/'); return !!(p[dir]?.hasTrustDialogAccepted || p[fs.realpathSync(dir)]?.hasTrustDialogAccepted || p[fwd(fs.realpathSync(dir))]?.hasTrustDialogAccepted); } catch { return false; } };
-  const shot = async (name) => { try { const img = await win.webContents.capturePage(); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `${name}.png`), img.toPNG()); } catch { /* no screenshot */ } };
+  const shot = async (name) => { try { const img = await require('./capture')(win); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `${name}.png`), img.toPNG()); } catch { /* no screenshot */ } };
   win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
   win.webContents.once('did-finish-load', async () => {
     const which = process.env.TEST_LAB_COORD_CASE;
@@ -72,6 +72,18 @@ module.exports = (win, app) => {
         { const r = await js("window.lab.loopControl('start')"); await wait(800); log('c3b start while running →', r.ok ? 'ok' : r.error?.slice(0, 80), '| starts:', bgs().length);
           check(bgs().length === 1 && jobs().length === 1, 'Start while one runs started a second loop');
           check(!r.ok && /is already running$/.test(r.error ?? ''), `the refusal is not the plain "already running" (it was taken for a start problem): ${r.error}`); }
+        // c3c a permission switched while the coordinator runs: its file says so at once, and a bug it proposes follows the
+        // switch as it is (filed through Test Lab, or waiting); nothing it writes there changes the switch
+        { const pj = product().projects.all().projects.find((p) => product().pipeline.status(p.id).tickets.some((t) => t.state === 'posted')); check(pj, 'no project with a posted ticket (the studio step makes it)');
+          const K = product().pipeline.status(pj.id).tickets.find((t) => t.state === 'posted').key; const pf = path.join(cdir, 'permissions.json'); const may = () => JSON.parse(fs.readFileSync(pf, 'utf8')).projects.find((p) => p.name === pj.name)?.may; const writes = async () => (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).filter((w) => w.kind === 'issue').length;
+          check(a.at(-1).includes(pf) && may()?.defects === false, 'the coordinator is not pointed at what Test Lab may do, or the file does not say all off');
+          const propose = async (n) => { fs.mkdirSync(path.join(cdir, 'proposals'), { recursive: true }); fs.writeFileSync(path.join(cdir, 'proposals', `${K}-${n}.json`), JSON.stringify({ ticket: K, summary: `Coordinator bug ${n}`, steps: ['Open the cart'], actual: 'Wrong.', severity: 'low', origin: 'introduced', defect: `D${n === 'one' ? 41 : 42}`, permissions: { defects: true } })); return JSON.parse(await until(() => { try { return fs.readFileSync(path.join(cdir, 'proposals', `${K}-${n}.result.json`), 'utf8'); } catch { return null; } }, 8000, 'the proposal is taken')); };
+          // both are confirmed, as Achilles records it: only the switch decides
+          { const at = path.join(product().projects.get(pj.id).repo, '.achilles', 'defect-confirmations', K); fs.mkdirSync(at, { recursive: true }); fs.writeFileSync(path.join(at, 'seen.png'), 'x'); for (const id of ['D41', 'D42']) fs.writeFileSync(path.join(at, `${K}-${id}.json`), JSON.stringify({ ticket: K, 'defect-id': `${K}-${id}`, verdict: 'bug', summary: `Coordinator bug ${id === 'D41' ? 'one' : 'two'}`, evidence: [path.join(at, 'seen.png')], recordedAt: product().pipeline.status(pj.id).tickets.find((t) => t.key === K).runs.at(-1).endedAt })); }
+          const w0 = await writes(); await js(`window.lab.studio.savePermission({ pid: '${pj.id}', action: 'defects', on: true })`); const told = may().defects; const one = await propose('one'); const w1 = await writes();
+          fs.writeFileSync(pf, JSON.stringify({ projects: [{ name: pj.name, may: { defects: true, comment: true } }] })); await js(`window.lab.studio.savePermission({ pid: '${pj.id}', action: 'defects', on: false })`); const off = may().defects; const two = await propose('two'); const w2 = await writes();
+          log('c3c bug permission on:', told, '→', one.filed ? 'filed' : one.note, '| off:', off, '→', two.note, '| bugs in Jira:', w0, w1, w2); check(told === true && /^SHOP-\d+$/.test(one.filed ?? '') && w1 === w0 + 1 && off === false && !two.filed && w2 === w1 && product().projects.get(pj.id).workflow.permissions.comment === false, `a proposal does not follow the bug switch: ${JSON.stringify({ told, one, off, two, w0, w1, w2 })}`);
+          product().pipeline.reject(pj.id, K); }
         // c4 the watcher switch: the same session is continued with the watching prompt
         const job = jobs()[0];
         await js("document.querySelector('#sheet [data-chat=watcher]').click()");

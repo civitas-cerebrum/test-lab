@@ -754,3 +754,13 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .s-bug > summary .did { color: var(--dim); font-variant-numeric: tabular-nums; }
 .s-bug > summary .bt { flex: 1 1 auto; }
 .s-timeline .s-stage { border: 0; border-radius: 0; padding: 0; margin: 0; background: none; }
+
+/* Permissions (Settings and the setup): a switch, its name and what it means in one line */
+.perm { display: flex; gap: 12px; align-items: flex-start; padding: 6px 0; max-width: 860px; }
+.perm > .toggle { flex: none; width: 74px; }
+.s-done { margin: 8px 0; padding: 6px 10px; border-left: 3px solid var(--green); background: color-mix(in srgb, var(--green) 8%, transparent); }
+.s-done .s-part:first-child, .s-hold { margin-top: 0; }
+.s-bug > summary:has(.s-bug-hold) { flex-wrap: wrap; }
+.s-bug > summary:has(.s-bug-hold) .bt { flex: 1 1 0; }
+.s-bug > summary:has(.s-bug-hold) .grow { display: none; }
+.s-bug-hold { flex-basis: 100%; width: auto; white-space: normal; text-align: left; }

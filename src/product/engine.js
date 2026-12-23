@@ -16,7 +16,7 @@ const NEVER = ['Bash(git push *)', 'Bash(gh pr create *)', 'Bash(gh pr comment *
 // A second line behind NEVER: the patterns there miss `git -C dir push`, `/usr/bin/git push`, `cd x && git push`, an
 // alias in a subshell and the like. Anything that looks like publishing is refused here as well, before autonomy.
 const API_KEY_CAP_USD = 100;
-const PUBLISH_REFUSED = 'Publishing (push, pull requests, issues, releases, packages) is not available to a run. Test Lab posts results itself after the person approves them.';
+const PUBLISH_REFUSED = 'Publishing (push, pull requests, issues, releases, packages) is not available to a run. Test Lab posts results itself, as the person approved or allowed.';
 function publishes(command) {
   const c = String(command ?? '');
   // each simple command on its own: split on ; && || | newlines and command substitutions
@@ -74,12 +74,15 @@ function runEnv({ claudePath, apiKey, env }) {
 function createEngine({ pluginPath, sdk = loadSdk }) {
   // claudePath: run on the person's installed Claude Code and its sign-in (their plan). Without it, the bundled
   // runtime with apiKey.
-  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 0, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], resume = null, forkSession = false, allowedTools = null, deny = [], readRoots = null, tools = [], toolServer = 'testlab', onEvent, onTurnEnd }) {
+  function start({ cwd, prompt, systemAppend = '', model = 'claude-opus-5-5', budgetUsd = 0, apiKey = null, claudePath = null, env = {}, autonomy = 'auto', extraDirs = [], readDirs = [], resume = null, forkSession = false, allowedTools = null, deny = [], readRoots = null, protect = [], tools = [], toolServer = 'testlab', onEvent, onTurnEnd }) {
     // readRoots: reading files (Read, Glob, Grep) outside these folders asks the person, whatever auto mode would decide
     // Compared as real paths (macOS /var is /private/var; a root may be a symlink): a path not there yet is taken from
     // its nearest existing folder, and a symlink inside a root that leads out of it counts as outside.
     const real = (p) => { let at = path.resolve(cwd, String(p)); const rest = []; for (;;) { try { return path.join(fs.realpathSync(at), ...rest); } catch { const up = path.dirname(at); if (up === at) return path.resolve(cwd, String(p)); rest.unshift(path.basename(at)); at = up; } } };
     const roots = readRoots?.map((d) => real(d)) ?? null;
+    // protect: Test Lab's own files (its projects with their permissions, its vault, the tickets' records). No session
+    // edits them; the permissions are sealed in the vault as well, for a write that goes another way.
+    const own = (p) => { const f = real(p); const same = process.platform === 'win32' || process.platform === 'darwin' ? (a, b) => a.toLowerCase() === b.toLowerCase() : (a, b) => a === b; return protect.some((x) => (typeof x === 'string' ? same(real(x), f) : same(path.basename(f), x.name) && !path.relative(real(x.under), f).startsWith('..') && path.relative(real(x.under), f).split(path.sep).length === 2)); };
     const outside = (p) => { const f = real(p); return !roots.some((r) => f === r || f.startsWith(r + path.sep)); };
     // An API key is billed per token: there "no limit" still ends a run at API_KEY_CAP_USD, so a run that loops cannot
     // spend without end. On a Claude plan usage belongs to the plan, and no limit means none.
@@ -123,6 +126,7 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
           // approve a call without canUseTool being asked
           hooks: { PreToolUse: [{ matcher: 'Bash', failure: 'block', hooks: [async (h) => (publishes(h?.tool_input?.command)
             ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: PUBLISH_REFUSED } } : {})] },
+          ...(protect.length ? [{ matcher: 'Write|Edit|MultiEdit|NotebookEdit', failure: 'block', hooks: [async (h) => { const t = h?.tool_input ?? {}; const where = t.file_path ?? t.notebook_path ?? null; return where && own(where) ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'That file is Test Lab\'s own. What Test Lab may do on its own is set by the owner in Settings → Permissions.' } } : {}; }] }] : []),
           ...(roots ? [{ matcher: 'Read|Glob|Grep', failure: 'block', hooks: [async (h) => {
             const t = h?.tool_input ?? {}; const where = t.file_path ?? t.path ?? null;
             return where && outside(where) ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'Outside the ticket\'s folders' } } : {};
@@ -192,7 +196,7 @@ function createEngine({ pluginPath, sdk = loadSdk }) {
 // A scripted stand-in for tests and demos: the same events and requests, no model and no cost.
 function createFakeEngine({ fs = require('node:fs') } = {}) {
   let sessions = 0;
-  function start({ prompt, autonomy, env = {}, resume = null, onEvent, onTurnEnd }) {
+  function start({ prompt, cwd = null, autonomy, env = {}, resume = null, onEvent, onTurnEnd }) {
     let stopped = false; const pending = new Map(); let seq = 0;
     const emit = (ev) => onEvent({ at: new Date().toISOString(), ...ev });
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -218,6 +222,12 @@ function createFakeEngine({ fs = require('node:fs') } = {}) {
       // evidence in the run's own folder, and a path outside it the pipeline must refuse to attach
       let shot = null; if (out) { shot = require('node:path').join(require('node:path').dirname(out), 'step-1.png'); fs.writeFileSync(shot, Buffer.from('89504e470d0a1a0a', 'hex')); }
       if (out) fs.writeFileSync(out, JSON.stringify({ build: 'build 4242424 (abc1234)', verdict: fail ? 'fail' : 'pass', summary: fail ? 'Discount is applied twice at checkout.' : 'Works as described.', comment: (leak ? `Logged in with ${Object.values(env).join(' / ')}. ` : '') + (/\[fake:path\]/.test(prompt) ? 'Evidence in /Users/someone/run/step-1.png. ' : '') + (fail ? `**Fails on staging.**\n\n- Applying a code twice doubles the discount.\n- Expected one application per order.` : `**Works on staging.**\n\n- Checked the happy path and two refusals.\n- No regressions in the cart.`), bugs: fail ? [{ title: 'Discount code applies twice', severity: 'high', body: 'Steps: apply SAVE10, then apply it again.\nExpected: one discount.\nActual: two.' }, { title: 'Total not rounded', severity: 'low', body: 'Steps: add three items at 0.333.\nExpected: 1.00.\nActual: 0.999.' }] : [], attachments: shot ? [shot, '/etc/hosts'] : [], prComment: `Checked on the branch: ${fail ? 'fails' : 'works'}.` }));
+      // [fake:confirmed]: each bug has its defect id and the reproducer's record of it, as Achilles leaves them in the project
+      if (out && cwd && /\[fake:confirmed\]/.test(prompt)) {
+        const nodePath = require('node:path'); const v = JSON.parse(fs.readFileSync(out, 'utf8')); const at = nodePath.join(cwd, '.achilles', 'defect-confirmations', key); fs.mkdirSync(at, { recursive: true });
+        v.bugs.forEach((b, i) => { b.id = `D${i + 1}`; fs.writeFileSync(nodePath.join(at, `${key}-${b.id}.json`), JSON.stringify({ ticket: key, 'defect-id': `${key}-${b.id}`, verdict: 'bug', actual: b.title, evidence: [shot], recordedAt: new Date().toISOString() })); });
+        fs.writeFileSync(out, JSON.stringify(v));
+      }
       emit({ kind: 'turn', ok: true, subtype: 'success', cost: 0, text: `VERDICT: ${fail ? 'fail' : 'pass'}` });
       await onTurnEnd?.({ ok: true, subtype: 'success', cost: 0, background: 0, text: '' });
       return { ok: true };

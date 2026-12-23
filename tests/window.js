@@ -1,5 +1,6 @@
 // Drives the product mode in a real window against the stand-in Jira and the scripted engine.
 // Each step is a harness in tests/window/; they share one fresh user-data folder, in order. Run: npm run test:window
+delete process.env.CLAUDE_CONFIG_DIR; // the app under test gets a home of its own; Claude Code's folder is in it
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
 const root = path.join(__dirname, '..');
@@ -71,7 +72,7 @@ function electronBin() {
   const electron = electronBin();
   let failed = false;
   // the console check reads sessions from a throwaway folder with one stand-in coordinator, never the real ~/.claude/jobs
-  // (HOME itself stays: a changed HOME sends the keychain looking in the wrong place)
+  // (HOME as well, see appHome below)
   const fakeHome = path.join(T, 'home'); const job = 'c0ffee12';
   fs.mkdirSync(path.join(fakeHome, '.claude', 'jobs', job), { recursive: true });
   fs.writeFileSync(path.join(fakeHome, '.claude', 'jobs', job, 'state.json'), JSON.stringify({ sessionId: '00000000-0000-4000-8000-000000000001', cwd: repo, name: 'fake loop', state: 'working' }));
@@ -113,11 +114,14 @@ function electronBin() {
   });
   // every other step reads sessions from an empty throwaway folder, never the real ~/.claude/jobs
   const emptyHome = path.join(T, 'home-empty'); fs.mkdirSync(path.join(emptyHome, '.claude', 'jobs'), { recursive: true });
+  // the app's own HOME is a throwaway too, so nothing in a check can resolve to the owner's ~/Library or ~/.claude (the real
+  // keychain, which a changed HOME would miss, is not used: see --use-mock-keychain)
+  const appHome = path.join(T, 'home-app'); fs.mkdirSync(path.join(appHome, 'Library', 'Application Support'), { recursive: true });
   const only = process.argv.slice(2); // e.g. node tests/window.js console
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if ((only.includes('coordinator') || only.includes('coordinator-project') || only.includes('coordinator-attached')) && !only.includes('studio')) only.unshift('studio');
-  if (['search', 'jql', 'settings', 'console', 'posted'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
-  const STEPS = ['studio', 'search', 'jql', 'setup', 'settings', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'instance'];
+  if (['search', 'jql', 'settings', 'console', 'posted', 'permissions'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
+  const STEPS = ['studio', 'search', 'jql', 'setup', 'settings', 'permissions', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'instance'];
   // --use-mock-keychain: a test launch never asks the real macOS keychain (a fresh install's bundle has no access to it,
   // and a hidden window can never answer its prompt); safeStorage still encrypts, with a test key
   for (const step of STEPS.filter((x) => !only.length || only.includes(x))) {
@@ -134,6 +138,16 @@ function electronBin() {
       fs.writeFileSync(path.join(home, '.claude', 'jobs', pj, 'state.json'), JSON.stringify({ sessionId: '00000000-0000-4000-8000-000000000057', cwd: repo, name: 'fake loop', state: 'working', needs: 'reply to a Zephyr access check? <b>not bold</b>' }));
       extra.posted = { ...extra.console, TEST_LAB_USERDATA: to, TEST_LAB_SESSIONS_HOME: home, TEST_LAB_COORDINATOR_JOB: pj, TEST_LAB_TUI_LOG: path.join(T, 'tui-posted.log'), TEST_LAB_TUI_KEYS: path.join(T, 'tui-keys-posted.log') };
     }
+    // the permissions step works on its own copy of the studio step's project
+    if (step === 'permissions') {
+      const to = path.join(T, 'userdata-permissions'); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
+      if (!fs.existsSync(path.join(to, 'projects'))) { console.log('— permissions\n[h] FAILED the studio step left no project to copy (see the studio step above)'); failed = true; continue; }
+      // as an earlier Test Lab left it: automatic posting on, a draft waiting, no permissions yet; the team reports bugs in the comment
+      const pf = path.join(to, 'projects.json'); const pj = JSON.parse(fs.readFileSync(pf, 'utf8')); for (const p of pj.projects) { delete p.workflow.permissions; p.workflow.posting = 'auto'; p.notes = '[fake:fail] [fake:confirmed]'; p.stages = []; p.agent = { ...p.agent, autonomy: 'autonomous' }; p.workflow.posts = { comment: true, defects: true, move: true, pr: false }; p.workflow.onFail = 'Rework'; p.practices.defects = { ...p.practices.defects, mode: 'comment', issueType: 'Rework' }; } fs.writeFileSync(pf, JSON.stringify(pj));
+      const vf = path.join(to, 'vault.json'); const v = JSON.parse(fs.readFileSync(vf, 'utf8')); for (const k of Object.keys(v)) if (k.startsWith('permissions:')) delete v[k]; fs.writeFileSync(vf, JSON.stringify(v));
+      fs.writeFileSync(path.join(to, 'notifications.json'), JSON.stringify({ kinds: { approval: false } })); // approvals were muted: the upgrade is told all the same
+      extra.permissions = { TEST_LAB_USERDATA: to };
+    }
     if (step === 'coordinator-attached') {
       const to = path.join(T, 'userdata-attached'); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
       if (!fs.existsSync(path.join(to, 'projects'))) { console.log('— coordinator-attached\n[h] FAILED the studio step left no project to copy (see the studio step above)'); failed = true; continue; }
@@ -148,7 +162,7 @@ function electronBin() {
       if (!fs.existsSync(path.join(to, 'projects'))) { console.log('— coordinator-project\n[h] FAILED the studio step left no project to copy (see the studio step above)'); failed = true; continue; }
       for (const pid of fs.readdirSync(path.join(to, 'projects'))) { const f = path.join(to, 'projects', pid, 'state.json'); try { fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), on: true })); } catch { /* no state */ } } }
     const r = await new Promise((resolve) => {
-      const child = require('node:child_process').spawn(electron, ['--use-mock-keychain', root], { env: { ...process.env, T, TEST_LAB_CONFIG: path.join(T, 'no-config.json'), TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${harness}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: standIn('fake-claude.js'), TEST_LAB_SESSIONS_HOME: emptyHome, ...extra[step] } });
+      const child = require('node:child_process').spawn(electron, ['--use-mock-keychain', `--user-data-dir=${extra[step]?.TEST_LAB_USERDATA ?? path.join(T, 'userdata')}`, root], { env: { ...process.env, HOME: appHome, T, TEST_LAB_CONFIG: path.join(T, 'no-config.json'), TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: jira.url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${harness}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: standIn('fake-claude.js'), TEST_LAB_SESSIONS_HOME: emptyHome, ...extra[step] } });
       let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
       child.on('exit', () => resolve(out));
     });
