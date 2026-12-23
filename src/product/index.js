@@ -275,8 +275,10 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // Settings → Project → "remove this project": Test Lab's own things for it go (its settings, its secrets, its list,
   // drafts and run records, its team's rules with every yes given for them), nothing else. Refused while one of its
   // sessions works, a draft is being posted or the team's check is being asked.
+  // what is in the way of removing it: read only, asked before the person is
+  ipcMain.handle('studio-project-in-use', P((id) => ({ ok: true, inUse: pipeline.inUse(id) })));
   ipcMain.handle('studio-project-remove', P((id) => {
-    const p = projects.get(id); const why = pipeline.inUse(id); if (why) return { ok: false, error: why };
+    const p = projects.get(id); const why = pipeline.inUse(id); if (why.length) return { ok: false, inUse: why, error: why.join(' ') };
     projects.remove(id); approvals.forgetProject(id); const gone = pipeline.forget(id); reportCheck();
     for (const [h, x] of removedPw) if (h.startsWith(`${id}:`)) { clearTimeout(x.timer); removedPw.delete(h); } // (a password kept for "undo")
     for (const name of vault.names()) if (name.startsWith(`account:${id}:`) || name.startsWith(`prop:${id}:`) || ['permissions', 'rules', 'commands'].some((k) => name === `${k}:${id}`)) vault.delete(name);

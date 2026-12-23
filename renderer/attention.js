@@ -19,7 +19,7 @@ async function allowRuns(pid, key = null, folders = runsNeed()) {
       ${[...new Set(folders.map((f) => f.record))].map((d) => `<code class="cd-path">${esc(d)}</code>`).join('')}
       ${inside.length ? `<p class="dim">${folderCodes(inside)} ${inside.length === 1 ? 'is' : 'are'} inside that git checkout; Claude Code keeps its OK for the whole checkout.</p>` : ''}
       <p>Every test is a Claude Code session ${code.length === folders.length ? 'that reads this code folder' : 'in the project\'s folder'}, and Claude Code has not been told yet that you trust ${folders.length === 1 ? 'it' : 'them'}. Trusting a folder lets Claude Code sessions read and act on files in it.</p>
-      <p class="dim">On Allow, Test Lab records your OK in Claude Code's settings for ${folders.length === 1 ? 'this folder' : 'these folders'} only, after keeping a copy of those settings.${coordWaitsToo() ? ' The QA coordinator works here too: the same OK counts for it.' : ''} Tickets that wait in the queue then go on by themselves if auto pick-up is on.</p>
+      <p class="dim">On Allow, Test Lab records your OK in Claude Code's settings for ${folders.length === 1 ? 'this folder' : 'these folders'} only, after keeping a copy of those settings.${coordWaitsToo() ? ' The coordinator works here too: the same OK counts for it.' : ''} Tickets that wait in the queue then go on by themselves if auto pick-up is on.</p>
       ${studio.status?.trust?.refused ? '<p class="g warn" style="width:auto">Claude Code refused the last start although its settings have your OK. Allow tries again.</p>' : ''}
       ${error ? `<p class="g fail" style="width:auto" role="alert">${esc(error)}</p>` : ''}</div>`, [['no', 'Not now'], ['allow', error ? 'Try again' : 'Allow', 'primary']]);
     if (yes !== 'allow') return false;
@@ -89,23 +89,27 @@ async function jiraSignedIn(pid) {
 }
 
 /* ---------- Settings → Project: remove it from Test Lab ---------- */
-const removeHtml = (p) => `<h4>Remove</h4>${kv('This project', `<span class="frow2"><button type="button" class="btn danger" data-sheet="project-remove" data-pid="${esc(p.id)}">remove from Test Lab…</button>${sheet.removeNote ? `<span class="g fail" id="remove-note" style="width:auto" role="alert">${esc(sheet.removeNote)}</span>` : ''}</span><div class="faint">Takes the project out of Test Lab. The code folder and Jira are not touched.</div>`)}`;
+const removeHtml = (p) => `<h4>Remove</h4>${kv('This project', `<span class="frow2"><button type="button" class="btn danger" data-sheet="project-remove" data-pid="${esc(p.id)}">remove from Test Lab…</button></span>${sheet.removeNote ? `<div class="g fail" id="remove-note" style="width:auto;text-align:left" role="alert">It cannot be removed yet:<ul>${sheet.removeNote.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}<div class="faint">Takes the project out of Test Lab. The code folder and Jira are not touched.</div>`)}`;
 async function removeProject(p) {
-  if (!p) return; sheet.removeNote = null; const st = await S().status(p.id); const ts = st?.tickets ?? [];
+  if (!p) return; sheet.removeNote = null;
+  // what is in the way is said before anything is asked, all of it at once
+  const stop = (r) => { sheet.removeNote = r?.inUse ?? [r?.error ?? 'It was not removed.']; renderSheet(); document.getElementById('remove-note')?.scrollIntoView({ block: 'center' }); };
+  const can = await S().projectInUse(p.id); if (!can?.ok || can.inUse.length) return stop(can);
+  const st = await S().status(p.id); const ts = st?.tickets ?? [];
   const drafts = ts.filter((t) => t.state === 'awaiting-approval').length; const name = esc(p.name || p.jira.projectKey);
   const others = (sheet.projects ?? []).filter((x) => x.id !== p.id); const same = others.some((x) => x.jira.site.toLowerCase() === p.jira.site.toLowerCase() && x.jira.email.toLowerCase() === p.jira.email.toLowerCase());
   const yes = await confirmDialog(`<div id="project-remove"><h3>Remove ${name} from Test Lab?</h3>
     <p><b>What goes</b>, and cannot be brought back:</p><ul>
       <li>Test Lab's settings for it: stages, rules, environments, permissions, saved filters.</li>
       <li>Saved sign-ins: test accounts' passwords and secret values${same ? '. The Jira token stays, another project uses it' : ', and the Jira token'}.</li>
-      <li>${drafts ? `<b>${drafts === 1 ? '1 draft that is not posted' : `${drafts} drafts that are not posted`}</b>, and the ticket list with its run records` : 'The ticket list with its run records and drafts'}. Its sessions leave the Sessions list.</li>${p.custom || p.customOpen ? `<li>Your team's rules and tools for it: the settings, the commands you confirmed, and the log of what they did.</li>` : ''}</ul>
+      <li>${drafts ? `<b>${drafts === 1 ? '1 draft that is not posted' : `${drafts} drafts that are not posted`}</b>, and the ticket list with its run records` : 'The ticket list with its run records and drafts'}. Its sessions leave the Sessions list.</li>${p.custom || p.customOpen ? `<li>Its plugins and checks (Advanced): the settings, the commands you confirmed, and the log of what they did.</li>` : ''}</ul>
     <p><b>What stays:</b></p><ul>
       <li>The code folder <code>${esc(p.repo)}</code>, with the tests and run files in it.</li>
       <li>Jira: tickets, and everything already posted.</li>
       <li>Past sessions, in Claude Code itself.</li>${p.custom || p.customOpen ? `<li>Your team's own files: its rules file, scripts and plugins, and the daily reports already written.</li>` : ''}</ul></div>`, [['no', 'Keep it'], ['yes', 'Remove the project', 'danger']]);
   if (yes !== 'yes') return;
   const r = await S().projectRemove(p.id);
-  if (!r?.ok) { sheet.removeNote = r?.error ?? 'It was not removed.'; renderSheet(); document.getElementById('remove-note')?.scrollIntoView({ block: 'center' }); return; }
+  if (!r?.ok) return stop(r);
   localStorage.removeItem(`autoPickupAsked:${p.id}`);
   closeSheet(); Object.assign(studio, { pid: null, sel: null, filter: null, q: '', jira: null, builder: null, foreign: null, view: 'tickets', status: null });
   await openStudio(); if (r.left) { studio.note = `${p.name} was removed. ${r.left}`; renderStudio(); }

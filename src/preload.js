@@ -66,6 +66,7 @@ contextBridge.exposeInMainWorld('lab', {
     jiraDiscover: (...a) => ipcRenderer.invoke('studio-jira-discover', ...a),
     repoDiscover: (...a) => ipcRenderer.invoke('studio-repo-discover', ...a),
     saveProject: (...a) => ipcRenderer.invoke('studio-save-project', ...a),
+    projectInUse: (...a) => ipcRenderer.invoke('studio-project-in-use', ...a),
     projectRemove: (...a) => ipcRenderer.invoke('studio-project-remove', ...a),
     setActive: (...a) => ipcRenderer.invoke('studio-set-active', ...a),
     status: (...a) => ipcRenderer.invoke('studio-status', ...a),

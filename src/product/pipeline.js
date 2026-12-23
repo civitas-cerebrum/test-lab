@@ -921,7 +921,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     const jira = jiraFor(project); let me; let who; try { [me, who] = await Promise.all([jira.myself(), jira.issueUsers(key, field)]); } catch (err) { return { unsure: true, why: `Jira did not say who may sign off ${key} (${err.message})` }; }
     if (who.some((u) => u.id === me.accountId)) return null;
     const all = /^customfield/.test(field) ? await jira.userFields().catch(() => null) : null; const name = all?.find((f) => f.id === field)?.name ?? field;
-    if (all && name === field) return { why: `the sign-off rule names a field that is not one of the person fields Jira lists (${field}): choose another one in Settings → Project → Your team's rules and tools` };
+    if (all && name === field) return { why: `the sign-off rule names a field that is not one of the person fields Jira lists (${field}): choose another one in Settings → Project → Advanced: plugins and checks` };
     return { why: `the ${name} is ${who.length ? who.map((u) => u.name).join(', ') : 'nobody'}, and this project signs off only tickets where you are the ${name}` };
   }
   const bar = (d, why) => { d.moveOffered = d.move ?? d.moveOffered; d.move = null; d.moveBarred = why; d.sha = draftSha(d); };
@@ -1864,16 +1864,17 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
         tickets: Object.values(st.tickets).map((t) => ({ ...t, earlier: earlierOf(t), draftBefore: undefined, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), hold: holdSaid(project, t, knownOnce), waits: waitsSaid(project, t, knownOnce), ...recovery(pid, t), ...waitsForOk(project, t), ...(unsaved(slot) && slot.key === t.key ? { error: unsavedSaid(slot) } : {}), ...([...talks.values()].some((x) => x.verdictUnsaved && x.pid === pid && x.key === t.key) ? { error: `The new verdict of its reopened session could not be saved yet${TRIED}` } : {}) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
-    // Why this project cannot be removed now, or null: one of its sessions works, or something of it is being posted.
+    // Why this project cannot be removed now, everything at once: its sessions that work, and what of it is being posted.
     inUse(pid) {
-      if (unsaved(live.get(pid))) return `${live.get(pid).key}: ${unsavedSaid(live.get(pid))}`;
-      const key = live.get(pid)?.key ?? starting.get(pid) ?? Object.values(load(pid).tickets).find((t) => ['running', 'needs-you', 'posting'].includes(t.state))?.key;
-      if (key) return load(pid).tickets[key]?.state === 'posting' ? `${key} is being posted. Try again when that is done.` : `${key} is running. Stop it first, or wait until it is done.`;
-      const talk = [...talks.values()].find((x) => x.pid === pid); if (talk) return `The session of ${talk.key} is open. Stop it under Sessions first.`;
+      const out = []; const live_ = live.get(pid); if (unsaved(live_)) out.push(`${live_.key}: ${unsavedSaid(live_)}`);
+      const busy = new Set([...(unsaved(live_) ? [] : [live_?.key]), starting.get(pid), ...Object.values(load(pid).tickets).filter((t) => ['running', 'needs-you', 'posting'].includes(t.state) && t.key !== live_?.key).map((t) => t.key)].filter(Boolean));
+      for (const key of busy) out.push(load(pid).tickets[key]?.state === 'posting' ? `${key} is being posted. Try again when that is done.` : `${key} is running. Stop it first, or wait until it is done.`);
+      for (const x of talks.values()) if (x.pid === pid) out.push(`The session of ${x.key} is open. Stop it under Sessions first.`);
       // (what was published has to be on record first, and its record would bring the project's folder back)
-      const late = [...publishing].find((x) => x.pid === pid); if (late) return `Something for ${late.key} is still being published. Try again when that is done.`;
-      const owes = [...adrift].find((x) => x.pid === pid && x.owed?.some((y) => y.must)); if (owes) return `What was done for ${owes.key} is not on record yet${TRIED}`;
-      const asked = [...gating.keys()].find((x) => x.startsWith(`${pid}:`)); return asked ? `The team's check is looking at the draft of ${asked.slice(pid.length + 1)}. Try again when it has answered.` : null;
+      for (const x of publishing) if (x.pid === pid) out.push(`Something for ${x.key} is still being published. Try again when that is done.`);
+      for (const x of adrift) if (x.pid === pid && x.owed?.some((y) => y.must)) out.push(`What was done for ${x.key} is not on record yet${TRIED}`);
+      for (const x of gating.keys()) if (x.startsWith(`${pid}:`)) out.push(`The team's check is looking at the draft of ${x.slice(pid.length + 1)}. Try again when it has answered.`);
+      return [...new Set(out)];
     },
     // Its list, drafts and run records are deleted: the project's own folder in Test Lab's data, and nothing outside it.
     forget(pid) {
