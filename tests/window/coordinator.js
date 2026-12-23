@@ -418,7 +418,7 @@ module.exports = (win, app, product) => {
         await js('openStudio()'); await wait(1200);
         const onProjects = await js("document.querySelector('#studio .coord-ask')?.innerText.replace(/\\s+/g, ' ') ?? ''");
         log('p2 on Projects:', onProjects.slice(0, 160));
-        check(/Runs and the coordinator need your OK/.test(onProjects) && [dataDir, process.env.TEST_LAB_WORKSPACE].some((d) => onProjects.includes(d)), 'Projects does not ask');
+        check(/Runs and the coordinator need your OK/.test(onProjects) && onProjects.replace(/\\/g, '/').includes(dataDir.replace(/\\/g, '/')), `Projects does not ask: ${onProjects}`) /* (the project's folder reads as it was typed, on Windows also with /) */;
         await shot('coord-project-ask');
         // p3 (step 10: no coordinator session, no console): the console does not open; the ask stays in the status line
         const opened = await js('openChat()'); await wait(600);
