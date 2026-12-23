@@ -178,14 +178,18 @@ function electronBin() {
     // SHOP-101 and moved it out of the pickup, so each gets a Jira of its own
     const own = ['setup', 'usability', 'clicks', 'pictures-setup'].includes(step) ? await require('./jira-stub.js')() : null;
     const launch = (more = {}) => new Promise((resolve) => {
-      const child = require('node:child_process').spawn(electron, ['--use-mock-keychain', root], { env: { ...process.env, T, TEST_LAB_CONFIG: path.join(T, 'no-config', 'config.json'), TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: (own ?? jira).url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${harness}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: tuiBin, TEST_LAB_SESSIONS_HOME: emptyHome,
+      const env = { ...process.env, T, TEST_LAB_CONFIG: path.join(T, 'no-config', 'config.json'), TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: (own ?? jira).url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${harness}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: tuiBin, TEST_LAB_SESSIONS_HOME: emptyHome,
         // every launch runs against the stand-in claude, never the real one: a ticket's run is a session of the stand-in,
         // looked at often and moving fast; only the coordinator steps let Test Lab start a coordinator by itself
         TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_CLAUDE_CONFIG: allTrusted, TEST_LAB_CLAUDE_LOG: path.join(T, `claude-${step}.log`), TEST_LAB_LETS_CODE_BIN: standIn('fake-lets-code.js'), TEST_LAB_LETS_CODE_LOG: path.join(T, `lets-code-${step}.log`),
-        TEST_LAB_SESSION_POLL_MS: '250', TEST_LAB_FAKE_STEP_MS: '250', TEST_LAB_PANEL_DEFAULT: '0', ...(step.startsWith('coordinator') || step.startsWith('sessions') || step === 'pictures' ? {} : { TEST_LAB_AUTO_COORDINATOR: '0' }), ...extra[step], ...more } });
+        TEST_LAB_SESSION_POLL_MS: '250', TEST_LAB_FAKE_STEP_MS: '250', TEST_LAB_PANEL_DEFAULT: '0', ...(step.startsWith('coordinator') || step.startsWith('sessions') || step === 'pictures' ? {} : { TEST_LAB_AUTO_COORDINATOR: '0' }), ...extra[step], ...more };
+      // Chromium's own files go to the check's folder from the first moment, before the app has read where its data is
+      const child = require('node:child_process').spawn(electron, ['--use-mock-keychain', `--user-data-dir=${env.TEST_LAB_USERDATA}`, root], { env });
       let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
+      // a step that hangs is ended and fails with what it said so far, instead of holding the computer it runs on
+      const mins = Number(process.env.TEST_LAB_STEP_MINUTES) || 12; const dog = setTimeout(() => { out += `\n[h] FAILED ${step} did not end within ${mins} minutes; its last lines are above\n`; child.kill('SIGKILL'); setTimeout(() => resolve(out), 5000); }, mins * 60_000);
       // an app that does not end cleanly (an abort while quitting, a crash) fails its step, whatever its checks said
-      child.on('exit', (code, signal) => resolve(code === 0 ? out : `${out}\n[h] FAILED the app ended with ${signal ?? `code ${code}`}, not cleanly\n`));
+      child.on('exit', (code, signal) => clearTimeout(dog) ?? resolve(code === 0 ? out : `${out}\n[h] FAILED the app ended with ${signal ?? `code ${code}`}, not cleanly\n`));
     });
     // sessions-quit: the same quit several times at once (the machine under load is when a terminal's last output
     // used to arrive after the window was gone), each launch with its own data and sessions folder
