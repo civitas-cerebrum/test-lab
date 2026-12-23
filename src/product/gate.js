@@ -4,7 +4,10 @@
 // one still finds nothing sent. A yes is bound to the exact content it was given for: what a person edits afterwards is
 // asked about again when they post, and what the check itself changed is shown to them before it goes.
 const fs = require('node:fs'); const path = require('node:path'); const crypto = require('node:crypto');
-const { runCommand, said } = require('./custom-exec');
+const { runCommand } = require('./custom-exec');
+
+// what a check may answer beside its exit code
+const ANSWER = { ok: 'flag', problems: 'texts', post: 'text', transition: 'text', hold: 'reason' }; const PROOF = { ok: 'flag', problems: 'texts', reason: 'text' };
 
 const sha = (x) => crypto.createHash('sha256').update(x).digest('hex');
 const TEXT_MAX = { comment: 30000, summary: 255, body: 30000, pr: 10000 };
@@ -73,16 +76,17 @@ async function checkDraft({ cmd, draft, key, type = '', from = '', run = '', fol
       const sum = sumOf(x, cmd.hash);
       if (was.hash === cmd.hash && was.passed?.[sum]) { const y = was.passed[sum]; gate.passed[sum] = y; if (y.hold) gate.hold ??= y.hold; continue; }
       let file = x.path ?? ''; if (x.file) { file = path.join(folder, x.file); fs.writeFileSync(file, x.text); }
-      const r = await runCommand({ ...cmd, values: { kind: x.kind, file, key: x.key, type: x.type, from: x.from ?? '', to: x.to ?? '', run }, env, mask });
+      const r = await runCommand({ ...cmd, values: { kind: x.kind, file, key: x.key, type: x.type, from: x.from ?? '', to: x.to ?? '', run }, env, mask, fields: ANSWER });
       if (!r.ran) return stop(x, `it gave no answer: ${r.error}`, r.lines);
       if (x.path && sumOf(x, cmd.hash) !== sum) return stop(x, 'the file changed while it was being checked; a check names another file in "post" instead');
-      const j = said(r.stdout); const problems = (Array.isArray(j?.problems) ? j.problems : []).filter((y) => typeof y === 'string' && y.trim()).slice(0, 20).map((y) => y.trim().replace(/\s+/g, ' ').slice(0, 300));
+      const j = r.said; const problems = (j?.problems ?? []).filter((y) => y.trim()).slice(0, 20).map((y) => y.trim().replace(/\s+/g, ' ').slice(0, 300));
       const lines = problems.length ? problems : j ? r.errLines : r.lines;
       if (r.code !== 0 || j?.ok === false) return stop(x, r.code !== 0 ? `it said no (code ${r.code})` : 'it said no', lines);
+      if (r.unread) return stop(x, r.unread, lines);
       const yes = { what: x.name, at, ...(problems.length ? { notes: problems } : {}) };
-      if (j?.hold) { yes.hold = typeof j.hold === 'string' && j.hold.trim() ? j.hold.trim().slice(0, 300) : problems[0] ?? 'the check wants a person to look first'; gate.hold ??= yes.hold; }
+      if (j?.hold) { yes.hold = typeof j.hold === 'string' ? j.hold.trim().slice(0, 300) : problems[0] ?? 'the check wants a person to look first'; gate.hold ??= yes.hold; }
       gate.passed[sum] = yes;
-      if (typeof j?.transition === 'string' && j.transition.trim()) wants = j.transition.trim().slice(0, 100);
+      if (j?.transition) wants = j.transition.trim().slice(0, 100);
       if (j?.post != null && x.kind !== 'transition') {
         if (only) return stop(x, 'it now wants something else sent than what was approved');
         const roots = [folder, ...runFolders];
@@ -121,9 +125,10 @@ async function checkDraft({ cmd, draft, key, type = '', from = '', run = '', fol
 // The proof before a passed ticket is moved: { ok } or { ok: false, error }
 async function prove({ cmd, values, env = {}, mask = (x) => x }) {
   if (!cmd.confirmed) return { ok: false, error: `not moved: ${unconfirmed(cmd, 'the proof before the move')}` };
-  const r = await runCommand({ ...cmd, values, env, mask }); const words = r.lines.length ? `: ${r.lines.slice(0, 8).join(' / ')}` : '';
+  const r = await runCommand({ ...cmd, values, env, mask, fields: PROOF }); const told = r.said ? [r.said.reason, ...(r.said.problems ?? [])].filter(Boolean) : r.lines; const words = told.length ? `: ${told.slice(0, 8).join(' / ')}` : '';
   if (!r.ran) return { ok: false, error: `not moved: the team's proof gave no answer, ${r.error}${words}` };
-  return r.code === 0 ? { ok: true } : { ok: false, error: `not moved: the team's proof said no (code ${r.code})${words}` };
+  if (r.code === 0 && r.unread) return { ok: false, error: `not moved: ${r.unread.replace("the check's", "the proof's")}${words}` };
+  return r.code === 0 && r.said?.ok !== false ? { ok: true } : { ok: false, error: `not moved: the team's proof said no${r.code ? ` (code ${r.code})` : ''}${words}` };
 }
 
 module.exports = { checkDraft, carryYes, holdsOf, itemsOf, prove, unconfirmed };

@@ -2,7 +2,7 @@
 // them; for a project without the section it does not ask at all (see `customOf`).
 const fs = require('node:fs'); const path = require('node:path');
 const { customOf, customProblems, blackoutNow, DAY_NAME, DAYS } = require('./custom');
-const { runCommand, said } = require('./custom-exec');
+const { runCommand } = require('./custom-exec');
 const { loadRules } = require('./team-rules');
 const { checkDraft, prove } = require('./gate');
 const { createPublisher } = require('./publish');
@@ -59,15 +59,18 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   async function admission({ project, key, issue, env, mask }) {
     const cmd = approvals?.state(project, 'admission'); if (!cmd) return null;
     if (!cmd.confirmed) return { ok: false, error: `The check before a run ${cmd.changed ? 'is not the command you confirmed' : 'is not confirmed yet'}, so no run starts in ${project.name}. Look at it and confirm it in Settings → Project → Your team's rules and tools.` };
-    const r = await runCommand({ ...cmd, values: { key, type: issue.type ?? '', from: issue.status ?? '' }, env, mask });
+    const r = await runCommand({ ...cmd, values: { key, type: issue.type ?? '', from: issue.status ?? '' }, env, mask, fields: { ok: 'flag', problems: 'texts', defer: 'seconds', reason: 'text' } });
     if (!r.ran) return { ok: false, error: `The check before a run did not give an answer: ${r.error}.${r.lines.length ? ` It printed: ${r.lines.join(' / ')}` : ''}` };
-    const j = said(r.stdout); const wait = Number(j?.defer);
+    const j = r.said; const wait = Number(j?.defer);
     if (r.code === cmd.deferCode || (j && Number.isFinite(wait) && wait > 0)) {
       const ms = Number.isFinite(wait) && wait > 0 ? Math.max(30, Math.min(86400, wait)) * 1000 : LATER_MS; const until = new Date(now().getTime() + ms);
-      const reason = String((typeof j?.reason === 'string' && j.reason.trim()) || (!j && r.lines[0]) || 'the check before a run said "later"').replace(/\s+/g, ' ').slice(0, 300);
+      const reason = String(j?.reason?.trim() || (!j && r.lines[0]) || 'the check before a run said "later"').replace(/\s+/g, ' ').slice(0, 300);
       return { ok: false, error: `${key} waits: ${reason}. Asked again at ${whenOf(until, now())}.`, later: { until: until.toISOString(), reason } };
     }
-    return r.code === 0 ? null : { ok: false, refused: true, error: `The team's check before a run said no to ${key} (code ${r.code})${r.lines.length ? `: ${r.lines.join(' / ')}` : '.'}` };
+    // what cannot be read is no yes: the ticket keeps its place, and is asked about again
+    if (r.code === 0 && r.unread) return { ok: false, error: `No run starts for ${key}: ${r.unread.replace("the check's answer", "the answer of the check before a run")}.` };
+    const words = j ? [j.reason, ...(j.problems ?? [])].filter(Boolean) : r.lines;
+    return r.code === 0 && j?.ok !== false ? null : { ok: false, refused: true, error: `The team's check before a run said no to ${key}${r.code ? ` (code ${r.code})` : ''}${words.length ? `: ${words.join(' / ')}` : '.'}` };
   }
 
   // What the session's second guard goes by, or null when the project asks for nothing it does

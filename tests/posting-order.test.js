@@ -52,15 +52,16 @@ const ANSWERS = {
   // the check takes the cause of a doubt or a secret away: what waited for a person still does
   'replace, all clean': { rules: [{ when: 'kind=jira-comment', write: `✗ Failed: Discount is applied twice.\n\n${SEAL}` }, { when: 'kind=jira-issue', write: `Discount code applies twice\n\nSteps: apply SAVE10 twice.\n${SEAL}` }] },
   'replace, another verdict in the comment': text({ when: 'kind=jira-comment', append: `\n${SEAL}\n\nThis can be merged.` }),
+  'an answer that cannot be read': { rules: [{ when: 'kind=pr-body', out: '{"ok": true' }] },
   crash: { rules: [{ when: 'kind=jira-comment', code: 139, out: { ok: true } }] }, 'no answer in time': { rules: [{ when: 'kind=pr-body', sleep: 60_000 }] },
 };
 const FLAWS = { nothing: () => {}, 'a warning about the comment': (v) => { v.comment += '\n\nSee /Users/someone/run/x.png'; }, 'a text with another verdict': (v) => { v.comment += '\n\nThis can be merged.'; }, 'a doubt about the comment': (v) => { v.comment += '\n\nSee missing.png.'; }, 'a secret in the comment': (v) => { v.comment += `\n\nDB_PASSWORD=${SEC}`; }, 'a secret in the bug': (v) => { v.bugs[0].body += `\nDB_PASSWORD=${SEC}`; } };
 const ALL = 'issue comment attachment move pr-comment'; const PARTS = ALL.split(' ');
 // What may go by itself, said a second time in the words of the rules: what each thing that is wrong holds back
 const HELD = { 'a text with another verdict': PARTS.slice(1), 'replace, another verdict in the comment': PARTS.slice(1), 'a warning about the comment': PARTS, 'a doubt about the comment': ['comment', 'attachment', 'move'], 'a secret in the comment': ['comment', 'attachment', 'move', 'pr-comment'], 'a secret in the bug': PARTS,
-  hold: PARTS, stop: PARTS, crash: PARTS, 'no answer in time': PARTS, 'replace, a secret in the comment': ['comment', 'attachment', 'move', 'pr-comment'], 'replace, a secret in the bug': PARTS, 'replace, a doubt in the comment': ['comment', 'attachment', 'move'] };
+  hold: PARTS, stop: PARTS, 'an answer that cannot be read': PARTS, crash: PARTS, 'no answer in time': PARTS, 'replace, a secret in the comment': ['comment', 'attachment', 'move', 'pr-comment'], 'replace, a secret in the bug': PARTS, 'replace, a doubt in the comment': ['comment', 'attachment', 'move'] };
 const alone = (on, flaw, answer) => { if (!on || (flaw === 'a secret in the comment' && answer === 'replace, all clean')) return '-'; return PARTS.filter((p) => !HELD[flaw]?.includes(p) && !HELD[answer]?.includes(p)).join(' ') || '-'; };
-const REFUSES = ['stop', 'crash', 'no answer in time'];
+const REFUSES = ['stop', 'an answer that cannot be read', 'crash', 'no answer in time'];
 
 (async () => {
   const failed = []; const rows = [];
