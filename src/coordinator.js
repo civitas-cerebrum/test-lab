@@ -365,12 +365,15 @@ function sessionsBody(projects, { lastEvent = 0 } = {}) {
 const lastEventOf = (dir) => { try { return Math.max(0, ...fs.readdirSync(path.join(dir, 'events')).map((n) => Number(/^(\d+)-/.exec(n)?.[1]) || 0)); } catch { return 0; } };
 // mask: (project, value) => value with that project's secrets masked (what a session asks can quote a command)
 const writeSessions = (file, projects, { mask = (_p, v) => v } = {}) => { const body = sessionsBody(projects, { lastEvent: lastEventOf(path.dirname(file)) }); body.projects = body.projects.map((b, i) => mask(projects[i], b)); return writeIfChanged(file, JSON.stringify(body, null, 1)); };
-// A run the coordinator asked for: which project the ticket belongs to (the one that knows it, else the active one),
+// A run the coordinator asked for: which project the ticket belongs to (the one that has it in its list, else the one
+// with its key, never just the active one: that would test it under another team's rules),
 // then the pipeline decides under that project's rules (pipeline.request) and words the answer.
 async function runRequest({ pipeline: P, projects, whyNot = () => null }, key, input = {}) {
   const all = projects.all().projects ?? [];
-  const p = all.find((x) => P.status(x.id).tickets.some((t) => t.key === key)) ?? projects.active();
-  if (!p) return { ok: false, error: 'No Test Lab project is set up on this computer.' };
+  if (!all.length) return { ok: false, error: 'No Test Lab project is set up on this computer.' };
+  const of = String(key).split('-')[0]; const mine = (x) => x?.jira?.projectKey === of; const active = projects.active();
+  const p = all.find((x) => P.status(x.id).tickets.some((t) => t.key === key)) ?? (mine(active) ? active : all.find(mine));
+  if (!p) return { ok: false, error: `No Test Lab project here is for ${of} tickets, and none has ${key} in its list. The projects are ${all.map((x) => `${x.name} (${x.jira?.projectKey ?? 'no key'})`).join(', ')}. The owner can still run it from the window, in the project they choose.` };
   const why = whyNot(); if (why) return { ok: false, error: why };
   return P.request(p.id, key, { action: input.action === 'rerun' ? 'rerun' : 'run', discardDraft: input.discardDraft === true });
 }

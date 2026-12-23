@@ -41,6 +41,15 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
     assert(at && Date.now() - Date.parse(at) < 60_000, `after a successful check it says ${at}`); L.pipe.close();
   });
 
+  // ── a run the coordinator asks for ──
+  await check('an unknown ticket goes to the project of its key, not to the active one; a key no project has is refused', async () => {
+    const asked = []; const L = lab({ jiraFor: (p) => ({ ...client, issue: (k) => { asked.push([p.name, k]); return client.issue(k); } }) });
+    const pay = L.projects.save(base({ name: 'Payments', jira: { projectKey: 'PAY' } })); assert(pay.ok, JSON.stringify(pay)); L.projects.setActive?.(pay.project.id);
+    assert.equal(L.projects.active().name, 'Payments', 'the other project is the active one');
+    const r = await L.ask('SHOP-103'); assert.deepEqual(asked[0], ['Web shop', 'SHOP-103'], `asked of ${JSON.stringify(asked[0])}: ${JSON.stringify(r)}`); assert(r.ok && r.started && / in Web shop,/.test(r.message), JSON.stringify(r));
+    asked.length = 0; const no = await L.ask('OPS-7'); assert(!no.ok && !asked.length && /OPS-7/.test(no.error) && /Web shop \(SHOP\)/.test(no.error) && /Payments \(PAY\)/.test(no.error), `a key of no project: ${JSON.stringify(no)}`);
+    await L.pipe.stop(L.pid); L.pipe.close();
+  });
   jira.close?.(); jira.srv?.close?.();
   if (failed.length) { console.log(`\n${failed.length} failed: ${failed.join(' · ')}`); process.exit(1); }
   console.log('all coordinator checks passed'); process.exit(0);
