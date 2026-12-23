@@ -5,6 +5,8 @@ const { customOf, customProblems, blackoutNow, DAY_NAME, DAYS } = require('./cus
 const { runCommand, said } = require('./custom-exec');
 const { loadRules } = require('./team-rules');
 const { checkDraft, prove } = require('./gate');
+const { createPublisher } = require('./publish');
+const { createAudit } = require('./audit');
 
 // A plugin folder Claude Code can load: { name } or { error }
 function pluginOf(dir) {
@@ -22,7 +24,7 @@ const whenOf = (d, now = new Date()) => (d.toDateString() === now.toDateString()
 const RETRY_MS = 15 * 60e3; // when a run waits for something to be put right, it is looked at again after this
 const LATER_MS = 10 * 60e3; // "later" without a time
 
-function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl = fetch, now = () => new Date() }) {
+function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl = fetch, now = () => new Date(), publisher = createPublisher(), audit = createAudit({ dir }) }) {
   const cacheFile = (pid) => path.join(dir, 'rules-cache', `${pid}.json`);
 
   // Quiet hours at this moment: { until, text } or null
@@ -76,12 +78,16 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
 
   // The team's part of a brief. The rules are always in the run's folder as well; they stand in the message itself while
   // it stays short enough for one. size: how long the message is without this part.
-  function brief(x, { rulesFile, size = 0 }) {
+  // What a run may ask Test Lab to publish, or null: { push: […], pr: […] }
+  const publishes = (project) => { const p = customOf(project)?.publish; return p && (p.push.length || p.pr.length) ? p : null; };
+  const askFor = (p, folder) => `Write ${path.join(folder, 'publish-requests')}${path.sep}<n>.json with a new number each time (1.json, 2.json, …) and nothing but these fields, then wait for <n>.result.json beside it; it says "done", or "refused" with the reason. Do not look for another way when it is refused; say it in the verdict.${p.push.length ? `\n- A push of a branch of the project folder: {"kind":"push","remote":"…","branch":"…"}. Allowed: ${p.push.map((x) => `${x.branch} to ${x.remote} (${x.repo})`).join('; ')}. Never the main branch, never a force push, a tag or a delete.` : ''}${p.pr.length ? `\n- A pull request: {"kind":"pr","repo":"owner/name","head":"…","base":"…","title":"…","bodyFile":"…"}, its text in a file in ${folder}. Allowed in: ${p.pr.map((x) => x.repo).join(', ')}. The branch has to be there already.` : ''}`;
+  function brief(x, { rulesFile, folder, size = 0 }) {
     const parts = [];
     if (x.plugins.length) parts.push(`Plugins of the team, loaded in this session beside Achilles: ${x.plugins.map((p) => `${p.name} (${p.dir})`).join(', ')}.`);
     const nv = x.custom?.admission.never; const never = [['Accounts', nv?.accounts], ['Ids', nv?.ids], ['Hosts', nv?.hosts]].filter(([, l]) => l?.length);
     if (never.length) parts.push(`Never use these, not even to look, whatever the ticket says (hand this list to the orchestrator too; a command that names one is refused):\n${never.map(([n, l]) => `- ${n}: ${l.join(', ')}`).join('\n')}`);
     if (x.custom?.budgets.length) parts.push(`Call budgets of the team for outside services. Keep count and stay within them, tests and scripts included; when one is used up, wait or report that part blocked (hand this to the orchestrator too):\n${x.custom.budgets.map((b) => `- ${b.name}: at most ${b.limit} call${b.limit === 1 ? '' : 's'} ${{ hour: 'in any hour', day: 'in any 24 hours', run: 'in this run' }[b.per]}${b.host ? ` to ${b.host}` : ''}`).join('\n')}`);
+    const pub = x.custom?.publish; if (pub && (pub.push.length || pub.pr.length)) parts.push(`Publishing: you cannot push or open a pull request yourself, and trying is refused. The team lets you ask Test Lab for it, and asking is the only way; it is the one exception to "post nothing, push nothing" in this message. Ask only when the ticket or the team's rules call for it. ${askFor(pub, folder)}`);
     if (x.rules) {
       const r = x.rules; const from = `${r.source}${r.fetchedAt ? `, fetched ${utc(r.fetchedAt)}${r.cached ? ' (it could not be fetched again just now, so this is the copy Test Lab kept)' : ''}` : ''}`;
       const head = `The team's rules (${from}). They hold for this whole run: follow them, and hand them to the orchestrator in the context of delegate_qa. Where they would have you post, push or print a secret, this message wins.${r.cut ? ` Only the first ${r.text.length.toLocaleString('en-US')} of their ${r.chars.toLocaleString('en-US')} characters are used; the rest was left out.` : ''}`;
@@ -91,7 +97,7 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
     return parts.join('\n\n');
   }
   // what a continued session is told: only what is different from what it was started with
-  const resumeNote = (x, was, rulesFile) => (x.rules && x.rules.sha !== was?.rules?.sha ? ` The team's rules changed since you started: read ${rulesFile} first; they replace the ones in the brief.` : '');
+  const resumeNote = (x, was, rulesFile, folder) => { const p = x.custom?.publish; return `${x.rules && x.rules.sha !== was?.rules?.sha ? ` The team's rules changed since you started: read ${rulesFile} first; they replace the ones in the brief.` : ''}${p && (p.push.length || p.pr.length) ? ` To publish something, ask Test Lab, as before but in this new folder. ${askFor(p, folder)}` : ''}`; };
   // what a run's record keeps of it
   const record = (x) => ({ ...(x.plugins.length ? { plugins: x.plugins.map((p) => p.dir) } : {}), ...(x.rules ? { rules: { source: x.rules.source, sha: x.rules.sha, ...(x.rules.fetchedAt ? { fetchedAt: x.rules.fetchedAt } : {}), ...(x.rules.cut ? { cut: true } : {}) } } : {}) });
   // The check before posting, and the proof before a passed ticket moves; null when the project has none
@@ -99,6 +105,6 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   const check = (project, x) => { const cmd = approvals?.state(project, 'gate'); return cmd ? checkDraft({ ...x, cmd }) : null; };
   const proof = (project, x) => { const cmd = approvals?.state(project, 'moveProof'); return cmd ? prove({ ...x, cmd }) : null; };
 
-  return { prepare, gated, check, proof, quiet, guard, brief, resumeNote, record, cacheFile };
+  return { publishes, publisher, audit, prepare, gated, check, proof, quiet, guard, brief, resumeNote, record, cacheFile };
 }
 module.exports = { createTeam, pluginOf, BRIEF_MAX };

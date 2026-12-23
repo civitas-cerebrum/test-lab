@@ -19,7 +19,7 @@ function itemsOf(d, { key, type, from }) {
     ...(d.text != null ? [{ id: 'comment', kind: 'jira-comment', name: 'the comment', type, text: d.text, file: 'comment.md' }] : []),
     ...(d.defects ?? []).map((x, i) => ({ id: `defect:${i}`, kind: 'jira-issue', name: `the bug "${x.summary}"`, type: x.type ?? '', text: issueText(x), file: `bug-${i + 1}.md` })),
     ...files.map(({ a, on }, i) => ({ id: `file:${i}`, kind: 'attachment', name: `the file ${a.name}`, type, path: a.path, on })),
-    ...(d.pr ? [{ id: 'pr', kind: 'pr-body', name: 'the pull request comment', type, text: d.pr.text, file: 'pull-request.md' }] : []),
+    ...(d.pr ? [{ id: 'pr', kind: 'pr-body', name: d.pr.url ? 'the pull request comment' : 'the pull request text', type, text: d.pr.text, file: 'pull-request.md' }] : []),
     ...(d.move ? [{ id: 'move', kind: 'transition', name: `the move to "${d.move}"`, type, from: from ?? '', to: d.move }] : []),
   ].map((x) => ({ key, ...x }));
 }

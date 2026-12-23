@@ -8,6 +8,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { NEED_DELAY_MS } = require('../notify');
 const S = require('./sessions');
+const { pending: pendingRequests, readRequest, what, MAX_REQUESTS } = require('./publish');
 const { tokenName, allStages, stageJql } = require('./projects');
 const { plainSteps } = require('../../renderer/activity.js');
 const { buildOf } = require('../../renderer/build-text.js');
@@ -328,6 +329,34 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     if (slot.talk) { slot.done = true; talks.delete(slot.id); onChange(slot.pid); } else end(slot, { failure: why, paused: true });
     notify({ kind: 'unfinished', id: `${slot.runId}:limit:${Date.now()}`, target: { screen: 'ticket', pid: slot.pid, key: slot.key }, title: `${slot.key}: stopped at a limit`, body: why });
   }
+  // What the run asks Test Lab to publish (src/product/publish.js): only for a live run of a project that allows some, one
+  // request after another. It is noted on the run before anything is started, so a request is never done twice, also not
+  // when its answer was lost or Test Lab was closed in between.
+  const wants = (slot) => { const project = projects.get(slot.pid); return !!(team && !slot.talk && project?.custom && team.publishes(project)) && pendingRequests(runDir(project, slot.runId), slot.asked ?? []).length > 0; };
+  function serve(slot) {
+    if (slot.serving || !wants(slot)) return slot.serving ?? null;
+    const project = projects.get(slot.pid); const { pid, key, runId } = slot; const folder = runDir(project, runId);
+    const note = (n, o) => update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (!r) return; const i = (r.published ??= []).findIndex((x) => x.n === n); if (i < 0) { if (r.published.length < MAX_REQUESTS) r.published.push({ n, ...o }); } else Object.assign(r.published[i], o); });
+    const known = () => runOf(pid, runId)?.published ?? [];
+    slot.serving = (async () => {
+      slot.asked = known().map((x) => x.n);
+      for (const { n, file } of pendingRequests(folder, slot.asked)) {
+        if (slot.done || slot.stopped) return;
+        const q = known().length >= MAX_REQUESTS ? { ok: false, reason: `a run may ask ${MAX_REQUESTS} times` } : readRequest(file); if (q.wait) continue;
+        slot.asked.push(n); const asked = q.ok ? slot.mask(what(q.r)) : `request ${n}`; note(n, { asked, state: 'working', at: now() });
+        const done = !q.ok ? q : await team.publisher.run(q.r, { allow: team.publishes(projects.get(pid)) ?? { push: [], pr: [] }, repo: project.repo, folder, mask: slot.mask,
+          gate: isGated(project) ? async (text) => { const g = await askGate(project, load(pid).tickets[key], { text: null, defects: [], attachments: [], move: null, pr: { url: null, text }, runId }, {}); return !g.ok ? { ok: false, reason: g.error } : g.gate.hold ? { ok: false, reason: `the team's check wants a person to look first: ${g.gate.hold}` } : { ok: true, text: g.draft.pr.text }; } : null });
+        const reason = done.ok ? null : slot.mask(done.reason); const at = now();
+        note(n, { state: done.ok ? 'done' : 'refused', at, ...(done.ok ? { text: done.text, url: done.url ?? null } : { reason }) });
+        team.audit.append(pid, { what: 'publish', key, run: runId, asked, ok: done.ok, ...(done.ok ? { text: done.text, repo: done.repo, url: done.url ?? null, ...(done.commit ? { commit: done.commit } : {}) } : { reason }) });
+        try { const to = path.join(folder, 'publish-requests', `${n}.result.json`); fs.rmSync(to, { force: true, recursive: true }); fs.writeFileSync(to, `${JSON.stringify(done.ok ? { state: 'done', text: done.text, url: done.url ?? null } : { state: 'refused', reason }, null, 2)}\n`, { flag: 'wx' }); } catch { /* the run took its folder away */ }
+        emit(slot, { at, kind: 'note', text: done.ok ? done.text : `Not published (${asked}): ${reason}` });
+        notify({ kind: done.ok ? 'published' : 'publish-refused', id: `${pid}:${runId}:publish:${n}`, target: { screen: 'ticket', pid, key }, title: `${key}: ${done.ok ? done.text : `not published: ${asked}`}`, body: reason ?? done.url ?? '' });
+        onChange(pid);
+      }
+    })().catch(() => {}).finally(() => { slot.serving = null; });
+    return slot.serving;
+  }
   // One look at one session. s: Claude Code's entry for it (null when it is no longer listed).
   async function look(slot, s) {
     if (slot.done || slot.stopped) return;
@@ -343,6 +372,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     // the verdict counts when it reads whole on two looks in a row and the session is no longer working (a file
     // caught half-written does not parse; one still being improved is not taken from under the session)
     slot.verdictLooks = v && phase !== 'working' ? (slot.verdictLooks ?? 0) + 1 : 0;
+    if (v && !slot.talk && (slot.serving || wants(slot)) && (slot.waitedFor ??= Date.now()) > Date.now() - 10 * 60e3) { serve(slot); return; } // what it asked to publish is answered before the run is closed
     if (v && (slot.verdictLooks >= 2 || phase === 'gone')) return slot.talk ? talkVerdict(slot) : end(slot, { stop: phase !== 'gone' });
     if (phase === 'gone') {
       slot.goneLooks = (slot.goneLooks ?? 0) + 1; if (slot.goneLooks < 2) return;
@@ -371,7 +401,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       for (const slot of slots) { try { await look(slot, listed.find((x) => x.id === slot.job) ?? null); } catch { /* one session's trouble does not stop the others */ } }
     } finally { looking = false; }
   }
-  const watcher = setInterval(() => { watch().catch(() => {}); }, T.pollMs);
+  const watcher = setInterval(() => { watch().catch(() => {}); for (const slot of live.values()) if (slot.job && !slot.done && !slot.stopped) serve(slot); }, T.pollMs);
   // a session is continued only once Claude Code no longer lists it (continuing a listed one starts a copy)
   async function unlisted(job) {
     const listed = await sessions.list();
@@ -428,6 +458,8 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
         t.state = 'interrupted'; t.error = 'Test Lab was closed while this ran.'; delete t.waiting; cut.push(t);
       }
     });
+    // a request to publish that was being done when Test Lab closed: not done again, as it may have gone through
+    if (Object.values(load(p.id).tickets).some((t) => t.runs?.some((r) => r.published?.some((x) => x.state === 'working')))) update(p.id, (st) => { for (const t of Object.values(st.tickets)) for (const r of t.runs ?? []) for (const x of r.published ?? []) if (x.state === 'working') { x.state = 'refused'; x.reason = 'Test Lab was closed while it did this, so it may or may not have gone through: look before asking again'; try { fs.writeFileSync(path.join(runDir(p, r.id), 'publish-requests', `${x.n}.result.json`), `${JSON.stringify({ state: 'refused', reason: x.reason }, null, 2)}\n`, { flag: 'wx' }); } catch { /* answered, or gone */ } } });
     if (Object.values(load(p.id).tickets).some((t) => t.draft?.gate?.checking)) update(p.id, (st) => { for (const t of Object.values(st.tickets)) if (t.draft?.gate?.checking) { delete t.draft.gate.checking; t.draft.gate.stale = true; } }); // the team's check was cut off: it is asked again at the post
     for (const t of cut) { const rid = t.runs?.at(-1)?.id; if (rid) maskVerdict(path.join(runDir(p, rid), 'verdict.json'), p.id); } // what a cut-off run left behind
     for (const t of cut) notify({ kind: 'unfinished', id: `${p.id}:${t.key}:${t.runs?.at(-1)?.id ?? 'run'}:interrupted`, target: { screen: 'ticket', pid: p.id, key: t.key }, title: `${t.key}: the run did not finish`, body: `${t.error} Open it to run it again.` });
@@ -745,8 +777,8 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     if (x?.rules) fs.writeFileSync(rulesFile, `${slot.mask(x.rules.text)}\n`);
     const fresh = (teamPart) => `${SYSTEM}\n\n${runPrompt({ project, issue, outFile, stage, history, prs, given: readDirs, notGiven, team: teamPart })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
     const prompt = before
-      ? `${known?.state === 'paused' ? `This session was paused while you were verifying ${key} (by the QA owner, or by Test Lab at the run's spending or time limit) and has now been continued` : `This session stopped while you were verifying ${key} and has now been continued`}. Go on from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation says.${x?.custom ? team.resumeNote(x, before, rulesFile) : ''}`
-      : fresh(x?.custom ? team.brief(x, { rulesFile, size: fresh('').length }) : '');
+      ? `${known?.state === 'paused' ? `This session was paused while you were verifying ${key} (by the QA owner, or by Test Lab at the run's spending or time limit) and has now been continued` : `This session stopped while you were verifying ${key} and has now been continued`}. Go on from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation says.${x?.custom ? team.resumeNote(x, before, rulesFile, outDir) : ''}`
+      : fresh(x?.custom ? team.brief(x, { rulesFile, folder: outDir, size: fresh('').length }) : '');
     let started; let from = 0;
     try {
       const prep = sessions.prepare({ dir: sdir, roots: rootsFor(project, readDirs, before?.sessionId ?? null, slot.plugins), autonomy: project.agent.autonomy, team: x?.custom ? team.guard(x, { pid }) : null });

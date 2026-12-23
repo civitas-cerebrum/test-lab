@@ -15,6 +15,7 @@ const { widenPath, claudeStatus } = require('./claude');
 const { createApprovals } = require('./approvals');
 const { setupCustom } = require('./custom-ipc');
 const { createTeam, pluginOf } = require('./team');
+const { createPublisher } = require('./publish');
 const { rulesFile, cachedRules, isUrl, RULES_MAX } = require('./team-rules');
 
 
@@ -69,7 +70,9 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const trustedDir = (d, cwd) => { const C = require('../coordinator.js'); const rel = path.relative(path.resolve(cwd), path.resolve(d)); if (!rel.startsWith('..') && !path.isAbsolute(rel)) return true; return C.trusted((dev && process.env.TEST_LAB_CLAUDE_CONFIG) || path.join(process.env.CLAUDE_CONFIG_DIR || require('node:os').homedir(), '.claude.json'), d); };
   // under the window checks nothing is fetched: a stand-in answers from a file of { address: { status, type, body, location } }
   const rulesFetch = dev && process.env.TEST_LAB_HARNESS ? async (url) => { let all = {}; try { all = JSON.parse(require('node:fs').readFileSync(process.env.TEST_LAB_RULES_STUB, 'utf8')); } catch { /* none */ } const a = all[url]; if (!a) throw new Error('no network in a check'); return new Response(a.body ?? null, { status: a.status ?? 200, headers: { 'content-type': a.type ?? 'text/plain', ...(a.location ? { location: a.location } : {}) } }); } : fetch;
-  const team = createTeam({ dir: data, approvals, workspace, fetchImpl: rulesFetch });
+  // and nothing is ever pushed or opened: git and gh are the stand-ins a check names, or there are none
+  const publisher = createPublisher(process.env.TEST_LAB_HARNESS ? { bins: dev && process.env.TEST_LAB_GIT_BIN && process.env.TEST_LAB_GH_BIN ? { git: ['node', process.env.TEST_LAB_GIT_BIN], gh: ['node', process.env.TEST_LAB_GH_BIN] } : null } : {});
+  const team = createTeam({ dir: data, approvals, publisher, workspace, fetchImpl: rulesFetch });
   const pipeline = createPipeline({ team, trustedDir, dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
