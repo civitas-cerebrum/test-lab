@@ -403,7 +403,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const heldByTrust = (project, dirs) => ({ ok: false, held: true, trust: dirs, error: trustSaid(project, dirs) });
   // What a run did and could not put on record (the disk is full, the file is held) is kept and written again, in the same
   // order, at every look and before the run is closed. must: without it the run cannot be closed either.
-  const keepOn = (slot, write, { must = true } = {}) => { try { write(); } catch (err) { (slot.owed ??= []).push({ write, must }); console.error(`${slot.key}: something of its run could not be saved yet (${err.code ?? err.message}); trying again`); } };
+  const adrift = new Set(); // runs that are closed and still have such a record: it is written when it can be
+  const keepOn = (slot, write, { must = true } = {}) => { try { write(); } catch (err) { (slot.owed ??= []).push({ write, must }); if (slot.done) adrift.add(slot); console.error(`${slot.key}: something of its run could not be saved yet (${err.code ?? err.message}); trying again`); } };
   function settle(slot) {
     if (!slot.owed?.length) return; let bad = null;
     slot.owed = slot.owed.filter(({ write, must }) => { try { write(); return false; } catch (err) { if (must) bad ??= err; return true; } });
@@ -429,6 +430,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     const known = parts.filter((c) => Number.isFinite(c)); return known.length ? Math.round(known.reduce((a, c) => a + c, 0) * 100) / 100 : null;
   };
   const slotOf = (pid, sessionId) => (live.get(pid)?.sessionId === sessionId ? live.get(pid) : talks.get(`${pid}:${sessionId}`) ?? null);
+  // the same for a run, also while what Claude Code named it could not be saved yet: it can be answered and stopped all along
+  const slotFor = (pid, r) => (!r ? null : live.get(pid)?.runId === r.id ? live.get(pid) : r.sessionId ? slotOf(pid, r.sessionId) : null);
   const runOf = (pid, runId) => { for (const t of Object.values(load(pid).tickets)) { const r = (t.runs ?? []).find((x) => x.id === runId); if (r) return { ...r, key: t.key }; } return null; };
   function emit(slot, raw) {
     if (slot.talk) return; // a reopened session is read in its terminal; the run's record stays as the run left it
@@ -470,17 +473,21 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   function end(slot, how = {}) {
     if (slot.done || (closed && !slot.stopped && !slot.finish)) return;
     slot.ending ??= how; slot.done = true;
-    try { settle(slot); if (slot.finish) slot.finish(); else close(slot, slot.ending); } catch (err) { if (live.get(slot.pid) !== slot) throw err; slot.done = false; if (!slot.endFailed) { slot.endFailed = true; console.error(`${slot.key}: the end of its run could not be saved yet (${err.code ?? err.message}); trying again`); try { onChange(slot.pid); } catch { /* the next look says it */ } } }
+    try { if (!slot.finish) wrapUp(slot, slot.ending); settle(slot); if (slot.finish) slot.finish(); else close(slot, slot.ending); if (slot.owed?.length) adrift.add(slot); } catch (err) { if (live.get(slot.pid) !== slot) throw err; slot.done = false; if (!slot.endFailed) { slot.endFailed = true; console.error(`${slot.key}: the end of its run could not be saved yet (${err.code ?? err.message}); trying again`); try { onChange(slot.pid); } catch { /* the next look says it */ } } }
   }
   // such a run is over, though its ticket still reads "running": said on the ticket, to the coordinator and to who asks for a run
   const TRIED = ': the disk may be full, or another program holds the file. Test Lab tries again by itself.'; const UNSAVED = `The run has ended, but its result could not be saved yet${TRIED}`; const unsavedSaid = (slot) => slot.unsavedSays ?? UNSAVED;
   const unsaved = (slot) => !!slot?.endFailed && !slot.done;
-  function close(slot, { failure = null, paused = false, stop = false, cut = null }) {
-    if (!slot.endFailed) drain(slot); collect(slot);
-    const cost = spentOf(slot); const v = validVerdict(slot.outFile) ?? slot.first;
-    if (!slot.endFailed) emit(slot, v ? { at: now(), kind: 'turn', ok: true, subtype: 'success', cost, text: `VERDICT: ${v.verdict}` } : failure === 'Stopped by you.' || paused ? { at: now(), kind: 'status', text: failure ?? 'Paused by you.', live: true } : { at: now(), kind: 'error', text: failure ?? 'The run ended without a verdict.' });
-    if (stop && slot.job && !slot.endFailed) sessions.stop(slot.job).catch(() => {});
-    finishRun(slot.pid, slot.key, slot.runId, slot.outFile, cost, failure, paused, slot.first, cut);
+  // What the end of a run does once, however often its result has to be saved again, and before anything can refuse that:
+  // its session is stopped, its last events are read, and the record gets its last line.
+  function wrapUp(slot, { failure = null, paused = false, stop = false }) {
+    if (slot.wrapped) return; slot.wrapped = true;
+    if (stop && slot.job) sessions.stop(slot.job).catch(() => {});
+    drain(slot); const cost = spentOf(slot); const v = validVerdict(slot.outFile) ?? slot.first;
+    emit(slot, v ? { at: now(), kind: 'turn', ok: true, subtype: 'success', cost, text: `VERDICT: ${v.verdict}` } : failure === 'Stopped by you.' || paused ? { at: now(), kind: 'status', text: failure ?? 'Paused by you.', live: true } : { at: now(), kind: 'error', text: failure ?? 'The run ended without a verdict.' });
+  }
+  function close(slot, { failure = null, paused = false, cut = null }) {
+    collect(slot); finishRun(slot.pid, slot.key, slot.runId, slot.outFile, spentOf(slot), failure, paused, slot.first, cut);
   }
   const STOPPED = (how) => ({ failure: how === 'pause' ? null : 'Stopped by you.', paused: how === 'pause', cut: how === 'pause' ? 'you paused it' : 'you stopped it' });
   // the person's stop or pause: the session is stopped first, then the run closed (a verdict already written still counts)
@@ -508,13 +515,13 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const taken = (r) => [...(r?.published ?? []).map((x) => x.n), ...(r?.over ?? [])];
   const wants = (slot) => { const project = projects.get(slot.pid); return !!(team && !slot.talk && project?.custom && team.publishes(project)) && pendingRequests(runDir(project, slot.runId), taken(runOf(slot.pid, slot.runId))).length > 0; };
   function serve(slot) {
-    if (slot.serving || slot.ending || !wants(slot)) return slot.serving ?? null; // (a run that is over asks for nothing more, also while its end cannot be saved)
+    if (slot.serving || !wants(slot)) return slot.serving ?? null;
     const project = projects.get(slot.pid); const { pid, key, runId } = slot; const folder = runDir(project, runId);
     const note = (n, o) => update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (!r) return; const x = (r.published ??= []).find((y) => y.n === n); if (x) Object.assign(x, o); else r.published.push({ n, ...o }); });
     const run = () => runOf(pid, runId);
     slot.serving = (async () => {
       for (const { n, file } of pendingRequests(folder, taken(run()))) {
-        if (slot.done || slot.ending || slot.stopped || closed) return;
+        if (slot.done || slot.ending || slot.stopped || closed) return; // (a run that is over asks for nothing more, also while its end cannot be saved)
         if ((run()?.published ?? []).length >= MAX_REQUESTS) { // all that wait, in one step: there may be thousands
           const reason = `a run may ask ${MAX_REQUESTS} times`; const rest = pendingRequests(folder, taken(run())).map((x) => x.n); const first = !run()?.over?.length;
           update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (r) (r.over ??= []).push(...rest); }); if (!run()?.over?.length) return;
@@ -627,6 +634,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const watcher = setInterval(() => {
     // first what could not be saved: it needs no answer from Claude Code, and may be of a start that has no session
     for (const slot of [...live.values(), ...talks.values()]) if (!slot.done) { if (slot.ending) end(slot); else try { settle(slot); } catch { /* the next time */ } }
+    for (const slot of [...adrift]) { try { settle(slot); } catch { /* the next time */ } if (!slot.owed?.length) adrift.delete(slot); }
     for (const [pid, key] of [...ungated.values()]) if (!gating.has(`${pid}:${key}`)) ungate(pid, key);
     watch().catch(() => {}); for (const slot of live.values()) if (slot.job && !slot.done && !slot.stopped) serve(slot);
   }, T.pollMs);
@@ -1862,7 +1870,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     // Its list, drafts and run records are deleted: the project's own folder in Test Lab's data, and nothing outside it.
     forget(pid) {
       const at = path.join(dir, String(pid)); if (!/^[A-Za-z0-9_-]+$/.test(String(pid)) || path.dirname(at) !== path.resolve(dir)) return { ok: false, error: 'Not a project of Test Lab' };
-      removed.add(pid); refused.delete(pid); for (const id of [...ungated.keys()]) if (id.startsWith(`${pid}:`)) ungated.delete(id); for (const x of [...toldFix]) if (x.startsWith(`${pid}:`)) toldFix.delete(x);
+      removed.add(pid); refused.delete(pid); for (const slot of [...adrift]) if (slot.pid === pid) adrift.delete(slot); for (const id of [...ungated.keys()]) if (id.startsWith(`${pid}:`)) ungated.delete(id); for (const x of [...toldFix]) if (x.startsWith(`${pid}:`)) toldFix.delete(x);
       team?.forget(pid);
       try { fs.rmSync(at, { recursive: true, force: true, maxRetries: 5 }); return { ok: true }; } catch (err) { return { ok: false, error: `Its run records could not be deleted (${err.code ?? err.message}): ${at}` }; }
     },
@@ -1891,8 +1899,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     sessions(pid) {
       const st = load(pid); const project = projects.get(pid); const out = []; const seen = new Set();
       for (const t of Object.values(st.tickets)) for (const r of [...(t.runs ?? [])].reverse()) {
-        if (!r.sessionId || !r.job || seen.has(r.sessionId)) continue; seen.add(r.sessionId);
-        const slot = slotOf(pid, r.sessionId); const last = t.runs.at(-1).id === r.id;
+        const slot = slotFor(pid, r); const sid = r.sessionId ?? slot?.sessionId; if (!sid || !(r.job || slot?.job) || seen.has(sid)) continue; seen.add(sid);
+        const last = t.runs.at(-1).id === r.id;
         const state = slot ? (slot.waiting ? 'needs-you' : slot.talk ? 'open' : 'working') : r.verdict ? 'finished' : last && t.state === 'failed' ? 'failed' : 'stopped';
         // a session reopened to talk keeps the entry it was opened as, also once it has written a new verdict (a new run)
         const shown = slot?.talk && slot.of && t.runs.some((x) => x.id === slot.of) ? slot.of : r.id;
@@ -1904,10 +1912,10 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       return out.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
     },
     // the live session behind a run, for the terminal: only a session Test Lab started and still watches
-    attachable(pid, runId) { const r = runOf(pid, runId); const slot = r?.sessionId ? slotOf(pid, r.sessionId) : null; return slot?.job ? { job: slot.job, key: slot.key, cwd: projects.get(pid)?.repo ?? null, secrets: !!projects.get(pid) && secretsOf(projects.get(pid)).length > 0 } : null; },
+    attachable(pid, runId) { const slot = slotFor(pid, runOf(pid, runId)); return slot?.job ? { job: slot.job, key: slot.key, cwd: projects.get(pid)?.repo ?? null, secrets: !!projects.get(pid) && secretsOf(projects.get(pid)).length > 0 } : null; },
     // stop a session from the Sessions view: the ticket's run through the same path as the ticket page, a reopened one directly
     async stopSession(pid, runId) {
-      const r = runOf(pid, runId); const slot = r?.sessionId ? slotOf(pid, r.sessionId) : null;
+      const slot = slotFor(pid, runOf(pid, runId));
       if (!slot) return { ok: false, error: 'That session is not running' };
       if (!slot.talk) return halt(slot, 'stop');
       if (slot.verdictUnsaved) { const out = await sessions.stop(slot.job); return out.ok ? { ok: true } : out; } // (let go once its new verdict is saved)
