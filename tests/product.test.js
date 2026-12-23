@@ -1318,6 +1318,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert.equal(nt.event({ kind: 'approval', id: 'p:K-1:abc', title: 'K-1 ready' }).why, 'already'); assert.equal(shown.length, 1, 'one per event');
     shown[0].h.click(); assert.deepEqual(clicks, [{ screen: 'ticket', pid: 'p', key: 'K-1' }], 'a click opens what it is about');
     nt.setKind('post-failed', false); assert.equal(nt.event({ kind: 'post-failed', id: 'x', title: 'failed' }).why, 'off'); assert.equal(shown.length, 1);
+    { const m = createNotifier({ Notification: N, file: `${nf}.2` }); m.setKind('approval', false); const n = shown.length; assert.equal(m.event({ kind: 'approval', id: 'a', title: 'ready' }).why, 'off'); assert(m.event({ kind: 'approval', id: 'b', title: 'Automatic posting is off', always: true }).ok, 'what must be known once is told although its kind is off'); assert.equal(shown.length, n + 1); shown.length = n; }
     assert.equal(createNotifier({ Notification: N, file: nf }).prefs()['post-failed'], false, 'the switch is kept');
     let open = true; nt.event({ kind: 'needs-you', id: 'r:q1', title: 'waits', delayMs: 60000, still: () => open });
     assert.equal(shown.length, 1, 'nothing before the minute'); assert.equal(timers.at(-1).ms, 60000);

@@ -240,7 +240,7 @@ function writeHolds() {
 // so a switch changed in Settings reaches it at once.
 function writePermissions(dir = coordDir()) {
   if (!dir || !product || !fs.existsSync(dir)) return;
-  try { coord.writePermissions(dir, (product.projects.all().projects ?? []).map((x) => { const m = x.workflow.permissions; return { name: x.name, projectKey: x.jira.projectKey, text: permissionText(x), may: { defects: m.defects, comment: m.comment, move: m.move, pr: m.pr, proposedBugs: m.defects && m.proposed !== false } }; })); } catch { /* next tick */ }
+  try { coord.writePermissions(dir, (product.projects.all().projects ?? []).map((x) => { const m = x.workflow.permissions; return { name: x.name, projectKey: x.jira.projectKey, text: permissionText(x), may: { defects: m.defects, comment: m.comment, move: m.move, pr: m.pr } }; })); } catch { /* next tick */ }
 }
 // Start (no coordinator) or continue (a stopped one). Shared by the button and the automatic start, so two never overlap.
 // request: a relayed request the owner confirmed, handed over in the start (or continue) prompt itself.

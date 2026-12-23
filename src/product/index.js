@@ -53,8 +53,9 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, onProject
   const jiraFor = (p) => { const token = tokenFor(p.jira.site, p.jira.email); if (!token) throw new Error('The Jira token for this project is not stored. Open the project setup and enter it.'); return jiraWith({ ...p.jira, token }); };
   const notify = (ev) => { if (notifyEvent) { notifyEvent(ev); return; } try { if (Notification.isSupported() && !(dev && process.env.TEST_LAB_HARNESS)) new Notification({ title: ev.title, body: String(ev.body ?? '').slice(0, 220) }).show(); } catch { /* no notifications here */ } };
   const githubFor = () => { const token = vault.get('github:token'); return token ? createGithub({ token }) : null; };
-  // automatic posting from an earlier Test Lab is off now: said once, by name
-  if (projects.askAgain.length) notify({ kind: 'approval', id: `ask-again:${projects.askAgain.map((p) => p.id).join()}:${Date.now()}`, target: { screen: 'settings' }, title: 'Automatic posting is off: Test Lab asks first now', body: `${projects.askAgain.map((p) => p.name).join(', ')}: every draft waits for you. Turn on what Test Lab may do without asking in Settings → Permissions.` });
+  // automatic posting from an earlier Test Lab is off now: said once, by name, also to someone who turned approval
+  // notifications off (they had nothing to approve until now)
+  if (projects.askAgain.length) notify({ kind: 'approval', always: true, id: `ask-again:${projects.askAgain.map((p) => p.id).join()}:${Date.now()}`, target: { screen: 'settings' }, title: 'Automatic posting is off: Test Lab asks first now', body: `${projects.askAgain.map((p) => p.name).join(', ')}: every draft waits for you. Turn on what Test Lab may do without asking in Settings → Permissions.` });
   const pipeline = createPipeline({ dir: path.join(data, 'projects'), projects, vault, engine, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.

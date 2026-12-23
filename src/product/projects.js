@@ -163,7 +163,7 @@ function problems(p) {
 // delete(id) }; the app uses the keychain-backed vault). projects.json shows them too, but a switch counts as on only
 // when both say so: editing the file gives Test Lab no permission. Without a seal the file is taken.
 function createProjects({ file, seal = null }) {
-  const raw = () => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return { active: j.active ?? null, projects: Array.isArray(j.projects) ? j.projects : [] }; } catch { return { active: null, projects: [] }; } };
+  const raw = () => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return { active: j.active ?? null, projects: (Array.isArray(j.projects) ? j.projects : []).filter((p) => p && typeof p === 'object') }; } catch { return { active: null, projects: [] }; } };
   const write = (all) => { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(all, null, 2)); fs.renameSync(tmp, file); };
   const sealed = new Map(); // id -> permissions, read from the seal once
   const sealOf = (id) => {

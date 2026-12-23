@@ -145,6 +145,7 @@ function electronBin() {
       // as an earlier Test Lab left it: automatic posting on, a draft waiting, no permissions yet; the team reports bugs in the comment
       const pf = path.join(to, 'projects.json'); const pj = JSON.parse(fs.readFileSync(pf, 'utf8')); for (const p of pj.projects) { delete p.workflow.permissions; p.workflow.posting = 'auto'; p.notes = '[fake:fail] [fake:confirmed]'; p.stages = []; p.agent = { ...p.agent, autonomy: 'autonomous' }; p.workflow.posts = { comment: true, defects: true, move: true, pr: false }; p.workflow.onFail = 'Rework'; p.practices.defects = { ...p.practices.defects, mode: 'comment', issueType: 'Rework' }; } fs.writeFileSync(pf, JSON.stringify(pj));
       const vf = path.join(to, 'vault.json'); const v = JSON.parse(fs.readFileSync(vf, 'utf8')); for (const k of Object.keys(v)) if (k.startsWith('permissions:')) delete v[k]; fs.writeFileSync(vf, JSON.stringify(v));
+      fs.writeFileSync(path.join(to, 'notifications.json'), JSON.stringify({ kinds: { approval: false } })); // approvals were muted: the upgrade is told all the same
       extra.permissions = { TEST_LAB_USERDATA: to };
     }
     if (step === 'coordinator-attached') {
