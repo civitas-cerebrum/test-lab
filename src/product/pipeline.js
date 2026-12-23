@@ -312,10 +312,17 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const talks = new Map(); // `${pid}:${sessionId}` -> the slot of a finished session reopened to talk to
   let closed = false; // Test Lab is closing: nothing is concluded any more; the next start finds the sessions again
   const file = (pid) => path.join(dir, pid, 'state.json');
-  const load = (pid) => { try { const j = JSON.parse(fs.readFileSync(file(pid), 'utf8')); return { on: !!j.on, lastPoll: j.lastPoll ?? null, lastError: j.lastError ?? null, lastErrorKind: j.lastErrorKind ?? null, tickets: j.tickets ?? {} }; } catch { return { on: false, lastPoll: null, lastError: null, tickets: {} }; } };
+  // A virus scanner or a backup can hold the file for a moment (Windows then refuses to read it or to put the new one in
+  // its place): tried again for a quarter of a second. What still cannot be read is not taken for an empty list: update()
+  // would save that over every ticket.
+  const HELD = ['EPERM', 'EACCES', 'EBUSY']; const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  const patient = (fn) => { for (let i = 0; ; i += 1) { try { return fn(); } catch (err) { if (i >= 10 || !HELD.includes(err.code)) throw err; pause(25); } } };
+  const lastText = new Map(); // project id -> its state as last read or written, for a moment in which the file cannot be read
+  const readState = (pid) => { try { const t = patient(() => fs.readFileSync(file(pid), 'utf8')); lastText.set(pid, t); return t; } catch (err) { if (err.code !== 'ENOENT' && lastText.has(pid)) return lastText.get(pid); throw err; } };
+  const load = (pid) => { try { const j = JSON.parse(readState(pid)); return { on: !!j.on, lastPoll: j.lastPoll ?? null, lastError: j.lastError ?? null, lastErrorKind: j.lastErrorKind ?? null, tickets: j.tickets ?? {} }; } catch { return { on: false, lastPoll: null, lastError: null, tickets: {} }; } };
   const removed = new Set(); // projects taken out of Test Lab: what was still on its way for one is not written any more
-  const save = (pid, st) => { if (removed.has(pid)) return; fs.mkdirSync(path.dirname(file(pid)), { recursive: true }); const tmp = `${file(pid)}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(st, null, 1)); fs.renameSync(tmp, file(pid)); onChange(pid); };
-  const update = (pid, fn) => { const st = load(pid); fn(st); save(pid, st); return st; };
+  const save = (pid, st) => { if (removed.has(pid)) return; fs.mkdirSync(path.dirname(file(pid)), { recursive: true }); const tmp = `${file(pid)}.${process.pid}.tmp`; const text = JSON.stringify(st, null, 1); patient(() => fs.writeFileSync(tmp, text)); patient(() => fs.renameSync(tmp, file(pid))); lastText.set(pid, text); onChange(pid); };
+  const update = (pid, fn) => { try { readState(pid); } catch (err) { if (err.code !== 'ENOENT') throw err; } const st = load(pid); fn(st); save(pid, st); return st; };
   const eventsFile = (pid, runId) => path.join(dir, pid, 'runs', `${runId}.jsonl`);
   const stageOf = (project, id) => allStages(project).find((s) => s.id === id) ?? allStages(project)[0];
 
@@ -412,12 +419,18 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   }
   // The run is over: what it wrote is read, its record closed. stop: the session is stopped too (a finished run's
   // session is not left idling; "continue" on it brings it back to talk to). cut: why it did not come to its own end.
-  function end(slot, { failure = null, paused = false, stop = false, cut = null } = {}) {
-    if (slot.done || (closed && !slot.stopped)) return; slot.done = true;
-    drain(slot);
+  // Its result has to be on record before the run counts as over: when that cannot be written (the disk is full, the file is
+  // held), the next look tries again with the same reason. Else the ticket would stay "running" and hold up its project.
+  function end(slot, how = {}) {
+    if (slot.done || (closed && !slot.stopped)) return;
+    slot.ending ??= how; slot.done = true;
+    try { close(slot, slot.ending); } catch (err) { if (live.get(slot.pid) !== slot) throw err; slot.done = false; if (!slot.endFailed) { slot.endFailed = true; console.error(`${slot.key}: the end of its run could not be saved yet (${err.code ?? err.message}); trying again`); } }
+  }
+  function close(slot, { failure = null, paused = false, stop = false, cut = null }) {
+    if (!slot.endFailed) drain(slot);
     const cost = spentOf(slot); const v = validVerdict(slot.outFile) ?? slot.first;
-    emit(slot, v ? { at: now(), kind: 'turn', ok: true, subtype: 'success', cost, text: `VERDICT: ${v.verdict}` } : failure === 'Stopped by you.' || paused ? { at: now(), kind: 'status', text: failure ?? 'Paused by you.', live: true } : { at: now(), kind: 'error', text: failure ?? 'The run ended without a verdict.' });
-    if (stop && slot.job) sessions.stop(slot.job).catch(() => {});
+    if (!slot.endFailed) emit(slot, v ? { at: now(), kind: 'turn', ok: true, subtype: 'success', cost, text: `VERDICT: ${v.verdict}` } : failure === 'Stopped by you.' || paused ? { at: now(), kind: 'status', text: failure ?? 'Paused by you.', live: true } : { at: now(), kind: 'error', text: failure ?? 'The run ended without a verdict.' });
+    if (stop && slot.job && !slot.endFailed) sessions.stop(slot.job).catch(() => {});
     finishRun(slot.pid, slot.key, slot.runId, slot.outFile, cost, failure, paused, slot.first, cut);
   }
   const STOPPED = (how) => ({ failure: how === 'pause' ? null : 'Stopped by you.', paused: how === 'pause', cut: how === 'pause' ? 'you paused it' : 'you stopped it' });
@@ -448,6 +461,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   }
   // One look at one session. s: Claude Code's entry for it (null when it is no longer listed).
   async function look(slot, s) {
+    if (slot.ending && !slot.done) return end(slot);
     if (slot.done || slot.stopped || slot.asking || closed) return;
     const project = projects.get(slot.pid); if (!project) return;
     const phase = S.phaseOf(s); const t0 = slot.seenAt ?? Date.now(); slot.seenAt = Date.now();
