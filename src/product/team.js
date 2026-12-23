@@ -25,7 +25,7 @@ const whenOf = (d, now = new Date()) => (d.toDateString() === now.toDateString()
 const RETRY_MS = 15 * 60e3; // when a run waits for something to be put right, it is looked at again after this
 const LATER_MS = 10 * 60e3; // "later" without a time
 
-function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl = fetch, now = () => new Date(), publisher = createPublisher(), audit = createAudit({ dir }) }) {
+function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl = fetch, now = () => new Date(), achilles = null, publisher = createPublisher(), audit = createAudit({ dir }) }) {
   const cacheFile = (pid) => path.join(dir, 'rules-cache', `${pid}.json`);
 
   // Quiet hours at this moment: { until, text } or null
@@ -49,6 +49,8 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
     if (!resume) for (const d of c.plugins.dirs) { const p = pluginOf(d); if (p.error) return { ok: false, error: `${p.error}. Correct it in Settings → Project.` }; plugins.push({ dir: d, name: p.name }); }
     const out = { ok: true, custom: c, plugins, ownSettings: c.plugins.ownSettings, rules: null };
     if (c.rules.source) { const r = await loadRules({ source: c.rules.source, project, workspace: workspace(), cacheFile: cacheFile(project.id), fetchImpl }); if (!r.ok) return { ok: false, error: `${r.error}. A run does not start without the team's rules.` }; out.rules = r; }
+    // which Achilles: another than the newest has to be there before anything starts (a continued run keeps the one it has)
+    if (!resume && achilles && c.achilles.follow !== 'latest') { const a = await achilles(c.achilles); if (a.error) return { ok: false, error: `${a.error}. Change it in Settings → Project, or try again when it can be fetched.` }; out.achilles = a; }
     const no = await admission({ project, key, issue, env, mask }); return no ?? out;
   }
   // The team's own check before a run: 0 lets it start; its "later" code, or {"defer": seconds, "reason": "…"}, keeps the

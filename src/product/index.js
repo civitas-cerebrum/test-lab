@@ -72,8 +72,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const rulesFetch = dev && process.env.TEST_LAB_HARNESS ? async (url) => { let all = {}; try { all = JSON.parse(require('node:fs').readFileSync(process.env.TEST_LAB_RULES_STUB, 'utf8')); } catch { /* none */ } const a = all[url]; if (!a) throw new Error('no network in a check'); return new Response(a.body ?? null, { status: a.status ?? 200, headers: { 'content-type': a.type ?? 'text/plain', ...(a.location ? { location: a.location } : {}) } }); } : fetch;
   // and nothing is ever pushed or opened: git and gh are the stand-ins a check names, or there are none
   const publisher = createPublisher(process.env.TEST_LAB_HARNESS ? { bins: dev && process.env.TEST_LAB_GIT_BIN && process.env.TEST_LAB_GH_BIN ? { git: ['node', process.env.TEST_LAB_GIT_BIN], gh: ['node', process.env.TEST_LAB_GH_BIN] } : null } : {});
-  const team = createTeam({ dir: data, approvals, publisher, workspace, fetchImpl: rulesFetch });
-  const pipeline = createPipeline({ team, trustedDir, dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  const team = createTeam({ dir: data, approvals, publisher, achilles: (c) => achilles.choose(c), workspace, fetchImpl: rulesFetch });
+  const pipeline = createPipeline({ team, trustedDir, dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, pluginVersion: () => achilles.current().version, jiraFor, githubFor, notify, authFor: () => authFor(), heldElsewhere, autoRunner, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
   const engineFile = path.join(data, 'engine.json');

@@ -207,7 +207,7 @@ const inside = (child, parent) => { const r = path.relative(parent, child); retu
 // A turn that ended with no usable verdict (none, a broken file, a session that just stopped talking) is flagged to the
 // owner after this long idle, and a run is stopped after MAX_WORK_MS of work; both can be set for a check (timing).
 const STALL_MS = 60e3; const MAX_WORK_MS = 3 * 3600e3;
-function createPipeline({ trustedDir = () => true, dir, projects, vault, sessions: driver, pluginDir = () => null, timing = {}, jiraFor, githubFor = () => null, onChange, notify = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null, team = null }) {
+function createPipeline({ trustedDir = () => true, dir, projects, vault, sessions: driver, pluginDir = () => null, pluginVersion = () => null, timing = {}, jiraFor, githubFor = () => null, onChange, notify = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null, team = null }) {
   // Every secret a run of this project can see. Anything the agent prints is masked with these before it is stored,
   // shown or drafted; what it already sent to Claude cannot be taken back, which is why the brief asks it not to print them.
   const secretsOf = (project) => [vault.get('claude:api-key'), vault.get(tokenName(project.jira.site, project.jira.email)), vault.get('github:token'),
@@ -266,6 +266,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   // else asks the person first, which stops an unattended run until someone looks: so this list is not shorter than
   // what a run needs.
   // (own: the team's plugin folders this session was started with)
+  const ownDirs = (slot) => [...(slot.plugins ?? []), ...(slot.achillesDir ? [slot.achillesDir] : [])];
   const rootsFor = (project, readDirs, sessionId, own = []) => [project.repo, ...readDirs, pluginDir(), ...own, sessionId ? sessions.ownFiles({ cwd: project.repo, sessionId }) : null].filter(Boolean);
   const isDir = (d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } };
   const codeDirsOf = (project, stage) => { const pm = project.practices.preMerge; return stage?.purpose === 'pre-merge' && pm.where === 'local' ? pm.codeRepos : []; };
@@ -277,7 +278,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     slot.sessionId = sessionId;
     slot.reader = sessions.reader({ cwd: project.repo, sessionId, from }); slot.base = resumed ? slot.reader.spent() : 0;
     const lim = limitOf(project); slot.allow = lim > 0 ? slot.base + lim : 0;
-    try { sessions.setRoots(slot.sdir, rootsFor(project, slot.readDirs ?? [], sessionId, slot.plugins)); } catch { /* the guard keeps the list it has */ }
+    try { sessions.setRoots(slot.sdir, rootsFor(project, slot.readDirs ?? [], sessionId, ownDirs(slot))); } catch { /* the guard keeps the list it has */ }
     if (!slot.talk) update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((x) => x.id === slot.runId); if (r) Object.assign(r, { sessionId, from, base: slot.base }); });
   }
   const limitOf = (project) => { const a = authFor() ?? {}; return project.agent.budgetUsd > 0 ? project.agent.budgetUsd : !a.claudePath && a.apiKey ? API_KEY_CAP_USD : 0; };
@@ -437,7 +438,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     const { pid, key } = slot; const outFile = slot.outFile; slot.outFile = null; slot.verdictLooks = 0;
     const project = projects.get(pid); const t0 = load(pid).tickets[key];
     if (!project || !t0 || live.get(pid)?.key === key || starting.get(pid) === key || ['running', 'needs-you', 'posting', 'queued'].includes(t0.state)) return;
-    update(pid, (st) => { const t = st.tickets[key]; const stage = stageOf(project, t.stage ?? 'main'); t.runs.push({ id: slot.runId, startedAt: slot.startedAt, stage: stage.id, target: runTarget(project, t, stage), job: slot.job, sessionId: slot.sessionId, sdir: slot.sdir, resumedFrom: slot.of, talk: true }); });
+    update(pid, (st) => { const t = st.tickets[key]; const stage = stageOf(project, t.stage ?? 'main'); t.runs.push({ id: slot.runId, startedAt: slot.startedAt, stage: stage.id, target: runTarget(project, t, stage), job: slot.job, sessionId: slot.sessionId, sdir: slot.sdir, resumedFrom: slot.of, talk: true, ...(({ achilles, achillesDir, plugins }) => ({ ...(achilles ? { achilles } : {}), ...(achillesDir ? { achillesDir } : {}), ...(plugins ? { plugins } : {}) }))(t.runs.find((r) => r.id === slot.of) ?? {}) }); });
     finishRun(pid, key, slot.runId, outFile, spentOf(slot), null);
   }
 
@@ -451,7 +452,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
         const r = t.runs?.at(-1);
         if (r?.job && r.sessionId && r.sdir && !live.has(p.id)) {
           try { fs.rmSync(eventsFile(p.id, r.id), { force: true }); } catch { /* read again below */ }
-          const slot = { pid: p.id, key: t.key, runId: r.id, job: r.job, sessionId: r.sessionId, sdir: r.sdir, outFile: path.join(runDir(p, r.id), 'verdict.json'), mask: maskFor(p.id, p), waiting: null, adopted: true, plugins: r.plugins ?? [], at: Date.parse(r.startedAt) || Date.now() };
+          const slot = { pid: p.id, key: t.key, runId: r.id, job: r.job, sessionId: r.sessionId, sdir: r.sdir, outFile: path.join(runDir(p, r.id), 'verdict.json'), mask: maskFor(p.id, p), waiting: null, adopted: true, plugins: r.plugins ?? [], achillesDir: r.achillesDir ?? null, at: Date.parse(r.startedAt) || Date.now() };
           slot.reader = sessions.reader({ cwd: p.repo, sessionId: r.sessionId, from: r.from ?? 0 }); slot.base = r.base ?? 0; slot.allow = null; // the limit is read at the first look (the sign-in mode is not known this early)
           live.set(p.id, slot); t.state = 'running'; delete t.waiting;
           continue;
@@ -747,9 +748,11 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     fs.mkdirSync(outDir, { recursive: true }); S.excludeLocally(project.repo); fs.mkdirSync(path.dirname(eventsFile(pid, runId)), { recursive: true });
     const outFile = path.join(outDir, 'verdict.json');
     const sdir = before?.sdir ?? sessionDir(pid, runId);
-    const slot = { pid, key, runId, job: null, sessionId: before?.sessionId ?? null, sdir, outFile, mask: maskFor(pid, project), waiting: null, base: 0, allow: 0, reader: null, at: Date.now(), plugins: before ? before.plugins ?? [] : x?.plugins?.map((p) => p.dir) ?? [] };
+    const slot = { pid, key, runId, job: null, sessionId: before?.sessionId ?? null, sdir, outFile, mask: maskFor(pid, project), waiting: null, base: 0, allow: 0, reader: null, at: Date.now(), plugins: before ? before.plugins ?? [] : x?.plugins?.map((p) => p.dir) ?? [], achillesDir: before ? before.achillesDir ?? null : x?.achilles?.dir ?? null };
+    // the Achilles a run used is on its record; a continued one goes on with the copy its session was started with
+    const achilles = before ? before.achilles : x?.achilles?.version ?? pluginVersion(); const which = { ...(achilles ? { achilles } : {}), ...(slot.achillesDir ? { achillesDir: slot.achillesDir } : {}) };
     live.set(pid, slot);
-    update(pid, (st) => { const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); t.state = 'running'; t.error = null; if (t.draft) keepDraft(t, 'a new run started'); t.draft = null; delete t.waiting; delete t.limit; delete t.asked; delete t.rerunAsked; delete t.notStarted; delete t.deferred; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), stage: stage.id, target: runTarget(project, t, stage), sdir, ...(x?.custom ? team.record(x) : {}), ...(before?.plugins ? { plugins: before.plugins } : {}), ...(before ? { resumedFrom: before.id, sessionId: before.sessionId } : {}) }); });
+    update(pid, (st) => { const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); t.state = 'running'; t.error = null; if (t.draft) keepDraft(t, 'a new run started'); t.draft = null; delete t.waiting; delete t.limit; delete t.asked; delete t.rerunAsked; delete t.notStarted; delete t.deferred; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), stage: stage.id, target: runTarget(project, t, stage), sdir, ...which, ...(x?.custom ? team.record(x) : {}), ...(before?.plugins ? { plugins: before.plugins } : {}), ...(before ? { resumedFrom: before.id, sessionId: before.sessionId } : {}) }); });
     const history = load(pid).tickets[key]?.history ?? [];
     const fail = (error) => {
       slot.done = true; if (live.get(pid) === slot) live.delete(pid);
@@ -782,7 +785,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       : fresh(x?.custom ? team.brief(x, { rulesFile, folder: outDir, size: fresh('').length }) : '');
     let started; let from = 0;
     try {
-      const prep = sessions.prepare({ dir: sdir, roots: rootsFor(project, readDirs, before?.sessionId ?? null, slot.plugins), autonomy: project.agent.autonomy, team: x?.custom ? team.guard(x, { pid, autonomy: project.agent.autonomy }) : null });
+      const prep = sessions.prepare({ dir: sdir, roots: rootsFor(project, readDirs, before?.sessionId ?? null, ownDirs(slot)), autonomy: project.agent.autonomy, team: x?.custom ? team.guard(x, { pid, autonomy: project.agent.autonomy }) : null });
       if (!prep.ok) return fail(prep.error);
       if (before) {
         if (!(await unlisted(before.job))) return fail('The session is still closing. Try again in a moment.');
@@ -790,7 +793,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
         started = await sessions.resume({ cwd: project.repo, sessionId: before.sessionId, prompt: slot.mask(prompt), auth: authFor(), dir: sdir, secrets: shellEnv(project) });
       } else {
         started = await sessions.start({ cwd: project.repo, dir: sdir, secrets: shellEnv(project), auth: authFor(),
-          args: S.testerArgs({ name: `${key} · ${stage.name}`, model: project.agent.model, autonomy: project.agent.autonomy, settingsFile: prep.settingsFile, pluginDir: pluginDir(), plugins: slot.plugins, isolated: !x?.ownSettings, addDirs: readDirs, prompt: slot.mask(prompt) }) }); // (masked: Jira's own words, a ticket's title, are in it, and a program's arguments are readable by every program of this user)
+          args: S.testerArgs({ name: `${key} · ${stage.name}`, model: project.agent.model, autonomy: project.agent.autonomy, settingsFile: prep.settingsFile, pluginDir: slot.achillesDir ?? pluginDir(), plugins: slot.plugins, isolated: !x?.ownSettings, addDirs: readDirs, prompt: slot.mask(prompt) }) }); // (masked: Jira's own words, a ticket's title, are in it, and a program's arguments are readable by every program of this user)
       }
     } catch (err) { return fail(String(err.message ?? err)); }
     { const m = /Added folder not trusted: (.+?)\. /.exec(started.error ?? ''); if (!started.ok && m) return noTrust([m[1]]); }

@@ -69,32 +69,63 @@ function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = 
     if (want !== have) return done(`Achilles ${meta.version} is out, but it needs a newer Test Lab. Using ${now.version}.`, { latest: meta.version, needsApp: true });
     const url = String(meta.dist?.tarball ?? ''); const integrity = String(meta.dist?.integrity ?? '');
     if (!url.startsWith(`${registry}/`) || !/^sha512-[A-Za-z0-9+/=]+$/.test(integrity)) return done(`Achilles ${meta.version} could not be verified; using ${now.version}.`, { latest: meta.version });
-    const dir = path.join(dataDir, meta.version); const tmp = `${dir}.${process.pid}.tmp`;
+    const dir = path.join(dataDir, meta.version);
     try {
-      const res = await fetchImpl(url, { signal: AbortSignal.timeout(60000) });
-      if (!res.ok) throw new Error(`download answered ${res.status}`);
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length > 60 * 1024 * 1024) throw new Error('the download is too large');
-      if (`sha512-${crypto.createHash('sha512').update(buf).digest('base64')}` !== integrity) throw new Error('the checksum does not match');
-      fs.rmSync(tmp, { recursive: true, force: true }); fs.mkdirSync(tmp, { recursive: true });
-      untar(buf, tmp);
-      const pkg = json(path.join(tmp, 'package.json'));
-      if (pkg?.name !== PACKAGE || pkg.version !== meta.version || !fs.existsSync(path.join(tmp, '.claude-plugin', 'plugin.json'))) throw new Error('the download is not an Achilles release');
-      // the new copy uses the libraries that came with the app
-      const libs = path.resolve(bundledDir, '..', '..');
-      try { fs.symlinkSync(libs, path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir'); } catch { /* it still loads; scripts needing a library fall back to the project's own */ }
-      fs.rmSync(dir, { recursive: true, force: true }); fs.renameSync(tmp, dir);
+      await install(meta, dir);
       fs.writeFileSync(stateFile, JSON.stringify({ version: meta.version, dir, at: new Date().toISOString(), integrity }));
       for (const n of fs.readdirSync(dataDir)) if (/^\d+\.\d+\.\d+$/.test(n) && n !== meta.version) fs.rmSync(path.join(dataDir, n), { recursive: true, force: true });
       return done(`Updated Achilles ${now.version} → ${meta.version}.`, { latest: meta.version, updated: true });
     } catch (err) {
-      fs.rmSync(tmp, { recursive: true, force: true });
       return done(`Achilles ${meta.version} could not be installed (${err.message}); using ${now.version}.`, { latest: meta.version });
     }
   }
 
+  // One release, downloaded, checked against the registry's checksum and put in `dir` as a whole or not at all
+  async function install(meta, dir) {
+    const tmp = `${dir}.${process.pid}.tmp`;
+    try {
+      const res = await fetchImpl(String(meta.dist.tarball), { signal: AbortSignal.timeout(60000) });
+      if (!res.ok) throw new Error(`download answered ${res.status}`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > 60 * 1024 * 1024) throw new Error('the download is too large');
+      if (`sha512-${crypto.createHash('sha512').update(buf).digest('base64')}` !== String(meta.dist.integrity)) throw new Error('the checksum does not match');
+      fs.rmSync(tmp, { recursive: true, force: true }); fs.mkdirSync(tmp, { recursive: true });
+      untar(buf, tmp);
+      if (!whole(tmp, meta.version)) throw new Error('the download is not an Achilles release');
+      withLibs(tmp);
+      fs.rmSync(dir, { recursive: true, force: true }); fs.renameSync(tmp, dir);
+    } catch (err) { fs.rmSync(tmp, { recursive: true, force: true }); throw err; }
+  }
+  const whole = (dir, version) => { const pkg = json(path.join(dir, 'package.json')); return pkg?.name === PACKAGE && pkg.version === version && fs.existsSync(path.join(dir, '.claude-plugin', 'plugin.json')); };
+  // the copy uses the libraries that came with the app
+  const withLibs = (dir) => { try { fs.symlinkSync(path.resolve(bundledDir, '..', '..'), path.join(dir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir'); } catch { /* it still loads; scripts needing a library fall back to the project's own */ } };
+
+  // The copy a project asked for: { version, dir } or { error }. A pinned version has a folder of its own, which an update
+  // never clears away; it is fetched once, the way an update is, and only when neither copy on this computer is it.
+  const fetching = new Map();
+  function choose({ follow = 'latest', version = '' } = {}) {
+    if (follow === 'bundled') return Promise.resolve({ version: bundled.version, dir: bundledDir });
+    if (follow !== 'pin') { const c = current(); return Promise.resolve({ version: c.version, dir: c.dir }); }
+    if (version === bundled.version) return Promise.resolve({ version, dir: bundledDir });
+    const dir = path.join(dataDir, 'pinned', version); if (whole(dir, version)) return Promise.resolve({ version, dir });
+    if (!fetching.has(version)) fetching.set(version, pin(version, dir).finally(() => fetching.delete(version)));
+    return fetching.get(version);
+  }
+  async function pin(version, dir) {
+    const not = (why) => ({ error: `Achilles ${version}, which this project always uses, ${why}` });
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    const c = current(); if (c.version === version) { const tmp = `${dir}.${process.pid}.tmp`; try { fs.rmSync(tmp, { recursive: true, force: true }); fs.cpSync(c.dir, tmp, { recursive: true, filter: (f) => path.basename(f) !== 'node_modules' }); withLibs(tmp); fs.rmSync(dir, { recursive: true, force: true }); fs.renameSync(tmp, dir); return { version, dir }; } catch { fs.rmSync(tmp, { recursive: true, force: true }); } }
+    let meta; try {
+      const res = await fetchImpl(`${registry}/${PACKAGE.replace('/', '%2f')}/${version}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10000) });
+      if (res.status === 404) return not('does not exist'); if (!res.ok) return not(`could not be fetched (the registry answered ${res.status})`); meta = await res.json();
+    } catch { return not('is not on this computer and could not be fetched (the registry could not be reached)'); }
+    if (meta?.name !== PACKAGE || meta.version !== version || !String(meta.dist?.tarball ?? '').startsWith(`${registry}/`) || !/^sha512-[A-Za-z0-9+/=]+$/.test(String(meta.dist?.integrity ?? ''))) return not('could not be verified');
+    const libs = (x) => JSON.stringify(Object.entries(x ?? {}).sort()); if (libs(meta.dependencies) !== libs(bundled.dependencies)) return not('was made for other libraries than this Test Lab carries, so it cannot be used');
+    try { await install(meta, dir); return { version, dir }; } catch (err) { return not(`could not be installed (${err.message})`); }
+  }
+
   fs.mkdirSync(dataDir, { recursive: true });
-  return { current, update, status: () => ({ ...current(), ...last, bundled: bundled.version }) };
+  return { current, update, choose, status: () => ({ ...current(), ...last, bundled: bundled.version }) };
 }
 
 module.exports = { createAchilles, untar, PACKAGE };
