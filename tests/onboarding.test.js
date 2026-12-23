@@ -72,6 +72,7 @@ const T = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-
     const B = open(path.join(T, 'data')); // (a fresh start reads the token that Jira no longer takes)
     try {
       await B.call['studio-poll'](p2); st = await B.call['studio-status'](p2); assert.equal(st.lastErrorKind, 'signin'); assert.match(st.lastError, /refused the sign-in/);
+      for (const as of ['empty', '400', 'header']) { jira.nobody.as = as; await B.call['studio-poll'](p2); st = await B.call['studio-status'](p2); assert.equal(st.lastErrorKind, 'signin', `Jira answers a refused token with "${as}": the project looks healthy`); } jira.nobody.as = null;
       await B.call['studio-on'](p2, true); const n0 = jira.denied.length; assert(n0 > 0); B.product.pipeline.trustGiven(); await wait(1500); assert.equal(jira.denied.length, n0, 'a refused check was asked again at once'); await B.call['studio-on'](p2, false);
     } finally { B.product.close(); }
     process.env.TEST_LAB_JIRA_BASE = 'http://127.0.0.1:9'; const C = open(path.join(T, 'data')); process.env.TEST_LAB_JIRA_BASE = jira.url;
@@ -97,6 +98,14 @@ const T = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-
     console.log('7 a project is removed with its data and secrets only; refused while a ticket runs; a check on its way writes nothing back');
   }
   A.product.close();
+  { // 7b also between the click on Run test and its session, while it is posted, and while its session is talked to
+    const D = path.join(T, 'busy'); fs.mkdirSync(D); process.env.TEST_LAB_CLAUDE_CONFIG = cfg; const E = open(D); const c = E.call;
+    assert((await c['studio-jira-connect']({ site: 'x.atlassian.net', email: 'qa@example.test', token: 'stub-token' })).ok); const s = await c['studio-save-project']({ project: base(repo) }); const q = s.project.id; await c['studio-poll'](q); assert((await c['studio-allow-runs'](q, null, [repo])).ok || !(await c['studio-status'](q)).trust);
+    const going = c['studio-run'](q, 'SHOP-101'); const mid = await c['studio-project-remove'](q); assert(!mid.ok && /SHOP-101 is running/.test(mid.error), `removed while a run starts: ${JSON.stringify(mid)}`); assert((await going).ok);
+    await until(async () => { kit.answer(E.product.pipeline, q); return (await c['studio-status'](q)).tickets.find((t) => t.key === 'SHOP-101').state === 'awaiting-approval'; }, 'a draft', 30000);
+    const d = (await c['studio-status'](q)).tickets.find((t) => t.key === 'SHOP-101').draft; const posting = E.product.pipeline.post(q, 'SHOP-101', d.sha); await new Promise(setImmediate); /* (it takes its turn first; a removal before that leaves nothing to post) */ const p = await c['studio-project-remove'](q); assert(!p.ok && /being posted/.test(p.error), `removed while it posts: ${JSON.stringify(p)}`); await posting; E.product.close();
+    console.log('7b a removal is refused while a run starts and while a result is posted');
+  }
   { // 6 an API key, no Claude Code: said before the first run when the copy inside Test Lab does not start; the OK is given without a terminal
     delete process.env.TEST_LAB_ENGINE; const broken = path.join(T, 'broken-claude'); fs.writeFileSync(broken, 'not a program'); const bin = process.env.TEST_LAB_CLAUDE_BIN;
     const D = path.join(T, 'key'); fs.mkdirSync(D); fs.writeFileSync(path.join(D, 'engine.json'), JSON.stringify({ mode: 'api-key' }));
