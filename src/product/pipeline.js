@@ -305,6 +305,10 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // the queries a poll asks with: when they change while Jira answers (a query saved in Settings), the answer is
   // stale and the poll asks again, so an old query's late answer never re-queues what the new one leaves
   const pollQueries = (project) => JSON.stringify(allStages(project).filter((x) => x.here).map((x) => stageJql(project, x)));
+  // project id -> before when auto pick-up does not ask Jira again: a check failed, or is on
+  // its way. A minute later, or when Jira said (its quotas start anew every hour, so never longer than that). The
+  // person's own check asks at once.
+  const notBefore = new Map(); const RETRY_MS = 60e3; const RETRY_MAX_MS = 60 * 60e3;
   async function poll(pid, again = 3) {
     const project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
@@ -316,11 +320,11 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       for (const stage of allStages(project).filter((x) => x.here)) {
         for (const i of await jira.search(stageJql(project, stage), 50)) if (!found.has(i.key)) found.set(i.key, { i, stage });
       }
-    } catch (err) { update(pid, (st) => { st.lastError = err.message; }); return { ok: false, error: err.message }; }
+    } catch (err) { notBefore.set(pid, Date.now() + Math.min(RETRY_MAX_MS, Math.max(RETRY_MS, err.retryAfterMs ?? 0))); update(pid, (st) => { st.lastError = err.message; }); return { ok: false, error: err.message }; }
     const current = projects.get(pid); if (!current) return { ok: false, error: 'No such project' };
     if (pollQueries(current) !== asked) return again > 0 ? poll(pid, again - 1) : { ok: false, error: 'The pickup query kept changing; not polled.' };
     update(pid, (st) => {
-      st.lastPoll = now(); st.lastError = null;
+      notBefore.delete(pid); st.lastPoll = now(); st.lastError = null;
       for (const { i, stage } of found.values()) {
         const t = st.tickets[i.key];
         if (!t) { st.tickets[i.key] = { key: i.key, summary: i.summary, status: i.status, type: i.type, assignee: i.assignee, stage: stage.id, stageName: stage.name, state: 'queued', queuedAt: now(), runs: [], history: [] }; continue; }
@@ -953,7 +957,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const st = load(p.id);
       const co = autoOf(p);
       if (co ? !co.on : !st.on) continue;
-      if (!st.lastPoll || Date.now() - Date.parse(st.lastPoll) >= p.workflow.pollMinutes * 60e3) { poll(p.id).then(() => tick()).catch(() => {}); continue; }
+      if (!st.lastPoll || Date.now() - Date.parse(st.lastPoll) >= p.workflow.pollMinutes * 60e3) { if (Date.now() >= (notBefore.get(p.id) ?? 0)) { notBefore.set(p.id, Date.now() + RETRY_MS); poll(p.id).then((r) => { if (r.ok) tick(); }).catch(() => {}); } continue; }
       if (co) continue; // the coordinator picks the tickets; the list is only kept fresh
       if (live.has(p.id) || starting.has(p.id)) continue;
       const queued = Object.values(st.tickets).filter((t) => t.state === 'queued').sort((a, b) => String(a.queuedAt).localeCompare(String(b.queuedAt)));
