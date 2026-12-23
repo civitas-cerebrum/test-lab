@@ -171,6 +171,9 @@ module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, tic
     const cutSaid = await until(`document.getElementById('con-paste')?.innerText`, 5000, 'the cut paste said').catch(() => '');
     log('p6 a paste cut by a quit →', cutSaid, '| put away:', !fs.existsSync(cutFile)); check(/A paste here was cut when Test Lab quit: the last 123,456 characters were not sent\. Paste it again if it is still needed\./.test(cutSaid) && !fs.existsSync(cutFile), `a paste cut by a quit is not said at the next opening: "${cutSaid}"`);
     // the console holds back the start of a secret like a session's terminal does: one that arrives in two writes is masked
+    // (written once the opening is over: it sends the size twice, and Windows' console draws the whole screen again after
+    // each; between the two halves that is a secret drawn out of order, the limit streamMask names, not this case)
+    await until('!!con.sent && !con.drew && con.nudges.length > 0 && Date.now() - con.nudges.at(-1).at > 2000', 15000, 'the console drawn at its size');
     { const cj = await js('chat.health.coordinator.job'); fs.writeFileSync(path.join(jobsDir, cj, 'say'), 'split:hunter2-fixture =====');
       await until(`(window.__craw.match(/split:/g) ?? []).length >= 2`, 8000, 'the two-part line in the console'); fs.rmSync(path.join(jobsDir, cj, 'say'), { force: true }); await wait(300);
       const raw = await js('window.__craw'); const plain = raw.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, ''); const lines = plain.match(/split:[^\r\n]*/g) ?? []; // (Windows' console puts its own codes in the line)
