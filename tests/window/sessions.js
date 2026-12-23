@@ -82,6 +82,8 @@ module.exports = (win, app) => {
         await until('chat.open', 12000, 'the panel open by default'); await wait(400);
         const foc = await focusIs();
         const lay = async (w) => { await size(w); return JSON.parse(await js(`JSON.stringify({ docked: document.body.classList.contains('docked'), chat: Math.round(document.getElementById('chat').getBoundingClientRect().left), page: Math.round(document.getElementById('studio').getBoundingClientRect().right), w: innerWidth })`)); };
+        // (the coordinator not listed at that moment: the panel comes at the next look, not never)
+        const again = await js(`(async () => { closeChat({ remember: false }); chat.byDefault = false; const real = openChat; openChat = async () => false; await panelByDefault(); openChat = real; const shut = chat.open; await panelByDefault(); return [shut, chat.open]; })()`); check(!again[0] && again[1], `the panel is not opened by default after a first try that failed: ${again}`); await wait(300);
         const l1480 = await lay(1480); await shot('sessions-panel-1480-board');
         log('a2 the panel by default:', JSON.stringify({ open: true, focus: foc, stored: await js(`localStorage.getItem('testlab.coordPanel')`) }), '| 1480:', JSON.stringify(l1480));
         await until('con.attached', 8000, 'the coordinator console'); const x = await rect('#chat [data-chat=close]');

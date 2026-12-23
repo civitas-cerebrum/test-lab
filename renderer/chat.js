@@ -272,7 +272,7 @@ async function panelByDefault() {
   if (!docks()) return; // a narrow window: it would lie over the page, so it waits until it is asked for (or the window is wider)
   chat.byDefault = true;
   let was = null; try { was = localStorage.getItem(PANEL_KEY); } catch { /* storage off */ }
-  if (was !== 'closed' && !chat.open) openChat({ quiet: true });
+  if (was !== 'closed' && !chat.open && !(await openChat({ quiet: true }))) chat.byDefault = false; // (the coordinator was not listed for a moment: tried again at the next look)
 }
 // an overlaid panel makes room when the person goes to a ticket or a session (it is not remembered as closed)
 function panelGivesWay() { if (chat.open && !docks()) closeChat({ remember: false }); }
