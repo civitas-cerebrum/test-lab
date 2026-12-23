@@ -411,7 +411,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       bugs.forEach((b, i) => { const why = (bugs.findIndex((y) => sameTitle(y.title, b.title)) < i ? 'Another bug of this draft has the same title.' : null) ?? claimed(i) ?? doubt(b) ?? (i >= ALONE_MAX ? `The run lists more than ${ALONE_MAX} bugs; this one is past what is filed from one draft without a look.` : null); const x = defects[i]; if (why) { if (!x) b.hold = why; else x.hold ??= why; } });
       const unsure = defects.length ? [] : bugs.filter((b) => b.hold).map((b) => `it reports "${b.title}". ${b.hold.replace(/\.$/, '')}`);
       if (v.verdict === 'fail' && !bugs.length && stage.purpose !== 'confirm') unsure.push('it reports a failure, but the run lists no bug');
-      t.draft.doubts = { comment: [...unsure, textDoubt(text, attachments, refused)].filter(Boolean).map((x) => hideSecrets(x, known)), pr: [...unsure, textDoubt(prDraft?.text, attachments, refused)].filter(Boolean).map((x) => hideSecrets(x, known)) };
+      t.draft.doubts = { comment: [...unsure, textDoubt(text, attachments, refused)].filter(Boolean).map((x) => hideSecrets(x, known)), pr: [...unsure, textDoubt(prDraft?.text, attachments, refused), prDraft && LOCAL_PATH.test(prDraft.text) ? 'it has a local file path, which nobody else can open' : null, prDraft && !pr.comments.disclose && TOOL.test(prDraft.text) ? 'it mentions a tool or AI; the team did not ask for that' : null].filter(Boolean).map((x) => hideSecrets(x, known)) };
       markSecrets(project, t.draft, known); t.draft.sha = draftSha(t.draft);
       t.state = 'awaiting-approval'; t.error = null;
     });
@@ -460,15 +460,16 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const env = {};
     for (const x of project.properties ?? []) { const v = x.secret ? vault.get(`prop:${project.id}:${x.name}`) : x.value; if (v) env[x.name] = v; }
     for (const a of project.accounts) { env[`${a.env}_USERNAME`] = a.username; const pw = vault.get(`account:${project.id}:${a.env}`); if (pw) env[`${a.env}_PASSWORD`] = pw; }
+    const mask = masker(secretsOf(project)); const keep = (v) => keepFirst(pid, runId, maskDeep(mask, v)); // the copy is without the project's secrets
     const slot = { key, runId, handle: null, requests: new Map(), nudged: false, cost: 0, first: null };
     // continued after it had given its verdict (Test Lab closed in between): that verdict stands. A follow-up is the
     // person's own new question, and gets a verdict of its own.
-    if (before && !note && before.verdict == null) { const asked = readVerdict(firstFile(pid, before.id)); slot.first = asked ?? readVerdict(path.join(dir, pid, 'out', before.id, 'verdict.json')); slot.askedIds = false; if (slot.first) keepFirst(pid, runId, slot.first); }
-    live.set(pid, slot);
-    update(pid, (st) => { const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); keepEarly(t); t.state = 'running'; t.error = null; t.draft = null; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), stage: stage.id, target: runTarget(project, t, stage), ...(before ? { resumedFrom: before.id } : {}) }); });
+    if (before && !note && before.verdict == null) { const asked = readVerdict(firstFile(pid, before.id)); slot.first = asked ?? readVerdict(path.join(dir, pid, 'out', before.id, 'verdict.json')); slot.askedIds = false; if (slot.first) keep(slot.first); }
+    live.set(pid, slot); let posting = false; // its draft is going out right now (it may have been approved while Jira was read): a run would replace it
+    update(pid, (st) => { if (st.tickets[key]?.state === 'posting') { posting = true; return; } const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); keepEarly(t); t.state = 'running'; t.error = null; t.draft = null; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), stage: stage.id, target: runTarget(project, t, stage), ...(before ? { resumedFrom: before.id } : {}) }); });
+    if (posting) { live.delete(pid); fs.rmSync(outDir, { recursive: true, force: true }); return { ok: false, error: `${key} is being posted right now. Start it again when that is done.` }; }
     const history = load(pid).tickets[key]?.history ?? [];
     const log = fs.createWriteStream(eventsFile(pid, runId), { flags: 'a' });
-    const mask = masker(secretsOf(project));
     const onEvent = (raw) => {
       const ev = maskDeep(mask, raw);
       log.write(`${JSON.stringify(ev)}\n`);
@@ -493,7 +494,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         // the answer (finishRun)
         const v = readVerdict(outFile); const bare = (Array.isArray(v?.bugs) ? v.bugs : []).filter((b) => b?.title && !defectNo(b.id)).map((b) => `"${clip(b.title, 200)}"`);
         if (!bare.length) return { finish: true };
-        slot.askedIds = true; if (!slot.first) { slot.first = v; keepFirst(pid, runId, v); }
+        slot.askedIds = true; if (!slot.first) { slot.first = v; keep(v); }
         return { say: `The verdict file lists ${bare.length === 1 ? 'a bug' : 'bugs'} without the defect id: ${bare.join(', ')}. For each one, look up the id its independent confirmation is recorded under in .achilles/defect-confirmations/${key}/ and write the verdict file at ${outFile} again with those ids added and nothing else changed: the verdict, the bugs and every text stay as they are, and any other change is not used. If a bug has no recorded confirmation, leave the id out and it waits for the person: never make one up, and record nothing yourself. Then end with the VERDICT line.` };
       }
       if (!turn.ok) return { finish: true };
