@@ -10,7 +10,7 @@ module.exports = function startJira() {
   add(108, 'Discount rounding is off', 'In Progress', 'Rework', 'u2'); add(109, 'Saved card not shown', 'Done', 'Rework', 'u4'); add(110, 'Cart icon misaligned', 'To Do', 'Bug', 'u2');
   const writes = []; const seen = []; const jqls = []; const extraFields = []; // jqls: every query asked; extraFields: more of /field, when a check wants them
   // refusals on demand: the next n attachment uploads or moves fail (product checks set them; window checks GET /__fail)
-  const fails = { attach: 0, transition: 0, comment: 0 };
+  const fails = { attach: 0, transition: 0, comment: 0, myself: 0 };
   const srv = http.createServer((req, res) => {
     let body = ''; req.on('data', (d) => { body += d; }); req.on('end', () => {
       const u = new URL(req.url, 'http://x'); const p = u.pathname; seen.push(`${req.method} ${p}`);
@@ -22,6 +22,7 @@ module.exports = function startJira() {
       const gh = p.match(/^\/repos\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)\/comments$/);
       if (gh && req.method === 'POST') { if (req.headers.authorization !== 'Bearer gh-stub-token') return send(401, {}); writes.push({ kind: 'pr-comment', pr: `${gh[1]}/${gh[2]}#${gh[3]}`, body: JSON.parse(body).body }); return send(201, { html_url: `https://github.com/${gh[1]}/${gh[2]}/pull/${gh[3]}#c1` }); }
       if (req.headers.authorization !== `Basic ${Buffer.from('qa@example.test:stub-token').toString('base64')}`) return send(401, {});
+      if (p === '/rest/api/3/myself' && fails.myself > 0) { fails.myself -= 1; return send(503, { errorMessages: ['Jira is busy. Try again later.'] }); }
       if (p === '/rest/api/3/myself') return send(200, { accountId: 'u1', displayName: 'Tess Tester', emailAddress: 'qa@example.test' });
       if (p === '/rest/api/3/project/search') {
         // a big site: 150 projects, served in Jira's pages of at most 100; SHOP sorts last by name

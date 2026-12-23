@@ -629,8 +629,8 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     })().catch(() => null).finally(() => { gating.delete(id); onChange(pid); });
     gating.set(id, go); return go;
   }
-  // "Sign off only tickets where I am the …": null when this person may move the passed ticket, else why not. `ask` false:
-  // Jira did not say who it is, which is no answer.
+  // "Sign off only tickets where I am the …": null when this person may move the passed ticket, else why not. `unsure`:
+  // Jira did not say who it is; the draft keeps its move then, and the move itself is refused until Jira answers.
   async function signoff(project, key, stage, to) {
     const field = customOf(project)?.signoff.onlyWhenIAm; if (!field || to !== stage.onPass) return null;
     const jira = jiraFor(project); let me; let who; try { [me, who] = await Promise.all([jira.myself(), jira.issueUsers(key, field)]); } catch (err) { return { unsure: true, why: `Jira did not say who may sign off ${key} (${err.message})` }; }
@@ -643,7 +643,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   const looksFirst = (project) => isGated(project) || !!(team && customOf(project)?.signoff.onlyWhenIAm);
   async function lookFirst(pid, key, runId) {
     const project = projects.get(pid); const t = load(pid).tickets[key]; const stage = stageOf(project, t.draft.stage ?? t.stage ?? 'main'); const no = t.draft.move ? await signoff(project, key, stage, t.draft.move) : null;
-    if (no) update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft?.runId === runId && x.draft.move) bar(x.draft, no.why); });
+    if (no && !no.unsure) update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft?.runId === runId && x.draft.move) bar(x.draft, no.why); });
     return isGated(project) ? gateDraft(pid, key) : { ok: true, gate: {} };
   }
   // The proof the team asks for before a passed ticket moves: null when it may, else the refused write
