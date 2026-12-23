@@ -95,6 +95,12 @@ const sessionTerms = new Map(); // key -> { pty, job }
 // written in one piece is dropped by the pty.
 function dropPty(t) { if (!t) return; t.queue = ''; clearTimeout(t.pump); for (const s of t.subs ?? []) { try { s.dispose(); } catch { /* gone */ } } t.subs = []; try { t.pty.kill(); } catch { /* gone */ } }
 const PASTE_PIECE = 2048; const PASTE_MAX = 4e6;
+// A Windows console takes everything written to it at once, but hands it to the program key by key, some ten thousand
+// characters a second; what it has not handed over yet is lost when the terminal is let go. So there a paste is written
+// no faster than it arrives (what is still queued here is then what is really still to go), and the terminal is kept
+// for a while after the last piece, longer after a longer paste.
+const SLOW_PTY = process.platform === 'win32'; const PASTE_GAP_MS = SLOW_PTY ? 250 : 4;
+const settleMs = (t) => (SLOW_PTY ? 3000 + Math.round((t.sent ?? 0) / 8) : 1500);
 // Nothing typed or pasted is dropped without a word. A paste that comes while one is still being written is queued
 // behind it. One that would take the queue over PASTE_MAX characters is not written at all, and `say` tells the
 // window so (the line above the terminal). Leaving the terminal mid-paste does not cut it: see letGo.
@@ -107,12 +113,13 @@ function feedPty(t, data, say = () => {}) {
   if (waiting + data.length > PASTE_MAX) { say(`Not pasted: ${count(data.length)} characters${waiting ? `, with ${count(waiting)} still being written,` : ''} is over what the terminal takes at once (${count(PASTE_MAX)} characters). Nothing of it was sent. Paste it in parts, or give the session a file to read.`); return false; }
   if (waiting && data.length > 1) say(`A paste is still being written (${count(waiting)} characters to go). This one, ${count(data.length)} characters, follows it.`);
   else if (data.length > 1) say(''); // a paste that goes through takes the line about an earlier one away
-  t.queue = (t.queue ?? '') + data;
+  if (!waiting) t.sent = 0;
+  t.queue = (t.queue ?? '') + data; t.sent += data.length;
   const pump = () => {
     t.pump = null; if (!t.queue) return t.drained?.();
     const piece = t.queue.slice(0, PASTE_PIECE); t.queue = t.queue.slice(PASTE_PIECE);
     try { t.pty.write(piece); } catch { const lost = t.queue.length + piece.length; t.queue = ''; say(`The terminal closed while a paste was being written: the last ${count(lost)} characters were not sent.`); return t.drained?.(); }
-    if (t.queue) t.pump = setTimeout(pump, 4); else t.drained?.();
+    if (t.queue) t.pump = setTimeout(pump, PASTE_GAP_MS); else t.drained?.();
   };
   if (!t.pump) pump();
   return true;
@@ -125,7 +132,7 @@ function letGo(t, say = () => {}) {
   say(`A paste was still being written when you left: the last ${count(t.queue.length)} characters are being sent in the background. Nothing is cut.`);
   for (const s of t.subs ?? []) { try { s.dispose(); } catch { /* gone */ } } t.subs = [];
   // (the terminal is let go a moment after the last piece: `claude attach` still has to hand it to the session)
-  leaving.add(t); t.drained = () => { t.drained = null; setTimeout(() => { leaving.delete(t); dropPty(t); }, 1500); };
+  leaving.add(t); t.drained = () => { t.drained = null; setTimeout(() => { leaving.delete(t); dropPty(t); }, settleMs(t)); };
   try { t.subs.push(t.pty.onExit(() => { leaving.delete(t); t.queue = ''; clearTimeout(t.pump); })); } catch { /* gone */ }
 }
 const leaving = new Set(); // terminals that finish a paste in the background; closed with the app
