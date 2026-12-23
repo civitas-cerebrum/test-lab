@@ -203,7 +203,8 @@ const realish = (p) => { let at = path.resolve(p); const rest = []; for (;;) { c
 // What a write done without approval says about itself, on the ticket's record.
 const ALONE = { defects: 'filed without approval: bug permission is on', comment: 'posted without approval: comment permission is on', move: 'moved without approval: move permission is on', pr: 'posted without approval: pull-request permission is on', evidence: 'attached without approval: comment permission is on', bugEvidence: 'attached without approval: bug permission is on' };
 const MAYBE = 'It may have arrived all the same: look there before it is sent again.';
-const saidError = (err) => (err.unsure ? `${err.message}. ${MAYBE}` : err.message);
+const PR_MAYBE = 'It may have arrived, so it is not sent again: look at the pull request.'; // nothing looks it up on GitHub
+const saidError = (err, maybe = MAYBE) => (err.unsure ? `${err.message}. ${maybe}` : err.message);
 const partsLeft = (d) => !!(d.text != null || d.defects?.length || d.attachments?.length || d.move || d.pr);
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 // Why a part that Test Lab may send on its own still waits, in words for the approval box.
@@ -476,10 +477,10 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       if (ev.kind === 'request-closed') { slot.requests.delete(ev.id); if (!slot.requests.size) update(pid, (st) => { if (st.tickets[key]?.state === 'needs-you') st.tickets[key].state = 'running'; }); }
       onChange(pid, { runId, event: ev });
     };
-    // a run has ended by itself when its last turn went well and nothing more was asked of it; the engine's own "ok" does
-    // not say so (it is given after a turn that hit a limit too)
+    // a run has ended by itself when a turn went well with the verdict written; the engine's own "ok" does not say so (it is
+    // given after a turn that hit a limit too)
     const onTurnEnd = async (turn) => {
-      const next = await afterTurn(turn); slot.ended = !!(turn.ok && next?.finish);
+      const next = await afterTurn(turn); slot.ended = !!turn.ok && fs.existsSync(outFile);
       if (!turn.ok) slot.broke = /budget/.test(turn.subtype) ? 'it reached its spending limit' : /max_turns/.test(turn.subtype) ? 'it reached its limit of steps' : 'it broke off with an error';
       return next;
     };
@@ -548,7 +549,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   const filedBefore = (t, title) => (t.filedBugs ?? []).find((b) => sameTitle(b.title, title)) ?? (t.posted?.writes ?? []).find((w) => w.kind === 'defect' && w.ok && sameTitle(w.title, title)) ?? (t.history ?? []).flatMap((h) => h.bugs ?? []).find((b) => b.key && sameTitle(b.title, title)) ?? null;
   const filedUnder = (t, n) => [...(t.filedBugs ?? []), ...(t.posted?.writes ?? []).filter((w) => w.kind === 'defect' && w.ok)].find((b) => b.key && n && defectNo(b.defect) === n) ?? null;
   const remember = (x, writes) => { for (const w of writes) if (w.kind === 'defect' && w.ok && !(x.filedBugs ?? []).some((b) => b.key === w.key)) (x.filedBugs ??= []).push({ title: w.title, key: w.key, ...(w.defect ? { defect: w.defect } : {}) }); };
-  const earlyWrites = (d) => [...(d?.filed ?? []).flatMap((f) => f.writes ?? []), ...(d?.done ?? [])];
+  const earlyWrites = (d) => [...(d?.filed ?? []).flatMap((f) => f.writes ?? []), ...(d?.done ?? []), ...(d?.lost ?? [])]; // lost: a pull-request comment that may have arrived
 
   // The parts that went out leave the draft (it holds only what still waits) and are listed on it as done: bugs in
   // "filed", the rest in "done", with their content in "kept" for the record.
@@ -580,7 +581,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     else if (w.kind === 'comment') d.tried.comment = { at, text: w.was ?? w.text ?? d.text };
     else if (w.kind === 'attachment' && !w.key) (d.tried.files ??= {})[w.path] = at;
     else if (w.kind === 'move') d.tried.move = at;
-    else if (w.kind === 'pr-comment' && d.pr) { (d.kept ??= {}).pr = d.pr; d.pr = null; d.notes = [...(d.notes ?? []), `The comment on ${d.kept.pr.url} may have arrived although no answer came. It is not sent again; look at the pull request.`]; }
+    else if (w.kind === 'pr-comment' && d.pr) { (d.kept ??= {}).pr = d.pr; d.pr = null; d.notes = [...(d.notes ?? []), `The comment on ${d.kept.pr.url} may have arrived although no answer came. It is not sent again; look at the pull request.`]; (d.lost ??= []).push({ kind: 'pr-comment', ok: false, url: d.kept.pr.url, retry: false, unsure: true, error: w.error ?? `Test Lab was closed before GitHub had answered. ${PR_MAYBE}` }); }
   }
   const allGone = (d) => !partsLeft(d) && !(d.dropped ?? []).some((y) => y.unsure);
   // posting that stopped half-way (Test Lab closed, or an error nobody expected)
@@ -601,7 +602,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       if (d.text != null) maybeSent(d, { kind: 'comment', at }); for (const a of d.attachments ?? []) maybeSent(d, { kind: 'attachment', path: a.path, at }); if (d.move) maybeSent(d, { kind: 'move', at }); if (d.pr) maybeSent(d, { kind: 'pr-comment', at });
     }
     d.sha = draftSha(d);
-    if (allGone(d)) { closeDraft(x, { state: 'posted', sha: s?.sha ?? d.sha, note: null }); return; }
+    if (allGone(d)) { const note = failNote(earlyWrites(d)); closeDraft(x, { state: 'posted', sha: s?.sha ?? d.sha, note }); return note; } // what did not arrive for sure is told
     x.state = 'awaiting-approval';
     x.error = `${why} What had gone out is listed as done; the rest waits for you${s?.doing || !s ? ', and what may have arrived is checked or set aside' : ''}.`;
   }
@@ -679,7 +680,9 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const project = projects.get(pid); const t = load(pid).tickets[key];
     if (!project || !t?.posted) return { ok: false, error: 'Nothing was posted for this ticket' };
     if (!['posted', 'rejected'].includes(t.state)) return { ok: false, error: 'Retry once the rest of the draft is posted or closed' };
-    const failed = (t.posted.writes ?? []).map((w, i) => [w, i]).filter(([w]) => !w.ok && w.retry);
+    // a pull-request comment that may have arrived is never sent again
+    const failed = (t.posted.writes ?? []).map((w, i) => [w, i]).filter(([w]) => !w.ok && w.retry && !(w.kind === 'pr-comment' && w.unsure));
+    if (!failed.length && (t.posted.writes ?? []).some((w) => !w.ok && w.kind === 'pr-comment' && w.unsure)) return { ok: false, error: `Nothing to retry. The pull-request comment: ${PR_MAYBE}` };
     if (!failed.length) return { ok: false, error: 'Nothing to retry: every write went through' };
     const slot = `${pid}:${key}`; if (retrying.has(slot)) return { ok: false, error: 'A retry is already sending' };
     retrying.add(slot);
@@ -691,7 +694,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       let sent = 0;
       // each write is marked on disk before it goes ("unsure") and settled after, so a retry cut off half-way is looked up
       // in Jira the next time instead of sent again
-      const put = (i, w) => update(pid, (st) => { const x = st.tickets[key]; if (x?.posted?.writes?.[i]?.kind === w.kind) x.posted.writes[i] = w; });
+      const put = (i, w) => update(pid, (st) => { const x = st.tickets[key]; if (x?.posted?.writes?.[i]?.kind === w.kind) { x.posted.writes[i] = w; x.error = failNote(x.posted.writes); } });
       for (const [w, i] of failed) {
         const gh = w.kind === 'pr-comment' ? githubFor() : null;
         if (w.kind === 'comment' ? !w.text : w.kind === 'attachment' ? !w.path : w.kind === 'move' ? ![stage.onPass, stage.onFail].includes(w.to) || pr.moves.never.includes(w.to) : w.kind === 'pr-comment' ? !gh || !d.pr?.text : w.kind === 'link' ? !w.type || !w.key : true) continue;
@@ -705,9 +708,9 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
             else if (w.kind === 'attachment') { go(); await attachChecked(jira, project, on, w.path); out = good(); }
             else if (w.kind === 'link') { go(); await jira.link(w.type, w.key, key); out = good(); }
             else if (w.kind === 'move') { const tr = (await jira.transitions(key)).find((x) => x.to === w.to); if (tr) { go(); await jira.transition(key, tr.id); out = good(); } else out = { ...clean, error: `Jira offers no move to "${w.to}" from where the ticket is` }; }
-            else { go(); const c = await gh.comment(d.pr.url, d.pr.text); out = good({ url: c.url }); }
+            else { put(i, { ...clean, retry: false, unsure: true, tried: now(), error: `Test Lab was closed before GitHub had answered. ${PR_MAYBE}` }); const c = await gh.comment(d.pr.url, d.pr.text); out = good({ url: c.url }); }
           }
-        } catch (err) { out = { ...clean, error: saidError(err), ...(err.unsure ? (w.kind === 'pr-comment' ? { retry: false } : { unsure: true, tried: err.tried ?? now(), ...(err.tried && before ? { was: before } : {}) }) : {}) }; }
+        } catch (err) { out = { ...clean, error: saidError(err, w.kind === 'pr-comment' ? PR_MAYBE : MAYBE), ...(err.unsure ? (w.kind === 'pr-comment' ? { retry: false, unsure: true } : { unsure: true, tried: err.tried ?? now(), ...(err.tried && before ? { was: before } : {}) }) : {}) }; }
         put(i, out);
       }
       update(pid, (st) => { const x = st.tickets[key]; if (!x?.posted) return; const m = x.posted.writes.find((w) => w.kind === 'move' && w.ok); if (sent && m) { x.posted.movedTo = m.to; x.status = m.to; } x.error = failNote(x.posted.writes); });
@@ -841,7 +844,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     if (d.pr && goes('pr')) {
       const gh = githubFor();
       if (!gh) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: false, error: 'No GitHub token is saved' });
-      else { doing({ kind: 'pr-comment' }); try { const c = await gh.comment(d.pr.url, d.pr.text); writes.push({ kind: 'pr-comment', ok: true, url: c.url, ...mark('pr') }); } catch (err) { writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: !err.unsure, ...(err.unsure ? { unsure: true } : {}), error: saidError(err) }); } }
+      else { doing({ kind: 'pr-comment' }); try { const c = await gh.comment(d.pr.url, d.pr.text); writes.push({ kind: 'pr-comment', ok: true, url: c.url, ...mark('pr') }); } catch (err) { writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: !err.unsure, ...(err.unsure ? { unsure: true } : {}), error: saidError(err, PR_MAYBE) }); } }
     }
     const note = failNote(writes);
     update(pid, (st) => {
@@ -892,8 +895,9 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // Posting that was cut off: what had gone out is recorded as sent, the write under way may have arrived, and all the
   // rest waits for the person. Nothing is sent from here, whatever the permissions say.
   for (const p of projects.all().projects) {
-    const cut = [];
-    if (Object.values(load(p.id).tickets).some((t) => t.state === 'posting')) update(p.id, (st) => { for (const t of Object.values(st.tickets)) if (t.state === 'posting') { cutOff(t, 'Test Lab was closed while it was posting.'); if (t.state === 'awaiting-approval') cut.push(t); } });
+    const cut = []; const lost = [];
+    if (Object.values(load(p.id).tickets).some((t) => t.state === 'posting')) update(p.id, (st) => { for (const t of Object.values(st.tickets)) if (t.state === 'posting') { const note = cutOff(t, 'Test Lab was closed while it was posting.'); if (note) lost.push([t, note]); else if (t.state === 'awaiting-approval') cut.push(t); } });
+    for (const [t, note] of lost) notify({ kind: 'post-failed', id: `${p.id}:${t.key}:${t.draft?.sha ?? t.runs?.at(-1)?.id}:cut`, target: { screen: 'ticket', pid: p.id, key: t.key }, title: `${t.key}: posting was cut off, please check`, body: note });
     for (const t of cut) notify({ kind: 'approval', id: `${p.id}:${t.key}:${t.draft.sha}:cut`, target: { screen: 'ticket', pid: p.id, key: t.key }, title: `${t.key}: posting was cut off, the rest waits for you`, body: t.error });
   }
 
