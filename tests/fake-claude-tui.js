@@ -50,8 +50,8 @@ const transcriptOf = (st) => path.join(home, '.claude', 'projects', realCwd(st.c
 let seq = 0;
 function say(st, type, content, more = {}) {
   const f = transcriptOf(st); fs.mkdirSync(path.dirname(f), { recursive: true });
-  const message = type === 'assistant' ? { id: `msg_${st.sessionId.slice(0, 6)}_${Date.now()}_${seq += 1}`, role: 'assistant', model: st.tester.model, content, usage: more.usage ?? { input_tokens: 1200, output_tokens: 300, cache_creation_input_tokens: 0, cache_read_input_tokens: 4000 } } : { role: 'user', content };
-  fs.appendFileSync(f, `${JSON.stringify({ type, timestamp: new Date().toISOString(), sessionId: st.sessionId, message, ...(more.origin ? { origin: more.origin } : {}) })}\n`);
+  const message = type === 'assistant' ? { id: `msg_${st.sessionId.slice(0, 6)}_${Date.now()}_${seq += 1}`, role: 'assistant', model: st.tester.model, content, stop_reason: more.stop ?? (content.some((c) => c.type === 'tool_use') ? 'tool_use' : 'end_turn'), usage: more.usage ?? { input_tokens: 1200, output_tokens: 300, cache_creation_input_tokens: 0, cache_read_input_tokens: 4000 } } : { role: 'user', content };
+  fs.appendFileSync(f, `${JSON.stringify({ type, timestamp: new Date().toISOString(), sessionId: st.sessionId, message, ...(more.origin ? { origin: more.origin } : {}), ...(more.apiError ? { isApiErrorMessage: true } : {}) })}\n`);
 }
 const text = (t) => [{ type: 'text', text: t }];
 // The settings file's hooks, run as Claude Code runs them: through a shell, the call on stdin, without Test Lab's environment
@@ -105,6 +105,8 @@ function resumeTester(id, st, prompt) {
 function shellEnv(st) { let t = ''; try { t = fs.readFileSync(st.tester.envFile, 'utf8'); } catch { /* none */ } return Object.fromEntries([...t.matchAll(/^export ([A-Za-z_][A-Za-z0-9_]*)='((?:[^']|'\\'')*)'$/gm)].map((m) => [m[1], m[2].replace(/'\\''/g, "'")])); }
 function writeVerdict(st, note = '') {
   const t = st.tester; const p = t.prompt; if (!t.out) return;
+  // asked for the defect ids its verdict left out: it has none, so the file stays as it is
+  if (/without the defect id/.test(p)) { say(st, 'assistant', text('No confirmation is recorded for them, so no id is added.\n\nVERDICT: as before')); return; }
   const key = p.match(/\b[A-Z][A-Z0-9]+-\d+\b/)?.[0] ?? 'TICKET-1';
   const fail = /\[fake:fail\]/.test(p); const leak = /\[fake:leak\]/.test(p); const env = shellEnv(st);
   fs.mkdirSync(path.dirname(t.out), { recursive: true });
@@ -114,9 +116,15 @@ function writeVerdict(st, note = '') {
     comment: (leak ? `Logged in with ${Object.values(env).join(' / ')}. ` : '') + (/\[fake:path\]/.test(p) ? 'Evidence in /Users/someone/run/step-1.png. ' : '') + (fail ? '**Fails on staging.**\n\n- Applying a code twice doubles the discount.\n- Expected one application per order.' : '**Works on staging.**\n\n- Checked the happy path and two refusals.\n- No regressions in the cart.'),
     bugs: fail ? [{ title: 'Discount code applies twice', severity: 'high', body: 'Steps: apply SAVE10, then apply it again.\nExpected: one discount.\nActual: two.' }, { title: 'Total not rounded', severity: 'low', body: 'Steps: add three items at 0.333.\nExpected: 1.00.\nActual: 0.999.' }] : [],
     attachments: [shot, '/etc/hosts'], prComment: `Checked on the branch: ${fail ? 'fails' : 'works'}.` };
+  // [fake:confirmed]: each bug has its defect id and the reproducer's record of it, as Achilles leaves them in the project
+  if (/\[fake:confirmed\]/.test(p)) {
+    const at = path.join(st.cwd, '.achilles', 'defect-confirmations', key); fs.mkdirSync(at, { recursive: true });
+    body.bugs.forEach((b, i) => { b.id = `D${i + 1}`; fs.writeFileSync(path.join(at, `${key}-${b.id}.json`), JSON.stringify({ ticket: key, 'defect-id': `${key}-${b.id}`, verdict: 'bug', actual: b.title, evidence: [shot], recordedAt: new Date().toISOString() })); });
+  }
   fs.writeFileSync(t.out, JSON.stringify(body));
-  say(st, 'assistant', text(`Achilles hand-back: ${fail ? 'DONE_WITH_CONCERNS' : 'DONE'}\n\nVERDICT: ${fail ? 'fail' : 'pass'}`));
-  void key;
+  // how its last turn ends: well, on an error of the API, on the person's Esc, or with nothing said at all
+  const said = text(`Achilles hand-back: ${fail ? 'DONE_WITH_CONCERNS' : 'DONE'}\n\nVERDICT: ${fail ? 'fail' : 'pass'}`);
+  if (/\[fake:broke\]/.test(p)) say(st, 'assistant', text('API Error: 529 overloaded'), { apiError: true, stop: 'stop_sequence' }); else if (/\[fake:esc\]/.test(p)) say(st, 'user', text('[Request interrupted by user]')); else if (/\[fake:mute\]/.test(p)) say(st, 'assistant', said, { stop: 'tool_use' }); else say(st, 'assistant', said);
 }
 // The script moves one step each time the session is looked at, never faster than STEP_MS a step.
 function advance(id) {

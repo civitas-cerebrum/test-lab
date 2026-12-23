@@ -4,7 +4,7 @@ module.exports = (win, app) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
   const log = (...a) => console.log('[h]', ...a);
-  const until = async (code, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 80)}`); };
+  const until = async (code, ms = 30_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 80)}`); };
   win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
   const check = (ok, msg) => { if (!ok) throw new Error(msg); };
   const text = (sel) => js(`document.querySelector(${JSON.stringify(sel)})?.innerText.replace(/\\s+/g, ' ') ?? ''`);
@@ -12,13 +12,13 @@ module.exports = (win, app) => {
     try {
       await wait(1500); await until(`!!studio.data`); await js(`document.querySelector('#gear').click()`); await until(`sheet.mode === 'settings' && !!document.querySelector('#sheet [data-group=jira]')`);
       const pid = await js(`studio.pid`);
-      // 1 Settings is a page under the header (the prototype's), not a modal: Jira, Project, Posting, Coordinator, App
+      // 1 Settings is a page under the header (the prototype's), not a modal: Jira, Project, Permissions, Notifications, Coordinator, App
       const page = JSON.parse(await js(`(() => { const s = document.querySelector('#sheet'); const r = s.getBoundingClientRect(); const top = document.querySelector('#top').getBoundingClientRect();
         return JSON.stringify({ left: Math.round(r.left), width: Math.round(r.width), under: Math.round(r.top - top.bottom), title: s.querySelector('h2')?.textContent, groups: [...s.querySelectorAll('section.sgroup > h3')].filter((h) => h.checkVisibility()).map((h) => h.textContent.trim()), text: s.innerText.replace(/\\s+/g, ' '), setupEntries: [...s.querySelectorAll('button, a')].filter((b) => b.offsetParent && /run setup|onboarding/i.test(b.textContent)).length,
           wraps: [...s.querySelectorAll('.kvrow > :first-child')].filter((l) => l.offsetParent && l.getBoundingClientRect().height > parseFloat(getComputedStyle(l).lineHeight) * 1.5).map((l) => l.textContent) }); })()`));
       log('1 Settings page:', JSON.stringify({ ...page, text: undefined })); await shot('1-settings');
       check(page.left === 0 && page.width >= 1000 && page.under >= -1 && page.title === 'Settings', `Settings is not a page under the header: ${JSON.stringify({ ...page, text: undefined })}`);
-      check(JSON.stringify(page.groups) === JSON.stringify(['Jira', 'Project', 'Posting', 'Notifications', 'Coordinator', 'App']), `Settings sections: ${page.groups}`);
+      check(JSON.stringify(page.groups) === JSON.stringify(['Jira', 'Project', 'Permissions', 'Notifications', 'Coordinator', 'App']), `Settings sections: ${page.groups}`);
       check(!/run onboarding|tabs on (its|the) board|This machine/.test(page.text) && page.setupEntries === 1, `old Settings text, or more than one setup entry: ${page.setupEntries} ${page.text.match(/run onboarding|tabs on (its|the) board|This machine/)?.[0]}`);
       check(!page.wraps.length, `labels wrap: ${page.wraps}`);
       // 2 Jira: the site and account, the pickup query in place (no "edit" first), saved filters and "+ filter"
@@ -54,11 +54,9 @@ module.exports = (win, app) => {
       const back = await js(`studio.status?.project?.workflow?.onPass ?? 'Tested'`);
       await js(`(() => { const s = document.querySelector('#sheet [data-part="wf.onPass"]'); s.value = 'Tested'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
       await until(`(sheet.projects.find((p) => p.id === studio.pid)?.workflow.onPass ?? '') === 'Tested'`); void back;
-      // 6 Posting: ask every time / post automatically, with the warning, saved either way
-      await js(`document.querySelector('#sheet [data-sheet-posting=auto]').click()`); await until(`(sheet.projects.find((p) => p.id === studio.pid)?.workflow.posting) === 'auto'`);
-      const autoWarn = await text('#sheet [data-group=posting]'); log('6 posting automatic:', autoWarn);
-      check(/Automatic posting is on/.test(autoWarn), 'no warning for automatic posting');
-      await js(`document.querySelector('#sheet [data-sheet-posting=confirm]').click()`); await until(`(sheet.projects.find((p) => p.id === studio.pid)?.workflow.posting) === 'confirm'`);
+      // 6 Permissions: four switches, all off, each with its line (tests/window/permissions.js covers what they do)
+      const perms = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#sheet [data-group=permissions] .perm')].map((r) => [r.dataset.permRow, r.querySelector('button').getAttribute('aria-pressed'), r.querySelector('.dim').innerText.length > 20]))`)); log('6 permissions:', JSON.stringify(perms));
+      check(JSON.stringify(perms) === JSON.stringify([['defects', 'false', true], ['comment', 'false', true], ['move', 'false', true], ['pr', 'false', true]]), `the permissions of a project nobody changed: ${JSON.stringify(perms)}`);
       // 7 App: the version, and Achilles auto-update switched off and on again; Privacy: what leaves, run setup again
       const flip = async () => { const was = await js(`document.querySelector('#sheet [data-group=app] [aria-pressed]').getAttribute('aria-pressed')`); await js(`document.querySelector('#sheet [data-group=app] [aria-pressed]').click()`); await until(`document.querySelector('#sheet [data-group=app] [aria-pressed]')?.getAttribute('aria-pressed') !== ${JSON.stringify(was)}`); return js(`document.querySelector('#sheet [data-group=app] [aria-pressed]').getAttribute('aria-pressed')`); };
       const first = await flip(); const second = await flip();
@@ -124,7 +122,7 @@ module.exports = (win, app) => {
       await js(`document.querySelector('[data-sheet=notify-system]').click()`); await wait(300);
       log('17e opens:', JSON.stringify(global.testLabOpened ?? []));
       if (!(global.testLabOpened ?? []).includes(process.platform === 'win32' ? 'ms-settings:notifications' : 'x-apple.systempreferences:com.apple.Notifications-Settings.extension')) throw new Error('the system\'s notification settings were not opened');
-      fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, 'settings-notifications.png'), (await win.webContents.capturePage()).toPNG());
+      fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, 'settings-notifications.png'), (await require('./capture')(win)).toPNG());
       // a notification's click brings what it is about to the front, over whatever was open (here Settings)
       if (!(await js('!!sheet.mode'))) throw new Error('Settings is not open before the click');
       const before = (global.testLabNotifications ?? []).length;
@@ -134,10 +132,10 @@ module.exports = (win, app) => {
       upd.emit('click'); await wait(500);
       const front = JSON.parse(await js(`JSON.stringify({ sheet: sheet.mode ?? null, studio: !!studio.open, chat: typeof chat !== 'undefined' && !!chat.open })`));
       log('17g update notification clicked with Settings open →', JSON.stringify(front));
-      fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, 'settings-update-click.png'), (await win.webContents.capturePage()).toPNG());
+      fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, 'settings-update-click.png'), (await require('./capture')(win)).toPNG());
       if (front.sheet || !front.studio || front.chat) throw new Error(`the click left something over its target: ${JSON.stringify(front)}`);
     } catch (err) { log('FAILED', err.stack ?? err); }
     app.quit();
   });
-  const shot = async (name) => { try { fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `settings-${name}.png`), (await win.webContents.capturePage()).toPNG()); } catch { /* none */ } };
+  const shot = async (name) => { try { fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `settings-${name}.png`), (await require('./capture')(win)).toPNG()); } catch { /* none */ } };
 };

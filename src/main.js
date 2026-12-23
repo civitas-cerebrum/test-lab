@@ -3,6 +3,7 @@
 // own env files), and its only network use is optional read-only Jira lookups for ticket titles.
 const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, protocol, safeStorage, shell } = require('electron');
 const { setupProduct } = require('./product');
+const { permissionText } = require('./product/projects');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pkgDir } = require('./pkgdir');
@@ -316,6 +317,7 @@ const argsFor = (stopped, request = null) => { if (stopped?.owned === false) ret
 function writeHolds() {
   const dir = coordDir();
   if (!dir || !product) return;
+  writePermissions(dir);
   try {
     const holds = coord.projectHolds((product.projects.all().projects ?? []).map((x) => ({ name: x.name, status: product.pipeline.status(x.id) })));
     const file = path.join(dir, 'held-by-projects.json');
@@ -323,8 +325,13 @@ function writeHolds() {
     ensureCoordDir(); coord.writeHolds(file, holds);
   } catch { /* next tick */ }
 }
+// What the owner allowed Test Lab to do on its own, beside the held tickets: a running coordinator reads it when it matters,
+// so a switch changed in Settings reaches it at once.
+function writePermissions(dir = coordDir()) {
+  if (!dir || !product || !fs.existsSync(dir)) return;
+  try { coord.writePermissions(dir, (product.projects.all().projects ?? []).map((x) => { const m = x.workflow.permissions; return { name: x.name, projectKey: x.jira.projectKey, text: permissionText(x), may: { defects: m.defects, comment: m.comment, move: m.move, pr: m.pr } }; })); } catch { /* next tick */ }
+}
 // Start (no coordinator) or continue (a stopped one). Shared by the button and the automatic start, so two never overlap.
-// request: a relayed request the owner confirmed, handed over in the start (or continue) prompt itself.
 // check: skip a start Claude Code's record says it would refuse. "try again" passes false: Claude Code itself decides.
 async function startCoordinator(c, request = null, { check = true } = {}) {
   if (ensuring) return { ok: false, error: 'Test Lab is already starting the coordinator' };
@@ -338,7 +345,7 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
   if (doubt) { startProblem = { ...coord.explainStart({ folder: doubt, workspace: ws }), allow: true, recordAt: coord.trustRecord(doubt) }; return { ok: false, trust: doubt, error: `${startProblem.why} ${startProblem.next}` }; }
   ensuring = true;
   try {
-    migrateCoordDir(); writeHolds();
+    migrateCoordDir(); ensureCoordDir(); writeHolds();
     const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => argsFor(stopped, request) });
     if (r.ok && r.job && !c) remember({ job: r.job, name: coord.NAME }, { owned: true });
     if (r.ok) startProblem = null;
@@ -465,12 +472,11 @@ async function switchWatcher(on) {
   return { ok: false, error: 'Auto pick-up is Test Lab\'s own: the coordinator picks up no tickets itself.' };
 }
 
-// Bugs the coordinator proposes join a ticket's approval queue through the pipeline's propose path (the one the ticket
-// assistant uses), on a ticket a project here has. This Test Lab may not have that path yet: the proposal is then
-// answered with why, and nothing else happens.
-function proposeFor(key, input) {
-  if (typeof product?.pipeline?.propose !== 'function') return { ok: false, error: 'This Test Lab cannot take proposed bugs yet (it needs the propose-bugs change). Show the bug to the owner instead.' };
-  for (const p of product.projects.all().projects ?? []) if (product.pipeline.status(p.id).tickets.some((t) => t.key === key)) return product.pipeline.propose(p.id, key, input);
+// Bugs the coordinator proposes join a ticket's approval queue through the pipeline's propose path,
+// on a ticket a project here has.
+async function proposeFor(key, input, when) {
+  if (!product) return { ok: false, error: 'This Test Lab has no projects, so there is no approval queue.' };
+  for (const p of product.projects.all().projects ?? []) if (product.pipeline.status(p.id).tickets.some((t) => t.key === key)) return product.pipeline.propose(p.id, key, input, when);
   return { ok: false, error: `${key} is not a ticket of a Test Lab project on this computer, so it has no approval queue.` };
 }
 // Test Lab's QA loop for the coordinator (src/coordinator.js): where every ticket and session stands, each event worth
@@ -482,7 +488,7 @@ let sessionsSoon = null;
 const writeSessionsSoon = () => { clearTimeout(sessionsSoon); sessionsSoon = setTimeout(writeSessions, 200); }; // on every change of a run or a project, not only on the slow tick
 function writeSessions() {
   const dir = product ? loopFiles() : null; if (!dir) return;
-  try { coord.writeSessions(path.join(dir, 'sessions.json'), (product.projects.all().projects ?? []).map((p) => ({ id: p.id, name: p.name, posting: p.workflow?.posting, status: product.pipeline.status(p.id), sessions: product.pipeline.sessions(p.id) })), { mask: (p, v) => product.pipeline.mask(p.id, v) }); } catch { /* next tick */ }
+  try { coord.writeSessions(path.join(dir, 'sessions.json'), (product.projects.all().projects ?? []).map((p) => ({ id: p.id, name: p.name, permissions: permissionText(p), status: product.pipeline.status(p.id), sessions: product.pipeline.sessions(p.id) })), { mask: (p, v) => product.pipeline.mask(p.id, v) }); } catch { /* next tick */ }
 }
 // Written at once (the notification itself may wait a minute to see whether the owner answers first), once per event.
 const toldCoordinator = new Set();
@@ -497,7 +503,7 @@ let takingRuns = false;
 // what the coordinator wrote is kept with every project's secrets masked
 const maskOwn = (x) => { try { return product?.pipeline?.maskAny(x) ?? x; } catch { return x; } };
 async function takeRunRequests() { const d = coordDir(); if (!d || takingRuns) return; takingRuns = true; try { await coord.takeRunRequests(path.join(d, 'run-requests'), runFor, 20, maskOwn); } catch { /* next tick */ } finally { takingRuns = false; } }
-function takeProposals() { const d = coordDir(); if (d) { try { coord.takeProposals(path.join(d, 'proposals'), proposeFor, 20, maskOwn); } catch { /* next tick */ } } }
+function takeProposals() { const d = coordDir(); if (d) { coord.takeProposals(path.join(d, 'proposals'), proposeFor, 20, maskOwn).catch(() => { /* next tick */ }); } }
 
 // Only files under the roots the model reads are ever served or opened, and never a secrets file.
 function allowed(p) {
@@ -653,7 +659,7 @@ app.whenReady().then(() => {
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
-  product = setupProduct({ app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => { tellCoordinator(ev); notifier.event(ev); }, heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, send: (ch, payload) => { if (ch === 'studio-changed') writeSessionsSoon(); if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { writeSessionsSoon(); refresh(true); } });
+  product = setupProduct({ app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => { tellCoordinator(ev); notifier.event(ev); }, heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, send: (ch, payload) => { if (ch === 'studio-changed') writeSessionsSoon(); if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { writeSessionsSoon(); writePermissions(); refresh(true); } });
   protocol.handle('lab', handle);
   jira = createJira({
     cacheFile: path.join(app.getPath('userData'), 'jira-titles.json'),

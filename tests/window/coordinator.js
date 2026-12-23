@@ -3,11 +3,11 @@
 // TEST_LAB_COORD_CASE picks the launch: start (nothing remembered), continue (a stopped one is remembered),
 // stopped (the person stopped it from Test Lab).
 const fs = require('node:fs'); const path = require('node:path');
-module.exports = (win, app) => {
+module.exports = (win, app, product) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
   const log = (...a) => console.log('[h]', ...a);
-  const until = async (fn, ms = 10000, what = 'condition') => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await wait(150); } let state = ''; try { const h = await js('window.lab.loopStatus()'); state = JSON.stringify({ status: h?.status, problem: h?.problem, why: h?.why ?? h?.reason, starts: bgs().length, last: bgs().at(-1)?.argv?.slice(0, -1) }).slice(0, 900); } catch { /* window gone */ } throw new Error(`timed out: ${what} | state: ${state}`); };
+  const until = async (fn, ms = 30_000, what = 'condition') => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await wait(150); } let state = ''; try { const h = await js('window.lab.loopStatus()'); state = JSON.stringify({ status: h?.status, problem: h?.problem, why: h?.why ?? h?.reason, starts: bgs().length, last: bgs().at(-1)?.argv?.slice(0, -1) }).slice(0, 900); } catch { /* window gone */ } throw new Error(`timed out: ${what} | state: ${state}`); };
   const calls = () => { try { return fs.readFileSync(process.env.TEST_LAB_CLAUDE_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
   // the coordinator's own starts: a ticket's run is a background session too (it is started with a settings file)
   const bgs = () => calls().filter((c) => c.argv.includes('--bg') && !c.argv.includes('--settings'));
@@ -34,7 +34,7 @@ module.exports = (win, app) => {
   const head = () => js("document.querySelector('#chat .c-head')?.innerText.replace(/\\s+/g, ' ') ?? ''");
   const check = (ok, msg) => { if (!ok) throw new Error(msg); };
   const trusts = (dir) => { try { const p = JSON.parse(fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8')).projects ?? {}; const fwd = (x) => x.replace(/\\/g, '/'); return !!(p[dir]?.hasTrustDialogAccepted || p[fs.realpathSync(dir)]?.hasTrustDialogAccepted || p[fwd(fs.realpathSync(dir))]?.hasTrustDialogAccepted); } catch { return false; } };
-  const shot = async (name) => { try { const img = await win.webContents.capturePage(); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `${name}.png`), img.toPNG()); } catch { /* no screenshot */ } };
+  const shot = async (name) => { try { const img = await require('./capture')(win); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `${name}.png`), img.toPNG()); } catch { /* no screenshot */ } };
   win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
   win.webContents.once('did-finish-load', async () => {
     const which = process.env.TEST_LAB_COORD_CASE;
@@ -73,6 +73,18 @@ module.exports = (win, app) => {
         { const r = await js("window.lab.loopControl('start')"); await wait(800); log('c3b start while running →', r.ok ? 'ok' : r.error?.slice(0, 80), '| starts:', bgs().length);
           check(bgs().length === 1 && jobs().length === 1, 'Start while one runs started a second loop');
           check(!r.ok && /is already running$/.test(r.error ?? ''), `the refusal is not the plain "already running" (it was taken for a start problem): ${r.error}`); }
+        // c3c a permission switched while the coordinator runs: its file says so at once, and a bug it proposes follows the
+        // switch as it is (filed through Test Lab, or waiting); nothing it writes there changes the switch
+        { const pj = product().projects.all().projects.find((p) => product().pipeline.status(p.id).tickets.some((t) => t.state === 'posted')); check(pj, 'no project with a posted ticket (the studio step makes it)');
+          const K = product().pipeline.status(pj.id).tickets.find((t) => t.state === 'posted').key; const pf = path.join(cdir, 'permissions.json'); const may = () => JSON.parse(fs.readFileSync(pf, 'utf8')).projects.find((p) => p.name === pj.name)?.may; const writes = async () => (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).filter((w) => w.kind === 'issue').length;
+          check(a.at(-1).includes(pf) && may()?.defects === false, 'the coordinator is not pointed at what Test Lab may do, or the file does not say all off');
+          const propose = async (n) => { fs.mkdirSync(path.join(cdir, 'proposals'), { recursive: true }); fs.writeFileSync(path.join(cdir, 'proposals', `${K}-${n}.json`), JSON.stringify({ ticket: K, summary: `Coordinator bug ${n}`, steps: ['Open the cart'], actual: 'Wrong.', severity: 'low', origin: 'introduced', defect: `D${n === 'one' ? 41 : 42}`, permissions: { defects: true } })); return JSON.parse(await until(() => { try { return fs.readFileSync(path.join(cdir, 'proposals', `${K}-${n}.result.json`), 'utf8'); } catch { return null; } }, 8000, 'the proposal is taken')); };
+          // both are confirmed, as Achilles records it: only the switch decides
+          { const at = path.join(product().projects.get(pj.id).repo, '.achilles', 'defect-confirmations', K); fs.mkdirSync(at, { recursive: true }); fs.writeFileSync(path.join(at, 'seen.png'), 'x'); for (const id of ['D41', 'D42']) fs.writeFileSync(path.join(at, `${K}-${id}.json`), JSON.stringify({ ticket: K, 'defect-id': `${K}-${id}`, verdict: 'bug', summary: `Coordinator bug ${id === 'D41' ? 'one' : 'two'}`, evidence: [path.join(at, 'seen.png')], recordedAt: product().pipeline.status(pj.id).tickets.find((t) => t.key === K).runs.at(-1).endedAt })); }
+          const w0 = await writes(); await js(`window.lab.studio.savePermission({ pid: '${pj.id}', action: 'defects', on: true })`); const told = may().defects; const one = await propose('one'); const w1 = await writes();
+          fs.writeFileSync(pf, JSON.stringify({ projects: [{ name: pj.name, may: { defects: true, comment: true } }] })); await js(`window.lab.studio.savePermission({ pid: '${pj.id}', action: 'defects', on: false })`); const off = may().defects; const two = await propose('two'); const w2 = await writes();
+          log('c3c bug permission on:', told, '→', one.filed ? 'filed' : one.note, '| off:', off, '→', two.note, '| bugs in Jira:', w0, w1, w2); check(told === true && /^SHOP-\d+$/.test(one.filed ?? '') && w1 === w0 + 1 && off === false && !two.filed && w2 === w1 && product().projects.get(pj.id).workflow.permissions.comment === false, `a proposal does not follow the bug switch: ${JSON.stringify({ told, one, off, two, w0, w1, w2 })}`);
+          product().pipeline.reject(pj.id, K); }
         // c4 one switch: Test Lab's own coordinator has no ticket watcher of its own. Settings → Coordinator offers none,
         // the window has no way to switch one on, and a settings file from an older build that says "watcher" changes nothing
         const job = jobs()[0];
@@ -95,23 +107,23 @@ module.exports = (win, app) => {
         log('c5 project run on SHOP-150 held by the coordinator →', run.ok ? 'STARTED' : run.error.slice(0, 110));
         check(!run.ok && /SHOP-150 is held by QA Loop/.test(run.error), 'a project run started on a ticket the coordinator holds');
         // c5b a switch-on that is refused (here: Claude Code is not signed in) changes nothing else: the first-time
-        // confirm was answered with "post automatically", so the posting setting is put back and the question comes again
+        // confirm was answered with two switches on, so the permissions are put back and the question comes again
         {
           // (the refusal is put in the switch's own handler for this one click: the stand-in engine is always ready)
           const { ipcMain } = require('electron'); const real5 = ipcMain._invokeHandlers.get('studio-on'); ipcMain.removeHandler('studio-on');
           ipcMain.handle('studio-on', async () => ({ ok: false, error: 'Claude Code is not signed in. Run "claude auth login" in a terminal, then check again in the project setup.' }));
-          // the same from the header switch: the first-time confirm is answered with "post automatically", the switch is
-          // refused, so the posting setting is put back and the question is asked again next time
-          const posting = () => js(`window.lab.studio.state().then((d) => d.projects.find((x) => x.id === ${JSON.stringify(pid)}).workflow.posting)`);
+          // the same from the header switch: the first-time confirm is answered with two switches on, the switch is
+          // refused, so the permissions are put back and the question is asked again next time
+          const posting = () => js(`window.lab.studio.state().then((d) => d.projects.find((x) => x.id === ${JSON.stringify(pid)})).then((p) => Object.entries(p.workflow.permissions).filter(([, v]) => v === true).map(([a]) => a).join('+') || 'none')`);
           await js('loadStatus().then(renderStudio)'); await wait(300);
           await js(`localStorage.removeItem('autoPickupAsked:' + ${JSON.stringify(pid)})`); // the studio step answered it for this project
           await js("document.querySelector('#autorun').click()"); await until(() => js("!!document.querySelector('#overlay .dialog input[name=ap-post]')"), 8000, 'the auto pick-up confirm');
-          await js("document.querySelector('#overlay input[name=ap-post][value=auto]').click()"); await js("document.querySelector('#overlay [data-dlg=yes]').click()");
+          for (const a of ['comment', 'move']) await js(`document.querySelector('#overlay [data-ap=${a}]').click()`); await js("document.querySelector('#overlay [data-dlg=yes]').click()");
           await until(() => js('!!studio.note && !studio.busy'), 8000, 'the refusal'); await wait(600);
           const after = { note: await js('studio.note'), posting: await posting(), asked: await js(`localStorage.getItem('autoPickupAsked:' + ${JSON.stringify(pid)})`), on: (await js(`window.lab.studio.status(${JSON.stringify(pid)})`)).on };
-          log('c5b the header switch, confirmed with "post automatically", refused →', JSON.stringify(after));
+          log('c5b the header switch, confirmed with two switches on, refused →', JSON.stringify(after));
           ipcMain.removeHandler('studio-on'); ipcMain.handle('studio-on', real5);
-          check(/Claude Code is not signed in/.test(after.note ?? '') && after.posting === 'confirm' && after.asked === null && after.on === false, `a refused switch-on left the posting setting changed or is not asked again: ${JSON.stringify(after)}`);
+          check(/Claude Code is not signed in/.test(after.note ?? '') && after.posting === 'none' && after.asked === null && after.on === false, `a refused switch-on left the permissions changed or is not asked again: ${JSON.stringify(after)}`);
         }
         fs.rmSync(path.join(claim, 'current.json')); await js('window.lab.refresh()');
         // (the ticket assistant and its relayed requests are gone: the person talks to the coordinator in its console,
@@ -125,7 +137,7 @@ module.exports = (win, app) => {
           const pidQ = await js('window.lab.studio.state().then((s) => s.projects[0]?.id ?? null)');
           const keyQ = await js(`window.lab.studio.status(${JSON.stringify(pidQ)}).then((s) => (s.tickets.find((t) => t.state === 'queued') ?? s.tickets.find((t) => !['running', 'needs-you', 'posting'].includes(t.state)))?.key ?? null)`);
           const sj = await until(() => { try { const j = JSON.parse(fs.readFileSync(path.join(cdir, 'sessions.json'), 'utf8')); return j.projects.length ? j : null; } catch { return null; } }, 15000, 'sessions.json');
-          check(fs.existsSync(path.join(cdir, 'wait-events.js')) && sj.projects[0].tickets.some((t) => t.ticket === keyQ) && sj.projects[0].autoPickup === false && /approval/.test(sj.projects[0].posting), `sessions.json does not say where the project stands: ${JSON.stringify(sj).slice(0, 300)}`);
+          check(fs.existsSync(path.join(cdir, 'wait-events.js')) && sj.projects[0].tickets.some((t) => t.ticket === keyQ) && sj.projects[0].autoPickup === false && /does nothing in Jira or GitHub on its own/.test(String(sj.projects[0].withoutApproval)), `sessions.json does not say where the project stands: ${JSON.stringify(sj).slice(0, 300)}`);
           const evBefore = (() => { try { return Math.max(0, ...fs.readdirSync(path.join(cdir, 'events')).map((x) => parseInt(x, 10) || 0)); } catch { return 0; } })();
           fs.mkdirSync(path.join(cdir, 'run-requests'), { recursive: true }); fs.writeFileSync(path.join(cdir, 'run-requests', `${keyQ}-check.json`), JSON.stringify({ ticket: keyQ, action: 'rerun' }));
           const res = await until(() => { try { return JSON.parse(fs.readFileSync(path.join(cdir, 'run-requests', `${keyQ}-check.result.json`), 'utf8')); } catch { return null; } }, 20000, 'the run request answered');

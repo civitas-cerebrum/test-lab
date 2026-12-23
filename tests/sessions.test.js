@@ -193,5 +193,35 @@ function standIn(dir) {
     { const g2 = []; const f2 = S.streamMask(mask, tailOf, (x) => g2.push(x), 30, 400); f2('hun'); await new Promise((r) => setTimeout(r, 90)); assert.equal(g2.join(''), 'hun'); f2(' hunt'); await new Promise((r) => setTimeout(r, 90)); assert.equal(g2.join(''), 'hun '); f2('er2-fixture'); assert.equal(g2.join(''), 'hun ••••••'); }
     console.log('s8 terminal masking as a stream: a secret split across writes is masked however far apart, a false start is shown after a moment, order kept');
   }
+  // s9 with every permission on, against the stand-in and through its real transcript: a run that ended well goes out by
+  // itself, and one that broke off, was interrupted, never said it was done, or ended while Test Lab was closed waits
+  {
+    const ALL = { defects: true, comment: true, move: true, pr: true }; const kit9 = require('./session-kit.js').sessionKit(T, 's9'); const jira9 = await require('./jira-stub.js')(); const repo9 = `${T}/s9-repo`; fs.mkdirSync(repo9, { recursive: true });
+    const safe = { isEncryptionAvailable: () => true, encryptString: (s) => Buffer.from(`enc:${s}`), decryptString: (b) => b.toString().replace(/^enc:/, '') }; const { createVault } = require('../src/product/vault.js');
+    const vault9 = createVault({ file: `${T}/s9-vault.json`, safeStorage: safe }); vault9.set('jira:token', 'stub-token'); const seal = { get: (id) => vault9.get(`permissions:${id}`), set: (id, x) => vault9.set(`permissions:${id}`, x), delete: () => {} };
+    const projects9 = require('../src/product/projects.js').createProjects({ file: `${T}/s9-projects.json`, seal }); const { createPipeline } = require('../src/product/pipeline.js'); const client = require('../src/product/jira.js').createJiraClient({ site: 'x.atlassian.net', email: 'qa@example.test', token: 'stub-token', baseUrl: jira9.url });
+    const sv = projects9.save({ name: 'Web shop', repo: repo9, jira: { site: 'x.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, agent: { autonomy: 'autonomous' }, environments: [], workflow: { trigger: ['Ready for QA'], types: ['Story', 'Bug'], onPass: 'Tested', onFail: 'Rework', posts: { comment: true, defects: true, move: true, pr: false } }, practices: { defects: { mode: 'subtask', issueType: 'Rework', linkType: 'Relates', labels: [] }, moves: { never: ['Done'], skipLabel: '' }, comments: { maxWords: 0 } } }, { permissions: ALL }); assert(sv.ok, JSON.stringify(sv)); const P9 = sv.project.id;
+    const until9 = async (fn, why, ms = 15_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = fn(); if (v) return v; await new Promise((r) => setTimeout(r, 30)); } throw new Error(`timed out: ${why}`); };
+    const open = () => createPipeline({ dir: `${T}/s9-state`, projects: projects9, vault: vault9, sessions: kit9.driver, timing: kit9.timing, jiraFor: () => client, githubFor: () => null, onChange: () => {} });
+    const K = 'SHOP-101'; let pipe = open(); const t9 = () => pipe.status(P9).tickets.find((x) => x.key === K); const said = [];
+    const go = async (notes, during = null) => {
+      assert(projects9.save({ ...projects9.get(P9), notes }).ok); jira9.issues[K].fields.status.name = 'Ready for QA'; await pipe.poll(P9); pipe.requeue(P9, K); const n = jira9.writes.length; const r = await pipe.run(P9, K); assert(r.ok, JSON.stringify(r));
+      await until9(() => t9().state === 'needs-you', 'the question'); await during?.(); await until9(() => { kit9.answer(pipe, P9); return ['posted', 'awaiting-approval'].includes(t9().state); }, `the end of ${notes}`); await new Promise((x) => setTimeout(x, 150)); return { state: t9().state, hold: (t9().hold ?? []).join(' '), sent: jira9.writes.slice(n).map((w) => w.kind) };
+    };
+    const waits = (r, why, name) => { assert.equal(r.state, 'awaiting-approval', `${name} was posted by itself: ${JSON.stringify(r)}`); assert.deepEqual(r.sent, [], name); assert.match(r.hold, why, name); said.push(name); };
+    { const r = await go('ended well'); assert.equal(r.state, 'posted', JSON.stringify(r)); assert.deepEqual(r.sent, ['comment', 'attachment', 'move']); }
+    waits(await go('[fake:broke]'), /broke off \(API Error: 529 overloaded\)/, 'an error of the API'); waits(await go('[fake:esc]'), /was interrupted/, 'the Esc key'); waits(await go('[fake:mute]'), /broke off/, 'no word that it was done');
+    // closed while it waits, answered and found again at work: it is seen to its end and goes out
+    { const r = await go('found again', async () => { pipe.close(); pipe = open(); await until9(() => t9()?.state === 'needs-you', 'found again'); }); assert.equal(r.state, 'posted', `a run found again at work waits for ever: ${JSON.stringify(r)}`); }
+    // closed while it waits, and it ends before the next start: nobody here saw how, so it waits
+    waits(await go('ended while closed', async () => {
+      const job = pipe.attachable(P9, t9().runs.at(-1).id).job; pipe.close(); fs.writeFileSync(path.join(kit9.home, '.claude', 'jobs', job, 'answer'), '1');
+      for (let i = 0; i < 200 && kit9.state(job)?.state !== 'done'; i += 1) { await kit9.driver.list(); await new Promise((x) => setTimeout(x, 40)); } assert.equal(kit9.state(job)?.state, 'done'); pipe = open();
+    }), /Test Lab was closed/, 'an end while Test Lab was closed');
+    // bugs without their ids are asked for once, in the same session; the run is confirmed, so with its ids both are filed
+    { const n = kit9.starts().length; const r = await go('[fake:fail]'); const more = kit9.starts().slice(n); assert.equal(more.length, 2, 'asked once'); assert(more[1].resume && /without the defect id/.test(more[1].prompt)); assert.equal(r.state, 'awaiting-approval'); assert.deepEqual(r.sent, []); assert(t9().draft.defects.every((x) => /it has no defect id/.test(x.hold))); assert(!/changed more/.test(r.hold), r.hold); }
+    { const n = kit9.starts().length; const r = await go('[fake:fail] [fake:confirmed]'); assert.equal(kit9.starts().length, n + 1, 'nothing to ask'); assert.equal(r.sent.filter((k) => k === 'issue').length, 2, JSON.stringify([r, t9().draft?.defects])); }
+    pipe.close(); jira9.close?.(); console.log(`s9 every permission on: a run that ended well goes out by itself, also one found again after a restart; it waits after ${said.join(', ')}; missing defect ids are asked for once`);
+  }
   console.log('all session checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

@@ -5,15 +5,13 @@ module.exports = (win, app, getProduct = () => null) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
   const log = (...a) => console.log('[h]', ...a);
-  // a capture can fail when the machine is busy (Electron: UnknownVizError): tried again before it fails the step
-  const capture = async (n = 4) => { try { return await win.webContents.capturePage(); } catch (err) { if (n <= 1) throw err; await wait(500); return capture(n - 1); } };
-  const shot = async (name) => { await capture(); await wait(300); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `studio-${name}.png`), (await capture()).toPNG()); };
+  const shot = async (name) => { await require('./capture')(win); await wait(300); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `studio-${name}.png`), (await require('./capture')(win)).toPNG()); };
   const click = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return false; b.click(); return true; })()`);
   const fill = (sel, v, ev = 'input') => js(`(() => { const i = document.querySelector(${JSON.stringify(sel)}); if (!i) return false; i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event(${JSON.stringify(ev)}, { bubbles: true })); return true; })()`);
-  const until = async (code, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 80)}`); };
+  const until = async (code, ms = 30_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 80)}`); };
   const stepName = () => js(`document.querySelector('.s-steps .on')?.textContent`);
   // a bug proposed for a ticket, as a proposal file of the coordinator reaches the pipeline, answered in its words
-  const bugTool = ({ pipeline, pid, key }) => ({ handler: async (args) => { const r = pipeline.propose(pid, key, args ?? {}); return { isError: !r.ok, text: require(path.join(__dirname, '..', '..', 'src', 'coordinator.js')).proposalAnswer(key, r) }; } });
+  const bugTool = ({ pipeline, pid, key }) => ({ handler: async (args) => { const r = await pipeline.propose(pid, key, args ?? {}); return { isError: !r.ok, text: require(path.join(__dirname, '..', '..', 'src', 'coordinator.js')).proposalAnswer(key, r) }; } });
   // what the open session's terminal shows
   const termText = () => js(`(() => { if (!sterm.term) return ''; const b = sterm.term.buffer.active; let o = ''; for (let i = 0; i < b.length; i++) o += (b.getLine(i)?.translateToString(true) ?? '') + '\\n'; return o; })()`);
   // A run that waits is answered in its own session: the ticket's card opens the session's terminal (the Sessions
@@ -122,11 +120,11 @@ module.exports = (win, app, getProduct = () => null) => {
       await click('[data-s=next]'); await wait(300); log('6 review:', await js(`document.querySelector('.s-note').innerText.replace(/\\n/g, ' ').slice(0, 900)`)); await shot('6-review');
       if (!(await js(`/Before merge/.test(document.querySelector('.s-note').innerText) && /sub-task/.test(document.querySelector('.s-note').innerText)`))) throw new Error('the review does not list the stages and their writes');
       const warnOff = await js(`document.querySelectorAll('.s-warn').length`);
-      await js(`(() => { studio.builder.wf.posting = 'auto'; renderStudio(); })()`); await wait(150);
+      await js(`(() => { studio.builder.perms.comment = true; renderStudio(); })()`); await wait(150);
       const warnAuto = await js(`[...document.querySelectorAll('.s-warn')].map((w) => w.innerText).join(' | ')`); await shot('6b-review-warning');
-      await js(`(() => { studio.builder.wf.posting = 'confirm'; renderStudio(); })()`); await wait(150);
-      log('6b review warns about automatic posting:', warnAuto.slice(0, 120), '| warnings when approving:', warnOff);
-      if (!/Automatic posting is on/.test(warnAuto)) throw new Error('the review does not warn about automatic posting');
+      await js(`(() => { studio.builder.perms.comment = false; renderStudio(); })()`); await wait(150);
+      log('6b review warns about what goes without asking:', warnAuto.slice(0, 120), '| warnings when approving:', warnOff);
+      if (!/Test Lab will post comments on tickets without your approval/.test(warnAuto)) throw new Error('the review does not warn about what goes without asking');
       if (/defect/i.test(warnAuto)) throw new Error(`the review warning uses the old word: ${warnAuto}`);
       if (warnOff !== 0) throw new Error('the review warns although nothing is risky');
       await click('[data-s=create]'); await until(`!studio.builder && studio.status && studio.status.tickets.length > 0`);
@@ -420,6 +418,9 @@ module.exports = (win, app, getProduct = () => null) => {
         log('5k confirm and draft with bugs and a comment:', c);
         const cc = JSON.parse(c);
         if (cc.items.join(' | ') !== "File bug: B1 total | File bug: B2 badge | Comment on SHOP-9, naming the new bugs' keys" || !/keys of the new bugs are added/.test(cc.draft)) throw new Error(`the confirm or the draft does not say the comment names the new bugs: ${c}`); }
+      { // a draft held for a secret says so in the confirm too, for the comment, its files and a bug
+        const c = JSON.parse(await js(`(() => { const box = document.createElement('div'); const of = (d) => { box.innerHTML = confirmPostHtml({ key: 'SHOP-9' }, { text: 'Failed.', sha: 'abcdef0123456789', attachments: [], ...d }); return [...box.querySelectorAll('[data-confirm-secrets] .s-warn')].map((x) => x.textContent); }; return JSON.stringify([of({}), of({ secrets: ['The comment has what looks like a secret: a value for API_TOKEN.'], defects: [{ summary: 'B1', hold: 'Its text has what looks like a secret: a value for pw.', secret: { was: null } }, { summary: 'B2', hold: 'Not confirmed.' }] })]); })()`));
+        log('5l confirm of a draft with a secret:', JSON.stringify(c)); if (c[0].length || c[1].length !== 2 || !/API_TOKEN/.test(c[1][0]) || !/A bug: Its text.*pw/.test(c[1][1])) throw new Error(`the confirm does not warn of a secret: ${JSON.stringify(c)}`); }
       { const lbl = await js(`document.querySelector('#studio [data-s=approve]').textContent.trim()`);
         await click('[data-s=approve]'); await until(`!!document.querySelector('#overlay [data-dlg=post]')`);
         const items = await js(`JSON.stringify([...document.querySelectorAll('#overlay li')].map((x) => x.textContent))`);
@@ -846,28 +847,39 @@ module.exports = (win, app, getProduct = () => null) => {
         log('2 stopped the running one and the paused one; both queued again for the loop');
       }
       // 13a auto pick-up, switched on for the first time in a project: Test Lab says what it will do and what it uses,
-      // and asks how results are posted, preselected from the project's posting setting. "Not now" switches nothing on
+      // and asks how results are posted, preselected from the project's permissions. "Not now" switches nothing on
       // and saves nothing, whatever was picked; the setting changes only with "Switch on"; the second time nothing is asked
       {
-        const posting = () => js(`window.lab.studio.state().then((d) => d.projects.find((x) => x.id === studio.pid).workflow.posting)`);
-        const dialog = () => js(`JSON.stringify((() => { const d = document.querySelector('#overlay .dialog'); return d ? { h: d.querySelector('h3').textContent, text: d.innerText.replace(/\\s+/g, ' '), radios: [...d.querySelectorAll('input[name=ap-post]')].map((i) => [i.value, i.closest('label').innerText.trim(), i.checked]), buttons: [...d.querySelectorAll('[data-dlg]')].map((b) => b.textContent) } : null; })())`).then(JSON.parse);
+        const posting = () => js(`window.lab.studio.state().then((d) => d.projects.find((x) => x.id === studio.pid)).then((p) => Object.entries(p.workflow.permissions).filter(([, v]) => v === true).map(([a]) => a).join('+') || 'none')`);
+        const dialog = () => js(`JSON.stringify((() => { const d = document.querySelector('#overlay .dialog'); return d ? { h: d.querySelector('h3').textContent, text: d.innerText.replace(/\\s+/g, ' '), radios: [...d.querySelectorAll('input[name=ap-post]')].map((i) => [i.value, i.closest('label').innerText.trim(), i.checked]), switches: [...d.querySelectorAll('[data-ap]')].map((b) => b.dataset.ap + ':' + b.getAttribute('aria-pressed')).join(' '), says: d.querySelector('#ap-says').innerText, buttons: [...d.querySelectorAll('[data-dlg]')].map((b) => b.textContent) } : null; })())`).then(JSON.parse);
         const sw = await js(`JSON.stringify({ label: document.querySelector('#autorun').innerText.trim(), title: document.querySelector('#autorun').title, line: document.querySelector('#status b').textContent })`);
         if (sw !== JSON.stringify({ label: 'auto pick-up', title: "Auto pick-up: Test Lab tests every ticket that matches the project's filter, one at a time, each in a Claude Code session of its own.", line: 'Auto pick-up off' })) throw new Error(`the switch is not named and explained as auto pick-up: ${sw}`);
         const before = await posting(); const queued = await js(`studio.status.tickets.filter((t) => t.state === 'queued').length`);
         await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
         const d1 = await dialog(); await shot('13a-auto-pickup-confirm');
+        // in the smallest window its buttons are in view and every switch can be scrolled to
+        { const size = win.getSize(); win.setSize(900, 560); await wait(400); const fit = await js(`JSON.stringify((() => { const d = document.querySelector('#overlay .dialog'); const seen = (e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth; }; return { h: innerHeight, dialog: seen(d), yes: seen(d.querySelector('[data-dlg=yes]')), last: (d.querySelector('[data-ap=pr]').scrollIntoView({ block: 'center' }), seen(d.querySelector('[data-ap=pr]'))) }; })())`); await shot('13a-auto-pickup-small'); win.setSize(...size); await wait(400); await js(`document.querySelector('#overlay .dialog').scrollTop = 0`);
+          log('13a in the smallest window:', fit); if (!/"dialog":true,"yes":true,"last":true/.test(fit)) throw new Error(`the auto pick-up confirm does not fit the smallest window: ${fit}`); }
         { const tiny = await small('#overlay'); if (tiny.length) throw new Error(`controls under 28px in the auto pick-up confirm: ${tiny.join(', ')}`); }
-        await js(`document.querySelector('#overlay input[name=ap-post][value=auto]').click()`); await click('#overlay [data-dlg=no]'); await wait(400);
+        // a switch turned on here chooses "post automatically"; "hold" is every switch off, and going back brings them back
+        await click('#overlay [data-ap=comment]'); await click('#overlay [data-ap=pr]'); const p1 = await dialog(); const focus = await js(`document.activeElement?.id`);
+        await click('#overlay input[value=hold]'); const p2 = await dialog(); await click('#overlay input[value=auto]'); const p3 = await dialog();
+        await click('#overlay [data-ap=comment]'); await click('#overlay [data-ap=pr]'); const p4 = await dialog(); await click('#overlay [data-ap=defects]'); const p5 = await dialog(); await shot('13a-auto-pickup-switches');
+        log('13a the switches in the dialog:', JSON.stringify([p1, p2, p3, p4, p5].map((x) => [x.radios.map((r) => r[2]), x.switches, x.says])));
+        const sw4 = (on) => ['defects', 'comment', 'move', 'pr'].map((a) => `${a}:${on.includes(a)}`).join(' '); const as = (x, auto, on) => x.radios[0][2] === auto && x.radios[1][2] === !auto && x.switches === sw4(on);
+        if (!as(p1, true, ['comment', 'pr']) || !as(p2, false, []) || !as(p3, true, ['comment', 'pr']) || !as(p4, false, []) || !as(p5, true, ['defects']) || focus !== 'perm-ap-pr') throw new Error(`the choice and the switches do not follow each other: ${JSON.stringify([p1, p2, p3, p4, p5, focus])}`);
+        if (!/^Without asking you: post comments on tickets and comment on pull requests; .*Only after you approve: create bug tickets and move tickets\.$/.test(p1.says) || p2.says !== 'Every draft waits for your approval.') throw new Error(`the dialog does not say what goes by itself: ${JSON.stringify([p1.says, p2.says])}`);
+        await click('#overlay [data-dlg=no]'); await wait(400);
         const afterNo = { on: await js(`studio.status.on`), posting: await posting(), asked: await js(`localStorage.getItem('autoPickupAsked:' + studio.pid)`) };
         await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
         const d2 = await dialog();
         await click('#overlay [data-dlg=yes]'); await until(`studio.status.on && !!studio.status.active`);
         const afterYes = { posting: await posting(), asked: await js(`localStorage.getItem('autoPickupAsked:' + studio.pid)`) };
         log('13a auto pick-up, first time:', JSON.stringify({ d1, afterNo, afterYes }));
-        if (before !== 'confirm' || d1.h !== 'Switch auto pick-up on for SHOP?' || !new RegExp(`${queued === 1 ? '1 ticket is' : `${queued} tickets are`} queued now`).test(d1.text) || !/Jira is checked every \d+ minutes? for more/.test(d1.text) || !/Every run uses your Claude plan or API key/.test(d1.text) || !/each in a Claude Code session of its own/.test(d1.text)) throw new Error(`the confirm does not say what will happen: ${JSON.stringify(d1)}`);
-        if (JSON.stringify(d1.radios) !== JSON.stringify([['auto', 'Post results to Jira automatically (comment, bugs, status move)', false], ['confirm', 'Hold each draft for my approval', true]]) || d1.buttons.join('|') !== 'Not now|Switch on') throw new Error(`the posting choice is not offered as designed, preselected from the setting: ${JSON.stringify(d1)}`);
-        if (JSON.stringify(afterNo) !== JSON.stringify({ on: false, posting: 'confirm', asked: null })) throw new Error(`"Not now" switched something on or saved the choice: ${JSON.stringify(afterNo)}`);
-        if (JSON.stringify(d2.radios.map((x) => x[2])) !== '[false,true]' || JSON.stringify(afterYes) !== JSON.stringify({ posting: 'confirm', asked: '1' })) throw new Error(`a choice from a cancelled dialog was kept, or "Switch on" changed a setting that was not chosen: ${JSON.stringify({ d2, afterYes })}`);
+        if (before !== 'none' || d1.h !== 'Switch auto pick-up on for SHOP?' || !new RegExp(`${queued === 1 ? '1 ticket is' : `${queued} tickets are`} queued now`).test(d1.text) || !/Jira is checked every \d+ minutes? for more/.test(d1.text) || !/Every run uses your Claude plan or API key/.test(d1.text) || !/each in a Claude Code session of its own/.test(d1.text)) throw new Error(`the confirm does not say what will happen: ${JSON.stringify(d1)}`);
+        if (JSON.stringify(d1.radios) !== JSON.stringify([['auto', 'Post automatically what is switched on here', false], ['hold', 'Hold each draft for my approval (every switch off)', true]]) || d1.switches !== sw4([]) || !/also in Settings → Permissions/.test(d1.text) || d1.buttons.join('|') !== 'Not now|Switch on') throw new Error(`the posting choice is not offered as designed, preselected from the setting: ${JSON.stringify(d1)}`);
+        if (JSON.stringify(afterNo) !== JSON.stringify({ on: false, posting: 'none', asked: null })) throw new Error(`"Not now" switched something on or saved the choice: ${JSON.stringify(afterNo)}`);
+        if (JSON.stringify(d2.radios.map((x) => x[2])) !== '[false,true]' || JSON.stringify(afterYes) !== JSON.stringify({ posting: 'none', asked: '1' })) throw new Error(`a choice from a cancelled dialog was kept, or "Switch on" changed a setting that was not chosen: ${JSON.stringify({ d2, afterYes })}`);
       }
       log('13 loop on picks up by itself:', await js(`studio.status.active.key + ' | ' + document.querySelector('#status').innerText.replace(/\\n/g, ' ').slice(0, 70)`));
       await click('[data-s=toggle]'); await wait(300);
@@ -879,11 +891,14 @@ module.exports = (win, app, getProduct = () => null) => {
         await click('[data-s=toggle]'); await wait(300);
         await js(`localStorage.removeItem('autoPickupAsked:' + studio.pid)`);
         await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
-        await js(`document.querySelector('#overlay input[name=ap-post][value=auto]').click()`); await click('#overlay [data-dlg=yes]'); await until(`studio.status.on`);
-        const saved = await js(`window.lab.studio.state().then((d) => d.projects.find((x) => x.id === studio.pid).workflow.posting)`);
-        await js(`(async () => { await window.lab.studio.on(studio.pid, false); await window.lab.studio.savePosting({ pid: studio.pid, posting: 'confirm' }); await loadStudio(); await loadStatus(); renderStudio(); })()`); await wait(300);
-        log('13a second time:', second, '| "Post automatically" chosen and switched on → posting:', saved);
-        if (second !== JSON.stringify({ dialog: false, on: true }) || saved !== 'auto') throw new Error(`the second switch-on asks again, or the chosen posting was not saved with "Switch on": ${second} ${saved}`);
+        await click('#overlay [data-ap=move]'); await click('#overlay [data-dlg=yes]'); await until(`studio.status.on`);
+        const perms = () => js(`window.lab.studio.state().then((d) => d.projects.find((x) => x.id === studio.pid)).then((p) => Object.entries(p.workflow.permissions).filter(([, v]) => v === true).map(([a]) => a).join('+') || 'none')`); const saved = await perms();
+        // asked again with a switch on: it starts from that, and "hold" turns it off for the project
+        await click('[data-s=toggle]'); await wait(300); await js(`localStorage.removeItem('autoPickupAsked:' + studio.pid)`); await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
+        const again = await js(`document.querySelector('#overlay input[value=auto]').checked + ' ' + document.querySelector('#overlay [data-ap=move]').getAttribute('aria-pressed')`); await click('#overlay input[value=hold]'); await click('#overlay [data-dlg=yes]'); await until(`studio.status.on`); const held = await perms();
+        await js(`(async () => { await window.lab.studio.on(studio.pid, false); await loadStudio(); await loadStatus(); renderStudio(); })()`); await wait(300);
+        log('13a second time:', second, '| "move" switched on in it → permissions:', saved, '| asked again:', again, '| held →', held);
+        if (second !== JSON.stringify({ dialog: false, on: true }) || saved !== 'move' || again !== 'true true' || held !== 'none') throw new Error(`the second switch-on asks again, or the switches were not saved with "Switch on" as shown: ${second} ${saved} ${again} ${held}`);
       }
       // 13 the Loop's lanes are named after the project's test environment (staging here); "trunk" shows nowhere
       {

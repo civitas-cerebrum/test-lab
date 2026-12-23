@@ -193,7 +193,7 @@ module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, tic
   // opened, kept with the draft when a run again sets it aside (said above the card, not below the fold), and back
   // with it when it is brought back
   {
-    check(await setProject(`p.notes = 'Team note.'; p.agent.autonomy = 'autonomous'; p.agent.budgetUsd = null; p.workflow.posting = 'confirm'`), 'the project was not saved');
+    check(await setProject(`p.notes = 'Team note.'; p.agent.autonomy = 'autonomous'; p.agent.budgetUsd = null`), 'the project was not saved');
     await start('SHOP-104'); const t1 = await until(async () => { const t = await ticket('SHOP-104'); const j = jobOf('SHOP-104'); if (t.state === 'needs-you' && j && !fs.existsSync(path.join(jobsDir, j, 'answer'))) fs.writeFileSync(path.join(jobsDir, j, 'answer'), '1'); return t.state === 'awaiting-approval' && t.draft ? t : null; }, 40000, 'the draft');
     await js(`openProjectTicket(${P}, 'SHOP-104')`); await until(`!!document.querySelector('#studio [data-draft]')`, 8000, 'the draft\'s comment'); await wait(300);
     await click('#studio [data-draft]'); await js(`(() => { const e = document.querySelector('#studio [data-draft]'); e.setSelectionRange(e.value.length, e.value.length); })()`); await type(' Typed by the owner.'); await wait(1500);
