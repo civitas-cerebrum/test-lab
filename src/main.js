@@ -9,6 +9,7 @@ const path = require('node:path');
 const { pkgDir } = require('./pkgdir');
 const { launcher } = require('./winbin');
 const { Readable } = require('node:stream');
+const { recordRoots } = require('./checkout');
 const { buildModel, ticketDetail, publicModel, loadSettings } = require('./indexer');
 const settings = require('./settings');
 const { createJira } = require('./jira');
@@ -623,7 +624,7 @@ function watch() {
   watchers = [];
   const ws = model?.workspace;
   if (!ws) return;
-  for (const dir of [path.join(ws, '.achilles', 'pipeline'), path.join(ws, '.achilles', 'pipeline', 'tickets'), path.join(ws, '.achilles', 'runs')]) {
+  for (const dir of recordRoots(ws).flatMap((r) => [['pipeline'], ['pipeline', 'tickets'], ['runs']].map((p) => path.join(r, '.achilles', ...p)))) {
     try { const w = fs.watch(dir, soon); w.on('error', () => {}); watchers.push(w); } catch { /* the poll below still covers it */ }
   }
 }

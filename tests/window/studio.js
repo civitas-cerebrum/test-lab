@@ -438,6 +438,9 @@ module.exports = (win, app, getProduct = () => null) => {
         log('8 posted with a refused write:', rec0.slice(0, 140), '| Retry posting sent:', ws.map((w) => `${w.kind} ${w.name ?? ''}`).join(', '));
         await shot('8-retry-posted');
         if (!/Retry posting/.test(rec0) || ws.length !== 1 || ws[0].kind !== 'attachment') throw new Error(`Retry posting did not send exactly the refused write once: ${JSON.stringify({ rec0, ws })}`);
+        // 8b a quit while something is being posted asks first, and "Stay" stays (that a retry counts as being sent: tests/holds.test.js q4)
+        { const pipe = getProduct().pipeline; const was = pipe.sending; pipe.sending = () => ['SHOP-101']; let asked = null; global.testLabAskQuit = (q) => { asked = q; return false; }; app.quit(); for (let i = 0; i < 60 && !asked; i += 1) await wait(50); await wait(200); delete global.testLabAskQuit; pipe.sending = was; log('8b quit while posting asked:', JSON.stringify(asked));
+          if (!/^SHOP-101 is being posted.*Quit Test Lab\?$/.test(asked?.message ?? '') || !/The rest is not sent; it waits for you/.test(asked.detail) || win.isDestroyed()) throw new Error(`quitting while something is being posted does not ask: ${JSON.stringify(asked)}`); }
       } await wait(300);
       const writes = await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json();
       log('10 after approval Jira got:', writes.map((w) => `${w.kind} ${w.key}${w.to ? ` -> ${w.to}` : ''}`).join(', '), '| edited line included:', JSON.stringify(writes[0].body).includes('Checked by a person'), '|', await js(`document.querySelector('#studio #pin').innerText.replace(/\\n/g, ' ')`));
