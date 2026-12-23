@@ -29,6 +29,9 @@ function sumOf(x, hash) { let content; try { content = x.path ? sha(fs.readFileS
 // Test Lab itself added to a comment that has its yes (the keys of the bugs just filed): the yes goes with it
 function carryYes(gate, { key, type }, before, after) { const sum = (text) => sumOf({ kind: 'jira-comment', key, type, text }, gate.hash); const yes = gate.passed?.[sum(before)]; if (yes) gate.passed[sum(after)] = yes; }
 
+// every reason it gave for a person to look first
+const holdsOf = (gate) => [...new Set(Object.values(gate?.passed ?? {}).map((y) => y.hold).filter(Boolean))];
+
 const unconfirmed = (cmd, what) => `${what} ${cmd.changed ? 'is not the command you confirmed' : 'is not confirmed yet'}. Look at it and confirm it in Settings → Project → Your team's rules and tools`;
 
 // A file the check named to go out instead: only from the run's folder or from beside the file it was given, whatever it
@@ -120,4 +123,4 @@ async function prove({ cmd, values, env = {}, mask = (x) => x }) {
   return r.code === 0 ? { ok: true } : { ok: false, error: `not moved: the team's proof said no (code ${r.code})${words}` };
 }
 
-module.exports = { checkDraft, carryYes, itemsOf, prove, unconfirmed };
+module.exports = { checkDraft, carryYes, holdsOf, itemsOf, prove, unconfirmed };

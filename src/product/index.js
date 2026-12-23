@@ -42,9 +42,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const seal = { get: (id) => vault.get(`permissions:${id}`), set: (id, text) => vault.set(`permissions:${id}`, text), delete: (id) => vault.delete(`permissions:${id}`) };
   const projects = createProjects({ file: path.join(data, 'projects.json'), seal });
   const approvals = createApprovals({ file: path.join(data, 'command-approvals.json') });
-  const protect = [path.join(data, 'projects.json'), path.join(data, 'vault.json'), ...['state.json', 'runs', 'sessions'].map((name) => ({ under: path.join(data, 'projects'), name })),
-    // and what a person said yes to, the team's rules as last read, and the records of what the runs did
-    path.join(data, 'command-approvals.json'), path.join(data, 'reports.json'), { tree: path.join(data, 'rules-cache') }, ...['audit.jsonl', 'journal.jsonl'].map((name) => ({ under: path.join(data, 'projects'), name }))];
+  const protect = ownFiles(data);
   const demo = dev && process.env.TEST_LAB_ENGINE === 'fake';
   const pluginPath = pkgDir('@civitas-cerebrum/achilles');
   // New runs use the newest verified Achilles; a run in flight keeps the copy it started with.
@@ -309,4 +307,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   return { projects, pipeline, jiraFor, sessionFor, allSessions, inFlight, whyNot: () => (canRun() ? null : whyNot()), close: () => pipeline.close() };
 }
 
-module.exports = { setupProduct, tokenName };
+// Test Lab's own files, which no session may edit (run-hook.js, own): the projects with their permissions, the vault, the
+// tickets' records; what a person said yes to, the team's rules as last read, and the records of what the runs did
+const ownFiles = (data) => [path.join(data, 'projects.json'), path.join(data, 'vault.json'), path.join(data, 'command-approvals.json'), path.join(data, 'reports.json'), { tree: path.join(data, 'rules-cache') }, ...['state.json', 'runs', 'sessions', 'audit.jsonl', 'journal.jsonl'].map((name) => ({ under: path.join(data, 'projects'), name }))];
+
+module.exports = { setupProduct, tokenName, ownFiles };

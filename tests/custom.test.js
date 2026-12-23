@@ -142,6 +142,9 @@ function world(name, over = {}, opts = {}) {
     assert.equal((await call('studio-forget-command', 'gate')).commands.gate.confirmed, false);
     await call('studio-save-custom', 'gate', { argv: [], timeoutSec: 60 }); assert(!('custom' in w.projects.get(w.pid)), 'emptied: the key is gone again');
     w.projects.save({ ...w.projects.get(w.pid), notes: '' }); await w.close();
+    { // a run cannot say yes for the person, or change what is noted of it: no session edits these files, whatever it is allowed
+      const { ownFiles } = require(`${APP}/src/product/index.js`); const { decide } = require(`${APP}/src/product/run-hook.js`); const data = path.join(T, 'c2-data'); const protect = ownFiles(data); const write = (...f) => decide({ tool_name: 'Write', tool_input: { file_path: path.join(data, ...f) }, cwd: data }, { roots: [], protect }).hookSpecificOutput?.permissionDecision;
+      for (const f of [['command-approvals.json'], ['projects.json'], ['vault.json'], ['reports.json'], ['rules-cache', 'p1.json'], ['projects', 'p1', 'audit.jsonl'], ['projects', 'p1', 'journal.jsonl'], ['projects', 'p1', 'sessions', 'r1', 'team.json']]) assert.equal(write(...f), 'deny', f.join('/')); assert.notEqual(write('else.json'), 'deny'); }
     console.log('c2 one part at a time; a command runs only as it was shown and confirmed: another argument or folder in the file is not confirmed; emptied, the project file is what it was');
   }
 
