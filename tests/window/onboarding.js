@@ -12,7 +12,7 @@ module.exports = (win, app) => {
   const click = async (sel) => { await until(`!!document.querySelector(${JSON.stringify(sel)})?.checkVisibility()`, `nothing visible to click: ${sel}`); await js(`document.querySelector(${JSON.stringify(sel)}).click()`); };
   const text = (sel) => js(`(document.querySelector(${JSON.stringify(sel)})?.innerText ?? '').replace(/\\s+/g, ' ').trim()`);
   const shot = async (name) => { await wait(150); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `on-${name}.png`), (await win.webContents.capturePage()).toPNG()); };
-  const header = () => text('#status'); const size = async (w, h = 800) => { win.setContentSize(w, h); await wait(350); };
+  const header = () => text('#status'); const size = async (w, h = 800) => { win.setContentSize(w, h); for (let i = 0; i < 40 && (await js('innerWidth')) !== w; i++) await wait(50); await js(`window.dispatchEvent(new Event('resize'))`); await wait(300); } /* a window never shown gets no resize event */;
   const starts = () => { try { return fs.readFileSync(process.env.TEST_LAB_CLAUDE_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((c) => c.argv.includes('--settings')); } catch { return []; } };
   const settings = () => fs.readFileSync(cfg, 'utf8'); const tickets = () => js(`(async () => (await S().status(studio.pid)).tickets.map((t) => [t.key, t.state]))()`);
   const show = async (key) => { await js(`openProjectTicket(studio.pid, ${JSON.stringify(key)})`); await until(`studio.sel === ${JSON.stringify(key)} && !!document.querySelector('#studio .runrow')`, `the page of ${key}`); await wait(150); };
