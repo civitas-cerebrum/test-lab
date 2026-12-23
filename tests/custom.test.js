@@ -12,12 +12,35 @@ const { sessionKit } = require('./session-kit.js');
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 8000) => { const t = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t > ms) throw new Error('timed out waiting'); await wait(40); } };
+// a fingerprint that moved says what it is now, so a wording changed on purpose is easy to record
+const same = (text, want, what) => assert.equal(sha(text), want, `${what} (its fingerprint is now ${sha(text)})`);
 const slash = (s) => String(s).replace(/\\/g, '/');
 const BASE = { name: 'Web shop', repo: '/work/web-shop', jira: { site: 'shop.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: { trigger: ['Ready for QA'], onPass: 'Tested', onFail: 'Rework' }, environments: [{ name: 'staging', url: 'https://staging.shop.example.test' }], accounts: [{ label: 'Admin', username: 'admin@example.test', env: 'ADMIN' }] };
 const OLD = { id: 'abcde12345', createdAt: '2026-12-01T00:00:00.000Z' };
 const ISSUE = { key: 'SHOP-101', type: 'Story', status: 'Ready for QA', summary: 'Checkout with a saved card', description: 'As a shopper I pay with a saved card.' };
 
+// One project with a pipeline of its own against the stand-in Claude Code and Jira. over: laid over the project.
+const plainStorage = { isEncryptionAvailable: () => true, encryptString: (s) => Buffer.from(s), decryptString: (b) => b.toString() };
+const RUN_KEYS = ['base', 'build', 'cost', 'endedAt', 'from', 'id', 'job', 'sdir', 'sessionId', 'stage', 'startedAt', 'target', 'verdict'];
+let jira = null;
+function world(name, over = {}, opts = {}) {
+  const kit = sessionKit(T, name); const repo = path.join(T, `${name}-repo`); fs.rmSync(repo, { recursive: true, force: true }); fs.mkdirSync(repo, { recursive: true });
+  const vault = createVault({ file: path.join(kit.data, 'vault.json'), safeStorage: plainStorage }); vault.set('account:x:none', 'unused-value');
+  const projects = P.createProjects({ file: path.join(kit.data, 'projects.json') });
+  const r = projects.save({ ...BASE, repo, ...over, workflow: { ...BASE.workflow, ...over.workflow }, agent: { ...over.agent } }); if (!r.ok) throw new Error(r.problems.join('; '));
+  const told = []; const J = opts.jira ?? jira;
+  const make = () => PL.createPipeline({ dir: path.join(kit.data, 'projects'), projects, vault, sessions: kit.driver, timing: kit.timing, pluginDir: () => '/plugins/achilles', authFor: () => ({ claudePath: 'x' }), jiraFor: (p) => createJiraClient({ ...p.jira, token: 'stub-token', baseUrl: J.url }), onChange: () => {}, notify: (e) => told.push(e), ...opts.pipeline });
+  const w = { kit, repo, vault, projects, told, pid: r.project.id, pipe: make(), jira: J,
+    ticket: (key) => w.pipe.status(w.pid).tickets.find((t) => t.key === key) ?? null,
+    run: (key, o) => w.pipe.run(w.pid, key, o),
+    // answers what the stand-in asks until the ticket is neither running nor asking
+    settled: (key, ms = 20000) => until(() => { const t = w.ticket(key); if (t && !['running', 'needs-you', 'queued', 'posting'].includes(t.state)) return t; w.kit.answer(w.pipe, w.pid); return null; }, ms),
+    async close() { try { await w.pipe.stop(w.pid); } catch { /* none */ } w.pipe.close(); } };
+  return w;
+}
+
 (async () => {
+  jira = await require('./jira-stub.js')();
   { // c0 with the section untouched, a run is what it was before the section existed: the same command line, the same
     // settings file, the same guard configuration, the same brief, and the coordinator is told the same. The literal
     // values below were captured from the code before any customisation point was added (commit 1893a71). When the
@@ -39,5 +62,34 @@ const ISSUE = { key: 'SHOP-101', type: 'Story', status: 'Ready for QA', summary:
       '{"note":"Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.","lastEvent":0,"projects":[{"project":"Web shop","autoPickup":false,"posting":"waits for the owner\'s approval","checkedJiraAt":null,"tickets":[{"ticket":"SHOP-101","summary":"s","state":"queued","stage":"Test","verdict":null,"error":null,"session":null}]}]}', 'sessions.json');
     console.log('c0 untouched section: project file, command line, settings (three supervision modes), brief, coordinator prompt and sessions.json are what they were');
   }
+  { // c0b the same through the whole pipeline: what Test Lab really starts for an untouched project (the command line with
+    // its whole brief, the settings and guard files as written, what the run leaves beside them), and what it records.
+    // Ids, folders and times are replaced by their names. Values captured from commit 1893a71.
+    const w = world('c0b', { agent: { autonomy: 'autonomous' } });
+    try {
+      await w.run('SHOP-101'); await until(() => w.kit.starts().length === 1); w.kit.answer(w.pipe, w.pid);
+      const t = await w.settled('SHOP-101');
+      const run = t.runs[0]; const start = w.kit.starts()[0]; const job = start.argv[start.argv.indexOf('--settings') + 1];
+      const plain = (v) => [[run.id, '<run>'], [run.sessionId, '<session>'], [w.repo, '<repo>'], [w.kit.home, '<home>'], [w.kit.data, '<data>'], [S.projectDir(w.repo, ''), '<folder>'], [process.execPath, '<node>'], [w.pid, '<pid>']].reduce((x, [a, b]) => { for (const y of [a, slash(a), JSON.stringify(a).slice(1, -1)]) x = x.split(y).join(b); return x; }, String(v)).replace(/\\\\|\\(?=[\w.<-])/g, '/');
+      const argv = start.argv.map(plain); const file = (n) => plain(fs.readFileSync(path.join(run.sdir, n), 'utf8'));
+      assert.deepEqual(argv.slice(0, -1), ['--bg', '--setting-sources', 'project,local', '--plugin-dir', '/plugins/achilles', '--model', 'claude-opus-5-5', '--permission-mode', 'acceptEdits', '--settings', '<data>/projects/<pid>/sessions/<run>/settings.json', '--name', 'SHOP-101 · Test']);
+      same(argv.at(-1), 'f8ab7b068819fa15a900cfc9c730d82a295d8fe6b306328a1dec6f1c71154c34', 'the whole message a run starts with');
+      const settings = JSON.parse(fs.readFileSync(path.join(run.sdir, 'settings.json'), 'utf8'));
+      assert.deepEqual(Object.keys(settings), ['permissions', 'hooks']); assert.equal(settings.hooks.PreToolUse.length, 1); assert.equal(settings.hooks.PreToolUse[0].matcher, 'Bash|Read|Glob|Grep'); assert.equal(settings.hooks.PreToolUse[0].hooks.length, 1);
+      same(file('settings.json'), '362c5b7dbd68b33d8484a26da51d035398885af1b8032c3e70b47fa109b0bb29', 'the settings file as written');
+      assert.deepEqual(JSON.parse(file('hook.json')).roots.slice(0, 2), ['<repo>', '/plugins/achilles']); assert.deepEqual(Object.keys(JSON.parse(file('hook.json'))), ['roots'], 'the guard configuration holds nothing but the folders');
+      assert.deepEqual(fs.readdirSync(run.sdir).sort(), ['hook.json', 'settings.json'], 'nothing else beside the session');
+      assert.deepEqual(fs.readdirSync(path.join(w.kit.data, 'guard')), ['run-hook.js'], 'one guard script');
+      assert.deepEqual(fs.readdirSync(path.join(w.repo, '.testlab', 'runs', run.id)).sort(), ['step-1.png', 'verdict.json'], 'nothing else in the run\'s folder');
+      assert.deepEqual(Object.keys(run).sort(), RUN_KEYS, 'what is recorded of the run');
+      assert.deepEqual(Object.keys(t.draft).sort(), ['at', 'attachments', 'bugs', 'defects', 'move', 'notes', 'pr', 'runId', 'sha', 'stage', 'stageName', 'summary', 'text', 'verdict', 'warnings'], 'what is recorded of the draft');
+      assert.equal(PL.draftSha({ text: 'a', defects: [], attachments: [{ path: '/x.png' }], move: 'Tested', pr: null }), 'd77243b2b914f901', `a draft's fingerprint is now ${PL.draftSha({ text: 'a', defects: [], attachments: [{ path: '/x.png' }], move: 'Tested', pr: null })}`);
+      assert.deepEqual(fs.readdirSync(w.kit.data).sort(), ['guard', 'projects', 'projects.json', 'vault.json'], 'no new files in Test Lab\'s data folder');
+      assert.deepEqual(w.told.map((x) => x.kind), ['needs-you', 'approval'], 'the same events');
+    } finally { await w.close(); }
+    console.log('c0b untouched section, a whole run: command line, brief, settings.json, hook.json, guard, run folder, run record, draft and events are what they were');
+  }
+  jira.close();
   console.log('all customisation checks passed');
+  process.exit(0); // (the pipelines' timers)
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });
