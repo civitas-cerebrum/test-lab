@@ -328,7 +328,7 @@ The check can stop, hold or change what would go; a yes from it never sends what
 **11. Which tickets, and which you sign off.** The pickup query (Settings → Project) is your own JQL and may use `OR`; the statuses and label Test Lab must never touch are kept around all of it. *Sign off only when I am the …* moves a passed ticket only when that Jira field names you. Others get their comment and stay, and the draft says so before you post.
 > `status = "In test" OR Tester = currentUser() OR reporter = currentUser()`, and *sign off only when I am the* **Tester**.
 
-**The coordinator** is told which rules a project has, which ticket waits and why, and what was stopped or published. It cannot change them, and the publishing list is not for its use.
+**The coordinator** is told which rules a project has, which ticket waits and why, and what was stopped or published. It is told not to change them, and nothing it can ask of Test Lab changes them. Unlike a run, it is your own Claude Code session without Test Lab's guard, so Test Lab does not keep it from editing files on this computer, its own settings files included. The publishing list is not for its use.
 
 The same rules in the project file (Settings writes this for you):
 

@@ -819,7 +819,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     const jira = jiraFor(project); let me; let who; try { [me, who] = await Promise.all([jira.myself(), jira.issueUsers(key, field)]); } catch (err) { return { unsure: true, why: `Jira did not say who may sign off ${key} (${err.message})` }; }
     if (who.some((u) => u.id === me.accountId)) return null;
     const all = /^customfield/.test(field) ? await jira.userFields().catch(() => null) : null; const name = all?.find((f) => f.id === field)?.name ?? field;
-    if (all && name === field) return { why: `the sign-off rule names a person field that Jira does not have (${field}): choose another one in Settings → Project → Your team's rules and tools` };
+    if (all && name === field) return { why: `the sign-off rule names a field that is not one of the person fields Jira lists (${field}): choose another one in Settings → Project → Your team's rules and tools` };
     return { why: `the ${name} is ${who.length ? who.map((u) => u.name).join(', ') : 'nobody'}, and this project signs off only tickets where you are the ${name}` };
   }
   const bar = (d, why) => { d.moveOffered = d.move ?? d.moveOffered; d.move = null; d.moveBarred = why; d.sha = draftSha(d); };
