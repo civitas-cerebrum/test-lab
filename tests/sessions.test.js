@@ -87,6 +87,9 @@ function standIn(dir) {
 
   // s4 the estimate
   assert.equal(S.estimateUsd([{ model: 'claude-opus-5-5', input_tokens: 1e6, output_tokens: 1e6, cache_creation_input_tokens: 1e6, cache_read_input_tokens: 1e6 }]), 29.2);
+  // every model a project can choose has a price of its own (5.6: $4/$20/$5/$0.20 and $2/$10/$2.50/$0.10)
+  const all = (model) => S.estimateUsd([{ model, input_tokens: 1e6, output_tokens: 1e6, cache_creation_input_tokens: 1e6, cache_read_input_tokens: 1e6 }]);
+  assert.deepEqual(['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-fable-5-2'].map(all), [29.2, 14.6, 14.6, 58.2]);
   assert.equal(S.estimateUsd([{ model: 'claude-haiku-5-5', input_tokens: 1e6, output_tokens: 1e6 }]), 0.6);
   assert.equal(S.estimateUsd([{ model: 'something-new', input_tokens: 1e6, output_tokens: 0 }]), 10, 'a model that is not in the table is priced as the dearest');
   const seen = new Map();

@@ -1,5 +1,5 @@
 const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os'); const crypto = require('node:crypto');
-// "Your team's rules and tools": the project-level customisation points. Fictional data only; stand-in commands are node
+// "Advanced: plugins and checks": the project-level customisation points. Fictional data only; stand-in commands are node
 // scripts started as `node <script>`. Run: node tests/custom.test.js (part of npm test)
 const APP = path.join(__dirname, '..'); const T = fs.realpathSync(process.env.T || fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-c-')));
 const P = require(`${APP}/src/product/projects.js`);
@@ -54,7 +54,7 @@ let jira = null; const { world, BASE, plainStorage, sealFor } = require('./world
       const run = t.runs[0]; const start = w.kit.starts()[0]; const job = start.argv[start.argv.indexOf('--settings') + 1];
       const plain = (v) => [[run.id, '<run>'], [run.sessionId, '<session>'], [w.repo, '<repo>'], [w.kit.home, '<home>'], [w.kit.data, '<data>'], [S.projectDir(w.repo, ''), '<folder>'], [process.execPath, '<node>'], [w.pid, '<pid>']].reduce((x, [a, b]) => { for (const y of [a, slash(a), JSON.stringify(a).slice(1, -1)]) x = x.split(y).join(b); return x; }, String(v)).replace(/\\\\|\\(?=[\w.<-])/g, '/');
       const argv = start.argv.map(plain); const file = (n) => plain(fs.readFileSync(path.join(run.sdir, n), 'utf8'));
-      assert.deepEqual(argv.slice(0, -1), ['--bg', '--setting-sources', 'project,local', '--plugin-dir', '/plugins/achilles', '--model', 'claude-opus-5-5', '--permission-mode', 'acceptEdits', '--settings', '<data>/projects/<pid>/sessions/<run>/settings.json', '--name', 'SHOP-101 · Test']);
+      assert.deepEqual(argv.slice(0, -1), ['--bg', '--setting-sources', 'project,local', '--plugin-dir', '/plugins/achilles', '--model', 'claude-opus-5-6', '--permission-mode', 'acceptEdits', '--settings', '<data>/projects/<pid>/sessions/<run>/settings.json', '--name', 'SHOP-101 · Test']);
       same(argv.at(-1), 'f96841d531120c08caf10585c33693c6520ad17673b8828efa649454f6c4b9d3', 'the whole message a run starts with');
       const settings = JSON.parse(fs.readFileSync(path.join(run.sdir, 'settings.json'), 'utf8'));
       assert.deepEqual(Object.keys(settings), ['permissions', 'hooks']); assert.equal(settings.hooks.PreToolUse.length, 1); assert.equal(settings.hooks.PreToolUse[0].matcher, 'Bash|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit'); assert.equal(settings.hooks.PreToolUse[0].hooks.length, 1);
@@ -559,7 +559,7 @@ let jira = null; const { world, BASE, plainStorage, sealFor } = require('./world
     console.log('c16 a terminal\'s piece with 6000 codes: one look at the secrets, all masked; a new secret counts from the next piece on');
   }
   { // c14 the README's example is one Test Lab takes as it stands (paths of the computer it is read on aside), and names every part
-    const C = require(`${APP}/src/product/custom.js`); const part = fs.readFileSync(path.join(APP, 'README.md'), 'utf8').replace(/\r\n/g, '\n').split(/^## /m).find((x) => x.startsWith("Your team's rules and tools")); const ex = JSON.parse(/```json\n([\s\S]*?)```/.exec(part)[1]);
+    const C = require(`${APP}/src/product/custom.js`); const part = fs.readFileSync(path.join(APP, 'README.md'), 'utf8').replace(/\r\n/g, '\n').split(/^## /m).find((x) => x.startsWith("Advanced: plugins and checks")); const ex = JSON.parse(/```json\n([\s\S]*?)```/.exec(part)[1]);
     if (process.platform !== 'win32') assert.deepEqual(C.customProblems(C.cleanCustom(ex)), []); const flat = (o, at = '') => Object.entries(o).flatMap(([k, v]) => (v && typeof v === 'object' && !Array.isArray(v) ? flat(v, `${at}${k}.`) : [`${at}${k}`])); assert.deepEqual(flat(ex).filter((k) => !flat(C.NOTHING).includes(k)), []); for (const p of C.PARTS) assert(p.split('.').reduce((o, k) => o?.[k], ex), `the README's example leaves out ${p}`);
     for (let i = 1; i <= 11; i += 1) assert(new RegExp(`^\\*\\*${i}\\. `, 'm').test(part), `point ${i}`); assert.equal((part.match(/^> /gm) ?? []).length, 11, 'one example a point'); console.log('c14 the README: one example for each of the eleven points, and a project file Test Lab takes');
   }

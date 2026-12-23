@@ -41,6 +41,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   assert.equal((await part({ never: ['Done', 'Tested'] })).ok, false, 'a status tickets are moved to cannot be never-touch');
   assert((await part({ never: [] })).ok); assert.deepEqual(get().practices.moves.never, []);
   assert((await part({ repo: '/elsewhere', jira: { site: 'evil.example' } })).ok); assert.equal(get().repo, repo, 'only the fields Settings may set'); assert.equal(get().jira.site, 'x.atlassian.net');
+  assert((await part({ notes: 'Staging resets every night.' })).ok); assert.equal(get().notes, 'Staging resets every night.', 'what every run should know is not saved from Settings'); assert.equal(get().agent.budgetUsd, 30);
   console.log('u2 settings save one part at a time and leave the rest of the project as it is');
 
   // 3 test accounts: the password goes to the vault, never to the file or the answer; a removed account takes it along
@@ -166,6 +167,21 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const chips = site.match(/<div class="chips reveal"[\s\S]*?<\/div>/)[0]; assert.doesNotMatch(chips, /custom properties|pre-merge|message the agent/i, 'the short list promises what the setup cannot add');
     for (const [name, t] of [['site', site], ['README', readme]]) assert.doesNotMatch(t, /results (were|are) posted/, `the ${name}: the coordinator is told only of what Test Lab posts by itself`);
     console.log('u11 texts lead to screens that exist; the website\'s short list holds what the app does today');
+  }
+  // u12 a new project runs on Claude Opus 5.6; one that is there keeps its model, also one from before a model was stored
+  {
+    const add = async (agent, name) => (await calls['studio-save-project']({ project: { ...base, name, ...(agent ? { agent } : {}) } })).project.id; const model = (id) => product.projects.get(id).agent.model;
+    const fresh = await add(null, 'New shop'); assert.equal(model(fresh), 'claude-opus-5-6'); const s56 = await add({ model: 'claude-sonnet-5-6' }, 'Cheap shop'); assert.equal(model(s56), 'claude-sonnet-5-6');
+    const f = path.join(D, 'projects.json'); const all = JSON.parse(fs.readFileSync(f, 'utf8')); const old = all.projects.find((p) => p.id === fresh); const kept = all.projects.find((p) => p.id === pid).agent.model; delete old.agent.model; fs.writeFileSync(f, JSON.stringify(all));
+    assert.equal(model(fresh), 'claude-opus-5-5', 'a project without a stored model went to another one by itself'); assert.equal(model(pid), kept); assert.equal(kept, 'claude-opus-5-5');
+    console.log('u12 new projects run on Claude Opus 5.6; the others keep their model');
+  }
+  // u13 the preview of a comment holds what Jira is sent: the same blocks, the same bold and code, the same words
+  {
+    const { markdownToAdf } = require('../src/product/jira.js'); const { jiraText } = require('../renderer/jira-text.js'); const safe = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const html = (n) => { const inner = () => (n.content ?? []).map(html).join(''); return { doc: inner, bulletList: () => `<ul>${inner()}</ul>`, listItem: () => `<li>${n.content[0].content.map(html).join('')}</li>`, heading: () => `<h${n.attrs.level}>${inner()}</h${n.attrs.level}>`, paragraph: () => `<p>${inner()}</p>`, text: () => (n.marks?.[0]?.type === 'strong' ? `<strong>${safe(n.text)}</strong>` : n.marks?.[0]?.type === 'code' ? `<code>${safe(n.text)}</code>` : safe(n.text)) }[n.type](); };
+    for (const md of ['**Fails on staging.**\n\n- Applying `SAVE10` twice\n- Expected **one**\n\n## Next\nA <b>tag</b> & "quotes"', 'one\r\ntwo\n* star\n  - deeper\nafter', '**open and `half', '1. first\n2. second\n[a link](https://x.example.test)', '- a\n\n- b', '### `code` and ** not bold **']) assert.equal(jiraText(md), html(markdownToAdf(md)), `the preview differs for: ${md}`);
+    console.log('u13 a comment\'s preview is what Jira is sent');
   }
   jira.close(); console.log('all usability checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

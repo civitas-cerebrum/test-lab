@@ -13,7 +13,7 @@ const names = (v, n = 20) => list(v, n).map((x) => str(x, 80)).filter(Boolean);
 const PREVIEW_URL = /^https?:\/\/\S+$/;
 const previewUrlProblem = (url) => (!url ? 'Give the address pattern of the preview environments (How you work → Before merge → Preview address)'
   : PREVIEW_URL.test(url) ? null
-  : `The preview address must be one web address starting with http:// or https://, with no spaces, such as https://pr-{number}.preview.example.com. It is now "${url}". Put notes about other environments in "Anything the agent should know" on the Application step`);
+  : `The preview address must be one web address starting with http:// or https://, with no spaces, such as https://pr-{number}.preview.example.com. It is now "${url}". Put notes about other environments in "Tell every run" on the Application step`);
 
 // What a stage is for. The run brief for each lives in pipeline.js.
 const PURPOSES = ['prepare', 'pre-merge', 'test', 'confirm', 'signoff', 'custom'];
@@ -93,6 +93,10 @@ function cleanPractices(x = {}) {
 const siteOf = (x) => String(x ?? '').trim().slice(0, 2000).replace(/^https?:\/\//i, '').replace(/[/?#].*$/, '').trim().toLowerCase().slice(0, 200);
 const emailOf = (x) => String(x ?? '').trim().slice(0, 200);
 
+// The models a project can choose; the first is a new project's. One from before a choice was stored, or whose stored
+// model is not known here, goes on with the one it has been running on.
+const MODELS = ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5'];
+
 // permissions come only from the store below (what the person set), never from the project that is handed in
 function clean(p, old = {}, permissions = null) {
   const wf = p.workflow ?? {};
@@ -121,14 +125,14 @@ function clean(p, old = {}, permissions = null) {
     environments: list(p.environments, 10).map((e) => ({ name: str(e?.name, 40), url: str(e?.url, 300), envFile: /^\.env[\w.-]*$/.test(str(e?.envFile, 80)) ? str(e.envFile, 80) : '' })).filter((e) => e.name && /^https?:\/\/\S+$/.test(e.url)),
     accounts: list(p.accounts, 20).map((a) => ({ label: str(a?.label, 60), username: str(a?.username, 200), env: str(a?.env, 40).toUpperCase().replace(/[^A-Z0-9_]/g, '_') })).filter((a) => a.label && a.username),
     team: list(p.team, 2000).map((t) => ({ accountId: str(t?.accountId, 100), name: str(t?.name, 120), role: ['tester', 'developer', 'other'].includes(t?.role) ? t.role : 'other' })).filter((t) => t.accountId),
-    agent: { model: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2'].includes(p.agent?.model) ? p.agent.model : 'claude-opus-5-5', budgetUsd: Number(p.agent?.budgetUsd) > 0 ? Math.max(1, Math.min(200, Number(p.agent.budgetUsd))) : 0, autonomy: pick(p.agent?.autonomy, ['supervised', 'auto', 'autonomous'], 'auto') },
+    agent: { model: MODELS.includes(p.agent?.model) ? p.agent.model : old.id ? 'claude-opus-5-5' : MODELS[0], budgetUsd: Number(p.agent?.budgetUsd) > 0 ? Math.max(1, Math.min(200, Number(p.agent.budgetUsd))) : 0, autonomy: pick(p.agent?.autonomy, ['supervised', 'auto', 'autonomous'], 'auto') },
     notes: str(p.notes, 4000),
     // the name the team uses for its test environment (Settings → Project); empty: the first environment's name
     testEnv: str(p.testEnv, 40),
     // Custom properties for integrations (platform API keys, hosts, flags). Secret values are kept in the vault, never here.
     properties: list(p.properties, 40).map((x) => { const secret = !!x?.secret; return { name: str(x?.name, 60).toUpperCase().replace(/[^A-Z0-9_]/g, '_').replace(/^[^A-Z_]+/, ''), description: str(x?.description, 300), secret, value: secret ? '' : str(x?.value, 2000) }; }).filter((x) => x.name),
   };
-  // "Your team's rules and tools" (custom.js): a project without any has no such key, and its file stays as it was
+  // "Advanced: plugins and checks" (custom.js): a project without any has no such key, and its file stays as it was
   const custom = cleanCustom(p.custom); if (custom) out.custom = custom;
   out.accounts.forEach((a, i) => { if (!a.env) a.env = `TEST_ACCOUNT_${i + 1}`; });
   return out;
@@ -161,7 +165,7 @@ function problems(p) {
   const d = p.practices.defects;
   if (d.mode !== 'comment' && !d.issueType) out.push('Choose the issue type defects are filed as');
   if (p.practices.preMerge.where === 'preview') { const bad = previewUrlProblem(p.practices.preMerge.previewUrl); if (bad) out.push(bad); }
-  for (const x of customProblems(p.custom ?? null)) out.push(`Your team's rules and tools: ${x.text}`);
+  for (const x of customProblems(p.custom ?? null)) out.push(`Advanced: plugins and checks: ${x.text}`);
   if (!p.repo) out.push('Choose the folder with the application or its tests');
   else { try { if (!fs.statSync(p.repo).isDirectory()) out.push('The project folder is not a folder'); } catch { out.push('The project folder does not exist'); } }
   return out;
@@ -293,6 +297,7 @@ function patched(p, x = {}) {
   if (x.agent) { const a = x.agent; out.agent = { ...p.agent, ...(a.model !== undefined ? { model: a.model } : {}), ...(a.budgetUsd !== undefined ? { budgetUsd: a.budgetUsd } : {}), ...(a.autonomy !== undefined ? { autonomy: a.autonomy } : {}) }; }
   if (x.defects) for (const k of ['mode', 'issueType', 'linkType']) if (x.defects[k] !== undefined) out.practices.defects[k] = x.defects[k];
   if (x.testData) for (const k of ['mode', 'seed']) if (x.testData[k] !== undefined) out.practices.testData[k] = x.testData[k];
+  if (x.notes !== undefined) out.notes = x.notes;
   if (Array.isArray(x.never)) out.practices.moves.never = x.never;
   if (Array.isArray(x.environments)) out.environments = x.environments;
   if (Array.isArray(x.accounts)) out.accounts = nameAccounts(x.accounts);
