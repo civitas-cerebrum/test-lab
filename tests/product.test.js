@@ -268,7 +268,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   const leaky = projects.save({ ...projects.get(pid), notes: 'Team note. [fake:leak]' }); assert(leaky.ok);
   const pipe3 = mk({ dir: `${dir}/state3` });
   pipe3.requeue(pid, 'SHOP-104'); await pipe3.poll(pid); const r3 = await pipe3.run(pid, 'SHOP-104'); assert(r3.ok, JSON.stringify(r3));
-  await until(answered(pipe3, 'SHOP-104'), 8000);
+  await until(answered(pipe3, 'SHOP-104', ['posted']), 8000); // every permission is on: what it says reaches Jira, and no write of it is left for later
   const evText = fs.readFileSync(fs.readdirSync(`${dir}/state3`, { recursive: true }).map((f) => `${dir}/state3/${f}`).find((f) => f.endsWith('.jsonl')), 'utf8');
   const draft3 = pipe3.status(pid).tickets.find((t) => t.key === 'SHOP-104').draft.text;
   for (const s of ['hunter2-fixture', 'bs-secret-fixture']) { assert(!evText.includes(s), `${s} in the event log`); assert(!draft3.includes(s), `${s} in the draft`); }
@@ -343,7 +343,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     const seen0 = jira.seen.length; const d2 = await discoverJira(client, 'SHOP');
     assert.deepEqual(d2.practices.defects.mode, 'subtask'); assert.equal(d2.practices.defects.issueType, 'Rework'); assert.deepEqual(d2.practices.never, ['Done']);
     assert(d2.stageSuggestions.some((x) => x.purpose === 'pre-merge' && x.statuses.includes('In Review')));
-    assert(!jira.seen.slice(seen0).some((x) => !x.startsWith('GET')), 'discovery only reads');
+    assert(!jira.seen.slice(seen0).some((x) => !x.startsWith('GET')), `discovery only reads: ${jira.seen.slice(seen0).join(", ")}`);
     const base = { ...projects.get(pid), notes: 'Team note. [fake:fail]', agent: { autonomy: 'autonomous' }, workflow: { ...projects.get(pid).workflow, onFail: 'Rework', posts: { comment: true, defects: true, move: true, pr: true } },
       stages: [{ id: 'confirm', name: 'Confirm fixes', purpose: 'confirm', statuses: ['Rework'], onPass: 'Tested', onFail: null, posts: { comment: true, defects: false, move: true, pr: false } }],
       practices: { defects: { mode: 'subtask', issueType: 'Rework', labels: ['qa found'] }, moves: { never: ['Done'], skipLabel: 'no-qa' }, comments: { maxWords: 0 }, github: { prComments: true } } };
