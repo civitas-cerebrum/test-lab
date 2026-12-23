@@ -148,7 +148,7 @@ function jiraHtml() {
   const test = (k) => { const t = e.tests?.[k]; return !t ? '' : t.busy ? '<span class="dim">asking Jira…</span>' : t.ok ? `<span class="g pass" style="width:auto">${t.count}${t.capped ? '+' : ''} ticket${t.count === 1 ? ' matches' : 's match'}</span> <span class="dim">${t.sample.map((i) => esc(i.key)).join(', ')}</span>` : `<span class="g fail" style="width:auto">${esc(t.error)}</span>`; };
   return `<section class="sgroup" data-group="jira"><h3>Jira</h3>
     ${kv('Site', `<span>${esc(p.jira.site)} · ${esc(p.jira.email)}${j?.me ? ` <span class="g pass" style="width:auto">· signed in as ${esc(j.me.name)}</span>` : ''}</span>
-      <span class="frow2"><input type="password" data-sheet-jira-token aria-label="Jira API token" placeholder="new API token" autocomplete="off" style="width:200px"><button class="btn" data-sheet="jira-connect" data-pid="${esc(p.id)}" ${j?.busy ? 'disabled' : ''}>${j?.busy ? 'connecting…' : 'sign in again'}</button>${j?.error ? `<span class="g fail" style="width:auto">${esc(j.error)}</span>` : ''}</span>`)}
+      <span class="frow2"><input type="password" data-sheet-jira-token aria-label="Jira API token" placeholder="${p.jiraTokenSet ? 'new API token' : 'paste the API token'}" autocomplete="off" style="width:200px"><button class="btn" data-sheet="jira-connect" data-pid="${esc(p.id)}" ${j?.busy ? 'disabled' : ''}>${j?.busy ? 'connecting…' : 'sign in again'}</button>${j?.error ? `<span class="g fail" style="width:auto">${esc(j.error)}</span>` : ''}</span>${jiraTokenLine(p, j)}`)}
     <div class="s-q">${kv('Pickup query', `<textarea class="qjql" data-q="${esc(p.id)}:jql" rows="3" spellcheck="false" aria-label="Pickup query" placeholder="${esc(p.builtJql ?? 'empty: built from the setup')}">${esc(e.jql)}</textarea>
       ${e.jql.trim() && !/\bproject\s*(=|in\b)/i.test(e.jql) ? '<div class="g warn" style="width:auto">This query does not name a project. Every ticket it matches can be tested, commented on and moved.</div>' : ''}
       <div class="faint">Empty: the one built from the setup.</div>
@@ -168,7 +168,7 @@ function projectHtml() {
     ${kv('Check Jira every', `<span class="frow2">${sheetSel('wf.pollMinutes', withStored(POLL_EVERY, p.workflow.pollMinutes, (n) => `${n} minutes`), p.workflow.pollMinutes)}${said('wf.pollMinutes')}</span>`)}
     <h4>Every run</h4>${projectRunHtml(p)}
     <h4>Your team's rules</h4>${projectRulesHtml(p)}
-    ${accessHtml(p)}</section>`;
+    ${accessHtml(p)}${removeHtml(p)}</section>`;
 }
 // Settings → Permissions: what this project lets Test Lab do without asking, one switch each, saved at once
 function permissionsHtml() {
@@ -330,7 +330,9 @@ document.addEventListener('click', async (e) => {
     sheet.jira = { busy: true }; renderSheet();
     const r = await window.lab.studio.jiraConnect({ site: p.jira.site, email: p.jira.email, token });
     sheet.jira = r.ok ? { me: r.me } : { error: r.error }; renderSheet();
+    if (r.ok) await jiraSignedIn(p.id);
   }
+  else if (act === 'project-remove') await removeProject((sheet.projects ?? []).find((x) => x.id === b.dataset.pid));
   else if (act === 'run-setup') {
     const p = (sheet.projects ?? []).find((x) => x.id === b.dataset.pid); if (!p) return;
     await openSetup(p);

@@ -710,7 +710,8 @@ function runCtlHtml() {
 async function runCtl(el) {
   const { do: what, pid, key } = el.dataset;
   const S = window.lab.studio;
-  const r = what === 'pause' ? await S.pause(pid) : what === 'enqueue' ? await S.enqueue(pid, key) : what === 'stop' ? await S.stop(pid, key) : what === 'resume' ? await S.resume(pid, key) : what === 'again' ? await S.requeue(pid, key).then(() => S.run(pid, key, { again: true })) : await S.run(pid, key);
+  const ok = (opts, fn) => withOk(pid, key, opts, fn); // a start asks for the folder's OK first, as on the ticket page
+  const r = what === 'pause' ? await S.pause(pid) : what === 'enqueue' ? await S.enqueue(pid, key) : what === 'stop' ? await S.stop(pid, key) : what === 'resume' ? await ok({ resume: true }, () => S.resume(pid, key)) : what === 'again' ? await ok({}, () => S.requeue(pid, key).then(() => S.run(pid, key, { again: true }))) : await ok({}, () => S.run(pid, key));
   state.runCtlNote = r && r.ok === false ? r.error ?? 'That did not work.' : null;
   await refreshRunCtl(key);
 }
