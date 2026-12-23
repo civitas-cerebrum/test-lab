@@ -64,6 +64,26 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
     await L.pipe.poll(L.pid); await L.draft('SHOP-104'); down = 1;
     const r = await L.ask('SHOP-104', { action: 'rerun', discardDraft: true }); assert(!r.ok && /could not be reached/.test(r.error), JSON.stringify(r)); assert.equal(L.t('SHOP-104').state, 'awaiting-approval'); L.pipe.close();
   });
+  await check('the answer says when a requested ticket really starts', async () => {
+    const L = lab(); await L.pipe.poll(L.pid); assert((await L.pipe.run(L.pid, 'SHOP-101')).ok);
+    // auto pick-up off: only what was asked for is in line; the others that are queued do not start by themselves
+    { const r = await L.ask('SHOP-103'); assert(r.ok && r.queued && /it starts when SHOP-101 has finished, also with auto pick-up off/.test(r.message), JSON.stringify(r)); }
+    { const r = await L.ask('SHOP-105'); assert(r.queued && /after SHOP-101 \(running\) and 1 other ticket that was asked for before it/.test(r.message), `a second one in line: ${JSON.stringify(r)}`); }
+    // auto pick-up on: everything already queued goes first (SHOP-102 and SHOP-104 by Jira, SHOP-103 and SHOP-105 asked for)
+    L.pipe.setOn(L.pid, true); const ahead = L.pipe.status(L.pid).tickets.filter((t) => t.state === 'queued').length; assert.equal(ahead, 4);
+    { const r = await L.ask('SHOP-110'); assert(r.queued && !/it starts when SHOP-101 has finished/.test(r.message) && /after SHOP-101 \(running\) and 4 other queued tickets/.test(r.message), `with auto pick-up on: ${JSON.stringify(r)}`); }
+    await L.pipe.stop(L.pid); await until(() => L.pipe.status(L.pid).active, 'the next run'); assert.notEqual(L.pipe.status(L.pid).active.key, 'SHOP-110', 'and that is what happens'); L.pipe.setOn(L.pid, false); await L.pipe.stop(L.pid); L.pipe.close();
+  });
+  await check('a rerun over a waiting draft: with auto pick-up on it starts when the queue is empty, and the answer says so', async () => {
+    const L = lab(); await L.pipe.poll(L.pid); await L.draft('SHOP-101'); assert((await L.pipe.run(L.pid, 'SHOP-102')).ok); L.pipe.setOn(L.pid, true);
+    const r = await L.ask('SHOP-101', { action: 'rerun', discardDraft: true }); assert(r.queued && /when no other ticket is queued/.test(r.message) && /Its draft stays as it is, and the owner can still approve it/.test(r.message), JSON.stringify(r));
+    L.pipe.setOn(L.pid, false); await L.pipe.stop(L.pid); L.pipe.close();
+  });
+  await check('where an attached session picks up the tickets, the answer does not promise a start', async () => {
+    const L = lab({ auto: { by: 'coordinator', name: 'My loop', on: true } }); await L.pipe.poll(L.pid); assert((await L.pipe.run(L.pid, 'SHOP-101')).ok);
+    const r = await L.ask('SHOP-103'); assert(r.queued && /My loop/.test(r.message) && !/it starts (when|after)/.test(r.message), JSON.stringify(r)); await L.pipe.stop(L.pid); await wait(700); assert.equal(L.pipe.status(L.pid).active, null, 'nothing starts it'); L.pipe.close();
+  });
+
   jira.close?.(); jira.srv?.close?.();
   if (failed.length) { console.log(`\n${failed.length} failed: ${failed.join(' · ')}`); process.exit(1); }
   console.log('all coordinator checks passed'); process.exit(0);

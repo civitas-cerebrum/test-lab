@@ -1301,6 +1301,17 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       else { const asked = askedNext(); if (asked) run(p.id, asked.key, { again: true }).catch(() => {}); }
     }
   }
+  // When a ticket asked for while another one runs will start, in words, by the rule tick() goes by: with auto pick-up on
+  // everything already queued goes first (and a rerun over a waiting draft goes last), with it off only what was asked for.
+  function startsWhen(pid, key, busy, overDraft = false) {
+    const st = load(pid); const co = autoOf(projects.get(pid)); const on = co ? co.on : st.on;
+    if (co?.on) return `${co.name} picks up this project's tickets, so Test Lab does not start it by itself: it waits until the owner starts it in Test Lab or switches auto pick-up off`;
+    const ahead = Object.values(st.tickets).filter((t) => t.key !== key && !holder(t.key) && (on ? t.state === 'queued' : (t.state === 'queued' && t.asked) || (t.state === 'awaiting-approval' && t.rerunAsked))).length;
+    const others = `${ahead} other ${on ? 'queued ' : ''}ticket${ahead === 1 ? '' : 's'}`;
+    if (on && overDraft) return `it starts after ${busy} (running), when no other ticket is queued${ahead ? ` (${ahead} now)` : ''}: with auto pick-up on, queued tickets go first`;
+    if (on) return ahead ? `it starts after ${busy} (running) and ${others}: with auto pick-up on, the ticket queued longest goes first` : `it starts when ${busy} has finished`;
+    return `it starts ${ahead ? `after ${busy} (running) and ${others} that ${ahead === 1 ? 'was' : 'were'} asked for before it` : `when ${busy} has finished`}, also with auto pick-up off`;
+  }
   // Posting that was cut off: what had gone out is recorded as sent, the write under way may have arrived, and all the
   // rest waits for the person. Nothing is sent from here, whatever the permissions say.
   for (const p of projects.all().projects) {
@@ -1586,12 +1597,12 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       // run actually starts (the owner may still post or reject it; that ends the ask)
       if (busy && tested && t0.state === 'awaiting-approval' && t0.draft) {
         update(pid, (st) => { const t = st.tickets[key]; t.rerunAsked = true; t.askedAt = now(); });
-        return { ok: true, queued: true, message: `${key} is queued in ${name}; it starts when ${busy} has finished, also with auto pick-up off. Its draft stays as it is, and the owner can still approve it, until the new run starts; it is then kept among the ticket's earlier drafts.` };
+        return { ok: true, queued: true, message: `${key} is queued in ${name}; ${startsWhen(pid, key, busy, true)}. Its draft stays as it is, and the owner can still approve it, until the new run starts; it is then kept among the ticket's earlier drafts.` };
       }
       update(pid, (st) => { const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: 'main', stageName: allStages(project)[0].name, runs: [], history: [], manual: true, outside: true });
         t.state = 'queued'; t.queuedAt = now(); t.error = null; t.asked = true; t.askedAgain = action === 'rerun' && (t.runs ?? []).length > 0; });
       const note = outside ? ` It is outside ${name}'s pickup filter, so its result is not posted automatically: the draft waits for the owner's approval.` : '';
-      if (busy) return { ok: true, queued: true, message: `${key} is queued in ${name}; it starts when ${busy} has finished, also with auto pick-up off.${note}` };
+      if (busy) return { ok: true, queued: true, message: `${key} is queued in ${name}; ${startsWhen(pid, key, busy)}.${note}` };
       const r = await run(pid, key, { again: action === 'rerun' && tested });
       // refused before a run began: the ticket goes back to what it was, a draft that waited waits again
       if (!r.ok) { update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'queued') return; if (!t0) { if (!t.runs?.length) delete st.tickets[key]; else delete t.asked; return; } for (const k of ['state', 'queuedAt', 'error', 'asked', 'askedAgain']) { if (t0[k] === undefined) delete t[k]; else t[k] = t0[k]; } }); return { ok: false, error: r.error ?? 'The run did not start.' }; }
