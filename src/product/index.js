@@ -12,6 +12,8 @@ const { createSessionDriver } = require('./sessions');
 const { createGithub } = require('./github');
 const { createAchilles } = require('./achilles');
 const { widenPath, claudeStatus } = require('./claude');
+const { createApprovals } = require('./approvals');
+const { setupCustom } = require('./custom-ipc');
 
 
 async function checkClaudeKey(key) {
@@ -33,6 +35,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const dev = !app.isPackaged;
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
   const projects = createProjects({ file: path.join(data, 'projects.json') });
+  const approvals = createApprovals({ file: path.join(data, 'command-approvals.json') });
   const demo = dev && process.env.TEST_LAB_ENGINE === 'fake';
   const pluginPath = pkgDir('@civitas-cerebrum/achilles');
   // New runs use the newest verified Achilles; a run in flight keeps the copy it started with.
@@ -149,7 +152,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   };
   ipcMain.handle('studio-save-project', safe(({ project, passwords = {}, secrets = {}, githubToken = '' }) => {
     const before = project.id ? projects.get(String(project.id)) : null;
-    const r = projects.save(project);
+    // the setup knows nothing of the team's rules and tools: they stay as stored, whatever it sends
+    const r = projects.save({ ...project, custom: before?.custom });
     if (!r.ok) return r;
     const keep = new Set(r.project.properties.filter((x) => x.secret).map((x) => x.name));
     for (const x of before?.properties ?? []) if (x.secret && !keep.has(x.name)) vault.delete(`prop:${r.project.id}:${x.name}`);
@@ -208,9 +212,10 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {});
     return { ok: true, project: { ...pub(r.project), pickupJql: triggerJql(r.project) } };
   }));
-  ipcMain.handle('studio-project-remove', safe((id) => { const p = projects.get(String(id)); if (p) { pipeline.setOn(p.id, false); for (const a of p.accounts) vault.delete(`account:${p.id}:${a.env}`); for (const x of p.properties ?? []) vault.delete(`prop:${p.id}:${x.name}`); projects.remove(p.id); onProjectsChanged(); } return { ok: true }; }));
+  ipcMain.handle('studio-project-remove', safe((id) => { const p = projects.get(String(id)); if (p) { pipeline.setOn(p.id, false); for (const a of p.accounts) vault.delete(`account:${p.id}:${a.env}`); for (const x of p.properties ?? []) vault.delete(`prop:${p.id}:${x.name}`); projects.remove(p.id); approvals.forgetProject(p.id); onProjectsChanged(); } return { ok: true }; }));
   ipcMain.handle('studio-set-active', safe((id) => { projects.setActive(String(id)); onProjectsChanged(); return { ok: true }; }));
   const P = (fn) => safe((pid, ...rest) => { if (!projects.get(String(pid))) return { ok: false, error: 'No such project' }; return fn(String(pid), ...rest); });
+  setupCustom({ ipcMain, P, projects, pub, approvals, onSaved: () => onProjectsChanged() });
   ipcMain.handle('studio-status', P((pid) => ({ ok: true, ...pipeline.status(pid) })));
   ipcMain.handle('studio-poll', P((pid) => pipeline.poll(pid)));
   ipcMain.handle('studio-on', P((pid, on) => {

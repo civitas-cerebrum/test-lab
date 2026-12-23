@@ -5,7 +5,7 @@
 const sheet = { mode: null, data: null, step: 0, values: {}, target: null, note: null, busy: false, jiraTest: null };
 let ONBOARD_STEPS = ['welcome', 'machine', 'atlassian', 'accounts', 'services', 'finish'];
 
-async function openSettings() { if (sheet.mode === 'settings') return; for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, postNote: null, leaves: false, access: null, held: null, said: null, undos: [], statuses: null }); loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); }
+async function openSettings() { if (sheet.mode === 'settings') return; for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, postNote: null, leaves: false, access: null, held: null, said: null, undos: [], statuses: null, custom: null }); loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); loadCustom(); }
 // Settings is about the active project (the switcher picks it)
 const sheetProject = () => (sheet.projects ?? []).find((x) => x.id === (typeof studio !== 'undefined' ? studio.pid : null) ?? sheet.studio?.active) ?? (sheet.projects ?? []).find((x) => x.id === sheet.studio?.active) ?? sheet.projects?.[0] ?? null;
 const filterRow = (f) => ({ ...f, stored: { name: f.name, jql: f.jql } });
@@ -35,6 +35,7 @@ function unsavedIn(p) {
   const saved = (r) => r.stored && [r.sent, typedOf(r.stored)].includes(typedOf(r));
   for (const r of x.env) row('The environment', r.name.trim() || r.stored?.name, envProblem(r, x.env), r.stored || any(r.name, r.url), saved(r));
   x.acc.forEach((r, i) => { const pw = box(`[data-access="acc:${i}:password"]`); row('The account', r.label.trim() || r.stored?.label, accProblem(r, x.acc), r.stored || pw || any(r.label, r.username), saved(r) && !pw); });
+  out.push(...customUnsaved(p));
   const h = sheet.held?.[p.id] ?? {}; if ('practices.defects.mode' in h) out.push(['How bugs are reported', '', 'Choose the issue type for bugs.']); if ('practices.testData.mode' in h) out.push(['The test data choice', '', 'Give the seed command.']);
   if ((sheet.data?.groups ?? []).some((g) => g.fields.some((f) => { const v = String(sheet.values?.[f.id] ?? '').trim(); return v && v !== String(f.value ?? '').trim(); }))) out.push(['Something in the QA loop workspace\'s own files', '', 'It is saved with "save" there.']);
   if (box('[data-sheet-jira-token]')) out.push(['The new Jira token', '', 'It is saved with "sign in again".']); if (box('[data-sheet-claude-key]')) out.push(['The Claude API key', '', 'It is saved with "check and save".']);
@@ -158,8 +159,8 @@ function projectHtml() {
       <div class="faint">Where merged work is confirmed. Names the Loop's lanes ("Rework on ${esc(v.trim() || first)}"); empty: the first environment's name.</div>`)}
     ${kv('Check Jira every', `<span class="frow2">${sheetSel('wf.pollMinutes', withStored(POLL_EVERY, p.workflow.pollMinutes, (n) => `${n} minutes`), p.workflow.pollMinutes)}${said('wf.pollMinutes')}</span>`)}
     <h4>Every run</h4>${projectRunHtml(p)}
-    <h4>Your team's rules</h4>${projectRulesHtml(p)}
-    ${accessHtml(p)}</section>`;
+    <h4>How results are reported</h4>${projectRulesHtml(p)}
+    ${accessHtml(p)}${customHtml(p)}</section>`;
 }
 function postingHtml() {
   const p = sheetProject(); if (!p) return '';

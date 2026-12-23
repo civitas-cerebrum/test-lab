@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { cleanCustom, customProblems } = require('./custom');
 
 const str = (v, max = 300) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const list = (v, max = 50) => (Array.isArray(v) ? v.slice(0, max) : []);
@@ -81,6 +82,8 @@ function clean(p, old = {}) {
     // Custom properties for integrations (platform API keys, hosts, flags). Secret values are kept in the vault, never here.
     properties: list(p.properties, 40).map((x) => { const secret = !!x?.secret; return { name: str(x?.name, 60).toUpperCase().replace(/[^A-Z0-9_]/g, '_').replace(/^[^A-Z_]+/, ''), description: str(x?.description, 300), secret, value: secret ? '' : str(x?.value, 2000) }; }).filter((x) => x.name),
   };
+  // "Your team's rules and tools" (custom.js): a project without any has no such key, and its file stays as it was
+  const custom = cleanCustom(p.custom); if (custom) out.custom = custom;
   out.accounts.forEach((a, i) => { if (!a.env) a.env = `TEST_ACCOUNT_${i + 1}`; });
   return out;
 }
@@ -112,6 +115,7 @@ function problems(p) {
   const d = p.practices.defects;
   if (d.mode !== 'comment' && !d.issueType) out.push('Choose the issue type defects are filed as');
   if (p.practices.preMerge.where === 'preview') { const bad = previewUrlProblem(p.practices.preMerge.previewUrl); if (bad) out.push(bad); }
+  for (const x of customProblems(p.custom ?? null)) out.push(`Your team's rules and tools: ${x.text}`);
   if (!p.repo) out.push('Choose the folder with the application or its tests');
   else { try { if (!fs.statSync(p.repo).isDirectory()) out.push('The project folder is not a folder'); } catch { out.push('The project folder does not exist'); } }
   return out;

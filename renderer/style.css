@@ -825,3 +825,17 @@ body.resizing-x #session-console, body.resizing-y #session-console { pointer-eve
 .s-loops, .s-why { text-align: left; }
 #sheet.page .kvrow > .kv > code:first-child { display: block; padding-top: 6px; }
 #studio .s-cleared[hidden] { display: none; } .s-cleared .link-btn { color: var(--blue); text-decoration: underline; text-underline-offset: 3px; }
+
+/* Settings → Project → Your team's rules and tools */
+#sheet .c-all > summary { cursor: pointer; min-height: 28px; display: flex; align-items: center; color: var(--dim); }
+#sheet .c-part { display: flex; flex-direction: column; gap: 6px; align-items: stretch; width: 100%; }
+#sheet .c-part > * { max-width: 100%; }
+#sheet .c-part textarea { width: 100%; box-sizing: border-box; font-family: var(--mono); resize: vertical; }
+#sheet .c-row { flex-wrap: wrap; align-items: center; margin: 0; }
+#sheet .c-row .s-flow { display: inline-flex; gap: 4px; }
+#sheet .c-three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; } #sheet .c-three label { display: flex; flex-direction: column; gap: 4px; color: var(--dim); }
+#sheet .c-part input[type=checkbox] { flex: none; }
+.c-argv { margin: 4px 0 10px; padding-left: 26px; } .c-argv code { overflow-wrap: anywhere; white-space: pre-wrap; }
+#sheet .c-part textarea { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; font-size: 12px; line-height: 1.5; }
+#sheet .c-part textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#sheet .c-row input, #sheet .c-part > .frow2 input { flex: 0 1 auto; }
