@@ -7,6 +7,7 @@ const { loadRules } = require('./team-rules');
 const { checkDraft, prove } = require('./gate');
 const { createPublisher } = require('./publish');
 const { createAudit } = require('./audit');
+const { parseRule } = require('./allow-rules');
 
 // A plugin folder Claude Code can load: { name } or { error }
 function pluginOf(dir) {
@@ -67,17 +68,26 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   }
 
   // What the session's second guard goes by, or null when the project asks for nothing it does
-  function guard(x, { pid }) {
+  function guard(x, { pid, autonomy }) {
     const { never } = x.custom.admission; const budgets = x.custom.budgets.filter((b) => b.host);
-    if (!never.accounts.length && !never.ids.length && !never.hosts.length && !budgets.length) return null;
+    // rules of the team only count in runs that work without a person; with questions for every command they do nothing
+    const allow = ['auto', 'autonomous'].includes(autonomy) ? x.custom.allow.map((r) => ({ ...r, ...parseRule(r.rule) })) : [];
+    if (!never.accounts.length && !never.ids.length && !never.hosts.length && !budgets.length && !allow.length) return null;
     const calls = path.join(dir, 'projects', pid, 'calls.jsonl'); trim(calls);
-    return { never, budgets, calls };
+    return { never, budgets, calls, ...(allow.length ? { allow } : {}) };
   }
   // counted calls older than two days can no longer matter to a budget
   function trim(file) { try { if (fs.statSync(file).size < 200_000) return; const old = Date.now() - 48 * 3600e3; fs.writeFileSync(file, fs.readFileSync(file, 'utf8').split('\n').filter((l) => { try { return JSON.parse(l).t > old; } catch { return false; } }).map((l) => `${l}\n`).join('')); } catch { /* none yet */ } }
 
   // The team's part of a brief. The rules are always in the run's folder as well; they stand in the message itself while
   // it stays short enough for one. size: how long the message is without this part.
+  // The calls a session's guard saw under one of those rules, moved into the project's log: masked there, gone here
+  function collect(sdir, { pid, key, run, mask }) {
+    const from = path.join(sdir, 'allowed.jsonl'); const taken = `${from}.taken`; try { fs.renameSync(from, taken); } catch { return; }
+    for (const l of fs.readFileSync(taken, 'utf8').split('\n').filter(Boolean)) { try { const { at, rule, reason, tool, call } = JSON.parse(l); audit.append(pid, { at, what: 'allowed', key, run, rule, reason, tool, call: mask(String(call)) }); } catch { /* half a line */ } }
+    fs.rmSync(taken, { force: true });
+  }
+
   // What a run may ask Test Lab to publish, or null: { push: […], pr: […] }
   const publishes = (project) => { const p = customOf(project)?.publish; return p && (p.push.length || p.pr.length) ? p : null; };
   const askFor = (p, folder) => `Write ${path.join(folder, 'publish-requests')}${path.sep}<n>.json with a new number each time (1.json, 2.json, …) and nothing but these fields, then wait for <n>.result.json beside it; it says "done", or "refused" with the reason. Do not look for another way when it is refused; say it in the verdict.${p.push.length ? `\n- A push of a branch of the project folder: {"kind":"push","remote":"…","branch":"…"}. Allowed: ${p.push.map((x) => `${x.branch} to ${x.remote} (${x.repo})`).join('; ')}. Never the main branch, never a force push, a tag or a delete.` : ''}${p.pr.length ? `\n- A pull request: {"kind":"pr","repo":"owner/name","head":"…","base":"…","title":"…","bodyFile":"…"}, its text in a file in ${folder}. Allowed in: ${p.pr.map((x) => x.repo).join(', ')}. The branch has to be there already.` : ''}`;
@@ -105,6 +115,6 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   const check = (project, x) => { const cmd = approvals?.state(project, 'gate'); return cmd ? checkDraft({ ...x, cmd }) : null; };
   const proof = (project, x) => { const cmd = approvals?.state(project, 'moveProof'); return cmd ? prove({ ...x, cmd }) : null; };
 
-  return { publishes, publisher, audit, prepare, gated, check, proof, quiet, guard, brief, resumeNote, record, cacheFile };
+  return { collect, publishes, publisher, audit, prepare, gated, check, proof, quiet, guard, brief, resumeNote, record, cacheFile };
 }
 module.exports = { createTeam, pluginOf, BRIEF_MAX };

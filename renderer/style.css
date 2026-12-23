@@ -840,3 +840,4 @@ body.resizing-x #session-console, body.resizing-y #session-console { pointer-eve
 #sheet .c-part textarea { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; font-size: 12px; line-height: 1.5; }
 #sheet .c-part textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 #sheet .c-row input, #sheet .c-part > .frow2 input { flex: 0 1 auto; }
+.c-log { max-height: 46vh; overflow: auto; margin: 8px 0; padding-left: 0; list-style: none; } .c-log li { margin: 5px 0; overflow-wrap: anywhere; }

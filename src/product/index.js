@@ -33,7 +33,7 @@ async function checkClaudeKey(key) {
 }
 
 // notifyEvent: Test Lab's notifier (src/notify.js); without one, a plain notification as before
-function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsHome = () => require('node:os').homedir(), onProjectsChanged = () => {}, heldElsewhere = () => null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null, workspace = () => null }) {
+function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsHome = () => require('node:os').homedir(), onProjectsChanged = () => {}, heldElsewhere = () => null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null, workspace = () => null, reveal = () => {} }) {
   const data = app.getPath('userData');
   const dev = !app.isPackaged;
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
@@ -230,7 +230,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     try { return { chars: require('node:fs').readFileSync(f.file, 'utf8').trim().length, max: RULES_MAX }; } catch { return { error: 'It could not be read' }; }
   };
   const P = (fn) => safe((pid, ...rest) => { if (!projects.get(String(pid))) return { ok: false, error: 'No such project' }; return fn(String(pid), ...rest); });
-  setupCustom({ ipcMain, P, projects, pub, approvals, onSaved: (pid) => { onProjectsChanged(); pipeline.retryWaiting(pid); },
+  setupCustom({ ipcMain, P, projects, pub, approvals, audit: team.audit, reveal, onSaved: (pid) => { onProjectsChanged(); pipeline.retryWaiting(pid); },
     checks: {
       plugins: (_p, c) => c.plugins.dirs.map((d) => pluginOf(d).error).find(Boolean) ?? null,
       rules: (p, c) => (c.rules.source && !isUrl(c.rules.source) ? rulesFile(c.rules.source, p, workspace()).error ?? null : null),

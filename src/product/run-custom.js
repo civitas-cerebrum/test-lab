@@ -51,10 +51,25 @@ function fits(lines, budget, id) {
 }
 const PER = { hour: 'in any hour', day: 'in any 24 hours', run: 'in this run' };
 
+// Which of the team's own rules a call falls under, for the log (parsed by src/product/allow-rules.js, given in team.json).
+// Claude Code decides by the rule itself; this only reads it back, a compound command by each of its parts.
+const glob = (g) => new RegExp(`^${g.replace(/^\.\//, '').split(/(\*\*\/|\*\*|\*|\?)/).map((x) => ({ '**/': '(?:.*/)?', '**': '.*', '*': '[^/]*', '?': '[^/]' }[x] ?? esc(x))).join('')}$`);
+function allowedBy(input, rules = []) {
+  const tool = String(input?.tool_name ?? ''); const t = input?.tool_input ?? {};
+  return rules.find((r) => {
+    if (r.tool !== tool) return false;
+    if (r.kind === 'tool') return true;
+    if (r.kind === 'domain') { try { return new URL(String(t.url)).hostname.toLowerCase() === r.text; } catch { return false; } }
+    if (r.kind === 'path') { const f = path.relative(String(input.cwd ?? '.'), path.resolve(String(input.cwd ?? '.'), String(t.file_path ?? ''))).split(path.sep).join('/'); return !f.startsWith('..') && glob(r.text).test(f); }
+    const parts = String(t.command ?? '').split(/&&|\|\||[;|&\n]/).map((x) => x.trim()); return parts.some((c) => (r.kind === 'exact' ? c === r.text : c === r.text || c.startsWith(`${r.text} `)));
+  }) ?? null;
+}
+
 function decide(input, team, { now = Date.now(), dir = '.' } = {}) {
   const tool = String(input?.tool_name ?? ''); const t = input?.tool_input ?? {};
+  const note = () => { const r = allowedBy(input, team.allow); if (r) try { fs.appendFileSync(path.join(dir, 'allowed.jsonl'), `${JSON.stringify({ at: new Date(now).toISOString(), rule: r.rule, reason: r.reason, tool, call: String(t.command ?? t.file_path ?? t.url ?? JSON.stringify(t)).slice(0, 2000) })}\n`); } catch { /* the call is not stopped for its log line */ } };
   const text = tool === 'Bash' ? String(t.command ?? '') : tool === 'WebFetch' ? String(t.url ?? '') : null;
-  if (text == null) return {};
+  if (text == null) { note(); return {}; }
   const bad = neverUsed(text, team.never);
   if (bad) return deny(`The team said never to use the ${bad.what} "${bad.value}". Do not try it another way: go on without it, or report that part blocked with this reason.`);
   for (const b of team.budgets ?? []) {
@@ -64,7 +79,7 @@ function decide(input, team, { now = Date.now(), dir = '.' } = {}) {
     let r; try { fs.appendFileSync(file, `${JSON.stringify({ t: now, id, name: b.name, n })}\n`); r = fits(fs.readFileSync(file, 'utf8').split('\n'), b, id); } catch { return deny(`Test Lab could not count this call against the team's budget "${b.name}", so it is not made. Report that part blocked with this reason.`); }
     if (!r.ok) return deny(`The team's budget "${b.name}" allows ${b.limit} call${b.limit === 1 ? '' : 's'} to ${b.host} ${PER[b.per]}; ${r.used} ${r.used === 1 ? 'is' : 'are'} used and this would make ${n} more.${r.again ? ` The next is free at ${new Date(r.again).toISOString().slice(new Date(r.again).toISOString().slice(0, 10) === new Date(now).toISOString().slice(0, 10) ? 11 : 0, 16).replace('T', ' ')} UTC.` : ''} Do not go around it: wait, or report that part blocked with this reason.`);
   }
-  return {};
+  note(); return {};
 }
 
 if (require.main === module) {
@@ -79,4 +94,4 @@ if (require.main === module) {
     process.stdout.write(JSON.stringify(out));
   }
 }
-module.exports = { decide, neverUsed, callsTo, fits };
+module.exports = { decide, allowedBy, neverUsed, callsTo, fits };

@@ -625,7 +625,7 @@ app.whenReady().then(() => {
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
-  product = setupProduct({ app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => { tellCoordinator(ev); notifier.event(ev); }, heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, workspace: loopWorkspace, send: (ch, payload) => { if (ch === 'studio-changed') writeSessionsSoon(); if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { writeSessionsSoon(); refresh(true); } });
+  product = setupProduct({ app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => { tellCoordinator(ev); notifier.event(ev); }, heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, workspace: loopWorkspace, reveal: (f) => desk.showItemInFolder(f), send: (ch, payload) => { if (ch === 'studio-changed') writeSessionsSoon(); if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { writeSessionsSoon(); refresh(true); } });
   protocol.handle('lab', handle);
   jira = createJira({
     cacheFile: path.join(app.getPath('userData'), 'jira-titles.json'),

@@ -100,7 +100,7 @@ function electronBin() {
     'pictures-setup': coEnv('pictures-setup', { TEST_LAB_SESSIONS_HOME: coHome('pictures-setup'), TEST_LAB_USERDATA: coData('pictures-setup', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
     usability: coEnv('usability', { TEST_LAB_SESSIONS_HOME: coHome('usability'), TEST_LAB_USERDATA: coData('usability', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
     custom: coEnv('custom', { TEST_LAB_SESSIONS_HOME: coHome('custom'), TEST_LAB_USERDATA: coData('custom', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
-    'custom-run': coEnv('custom-run', { TEST_LAB_SESSIONS_HOME: coHome('custom-run'), TEST_LAB_USERDATA: coData('custom-run', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
+    'custom-run': coEnv('custom-run', { TEST_LAB_GIT_BIN: path.join(__dirname, 'fake-git.js'), TEST_LAB_GH_BIN: path.join(__dirname, 'fake-gh.js'), TEST_LAB_FAKE_GIT: path.join(T, 'fake-git.json'), TEST_LAB_SESSIONS_HOME: coHome('custom-run'), TEST_LAB_USERDATA: coData('custom-run', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
     clicks: coEnv('clicks', { TEST_LAB_SESSIONS_HOME: coHome('clicks'), TEST_LAB_USERDATA: coData('clicks', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
     coordinator: coEnv('start', { TEST_LAB_SESSIONS_HOME: coHome('start') }),
     'coordinator-continue': coEnv('continue', { TEST_LAB_SESSIONS_HOME: coHome('continue', 'c0c0c0c0'), TEST_LAB_USERDATA: coData('continue', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop', owned: true } }) }),

@@ -59,7 +59,7 @@ const hookCommand = (node, script, mode, dir) => `${q(node)} ${q(script)} ${mode
 function settingsFor({ node, script, dir, autonomy = 'auto', team = null }) {
   const deny = NEVER.map((r) => r.replace(/ \*\)$/, ':*)'));
   const allow = ['Write(.testlab/runs/**)', 'Edit(.testlab/runs/**)', 'Read', 'Glob', 'Grep', 'mcp__achilles__delegate_qa',
-    ...(autonomy === 'autonomous' ? ['Bash', 'Agent', 'Task', 'Skill', 'mcp__achilles'] : [])];
+    ...(autonomy === 'autonomous' ? ['Bash', 'Agent', 'Task', 'Skill', 'mcp__achilles'] : []), ...(team?.allow ?? [])];
   return {
     permissions: { deny, allow },
     hooks: {
@@ -255,7 +255,7 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
     setRoots(dir, roots);
     if (team) { const f = path.join(dir, 'team.json'); fs.writeFileSync(`${f}.tmp`, JSON.stringify(team, null, 1)); fs.renameSync(`${f}.tmp`, f); }
     const settingsFile = path.join(dir, 'settings.json');
-    fs.writeFileSync(settingsFile, JSON.stringify(settingsFor({ node: n, script, dir, autonomy, team: team ? { script: putTeamGuard() } : null }), null, 1));
+    fs.writeFileSync(settingsFile, JSON.stringify(settingsFor({ node: n, script, dir, autonomy, team: team ? { script: putTeamGuard(), allow: (team.allow ?? []).map((r) => r.rule) } : null }), null, 1));
     return { ok: true, settingsFile };
   }
 

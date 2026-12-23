@@ -291,6 +291,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     onChange(slot.pid, { runId: slot.runId, event: ev });
   }
   const drain = (slot) => { try { for (const ev of slot.reader?.events() ?? []) emit(slot, ev); } catch { /* an unreadable transcript: no events */ } };
+  const collect = (slot) => { if (team && slot.sdir && projects.get(slot.pid)?.custom) try { team.collect(slot.sdir, { pid: slot.pid, key: slot.key, run: slot.runId, mask: slot.mask }); } catch { /* it is read at the next look */ } };
   function setWaiting(slot, text, delayMs = T.needDelayMs) {
     const id = `${slot.runId}:${sha(text)}`;
     slot.waiting = { id, text, since: now() };
@@ -307,7 +308,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   // session is not left idling; "continue" on it brings it back to talk to).
   function end(slot, { failure = null, paused = false, stop = false } = {}) {
     if (slot.done) return; slot.done = true;
-    drain(slot);
+    drain(slot); collect(slot);
     const cost = spentOf(slot); const v = validVerdict(slot.outFile);
     emit(slot, v ? { at: now(), kind: 'turn', ok: true, subtype: 'success', cost, text: `VERDICT: ${v.verdict}` } : failure === 'Stopped by you.' || paused ? { at: now(), kind: 'status', text: failure ?? 'Paused by you.', live: true } : { at: now(), kind: 'error', text: failure ?? 'The run ended without a verdict.' });
     if (stop && slot.job) sessions.stop(slot.job).catch(() => {});
@@ -367,7 +368,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     // taken: it is removed now, and the run's record says its commands are without those values.
     if (!slot.secretsSeen && Date.now() - slot.at >= T.secretsGraceMs) { slot.secretsSeen = true; if (sessions.dropSecrets(slot.sdir)) emit(slot, { at: now(), kind: 'error', text: 'The session did not pick up the project\'s accounts and settings (its start hook did not run), so its commands run without them. Stop the run and start it again; if it happens again, check that Node.js is installed.' }); }
     if (slot.allow == null) { const l0 = limitOf(project); slot.allow = l0 > 0 ? slot.base + l0 : 0; }
-    drain(slot);
+    drain(slot); collect(slot);
     const v = slot.outFile ? validVerdict(slot.outFile) : null;
     // the verdict counts when it reads whole on two looks in a row and the session is no longer working (a file
     // caught half-written does not parse; one still being improved is not taken from under the session)
@@ -781,7 +782,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       : fresh(x?.custom ? team.brief(x, { rulesFile, folder: outDir, size: fresh('').length }) : '');
     let started; let from = 0;
     try {
-      const prep = sessions.prepare({ dir: sdir, roots: rootsFor(project, readDirs, before?.sessionId ?? null, slot.plugins), autonomy: project.agent.autonomy, team: x?.custom ? team.guard(x, { pid }) : null });
+      const prep = sessions.prepare({ dir: sdir, roots: rootsFor(project, readDirs, before?.sessionId ?? null, slot.plugins), autonomy: project.agent.autonomy, team: x?.custom ? team.guard(x, { pid, autonomy: project.agent.autonomy }) : null });
       if (!prep.ok) return fail(prep.error);
       if (before) {
         if (!(await unlisted(before.job))) return fail('The session is still closing. Try again in a moment.');

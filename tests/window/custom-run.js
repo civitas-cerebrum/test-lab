@@ -31,7 +31,14 @@ module.exports = (win, app) => {
       check(/^Waits: Staging is being deployed\. Tried again .* or press ▶ to ask now\.$/.test(waits) && (await ticket()).state === 'queued', `the wait is not explained: ${waits}`);
       // r2 a check that says no to the move: the draft shows what and why, before anything is pressed
       say('admit', { code: 0 }); say('gate', { rules: [{ when: 'kind=transition', code: 1, out: { ok: false, problems: ['The release notes are missing <b>here</b>'] } }] }); await put('gate', cmd('gate', 'kind={kind}', '{file}'), 'gate');
-      await click('#studio [data-s=run]'); await until2(async () => { answer(); const t = await ticket(); return t?.state === 'awaiting-approval' && t.draft.gate && !t.draft.gate.checking; }, 'the run and its check', 40000); await show();
+      await put('publish', { push: [{ remote: 'origin', repo: 'example-shop/web', branch: 'qa/*' }], pr: [{ repo: 'example-shop/web' }] }); fs.writeFileSync(process.env.TEST_LAB_FAKE_GIT, JSON.stringify({ map: {}, log: path.join(T, 'fake-git.log') }));
+      await click('#studio [data-s=run]'); await until2(async () => (await ticket())?.state === 'needs-you', 'the question of the run', 30000);
+      // p1 what the run asks to publish is done or refused while it is live, and both stand on the ticket
+      const folder = path.join(repo, '.testlab', 'runs', (await ticket()).runs.at(-1).id); fs.mkdirSync(path.join(folder, 'publish-requests')); fs.writeFileSync(path.join(folder, 'pr.md'), 'What was tested.'); fs.writeFileSync(path.join(folder, 'publish-requests', '1.json'), JSON.stringify({ kind: 'push', remote: 'origin', branch: 'main' }));
+      say('gate', { code: 0 }); fs.writeFileSync(path.join(folder, 'publish-requests', '2.json'), JSON.stringify({ kind: 'pr', repo: 'example-shop/web', head: 'qa/SHOP-101', base: 'main', title: 'Tests <i>for</i> SHOP-101', bodyFile: 'pr.md' }));
+      await until2(async () => fs.existsSync(path.join(folder, 'publish-requests', '2.result.json')), 'the answers to both requests'); await show(); await until(`!!document.querySelector('#studio [data-published]')`); const pub = await text('#studio [data-published]'); log('p1', pub); await shot('0-published');
+      check(/not published: push main to origin: runs never push to main/.test(pub) && /✓ opened PR https:\/\/github\.com\/example-shop\/web\/pull\/77/.test(pub), `what was published is not on the ticket: ${pub}`); say('gate', { rules: [{ when: 'kind=transition', code: 1, out: { ok: false, problems: ['The release notes are missing <b>here</b>'] } }] });
+      await until2(async () => { answer(); const t = await ticket(); return t?.state === 'awaiting-approval' && t.draft.gate && !t.draft.gate.checking; }, 'the run and its check', 40000); await show();
       await until(`!!document.querySelector('#studio [data-gate=blocked]')`); const no = await text('#studio [data-gate=blocked]'); log('r2', no); await shot('2-stopped');
       check(/stopped this draft\. Nothing of it was sent\./.test(no) && /the move to "Tested"/.test(no) && no.includes('<b>here</b>'), `what was stopped is not said: ${no}`);
       const w0 = (await writes()).length; const post = async () => { await click('#studio [data-s=approve]'); await until(`!!document.querySelector('#overlay .dialog')`); await click('#overlay [data-dlg=post]'); await until(`!document.querySelector('#overlay .dialog') && !studio.busy`, 20000); };
@@ -48,6 +55,9 @@ module.exports = (win, app) => {
       // r5 the proof kept the ticket where it is, and says so beside Retry
       const kept = await text('#studio [data-pin=posted]'); log('r5', kept); await shot('4-proof'); check(/not moved: the team's proof said no \(code 3\): No receipt for SHOP-101/.test(kept), 'why the ticket was not moved is not said');
       say('proof', { code: 0 }); await click('#studio [data-s=retry-post]'); await until2(async () => (await writes()).some((x) => x.kind === 'move' && x.to === 'Tested'), 'the move after the proof'); log('r5b moved once proved');
+      // l1 the log: what was published, newest first, and the file itself through the main process
+      await click('#gear'); await until(`!!document.querySelector('#sheet [data-custom-fold] summary')`); await click('#sheet [data-custom-fold] summary'); await click('#sheet [data-sheet=custom-log]'); await until(`!!document.querySelector('#overlay .c-log')`); const lg = await text('#overlay .dialog'); log('l1', lg); await shot('5-log');
+      check(/opened PR https/.test(lg) && /refused: push main to origin/.test(lg) && lg.indexOf('opened PR') < lg.indexOf('refused: push'), 'the log does not say what was published'); await click('#overlay [data-dlg=reveal]'); await until2(async () => (global.testLabOpened ?? []).some((f) => /audit\.jsonl$/.test(f)), 'the file is shown (recorded only: a check opens nothing)');
       check(!real.sealed.length, `something was opened outside the window: ${JSON.stringify(real.sealed)}`);
     } catch (err) { await shot('failed').catch(() => {}); log('FAILED', err.stack ?? err); }
     done = true; app.quit();

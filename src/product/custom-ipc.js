@@ -1,9 +1,10 @@
 // The calls behind Settings → Project → "Your team's rules and tools". One part is saved at a time, checked here in the
 // main process; the window only shows what is refused and why. A command is confirmed by its fingerprint: the window
 // can say yes to what is stored and was shown, never to something of its own.
+const fs = require('node:fs');
 const { shape, withPart, customProblems, PARTS, COMMANDS, NOTHING } = require('./custom');
 
-function setupCustom({ ipcMain, P, projects, pub, approvals, onSaved = () => {}, checks = {}, more = () => ({}) }) {
+function setupCustom({ ipcMain, P, projects, pub, approvals, audit = null, reveal = () => {}, onSaved = () => {}, checks = {}, more = () => ({}) }) {
   const info = (pid) => {
     const p = projects.get(pid); const c = shape(p.custom ?? {});
     return { custom: c, plain: NOTHING, used: !!p.custom, commands: approvals.states(p), values: Object.fromEntries(Object.entries(COMMANDS).map(([id, k]) => [id, k.values])), ...more(p, c) };
@@ -21,6 +22,9 @@ function setupCustom({ ipcMain, P, projects, pub, approvals, onSaved = () => {},
   }));
   ipcMain.handle('studio-confirm-command', P((pid, id, hash) => { const r = approvals.confirm(projects.get(pid), String(id), String(hash)); if (r.ok) onSaved(pid, String(id)); return { ...r, ...info(pid) }; }));
   ipcMain.handle('studio-forget-command', P((pid, id) => { approvals.forget(pid, String(id)); return { ok: true, ...info(pid) }; }));
+  ipcMain.handle('studio-audit', P((pid) => ({ ok: true, entries: audit?.tail(pid, 200) ?? [] })));
+  // the file's place comes from here, never from the window
+  ipcMain.handle('studio-audit-reveal', P((pid) => { const f = audit?.file(pid); if (!f || !fs.existsSync(f)) return { ok: false, error: 'Nothing has been noted yet' }; reveal(f); return { ok: true }; }));
   return { info };
 }
 module.exports = { setupCustom };

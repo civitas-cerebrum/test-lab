@@ -100,6 +100,8 @@ contextBridge.exposeInMainWorld('lab', {
     restoreDraft: (...a) => ipcRenderer.invoke('studio-restore-draft', ...a),
     savePart: (...a) => ipcRenderer.invoke('studio-save-part', ...a),
     customInfo: (...a) => ipcRenderer.invoke('studio-custom-info', ...a),
+    audit: (...a) => ipcRenderer.invoke('studio-audit', ...a),
+    revealAudit: (...a) => ipcRenderer.invoke('studio-audit-reveal', ...a),
     saveCustom: (...a) => ipcRenderer.invoke('studio-save-custom', ...a),
     confirmCommand: (...a) => ipcRenderer.invoke('studio-confirm-command', ...a),
     forgetCommand: (...a) => ipcRenderer.invoke('studio-forget-command', ...a),
