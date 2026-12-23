@@ -50,6 +50,20 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
     asked.length = 0; const no = await L.ask('OPS-7'); assert(!no.ok && !asked.length && /OPS-7/.test(no.error) && /Web shop \(SHOP\)/.test(no.error) && /Payments \(PAY\)/.test(no.error), `a key of no project: ${JSON.stringify(no)}`);
     await L.pipe.stop(L.pid); L.pipe.close();
   });
+  await check('a refused rerun leaves the ticket as it was: its waiting draft can still be approved', async () => {
+    const L = lab(); await L.pipe.poll(L.pid); await L.draft('SHOP-101'); const sha = L.t('SHOP-101').draft.sha; const w0 = jira.writes.length;
+    L.held.add('SHOP-101'); const r = await L.ask('SHOP-101', { action: 'rerun', discardDraft: true });
+    assert(!r.ok && /held by QA Loop/.test(r.error), JSON.stringify(r)); assert.equal(L.t('SHOP-101').state, 'awaiting-approval', 'the answer is "not started", and the draft no longer waits');
+    assert.equal(L.t('SHOP-101').draft.sha, sha); const p = await L.pipe.post(L.pid, 'SHOP-101', sha); assert(p.ok, JSON.stringify(p)); assert(jira.writes.length > w0, 'approved, and sent');
+    // the same for a ticket without a draft: "not started" may not leave it queued, where auto pick-up would start it later
+    const r2 = await L.ask('SHOP-101', { action: 'rerun' }); assert(!r2.ok); assert.equal(L.t('SHOP-101').state, 'posted');
+    L.pipe.close();
+  });
+  await check('a refusal by Jira while the run starts leaves the draft as it was too', async () => {
+    let down = 0; const L = lab({ jiraFor: () => ({ ...client, issue: (k) => { if (down && (down += 1) > 2) throw new Error('Jira could not be reached'); return client.issue(k); } }) });
+    await L.pipe.poll(L.pid); await L.draft('SHOP-104'); down = 1;
+    const r = await L.ask('SHOP-104', { action: 'rerun', discardDraft: true }); assert(!r.ok && /could not be reached/.test(r.error), JSON.stringify(r)); assert.equal(L.t('SHOP-104').state, 'awaiting-approval'); L.pipe.close();
+  });
   jira.close?.(); jira.srv?.close?.();
   if (failed.length) { console.log(`\n${failed.length} failed: ${failed.join(' · ')}`); process.exit(1); }
   console.log('all coordinator checks passed'); process.exit(0);

@@ -1578,6 +1578,8 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       const t0 = known(); const tested = !!t0 && !['queued', 'removed'].includes(t0.state);
       if (tested && action !== 'rerun') return { ok: false, error: `${key} was already tested in ${name} (${t0.state}). Ask for "rerun" to test it again.` };
       if (tested && t0.state === 'awaiting-approval' && t0.draft && !discardDraft) return { ok: false, error: `${key} has a draft that waits for the owner's approval. Ask the owner first; to replace it anyway send "discardDraft": true with the rerun (the draft is then kept on the ticket among its earlier drafts).` };
+      // (said before anything of the ticket changes: "not started" means it is as it was)
+      const held = holder(key); if (held) { if (t0?.state === 'queued') noteHeld(pid, key, held); return { ok: false, held: true, error: held }; }
       const outside = !t0 || (t0.outside ?? !!t0.manual); // the pickup filter did not bring it
       const busy = live.get(pid)?.key ?? starting.get(pid);
       // a rerun over a draft that waits, while another ticket runs: the draft stays as it is, approvable, until the new
@@ -1591,7 +1593,8 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       const note = outside ? ` It is outside ${name}'s pickup filter, so its result is not posted automatically: the draft waits for the owner's approval.` : '';
       if (busy) return { ok: true, queued: true, message: `${key} is queued in ${name}; it starts when ${busy} has finished, also with auto pick-up off.${note}` };
       const r = await run(pid, key, { again: action === 'rerun' && tested });
-      if (!r.ok) { update(pid, (st) => { const t = st.tickets[key]; if (t?.state === 'queued') { delete t.asked; if (!t.runs?.length && t.manual && !t0) delete st.tickets[key]; } }); return { ok: false, error: r.error ?? 'The run did not start.' }; }
+      // refused before a run began: the ticket goes back to what it was, a draft that waited waits again
+      if (!r.ok) { update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'queued') return; if (!t0) { if (!t.runs?.length) delete st.tickets[key]; else delete t.asked; return; } for (const k of ['state', 'queuedAt', 'error', 'asked', 'askedAgain']) { if (t0[k] === undefined) delete t[k]; else t[k] = t0[k]; } }); return { ok: false, error: r.error ?? 'The run did not start.' }; }
       return { ok: true, started: true, message: `${key} is being tested in ${name}, in a session of its own. Its events follow.${note}` };
     },
     // the draft a new run or a new verdict replaced, brought back (the one it replaces is kept in its place)
