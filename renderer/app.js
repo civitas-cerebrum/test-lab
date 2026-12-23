@@ -650,7 +650,7 @@ async function refreshRunCtl(key = state.ticket) {
     if (!t) continue;
     const active = s.active?.key === key ? s.active : null;
     // the first project that has the ticket, unless a later one is running it
-    if (!found || active) found = { key, pid: p.id, t, active, canRun: !s.active && !['running', 'needs-you', 'posting'].includes(t.state) };
+    if (!found || active) found = { key, pid: p.id, t, active, canRun: !s.active && !s.asking && !['running', 'needs-you', 'posting'].includes(t.state) };
     if (active) break;
   }
   if (state.ticket !== key) return;
@@ -685,7 +685,7 @@ function verdictHtml() {
   // only a draft that waits is "waiting for your approval": a posted ticket keeps its draft as the record of what went out
   const waiting = t?.state === 'awaiting-approval' ? d : null; const openPosted = open.replace('review, edit and post →', 'open in Projects →');
   const went = [...(waiting?.filed ?? []).map((f) => `filed ${f.key}`), ...(waiting?.done ?? []).filter((w) => w.kind !== 'attachment').map((w) => (w.kind === 'move' ? `moved to ${w.to}` : w.kind === 'comment' ? 'posted the comment' : 'commented on the pull request'))];
-  const soFar = went.length ? `Partly done: ${esc(went.join(', '))}. The rest waits for you.` : 'Ready to post: nothing is posted yet.';
+  const soFar = went.length ? `Partly done: ${esc(went.join(', '))}. The rest waits for you.` : `${gateWaits(t) ? `${gateWaits(t).replace(/^./, (l) => l.toUpperCase())}: nothing is posted yet.` : 'Ready to post: nothing is posted yet.'}`;
   if (waiting?.by === 'assistant') {
     const n = d.defects?.length ?? 0;
     return `<div class="s-draft verdict" data-by="assistant"><b>BUGS PROPOSED BY THE COORDINATOR</b> <span>${n} bug ${n === 1 ? 'ticket' : 'tickets'}: ${(d.defects ?? []).map((x) => esc(x.summary)).join(' · ')}</span>

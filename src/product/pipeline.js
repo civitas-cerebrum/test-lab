@@ -818,7 +818,8 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     const field = customOf(project)?.signoff.onlyWhenIAm; if (!field || to !== stage.onPass) return null;
     const jira = jiraFor(project); let me; let who; try { [me, who] = await Promise.all([jira.myself(), jira.issueUsers(key, field)]); } catch (err) { return { unsure: true, why: `Jira did not say who may sign off ${key} (${err.message})` }; }
     if (who.some((u) => u.id === me.accountId)) return null;
-    const name = /^customfield/.test(field) ? (await jira.userFields().catch(() => [])).find((f) => f.id === field)?.name ?? field : field;
+    const all = /^customfield/.test(field) ? await jira.userFields().catch(() => null) : null; const name = all?.find((f) => f.id === field)?.name ?? field;
+    if (all && name === field) return { why: `the sign-off rule names a person field that Jira does not have (${field}): choose another one in Settings → Project → Your team's rules and tools` };
     return { why: `the ${name} is ${who.length ? who.map((u) => u.name).join(', ') : 'nobody'}, and this project signs off only tickets where you are the ${name}` };
   }
   const bar = (d, why) => { d.moveOffered = d.move ?? d.moveOffered; d.move = null; d.moveBarred = why; d.sha = draftSha(d); };
@@ -921,6 +922,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   // tick and a "run now" click) would otherwise both pass the check and start the same ticket twice, the first of
   // them no longer tracked or stoppable.
   const starting = new Map(); // pid -> key being started
+  const asking = new Map(); // pid -> key whose start waits for the team's check (it may take minutes, and the ticket says so)
   const holder = (key) => { try { return heldElsewhere(key) || null; } catch { return null; } };
   // a ticket the coordinator holds waits in the queue with the reason; it is not failed
   const noteHeld = (pid, key, why) => { const t = load(pid).tickets[key]; if (t && !IN_HAND.includes(t.state) && t.error !== why) update(pid, (st) => { st.tickets[key].error = why; }); };
@@ -969,7 +971,11 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     const before = resume ? [...(known?.runs ?? [])].reverse().find((r) => r.sessionId && r.job && r.sdir) : null;
     if (resume && !before) return { ok: false, error: 'This ticket has no run to resume; start it again instead.' };
     // the team's rules and tools: everything that can stop the run is asked before anything of the ticket changes
-    const x = team && project.custom ? await team.prepare({ project, key, issue, resume: !!before, env: shellEnv(project), mask: maskFor(pid, project) }) : null;
+    let x = null;
+    if (team && project.custom) {
+      if (project.custom.admission?.command?.argv?.length) { asking.set(pid, key); onChange(pid); }
+      try { x = await team.prepare({ project, key, issue, resume: !!before, env: shellEnv(project), mask: maskFor(pid, project) }); } finally { if (asking.delete(pid) && !closed) onChange(pid); }
+    }
     if (closed) return { ok: false, error: `The run did not start: ${CLOSING}` };
     if (x && !x.ok) return notStarted(pid, key, x, !!before, byQueue);
     if (x) {
@@ -1701,7 +1707,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       const st = load(pid); const slot = live.get(pid); const project = projects.get(pid);
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, removed: 7, skipped: 8 };
       const co = autoOf(project); let known = null; const knownOnce = () => (known ??= knownIn(project)); // read once for all tickets
-      return { on: co ? co.on : !!st.on, auto: co, ...(team && project?.custom ? { quiet: team.quiet(project), gated: isGated(project) } : {}), lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, waiting: slot.waiting?.text ?? null, cost: spentOf(slot) } : null,
+      return { on: co ? co.on : !!st.on, auto: co, ...(team && project?.custom ? { quiet: team.quiet(project), gated: isGated(project), asking: asking.get(pid) ?? null } : {}), lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, waiting: slot.waiting?.text ?? null, cost: spentOf(slot) } : null,
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
         tickets: Object.values(st.tickets).map((t) => ({ ...t, earlier: earlierOf(t), draftBefore: undefined, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), hold: holdSaid(project, t, knownOnce), ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },

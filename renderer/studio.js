@@ -27,6 +27,9 @@ const STATE_TIP = { rejected: 'You chose not to post this draft. It is kept: ope
   removed: "You removed it from the queue; Test Lab won't run it, even while it matches the pickup query. ▶ Test this or the clock (Add to queue) brings it back." };
 const STATE_CLASS = { 'needs-you': 'warn', 'awaiting-approval': 'warn', running: 'run', posting: 'run', queued: 'idle', failed: 'fail', interrupted: 'fail', paused: 'idle', stopped: 'fail', posted: 'pass', rejected: 'idle', removed: 'idle', skipped: 'idle' };
 
+// a draft the team's own check stopped, or wants a person to look at first, is not "ready to post"
+const gateWaits = (t) => { const g = t?.state === 'awaiting-approval' ? t.draft?.gate : null; return !g || g.stale || g.checking ? null : g.blocked ? 'stopped by the check' : g.hold ? 'look first' : null; };
+const stateLabel = (t) => gateWaits(t) ?? STATE_LABEL[t.state] ?? t.state;
 const project = () => studio.data?.projects.find((p) => p.id === studio.pid) ?? null;
 const ticket = () => studio.status?.tickets.find((t) => t.key === studio.sel) ?? null;
 const browse = (key) => { const p = project(); return p ? `https://${p.jira.site}/browse/${key}` : '#'; };
@@ -697,7 +700,7 @@ function willHtml(t) {
   const parts = [x.pr ? `PR ${x.pr}` : null, x.build ? (/^latest/.test(x.build) ? x.build : `build ${x.build}`) : null, x.platform, x.env].filter(Boolean);
   return `<span class="will">Will test: ${parts.map((p) => `<b>${esc(p)}</b>`).join('<span class="sp"> · </span>')}</span>`;
 }
-const canRunNow = (t) => !studio.status?.active && !['running', 'needs-you', 'posting'].includes(t.state);
+const canRunNow = (t) => !studio.status?.active && !studio.status?.asking && !['running', 'needs-you', 'posting'].includes(t.state);
 // the Will-test row; a run that did not finish has its controls on its recovery card only
 // What a finished run tested, from its own record (the pipeline's t.tested); a build it did not record is said so,
 // else the build the ticket's run folder names
@@ -718,7 +721,7 @@ const TICKET_TABS = [['overview', 'Overview'], ['activity', 'Activity'], ['scena
 // Overview's marker: what on it needs a look (shown as a sign, said in the tab's accessible name)
 function overviewMark(t, active) {
   if (t.state === 'needs-you') return ['needs', '⚠', 'needs your answer'];
-  if (t.state === 'awaiting-approval') return ['ready', '●', 'ready to post'];
+  if (t.state === 'awaiting-approval') return ['ready', '●', gateWaits(t) ?? 'ready to post'];
   if (t.state === 'paused') return ['paused', '⏸', 'paused'];
   if (DIDNT.includes(t.state)) return ['didnt', '●', "didn't finish"];
   return null;
@@ -840,9 +843,9 @@ function outcomeText(d) {
 }
 function overviewHtml(t, active, canRun) {
   const d = t.draft;
-  const waits = t.deferred && Date.parse(t.deferred.until) > Date.now() ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: ${esc(t.deferred.reason)}${/[.!?]$/.test(t.deferred.reason) ? '' : '.'} Tried again ${esc(new Date(t.deferred.until).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}, or press ▶ to ask now.</div>`
+  const waits = studio.status?.asking === t.key ? `<div class="dim" data-asking role="status">Your team's check is asked whether this run may start. It starts as soon as the check says yes.</div>` : t.deferred && Date.parse(t.deferred.until) > Date.now() ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: ${esc(t.deferred.reason)}${/[.!?]$/.test(t.deferred.reason) ? '' : '.'} Tried again ${esc(new Date(t.deferred.until).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}, or press ▶ to ask now.</div>`
     : t.state === 'queued' && studio.status?.quiet ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: ${esc(studio.status.quiet.text)}. No run starts before that.</div>` : '';
-  const extra = waits && (t.state === 'queued' || t.rerunAsked) ? waits : t.state === 'queued' && !t.runs?.length ? '<div class="dim">Not run yet.</div>'
+  const extra = waits && (t.state === 'queued' || t.rerunAsked || studio.status?.asking === t.key) ? waits : t.state === 'queued' && !t.runs?.length ? '<div class="dim">Not run yet.</div>'
     : active && t.state !== 'needs-you' ? `<div><span class="g run">●</span> Running in a Claude Code session of its own <a data-s="pane" data-pane="activity">activity ›</a> <a data-s="open-session" data-key="${esc(t.key)}">open its session ›</a></div>` : '';
   const pin = earlierDraftHtml(t) + pinHtml(t, active); // what happened to the draft comes first: it is not below the fold
   const outcome = d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${window.DOMPurify.sanitize(window.marked.parse(outcomeText(d)), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></section>` : '';
@@ -874,7 +877,7 @@ function ticketPane() {
   const t = ticket(); const p = project();
   if (!t) return `<div class="s-empty dim">${studio.status?.tickets.length ? emptyPaneHtml(studio.status.tickets) : `${p.workflow.jql ? 'No ticket matches your pickup query yet.' : `No ticket is waiting in ${p.workflow.trigger.map((s) => `"${esc(s)}"`).join(' or ')} yet.`} Test Lab checks Jira every ${p.workflow.pollMinutes} minutes while auto pick-up is on; "Jira checked" in the header looks at once.`}</div>`;
   const active = studio.status.active?.key === t.key ? studio.status.active : null;
-  const canRun = !studio.status.active && !['running', 'needs-you', 'posting'].includes(t.state);
+  const canRun = canRunNow(t);
   const tab = TICKET_TABS.some(([id]) => id === studio.pane) ? studio.pane : 'overview';
   const mark = overviewMark(t, active);
   if (studio.det?.key !== t.key) fetchDet(t.key);
@@ -891,7 +894,7 @@ function ticketPane() {
     : tab === 'bugs' ? bugsHtml(t, bugs)
     : detPanel(tab, t);
   return `<div class="s-thead"><a class="jira" data-href="${esc(browse(t.key))}">${esc(t.key)}</a> <b>${esc(t.summary)}</b>
-      <div class="dim"><span class="g ${STATE_CLASS[t.state] ?? 'idle'}">●</span> <span data-state="${esc(t.state)}"${STATE_TIP[t.state] ? ` title="${esc(STATE_TIP[t.state])}"` : ''}>${esc(STATE_LABEL[t.state] ?? t.state)}</span> · ${esc(t.type ?? '')} · Jira status ${esc(t.status ?? '?')}${t.assignee ? ` · ${esc(t.assignee)}` : ''}${t.runs?.at(-1)?.cost ? ` · $${Number(t.runs.at(-1).cost).toFixed(2)}` : ''}${laneLinkHtml(t.key)}</div></div>
+      <div class="dim"><span class="g ${STATE_CLASS[t.state] ?? 'idle'}">●</span> <span data-state="${esc(t.state)}"${STATE_TIP[t.state] ? ` title="${esc(STATE_TIP[t.state])}"` : ''}>${esc(stateLabel(t))}</span> · ${esc(t.type ?? '')} · Jira status ${esc(t.status ?? '?')}${t.assignee ? ` · ${esc(t.assignee)}` : ''}${t.runs?.at(-1)?.cost ? ` · $${Number(t.runs.at(-1).cost).toFixed(2)}` : ''}${laneLinkHtml(t.key)}</div></div>
     <div class="tabrow"><div class="tabs" role="tablist" aria-label="${esc(t.key)}">${TICKET_TABS.map(tabBtn).join('')}</div><span class="grow"></span>${tab === 'activity' ? `<button class="btn" data-s="tools" aria-pressed="${!!studio.showTools}" title="The run's own lines: which expert did what, and the commands">${studio.showTools ? 'hide' : 'show'} details</button>` : ''}</div>
     <div role="tabpanel" id="s-panel" class="s-panel" aria-labelledby="s-tab-${tab}" tabindex="0">${body}</div>`;
 }
@@ -950,7 +953,7 @@ function confirmPostHtml(t, d) {
     d.text != null ? `Comment on ${t.key}${files ? ` with ${files} file${files === 1 ? '' : 's'}` : ''}${bugs ? ", naming the new bugs' keys" : ''}` : files ? `Attach ${files} file${files === 1 ? '' : 's'} to ${t.key}` : null, d.move ? `Move ${t.key} to ${d.move}` : null, d.pr ? `Comment on ${d.pr.url}` : null].filter(Boolean);
   const dropped = d.dropped?.length ?? 0; const secrets = [...new Set([...(d.secrets ?? []), ...(d.defects ?? []).filter((x) => x.secret).map((x) => `A bug: ${x.hold}`)])];
   return `<h3>Post to ${esc(t.key)}?</h3><div class="dim">These go to Jira exactly as shown (${shortSha(d.sha)}):</div>
-    ${items.length ? `<ul>${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : `<div>Nothing is sent; ${esc(t.key)} is marked done.</div>`}${dropped ? `<div class="faint">Not filed: ${dropped} bug${dropped === 1 ? '' : 's'}</div>` : ''}${secrets.length ? `<div data-confirm-secrets>${secrets.map((x) => `<div class="s-warn">⚠ ${esc(x)}</div>`).join('')}</div>` : ''}`;
+    ${items.length ? `<ul>${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : `<div>Nothing is sent; ${esc(t.key)} is marked done.</div>`}${dropped ? `<div class="faint">Not filed: ${dropped} bug${dropped === 1 ? '' : 's'}</div>` : ''}${secrets.length ? `<div data-confirm-secrets>${secrets.map((x) => `<div class="s-warn">⚠ ${esc(x)}</div>`).join('')}</div>` : ''}${d.gate?.hold && !d.gate.stale ? `<div class="s-warn" data-confirm-hold>⚠ The check asks you to look first: ${esc(d.gate.hold)}</div>` : ''}`;
 }
 // what has gone out from this draft already: the bugs, then the rest, each saying whether anybody approved it
 function doneHtml(d) {
@@ -974,14 +977,14 @@ function gateHtml(d) {
   const changed = ch.length ? `<div>It changed ${esc(ch.join(', '))}. What is below is what would be sent.</div>${was('The comment', c.text?.before)}${(d.defects ?? []).map((x) => was(`"${esc(x.before?.summary ?? '')}"`, x.before && `${x.before.summary}\n\n${x.before.body}`)).join('')}${was('The pull request comment', c.pr?.before)}` : '';
   if (g?.blocked && !g.stale) return `<div class="s-gate bad" data-gate="blocked" role="alert"><b>The team's check stopped this draft. ${d.filed?.length || d.done?.length ? 'The rest of it is not sent.' : 'Nothing of it was sent.'}</b><div>About ${esc(g.blocked.what)}: ${esc(g.blocked.why)}.</div>${g.blocked.lines?.length ? `<ul>${g.blocked.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}${changed}<div class="frow2">${again}<span class="dim">Posting asks again too, so correct the draft or the check first.</span></div></div>`;
   const notes = Object.values(g?.passed ?? {}).flatMap((x) => x.notes ?? []);
-  return `<div class="s-gate" data-gate="${!g || g.stale ? 'later' : 'passed'}">${!g ? "<b>The team's check has not read this draft.</b> It does when you post, before anything is sent." : g.stale ? "<b>This draft changed after the team's check.</b> What changed is checked when you post, before anything is sent." : "<b>The team's check has no objection.</b>"}${g?.hold && !g.stale ? `<div class="g warn" style="width:auto">It asks you to look first: ${esc(g.hold)}</div>` : ''}${notes.length ? `<ul>${notes.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}${changed}</div>`;
+  return `<div class="s-gate" data-gate="${!g || g.stale ? 'later' : g.hold ? 'held' : 'passed'}">${!g ? "<b>The team's check has not read this draft.</b> It does when you post, before anything is sent." : g.stale ? "<b>This draft changed after the team's check.</b> What changed is checked when you post, before anything is sent." : g.hold ? `<b>The check asks you to look first:</b> ${esc(g.hold)}` : "<b>The team's check has no objection.</b>"}${notes.length ? `<ul>${notes.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}${changed}</div>`;
 }
 function draftHtml(t, d) {
   const verdict = d.verdict === 'pass' ? '<span class="g pass">Passed.</span>' : d.verdict === 'fail' ? '<span class="g fail">Failed.</span>' : '<span class="g warn">Blocked.</span>';
   const nothing = d.text == null && !d.defects?.length && !d.move && !d.pr && !d.attachments?.length;
   const some = !!(d.filed?.length || d.done?.length);
   const head = d.by === 'assistant' ? '<b>Proposed by the coordinator.</b>' : `<b>${verdict}</b>`;
-  return `<div class="pin-h"><span class="what">${some ? `Partly done; the rest waits for you` : `Ready to post to ${esc(t.key)}`}</span><span class="aside">${some ? 'what waits below is sent only when you press the button' : 'nothing is sent until you press the button'}</span><span class="fp" title="What you approve is exactly what is sent">${shortSha(d.sha)}</span></div><div class="s-draft"${d.by === 'assistant' ? ' data-by="assistant"' : ''}>${head} ${esc(d.summary)} ${d.stageName ? `<span class="faint">· stage ${esc(d.stageName)}</span>` : ''}
+  return `<div class="pin-h"><span class="what">${some ? `Partly done; the rest waits for you` : gateWaits(t) === 'look first' ? 'Look at this first' : gateWaits(t) ? "Stopped by the team's check" : `Ready to post to ${esc(t.key)}`}</span><span class="aside">${some ? 'what waits below is sent only when you press the button' : 'nothing is sent until you press the button'}</span><span class="fp" title="What you approve is exactly what is sent">${shortSha(d.sha)}</span></div><div class="s-draft"${d.by === 'assistant' ? ' data-by="assistant"' : ''}>${head} ${esc(d.summary)} ${d.stageName ? `<span class="faint">· stage ${esc(d.stageName)}</span>` : ''}
     ${(d.warnings ?? []).map((w) => `<div class="s-warn">⚠ ${esc(w)}</div>`).join('')}
     ${(d.notes ?? []).map((w) => `<div class="faint">${esc(w)}</div>`).join('')}
     ${doneHtml(d)}${t.error ? `<div class="g warn s-msg">${esc(t.error)}</div>` : ''}
@@ -1046,12 +1049,12 @@ function findbarHtml(p) {
 function boardHtml() {
   const p = project(); const st = studio.status;
   if (!p || !st) return '<div class="s-empty dim">loading…</div>';
-  const groups = [['needs-you', 'NEEDS YOU'], ['awaiting-approval', 'READY TO POST'], ['running', 'RUNNING'], ['posting', 'RUNNING'], ['paused', 'PAUSED'], ['queued', 'QUEUED'], ['failed', "DIDN'T FINISH"], ['interrupted', "DIDN'T FINISH"], ['stopped', "DIDN'T FINISH"], ['posted', 'POSTED'], ['rejected', 'NOT POSTED'], ['removed', 'REMOVED FROM QUEUE'], ['skipped', 'OUT OF SCOPE']];
+  const groups = [['needs-you', 'NEEDS YOU'], ['stopped by the check', "STOPPED BY THE TEAM'S CHECK"], ['look first', 'LOOK FIRST'], ['awaiting-approval', 'READY TO POST'], ['running', 'RUNNING'], ['posting', 'RUNNING'], ['paused', 'PAUSED'], ['queued', 'QUEUED'], ['failed', "DIDN'T FINISH"], ['interrupted', "DIDN'T FINISH"], ['stopped', "DIDN'T FINISH"], ['posted', 'POSTED'], ['rejected', 'NOT POSTED'], ['removed', 'REMOVED FROM QUEUE'], ['skipped', 'OUT OF SCOPE']];
   let lastTitle = null; let list = '';
-  for (const [state, title] of groups) for (const t of st.tickets.filter((x) => x.state === state && matches(x))) {
+  for (const [state, title] of groups) for (const t of st.tickets.filter((x) => (gateWaits(x) ?? x.state) === state && matches(x))) {
     if (title !== lastTitle) { list += `<div class="s-group"${STATE_TIP[state] ? ` title="${esc(STATE_TIP[state])}"` : ''}>${title}</div>`; lastTitle = title; }
     const need = t.state === 'needs-you' || t.state === 'awaiting-approval';
-    list += `<button class="s-ticket ${need ? 'needs-action' : ''} ${t.key === studio.sel ? 'on' : ''}" data-s="select" data-key="${esc(t.key)}">${t.state === 'needs-you' ? '<span class="g need-sign" title="needs you: the run asks something">⚠</span>' : `<span class="g ${t.state === 'awaiting-approval' ? 'ready' : STATE_CLASS[t.state]}"${t.state === 'awaiting-approval' ? ' title="ready to post"' : ''}>●</span>`}<b>${hl(t.key)}</b><span class="sum">${hl(t.summary)}${(st.stages?.length ?? 1) > 1 && t.stageName ? ` <span class="faint">· ${esc(t.stageName)}</span>` : ''}</span>${t.state === 'needs-you' ? '<span class="need-badge">needs you</span>' : ''}${t.state === 'paused' ? '<span class="side faint">paused at a safe point</span>' : t.draft?.verdict && t.state !== 'queued' ? `<span class="g ${t.draft.verdict === 'pass' ? 'pass' : t.draft.verdict === 'fail' ? 'fail' : 'warn'}">${esc(t.draft.verdict)}</span>` : ''}</button>`;
+    list += `<button class="s-ticket ${need ? 'needs-action' : ''} ${t.key === studio.sel ? 'on' : ''}" data-s="select" data-key="${esc(t.key)}">${t.state === 'needs-you' ? '<span class="g need-sign" title="needs you: the run asks something">⚠</span>' : `<span class="g ${t.state === 'awaiting-approval' ? 'ready' : STATE_CLASS[t.state]}"${t.state === 'awaiting-approval' ? ` title="${esc(stateLabel(t))}"` : ''}>●</span>`}<b>${hl(t.key)}</b><span class="sum">${hl(t.summary)}${(st.stages?.length ?? 1) > 1 && t.stageName ? ` <span class="faint">· ${esc(t.stageName)}</span>` : ''}</span>${t.state === 'needs-you' ? '<span class="need-badge">needs you</span>' : ''}${t.state === 'paused' ? '<span class="side faint">paused at a safe point</span>' : t.draft?.verdict && t.state !== 'queued' ? `<span class="g ${t.draft.verdict === 'pass' ? 'pass' : t.draft.verdict === 'fail' ? 'fail' : 'warn'}">${esc(t.draft.verdict)}</span>` : ''}</button>`;
   }
   return `${studio.note ? `<div class="g fail s-msg" style="padding:0 16px">${esc(studio.note)}</div>` : ''}
     <div class="s-cols"><div class="s-list">${findbarHtml(p)}${studio.filter != null ? jiraBlock(`From Jira · ${studio.filterResult?.name ?? (studio.filter === 'sprint' ? 'Sprint' : p.filters?.[studio.filter]?.name ?? '')}`, studio.filterResult)

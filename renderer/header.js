@@ -49,7 +49,7 @@ function renderStatus() {
   if (!p || !st) { const html = [co, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); sw.hidden = true; fitStatus(el, html, html.replace(/>[^<]*<\/button>/, '>Coordinator needs your OK…</button>')); renderSwitcher(); return; }
   sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on); sw.title = `Auto pick-up: ${autoLine(st)}`;
   const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
-  const need = n('needs-you'); const ready = n('awaiting-approval'); const running = n('running', 'posting'); const paused = n('paused');
+  const need = n('needs-you'); const held = st.tickets.filter((t) => gateWaits(t)).length; const ready = n('awaiting-approval') - held; const running = n('running', 'posting'); const paused = n('paused');
   // level 0: in full · 1: short words · 2: without the Jira check · 3: without "Auto pick-up on" (the switch
   // beside the line shows it) · 4: what needs you and the coordinator's problem, then "…" · 5: without the "…" ·
   // 6: the problem as one word (its tooltip says what it is) · 7: without it, when the pill beside the line says it
@@ -58,8 +58,9 @@ function renderStatus() {
     const parts = level >= 3 ? [] : [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto pick-up ${st.on ? 'on' : 'off'}</b>${!short && st.auto ? `<span class="dim" id="auto-by" title="${esc(autoLine(st))}">${esc(st.auto.pending ? `asking ${st.auto.name}…` : `(${st.auto.name})`)}</span>` : ''}`];
     if (co && !(level >= 7 && !document.getElementById('health')?.hidden)) parts.push(short ? co.replace(/>[^<]*<\/button>$/, `>${level >= 6 ? 'Coordinator…' : coordProblem()?.kind === 'trust' ? 'Coordinator needs your OK…' : 'Coordinator could not start…'}</button>`) : co);
     if (need) parts.push(`<a data-act="needs" class="need">${need === 1 ? '1 needs you' : `${need} need you`}</a>`);
-    if (level >= 4) { if (level === 4 && (ready || running || paused)) parts.push('<span class="faint">…</span>'); return parts.join('<span class="sep" aria-hidden="true"> · </span>'); }
+    if (level >= 4) { if (level === 4 && (ready || held || running || paused)) parts.push('<span class="faint">…</span>'); return parts.join('<span class="sep" aria-hidden="true"> · </span>'); }
     if (ready) parts.push(`<span${short ? ' title="ready to post"' : ''}>${ready} ${short ? 'ready' : 'ready to post'}</span>`);
+    if (held) parts.push(`<span${short ? ' title="held by the team\'s check"' : ''}>${held} ${short ? 'held' : "held by the team's check"}</span>`);
     if (running) parts.push(`<span>${running} running</span>`);
     if (paused) parts.push(`<span class="paused">${paused} paused</span>`);
     if (level < 2) parts.push(short ? (studio.busy === 'poll' ? '<span class="faint">Jira…</span>' : jiraShort(st)) : studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn${st.lastError ? ' warn' : ''}" data-s="poll" title="${esc(st.lastError ? `Jira: ${st.lastError}. Click to try again.` : `${st.lastPoll ? `Jira checked ${ago(st.lastPoll)}. ` : ''}Click to check Jira now`)}">${st.lastError ? 'Jira not reachable' : st.lastPoll ? `Jira ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);

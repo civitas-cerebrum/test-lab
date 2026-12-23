@@ -841,7 +841,8 @@ body.resizing-x #session-console, body.resizing-y #session-console { pointer-eve
 /* Settings → Project → Your team's rules and tools */
 #sheet .c-all > summary { cursor: pointer; min-height: 28px; display: flex; align-items: center; color: var(--dim); }
 #sheet .c-part { display: flex; flex-direction: column; gap: 6px; align-items: stretch; width: 100%; }
-#sheet .c-part > * { max-width: 100%; }
+#sheet .c-part > * { max-width: 100%; } #sheet .c-part .c-safe, #sheet .c-part code { color: var(--text); }
+#sheet .c-part .g.warn { color: var(--text); border-left: 3px solid var(--yellow); padding-left: 8px; } #sheet .c-part .s-status.on { color: var(--text); background: transparent; box-shadow: inset 0 0 0 1px var(--accent); }
 #sheet .c-part textarea { width: 100%; box-sizing: border-box; font-family: var(--mono); resize: vertical; }
 #sheet .c-row { flex-wrap: wrap; align-items: center; margin: 0; }
 #sheet .c-row .s-flow { display: inline-flex; gap: 4px; }

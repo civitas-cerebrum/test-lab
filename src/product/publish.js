@@ -70,6 +70,7 @@ function createPublisher({ bins = { git: ['git'], gh: ['gh'] }, timeoutSec = 120
       if ([set, again, from].some((x) => !x.ran || x.code !== 0) || again.stdout.trim() !== all[0] || from.stdout.trim() !== all[0]) return no(`your git settings send ${entry.repo} to another address (insteadOf), so nothing is pushed`);
       fs.mkdirSync(path.join(tmp, 'no-hooks')); const quiet = ['-c', `core.hooksPath=${path.join(tmp, 'no-hooks')}`, '-c', 'push.followTags=false'];
       const head = await start(bins.git, [...quiet, 'ls-remote', '--symref', all[0], 'HEAD'], own, mask); const main = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(head.stdout)?.[1];
+      if (head.ran && head.code === 0 && !head.stdout.trim()) return no(`${entry.repo} has no main branch yet (it is empty, or its main branch was never pushed), so nothing is pushed. Push the first commit yourself, then it can be asked for again`);
       if (!head.ran || head.code !== 0 || !main) return no(`the main branch of ${entry.repo} could not be read, so nothing is pushed (${words(head)})`);
       if (main.toLowerCase() === r.branch.toLowerCase()) return no(`${r.branch} is the main branch of ${entry.repo}; runs never push there`);
       { const why = stopped(); if (why) return no(why === true ? 'the run was stopped' : why); }

@@ -155,4 +155,12 @@ function blackoutNow(blackouts, at = new Date()) {
   return { until };
 }
 
-module.exports = { blackoutNow, shape, cleanCustom, customOf, customProblems, withPart, partOf, commandProblem, PARTS, COMMANDS, DAYS, DAY_NAME, TIME, HOST, NOTHING };
+// How many minutes of a week are left for a run to start in. A window set to 23:59 is meant to reach midnight, so what is
+// left can be a few minutes and still mean "never".
+function minutesLeft(blackouts) {
+  const WEEK = 7 * 1440; const shut = new Uint8Array(WEEK); const min = (hm) => { const [h, m] = hm.split(':').map(Number); return h * 60 + m; };
+  for (const b of blackouts ?? []) { if (!TIME.test(b.from) || !TIME.test(b.to)) continue; const from = min(b.from); const to = min(b.to) + (b.to <= b.from ? 1440 : 0); for (const d of b.days) { const day = DAYS.indexOf(d) * 1440; for (let i = from; i < to; i += 1) shut[(day + i) % WEEK] = 1; } }
+  return shut.reduce((n, x) => n - x, WEEK);
+}
+
+module.exports = { blackoutNow, minutesLeft, shape, cleanCustom, customOf, customProblems, withPart, partOf, commandProblem, PARTS, COMMANDS, DAYS, DAY_NAME, TIME, HOST, NOTHING };

@@ -2,12 +2,12 @@
 // main process; the window only shows what is refused and why. A command is confirmed by its fingerprint: the window
 // can say yes to what is stored and was shown, never to something of its own.
 const fs = require('node:fs');
-const { shape, withPart, customProblems, PARTS, COMMANDS, NOTHING } = require('./custom');
+const { shape, withPart, customProblems, PARTS, COMMANDS, NOTHING, minutesLeft } = require('./custom');
 
 function setupCustom({ ipcMain, P, projects, pub, approvals, audit = null, reveal = () => {}, onSaved = () => {}, checks = {}, more = () => ({}) }) {
   const info = (pid) => {
     const p = projects.get(pid); const c = shape(p.custom ?? {});
-    return { custom: c, plain: NOTHING, used: !!p.custom, commands: approvals.states(p), values: Object.fromEntries(Object.entries(COMMANDS).map(([id, k]) => [id, k.values])), ...more(p, c) };
+    return { custom: c, plain: NOTHING, used: !!p.custom, neverRuns: minutesLeft(c.admission.blackouts) < 60, commands: approvals.states(p), values: Object.fromEntries(Object.entries(COMMANDS).map(([id, k]) => [id, k.values])), ...more(p, c) };
   };
   ipcMain.handle('studio-custom-info', P((pid) => ({ ok: true, ...info(pid) })));
   ipcMain.handle('studio-save-custom', P(async (pid, part, value) => {
