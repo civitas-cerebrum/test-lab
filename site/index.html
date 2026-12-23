@@ -345,7 +345,7 @@
       <p class="sub">Each ticket gets read, exercised against the running application, checked by a reviewer that did not write the tests, and written up for the developer and the product owner. You read the result and decide what goes out.</p>
     </div>
     <div class="cards">
-      <article class="card reveal" style="--c: var(--accent)"><span class="ic">01 PICKUP</span><h3>Watches Jira for you</h3><p>Test Lab polls the query your workflow builds (or your own JQL) every few minutes and queues what is ready. Switch auto pick-up on and it tests every ticket that matches, one at a time, each in a Claude Code session of its own; leave it off and nothing runs until you press Run test.</p></article>
+      <article class="card reveal" style="--c: var(--accent)"><span class="ic">01 PICKUP</span><h3>Watches Jira for you</h3><p>Switch auto pick-up on and Test Lab checks Jira every few minutes with the query your workflow builds (or your own JQL) and tests every ticket that matches, one at a time, each in a Claude Code session of its own. Leave it off and Jira is checked when you ask, and nothing runs until you press Run test.</p></article>
       <article class="card reveal" style="--c: var(--cyan)"><span class="ic">02 ACHILLES</span><h3>Tests like a QA team</h3><p>Claude hands each ticket to the Achilles orchestrator, which dispatches an inspector, an author, a reviewer and, for every suspected defect, an independent reproducer. What it writes is plain Playwright in your repository.</p></article>
       <article class="card reveal" style="--c: var(--green)"><span class="ic">03 EVIDENCE</span><h3>Proof, not a thumbs-up</h3><p>Every verdict comes with what backs it: test scenarios, step-by-step results, screenshots, videos and reports, browsable per ticket and attachable to the Jira comment.</p></article>
       <article class="card reveal" style="--c: var(--yellow)"><span class="ic">04 APPROVAL</span><h3>You approve what is posted</h3><p>The comment, the defects, the attachments, the status move and an optional pull-request comment wait in one draft. Edit it; what you approve is exactly what is sent.</p></article>
@@ -363,7 +363,7 @@
       <span class="chip"><b>↻</b>Run again, stop, or message the agent mid-run</span>
       <span class="chip"><b>⏵</b>Videos and screenshots in a built-in viewer</span>
       <span class="chip"><b>⌘</b>Keyboard first: j/k, /, Enter, Esc</span>
-      <span class="chip"><b>◔</b>Spending limit per ticket</span>
+      <span class="chip"><b>◔</b>Spending limit for each run</span>
       <span class="chip"><b>⇢</b>Pull-request comments for pre-merge stages</span>
     </div>
   </div>
@@ -434,7 +434,7 @@
       </div>
     </div>
     <div class="prac">
-      <div class="reveal"><b>Spending limit</b><p>$15 per ticket for a new project. A run stops when its estimated cost reaches the limit you set, and after 3 hours of work at the latest. The cost is an estimate worked out from the session's transcript.</p></div>
+      <div class="reveal"><b>Spending limit</b><p>$15 for a new project, for each start or continuation of a run. A run stops when its cost reaches the limit you set, and after 3 hours of work. The cost is an estimate worked out from the session's transcript, watched while Test Lab is open.</p></div>
       <div class="reveal"><b>Supervision</b><p>A run asks only about commands it is unsure of, before every command, or runs commands without asking. Pushing and publishing are refused in every mode.</p></div>
       <div class="reveal"><b>Ticket moves</b><p>Where a ticket goes after a pass and after a fail, or that it stays where it is.</p></div>
       <div class="reveal"><b>Bugs</b><p>In the ticket comment, as a sub-task such as “Rework”, or as its own issue linked to the ticket.</p></div>
@@ -457,11 +457,11 @@
       <div class="txt reveal">
         <span class="kicker">Projects board</span>
         <h3 style="font-size:22px">Approvals, questions and the queue at a glance</h3>
-        <p>Tickets are grouped by what they need: needs you, ready to post, running, queued, didn't finish, posted. A run that needs your answer carries a blinking sign and a <b>needs you</b> badge.</p>
+        <p>Tickets are grouped by where they stand: needs you, ready to post, running, paused, queued, didn't finish, posted, not posted, removed from queue, out of scope. A run that needs your answer carries a blinking sign and a <b>needs you</b> badge.</p>
         <ul>
           <li>Watch the agent's activity live; show every command and its output on demand.</li>
           <li>A run that needs you opens as its own terminal under <b>Sessions</b>: answer it, tell it something, stop it.</li>
-          <li>Switch <b>auto pick-up</b> on and Test Lab tests every ticket that matches the filter, checking Jira every 2 to 120 minutes. It first says how many tickets are queued and asks whether results wait for your approval.</li>
+          <li>Switch <b>auto pick-up</b> on and Test Lab tests every ticket that matches the filter, checking Jira every 5, 10 or 30 minutes or every hour. It first says how many tickets are queued and asks whether results wait for your approval.</li>
           <li>A draft you don't post is kept and can be reopened; a draft a new run sets aside can be brought back.</li>
         </ul>
       </div>
@@ -477,14 +477,14 @@
         <h3 style="font-size:22px">Every run is a session you can open</h3>
         <p>Each ticket is tested in a Claude Code background session of its own. <b>Sessions</b> (<kbd>s</kbd>) lists them with what each is doing; one opens as a terminal, where you see where it is and talk to it.</p>
         <ul>
-          <li>Sessions keep testing when Test Lab is closed; the next start reads their results and checks the limits again.</li>
+          <li>Sessions keep testing when Test Lab is closed; the next start reads their results and goes on watching their limits.</li>
           <li>A finished session can be continued, to ask it something or for a new verdict.</li>
           <li>Known secrets are masked as the terminal's output arrives.</li>
         </ul>
       </div>
       <figure class="win reveal" style="margin:0">
         <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>SESSIONS</span></div>
-        <img src="img/sessions-list.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The Sessions page: the coordinator, then one row per run with its ticket, stage and state: SHOP-104 needs you, SHOP-105 didn't finish, two stopped, and SHOP-101 finished, posted, verdict pass.">
+        <img src="img/sessions-list.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The Sessions page: the coordinator, then one row per ticket with its stage and state: SHOP-104 needs you, with one earlier session folded under it, SHOP-105 didn't finish, SHOP-102 stopped, and SHOP-101 finished, posted, verdict pass. The coordinator's panel is beside it.">
       </figure>
     </div>
 
@@ -504,7 +504,7 @@
       </figure>
     </div>
     <div class="cards" style="grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); margin-top: 6px">
-      <figure class="win reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>LOOP</span></div><img src="img/loop-lanes.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The Loop page: lanes by stage from Pre-work to Sign-off, with SHOP-104 in progress, and this week's totals."></figure>
+      <figure class="win reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>LOOP</span></div><img src="img/loop-lanes.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The Loop page: lanes by stage from Pre-work to Sign-off, then Ad hoc, with SHOP-104 in progress there, and Unrouted, and this week's totals."></figure>
       <figure class="win reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>VIEWER · VIDEO</span></div><img src="img/viewer-video.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The viewer with a recorded checkout run on a fictional example shop, in the ticket's page."></figure>
       <figure class="win reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>VIEWER · SCREENSHOT</span></div><img src="img/viewer-image.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The viewer showing a screenshot of the payment step with a saved card, with previous and next."></figure>
       <figure class="win reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>SHOP-102 · BUGS</span></div><img src="img/ticket-bugs.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The bugs tab of a failed ticket: Discount code applies twice, high, with steps, expected and actual, and Total not rounded, low; both are filed with the post once it is approved."></figure>
@@ -632,8 +632,8 @@ npm run pack</pre>
     </div>
     <div class="faq reveal">
       <details class="q"><summary>Does Test Lab post to Jira on its own?</summary><p>Not by default. Every comment, defect, attachment and status move waits for your approval, and what you approve is exactly what is sent. You can choose automatic posting when you switch auto pick-up on; the rules about never-touch statuses, the skip label and allowed moves still apply, and a ticket the pickup filter did not bring is never posted automatically.</p></details>
-      <details class="q"><summary>How does it reach Claude?</summary><p>Runs go through Claude Code on your computer, using your Claude Code sign-in, or through an Anthropic API key with the Claude Code runtime Test Lab ships with. Test Lab never shows a sign-in of its own and never sees the account's e-mail. Each ticket is tested in a Claude Code background session, which needs Claude Code 2.1.326 or newer. Each project has a spending limit per ticket that stops a run when its estimated cost reaches it.</p></details>
-      <details class="q"><summary>What does it cost?</summary><p>Test Lab is free to use. Its runs and its coordinator use your own Claude Code plan, shared with your other Claude Code sessions, or your Anthropic API key. The coordinator has no spending limit: it works when you ask it something or an event arrives, and about every 25 minutes takes one short turn to go on waiting; you can stop it. The spending limit per ticket works on an estimate from the session's transcript, so it can be off; every run also stops after 3 hours of work, and with an API key at $100 at the latest. The limits are watched while Test Lab is open; a session that goes on while it is closed is checked again at the next start.</p></details>
+      <details class="q"><summary>How does it reach Claude?</summary><p>Runs go through Claude Code on your computer, using your Claude Code sign-in, or through an Anthropic API key with the Claude Code runtime Test Lab ships with. Test Lab never shows a sign-in of its own and never sees the account's e-mail. Each ticket is tested in a Claude Code background session, which needs Claude Code 2.1.326 or newer. Each project can have a spending limit that stops a run when its cost reaches it (an estimate, watched while Test Lab is open).</p></details>
+      <details class="q"><summary>What does it cost?</summary><p>Test Lab is free to use. Its runs and its coordinator use your own Claude Code plan, shared with your other Claude Code sessions, or your Anthropic API key. The coordinator has no spending limit: it works when you ask it something or an event arrives, and about every 25 minutes takes one short turn to go on waiting; you can stop it. The spending limit is for each start or continuation of a run and works on an estimate from the session's transcript, watched while Test Lab is open, so it can be off. With “No limit”, a run on an API key still stops at $100. Every run also stops after 3 hours of work done while Test Lab is open, counted across restarts. A session that goes on while Test Lab is closed is not stopped meanwhile; the next start checks what it has used so far.</p></details>
       <details class="q"><summary>Do I need Achilles installed?</summary><p>No. Test Lab brings its own copy of the Achilles testing method, checks the npm registry for a newer Achilles at launch, and falls back to the bundled copy if anything goes wrong.</p></details>
       <details class="q"><summary>What happens to the tests it writes?</summary><p>Achilles writes ordinary Playwright specs into your project folder, with selectors kept in one page repository. They run with <code>npx playwright test</code>, no agent required. Pushing is refused during runs.</p></details>
       <details class="q"><summary>Can it test before a change is merged?</summary><p>Only in a project that already has a pre-merge stage; the three-step setup cannot add one at the moment. With that stage, Test Lab finds the pull request Jira links to the ticket and tests it on a preview environment per pull request, or on this computer in a new git worktree that leaves your own checkouts alone.</p></details>

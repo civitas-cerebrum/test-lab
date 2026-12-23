@@ -5,7 +5,7 @@
 const sheet = { mode: null, data: null, step: 0, values: {}, target: null, note: null, busy: false, jiraTest: null };
 let ONBOARD_STEPS = ['welcome', 'machine', 'atlassian', 'accounts', 'services', 'finish'];
 
-async function openSettings() { if (sheet.mode === 'settings') return; for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, postNote: null, leaves: false, access: null, held: null, said: null, undos: [], statuses: null, custom: null }); loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); loadCustom(); }
+async function openSettings() { if (sheet.mode === 'settings') return; if (typeof panelGivesWay === 'function') panelGivesWay(); for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, postNote: null, leaves: false, access: null, held: null, said: null, undos: [], statuses: null, custom: null }); loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); loadCustom(); }
 // Settings is about the active project (the switcher picks it)
 const sheetProject = () => (sheet.projects ?? []).find((x) => x.id === (typeof studio !== 'undefined' ? studio.pid : null) ?? sheet.studio?.active) ?? (sheet.projects ?? []).find((x) => x.id === sheet.studio?.active) ?? sheet.projects?.[0] ?? null;
 const filterRow = (f) => ({ ...f, stored: { name: f.name, jql: f.jql } });
@@ -41,6 +41,15 @@ function unsavedIn(p) {
   if (box('[data-sheet-jira-token]')) out.push(['The new Jira token', '', 'It is saved with "sign in again".']); if (box('[data-sheet-claude-key]')) out.push(['The Claude API key', '', 'It is saved with "check and save".']);
   return out;
 }
+// Quitting asks main, and main asks here what Settings holds unsaved (a line each), to say it in its one question.
+// As on every way out, the box being typed in is done first, so what saves by itself is saved and not listed.
+async function unsavedAtQuit() {
+  if (sheet.mode !== 'settings') return [];
+  const el = $('#sheet'); const mark = focusMark(el); if (el.contains(document.activeElement)) document.activeElement.blur();
+  while (saves.size) await Promise.allSettled([...saves]);
+  const p = sheetProject(); const list = p ? unsavedIn(p) : []; refocus(el, mark);
+  return list.map(([what, name, why]) => `${what}${name ? ` "${name}"` : ''}: not saved. ${why}`);
+}
 // The one way out of Settings: what is not saved is said first, never dropped without a word. Answers whether it closed.
 async function leaveSheet() {
   if (sheet.mode !== 'settings') { if (sheet.mode) closeSheet(); return true; }
@@ -51,7 +60,7 @@ async function leaveSheet() {
     const el = $('#sheet'); const mark = focusMark(el); if (el.contains(document.activeElement)) document.activeElement.blur();
     while (saves.size) await Promise.allSettled([...saves]);
     const p = sheetProject(); const list = p ? unsavedIn(p) : [];
-    if (list.length && await confirmDialog(`<h3>Close without saving?</h3>${list.map(([what, name, why]) => `<div>${what}${name ? ` "${esc(name)}"` : ''}: not saved. ${esc(why)}</div>`).join('')}`, [['close', 'Close, drop it'], ['stay', 'Keep editing', 'primary']]) !== 'close') { refocus(el, mark); return false; }
+    if (list.length && await confirmDialog(`<h3>Close without saving?</h3>${list.map(([what, name, why]) => `<div>${what}${name ? ` "${esc(name)}"` : ''}: not saved. ${esc(why)}</div>`).join('')}`, [['close', 'Close, drop it', 'danger'], ['stay', 'Keep editing', 'primary']]) !== 'close') { refocus(el, mark); return false; }
     closeSheet(); if (mark && !studio.builder && document.activeElement === document.body) $('#gear')?.focus({ preventScroll: true }); return true;
   } finally { sheet.leaving = false; }
 }

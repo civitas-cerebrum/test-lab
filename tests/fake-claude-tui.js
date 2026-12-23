@@ -43,7 +43,10 @@ const isTrusted = (dir) => {
 // ── a tester session, played as a script ──
 const STEP_MS = Number(process.env.TEST_LAB_FAKE_STEP_MS) > 0 ? Number(process.env.TEST_LAB_FAKE_STEP_MS) : 150;
 const home = process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent';
-const transcriptOf = (st) => path.join(home, '.claude', 'projects', st.cwd.replace(/[^A-Za-z0-9]/g, '-'), `${st.sessionId}.jsonl`);
+// as Claude Code names it: after the real path of the folder it runs in (a link resolved, a Windows short name such
+// as RUNNER~1 written out), every character that is no letter or digit turned into "-"
+const realCwd = (d) => { try { return fs.realpathSync.native(d); } catch { return path.resolve(d); } };
+const transcriptOf = (st) => path.join(home, '.claude', 'projects', realCwd(st.cwd).replace(/[^A-Za-z0-9]/g, '-'), `${st.sessionId}.jsonl`);
 let seq = 0;
 function say(st, type, content, more = {}) {
   const f = transcriptOf(st); fs.mkdirSync(path.dirname(f), { recursive: true });
@@ -178,6 +181,7 @@ if (cmd === 'auth' && argv[1] === 'status') { process.stdout.write(JSON.stringif
 if (cmd !== 'agents' && process.env.TEST_LAB_CLAUDE_LOG) fs.appendFileSync(process.env.TEST_LAB_CLAUDE_LOG, `${JSON.stringify({ argv, cwd: process.cwd(), loop: ['sessions.json', 'wait-events.js', 'events', 'run-requests'].filter((n) => fs.existsSync(path.join(process.cwd(), '.testlab', 'coordination', n))) })}\n`);
 
 if (cmd === 'agents') {
+  if (fs.existsSync(path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'fail-list'))) process.exit(1); // the list does not answer for now
   if (forced) { process.stdout.write(JSON.stringify([{ id: forced, pid: process.pid, name: 'fake loop', state: 'working' }])); process.exit(0); }
   process.stdout.write(JSON.stringify(all().map((x) => ({ id: x.id, st: x.st.tester ? advance(x.id) : x.st })).filter((x) => x.st.state !== 'stopped').map((x) => ({ id: x.id, pid: process.pid, kind: 'background', name: x.st.name, state: x.st.state, ...(x.st.status ? { status: x.st.status, waitingFor: x.st.waitingFor ?? null } : {}), cwd: x.st.cwd, sessionId: x.st.sessionId, ...(x.st.startedAt ? { startedAt: x.st.startedAt } : {}) }))));
   process.exit(0);
@@ -242,8 +246,11 @@ else if (cmd === 'attach' && !forced && process.env.TEST_LAB_TUI_COORD === '1' &
   process.stdin.setRawMode?.(true); process.stdin.resume();
   // a file "screen" in its job folder is shown as its conversation (the website's pictures use it)
   const screen = () => { try { return fs.readFileSync(path.join(jobs, job, 'screen'), 'utf8').replace(/\r?\n/g, '\r\n'); } catch { return ''; } };
-  const draw = () => process.stdout.write(`\x1b[2J\x1b[H${read(job)?.name ?? job} · coordinator session ${job}\r\n\r\n${screen()}> `);
+  let saying = false; // (no redraw between the two halves of a "say" line)
+  const draw = () => saying || process.stdout.write(`\x1b[2J\x1b[H${read(job)?.name ?? job} · coordinator session ${job}\r\n\r\n${screen()}> `);
   process.stdin.on('data', (d) => { if (String(d) === '\x03') process.exit(0); }); process.stdout.on('resize', draw); setInterval(draw, 1000); draw();
+  // a file "say" in its job folder is printed in two writes (a secret that arrives in two pieces), "say-gap" ms apart
+  setInterval(() => { if (saying) return; let say = ''; let gap = 40; try { gap = Number(fs.readFileSync(path.join(jobs, job, 'say-gap'), 'utf8')) || 40; } catch { /* a moment */ } try { say = fs.readFileSync(path.join(jobs, job, 'say'), 'utf8'); } catch { return; } const h = Math.floor(say.length / 2); saying = true; process.stdout.write(say.slice(0, h)); setTimeout(() => { process.stdout.write(`${say.slice(h)}\r\n`); saying = false; }, gap); }, 700);
 }
 else if (cmd !== 'attach' || job !== forced) process.exit(2);
 else {

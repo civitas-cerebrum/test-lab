@@ -109,12 +109,12 @@ async function confirmAutoPickup(pid) {
 // the project switcher's "+ New project…" and "Edit this project's setup…"
 // a new project signs in to the Jira the last one uses, with the token saved for it, and starts at the project list
 async function startNew() {
-  studio.open = true; const near = project() ?? studio.data?.projects[0]; const b = studio.builder = newBuilder(); studio.note = null;
+  if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; const near = project() ?? studio.data?.projects[0]; const b = studio.builder = newBuilder(); studio.note = null;
   if (near) Object.assign(b.jira, { site: near.jira.site, email: near.jira.email });
   if (near?.jiraTokenSet && quickSetup()) return connectJira(b);
   renderStudio();
 }
-async function startEdit() { studio.open = true; studio.builder = newBuilder(project()); renderStudio(); const r = await S().jiraConnect({ site: studio.builder.jira.site, email: studio.builder.jira.email, token: '' }); if (r.ok) Object.assign(studio.builder.jira, { me: r.me, projects: r.projects, recent: r.recent }); else { studio.builder.step = BUILD_STEPS.indexOf('jira'); studio.builder.jira.error = r.error; } await enterStep(); renderStudio(); }
+async function startEdit() { if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; studio.builder = newBuilder(project()); renderStudio(); const r = await S().jiraConnect({ site: studio.builder.jira.site, email: studio.builder.jira.email, token: '' }); if (r.ok) Object.assign(studio.builder.jira, { me: r.me, projects: r.projects, recent: r.recent }); else { studio.builder.step = BUILD_STEPS.indexOf('jira'); studio.builder.jira.error = r.error; } await enterStep(); renderStudio(); }
 // Choose a tab on the ticket page. From the keyboard the focus follows the tab; from a click the focus stays where the click put it.
 // The run's files for the ticket (scenarios, evidence, bugs, documents), read from disk as the board reads them
 async function fetchDet(key, force = false) {
@@ -187,12 +187,14 @@ function setPane(id, { focusTab = false, focusInput = false } = {}) {
 // the one setup entry (Settings → Privacy, the app menu): the 3-step setup of the active project, or a new one
 async function openSetup(p = (studio.data?.projects ?? []).find((x) => x.id === studio.pid) ?? null) {
   if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return;
+  if (typeof panelGivesWay === 'function') panelGivesWay();
   if (!studio.open) openStudio(); if (!studio.data) await loadStudio();
   if (!p) p = (studio.data?.projects ?? []).find((x) => x.id === studio.pid) ?? null;
   studio.builder = newBuilder(p ?? undefined); renderStudio(); if (typeof enterStep === 'function') await enterStep();
 }
 function closeStudio() { showLoop(); }
 function showLoop(lane = null) {
+  if (typeof panelGivesWay === 'function') panelGivesWay();
   if (state.viewer) { state.viewer = null; showViewer(); }
   studio.open = true; studio.view = 'loop'; studio.loopLane = lane; studio.foreign = null; renderStudio(); renderSwitcher();
   if (!studio.data) loadStudio().then(() => { renderStudio(); renderSwitcher(); });
@@ -683,7 +685,10 @@ function testedHtml(t) {
   return `<span class="will tested">Tested: ${parts.map((p) => `<b>${esc(p)}</b>`).join('<span class="sp"> · </span>')}${build ? '' : '<span class="sp"> · </span><span class="faint">build not recorded</span>'}</span>`;
 }
 function runRowHtml(t, active, canRun) {
-  return `<div class="runrow" data-runrow>${t.tested && !active && FINISHED.includes(t.state) ? testedHtml(t) : willHtml(t)}<span class="grow"></span>${DIDNT.includes(t.state) && !active ? '' : playHtml(t, active, canRun)}</div>`;
+  // a code folder of the project the run's session was not given (it is not there, or Claude Code does not trust it):
+  // named here, on the ticket, since what was tested was tested without it
+  const notGiven = (t.notGiven ?? []).length ? `<div class="s-msg g warn" id="not-given">This run's session was not given ${t.notGiven.map((x) => `<b>${esc(x.dir)}</b> (${esc(x.why)})`).join(', ')}. ${t.notGiven.some((x) => /exist/.test(x.why)) ? 'Correct the code folder in the project\'s setup (Before merge).' : ''}</div>` : '';
+  return `<div class="runrow" data-runrow>${t.tested && !active && FINISHED.includes(t.state) ? testedHtml(t) : willHtml(t)}<span class="grow"></span>${DIDNT.includes(t.state) && !active ? '' : playHtml(t, active, canRun)}</div>${notGiven}`;
 }
 // The ticket page: key, title and one status line, then the tab row at the top. Overview is the default tab: the
 // "Will test" line with the run controls and the one state card (#pin) the ticket's state calls for.
@@ -757,7 +762,7 @@ function pinHtml(t, active) {
   if (t.state === 'paused') return '<section class="pin q" id="pin" tabindex="-1" data-pin="paused"><div class="pin-h"><span class="what warn">Paused</span><span class="aside">at a safe point, its session kept</span></div><div>Held between two steps of the run. Nothing runs on this ticket until you resume; other tickets and auto pick-up carry on.</div></section>';
   if (t.state === 'rejected' && d) return `${notPostedHtml(t)}${t.posted ? postedHtml(t) : ''}`;
   if (t.posted) return postedHtml(t);
-  if (DIDNT.includes(t.state)) return `<section class="pin rec" id="pin" tabindex="-1" data-pin="recovery"><div class="pin-h"><span class="what bad">${t.notStarted ? (t.notStarted === 'continued' ? 'Was not continued' : 'Did not start') : 'Didn\'t finish'}</span><span class="aside">${esc(t.notStarted ? 'no session was started, nothing was tested' : t.state === 'stopped' ? 'stopped by you' : t.state === 'interrupted' ? 'Test Lab was closed during the run' : 'the run ended early')}</span></div>${t.error && t.error !== 'Stopped by you.' ? `<div class="${t.state === 'interrupted' ? '' : 'g fail '}s-msg">${t.notStarted ? `${t.notStarted === 'continued' ? 'Was not continued' : 'Did not start'}: ` : ''}${esc(t.error)}</div>` : ''}${t.lastStep ? `<div class="laststep dim">Stopped at: ${esc(t.lastStep)}</div>` : ''}${canRunNow(t) ? `<div class="frow2"><span class="runctl" role="group" aria-label="Recovery">${t.resumable ? ibtn('play', 'Continue where it stopped', 'data-s="resume"', 'primary') : ''}${ibtn('replay', 'Start over', 'data-s="start-over"')}</span>${t.untrusted?.length ? `<button class="btn" data-s="run-without" title="Starts the run without ${esc(t.untrusted.join(', '))}. The session cannot read that folder; nothing about Claude Code's trust is changed.">Run without that folder</button>` : ''}<span class="dim">${t.resumable ? '▶ continues where it stopped, ↻ starts over' : '↻ starts over'}</span></div>` : '<div class="faint">It can be continued once the ticket that is running now is done.</div>'}</section>`;
+  if (DIDNT.includes(t.state)) return `<section class="pin rec" id="pin" tabindex="-1" data-pin="recovery"><div class="pin-h"><span class="what bad">${t.notStarted ? (t.notStarted === 'continued' ? 'Was not continued' : 'Did not start') : 'Didn\'t finish'}</span><span class="aside">${esc(t.notStarted ? 'no session was started, nothing was tested' : t.state === 'stopped' ? 'stopped by you' : t.state === 'interrupted' ? 'Test Lab was closed during the run' : 'the run ended early')}</span></div>${t.error && t.error !== 'Stopped by you.' ? `<div class="${t.state === 'interrupted' ? '' : 'g fail '}s-msg">${t.notStarted ? `${t.notStarted === 'continued' ? 'Was not continued' : 'Did not start'}: ` : ''}${esc(t.error)}</div>` : ''}${t.lastStep && !t.notStarted ? `<div class="laststep dim">Stopped at: ${esc(t.lastStep)}</div>` : ''}${canRunNow(t) ? `<div class="frow2"><span class="runctl" role="group" aria-label="Recovery">${t.resumable ? ibtn('play', 'Continue where it stopped', 'data-s="resume"', 'primary') : ''}${ibtn('replay', 'Start over', 'data-s="start-over"')}</span>${t.untrusted?.length ? `<button class="btn" data-s="run-without" title="Starts the run without ${esc(t.untrusted.join(', '))}. The session cannot read that folder; nothing about Claude Code's trust is changed.">Run without that folder</button>` : ''}<span class="dim">${t.resumable ? '▶ continues where it stopped, ↻ starts over' : '↻ starts over'}</span></div>` : '<div class="faint">It can be continued once the ticket that is running now is done.</div>'}</section>`;
   return '';
 }
 // the last run ended because it reached the project's limit (the run's own last turn says so)
@@ -1046,7 +1051,9 @@ function renderStudio() {
   const d = studio.data;
   // Choosing an option re-renders the screen; keep every scrolled area where it was (a new step starts at the top).
   const view = studio.builder ? `step:${studio.builder.step}` : `board:${studio.pid}`;
-  const scrolled = view === studio.lastView ? [...el.querySelectorAll('*')].filter((x) => x.scrollTop > 0).map((x) => [x.className, [...el.getElementsByClassName(x.className.split(' ')[0] || '_')].indexOf(x), x.scrollTop]) : [];
+  // (another ticket starts at its top, and so does one whose draft was just set aside: the line about that is up there)
+  const page = `${studio.sel}:${ticket()?.earlier?.[0]?.setAsideAt ?? ''}`; const samePage = page === studio.lastPage; studio.lastPage = page;
+  const scrolled = view === studio.lastView ? [...el.querySelectorAll('*')].filter((x) => x.scrollTop > 0 && (samePage || studio.builder || !x.closest('.s-pane'))).map((x) => [x.className, [...el.getElementsByClassName(x.className.split(' ')[0] || '_')].indexOf(x), x.scrollTop]) : [];
   const stepped = view !== studio.lastView && (!!studio.builder || /^step:/.test(studio.lastView ?? ''));
   studio.lastView = view;
   studio.drawing = true;
@@ -1099,7 +1106,7 @@ document.addEventListener('change', async (e) => {
   if (e.target.dataset?.sChange === 'project' && sheet.mode === 'settings') { const box = e.target; const to = box.value; box.value = studio.pid; if (!await leaveSheet()) return; box.value = to; } // Settings is about the project it was opened for
   if (e.target.dataset?.sChange === 'project' && e.target.value === '__edit') { e.target.value = studio.pid; return startEdit(); }
   if (e.target.dataset?.sChange === 'project' && e.target.value === '__new') { e.target.value = studio.pid; return startNew(); }
-  if (e.target.dataset?.sChange === 'project') { studio.open = true; studio.pid = e.target.value; studio.sel = null; studio.filter = null; studio.eventsRun = null; await S().setActive(studio.pid); await loadStatus(); renderStudio(); return; }
+  if (e.target.dataset?.sChange === 'project') { if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; studio.pid = e.target.value; studio.sel = null; studio.filter = null; studio.eventsRun = null; await S().setActive(studio.pid); await loadStatus(); renderStudio(); return; }
   if (e.target.dataset?.draftMove != null) { const t = ticket(); if (!t) return; const on = e.target.checked; return act('drop', async () => { const s = await saveTyped(t); return s.ok ? S().draftMove(studio.pid, t.key, on) : s; }); }
   const path = e.target.dataset?.b;
   if (!path || !studio.builder) return;

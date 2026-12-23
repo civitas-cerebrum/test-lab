@@ -354,12 +354,13 @@ body.docked #studio { right: var(--dock, 0px); }
 body.docked #body { margin-right: var(--dock, 0px); }
 body.docked #chat { box-shadow: none; }
 /* in a narrow (docked) panel the session's name gives way; the state and the buttons stay whole */
-.c-head .pill, .c-head .icon-btn { flex-shrink: 0; white-space: nowrap; }
-.c-head { flex-wrap: wrap; row-gap: 4px; }
-.c-head > b { flex-shrink: 0; white-space: nowrap; }
-.c-head > .grow { flex: 0 1 0; margin-left: auto; }
+.c-head { flex-direction: column; align-items: stretch; gap: 4px; }
+.c-head .c-row { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.c-head .icon-btn, .c-head .c-row > b { flex-shrink: 0; white-space: nowrap; }
+.c-head .pill { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-head .c-row > .grow { flex: 1 1 0; }
 /* the session's name has a line of its own under the title: neither is cut for the other in a narrow panel */
-.c-head .c-sub { order: 9; flex: 0 0 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: 0; }
+.c-head .c-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: 0; }
 .c-head .seg { letter-spacing: 0; }
 .c-head .tog { letter-spacing: 0; font-size: 11px; padding: 2px 8px; }
 .c-head .tog.on { border-color: var(--green); color: var(--green); }
@@ -675,6 +676,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 #chat .c-start .c-start-t { min-width: 0; }
 #chat .c-start code { display: block; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #chat-console .bar[hidden] { display: none; }
+/* each thing the bar says has its own line (a long one beside a short one was squeezed into a column of words) */
+#chat-console .bar > span { flex: 1 1 100%; min-width: 0; }
 /* the Loop (step 12): read-only lanes; the board, its list and the lane sidebar are gone */
 #side { display: none; }
 .lanes-v { padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; }
@@ -687,9 +690,13 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .lane-v.on { border-color: var(--accent); }
 .coord-ask.top .narrow { display: none; }
 @media (max-width: 1300px) { .coord-ask.top .wide { display: none; } .coord-ask.top .narrow { display: inline; } }
-/* the status line takes its own row when it does not fit beside the header's controls */
-#top.two-row { flex-wrap: wrap; height: auto; min-height: 44px; row-gap: 4px; padding-top: 6px; padding-bottom: 4px; }
-#top.two-row > #status { order: 10; flex: 1 0 100%; height: 26px; }
+/* a status line that does not fit even in its shortest words ends in "…" (the header keeps its height) */
+#status.cut { display: block; text-overflow: ellipsis; }
+/* a narrow window: the header's own words shorten before the status line loses its place (each keeps its tooltip) */
+#health { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#health > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 1300px) { #health:not(.need) { flex-shrink: 0; } #health:not(.need) .xtra { display: none; } } /* (a count of questions stays; why it is stopped or stale is in the tooltip and on the status line) */
+@media (max-width: 1020px) { #health.need { flex-shrink: 1000; min-width: 130px; } /* (its count gives way, not who needs you; the question is its tooltip) */ #autorun .xtra, #top .brand > span { display: none; } #top { gap: 10px; } }
 #switcher .sel select { max-width: 220px; text-overflow: ellipsis; }
 /* the Projects ask: one paragraph (title inline, the folder may break anywhere), its buttons beside it */
 .coord-ask .ca-text { flex: 1 1 auto; min-width: 0; line-height: 1.5; }
@@ -789,6 +796,9 @@ body.resizing-x #session-console, body.resizing-y #session-console { pointer-eve
 .ss-row .w { color: var(--dim); }
 .ss-row .w b { color: var(--text); font-weight: 600; }
 .ss-row[data-state="needs-you"] { border-left: 3px solid var(--yellow); }
+/* a ticket's earlier sessions, under its latest one */
+.ss-row.older { margin-left: 28px; width: calc(100% - 28px); }
+.ss-fold { display: block; margin: -2px 0 6px 28px; font-size: 12px; color: var(--dim); text-align: left; }
 .ss-co { padding: 8px 10px; }
 .ss-none { padding: 14px 10px; }
 .ss-bar { display: flex; gap: 10px; align-items: center; min-height: 34px; }

@@ -25,7 +25,7 @@ module.exports = (win, app) => {
       const ready = `(() => { Object.assign(studio.data, { demo: false, canRun: true, engine: { mode: 'claude-code', keySet: false, claude: { checked: true, installed: true, version: '2.1.355', old: false, signedIn: true, problem: null } } }); renderStudio(); return true; })()`;
       await js(ready); await fill('[data-b="jira.site"]', 'web-shop.atlassian.net'); await fill('[data-b="jira.email"]', 'qa@example.test'); await fill('[data-b="jira.token"]', 'stub-token');
       await click('[data-s=next]'); await until(`!!studio.builder.jira.me`); await js(ready); await wait(300);
-      await js(`(() => { const s = document.querySelector('[data-b=projectKey]'); s.value = 'SHOP'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await wait(300); await js(ready); await shot('setup-jira');
+      await js(`(() => { const s = document.querySelector('[data-b=projectKey]'); s.value = 'SHOP'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await wait(300); await until(`!!studio.prereqs && !studio.prereqs.busy`, 40000); await js(ready); await wait(300); if (!(await js(`/ready/.test(document.querySelector('#s-ready')?.innerText ?? '')`))) throw new Error('the picture of the first step does not say that this computer is ready'); await shot('setup-jira');
       await click('[data-s=next]'); await until(`!!studio.builder.disc`); await wait(200);
       await fill('[data-b="repo"]', repo, 'change'); await until(`studio.builder.environments.length > 0`); await wait(200);
       if (!(await js(`!!document.querySelector('.s-status.on[data-name="Ready for QA"]')`))) await click('.s-status[data-name="Ready for QA"]');

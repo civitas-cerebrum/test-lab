@@ -249,7 +249,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   // Test Lab starts it, looks at it every few seconds (Claude Code's own list of sessions, the verdict file, the
   // session's transcript) and stops it when its verdict is read. The person talks to it in its terminal; nothing here
   // answers for them. Only sessions recorded on this project's own runs are ever stopped or continued.
-  const T = { pollMs: 5000, stallMs: STALL_MS, maxWorkMs: MAX_WORK_MS, talkIdleMs: 30 * 60e3, needDelayMs: NEED_DELAY_MS, goneTries: 40, goneEveryMs: 500, secretsGraceMs: 20e3, ...timing };
+  const T = { pollMs: 5000, stallMs: STALL_MS, maxWorkMs: MAX_WORK_MS, workSaveMs: 30e3, talkIdleMs: 30 * 60e3, needDelayMs: NEED_DELAY_MS, goneTries: 40, goneEveryMs: 500, secretsGraceMs: 20e3, ...timing };
   const money = (n) => `$${Number(n).toFixed(2)}`;
   const span = (ms) => (ms >= 3600e3 ? `${Math.round(ms / 360e3) / 10} hours` : ms >= 60e3 ? `${Math.round(ms / 60e3)} minutes` : `${Math.round(ms / 1000)} seconds`);
   const validVerdict = (f) => { try { const v = JSON.parse(fs.readFileSync(f, 'utf8')); return v && VERDICTS.includes(v.verdict) && typeof v.comment === 'string' && v.comment.trim() ? v : null; } catch { return null; } };
@@ -321,7 +321,9 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     finishRun(slot.pid, slot.key, slot.runId, slot.outFile, cost, failure, paused);
   }
   // the person's stop or pause: the session is stopped first, then the run closed (a verdict already written still counts)
-  async function halt(slot, how) {
+  // (one stop at a time for a run: a second ask while Claude Code is still stopping it gets the first one's answer)
+  function halt(slot, how) { if (!slot.halting) slot.halting = haltNow(slot, how).finally(() => { slot.halting = null; }); return slot.halting; }
+  async function haltNow(slot, how) {
     slot.stopped = how;
     if (!slot.job) return { ok: true }; // still starting: startRun stops it the moment Claude Code names it
     const out = await sessions.stop(slot.job);
@@ -365,6 +367,13 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     })().catch(() => {}).finally(() => { slot.serving = null; });
     return slot.serving;
   }
+  // The time a run has worked is kept on the run (every half minute of work, and when Test Lab closes), so the stop
+  // after MAX_WORK_MS counts the run's work across restarts of Test Lab, not from each launch. (Work done while Test
+  // Lab is closed is not seen and not counted.)
+  function keepWorked(slot) {
+    if (slot.talk || slot.done || !(slot.worked > (slot.workedSaved ?? 0))) return; slot.workedSaved = slot.worked;
+    try { update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((x) => x.id === slot.runId); if (r) r.worked = Math.round(slot.worked); }); } catch { /* next half minute */ }
+  }
   // One look at one session. s: Claude Code's entry for it (null when it is no longer listed).
   async function look(slot, s) {
     if (slot.done || slot.stopped) return;
@@ -388,7 +397,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       return end(slot, { failure: 'The session ended before it wrote a verdict. ▶ continues it where it stopped.' });
     }
     slot.goneLooks = 0;
-    if (phase === 'working') slot.worked = (slot.worked ?? 0) + (slot.seenAt - t0);
+    if (phase === 'working') { slot.worked = (slot.worked ?? 0) + (slot.seenAt - t0); if (slot.worked - (slot.workedSaved ?? 0) >= T.workSaveMs) keepWorked(slot); }
     const lim = slot.allow > 0 ? slot.allow - slot.base : 0;
     if (lim > 0 && spentOf(slot) >= lim) return limit(slot, `Stopped at about ${money(spentOf(slot))} (estimated), over the ${money(lim)} limit. ▶ continues it with another ${money(lim)}.`);
     if ((slot.worked ?? 0) >= T.maxWorkMs) return limit(slot, `Stopped after ${span(T.maxWorkMs)} of work without a verdict. ▶ continues it for another ${span(T.maxWorkMs)}.`);
@@ -459,7 +468,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
         if (r?.job && r.sessionId && r.sdir && !live.has(p.id)) {
           try { fs.rmSync(eventsFile(p.id, r.id), { force: true }); } catch { /* read again below */ }
           const slot = { pid: p.id, key: t.key, runId: r.id, job: r.job, sessionId: r.sessionId, sdir: r.sdir, outFile: path.join(runDir(p, r.id), 'verdict.json'), mask: maskFor(p.id, p), waiting: null, adopted: true, plugins: r.plugins ?? [], achillesDir: r.achillesDir ?? null, at: Date.parse(r.startedAt) || Date.now() };
-          slot.reader = sessions.reader({ cwd: p.repo, sessionId: r.sessionId, from: r.from ?? 0 }); slot.base = r.base ?? 0; slot.allow = null; // the limit is read at the first look (the sign-in mode is not known this early)
+          slot.reader = sessions.reader({ cwd: p.repo, sessionId: r.sessionId, from: r.from ?? 0 }); slot.base = r.base ?? 0; slot.worked = slot.workedSaved = Number(r.worked) || 0; slot.allow = null; // the limit is read at the first look (the sign-in mode is not known this early)
           live.set(p.id, slot); t.state = 'running'; delete t.waiting;
           continue;
         }
@@ -802,6 +811,8 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       if (no.length) { readDirs = readDirs.filter((d) => !no.includes(d)); notGiven.push(...no.map((dir) => ({ dir, why: 'Claude Code does not trust it' }))); emit(slot, { at: now(), kind: 'note', text: `Run without ${no.join(', ')}: Claude Code does not trust it, so this session cannot read it.` }); }
     }
     slot.readDirs = readDirs;
+    // what this run's session was not given is on the ticket too, by name (not only in the run's notes)
+    if (!before) update(pid, (st) => { const t = st.tickets[key]; if (t) { if (notGiven.length) t.notGiven = notGiven; else delete t.notGiven; } });
     const rulesFile = path.join(outDir, 'team-rules.md');
     if (x?.rules) fs.writeFileSync(rulesFile, `${slot.mask(x.rules.text)}\n`);
     const fresh = (teamPart) => `${SYSTEM}\n\n${runPrompt({ project, issue, outFile, stage, history, prs, given: readDirs, notGiven, team: teamPart })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
@@ -1177,7 +1188,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
         const state = slot ? (slot.waiting ? 'needs-you' : slot.talk ? 'open' : 'working') : r.verdict ? 'finished' : last && t.state === 'failed' ? 'failed' : 'stopped';
         // a session reopened to talk keeps the entry it was opened as, also once it has written a new verdict (a new run)
         const shown = slot?.talk && slot.of && t.runs.some((x) => x.id === slot.of) ? slot.of : r.id;
-        out.push({ id: `run:${pid}:${shown}`, newVerdict: !!slot?.talk && t.runs.some((x) => x.id === slot.runId) ? (t.runs.find((x) => x.id === slot.runId).verdict ?? null) : null, pid, project: project?.name ?? '', key: t.key, summary: t.summary ?? '', stage: (project ? stageOf(project, r.stage ?? t.stage ?? 'main') : null)?.name ?? t.stageName ?? '', runId: r.id, state, live: !!slot, talk: !!slot?.talk, starting: !!slot && !slot.job, // (starting: reopened, Claude Code has not said yet which session it is: no terminal to open so far)
+        out.push({ id: `run:${pid}:${shown}`, newVerdict: !!slot?.talk && t.runs.some((x) => x.id === slot.runId) ? (t.runs.find((x) => x.id === slot.runId).verdict ?? null) : null, pid, project: project?.name ?? '', key: t.key, summary: t.summary ?? '', stage: (project ? stageOf(project, r.stage ?? t.stage ?? 'main') : null)?.name ?? t.stageName ?? '', runId: r.id, latest: last, state, live: !!slot, talk: !!slot?.talk, starting: !!slot && !slot.job, // (starting: reopened, Claude Code has not said yet which session it is: no terminal to open so far)
           waiting: slot?.waiting?.text ?? null, waitingSince: slot?.waiting?.since ?? null, startedAt: r.startedAt, endedAt: slot ? null : r.endedAt ?? null, verdict: r.verdict ?? null, cost: slot ? spentOf(slot) : r.cost ?? null, limit: slot ? (slot.allow > 0 ? slot.allow - slot.base : 0) : null, ticketState: t.state, why: !slot && last && ['paused', 'failed', 'stopped', 'interrupted'].includes(t.state) ? t.error ?? null : null, limit_: !slot && last && !!t.limit,
           // what "continue" would do: a run that did not finish goes on as the ticket's run; a finished one is only talked to
           continues: slot ? null : last && ['paused', 'failed', 'interrupted', 'stopped'].includes(t.state) ? 'run' : 'talk' });
@@ -1316,7 +1327,7 @@ restoreDraft(pid, key, i = 0) {
     // the team's settings changed: what waited for something to be put right is tried again now
     retryWaiting(pid) { update(pid, (st) => { for (const t of Object.values(st.tickets)) if (t.deferred?.fix) delete t.deferred; }); toldFix.clear(); setTimeout(() => tick(), 100); },
     // The sessions go on when Test Lab closes: a tester keeps working, and the next start finds it again.
-    close() { clearInterval(timer); clearInterval(watcher); },
+    close() { clearInterval(timer); clearInterval(watcher); for (const slot of live.values()) keepWorked(slot); },
   };
 }
 

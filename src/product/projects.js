@@ -121,9 +121,19 @@ function problems(p) {
   return out;
 }
 
+// A project as it is read from the file: every field there, each with a value this Test Lab knows. A file written by
+// hand, or by another version, may lack a block (no "agent": every run failed on it) or name something unknown (a model
+// that is gone). clean() is the one place that knows the fields and their defaults, so a read fills them the way a
+// save would; nothing is written until the person saves. What was replaced is named in `defaulted`, for Settings to say.
+function filled(p, i) {
+  let out; try { out = clean(p, { id: p.id ?? `p${i + 1}`, createdAt: p.createdAt ?? '' }); } catch { return p; }
+  const had = p.agent?.model; if (had != null && had !== out.agent.model) out.defaulted = { model: String(had).slice(0, 80) };
+  return out;
+}
+
 function createProjects({ file }) {
-  const read = () => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return { active: j.active ?? null, projects: Array.isArray(j.projects) ? j.projects : [] }; } catch { return { active: null, projects: [] }; } };
-  const write = (all) => { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(all, null, 2)); fs.renameSync(tmp, file); };
+  const read = () => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return { active: j.active ?? null, projects: Array.isArray(j.projects) ? j.projects.filter((p) => p && typeof p === 'object').map(filled) : [] }; } catch { return { active: null, projects: [] }; } };
+  const write = (all) => { for (const p of all.projects) delete p.defaulted; fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(all, null, 2)); fs.renameSync(tmp, file); };
   return {
     all: () => read(),
     get: (id) => read().projects.find((p) => p.id === id) ?? null,

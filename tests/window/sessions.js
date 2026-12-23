@@ -43,6 +43,9 @@ module.exports = (win, app) => {
         await js('openChat()'); await until('con.attached', 10000, 'the coordinator console');
         await wait(400 + 150 * Number(process.env.TEST_LAB_QUIT_N ?? 0));
         log(`z${process.env.TEST_LAB_QUIT_N} quit with two terminals attached:`, JSON.stringify(await js('({ session: sterm.attached, coordinator: con.attached })')));
+        // (the first of them quits in the middle of a paste: what was cut is put down, to be said at the next opening)
+        if (process.env.TEST_LAB_QUIT_N === '1') { const key = await js('sterm.key'); await js(`window.lab.sessions.input(sterm.key, 'a'.repeat(3000000))`); await wait(40);
+          app.on('quit', () => { let cut = null; try { cut = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'pastes-cut.json'), 'utf8')); } catch { /* none */ } const ok = Array.isArray(cut) && cut.length === 1 && cut[0].key === key && cut[0].left > 0 && cut[0].left < 3000000; log(ok ? 'z1 the paste cut by the quit is put down:' : 'FAILED a quit in the middle of a paste puts nothing down:', JSON.stringify(cut)); }); }
         app.quit(); return;
       }
       // not a check: the website's pictures, made from the app as it is (tests/window/pictures.js)
@@ -130,7 +133,7 @@ module.exports = (win, app) => {
         log('c the keyboard after opening a session by:', JSON.stringify(how));
         check(Object.values(how).every((x) => x === 'session terminal'), `a session's terminal did not take the keyboard: ${JSON.stringify(how)}`);
         // Esc is the session's, also with the coordinator's panel open; the panel stays
-        const before = typed().length; await key('Escape'); await wait(500); const st = await state();
+        const before = typed().length; await key('Escape'); await until(async () => typed().slice(before).includes('\x1b'), 10000, 'Esc in the session').catch(() => {}); await wait(300); const st = await state();
         log('c Esc in the terminal with the panel open →', JSON.stringify(st), '| reached the session:', typed().slice(before).includes('\x1b'));
         check(st.chat && st.open && typed().slice(before).includes('\x1b'), `Esc in a session's terminal closed the panel or left the session: ${JSON.stringify(st)}`);
         await shot('sessions-terminal-1480');
@@ -163,8 +166,11 @@ module.exports = (win, app) => {
           await size(w); await wait(300);
           const back = await rect('[data-s=sessions-back]'); const m = JSON.parse(await js(`JSON.stringify({ docked: document.body.classList.contains('docked'), chat: Math.round(document.getElementById('chat').getBoundingClientRect().left), page: Math.round(document.getElementById('studio').getBoundingClientRect().right), term: Math.round(document.getElementById('session-console').getBoundingClientRect().right) })`));
           await shot(`sessions-terminal-${w}`);
+          // (the panel's close button is measured here: below 1200 the panel lies over the page and gives way when the
+          // person goes back to the list)
+          const x = await rect('#chat [data-chat=close]');
           await toList(); const k = await rect('.ss-row[data-state="needs-you"] .k'); const co = await rect('.ss-row.co .k'); await shot(`sessions-list-${w}`);
-          const x = await rect('#chat [data-chat=close]'); lay[w] = { ...m, back: back?.hit, row: k?.hit, coordinator: co?.hit, close: !!x?.hit && x.right <= w };
+          lay[w] = { ...m, back: back?.hit, row: k?.hit, coordinator: co?.hit, close: !!x?.hit && x.right <= w };
           await click('.ss-row[data-state="needs-you"] .k'); await attached(); await wait(200);
         }
         log('c beside the panel:', JSON.stringify(lay));
@@ -250,7 +256,15 @@ module.exports = (win, app) => {
         const mark = await js(`document.querySelector('.ss-meta .g').textContent + ' ' + document.querySelector('.ss-meta b').textContent`); const id0 = await js('ss.open');
         // (the list is read again while Claude Code is still reopening the session, as a status event can make it: the
         // page must wait for the session, not show a terminal that "closed")
-        await click('[data-s=session-continue]'); await js('refreshSessions()'); await js('refreshSessions()'); await attached(20000, 'of the reopened session'); await wait(300);
+        // (pressed with a real double click, as a hand in a hurry does: the session is continued once, and the keyboard
+        // is the session's when its terminal is up, not the page's)
+        { const r = JSON.parse(await js(`(() => { const b = document.querySelector('[data-s=session-continue]').getBoundingClientRect(); return JSON.stringify({ x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }); })()`)); const wc = win.webContents; const resumes = () => calls().filter((c) => c.argv.includes('--resume')).length; const n0 = resumes();
+          wc.sendInputEvent({ type: 'mouseMove', ...r }); for (const clickCount of [1, 2]) { wc.sendInputEvent({ type: 'mouseDown', ...r, button: 'left', clickCount }); wc.sendInputEvent({ type: 'mouseUp', ...r, button: 'left', clickCount }); await wait(90); }
+          await js('refreshSessions()'); await js('refreshSessions()'); await attached(20000, 'of the reopened session');
+          // (the late half of the double click, as it lands when the terminal came up first: the keyboard is taken to the page)
+          await wait(60); await js('document.activeElement?.blur()'); await wait(900);
+          const focus = await js(`document.activeElement?.closest('#session-console') ? 'terminal' : (document.activeElement?.tagName + '.' + (document.activeElement?.className ?? ''))`);
+          log('f double click on "Continue to talk to it" → focus:', focus, '| continued', resumes() - n0, 'time(s)'); check(focus === 'terminal' && resumes() - n0 === 1, `after a double click on "Continue to talk to it" the keyboard is on ${focus}, or it was continued ${resumes() - n0} times`); }
         await toList(); const glyph = await js(`document.querySelector('.ss-row[data-state=open] .g')?.textContent ?? ''`); await click('.ss-row[data-state=open]'); await attached(); await wait(300);
         await key('v'); // the stand-in writes a new verdict when asked with v
         await until(async () => (await ticket('SHOP-104')).draft?.sha !== t1.draft.sha && (await ticket('SHOP-104')).state === 'awaiting-approval', 20000, 'the new verdict'); await wait(900);
@@ -288,12 +302,19 @@ module.exports = (win, app) => {
         await js(`openProjectTicket(${JSON.stringify(pid)}, 'SHOP-105')`); await until(`!!document.querySelector('#pin [data-s=run-without]')`, 8000, 'the choice to run without the folder');
         const pin = await js(`document.getElementById('pin').innerText.replace(/\\s+/g, ' ')`); await shot('sessions-untrusted-folder');
         log('h a pre-merge run with an untrusted code folder (stage', t5?.stageName, ') →', r.ok ? 'STARTED' : 'not started', '|', pin.slice(0, 200));
-        check(!r.ok && calls().filter((c) => c.argv.includes('--settings')).length === n0 && pin.includes(`Claude Code does not trust ${other}`) && /Run without that folder/.test(pin) && /^Did not start no session was started, nothing was tested Did not start: Claude Code does not trust/.test(pin) && !/ended early|Didn't finish/.test(pin), `an untrusted folder is not said with the choice to run without it: ${pin}`);
+        check(!r.ok && calls().filter((c) => c.argv.includes('--settings')).length === n0 && pin.includes(`Claude Code does not trust ${other}`) && /Run without that folder/.test(pin) && /^Did not start no session was started, nothing was tested Did not start: Claude Code does not trust/.test(pin) && !/ended early|Didn't finish|Stopped at:/.test(pin), `an untrusted folder is not said with the choice to run without it, or a run that never started says where it "stopped": ${pin}`);
         await click('#pin [data-s=run-without]'); await until(async () => (await ticket('SHOP-105')).state === 'running', 15000, 'the run without the folder');
         const last = calls().filter((c) => c.argv.includes('--settings')).at(-1).argv;
         log('h "Run without that folder" → started with --add-dir:', last.includes('--add-dir'), '| trust record unchanged:', fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8') === cfg);
         check(!last.includes('--add-dir') && !last.includes(other) && fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8') === cfg, 'the run without the folder passed it, or trust was added');
+        // the ticket names the folder its run goes without, and why; so does a run whose code folder is not there at all
+        const without = await until(`document.getElementById('not-given')?.innerText`, 8000, 'the folder named on the ticket').catch(() => '');
         await stopAll(); fs.rmSync(other, { recursive: true, force: true });
+        await js(`window.lab.studio.run(${JSON.stringify(pid)}, 'SHOP-105', { again: true })`); await until(async () => (await ticket('SHOP-105')).state === 'running', 15000, 'the run with its code folder gone');
+        const gone = await until(`/does not exist/.test(document.getElementById('not-given')?.innerText ?? '') && document.getElementById('not-given').innerText`, 8000, 'the missing folder named on the ticket').catch(() => '');
+        log('h on the ticket →', without, '|', gone);
+        check(without.includes(other) && /Claude Code does not trust it/.test(without) && gone.includes(other) && /the folder does not exist\)\. Correct the code folder in the project's setup/.test(gone) && !fs.existsSync(other), `the ticket does not name the code folder its run goes without: "${without}" | "${gone}"`);
+        await stopAll();
       }
       check(!R.opened.length, `something was opened outside the window: ${JSON.stringify(R.opened)}`);
     } catch (err) { log('FAILED', err.message); }

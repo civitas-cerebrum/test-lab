@@ -95,21 +95,31 @@ const sessionTerms = new Map(); // key -> { pty, job }
 // written in one piece is dropped by the pty.
 function dropPty(t) { if (!t) return; t.queue = ''; clearTimeout(t.pump); for (const s of t.subs ?? []) { try { s.dispose(); } catch { /* gone */ } } t.subs = []; try { t.pty.kill(); } catch { /* gone */ } }
 const PASTE_PIECE = 2048; const PASTE_MAX = 4e6;
+// A Windows console takes everything written to it at once, but hands it to the program key by key, some ten thousand
+// characters a second; what it has not handed over yet is lost when the terminal is let go. So there a paste is written
+// no faster than it arrives (what is still queued here is then what is really still to go), and the terminal is kept
+// for a while after the last piece, longer after a longer paste.
+const SLOW_PTY = process.platform === 'win32'; const PASTE_GAP_MS = SLOW_PTY ? 250 : 4;
+const settleMs = (t) => (SLOW_PTY ? 3000 + Math.round((t.sent ?? 0) / 8) : 1500);
 // Nothing typed or pasted is dropped without a word. A paste that comes while one is still being written is queued
 // behind it. One that would take the queue over PASTE_MAX characters is not written at all, and `say` tells the
 // window so (the line above the terminal). Leaving the terminal mid-paste does not cut it: see letGo.
 const count = (n) => Number(n).toLocaleString('en-US');
+// what became of a paste goes to the window that owns the terminal
+const sayTo = (sender, channel, ...pre) => (text) => { try { if (!sender.isDestroyed()) sender.send(channel, ...pre, text); } catch { /* window gone */ } };
 function feedPty(t, data, say = () => {}) {
   if (!t || typeof data !== 'string' || !data) return false;
   const waiting = t.queue?.length ?? 0;
   if (waiting + data.length > PASTE_MAX) { say(`Not pasted: ${count(data.length)} characters${waiting ? `, with ${count(waiting)} still being written,` : ''} is over what the terminal takes at once (${count(PASTE_MAX)} characters). Nothing of it was sent. Paste it in parts, or give the session a file to read.`); return false; }
   if (waiting && data.length > 1) say(`A paste is still being written (${count(waiting)} characters to go). This one, ${count(data.length)} characters, follows it.`);
-  t.queue = (t.queue ?? '') + data;
+  else if (data.length > 1) say(''); // a paste that goes through takes the line about an earlier one away
+  if (!waiting) t.sent = 0;
+  t.queue = (t.queue ?? '') + data; t.sent += data.length;
   const pump = () => {
     t.pump = null; if (!t.queue) return t.drained?.();
     const piece = t.queue.slice(0, PASTE_PIECE); t.queue = t.queue.slice(PASTE_PIECE);
     try { t.pty.write(piece); } catch { const lost = t.queue.length + piece.length; t.queue = ''; say(`The terminal closed while a paste was being written: the last ${count(lost)} characters were not sent.`); return t.drained?.(); }
-    if (t.queue) t.pump = setTimeout(pump, 4); else t.drained?.();
+    if (t.queue) t.pump = setTimeout(pump, PASTE_GAP_MS); else t.drained?.();
   };
   if (!t.pump) pump();
   return true;
@@ -122,14 +132,27 @@ function letGo(t, say = () => {}) {
   say(`A paste was still being written when you left: the last ${count(t.queue.length)} characters are being sent in the background. Nothing is cut.`);
   for (const s of t.subs ?? []) { try { s.dispose(); } catch { /* gone */ } } t.subs = [];
   // (the terminal is let go a moment after the last piece: `claude attach` still has to hand it to the session)
-  leaving.add(t); t.drained = () => { t.drained = null; setTimeout(() => { leaving.delete(t); dropPty(t); }, 1500); };
+  leaving.add(t); t.drained = () => { t.drained = null; setTimeout(() => { leaving.delete(t); dropPty(t); }, settleMs(t)); };
   try { t.subs.push(t.pty.onExit(() => { leaving.delete(t); t.queue = ''; clearTimeout(t.pump); })); } catch { /* gone */ }
 }
 const leaving = new Set(); // terminals that finish a paste in the background; closed with the app
+// A quit while a paste is still being written cuts it: the terminals close with the app. It is not lost without a
+// word. What was cut is put down (which terminal, how much), and said when that terminal is next opened.
+const cutFile = () => path.join(app.getPath('userData'), 'pastes-cut.json');
+function noteCutPastes() {
+  const cut = [...(term ? [['console', term]] : []), ...sessionTerms, ...[...leaving].map((t) => [t.of, t])].filter(([k, t]) => k && t.queue).map(([key, t]) => ({ key, left: t.queue.length }));
+  if (cut.length) { try { fs.writeFileSync(cutFile(), JSON.stringify(cut)); } catch { /* said nowhere then */ } }
+}
+function sayCutPaste(key, say) {
+  let cut = []; try { cut = JSON.parse(fs.readFileSync(cutFile(), 'utf8')); } catch { return; }
+  const mine = Array.isArray(cut) ? cut.filter((c) => c?.key === key) : []; if (!mine.length) return;
+  const rest = cut.filter((c) => c?.key !== key); try { if (rest.length) fs.writeFileSync(cutFile(), JSON.stringify(rest)); else fs.rmSync(cutFile(), { force: true }); } catch { /* said again next time */ }
+  say(`A paste here was cut when Test Lab quit: the last ${count(mine.reduce((n, c) => n + (Number(c.left) || 0), 0))} characters were not sent. Paste it again if it is still needed.`);
+}
 const { streamMask } = require('./product/sessions');
 // the last line a terminal printed, for when it closes by itself (Claude Code's own error is the useful part)
 const lastLine = (text) => String(text ?? '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[\]P^_][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, '').split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean).at(-1)?.slice(0, 240) ?? '';
-function closeSession(key, { finish = false, say } = {}) { const t = sessionTerms.get(key); if (t) { sessionTerms.delete(key); if (finish) letGo(t, say); else dropPty(t); } }
+function closeSession(key, { finish = false, say } = {}) { const t = sessionTerms.get(key); if (t) { sessionTerms.delete(key); t.of = key; if (finish) letGo(t, say); else dropPty(t); } }
 async function openSession(sender, key, { cols = 100, rows = 30 } = {}) {
   key = String(key ?? ''); closeSession(key);
   const s = product?.sessionFor(key);
@@ -143,15 +166,17 @@ async function openSession(sender, key, { cols = 100, rows = 30 } = {}) {
   sessionTerms.set(key, mine);
   mine.subs.push(pty.onData(streamMask(s.mask, s.tail, (out) => { mine.tail = (mine.tail + out).slice(-2000); if (sessionTerms.get(key) === mine && !sender.isDestroyed()) sender.send('session-data', { key, data: out }); })));
   mine.subs.push(pty.onExit((x) => { if (sessionTerms.get(key) === mine) { sessionTerms.delete(key); clearTimeout(mine.pump); if (!sender.isDestroyed()) sender.send('session-exit', key, { code: x?.exitCode ?? null, last: lastLine(mine.tail) }); } }));
+  setTimeout(() => sayCutPaste(key, sayTo(sender, 'session-note', key)), 300);
   return { ok: true, secrets: !!s.secrets };
 }
-function closeConsole({ finish = false, say } = {}) { if (term) { const t = term; term = null; if (finish) letGo(t, say); else dropPty(t); } }
+function closeConsole({ finish = false, say } = {}) { if (term) { const t = term; term = null; t.of = 'console'; if (finish) letGo(t, say); else dropPty(t); } }
 async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   closeConsole();
   const co = coordination(model).coordinator;
   if (!co) return { ok: false, error: 'No coordinator session is running. The console attaches to a coordinator session; a project\'s runs are followed and answered on their ticket in the Projects view.' };
   const claudeBin = findBin('claude', process.env.TEST_LAB_CLAUDE_BIN);
   if (!/^[a-f0-9]{6,12}$/.test(co.job) || !((await loop.listSessions(claudeBin)) ?? []).some((s) => s.id === co.job)) return { ok: false, error: 'The coordinator session is not in Claude Code\'s list of sessions' };
+  closeConsole(); // (one opened while Claude Code was being asked)
   let pty;
   const l = launcher(claudeBin);
   try { pty = loadPty().spawn(l.file, [...l.pre, 'attach', co.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } }); }
@@ -162,6 +187,7 @@ async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   const P = product?.pipeline;
   mine.subs.push(pty.onData(streamMask((x) => (P ? P.maskAny(x) : x), P ? P.secretTail() : () => 0, (out) => { if (term === mine && !sender.isDestroyed()) sender.send('console-data', out); })));
   mine.subs.push(pty.onExit(() => { if (term === mine) { term = null; clearTimeout(mine.pump); if (!sender.isDestroyed()) sender.send('console-exit'); } }));
+  setTimeout(() => sayCutPaste('console', sayTo(sender, 'console-note')), 300);
   return { ok: true, job: co.job, name: co.name, secrets: !!P?.hasSecrets() };
 }
 
@@ -468,8 +494,10 @@ function tellCoordinator(ev) {
 }
 const runFor = (key, input) => (product?.pipeline ? coord.runRequest({ pipeline: product.pipeline, projects: product.projects, whyNot: () => product.whyNot() }, key, input) : { ok: false, error: 'Test Lab is still starting.' });
 let takingRuns = false;
-async function takeRunRequests() { const d = coordDir(); if (!d || takingRuns) return; takingRuns = true; try { await coord.takeRunRequests(path.join(d, 'run-requests'), runFor); } catch { /* next tick */ } finally { takingRuns = false; } }
-function takeProposals() { const d = coordDir(); if (d) { try { coord.takeProposals(path.join(d, 'proposals'), proposeFor); } catch { /* next tick */ } } }
+// what the coordinator wrote is kept with every project's secrets masked
+const maskOwn = (x) => { try { return product?.pipeline?.maskAny(x) ?? x; } catch { return x; } };
+async function takeRunRequests() { const d = coordDir(); if (!d || takingRuns) return; takingRuns = true; try { await coord.takeRunRequests(path.join(d, 'run-requests'), runFor, 20, maskOwn); } catch { /* next tick */ } finally { takingRuns = false; } }
+function takeProposals() { const d = coordDir(); if (d) { try { coord.takeProposals(path.join(d, 'proposals'), proposeFor, 20, maskOwn); } catch { /* next tick */ } } }
 
 // Only files under the roots the model reads are ever served or opened, and never a secrets file.
 function allowed(p) {
@@ -766,7 +794,6 @@ app.whenReady().then(() => {
     return { ok: true };
   });
   ipcMain.handle('console-open', (e, size) => openConsole(e.sender, size ?? {}));
-  const sayTo = (sender, channel, ...pre) => (text) => { try { if (!sender.isDestroyed()) sender.send(channel, ...pre, text); } catch { /* window gone */ } };
   ipcMain.on('console-input', (e, data) => { feedPty(term, data, sayTo(e.sender, 'console-note')); });
   ipcMain.on('console-resize', (_e, size) => { try { if (term) term.pty.resize(Math.max(40, Math.min(300, size.cols | 0)), Math.max(10, Math.min(120, size.rows | 0))); } catch { /* closed meanwhile */ } });
   ipcMain.handle('console-close', (e) => { closeConsole({ finish: true, say: sayTo(e.sender, 'console-note') }); return true; });
@@ -813,25 +840,42 @@ app.whenReady().then(() => {
 // stops the run (or that Test Lab is needed for it to go on; only the posting of its result waits for Test Lab).
 // The window checks never see a native dialog; they set their own answer (global.testLabAskQuit), or none and the app
 // just quits.
-function mayQuit() {
-  const runs = product?.inFlight?.() ?? []; if (!runs.length) return true;
+// Something typed in Settings and not saved is said in the same question (one question, whatever applies): a quit
+// must not drop it without a word, the way no other way out of Settings does.
+function unsavedInWindow() {
+  if (!win || win.isDestroyed()) return Promise.resolve([]);
+  return Promise.race([win.webContents.executeJavaScript('typeof unsavedAtQuit === "function" ? unsavedAtQuit() : []', true).catch(() => []), new Promise((r) => setTimeout(() => r([]), 1500))]).then((l) => (Array.isArray(l) ? l.map(String) : []));
+}
+function mayQuit(unsaved = []) {
+  const runs = product?.inFlight?.() ?? []; if (!runs.length && !unsaved.length) return true;
   const keys = runs.map((r) => r.key).join(', '); const many = runs.length > 1; const waits = runs.filter((r) => r.waiting).map((r) => r.key);
-  const message = `${keys} ${many ? 'are' : 'is'} being tested. Quit Test Lab?`;
-  const detail = `${many ? 'Their sessions keep' : 'Its session keeps'} running in Claude Code and ${many ? 'go' : 'goes'} on testing while Test Lab is closed. Nothing is posted meanwhile: ${many ? 'the results are' : 'the result is'} read, and limits are watched again, when you open Test Lab.${waits.length ? ` ${waits.join(', ')} ${waits.length > 1 ? 'need' : 'needs'} your answer and will wait for it.` : ''} To stop ${many ? 'a run' : 'the run'}, press Stop on its ticket first.`;
-  if (HARNESS) return global.testLabAskQuit ? !!global.testLabAskQuit({ message, detail }) : true;
-  return dialog.showMessageBoxSync({ type: 'question', message, detail, buttons: ['Stay', 'Quit, sessions keep running'], defaultId: 0, cancelId: 0 }) === 1;
+  const about = `${many ? 'Their sessions keep' : 'Its session keeps'} running in Claude Code and ${many ? 'go' : 'goes'} on testing while Test Lab is closed. Nothing is posted meanwhile: ${many ? 'the results are' : 'the result is'} read, and limits are watched again, when you open Test Lab.${waits.length ? ` ${waits.join(', ')} ${waits.length > 1 ? 'need' : 'needs'} your answer and will wait for it.` : ''} To stop ${many ? 'a run' : 'the run'}, press Stop on its ticket first.`;
+  const lost = unsaved.length ? `Not saved in Settings, and dropped by quitting:\n${unsaved.join('\n')}` : '';
+  const message = !runs.length ? 'Quit without saving?' : `${keys} ${many ? 'are' : 'is'} being tested${unsaved.length ? ', and Settings holds something not saved' : ''}. Quit Test Lab?`;
+  const detail = [lost, runs.length ? about : ''].filter(Boolean).join('\n\n');
+  const quit = !runs.length ? 'Quit, drop it' : unsaved.length ? 'Quit: drop it, sessions keep running' : 'Quit, sessions keep running';
+  if (HARNESS) return global.testLabAskQuit ? !!global.testLabAskQuit({ message, detail, buttons: [unsaved.length ? 'Keep editing' : 'Stay', quit] }) : true;
+  return dialog.showMessageBoxSync({ type: 'question', message, detail, buttons: [unsaved.length ? 'Keep editing' : 'Stay', quit], defaultId: 0, cancelId: 0 }) === 1;
 }
 // Quitting with a terminal open: the terminals are closed first, and the app leaves when their programs have ended
 // (or after two seconds, whatever they do). node-pty reports a program's end from a thread of its own; when that
 // report arrived while the app was already being taken down, the app died with an abort instead of quitting, which
 // showed with several terminals open on a busy machine. The quit question is asked once, before any of this.
+let quitAsked = null; // null · 'asking' · 'yes'
 let leavingApp = null; // null: not quitting · 'closing': terminals are ending · 'go': nothing left to wait for
 app.on('before-quit', (e) => {
   if (leavingApp === 'go') return;
   if (leavingApp === 'closing') { e.preventDefault(); return; }
-  if (!mayQuit()) { e.preventDefault(); if (!win) createWindow(); return; }
+  // the question first (once): what the window holds unsaved is asked of it, which takes a moment, so this quit is
+  // put off and asked for again when the answer is yes
+  if (quitAsked !== 'yes') {
+    e.preventDefault(); if (quitAsked === 'asking') return; quitAsked = 'asking';
+    unsavedInWindow().then((unsaved) => { if (mayQuit(unsaved)) { quitAsked = 'yes'; app.quit(); } else { quitAsked = null; if (!win) createWindow(); } });
+    return;
+  }
   const open = [term, ...sessionTerms.values(), ...leaving].filter(Boolean);
   const ended = open.map((t) => new Promise((done) => { try { t.pty.onExit(() => done()); } catch { done(); } }));
+  noteCutPastes();
   closeConsole(); for (const k of [...sessionTerms.keys()]) closeSession(k); for (const t of [...leaving]) { leaving.delete(t); dropPty(t); }
   product?.close();
   if (!open.length) { leavingApp = 'go'; return; }

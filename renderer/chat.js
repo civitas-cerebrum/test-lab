@@ -50,7 +50,7 @@ function placeConsole() {
     con.term.onData((d) => { if (con.attached) window.lab.consoleInput(d); });
     con.term.onResize(() => { con.moved = true; sendSize({ why: 'resized' }); });
     window.lab.onConsoleData((d) => { con.term.write(d); con.drew?.(); });
-    window.lab.onConsoleNote((text) => { con.paste = text; consoleBar(); clearTimeout(con.pasteTimer); con.pasteTimer = setTimeout(() => { con.paste = null; consoleBar(); }, 30e3); });
+    window.lab.onConsoleNote((text) => { if (!text) { con.paste = null; clearTimeout(con.pasteTimer); consoleBar(); return; } con.paste = text; consoleBar(); clearTimeout(con.pasteTimer); con.pasteTimer = setTimeout(() => { con.paste = null; consoleBar(); }, 30e3); });
     window.lab.onConsoleExit(() => { con.attached = false; con.note = 'Detached. The session keeps running.'; consoleBar(); });
     new ResizeObserver(() => { if (!host.hidden) { try { con.fit.fit(); } catch { /* not laid out yet */ } } }).observe(host);
   }
@@ -85,9 +85,12 @@ async function attachConsole() {
   if (con.opening) return; con.opening = true;
   con.note = 'opening…'; consoleBar();
   con.term.reset();
-  const r = await window.lab.consoleOpen({ cols: con.term.cols, rows: con.term.rows });
+  let r; try { r = await window.lab.consoleOpen({ cols: con.term.cols, rows: con.term.rows }); } catch (err) { r = { ok: false, error: `The console could not be opened: ${String(err?.message ?? err).slice(0, 200)}` }; }
   con.attached = !!r.ok; con.note = r.ok ? null : r.error; con.opening = false; con.secrets = !!r.secrets;
+  if (!chat.open) { detachConsole(); return; } // closed while it was opening: let go of again
   consoleBar();
+  // Claude Code's list of sessions can fail to answer once (a busy machine): tried again a few times while the panel is open
+  if (r.ok) con.tries = 0; else if ((con.tries = (con.tries ?? 0) + 1) <= 3) setTimeout(() => { if (chat.open && !con.attached && !$('#chat .c-start')) attachConsole(); }, 2000);
   if (r.ok) { con.sent = null; try { con.fit.fit(); } catch { /* not laid out */ } setTimeout(() => sendSize({ repaint: true }), 400); if (!chat.quiet) con.term.focus(); }
 }
 async function detachConsole() { if (con.attached) { con.attached = false; await window.lab.consoleClose(); con.note = 'Detached. The session keeps running.'; consoleBar(); } }
@@ -156,8 +159,8 @@ function renderPill() {
   if (pill) {
     const h = chat.health; const w = coordWord(h);
     // the coordinator's pill: running / needs you / stopped; no coordinator session, no pill (the status line says the rest)
-    const was = pill.hidden; pill.hidden = !w; if (w) { pill.className = `pill ${w[0]}`; pill.textContent = w[1]; pill.title = needsLine(ownOf(h)) || (h.reason ?? ''); }
-    if (was !== pill.hidden && typeof renderStatus === 'function') { const st = $('#status'); if (st) st.dataset.html = ''; renderStatus(); } // the status line refits
+    const was = `${pill.hidden}${pill.textContent}`; pill.hidden = !w; if (w) { pill.className = `pill ${w[0]}`; { const cut = w[1].indexOf('coordinator') + 'coordinator'.length; const all = document.createElement('span'); const more = document.createElement('span'); more.className = 'xtra'; more.textContent = w[1].slice(cut); all.append(w[1].slice(0, cut), more); pill.replaceChildren(all); /* one run of text, so the space between its words stays */ } pill.title = needsLine(ownOf(h)) || (h.reason ?? ''); }
+    if (was !== `${pill.hidden}${pill.textContent}` && typeof renderStatus === 'function') { const st = $('#status'); if (st) st.dataset.html = ''; renderStatus(); } // the status line refits
   }
 }
 
@@ -191,8 +194,11 @@ function renderChat() {
   applyPanelWidth(el); layoutDock();
   const start = !stopped ? '' : `<div class="c-start">${ibtn('play', h.problem ? 'Try starting it again' : 'Start: continue its conversation', `data-chat="${h.problem ? 'retry' : 'start'}"`, 'primary big')}<div class="c-start-t"><div><b>${esc(co?.name ?? 'QA Loop')} is ${h.problem ? 'not running' : 'stopped'}</b> <span class="dim">· ${esc(h.problem ? h.problem.why : h.stoppedByUser ? 'you stopped it · its conversation is kept' : (h.reason ?? 'its conversation is kept'))}</span></div>${chat.startInfo?.command ? `<code>${esc(chat.startInfo.command)}</code>` : ''}</div></div>`;
   holdScroll(el, () => {
-  el.innerHTML = `<div class="c-head"><b>Coordinator</b>${w ? `<span class="pill ${w[0]}">${esc(w[1])}</span>` : ''}<span class="dim c-sub" title="${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}">${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}${modeText}</span><span class="grow"></span>
+  // the head's first row never wraps (a button on a row of its own made the head taller and moved the console): the
+  // state gives way first, cut with "…" and whole in its tooltip; the session's name has the second row
+  el.innerHTML = `<div class="c-head"><div class="c-row"><b>Coordinator</b>${w ? `<span class="pill ${w[0]}" title="${esc(w[1])}">${esc(w[1])}</span>` : ''}<span class="grow"></span>
       ${stopped ? '' : ibtn('popout', 'Open in its own window', 'data-chat="popout"')}${stopped ? '' : ibtn('restart', 'Restart coordinator', 'data-chat="restart"')}${stopped ? '' : ibtn('stop', 'Stop coordinator', 'data-chat="stop"', 'danger')}${ibtn('close', 'Close console (the session keeps running)', 'data-chat="close"')}</div>
+      <span class="dim c-sub" title="${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}">${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}${modeText}</span></div>
     <div class="c-edge" data-resize="width" title="Drag to resize the panel · double-click to reset"></div>
     ${needsLine(h) ? `<div class="c-needs" title="${esc(needsLine(h))}"><b class="k">The coordinator asks:</b> ${esc(needsLine(h))}</div>` : ''}${chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : ''}<div class="c-log con"></div>${start || `<div class="c-hint dim">Every key goes to the session, as in a terminal: Esc or Ctrl+C interrupts it, / opens its commands. Closing leaves it running.</div>`}`;
   });
@@ -270,7 +276,7 @@ async function panelByDefault() {
 }
 // an overlaid panel makes room when the person goes to a ticket or a session (it is not remembered as closed)
 function panelGivesWay() { if (chat.open && !docks()) closeChat({ remember: false }); }
-function closeChat({ remember = true } = {}) { if (remember) rememberPanel(false); chat.open = false; chat.act = null; chat.startInfo = null; if (con.attached) detachConsole(); renderChat(); }
+function closeChat({ remember = true } = {}) { if (remember) rememberPanel(false); chat.open = false; chat.act = null; chat.startInfo = null; con.tries = 0; if (con.attached) detachConsole(); renderChat(); }
 
 document.addEventListener('keydown', (e) => {
   if (e.target.closest?.('#chat-console, #session-console')) return; // a terminal gets every key: Esc there belongs to its session

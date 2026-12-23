@@ -239,6 +239,8 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   // 7b a run that was going when Test Lab closed: the next start says so once (the Settings hint promises it)
   { const d7 = `${dir}/state7b`; fs.mkdirSync(path.join(d7, pid), { recursive: true });
     fs.writeFileSync(path.join(d7, pid, 'state.json'), JSON.stringify({ on: false, tickets: { 'SHOP-150': { key: 'SHOP-150', state: 'running', runs: [{ id: 'SHOP-150-r1' }] }, 'SHOP-151': { key: 'SHOP-151', state: 'needs-you', runs: [{ id: 'SHOP-151-r1' }] }, 'SHOP-152': { key: 'SHOP-152', state: 'posted', runs: [] } } }));
+    // (the setting for these says what they are: a run goes on while Test Lab is closed, so "closed while it ran" is not one of them)
+    { const k = require(`${APP}/src/notify.js`).KINDS.find((x) => x.id === 'unfinished'); assert(/failed/.test(k.hint) && /limit/.test(k.hint) && !/closed/.test(k.hint), `the notification setting for unfinished runs says: ${k.hint}`); }
     const told = []; mk({ dir: d7, notify: (n) => told.push(n) }).close();
     console.log('7b closed mid-run → next start tells:', told.map((n) => `${n.kind} ${n.title} → ${n.target?.screen}:${n.target?.key}`).join(' | '));
     assert.deepEqual(told.map((n) => [n.kind, n.target?.screen, n.target?.key]), [['unfinished', 'ticket', 'SHOP-150'], ['unfinished', 'ticket', 'SHOP-151']]);
@@ -411,9 +413,25 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const done7 = await until(answered(pA2, 'SHOP-104'), 8000);
     assert.equal(done7.runs.at(-1).id, first.id, 'the same run finished; no second one'); assert(!told7.some((n) => n.kind === 'unfinished'));
     { const ev = pA2.events(pid, first.id); assert.equal(ev.filter((e) => e.kind === 'you' && e.system).length, 1, 'its events are read again once, not twice'); assert(ev.some((e) => e.kind === 'turn' && /VERDICT/.test(e.text))); }
+    // the time a run has worked is kept on the run: after Test Lab was closed and opened again the stop after three
+    // hours of work counts what the run had worked before, not from the launch
+    {
+      const step = process.env.TEST_LAB_FAKE_STEP_MS; process.env.TEST_LAB_FAKE_STEP_MS = '60000'; // the stand-in keeps working
+      pA2.requeue(pid, 'SHOP-104'); assert((await pA2.run(pid, 'SHOP-104')).ok); const long = tk7(pA2).runs.at(-1);
+      await until(() => tk7(pA2).runs.at(-1).sessionId && pA2.sessions(pid).find((x) => x.runId === long.id && x.state === 'working'), 6000);
+      { const list = kit.driver.list; let looks = 0; kit.driver.list = (...a) => { looks += 1; return list.apply(kit.driver, a); }; const t = Date.now(); await until(() => looks >= 4 && Date.now() - t >= 400, 20000); kit.driver.list = list; } // work is counted from one look to the next
+      pA2.close(); const file7 = `${dir}/state7/${pid}/state.json`; const kept = JSON.parse(fs.readFileSync(file7, 'utf8')).tickets['SHOP-104'].runs.at(-1).worked;
+      assert(kept >= 100 && kept < 60000, `the run's worked time is not kept when Test Lab closes: ${kept}`);
+      { const st = JSON.parse(fs.readFileSync(file7, 'utf8')); st.tickets['SHOP-104'].runs.at(-1).worked = 3 * 3600e3 - 200; fs.writeFileSync(file7, JSON.stringify(st)); } // as if it had worked almost three hours before the close
+      const told = []; const pW = mk({ dir: `${dir}/state7`, notify: (n) => told.push(n) });
+      await until(() => tk7(pW).state === 'paused', 6000); assert(/^Stopped after 3 hours of work without a verdict/.test(tk7(pW).error), tk7(pW).error); assert(told.some((n) => /stopped at a limit/.test(n.title)));
+      assert(!(await kit.driver.list()).some((x) => x.id === long.job), 'the session is stopped at the limit');
+      await pW.stop(pid, 'SHOP-104'); pW.close(); process.env.TEST_LAB_FAKE_STEP_MS = step;
+    }
+    const pA3 = mk({ dir: `${dir}/state7`, notify: (n) => told7.push(n) });
     // the session ends while Test Lab is closed, before a verdict
-    pA2.requeue(pid, 'SHOP-104'); assert((await pA2.run(pid, 'SHOP-104')).ok); const cut = tk7(pA2).runs.at(-1);
-    await until(() => pA2.sessions(pid).find((x) => x.state === 'needs-you')); pA2.close();
+    pA3.requeue(pid, 'SHOP-104'); assert((await pA3.run(pid, 'SHOP-104')).ok); const cut = tk7(pA3).runs.at(-1);
+    await until(() => pA3.sessions(pid).find((x) => x.state === 'needs-you')); pA3.close();
     assert((await kit.driver.stop(cut.job)).ok);
     const pB = mk({ dir: `${dir}/state7`, notify: (n) => told7.push(n) });
     await until(() => tk7(pB).state === 'failed', 4000); assert(/ended before it wrote a verdict/.test(tk7(pB).error)); assert(told7.some((n) => n.kind === 'unfinished' && n.target.key === 'SHOP-104'));
@@ -519,15 +537,19 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   {
     const pC = mk({ dir: `${dir}/state8` });
     const tk8 = () => pC.status(pid).tickets.find((t) => t.key === 'SHOP-104');
-    pC.requeue(pid, 'SHOP-104'); await pC.poll(pid); assert((await pC.run(pid, 'SHOP-104')).ok);
+    // asked three times at once (as a held key or a hurried hand does): one session is started, one run recorded; the same for a continue below
+    pC.requeue(pid, 'SHOP-104'); await pC.poll(pid); { const n = kit.starts().length; const had = tk8()?.runs?.length ?? 0; const all = await Promise.all([1, 2, 3].map(() => pC.run(pid, 'SHOP-104'))); assert(all.every((r) => r.ok), JSON.stringify(all)); assert.deepEqual([kit.starts().length - n, tk8().runs.length - had], [1, 1], 'a run asked for three times at once starts once'); }
     await until(() => tk8().runs.at(-1)?.sessionId, 4000);
     const session = tk8().runs.at(-1).sessionId;
-    assert((await pC.pause(pid)).ok);
+    // asked three times at once (a key held on the button): Claude Code is told to stop the session once
+    { const stopsBefore = kit.calls().filter((c) => c.argv[0] === 'stop').length; const all = await Promise.all([pC.pause(pid), pC.pause(pid), pC.stop(pid)]);
+      assert(all.every((r) => r.ok), JSON.stringify(all)); assert.equal(kit.calls().filter((c) => c.argv[0] === 'stop').length - stopsBefore, 1, 'one stop for a run, however often it is asked while it is stopping'); }
     await until(() => tk8().state === 'paused', 4000);
     assert(/Paused by you/.test(tk8().error)); assert.equal(pC.status(pid).active, null);
     assert(!(await kit.driver.list()).some((x) => x.sessionId === session), 'a paused run\'s session is stopped');
     const step = process.env.TEST_LAB_FAKE_STEP_MS; process.env.TEST_LAB_FAKE_STEP_MS = '60000'; // the stand-in keeps working, so the stop below finds a run without a verdict
-    assert((await pC.resume(pid, 'SHOP-104')).ok); let resumed = kit.starts().at(-1); assert.equal(resumed.resume, session, 'play continues the paused session');
+    { const n = kit.starts().length; const had = tk8().runs.length; const all = await Promise.all([1, 2, 3].map(() => pC.resume(pid, 'SHOP-104'))); assert(all.every((r) => r.ok), JSON.stringify(all)); assert.deepEqual([kit.starts().length - n, tk8().runs.length - had], [1, 1], 'a continue asked for three times at once continues once'); }
+    let resumed = kit.starts().at(-1); assert.equal(resumed.resume, session, 'play continues the paused session');
     assert(/was paused/.test(resumed.prompt));
     await until(() => tk8().state === 'running' || tk8().state === 'needs-you', 4000);
     assert((await pC.stop(pid)).ok);
@@ -538,6 +560,28 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert((await pC.run(pid, 'SHOP-104')).ok); resumed = kit.starts().at(-1); assert.equal(resumed.resume, null, 'replay starts a fresh session');
     await pC.stop(pid); pC.close();
     console.log('13c pause → paused, play resumed session', session, '; stop → stopped, replay started fresh');
+  }
+  // 13c2 a project file without its "agent" block, or naming a model this Test Lab does not know: read with the defaults
+  // (every run used to fail on it), the unknown model named for Settings, and a ticket that failed by it runs again.
+  // Reading fills in; it drops nothing a save wrote, and writes nothing.
+  {
+    const file = `${dir}/projects.json`; const raw = fs.readFileSync(file, 'utf8'); const j = JSON.parse(raw);
+    assert.deepEqual(projects.get(pid), j.projects.find((p) => p.id === pid), 'a project a save wrote is read as it was written');
+    const bare = JSON.parse(raw); const bp = bare.projects.find((p) => p.id === pid); delete bp.agent; delete bp.practices; delete bp.stages; bp.workflow = { trigger: bp.workflow.trigger, jql: bp.workflow.jql }; fs.writeFileSync(file, JSON.stringify(bare));
+    assert.deepEqual(projects.get(pid).agent, { model: 'claude-opus-5-5', budgetUsd: 0, autonomy: 'auto' }); assert.equal(projects.get(pid).workflow.posting, 'confirm', 'a missing posting choice is "ask first"'); assert.equal(projects.get(pid).defaulted, undefined);
+    assert(Array.isArray(projects.get(pid).stages) && projects.get(pid).practices.defects.mode);
+    // a ticket an older Test Lab left failed by the missing block
+    { const sf = `${dir}/state8/${pid}/state.json`; const st = JSON.parse(fs.readFileSync(sf, 'utf8')); Object.assign(st.tickets['SHOP-104'], { state: 'failed', error: "Cannot read properties of undefined (reading 'autonomy')", notStarted: 'started' }); fs.writeFileSync(sf, JSON.stringify(st)); }
+    const pE = mk({ dir: `${dir}/state8` }); const before = kit.starts().length;
+    const r = await pE.run(pid, 'SHOP-104'); assert(r.ok, `a project without its agent block does not start a run: ${r.error}`); assert.equal(kit.starts().length, before + 1);
+    const a = kit.starts().at(-1).argv; assert.equal(a[a.indexOf('--model') + 1], 'claude-opus-5-5'); assert.equal(a[a.indexOf('--permission-mode') + 1], 'auto');
+    await pE.stop(pid); pE.close();
+    const odd = JSON.parse(raw); Object.assign(odd.projects.find((p) => p.id === pid), { agent: { model: 'claude-opus-3', budgetUsd: 'lots', autonomy: 'yolo' } }); fs.writeFileSync(file, JSON.stringify(odd));
+    assert.deepEqual(projects.get(pid).agent, { model: 'claude-opus-5-5', budgetUsd: 0, autonomy: 'auto' }); assert.deepEqual(projects.get(pid).defaulted, { model: 'claude-opus-3' }, 'the unknown model is named, for Settings to say');
+    assert.equal(fs.readFileSync(file, 'utf8'), JSON.stringify(odd), 'reading writes nothing');
+    projects.setActive(pid); assert(!fs.readFileSync(file, 'utf8').includes('defaulted'), 'the note is never stored');
+    fs.writeFileSync(file, raw);
+    console.log('13c2 a project file without its agent block (or with an unknown model) is read with the defaults; the run starts');
   }
   // 13e what a run will test (PR, build, platform, environment), known before it starts; "run again" re-runs the same
   // scenarios; pause holds one ticket only: the queue and another ticket's run carry on; a paused ticket can be stopped
@@ -553,6 +597,8 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const pD = mk({ dir: `${dir}/state9` });
     const tk9 = (k) => pD.status(pid).tickets.find((t) => t.key === k);
     await pD.poll(pid); await pD.enqueue(pid, 'SHOP-104');
+    // a ticket Jira does not have is said as that, whichever way it was asked for
+    for (const r of [await pD.enqueue(pid, 'SHOP-999'), await pD.run(pid, 'SHOP-999')]) assert(!r.ok && /^Jira has no ticket SHOP-999\b/.test(r.error), `an unknown ticket: ${JSON.stringify(r)}`);
     assert(tk9('SHOP-104').target && tk9('SHOP-104').target.env, `the target is known before a run: ${JSON.stringify(tk9('SHOP-104').target)}`);
     { // remove from the queue: a ticket queued by hand and never run is gone again; one that ran keeps its record, out of the queue;
       // the poll does not put either back; a ticket that is not queued is not touched
@@ -778,7 +824,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       await until(() => run().sessionId, 8000);
       assert(pS.sessions(pid).some((x) => x.runId === run().id && x.live), 'a session listed late is in the Sessions list'); assert(pS.attachable(pid, run().id), 'and can be opened');
       const roots = JSON.parse(fs.readFileSync(path.join(run().sdir, 'hook.json'), 'utf8')).roots;
-      const own = path.join(kit.home, '.claude', 'projects', fs.realpathSync(`${dir}/repo`).replace(/[^A-Za-z0-9]/g, '-'), run().sessionId);
+      const own = path.join(kit.home, '.claude', 'projects', fs.realpathSync.native(`${dir}/repo`).replace(/[^A-Za-z0-9]/g, '-'), run().sessionId);
       assert(roots.includes(plug), `Achilles' own files are read without a question: ${roots}`); assert(roots.includes(own), `the session's own spilled results too: ${roots}`); assert(roots.some((r) => fs.realpathSync(r) === fs.realpathSync(`${dir}/repo`)));
       await until(() => pS.events(pid, run().id).some((e) => e.kind === 'error' && /did not pick up the project's accounts and settings/.test(e.text)), 8000);
       assert(!fs.existsSync(path.join(run().sdir, 'secrets.json')), 'a secrets file the session did not take is removed');
@@ -1238,6 +1284,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const prefsFile = path.join(home, 'coordinator-settings.json'); const pr = coord.createPrefs(prefsFile);
     assert.deepEqual([pr.read().keepRunning, pr.read().stoppedByUser], [true, false], 'on by default'); assert(!('watcher' in pr.read()), 'no ticket-watcher choice any more');
     fs.writeFileSync(prefsFile, JSON.stringify({ keepRunning: true, watcher: true })); assert.equal(coord.modeOf(coord.createPrefs(prefsFile).read()), 'ready', 'a settings file from an older build with the watcher on: still the one mode'); assert(!('watcher' in pr.read()), 'the older choice is still read');
+    assert(!('watcher' in JSON.parse(fs.readFileSync(prefsFile, 'utf8'))) && JSON.parse(fs.readFileSync(prefsFile, 'utf8')).keepRunning === true, 'a settings file read once still holds the older watcher choice');
     pr.set({ keepRunning: true }); assert(!('watcher' in JSON.parse(fs.readFileSync(prefsFile, 'utf8'))), 'the older watcher choice is still saved'); assert(!/ticket watcher/.test(loop.health({ model: { items: [] }, coordinator: { name: 'QA Loop', job: 'abc12345' }, events: [], running: new Set(['abc12345']), mode: 'ready' }).reason), 'the pill still speaks of a ticket watcher switch'); pr.set({ stoppedByUser: true }); assert.equal(coord.createPrefs(prefsFile).read().stoppedByUser, true); pr.set({ stoppedByUser: false });
     console.log('20c health: "ready" when up in ready mode; settings on by default and kept');
     const co = { coordinator: { name: 'QA Loop' }, tickets: [{ item: 'current', ticket: 'SHOP-102', claimedAt: '2026-12-18T09:00:00Z' }, { item: 'run:qa-x', ticket: 'SHOP-101' }] };
@@ -1402,6 +1449,11 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       assert(/must be a ticket key/.test(res('bad-key').error) && /"run" or "rerun"/.test(res('bad-action').error) && res('not-json').ok === false);
       assert(/is not valid JSON\. It should read \{"ticket":"SHOP-101","action":"run"\}/.test(res('not-json').error) && /one file with JSON in it; this is a folder/.test(res('a-folder').error) && !/EISDIR|Unexpected|position/.test(res('not-json').error + res('a-folder').error), 'a broken request is not answered in plain words');
       assert(fs.existsSync(path.join(RD, 'done', 'SHOP-101-a.json')) && !fs.existsSync(path.join(RD, 'SHOP-101-a.json')) && (await coord.takeRunRequests(RD, () => { throw new Error('taken twice'); })) === 0, 'a request is taken once');
+      // what is kept of a request (done/) and its answer have the projects' secrets masked: the request is the coordinator's own text
+      { const mask = (x) => String(x).split('hunter2').join('••••••'); fs.writeFileSync(path.join(RD, 'SHOP-104-c.json'), JSON.stringify({ ticket: 'SHOP-104', action: 'run', note: 'log in with hunter2 first' })); fs.writeFileSync(path.join(RD, 'odd.json'), 'hunter2 {');
+        await coord.takeRunRequests(RD, async () => ({ ok: false, error: 'The note says hunter2.' }), 20, mask);
+        const kept = fs.readFileSync(path.join(RD, 'done', 'SHOP-104-c.json'), 'utf8'); const all = ['done/SHOP-104-c.json', 'done/odd.json', 'SHOP-104-c.result.json', 'odd.result.json'].map((f) => fs.readFileSync(path.join(RD, f), 'utf8')).join('\n');
+        assert(!all.includes('hunter2') && JSON.parse(kept).note === 'log in with •••••• first' && JSON.parse(kept).ticket === 'SHOP-104' && !fs.existsSync(path.join(RD, 'SHOP-104-c.json')), `a handled request is kept with a secret in it: ${all}`); }
       console.log('20h the QA loop for the coordinator: sessions.json (states, no session ids), numbered events printed once by wait-events.js (newest 200 kept), run requests answered in words and taken once');
     }
     console.log('20g a start needs Claude Code to trust its workspace: read from its record; files exchanged in <workspace>/.testlab; trust recorded only on Allow, for that folder, with a backup');

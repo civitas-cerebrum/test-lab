@@ -206,7 +206,13 @@ function excludeLocally(repo) {
 // or the transcript is looked for where it is not and the run shows no activity, no cost and never meets its limit.
 const realFolder = (p) => { try { return fs.realpathSync.native(String(p)); } catch { return path.resolve(String(p)); } };
 const sameFolder = (a, b) => { const k = (p) => (process.platform === 'win32' ? realFolder(p).toLowerCase() : realFolder(p)); return !!a && !!b && k(a) === k(b); };
-const projectDir = (cwd, home) => path.join(home, '.claude', 'projects', realFolder(cwd).replace(/[^A-Za-z0-9]/g, '-'));
+// (the real path first; when no such folder is there and one named after the path as it was given is, that one: a
+// Claude Code that names the folder after its working directory as started, a Windows short name say, is still found)
+const projectDir = (cwd, home) => {
+  const at = (p) => path.join(home, '.claude', 'projects', String(p).replace(/[^A-Za-z0-9]/g, '-'));
+  const real = at(realFolder(cwd)); if (fs.existsSync(real)) return real;
+  const given = at(path.resolve(String(cwd))); return given !== real && fs.existsSync(given) ? given : real;
+};
 
 function exec(bin, args, { cwd, env, timeoutMs = 30000 } = {}) {
   return new Promise((resolve) => {
@@ -335,20 +341,33 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
 }
 
 // A terminal's output is masked piece by piece, as it comes. A secret cut in two by the pty would pass, so the end of a
-// piece that could be the start of a secret is held back until the next piece arrives (at most HOLD_MS, then it is
-// shown as it is: a prompt that ends in such letters must not freeze). The limit, said in the line above the terminal:
-// a secret whose halves come further apart than that, or that the program draws with colour codes or cursor moves
-// inside it, still shows.
-const HOLD_MS = 150;
-function streamMask(mask, tailOf, out, holdMs = HOLD_MS) {
-  let held = ''; let timer = null;
-  const flush = () => { timer = null; if (held) { const h = held; held = ''; out(mask(h)); } };
+// piece that could be the start of a secret is held back until the next piece arrives. It is held a moment only (a
+// prompt that ends in such letters must not freeze; one that matches four characters or more is held longer), then
+// shown as it is and remembered: when what follows makes it a secret after all, the rest of it is masked, so a secret
+// is never on the screen whole, however slowly it is written. The terminal's own codes are not part of the text: one
+// that only erases what follows or shows the cursor goes out at once, ahead of what is held (Windows' console draws a
+// line again and erases its rest in the middle of a write); any other (a colour, a cursor move) lets go of what is
+// held first, so the start of a secret may show, and its rest is masked. The limit, said in the line above the
+// terminal: a secret drawn out of order, or over several lines, still shows.
+const HOLD_MS = 150; const HOLD_LONG_MS = 1000;
+const CODE = /(\x1b\[[0-9;?]*[ -/]*[@-~])/; const QUIET_CODE = /^\x1b\[(?:0?[KJ]|\?25[hl])$/; const CUT_CODE = /\x1b(?:\[[0-9;?]*)?$/;
+function streamMask(mask, tailOf, out, holdMs = HOLD_MS, longMs = HOLD_LONG_MS) {
+  let shown = ''; let held = ''; let cut = ''; let timer = null; // shown: let go of, still the start of a possible secret; cut: a code whose end has not come
+  // (what was shown and what is let go of may together be a shorter secret that starts a longer one)
+  const letGo = () => { if (!held) return ''; const all = shown + held; const m = mask(all); const now = m.startsWith(shown) ? m.slice(shown.length) : m; shown = all; held = ''; return now; };
+  const text = (d) => {
+    const buf = shown + held + d; let n = 0; try { n = tailOf(buf); } catch { n = 0; }
+    const ready = n ? buf.slice(0, -n) : buf;
+    if (ready.length < shown.length || (shown && !ready.length)) { held = buf.slice(shown.length); shown = shown.slice(ready.length); return ''; } // still only the start of one
+    const m = mask(ready); const now = m.startsWith(shown) ? m.slice(shown.length) : m; // (not: a secret began in what was shown)
+    shown = ''; held = n ? buf.slice(-n) : ''; return now;
+  };
   return (d) => {
     clearTimeout(timer); timer = null;
-    const buf = held + d; let n = 0; try { n = tailOf(buf); } catch { n = 0; }
-    held = n ? buf.slice(-n) : ''; const now = n ? buf.slice(0, -n) : buf;
-    if (now) out(mask(now));
-    if (held) timer = setTimeout(flush, holdMs);
+    let all = cut + d; cut = ''; const c = CUT_CODE.exec(all); if (c) { cut = c[0]; all = all.slice(0, c.index); }
+    let now = ''; all.split(CODE).forEach((x, i) => { if (x) now += i % 2 ? (QUIET_CODE.test(x) ? x : letGo() + x) : text(x); });
+    if (now) out(now);
+    if (held || cut) timer = setTimeout(() => { timer = null; const last = letGo() + cut; cut = ''; if (last) out(last); }, held && shown.length + held.length >= 4 ? longMs : holdMs);
   };
 }
 

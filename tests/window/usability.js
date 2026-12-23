@@ -73,7 +73,7 @@ module.exports = (win, app) => {
       // 4 Review: a real spending limit, supervision and model to set; the team rules changed in place
       const v = (p) => js(`document.querySelector('[data-b="${p}"]')?.value`); await shot('4-review');
       log('u4 review:', await v('agent.budgetUsd'), await v('agent.autonomy'), await v('agent.model'), '|', (await text('.s-step')).slice(0, 1800));
-      { const rv = await text('.s-step'); check(/its estimated cost reaches this\. On a Claude plan the cost is an estimate of usage, not a charge\. Every run also stops after 3 hours of work/.test(rv) && /Auto pick-up starts switched off\. Run a single ticket first/.test(rv) && /Every run is a Claude Code session of its own and uses your Claude plan or API key/.test(rv), `Review does not say what a run costs and when it stops: ${rv.slice(-400)}`); }
+      { const rv = await text('.s-step'); check(/A run stops when its cost reaches this; each start and each ▶ continue gets the amount again\. The cost is an estimate, watched while Test Lab is open; on a Claude plan it is usage, not a charge\. Every run also stops after 3 hours of work/.test(rv) && /Auto pick-up starts switched off\. Run a single ticket first/.test(rv) && /Every run is a Claude Code session of its own and uses your Claude plan or API key/.test(rv), `Review does not say what a run costs and when it stops: ${rv.slice(-400)}`); }
       check((await v('agent.budgetUsd')) === '15' && (await v('agent.autonomy')) === 'auto' && (await v('agent.model')) === 'claude-opus-5-5', 'Review does not show the limit, supervision and model, or a new project has no limit');
       check(!/Test test the ticket/.test(await text('.s-step')), 'the stage name runs into its purpose');
       check((await v('wf.onPass')) === 'Tested' && (await v('wf.onFail')) === 'Rework' && !(await opts('[data-b="wf.onPass"]')).includes('Done') && (await v('practices.defects.mode')) === 'subtask' && (await v('practices.defects.issueType')) === 'Rework', 'the team rules are not on Review, or a never-touch status is offered as a move');
@@ -99,7 +99,16 @@ module.exports = (win, app) => {
       win.webContents.debugger.attach('1.3'); await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
       await js(`document.activeElement?.blur()`); await press('r'); await wait(500);
       const r1 = JSON.parse(await js(`JSON.stringify({ on: document.activeElement?.dataset.s, active: !!studio.status.active, state: ticket().state })`)); await shot('6-r-focus');
-      await js(`renderStudio()`); const r2 = await js(`document.activeElement?.dataset.s`); await press('Enter'); await until(`!!studio.status.active`);
+      await js(`renderStudio()`); const r2 = await js(`document.activeElement?.dataset.s`);
+      // Enter held too long, as a keyboard repeats it (after half a second, then every 33 ms, for a second more): one
+      // press is one action. The run starts once; the Pause and Stop buttons that take the place of "Run test" get nothing
+      { const wc = win.webContents; wc.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' }); wc.sendInputEvent({ type: 'char', keyCode: 'Enter' }); await wait(500);
+        for (let i = 0; i < 30; i += 1) { wc.sendInputEvent({ type: 'keyDown', keyCode: 'Enter', modifiers: ['isAutoRepeat'] }); wc.sendInputEvent({ type: 'char', keyCode: 'Enter', modifiers: ['isAutoRepeat'] }); await wait(33); }
+        wc.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' }); await wait(600);
+        const L = fs.readFileSync(process.env.TEST_LAB_CLAUDE_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)); const n = { starts: L.filter((c) => c.argv.includes('--bg') && c.argv.includes('--settings')).length, stops: L.filter((c) => c.argv[0] === 'stop').length };
+        const st = await js(`window.lab.studio.status(studio.pid).then((x) => ({ state: x.tickets.find((t) => t.key === 'SHOP-101').state, runs: x.tickets.find((t) => t.key === 'SHOP-101').runs.length }))`);
+        log('u6a Enter held for 1.5 s:', JSON.stringify(n), JSON.stringify(st)); check(n.starts === 1 && n.stops === 0 && st.runs === 1 && ['running', 'needs-you'].includes(st.state), `a held Enter does more than start the run once: ${JSON.stringify({ n, st })}`); }
+      await until(`!!studio.status.active`);
       log('u6 r:', JSON.stringify(r1), '| kept through a redraw:', r2, '| Enter: running'); check(r1.on === 'run' && !r1.active && r1.state === 'queued' && r2 === 'run', `r starts a run, or does not reach the button: ${JSON.stringify(r1)}`);
       // 6b what Review set is what the run was started with: supervision as Claude Code's permission mode, the model,
       // and the spending limit as the amount its session may reach
@@ -136,6 +145,12 @@ module.exports = (win, app) => {
       await fill('#sheet [data-q$=":f0:jql"]', 'project = SHOP', 'change'); await until(`/saved/.test(document.querySelector('#sheet [data-group=jira] .said')?.innerText ?? '')`); log('u10 filter:', JSON.stringify(stored()[0].filters)); check(stored()[0].filters[0]?.name === 'Mine', 'the filter is not saved');
       // 11 Settings → Project: the same choices, saved as they change; accounts whose passwords only go in
       await until(`document.querySelectorAll('#sheet [data-part="wf.onFail"] option').length > 2`); const part = async (k, val, f) => { await fill(`#sheet [data-part="${k}"]`, val, 'change'); const t0 = Date.now(); while (Date.now() - t0 < 5000 && !f(stored()[0])) await wait(80); check(f(stored()[0]), `Settings does not save ${k}`); await until(`/saved/.test(document.querySelector('#sheet [data-part="${k}"]').closest('.frow2').innerText)`); };
+      // 11a a project file naming a model this Test Lab does not know (written by hand, or by another version): Settings
+      // shows the model that is used and says so; choosing one saves it and the note goes
+      { const f = path.join(app.getPath('userData'), 'projects.json'); const j = JSON.parse(fs.readFileSync(f, 'utf8')); j.projects[0].agent.model = 'claude-opus-3'; fs.writeFileSync(f, JSON.stringify(j, null, 2));
+        await js(`loadAppInfo().then(() => renderSheet())`); await until(`/claude-opus-3/.test(document.querySelector('#sheet [data-part="agent.model"]')?.closest('.kv, .frow2, div')?.parentElement?.innerText ?? '')`, 5000).catch(() => null);
+        const row = await js(`document.querySelector('#sheet [data-group=project]')?.innerText.match(/The project file names the model[^\\n]*/)?.[0] ?? ''`); const sel = await js(`document.querySelector('#sheet [data-part="agent.model"]').value`);
+        log('u11a unknown model:', sel, '|', row); check(sel === 'claude-opus-5-5' && /The project file names the model "claude-opus-3", which this Test Lab does not know\. Runs use Claude Opus 5\.5 instead/.test(row), `Settings does not say that the file's model is unknown: ${sel} | ${row}`); }
       await part('agent.budgetUsd', '0', (p) => p.agent.budgetUsd === 0 && p.agent.autonomy === 'supervised'); await part('agent.budgetUsd', '15', (p) => p.agent.budgetUsd === 15); await part('agent.model', 'claude-sonnet-5-5', (p) => p.agent.model === 'claude-sonnet-5-5'); await part('agent.autonomy', 'auto', (p) => p.agent.autonomy === 'auto');
       await part('wf.onFail', 'Rework', (p) => p.workflow.onFail === 'Rework'); await part('practices.defects.mode', 'subtask', (p) => p.practices.defects.mode === 'subtask' && !!p.practices.defects.issueType); await part('wf.pollMinutes', '30', (p) => p.workflow.pollMinutes === 30);
       await click('#sheet [data-sheet=never][data-name="In Review"]'); { const t0 = Date.now(); while (Date.now() - t0 < 5000 && stored()[0].practices.moves.never.length > 1) await wait(80); } check(stored()[0].practices.moves.never.join() === 'Done', 'a never-touch status is not taken off');

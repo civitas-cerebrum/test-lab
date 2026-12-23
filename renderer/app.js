@@ -840,7 +840,7 @@ document.addEventListener('click', (e) => {
     else if (act === 'help') toggleHelp();
     else if (act === 'needs') openNeeds();
     else if (act === 'coord-ok') openCoordinatorAsk();
-    else if (act === 'studio') { studio.view = 'tickets'; studio.foreign = null; openStudio(); }
+    else if (act === 'studio') { panelGivesWay(); studio.view = 'tickets'; studio.foreign = null; openStudio(); }
     else if (act === 'console' || act === 'health') { if (chat.open && !el.classList.contains('ss-row')) closeChat(); else openChat(); } // the Sessions list's row only ever opens it
     else if (act === 'open-project') { if (typeof openProjectTicket === 'function') openProjectTicket(el.dataset.pid, el.dataset.key); }
     else if (act === 'open-session') openSessionOf(el.dataset.pid, el.dataset.key);
@@ -897,7 +897,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'k' || e.key === 'ArrowUp') { e.preventDefault(); moveSel(-1); }
   else if (e.key === 'Enter') { if (state.sel) openLoopTicket(state.sel); }
   else if (e.key === ',') openSettings();
-  else if (e.key === 'p') openStudio();
+  else if (e.key === 'p') { panelGivesWay(); openStudio(); }
   else if (e.key === 'c') { e.preventDefault(); openChat(); }
   else if (state.ticket && /^[1-7]$/.test(e.key) && (!state.detail?.projectOnly || Number(e.key) === 7)) { state.tab = TABS[Number(e.key) - 1]; renderDetail(); onTicketTab(); }
 });

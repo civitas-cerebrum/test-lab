@@ -27,6 +27,24 @@ module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, tic
     const afterTicket = await js(`({ open: chat.open, sel: studio.sel, remembered: localStorage.getItem(PANEL_KEY) })`);
     await js('openChat()'); await until('chat.open', 8000, 'the panel again'); await toList(); await js(`openSessionOf(${P}, studio.sel)`); await wait(600);
     const afterSession = await js(`({ open: chat.open, remembered: localStorage.getItem(PANEL_KEY) })`);
+    // closed again while its console is still being opened: let go of; and a list of sessions that does not answer for a
+    // moment does not leave the open panel without its console
+    { await js('openChat()'); await until('con.attached', 10000, 'the console before'); await js('closeChat({ remember: false })'); await until('!con.attached && !con.opening', 5000, 'the console let go');
+      await js(`(async () => { openChat(); for (let i = 0; i < 400 && !con.opening; i += 1) await new Promise((r) => setTimeout(r, 5)); window.__mid = con.opening; closeChat({ remember: false }); })()`); await until('!con.opening', 15000, 'the opening over'); await wait(300);
+      const mid = await js('({ opening: window.__mid, attached: con.attached })'); const gate = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'fail-list'); fs.writeFileSync(gate, '');
+      await js('openChat()'); const said = await until(`!con.opening && !con.attached && con.note && con.note !== 'opening…' && !/^Detached/.test(con.note) && con.note`, 10000, 'the refusal said').catch(() => ''); fs.rmSync(gate, { force: true });
+      const back = await until('con.attached', 9000, 'the console by itself').then(() => true).catch(() => false); await js('closeChat({ remember: false })');
+      log('p1 closed while opening:', JSON.stringify(mid), '| the list did not answer:', said, '| opened by itself after:', back); check(mid.opening && !mid.attached && !!said && back, `the console after a close while opening, or after a list that did not answer: ${JSON.stringify({ mid, said, back })}`); }
+    // every other way to another page makes the panel give way too (it lies over the page there), and none of them is
+    // remembered as "closed": the header's tabs, the s key, Settings, and the switcher's "+ New project…"
+    const ways = {};
+    for (const [name, go, back] of [['Sessions tab', () => click('#top .navtab[data-act=sessions]')], ['Loop tab', () => click('#top .navtab[data-act=loop]')], ['Projects tab', () => click('#top .navtab[data-act=studio]')],
+      ['the s key', async () => { await js('document.activeElement?.blur()'); await key('s'); }], ['Settings', () => click('#gear'), () => js('closeSheet()')], ['the , key', async () => { await js('document.activeElement?.blur()'); await key(','); }, () => js('closeSheet()')], ['the menu\'s Project setup…', () => js('openSetup()'), () => js('(() => { studio.builder = null; renderStudio(); })()')],
+      ['+ New project…', () => js(`(() => { const b = document.querySelector('#switcher select'); b.value = '__new'; b.dispatchEvent(new Event('change', { bubbles: true })); })()`), () => js('(() => { studio.builder = null; renderStudio(); })()')]]) {
+      await js('openChat()'); await until('chat.open', 8000, `the panel before ${name}`); await wait(200); await go(); await wait(500);
+      ways[name] = await js(`chat.open ? 'still open' : localStorage.getItem(PANEL_KEY) === 'closed' ? 'remembered as closed' : 'gave way'`); if (back) { await back(); await wait(200); }
+    }
+    log('p1 the panel over the page, on other ways to a page:', JSON.stringify(ways)); check(Object.values(ways).every((v) => v === 'gave way'), `below 1200 the panel stays over the page the person went to: ${JSON.stringify(ways)}`);
     await size(1480); await until('chat.open', 8000, 'the panel by itself in a wide window').catch(() => {}); await wait(300);
     const wide = await js(`({ open: chat.open, docked: document.body.classList.contains('docked') })`); const foc = await focusIs();
     log('p1 at 1000 px the panel by itself:', JSON.stringify(narrow), '| asked for, it overlays:', over, '| after a ticket click:', JSON.stringify(afterTicket), '| after opening a session:', JSON.stringify(afterSession), '| at 1480:', JSON.stringify(wide), '| keyboard:', foc);
@@ -36,7 +54,7 @@ module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, tic
   }
   // p2 `c` with the panel already open: the keyboard goes to the coordinator's console (the panel stays)
   {
-    await js(`openStudio()`); await wait(300); await js(`document.activeElement?.blur?.()`); await until('con.attached', 10000, 'the console attached');
+    await js(`openStudio()`); await wait(300); await js(`document.activeElement?.blur?.()`); await until('con.attached', 20000, 'the console attached').catch(async (err) => { throw new Error(`${err.message}: ${JSON.stringify(await js('({ open: chat.open, opening: con.opening, note: con.note, tries: con.tries, job: hasJob() })'))}`); });
     const before = await focusIs(); await key('c'); await wait(400); const after = await focusIs(); const open = await js('chat.open');
     log('p2 c with the panel open: keyboard', before, '→', after, '| panel open:', open);
     check(open && before !== 'coordinator console' && after === 'coordinator console', `c with the panel open did not put the keyboard in the console: ${before} → ${after}, open ${open}`);
@@ -83,6 +101,20 @@ module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, tic
     const head = await js(`(() => { const h = document.querySelector('#chat .c-head'); const b = h.querySelector('b'); const sub = h.querySelector('.c-sub'); const c = document.getElementById('chat').getBoundingClientRect(); const btns = [...h.querySelectorAll('button')].filter((x) => x.getClientRects().length);
       return { title: b.textContent, whole: b.scrollWidth <= b.clientWidth + 1, sub: sub.textContent, subShown: sub.getBoundingClientRect().width > 80, below: sub.getBoundingClientRect().top >= b.getBoundingClientRect().bottom - 2, buttonsIn: btns.every((x) => x.getBoundingClientRect().right <= c.right + 1 && x.getBoundingClientRect().left >= c.left), panel: Math.round(c.width) }; })()`); await shot('panel-head-narrow');
     log('p4 the panel head at its narrowest:', JSON.stringify(head));
+    // the same head at 1280 (docked, default width) and at 1100 (over the page), with its longest pill: the buttons stay
+    // on the title's row, and the console starts right under the head (no empty band above its first line)
+    const at = {};
+    for (const w of [1280, 1100]) {
+      await size(w); await js(`(() => { delete sizes.widthDock; if (!chat.open) openChat(); })()`); await until('con.attached', 10000, 'the console'); await wait(300);
+      await js(`(() => { window.__cw = coordWord; coordWord = () => ['need', '● coordinator: 12 questions']; renderChat(); placeConsole(); consoleBar(); })()`); await wait(250);
+      at[w] = await js(`(() => { const h = document.querySelector('#chat .c-head'); const b = h.querySelector('b').getBoundingClientRect(); const c = document.getElementById('chat').getBoundingClientRect(); const btns = [...h.querySelectorAll('button')].filter((x) => x.getClientRects().length).map((x) => x.getBoundingClientRect());
+        const host = document.getElementById('chat-console').getBoundingClientRect(); const bar = document.querySelector('#chat-console .bar'); const first = bar.hidden ? document.querySelector('#chat-console .term').getBoundingClientRect() : bar.getBoundingClientRect(); const line = bar.hidden ? null : bar.firstElementChild?.getBoundingClientRect();
+        return { panel: Math.round(c.width), sameRow: btns.every((x) => Math.abs((x.top + x.bottom) / 2 - (b.top + b.bottom) / 2) < 6), inPanel: btns.every((x) => x.right <= c.right + 1), headH: Math.round(h.getBoundingClientRect().height), gap: Math.round(first.top - h.getBoundingClientRect().bottom), hostGap: Math.round(host.top - h.getBoundingClientRect().bottom), barH: bar.hidden ? 0 : Math.round(bar.getBoundingClientRect().height), lineTop: line ? Math.round(line.top - first.top) : null, pill: h.querySelector('.pill')?.textContent }; })()`);
+      await shot(`panel-head-${w}`); await js(`(() => { coordWord = window.__cw; renderChat(); placeConsole(); })()`);
+    }
+    log('p4 the head at 1280 and 1100:', JSON.stringify(at));
+    check(Object.values(at).every((x) => x.sameRow && x.inPanel && x.headH <= 80 && x.hostGap === 0 && x.gap === 0 && (x.lineTop ?? 0) <= 10), `the panel's head wraps a button onto its own row, or the console does not start under the head: ${JSON.stringify(at)}`);
+
     check(head.title === 'Coordinator' && head.whole && head.subShown && head.below && /Claude Code session/.test(head.sub) && head.buttonsIn, `the panel head cuts its title, drops the session's name or loses a button: ${JSON.stringify(head)}`);
     await size(1480); await panel('default');
   }
@@ -114,19 +146,44 @@ module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, tic
     await start('SHOP-104'); await until(async () => (await ticket('SHOP-104')).state === 'running' && jobOf('SHOP-104'), 15000, 'the run');
     await js(`openSessionOf(${P}, 'SHOP-104')`); await attached(15000); await wait(500);
     const limitSaid = await js(`[...document.querySelectorAll('.ss-hint')].some((x) => /A paste can be up to 4,000,000 characters/.test(x.textContent))`);
+    // (a Windows console hands a program its input key by key: a paste a sixth as long is still minutes of writing for
+    // the queue here, and arrives within the wait)
+    const BIG = process.platform === 'win32' ? 100000 : 600000;
     let before = typed().length; await js(`window.lab.sessions.input(sterm.key, 'y'.repeat(4000001))`);
     const tooLong = await until(`document.getElementById('ss-paste')?.innerText`, 8000, 'the paste said').catch(() => ''); await wait(600); const leaked = (typed().slice(before).match(/y/g) ?? []).length; await shot('panel-paste-too-long');
-    before = typed().length; await js(`(() => { window.lab.sessions.input(sterm.key, 'a'.repeat(600000)); window.lab.sessions.input(sterm.key, 'TAIL!'); })()`);
+    // the next paste that goes through takes that line away (it is about a paste that is over)
+    await js(`window.lab.sessions.input(sterm.key, 'zz')`); const cleared = await until(`!document.getElementById('ss-paste')`, 4000, 'the line about the refused paste gone').then(() => true).catch(() => false);
+    check(cleared, 'the "Not pasted" line stays after a paste that went through');
+    before = typed().length; await js(`(() => { window.lab.sessions.input(sterm.key, 'a'.repeat(${BIG})); window.lab.sessions.input(sterm.key, 'TAIL!'); })()`);
     const queued = await until(`/still being written/.test(document.getElementById('ss-paste')?.innerText ?? '') && document.getElementById('ss-paste').innerText`, 8000, 'the queued paste said').catch(() => '');
-    const order = await until(() => { const t = typed().slice(before); return /TAIL!/.test(t) ? t : null; }, 30000, 'both pastes to arrive').catch(() => typed().slice(before));
-    before = typed().length; await js(`window.lab.sessions.input(sterm.key, 'b'.repeat(600000))`); await wait(60); await click('[data-s=sessions-back]');
+    const order = await until(() => { const t = typed().slice(before); return /TAIL!/.test(t) ? t : null; }, 90000, 'both pastes to arrive').catch(() => typed().slice(before));
+    before = typed().length; await js(`window.lab.sessions.input(sterm.key, 'b'.repeat(${BIG}))`); await wait(60); await click('[data-s=sessions-back]');
     const left = await until(`document.getElementById('ss-paste')?.innerText`, 8000, 'what became of the paste after leaving').catch(() => '');
-    const whole = await until(() => { const n = (typed().slice(before).match(/b/g) ?? []).length; return n >= 600000 ? n : null; }, 30000, 'the rest of the paste').catch(() => (typed().slice(before).match(/b/g) ?? []).length);
-    log('p6 a paste of 4,000,001 →', tooLong.slice(0, 150), '| reached the session:', leaked, '| a second paste during one →', queued.slice(0, 120), '| order kept:', /^a{600000}TAIL!/.test(order.replace(/[^aTAIL!]/g, '')), '| left mid-paste →', left.slice(0, 150), '| arrived:', whole);
+    const whole = await until(() => { const n = (typed().slice(before).match(/b/g) ?? []).length; return n >= BIG ? n : null; }, 90000, 'the rest of the paste').catch(() => (typed().slice(before).match(/b/g) ?? []).length);
+    log('p6 a paste of 4,000,001 →', tooLong.slice(0, 150), '| reached the session:', leaked, '| a second paste during one →', queued.slice(0, 120), '| order kept:', new RegExp(`^a{${BIG}}TAIL!`).test(order.replace(/[^aTAIL!]/g, '')), '| left mid-paste →', left.slice(0, 150), '| arrived:', whole);
     check(limitSaid && /Not pasted: 4,000,001 characters is over what the terminal takes at once \(4,000,000 characters\)\. Nothing of it was sent\./.test(tooLong) && leaked === 0, `a paste over the limit is dropped without a word, or partly sent: "${tooLong}" (${leaked} sent, limit stated: ${limitSaid})`);
-    check(/A paste is still being written \([\d,]+ characters to go\)\. This one, 5 characters, follows it\./.test(queued) && /^a{600000}TAIL!$/.test(order.replace(/[^aTAIL!]/g, '')), `a second paste during one is not queued behind it, or not said: "${queued}"`);
-    check(/A paste was still being written when you left: the last [\d,]+ characters are being sent in the background\. Nothing is cut\./.test(left) && whole === 600000, `leaving mid-paste cut it, or said nothing: "${left}" (${whole} of 600000 arrived)`);
-    await js('openChat()'); await until('con.attached', 10000, 'the console'); await wait(300);
+    check(/A paste is still being written \([\d,]+ characters to go\)\. This one, 5 characters, follows it\./.test(queued) && new RegExp(`^a{${BIG}}TAIL!$`).test(order.replace(/[^aTAIL!]/g, '')), `a second paste during one is not queued behind it, or not said: "${queued}"`);
+    check(/A paste was still being written when you left: the last [\d,]+ characters are being sent in the background\. Nothing is cut\./.test(left) && whole === BIG, `leaving mid-paste cut it, or said nothing: "${left}" (${whole} of ${BIG} arrived)`);
+    // a paste that a quit cut (Test Lab puts it down while quitting) is said when its terminal is next opened, once
+    const { app } = require('electron'); const cutFile = path.join(app.getPath('userData'), 'pastes-cut.json'); fs.writeFileSync(cutFile, JSON.stringify([{ key: 'console', left: 123456 }]));
+    await js(`(() => { window.__craw = ''; window.lab.onConsoleData((d) => { window.__craw += d; }); })()`);
+    await js('closeChat()'); await until('!con.attached', 5000, 'the console let go').catch(() => {}); await js('openChat()'); await until('con.attached', 10000, 'the console'); await wait(300);
+    const cutSaid = await until(`document.getElementById('con-paste')?.innerText`, 5000, 'the cut paste said').catch(() => '');
+    log('p6 a paste cut by a quit →', cutSaid, '| put away:', !fs.existsSync(cutFile)); check(/A paste here was cut when Test Lab quit: the last 123,456 characters were not sent\. Paste it again if it is still needed\./.test(cutSaid) && !fs.existsSync(cutFile), `a paste cut by a quit is not said at the next opening: "${cutSaid}"`);
+    // the console holds back the start of a secret like a session's terminal does: one that arrives in two writes is masked
+    { const cj = await js('chat.health.coordinator.job'); fs.writeFileSync(path.join(jobsDir, cj, 'say'), 'split:hunter2-fixture =====');
+      await until(`(window.__craw.match(/split:/g) ?? []).length >= 2`, 8000, 'the two-part line in the console'); fs.rmSync(path.join(jobsDir, cj, 'say'), { force: true }); await wait(300);
+      const raw = await js('window.__craw'); const plain = raw.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, ''); const lines = plain.match(/split:[^\r\n]*/g) ?? []; // (Windows' console puts its own codes in the line)
+      log('p6 a secret in two writes in the console →', JSON.stringify(lines.slice(0, 2))); check(lines.length >= 2 && !/fixture/.test(plain) && lines.every((l) => (process.platform === 'win32' ? /^split:(?:hunter2)?•+ =====/ : /^split:•+ =====/).test(l)), `the console shows a secret that arrived in two writes: ${JSON.stringify(raw.slice(0, 600))}`);
+      // and one whose halves come further apart than anything is held back: its first half may show, never the whole of it
+      await js(`window.__craw = ''`); fs.writeFileSync(path.join(jobsDir, cj, 'say-gap'), '1600'); fs.writeFileSync(path.join(jobsDir, cj, 'say'), 'slow:hunter2-fixture =====');
+      await until(`/slow:[^=]*=====/.test(window.__craw)`, 12000, 'the slow line in the console'); fs.rmSync(path.join(jobsDir, cj, 'say'), { force: true }); await wait(300);
+      const slow = (await js('window.__craw')).replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, ''); const said = slow.match(/slow:[^\r\n]*/)?.[0] ?? '';
+      log('p6 the same, 1.6 s apart →', JSON.stringify(said)); check(!/fixture/.test(slow) && /•+ =====/.test(slow), `the console shows a secret written slowly: ${JSON.stringify(said)}`); }
+    // a run request the coordinator wrote is kept (done/) with the project's secrets masked; an unknown ticket is refused in plain words
+    { const rd = path.join(fs.realpathSync(process.env.TEST_LAB_WORKSPACE), '.testlab', 'coordination', 'run-requests'); fs.mkdirSync(rd, { recursive: true }); fs.writeFileSync(path.join(rd, 'SHOP-999-x.json'), JSON.stringify({ ticket: 'SHOP-999', action: 'run', note: 'sign in with hunter2-fixture' }));
+      const res = await until(() => { try { return JSON.parse(fs.readFileSync(path.join(rd, 'SHOP-999-x.result.json'), 'utf8')); } catch { return null; } }, 20000, 'the run request answered'); const kept = fs.readFileSync(path.join(rd, 'done', 'SHOP-999-x.json'), 'utf8');
+      log('p6 a run request with a secret, for an unknown ticket →', res.message, '| kept:', kept); check(/^Not started: Jira has no ticket SHOP-999\./.test(res.message) && !/hunter2-fixture/.test(kept) && /sign in with •+/.test(kept), `a handled run request is kept with a secret, or an unknown ticket is not refused in plain words: ${res.message} | ${kept}`); }
     const warn = await js(`document.getElementById('con-secrets')?.innerText ?? ''`);
     log('p6 the coordinator console, in a project with secrets, says:', warn);
     check(warn === 'Terminal output is live; secrets a command prints may show here.', `the coordinator's console has no warning about secrets: "${warn}"`);
@@ -156,11 +213,25 @@ module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, tic
     check(/ Typed by the owner\.$/.test(shown), 'the typed edit is gone after another ticket was opened');
     check(/set aside, not posted\. It is kept with the ticket and can be brought back/.test(dlg) && !/discard/i.test(dlg), `"Run again" still says the draft is discarded: ${dlg}`);
     check(/^A new run started, .*\. The draft before it is kept: .*\(with your edits\)/.test(place.text) && place.above && place.inView && !/replaced by/.test(place.text), `the earlier draft is not said above the card, in view: ${JSON.stringify(place)}`);
+    // the page scrolled down when a session's new verdict sets the draft aside: the line about it is in view, also in the smallest window
+    { await size(900, 560); await wait(300); const far = await js(`(() => { const x = [...document.querySelectorAll('#studio .s-pane, #studio .s-pane *')].filter((e) => e.scrollHeight > e.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(e).overflowY) && e.tagName !== 'TEXTAREA')[0]; if (!x) return 0; x.scrollTop = 1e5; return x.scrollTop; })()`);
+      const at = await js(`(() => { renderStudio(); const kept = Math.max(...[...document.querySelectorAll('#studio .s-pane')].map((x) => x.scrollTop)); const t = studio.status.tickets.find((x) => x.key === 'SHOP-104'); t.earlier = [{ verdict: 'pass', summary: 'Works as described.', why: 'its session wrote a new verdict', setAsideAt: new Date().toISOString() }, ...(t.earlier ?? [])]; renderStudio(); const e = document.getElementById('earlier-draft').getBoundingClientRect(); return { kept: Math.round(kept), top: Math.round(e.top), bottom: Math.round(e.bottom), h: innerHeight, header: document.getElementById('top').offsetHeight }; })()`); await shot('panel-earlier-small'); await size(1480);
+      log('p7 set aside while the page was scrolled', far, 'px:', JSON.stringify(at)); check(far > 40 && at.kept > 40 && at.top >= at.header && at.bottom <= at.h, `the line about the draft that was set aside is out of view: ${far} ${JSON.stringify(at)}`); }
     check(/ Typed by the owner\.$/.test(back), `the draft came back without what was typed into it: ${JSON.stringify(back).slice(-80)}`);
   }
   // p8 rows of more than one project say whose they are
   {
-    await toList(); const one = await js(`[...document.querySelectorAll('.ss-row:not(.co) .st .pr')].length`);
+    // p8a a ticket that was run again is one row, its latest session; the earlier sessions are folded under it
+    await toList(); await js('refreshSessions()');
+    { const rows = () => js(`[...document.querySelectorAll('.ss-row[data-s=session-open]')].map((r) => ({ key: r.querySelector('.k').textContent, older: !!r.dataset.older, st: r.querySelector('.st').textContent }))`);
+      const all = await js(`ss.list.filter((x) => x.key === 'SHOP-104').map((x) => ({ latest: x.latest, live: x.live }))`); const folded = await rows(); const btn = await js(`document.querySelector('[data-s=session-older]')?.textContent ?? ''`);
+      await R.click('[data-s=session-older]'); await wait(200); const open = await rows(); const exp = await js(`document.querySelector('[data-s=session-older]')?.getAttribute('aria-expanded')`); await shot('panel-earlier-sessions');
+      await R.click('[data-s=session-older]'); await wait(200); const again = await rows();
+      log('p8a sessions of SHOP-104:', all.length, '| folded rows:', folded.map((r) => r.key).join(' '), '|', btn, '| unfolded:', open.filter((r) => r.key === 'SHOP-104').map((r) => r.st).join(' / '));
+      check(all.length >= 2 && all.filter((x) => x.latest).length === 1 && folded.filter((r) => r.key === 'SHOP-104').length === 1 && !folded.some((r) => r.older) && new RegExp(`^▸ ${all.length - 1} earlier sessions? of SHOP-104$`).test(btn)
+        && open.filter((r) => r.key === 'SHOP-104').length === all.length && open.filter((r) => r.older).length === all.length - 1 && open.filter((r) => r.older).every((r) => / · earlier$/.test(r.st)) && / · latest$/.test(open.find((r) => r.key === 'SHOP-104' && !r.older).st) && exp === 'true' && again.length === folded.length,
+        `a ticket run again is not one row with its earlier sessions folded under it: ${JSON.stringify({ all, folded, btn, open, exp })}`); }
+    const one = await js(`[...document.querySelectorAll('.ss-row:not(.co) .st .pr')].length`);
     const two = await js(`(() => { ss.list = [...ss.list, { ...ss.list[0], id: 'run:other:SHOP-900-x', pid: 'other', project: 'Other shop', key: 'SHOP-900' }]; renderStudio(); return [...document.querySelectorAll('.ss-row:not(.co) .st .pr')].map((x) => x.textContent); })()`);
     log('p8 project names on rows, one project:', one, '| two projects:', two.join(', '));
     check(one === 0 && two.length >= 2 && two.includes('Other shop'), `rows of two projects do not say whose they are: ${JSON.stringify(two)}`);
