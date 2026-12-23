@@ -12,7 +12,7 @@ In `.testlab/coordination`, the folder your start message names. That message al
 
 ### sessions.json
 
-Top: `writtenAt`, `lastEvent`, `projects`. Per project: `project` (its name), `autoPickup`, `withoutApproval` (in words), `checkedJiraAt`, `jiraError`, `tickets`. Per ticket: `ticket`, `summary`, `state`, `stage`, `verdict`, `error`, `waitsBecause`, `session`. The session, when there is one: `state`, `needs`, `startedAt`, `estimatedCostUsd`.
+Top: `writtenAt`, `lastEvent`, `projects`. Per project: `project` (its name), `autoPickup`, `withoutApproval` (in words), `checkedJiraAt`, `jiraError`, `jiraErrorKind` (signin, site, unreachable, or empty), `foldersNeedOk` (folders Claude Code was not told runs may work in), `tickets`. Per ticket: `ticket`, `summary`, `state`, `stage`, `verdict`, `error`, `waitsBecause`, `session`. The session, when there is one: `state`, `needs`, `startedAt`, `estimatedCostUsd`.
 
 A run that starts, a pause, and a post the owner approved make no event. For those, compare `state`.
 

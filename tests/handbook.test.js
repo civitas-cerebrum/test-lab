@@ -76,7 +76,8 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
     assert(/Ctrl\+\]/.test(window_), 'the way back from a session changed');
   });
   await check('the words on screen quoted in the text are in the app', () => {
-    const quotes = ["The draft changed after you read it.", 'build not recorded', 'Tested:']; for (const q of quotes) { assert(all.includes(q), `no longer quoted: ${q}`); assert((window_ + code).includes(q), `not in the app: ${q}`); }
+    const quotes = ["The draft changed after you read it.", 'build not recorded', 'Tested:', 'Waits for your OK', 'Reached its limit']; for (const q of quotes) { assert(all.includes(q), `no longer quoted: ${q}`); assert((window_ + code).includes(q), `not in the app: ${q}`); }
+    assert(/let runs use \$\{folderWords\(fs\)\}…/.test(window_) && /'the folder'/.test(window_) && all.includes('"let runs use the folder…"'), 'the button for the folder\'s OK is worded otherwise now');
     assert(/`post comment\$\{files \? ` \+ \$\{files\} file/.test(window_) && /Post comment \+ 1 file/.test(all), 'the button that posts is worded otherwise now');
     assert(/\[15, '\$15'\]/.test(window_) && /NEW_LIMIT = 15/.test(window_), 'a new project starts with another limit'); assert(/3 \* 3600e3|3 \* 60 \* 60|180 \* 60/.test(code) || /after 3 hours/.test(window_), 'the hours a run may work');
   });
@@ -103,7 +104,7 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
     const page = (state, posted) => { w.T = { key: 'SHOP-101', summary: 'Checkout', state, resumable: true, waits: [], runs: [{ id: 'SHOP-101-a', sessionId: 's', startedAt: at }], earlier: [{ verdict: 'pass', why: 'a new run started' }], posted: posted ? { at, writes: [{ kind: 'move', ok: false, retry: true, to: 'Done', error: 'no' }] } : undefined,
       draft: { text: 'c', summary: 'x', sha: 'abc', verdict: 'fail', warnings: [], attachments: [{ name: 'a.png', path: '/a.png', size: 1 }], defects: [{ title: 'b', summary: 'b', id: 'D1', body: 'x', attachments: [] }], filed: [{ key: 'SHOP-109', summary: 'f', attachments: [] }], done: [{ kind: 'comment', at }], move: 'Done' } };
       return vm.runInContext("studio.status = { tickets: [T], active: ['running', 'needs-you'].includes(T.state) ? { key: T.key, runId: 'SHOP-101-a', waiting: T.state === 'needs-you' ? 'Which one?' : null } : null }; ticketPane()", w); };
-    return Object.fromEntries(Object.entries(vm.runInContext('STATE_LABEL', w)).map(([s, word]) => [s, { word, html: page(s, true) + page(s, false) }]));
+    return Object.fromEntries(Object.entries(vm.runInContext('STATE_LABEL', w)).map(([s, word]) => { const posted = page(s, true); const never = page(s, false); return [s, { word, posted, never, html: posted + never }]; }));
   })();
   // the words (on screen) of the states whose page has this name on it: a button, a heading (with a number) or a line
   const wordsWith = (label) => [...new Set(Object.values(drawn).filter((x) => new RegExp(`[>"]\\s*${esc(label).replace(/'/g, "(?:'|&#39;)")}(?: · \\d+)?\\s*[<"]`).test(x.html)).map((x) => x.word))];
@@ -123,6 +124,12 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
     // what the handbook said before, and other ways to say it wrong
     for (const x of ['**Retry posting** on the ticket sends only what was refused.', 'Send to: the ticket, where the line **Posted** opens to every write.', 'On one that is ready to post, open **Posted**.', 'It is posted: look for **Already done**.', 'The ticket is ready to post again: **Retry posting**.', 'When it is paused, press **Continue where it stopped**.']) assert.equal(misplaced(x).length, 1, `the check would accept: ${x}`);
   });
+  await check('a ticket that was posted before keeps every way to go on, whatever its later run came to', () => {
+    // each of the two pages by itself: joined, one hides what the other lacks
+    const buttons = (html) => [...new Set([...html.matchAll(/data-s="([\w-]+)"/g)].map((m) => m[1]))]; const has = (html, label) => new RegExp(`[>"]\\s*${esc(label)}\\s*[<"]`).test(html);
+    for (const [s, x] of Object.entries(drawn)) assert.deepEqual(buttons(x.never).filter((b) => !buttons(x.posted).includes(b)), [], `${s}: lost because the ticket was posted before`);
+    for (const s of ['failed', 'interrupted', 'stopped']) { for (const label of ['Continue where it stopped', 'Start over', 'Posted']) assert(has(drawn[s].posted, label), `${s}, posted before: no ${label}`); assert.equal(drawn[s].posted.match(/id="pin"/g).length, 1); assert(!has(drawn[s].never, 'Posted')); }
+  });
   await check('the numbers it gives are the app\'s', () => {
     assert(/still stops at \$100/.test(all) && /API_KEY_CAP_USD = 100;/.test(code)); assert(/`\.testlab\/runs\/<run>\/verdict\.json`/.test(all) && /runDir = \(project, runId\) => path\.join\(project\.repo, '\.testlab', 'runs', runId\)/.test(code) && /path\.join\(outDir, 'verdict\.json'\)/.test(code), 'a run\'s verdict is somewhere else');
   });
@@ -134,6 +141,7 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
     // made of parts, or not the app's: a path, a command, a tool of Claude Code
     const others = ['.testlab/coordination', '.testlab/runs/<run>/verdict.json', '<run>', 'date -u', 'claude', 'run-requests/SHOP-101-1.json', 'run-requests/SHOP-101-1.result.json', 'proposals/SHOP-101-total-wrong.json', 'proposals/SHOP-101-total-wrong.result.json', 'message', 'ok', 'started', 'queued', 'introduced'];
     assert(/^\s*undetermined: \(key/m.test(pipeline)); others.push('undetermined');
+    { const jira = read(APP, 'src', 'product', 'jira.js'); for (const k of ['signin', 'site', 'unreachable']) { assert(new RegExp(`'${k}'`).test(jira), `no Jira error of kind ${k}`); others.push(k); } }
     const words = [...new Set([...all.replace(/```[\s\S]*?```/g, '').matchAll(/`([^`\n]+)`/g)].map((m) => m[1]))]; assert(words.length > 50); assert.deepEqual(words.filter((w) => !others.includes(w) && !ok(w)), []);
     for (const w of ['checkedAt', 'run-request.json', 'discard', 'cancel']) assert(!ok(w), `the check would accept ${w}`);
   });

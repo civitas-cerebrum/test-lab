@@ -69,6 +69,8 @@ contextBridge.exposeInMainWorld('lab', {
     projectRemove: (...a) => ipcRenderer.invoke('studio-project-remove', ...a),
     setActive: (...a) => ipcRenderer.invoke('studio-set-active', ...a),
     status: (...a) => ipcRenderer.invoke('studio-status', ...a),
+    needsOk: (...a) => ipcRenderer.invoke('studio-needs-ok', ...a),
+    allowRuns: (...a) => ipcRenderer.invoke('studio-allow-runs', ...a),
     poll: (...a) => ipcRenderer.invoke('studio-poll', ...a),
     on: (...a) => ipcRenderer.invoke('studio-on', ...a),
     run: (...a) => ipcRenderer.invoke('studio-run', ...a),

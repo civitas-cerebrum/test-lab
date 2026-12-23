@@ -158,5 +158,14 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.deepEqual([...read('renderer/setup-fields.js').match(/const POLL_EVERY = \[(.*)\];/)[1].matchAll(/\[(\d+),/g)].map((m) => Number(m[1])), [5, 10, 30, 60]); for (const t of [readme, site]) assert(/every 5, 10 or 30 minutes or every hour/.test(t) && !/2 to 120/.test(t), 'how often Jira is checked');
     assert(!/coordination\/[^\n]{0,40}in Test Lab's data folder[^\n]{0,20}(and|,)/.test(readme.replace(/Files from the old place[^\n]*/, '')) && !/coordinator ready/.test(readme)); console.log('u10 the README and the website name the states, lanes and intervals the app shows');
   }
+  // u11 texts send people only where something is, and the website promises only what the app does today
+  {
+    const root = path.join(__dirname, '..'); const read = (f) => fs.readFileSync(path.join(root, f), 'utf8'); const list = (d) => fs.readdirSync(path.join(root, d)).filter((f) => f.endsWith('.js')).map((f) => `${d}/${f}`);
+    const code = [...list('renderer'), ...list('src'), ...list('src/product')].map(read).join('\n'); const site = read('site/index.html'); const readme = read('README.md');
+    for (const x of [/API key in the project setup/, /project's setup \(Before merge\)/, /"Jira checked"/, /until the loop runs again/]) assert.doesNotMatch(code, x);
+    const chips = site.match(/<div class="chips reveal"[\s\S]*?<\/div>/)[0]; assert.doesNotMatch(chips, /custom properties|pre-merge|message the agent/i, 'the short list promises what the setup cannot add');
+    for (const [name, t] of [['site', site], ['README', readme]]) assert.doesNotMatch(t, /results (were|are) posted/, `the ${name}: the coordinator is told only of what Test Lab posts by itself`);
+    console.log('u11 texts lead to screens that exist; the website\'s short list holds what the app does today');
+  }
   jira.close(); console.log('all usability checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

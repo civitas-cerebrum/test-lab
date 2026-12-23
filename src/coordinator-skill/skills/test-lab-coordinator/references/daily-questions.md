@@ -27,9 +27,9 @@ Fields named like `state` are in `sessions.json`. "Send to" names the screen tha
 2. The ticket is `removed`: the owner took it out, and a Jira check does not bring it back. On the ticket: **Run test**, or **Add to queue**.
 3. `autoPickup` is false: a queued ticket stays queued until somebody starts it.
 4. Another ticket of the project is `running` or `needs-you`. One runs at a time per project; one that needs an answer holds up the rest.
-5. The ticket's `error` says it is held. If you hold it in `held-by-coordinator.json` and are done, take it out.
+5. The ticket's `error` says why it waits. "Waits for your OK": Claude Code was not told that runs may work in that folder. The owner presses "let runs use the folder…" and **Allow**. Or it is held: if you hold it in `held-by-coordinator.json` and are done, take it out.
 6. It is queued behind others, see "Which one is next?".
-7. `jiraError` has a text: Jira did not answer the last check. No text, but `checkedJiraAt` is hours old with auto pick-up on: most likely the Jira token is missing.
+7. `jiraError` has a text: Jira could not be read, see [troubleshooting](troubleshooting.md).
 8. It was tested before. It comes back by itself only after it left the pickup status and returned, with a Jira check in between. A posted ticket must also come back in another status than the one it had after posting, so a project that leaves tested tickets where they are never gets them back by itself. **Run again** on the ticket tests it.
 9. It is not in the list. You cannot see the filter. Possible: another status or issue type, a status Test Lab never touches, no Jira check since it moved, or more than 50 matches. Send to: Settings → **Jira** → **test the query**. A click on "Jira …" in the header checks now.
 
@@ -108,7 +108,7 @@ Test Lab itself is free. Runs, and you, use the owner's Claude plan or API key.
 
 **"What will it cost?"** Do not give a price for a ticket that has not run. Name what similar tickets cost.
 
-**"It stopped because of the limit."** The state is `paused` and `error` names the amount. The owner presses **Resume** for the same amount again, or first raises **Spending limit per ticket** under Settings → **Project**.
+**"It stopped because of the limit."** The state is `paused`, the ticket says "Reached its limit", and `error` names the amount. The owner presses **Resume** for the same amount again, or first raises **Spending limit per ticket** under Settings → **Project**.
 
 **"How do I spend less?"** A lower limit, a cheaper **Model**, a narrower **Pickup query**, auto pick-up off, or stopping you.
 
@@ -117,5 +117,5 @@ Test Lab itself is free. Runs, and you, use the owner's Claude plan or API key.
 - Which tickets are tested: Settings → **Jira** → **Pickup query**, then **test the query** and **save the query**. You can write the query, they paste it. It must name the project, or Test Lab can test and write to tickets of other teams.
 - **Saved filters** are only views. Their tickets are not picked up.
 - **Create bug tickets**, in a project that reports bugs in the comment: a run's own bugs stay in the comment. It then covers only confirmed bugs that you propose.
-- Removing a project: there is no button. Switch its auto pick-up off.
+- Removing a project: Settings → **Project** → **remove from Test Lab…**. It asks first and lists what goes, drafts not posted among it, and what stays. Not while one of its tickets runs or is being posted, or a session of it is open.
 - Which notifications appear: Settings → **Notifications**.

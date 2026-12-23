@@ -49,6 +49,17 @@ function standIn(script) {
 }
 // On macOS the app is a Dock app until its own code runs. Test runs start from a copy-on-write clone of the Electron
 // bundle marked LSUIElement, so it is never a Dock or ⌘Tab app, not even while it launches. TEST_LAB_SHOW_WINDOW=1 skips this.
+
+// A launch that hangs, in words: the last things its quit did, and which of its programs still live (only those under it).
+function stillThere(pid, trace) {
+  let steps = []; try { steps = fs.readFileSync(trace, 'utf8').trim().split('\n').slice(-30); } catch { /* it did not get as far as quitting, or keeps no trace */ }
+  const win32 = process.platform === 'win32'; const { spawnSync } = require('node:child_process');
+  const r = win32 ? spawnSync('powershell.exe', ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name) $($_.CommandLine)" }'], { encoding: 'utf8', timeout: 30000 }) : spawnSync('ps', ['-axo', 'pid=,ppid=,command='], { encoding: 'utf8', timeout: 30000 });
+  const all = String(r.stdout ?? '').split(/\r?\n/).map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter(Boolean).map((m) => ({ pid: Number(m[1]), of: Number(m[2]), what: m[3].slice(0, 160) }));
+  const mine = new Set([pid]); for (let n = 0; n !== mine.size;) { n = mine.size; for (const p of all) if (mine.has(p.of)) mine.add(p.pid); }
+  const live = all.filter((p) => mine.has(p.pid));
+  return [...steps.map((x) => `[h] quit: ${x}`), ...(live.length ? live.map((p) => `[h] still alive: ${p.pid} (started by ${p.of}) ${p.what}`) : [`[h] still alive: could not be read (${r.error?.message ?? 'none found'})`])].join('\n') + '\n';
+}
 function electronBin() {
   const bin = require('electron');
   if (process.platform !== 'darwin' || process.env.TEST_LAB_SHOW_WINDOW === '1') return bin;
@@ -99,6 +110,8 @@ function electronBin() {
     // a newcomer's whole path, with the stand-in claude and no coordinator kept running (that has its own steps)
     'pictures-setup': coEnv('pictures-setup', { TEST_LAB_SESSIONS_HOME: coHome('pictures-setup'), TEST_LAB_USERDATA: coData('pictures-setup', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
     usability: coEnv('usability', { TEST_LAB_SESSIONS_HOME: coHome('usability'), TEST_LAB_USERDATA: coData('usability', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
+    // a new project whose folder Claude Code was not told about, and a coordinator that works in the same folder
+    onboarding: coEnv('onboarding', { TEST_LAB_CLAUDE_CONFIG: trustFile('onboarding', [path.join(T, 'elsewhere')]), TEST_LAB_WORKSPACE: (() => { const w = path.join(T, 'onboarding', 'web-shop'); fs.mkdirSync(path.join(w, '.git'), { recursive: true }); fs.writeFileSync(path.join(w, 'package.json'), '{"name":"web-shop"}'); return w; })(), TEST_LAB_AUTO_COORDINATOR: '1', TEST_LAB_SESSIONS_HOME: coHome('onboarding'), TEST_LAB_USERDATA: coData('onboarding', { 'coordinator-settings.json': { keepRunning: true } }) }),
     clicks: coEnv('clicks', { TEST_LAB_SESSIONS_HOME: coHome('clicks'), TEST_LAB_USERDATA: coData('clicks', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
     coordinator: coEnv('start', { TEST_LAB_SESSIONS_HOME: coHome('start') }),
     'coordinator-continue': coEnv('continue', { TEST_LAB_SESSIONS_HOME: coHome('continue', 'c0c0c0c0'), TEST_LAB_USERDATA: coData('continue', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop', owned: true } }) }),
@@ -124,7 +137,7 @@ function electronBin() {
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if ((only.includes('coordinator') || only.includes('coordinator-project') || only.includes('coordinator-attached')) && !only.includes('studio')) only.unshift('studio');
   if (['search', 'jql', 'settings', 'console', 'posted', 'permissions', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
-  const STEPS = ['studio', 'search', 'jql', 'setup', 'usability', 'clicks', 'settings', 'permissions', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
+  const STEPS = ['studio', 'search', 'jql', 'setup', 'usability', 'onboarding', 'clicks', 'settings', 'permissions', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
   // a misspelt step would run nothing and still say that all checks passed
   { const unknown = only.filter((x) => !STEPS.includes(x)); if (unknown.length) { console.error(`Unknown step: ${unknown.join(', ')}. Steps: ${STEPS.join(', ')}`); process.exit(2); } }
   // --use-mock-keychain: a test launch never asks the real macOS keychain (a fresh install's bundle has no access to it,
@@ -178,7 +191,7 @@ function electronBin() {
       for (const pid of fs.readdirSync(path.join(to, 'projects'))) { const f = path.join(to, 'projects', pid, 'state.json'); try { fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), on: true })); } catch { /* no state */ } } }
     // these build a project of their own and expect the tickets as they are at first: a step before them may have posted
     // SHOP-101 and moved it out of the pickup, so each gets a Jira of its own
-    const own = ['setup', 'usability', 'clicks', 'pictures-setup'].includes(step) ? await require('./jira-stub.js')() : null;
+    const own = ['setup', 'usability', 'onboarding', 'clicks', 'pictures-setup'].includes(step) ? await require('./jira-stub.js')() : null;
     const launch = (more = {}) => new Promise((resolve) => {
       const env = { ...process.env, T, TEST_LAB_CONFIG: path.join(T, 'no-config', 'config.json'), TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: (own ?? jira).url, TEST_LAB_HARNESS: path.join(__dirname, 'window', `${harness}.js`), TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: tuiBin, TEST_LAB_SESSIONS_HOME: emptyHome,
         // every launch runs against the stand-in claude, never the real one: a ticket's run is a session of the stand-in,
@@ -189,14 +202,15 @@ function electronBin() {
       const child = require('node:child_process').spawn(electron, ['--use-mock-keychain', `--user-data-dir=${env.TEST_LAB_USERDATA}`, root], { env });
       let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
       // a step that hangs is ended and fails with what it said so far, instead of holding the computer it runs on
-      const mins = Number(process.env.TEST_LAB_STEP_MINUTES) || 12; const dog = setTimeout(() => { out += `\n[h] FAILED ${step} did not end within ${mins} minutes; its last lines are above\n`; child.kill('SIGKILL'); setTimeout(() => resolve(out), 5000); }, mins * 60_000);
+      const mins = Number(process.env.TEST_LAB_STEP_MINUTES) || 12; const which = env.TEST_LAB_QUIT_N ? ` (quit ${env.TEST_LAB_QUIT_N})` : '';
+      const dog = setTimeout(() => { out += `\n[h] FAILED ${step}${which} did not end within ${mins} minutes; its last lines are above\n${stillThere(child.pid, env.TEST_LAB_QUIT_TRACE)}`; child.kill('SIGKILL'); setTimeout(() => resolve(out), 5000); }, mins * 60_000);
       // an app that does not end cleanly (an abort while quitting, a crash) fails its step, whatever its checks said
       child.on('exit', (code, signal) => clearTimeout(dog) ?? resolve(code === 0 ? out : `${out}\n[h] FAILED the app ended with ${signal ?? `code ${code}`}, not cleanly\n`));
     });
     // sessions-quit: the same quit several times at once (the machine under load is when a terminal's last output
     // used to arrive after the window was gone), each launch with its own data and sessions folder
     const r = step === 'sessions-quit'
-      ? (await Promise.all([1, 2, 3, 4].map((i) => { const to = path.join(T, `userdata-quit-${i}`); fs.cpSync(extra[step].TEST_LAB_USERDATA, to, { recursive: true }); return launch({ TEST_LAB_USERDATA: to, TEST_LAB_SESSIONS_HOME: coHome(`quit-${i}`), TEST_LAB_CLAUDE_LOG: path.join(T, `claude-quit-${i}.log`), TEST_LAB_QUIT_N: String(i) }); }))).join('\n')
+      ? (await Promise.all([1, 2, 3, 4].map((i) => { const to = path.join(T, `userdata-quit-${i}`); fs.cpSync(extra[step].TEST_LAB_USERDATA, to, { recursive: true }); return launch({ TEST_LAB_USERDATA: to, TEST_LAB_SESSIONS_HOME: coHome(`quit-${i}`), TEST_LAB_CLAUDE_LOG: path.join(T, `claude-quit-${i}.log`), TEST_LAB_QUIT_N: String(i), TEST_LAB_QUIT_TRACE: path.join(T, `quit-${i}.txt`) }); }))).join('\n')
       : await launch();
     own?.close();
     const lines = r.split('\n').filter((l) => l.startsWith('[h]'));

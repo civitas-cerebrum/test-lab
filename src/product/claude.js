@@ -59,4 +59,7 @@ async function claudeStatus(override, ms) {
   };
 }
 
-module.exports = { widenPath, findClaude, claudeStatus };
+// Whether a program answers as Claude Code: its version, or null when it is not there or does not start.
+const versionOf = async (bin, ms) => (bin && fs.existsSync(bin) ? (await run(bin, ['--version'], ms)).out.match(/\d+\.\d+\.\d+/)?.[0] ?? null : null);
+
+module.exports = { versionOf, widenPath, findClaude, claudeStatus };

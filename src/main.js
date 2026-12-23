@@ -513,7 +513,7 @@ let sessionsSoon = null;
 const writeSessionsSoon = () => { clearTimeout(sessionsSoon); sessionsSoon = setTimeout(() => writeSessions(), 200); }; // on every change of a run or a project, not only on the slow tick
 function writeSessions(w = coordWorkspace()) {
   const dir = product ? loopFiles(w) : null; if (!dir) return;
-  try { coord.writeSessions(path.join(dir, 'sessions.json'), (product.projects.all().projects ?? []).map((p) => ({ id: p.id, name: p.name, permissions: permissionText(p), status: product.pipeline.status(p.id), sessions: product.pipeline.sessions(p.id) })), { mask: (p, v) => product.pipeline.mask(p.id, v) }); } catch { /* next tick */ }
+  try { coord.writeSessions(path.join(dir, 'sessions.json'), (product.projects.all().projects ?? []).map((p) => ({ id: p.id, name: p.name, permissions: permissionText(p), status: product.statusOf(p.id), sessions: product.pipeline.sessions(p.id) })), { mask: (p, v) => product.pipeline.mask(p.id, v) }); } catch { /* next tick */ }
 }
 // Written at once (the notification itself may wait a minute to see whether the owner answers first), once per event.
 const toldCoordinator = new Set();
@@ -684,7 +684,7 @@ app.whenReady().then(() => {
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
-  product = setupProduct({ app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => { tellCoordinator(ev); notifier.event(ev); }, heldElsewhere, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, send: (ch, payload) => { if (ch === 'studio-changed') writeSessionsSoon(); if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { writeSessionsSoon(); writePermissions(); refresh(true); } });
+  product = setupProduct({ app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => { tellCoordinator(ev); notifier.event(ev); }, heldElsewhere, onTrusted: () => { if (startProblem?.kind === 'trust' && coord.trusted(claudeConfig(), startProblem.folder)) { startProblem = null; ensureNow().catch(() => {}); } }, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, send: (ch, payload) => { if (ch === 'studio-changed') writeSessionsSoon(); if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { writeSessionsSoon(); writePermissions(); refresh(true); } });
   protocol.handle('lab', handle);
   jira = createJira({
     cacheFile: path.join(app.getPath('userData'), 'jira-titles.json'),
@@ -806,6 +806,7 @@ app.whenReady().then(() => {
       prefs.set({ trustAllowed: { at: new Date().toISOString(), folder: r.folder, backup: r.backup } });
     }
     startProblem = null; ensureFailedAt = 0; continueFailed = null;
+    product?.pipeline.trustGiven(); // the same folder may be the one runs waited for
     await ensureNow();
     return { ok: true };
   });
@@ -896,6 +897,7 @@ function mayQuit(unsaved = []) {
 // report arrived while the app was already being taken down, the app died with an abort instead of quitting, which
 // showed with several terminals open on a busy machine. The quit question is asked once, before any of this.
 let quitAsked = null; // null · 'asking' · 'yes'
+const quitSays = (what) => { if (HARNESS) global.testLabQuitSays?.(what); }; // each step of a quit, for the window checks: a quit that hangs is then known by its last one
 let leavingApp = null; // null: not quitting · 'closing': terminals are ending · 'go': nothing left to wait for
 app.on('before-quit', (e) => {
   if (leavingApp === 'go') return;
@@ -909,12 +911,14 @@ app.on('before-quit', (e) => {
   }
   const open = [term, ...sessionTerms.values(), ...leaving].filter(Boolean);
   const ended = open.map((t) => new Promise((done) => { try { t.pty.onExit(() => done()); } catch { done(); } }));
+  quitSays(`closing ${open.length} terminal(s), pid ${open.map((t) => t.pty.pid).join(', ')}`);
+  open.forEach((t, i) => ended[i].then(() => quitSays(`terminal ${t.pty.pid} ended`)));
   noteCutPastes();
-  closeConsole(); for (const k of [...sessionTerms.keys()]) closeSession(k); for (const t of [...leaving]) { leaving.delete(t); dropPty(t); }
-  product?.close();
+  closeConsole(); quitSays('the coordinator console is closed'); for (const k of [...sessionTerms.keys()]) closeSession(k); for (const t of [...leaving]) { leaving.delete(t); dropPty(t); }
+  quitSays('the session terminals are closed'); product?.close(); quitSays('the runs are let go');
   if (!open.length) { leavingApp = 'go'; return; }
   e.preventDefault(); leavingApp = 'closing';
   const hard = setTimeout(() => { for (const t of open) { try { t.pty.kill('SIGKILL'); } catch { /* gone, or Windows */ } } }, 1000);
-  Promise.race([Promise.all(ended), new Promise((r) => setTimeout(r, 2000))]).then(() => { clearTimeout(hard); setTimeout(() => { leavingApp = 'go'; app.quit(); }, 50); });
+  Promise.race([Promise.all(ended), new Promise((r) => setTimeout(r, 2000))]).then(() => { clearTimeout(hard); setTimeout(() => { leavingApp = 'go'; quitSays('leaving'); app.quit(); }, 50); });
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

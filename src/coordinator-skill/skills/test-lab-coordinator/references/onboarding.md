@@ -10,7 +10,7 @@ Look at `sessions.json` before each step, and give only the next step.
 
 1. **Choose one ticket.** Take a queued one that is small and well described. They open it under **Projects** and press **Run test**, or you ask for the run when they want that. If the list is empty, see "Why isn't it picking up my ticket?" in the daily questions.
 2. **Say what to expect.** They can do something else: Test Lab shows a notification when the run needs them and when the draft is ready. The computer stays awake and Test Lab open. When the run asks something, the ticket says "needs you": they press **Open its session** and answer in that terminal. **Ctrl+]** goes back. It often asks where to test: the address of the environment that has the change. Do not bring up a pull request's own build unless they do.
-3. **It did not start?** When `error` says that Claude Code does not trust the folder: runs need that OK too, not only you. They open a terminal in that folder, run `claude` once, accept its question, and press **Start over** on the ticket.
+3. **It says "Waits for your OK"?** Claude Code works only in folders the owner trusts, and runs need that OK too, not only you. Nothing failed. They press "let runs use the folder…" on the ticket or in the header, then **Allow**. With auto pick-up off they then press **Run test**.
 4. **Read the draft.** The ticket is "ready to post". They read the comment, look at the **Evidence** and **Bugs** tabs, and change what is not right ("Can I change it first?" in the daily questions).
 5. **Post it or not.** The main button names what it sends, for example "Post comment + 1 file". A question then lists every write once more. **Don't post** sends nothing and keeps the draft.
 
@@ -43,8 +43,8 @@ In the project list in the header, choose **+ New project…**. The setup has th
 2. **Pick status & project folder**: under **Test tickets in**, click the status where tickets wait for a tester. **Project folder** is the repository with the application or its tests. Leave the permission switches off for now.
 3. **Review**: look at **Spending limit per ticket**, **After it passes, move to**, **After it fails, move to**, **Report a bug** and **Never touch tickets in**. Then **create project**. A status to move to must not be one that tickets are picked up in, or a tested ticket goes straight back into the queue.
 
-A folder that is its own git checkout needs its own trust, also when your folder is already trusted.
+A folder that is its own git checkout needs an OK of its own, also when yours has one: see step 3 above.
 
 ## A new Jira sign-in
 
-Settings → **Jira**: paste the token in the box **new API token** and press **sign in again**. Never here.
+Settings → **Jira**: paste the token in the token box and press **sign in again**. Never here.

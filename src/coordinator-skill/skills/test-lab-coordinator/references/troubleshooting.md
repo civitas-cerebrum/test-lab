@@ -4,11 +4,12 @@ Read the ticket's `error` first: it usually has the reason, and often the fix. W
 
 | What they see | Likely cause | What to do |
 |---|---|---|
-| Every ticket "didn't finish" within seconds, and `error` says Claude Code does not trust the folder | The folder is not trusted. Runs need this as much as you do | Switch auto pick-up off first, or the whole queue fails the same way. Open a terminal in that folder, run `claude` once, accept its question. Then **Start over** on one ticket, and on the others when it works |
+| "Waits for your OK", `foldersNeedOk` is not empty | Claude Code was not told that runs may work in that folder. The tickets stay queued; nothing failed | They press "let runs use the folder…", then **Allow**. It records the OK for that folder only. A code folder a run only reads can be left out: **Run without that folder**. The home folder itself can never be used |
 | "didn't finish", other text | The session ended early, was stopped, or Claude Code is signed out or at its plan's limit | **Continue where it stopped**, else **Start over**. The **Activity** tab shows how far it came |
 | "needs you", but no question to be seen | Its turn ended without a result | **Open its session** and tell it to finish and write its verdict |
-| `jiraError` has a text, or the header says **Jira not reachable** | Network, VPN, an expired token, or Jira is down | Check the network. Else Settings → **Jira** → **new API token**, **sign in again** |
-| The ticket list never changes, and there is no error | The Jira token may be missing. That is *not* shown in `jiraError` or the header | Click "Jira …" in the header: it then says so. **sign in again** fixes it |
+| `jiraErrorKind` is `signin` | No token is saved, or Jira refused it: expired, withdrawn, or of another e-mail. `jiraError` says which | Settings → **Jira**: the token box, then **sign in again** |
+| `jiraErrorKind` is `site` | There is no Jira at the project's address | **Edit this project's setup…**: check **Site** |
+| `jiraErrorKind` is `unreachable`, the header says **Jira not reachable** | Network, VPN, or Jira is down. Not the sign-in | Check the network. With auto pick-up on, Test Lab tries again every minute |
 | "The draft changed after you read it." | It was edited in between | Read it again and post again |
 | Not posted, because the ticket moved | Somebody moved it to a status Test Lab never touches | Move it back in Jira, or change **Never touch tickets in** |
 | Jira offers no such move, or wants a field | The team's own workflow in Jira | Put it right there. Then, on a ticket that is posted: **Retry posting**. On one that is ready to post: the main button again. Or choose another status under Settings → **Project** for later runs |
@@ -24,7 +25,7 @@ Say so, and name the screen:
 - the statuses that are never touched: Settings → **Project**
 - the spending limit, the model, supervision, environments and test accounts: Settings → **Project**
 - a draft as the owner changed it, its files, its earlier versions, and the build: the ticket
-- whether Jira works at all: `jiraError` is empty also when the token is missing or no check was made. `checkedJiraAt` is the last check that Jira answered
+- whether Jira works right now: `checkedJiraAt` is the last check that Jira answered. With auto pick-up off nothing checks by itself
 
 ## Before you advise something with consequences
 

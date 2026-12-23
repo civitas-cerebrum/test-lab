@@ -363,10 +363,11 @@ const writeIfChanged = (file, text) => { try { if (fs.readFileSync(file, 'utf8')
 // projects: [{ name, permissions (in words), status (pipeline.status), sessions (pipeline.sessions) }]. No secrets, no session ids:
 // the coordinator reads states, it does not reach into a session. writtenAt: written anew at every look (20 s), changed or
 // not, so an old time says that Test Lab is closed. waitsBecause: why a draft is not sent by itself. jiraError: the last
-// Jira check failed with this. estimatedCostUsd: the ticket's latest run in all, over the times it was continued.
+// Jira check failed with this; jiraErrorKind: signin, site or unreachable, where that is known. foldersNeedOk: the folders
+// Claude Code was not told runs may work in: a queued ticket that needs one waits, and its error says so. estimatedCostUsd: the ticket's latest run in all, over the times it was continued.
 function sessionsBody(projects, { lastEvent = 0, at = new Date().toISOString() } = {}) {
   return { note: 'Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.', writtenAt: at, lastEvent, projects: projects.map(({ name, permissions, status, sessions = [] }) => ({
-    project: name, autoPickup: !!status.on, withoutApproval: permissions ?? null, checkedJiraAt: status.lastPoll ?? null, jiraError: status.lastError ?? null,
+    project: name, autoPickup: !!status.on, withoutApproval: permissions ?? null, checkedJiraAt: status.lastPoll ?? null, jiraError: status.lastError ?? null, jiraErrorKind: status.lastError ? status.lastErrorKind ?? null : null, foldersNeedOk: status.trust?.dirs ?? [],
     tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null, waitsBecause: t.waits ?? [],
       session: s ? { state: s.state, needs: s.waiting ?? null, startedAt: s.startedAt, estimatedCostUsd: s.total ?? null } : null }; }),
   })) };
@@ -427,7 +428,7 @@ async function takeRunRequests(dir, run, max = 20, mask = (x) => x) {
 function allowTrust({ configFile, folder, backupDir, now = new Date(), beforeWrite = () => {} }) {
   try { fs.realpathSync(folder); } catch { return { ok: false, error: `The folder ${folder} does not exist.` }; }
   const real = trustRecord(folder); // a checkout's trust is kept at its root
-  if (real === realOf(os.homedir())) return { ok: false, error: 'Claude Code never keeps trust for the home folder; the coordinator needs a project folder.' };
+  if (real === realOf(os.homedir())) return { ok: false, error: 'Claude Code never keeps trust for the home folder. Choose a project folder inside it.' };
   let backup = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let raw = null; try { raw = fs.readFileSync(configFile, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') return { ok: false, error: `Claude Code's settings (${configFile}) could not be read: ${err.message}` }; }
