@@ -19,7 +19,7 @@ function itemsOf(d, { key, type, from }) {
     ...(d.text != null ? [{ id: 'comment', kind: 'jira-comment', name: 'the comment', type, text: d.text, file: 'comment.md' }] : []),
     ...(d.defects ?? []).map((x, i) => ({ id: `defect:${i}`, kind: 'jira-issue', name: `the bug "${x.summary}"`, type: x.type ?? '', text: issueText(x), file: `bug-${i + 1}.md` })),
     ...files.map(({ a, on }, i) => ({ id: `file:${i}`, kind: 'attachment', name: `the file ${a.name}`, type, path: a.path, on })),
-    ...(d.pr ? [{ id: 'pr', kind: 'pr-body', name: d.pr.url ? 'the pull request comment' : 'the pull request text', type, text: d.pr.text, file: 'pull-request.md' }] : []),
+    ...(d.pr ? [{ id: 'pr', kind: 'pr-body', name: d.pr.url ? 'the pull request comment' : 'the pull request text', type, text: d.pr.title == null ? d.pr.text : issueText({ summary: d.pr.title, body: d.pr.text }), file: 'pull-request.md' }] : []),
     ...(d.move ? [{ id: 'move', kind: 'transition', name: `the move to "${d.move}"`, type, from: from ?? '', to: d.move }] : []),
   ].map((x) => ({ key, ...x }));
 }
@@ -99,6 +99,9 @@ async function checkDraft({ cmd, draft, key, type = '', from = '', run = '', fol
               const o = d.defects[Number(x.id.split(':')[1])]; const [first, ...rest] = text.split('\n'); const body = rest.join('\n').trim(); const summary = first.trim();
               if (!body || summary.length > TEXT_MAX.summary || body.length > TEXT_MAX.body) return stop(x, `the bug it wrote needs a first line of at most ${TEXT_MAX.summary} characters, an empty line and a text of at most ${TEXT_MAX.body.toLocaleString('en')}`);
               o.before ??= { summary: o.summary, body: o.body }; o.summary = summary; o.body = body;
+            } else if (x.kind === 'pr-body' && d.pr.title != null) { // a new pull request: its first line is the title, as for a bug
+              const [first, ...rest] = text.split('\n'); const body = rest.join('\n').trim(); if (!body) return stop(x, 'the pull request it wrote needs a first line as its title, an empty line and a text');
+              gate.changed.pr ??= { before: d.pr.text }; d.pr.title = first.trim(); d.pr.text = body;
             } else {
               const max = x.kind === 'pr-body' ? TEXT_MAX.pr : TEXT_MAX.comment; if (text.length > max) return stop(x, `the text it wrote has ${text.length.toLocaleString('en')} characters; the limit is ${max.toLocaleString('en')}`);
               if (x.kind === 'pr-body') { gate.changed.pr ??= { before: d.pr.text }; d.pr.text = text; } else { gate.changed.text ??= { before: d.text }; d.text = text; }

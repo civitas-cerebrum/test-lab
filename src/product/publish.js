@@ -64,6 +64,10 @@ function createPublisher({ bins = { git: ['git'], gh: ['gh'] }, timeoutSec = 120
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-push-'));
     try {
       const own = path.join(tmp, 'repo'); const made = await start(bins.git, ['init', '--quiet', '--bare', '--template=', own], tmp, mask); if (!made.ran || made.code !== 0) return no(`git could not be used (${words(made)})`);
+      // the person's own settings may rewrite an address (insteadOf), and git does it again for the one it is given here:
+      // it must stay the address that was compared with the list
+      const set = await start(bins.git, ['config', 'remote.testlab.url', all[0]], own, mask); const again = await start(bins.git, ['remote', 'get-url', '--push', '--all', 'testlab'], own, mask); const from = await start(bins.git, ['remote', 'get-url', '--all', 'testlab'], own, mask);
+      if ([set, again, from].some((x) => !x.ran || x.code !== 0) || again.stdout.trim() !== all[0] || from.stdout.trim() !== all[0]) return no(`your git settings send ${entry.repo} to another address (insteadOf), so nothing is pushed`);
       fs.mkdirSync(path.join(tmp, 'no-hooks')); const quiet = ['-c', `core.hooksPath=${path.join(tmp, 'no-hooks')}`, '-c', 'push.followTags=false'];
       const head = await start(bins.git, [...quiet, 'ls-remote', '--symref', all[0], 'HEAD'], own, mask); const main = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(head.stdout)?.[1];
       if (!head.ran || head.code !== 0 || !main) return no(`the main branch of ${entry.repo} could not be read, so nothing is pushed (${words(head)})`);
@@ -78,13 +82,14 @@ function createPublisher({ bins = { git: ['git'], gh: ['gh'] }, timeoutSec = 120
   async function pr(r, { allow, folder, mask, gate, check = () => null, stopped = () => false }) {
     const repo = repoOf(r.repo); if (!repo || !allow.pr.some((x) => repoOf(x.repo) === repo)) return no(`the team does not let runs open pull requests in ${r.repo.slice(0, 100)}`);
     const bad = branchProblem(r.head) ?? branchProblem(r.base); if (bad) return no(bad); if (r.head.toLowerCase() === r.base.toLowerCase()) return no('head and base are the same branch');
-    const title = mask(r.title.trim()); if (/[\0-\x1f]/.test(title) || title.length > 255) return no('the title must be one line of at most 255 characters');
+    const badTitle = (t) => (!t || /[\0-\x1f]/.test(t) || t.length > 255 ? 'the title must be one line of at most 255 characters' : null);
+    let title = mask(r.title.trim()); { const why = badTitle(title); if (why) return no(why); }
     const f = real(path.resolve(folder, r.bodyFile)); const root = real(folder); if (!f || !root || !inside(f, root)) return no("bodyFile must be a file in the run's own folder");
     const st = fs.statSync(f); if (!st.isFile() || st.size > BODY_MAX * 4) return no('bodyFile is not a text file of a sane size');
     let body = mask(fs.readFileSync(f, 'utf8')).trim(); if (!body || body.length > BODY_MAX || body.includes('\0')) return no(`the text of a pull request has 1 to ${BODY_MAX.toLocaleString('en')} characters`);
     // looked through for secrets and local paths before the team's check and, when that changed it, once more
     const why = check(`${title}\n${body}`); if (why) return no(why);
-    if (gate) { const g = await gate(body); if (!g.ok) return no(g.reason); const again = g.text !== body ? check(`${title}\n${g.text}`) : null; if (again) return no(`as the team's check wrote it: ${again}`); body = g.text; }
+    if (gate) { const g = await gate(title, body); if (!g.ok) return no(g.reason); const again = g.text !== body || g.title !== title ? badTitle(g.title) ?? check(`${g.title}\n${g.text}`) : null; if (again) return no(`as the team's check wrote it: ${again}`); body = g.text; title = g.title; }
     { const why = stopped(); if (why) return no(why === true ? 'the run was stopped' : why); }
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-pr-'));
     try {
