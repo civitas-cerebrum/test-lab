@@ -33,6 +33,7 @@ Three words mean several things. When it is not clear which one is meant, ask:
 |---|---|
 | to get started, a first ticket, another project, logins or a new Jira sign-in | [onboarding](references/onboarding.md) |
 | status, why something waits, posting, results, cost, stopping | [daily questions](references/daily-questions.md) |
+| to know why a ticket waits or was refused although nothing else explains it, or the project has `rules` in `sessions.json` | [the team's rules](references/team-rules.md) |
 | help because something fails or looks wrong | [troubleshooting](references/troubleshooting.md) |
 | a run or a bug from you, or to know what you can do | [what you can and cannot do](references/abilities.md), with the file formats |
 

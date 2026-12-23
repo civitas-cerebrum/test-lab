@@ -473,7 +473,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     try { settle(slot); if (slot.finish) slot.finish(); else close(slot, slot.ending); } catch (err) { if (live.get(slot.pid) !== slot) throw err; slot.done = false; if (!slot.endFailed) { slot.endFailed = true; console.error(`${slot.key}: the end of its run could not be saved yet (${err.code ?? err.message}); trying again`); try { onChange(slot.pid); } catch { /* the next look says it */ } } }
   }
   // such a run is over, though its ticket still reads "running": said on the ticket, to the coordinator and to who asks for a run
-  const TRIED = 'could not be saved yet: the disk may be full, or another program holds the file. Test Lab tries again by itself.'; const UNSAVED = `The run has ended, but its result ${TRIED}`; const unsavedSaid = (slot) => slot.unsavedSays ?? UNSAVED;
+  const TRIED = ': the disk may be full, or another program holds the file. Test Lab tries again by itself.'; const UNSAVED = `The run has ended, but its result could not be saved yet${TRIED}`; const unsavedSaid = (slot) => slot.unsavedSays ?? UNSAVED;
   const unsaved = (slot) => !!slot?.endFailed && !slot.done;
   function close(slot, { failure = null, paused = false, stop = false, cut = null }) {
     if (!slot.endFailed) drain(slot); collect(slot);
@@ -1115,7 +1115,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       emit(slot, { at: now(), kind: 'error', text: error });
       // no session was started (or continued): the ticket says so, not that a run ended early. Saved first, let go after
       // that: a run that is let go and still reads "running" would hold up its project with nothing behind it
-      slot.unsavedSays = `The run did not start: ${error.replace(/[.\s]+$/, '')}. That ${TRIED}`;
+      slot.unsavedSays = `The run did not start: ${error.replace(/[.\s]+$/, '')}. That could not be saved yet${TRIED}`;
       slot.finish = () => { update(pid, (st) => { const t = st.tickets[key]; t.state = 'failed'; t.error = error; if (!slot.job) t.notStarted = before ? 'continued' : 'started'; const r = t.runs.find((x) => x.id === runId); if (r) { r.endedAt = now(); if (!slot.job) r.notStarted = true; } }); if (live.get(pid) === slot) live.delete(pid); setTimeout(() => tick(), 500); };
       end(slot); return { ok: false, error };
     };
@@ -1124,7 +1124,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     // the ticket is as it was (in the queue, paused, with its draft) and waits for the person's OK
     const waitForOk = (dirs) => {
       refused.set(pid, new Set([...(refused.get(pid) ?? []), ...dirs]));
-      slot.unsavedSays = `${trustSaid(project, dirs)} That ${TRIED}`;
+      slot.unsavedSays = `${trustSaid(project, dirs)} That could not be saved yet${TRIED}`;
       slot.finish = () => {
         update(pid, (st) => { const t = st.tickets[key]; if (was) st.tickets[key] = was; else if (t) { t.state = 'queued'; t.runs = []; } }); if (live.get(pid) === slot) live.delete(pid);
         for (const f of [outDir, eventsFile(pid, runId), ...(before ? [] : [sdir])]) { try { fs.rmSync(f, { recursive: true, force: true }); } catch { /* a leftover folder harms nothing */ } }
@@ -1849,7 +1849,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const co = autoOf(project); let known = null; const knownOnce = () => (known ??= knownIn(project)); // read once for all tickets
       return { on: co ? co.on : !!st.on, auto: co, ...(team && hasRules(project) ? { ...(project.customOpen ? { notConfirmed: openText(project.customOpen) } : {}), quiet: team.quiet(project), gated: isGated(project), asking: asking.get(pid) ?? null } : {}), lastPoll: st.lastPoll, lastError: st.lastError, lastErrorKind: st.lastErrorKind, trust: project ? trustOf(project, st) : null, active: slot ? { key: slot.key, runId: slot.runId, waiting: slot.waiting?.text ?? null, cost: spentOf(slot) } : null,
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
-        tickets: Object.values(st.tickets).map((t) => ({ ...t, earlier: earlierOf(t), draftBefore: undefined, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), hold: holdSaid(project, t, knownOnce), waits: waitsSaid(project, t, knownOnce), ...recovery(pid, t), ...waitsForOk(project, t), ...(unsaved(slot) && slot.key === t.key ? { error: unsavedSaid(slot) } : {}), ...([...talks.values()].some((x) => x.verdictUnsaved && x.pid === pid && x.key === t.key) ? { error: `The new verdict of its reopened session ${TRIED}` } : {}) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
+        tickets: Object.values(st.tickets).map((t) => ({ ...t, earlier: earlierOf(t), draftBefore: undefined, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), hold: holdSaid(project, t, knownOnce), waits: waitsSaid(project, t, knownOnce), ...recovery(pid, t), ...waitsForOk(project, t), ...(unsaved(slot) && slot.key === t.key ? { error: unsavedSaid(slot) } : {}), ...([...talks.values()].some((x) => x.verdictUnsaved && x.pid === pid && x.key === t.key) ? { error: `The new verdict of its reopened session could not be saved yet${TRIED}` } : {}) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
     // Why this project cannot be removed now, or null: one of its sessions works, or something of it is being posted.
     inUse(pid) {

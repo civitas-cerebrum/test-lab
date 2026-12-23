@@ -88,10 +88,23 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
   });
   const at = new Date().toISOString();
   const body = coord.sessionsBody([{ name: 'Web shop', permissions: 'nothing', status: { on: true, tickets: [{ key: 'SHOP-101', state: 'running' }] }, sessions: [{ key: 'SHOP-101', state: 'working', startedAt: at }] }]);
+  // the same with rules of the team, as the app words them: one project whose rules are used, one nobody confirmed
+  const inRules = (() => {
+    const { cleanCustom } = require('../src/product/custom.js'); const team = require('../src/product/team.js').createTeam({ dir: T, now: () => new Date(2026, 11, 4, 23) }); // (a Friday night)
+    const custom = cleanCustom({ rules: { source: 'docs/qa-rules.md' }, gate: { argv: ['node', 'check.js'] }, admission: { blackouts: [{ days: ['fri'], from: '22:00', to: '06:00' }] } });
+    return coord.sessionsBody([{ name: 'Web shop', rules: team.forCoordinator({ id: 'p', name: 'Web shop', repo: T, custom }), status: { on: true, tickets: [{ key: 'SHOP-101', state: 'awaiting-approval', deferred: { until: at, reason: 'nightly import' }, draft: { gate: { blocked: { what: 'the comment', why: 'it said no' } } } }] }, sessions: [{ key: 'SHOP-101', state: 'working', startedAt: at }] },
+      { name: 'Back office', rules: team.forCoordinator({ id: 'q', name: 'Back office', repo: T, customOpen: { why: 'changed' } }), status: { tickets: [] } }]);
+  })();
   await check('the fields of sessions.json are the ones it lists, no more and no fewer', () => {
     const p = /### sessions\.json\n\n([^\n]+)/.exec(text['references/abilities.md'])[1]; const [top, project, tick, session] = p.split(/Per project:|Per ticket:|The session, when/).map((x) => [...x.matchAll(/`([^`]+)`/g)].map((m) => m[1]).sort());
-    const keys = (o) => Object.keys(o).filter((k) => k !== 'note').sort(); const P = body.projects[0]; const t = P.tickets[0];
+    const keys = (o) => Object.keys(o).filter((k) => k !== 'note').sort(); const P = inRules.projects[0]; assert(!('rules' in body.projects[0]) && !('waits' in body.projects[0].tickets[0]) && !('stoppedByCheck' in body.projects[0].tickets[0]), 'said to be there only when it applies'); const t = P.tickets[0];
     assert.deepEqual(top, keys(body)); assert.deepEqual(project, keys(P)); assert.deepEqual(tick, keys(t)); assert.deepEqual(session, keys(t.session));
+  });
+  await check('what it says about the team\'s rules is so', () => {
+    const page = text['references/team-rules.md']; assert(/look at it and confirm/.test(page)); const [used, open] = inRules.projects.map((p) => p.rules); assert(/^quiet hours until /.test(used.quietNow) && /no run starts and nothing is posted in this project/.test(open.notConfirmed), JSON.stringify([used, open]));
+    // the start message says it too, only where a project has rules, with the kinds of events the app records
+    const o = { cwd: '/w', heldFile: '/w/held.json' }; const own = coord.coordinatorPrompt({ ...o, teamRules: true }).split('\n').filter((l) => !coord.coordinatorPrompt(o).includes(l)).join('\n'); for (const w of ['deferred', 'gate-blocked', 'published', 'publish-refused']) assert(own.includes(w) && code.includes(`'${w}'`), `no event ${w}`);
+    assert(/"notConfirmed"/.test(own) && /Settings → Project/.test(own) && !/posting setting|Settings, /.test(own + page), 'the old names of the settings');
   });
   // The ticket page as the window draws it, from the window's own scripts: a backend that never answers, no page behind
   // it, and one and the same ticket in every state. What differs is what the state itself shows.
@@ -134,7 +147,7 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
     assert(/still stops at \$100/.test(all) && /API_KEY_CAP_USD = 100;/.test(code)); assert(/`\.testlab\/runs\/<run>\/verdict\.json`/.test(all) && /runDir = \(project, runId\) => path\.join\(project\.repo, '\.testlab', 'runs', runId\)/.test(code) && /path\.join\(outDir, 'verdict\.json'\)/.test(code), 'a run\'s verdict is somewhere else');
   });
   await check('every file, field and word in code marks exists', () => {
-    const known = new Set([...JSON.stringify(body).matchAll(/"(\w+)":/g)].map((m) => m[1])); const pipeline = read(APP, 'src', 'product', 'pipeline.js'); const own = read(APP, 'src', 'coordinator.js'); const main = read(APP, 'src', 'main.js');
+    const known = new Set([...JSON.stringify([body, inRules]).matchAll(/"(\w+)":/g)].map((m) => m[1])); const pipeline = read(APP, 'src', 'product', 'pipeline.js'); const own = read(APP, 'src', 'coordinator.js'); const main = read(APP, 'src', 'main.js');
     const states = Object.keys(new Function(`return ${/const STATE_LABEL = (\{[^}]+\})/.exec(window_)[1]}`)());
     const ok = (w) => known.has(w) || states.includes(w) || (/^[\w-]+(\.js|\.json)$/.test(w) && (own + main).includes(w)) || (/^[\w-]+\/$/.test(w) && new RegExp(`'${w.slice(0, -1)}'`).test(own + main)) || new RegExp(`input\\??\\.${esc(w)}\\b`).test(pipeline + own)
       || (/^[a-z-]+$/.test(w) && new RegExp(`(kind: |[[ (=] ?)'${esc(w)}'`).test(pipeline + own)) || new RegExp(`\\b${esc(w)}[:,]`).test(/const e?v? ?= |addEvent[\s\S]{0,1400}/.exec(own)?.[0] ?? '');
