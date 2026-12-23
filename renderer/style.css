@@ -1,14 +1,14 @@
 :root {
   --bg: #0b0d10; --panel: #10141a; --raise: #161b22; --line: #232a33; --line-soft: #1a2028;
-  --text: #cdd5de; --dim: #7d8793; --faint: #4d5661;
+  --text: #cdd5de; --dim: #8b95a1; --faint: var(--dim); /* help text has one value: 4.5:1 or more on every background */
   --accent: #e08a5b; --green: #4cc38a; --red: #f2685f; --yellow: #d9a441; --blue: #6cb0f5; --purple: #b693f5; --cyan: #56c8d8;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, "DejaVu Sans Mono", monospace;
 }
 @media (prefers-color-scheme: light) {
   :root {
     --bg: #f6f4ef; --panel: #fbfaf7; --raise: #ffffff; --line: #d9d4c8; --line-soft: #e8e4da;
-    --text: #23272e; --dim: #666d78; --faint: #9aa0a8;
-    --accent: #c2622d; --green: #1f8a55; --red: #c93a32; --yellow: #a17512; --blue: #2468b8; --purple: #7446c4; --cyan: #1b7f8f;
+    --text: #23272e; --dim: #5a616c; --faint: var(--dim);
+    --accent: #c2622d; --green: #1f8a55; --red: #c93a32; --yellow: #8a6310; --blue: #2468b8; --purple: #7446c4; --cyan: #1b7f8f;
   }
 }
 * { box-sizing: border-box; }
@@ -118,7 +118,7 @@ kbd { font: inherit; border: 1px solid var(--line); border-bottom-width: 2px; bo
 .row .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .title.none { color: var(--faint); }
 .row .meta { display: flex; gap: 8px; align-items: center; color: var(--dim); white-space: nowrap; }
-.row.unlikely { opacity: .6; }
+.row.unlikely .t { color: var(--dim); }
 .bar { display: inline-flex; gap: 2px; vertical-align: middle; }
 .bar i { width: 9px; height: 6px; background: var(--line); border-radius: 1px; }
 .bar i.on { background: var(--accent); }
@@ -486,7 +486,7 @@ body.resizing-x #chat-console, body.resizing-y #chat-console { pointer-events: n
   background-size: 250% 100%; -webkit-background-clip: text; background-clip: text;
   animation: c-think-shimmer 1.8s linear infinite;
 }
-.c-think.tail { display: flex; margin-top: 2px; font-size: 11px; opacity: .85; }
+.c-think.tail { display: flex; margin-top: 2px; font-size: 11px; }
 @keyframes c-think-shimmer { from { background-position: 100% 0; } to { background-position: -150% 0; } }
 @media (prefers-reduced-motion: reduce) {
   .c-think .lbl { animation: none; color: var(--dim); background: none; }
@@ -698,7 +698,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 /* a narrow window: the header's own words shorten before the status line loses its place (each keeps its tooltip) */
 #health { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #health > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-@media (max-width: 1300px) { #health:not(.need) { flex-shrink: 0; } #health:not(.need) .xtra { display: none; } } /* (a count of questions stays; why it is stopped or stale is in the tooltip and on the status line) */
+#health:not(.need) { flex-shrink: 0; } /* (the status line has shorter words; a cut "running" has not) */
+@media (max-width: 1300px) { #health:not(.need) .xtra { display: none; } } /* (a count of questions stays; why it is stopped or stale is in the tooltip and on the status line) */
 @media (max-width: 1020px) { #health.need { flex-shrink: 1000; min-width: 130px; } /* (its count gives way, not who needs you; the question is its tooltip) */ #autorun .xtra, #top .brand > span { display: none; } #top { gap: 10px; } }
 #switcher .sel select { max-width: 220px; text-overflow: ellipsis; }
 /* the Projects ask: one paragraph (title inline, the folder may break anywhere), its buttons beside it */
@@ -840,7 +841,7 @@ body.resizing-x #session-console, body.resizing-y #session-console { pointer-eve
 #sheet.page .kvrow > .kv > code:first-child { display: block; padding-top: 6px; }
 #studio .s-cleared[hidden] { display: none; } .s-cleared .link-btn { color: var(--blue); text-decoration: underline; text-underline-offset: 3px; }
 
-/* Settings → Project → Your team's rules and tools */
+/* Settings → Project → Advanced: plugins and checks */
 #sheet .c-all > summary { cursor: pointer; min-height: 28px; display: flex; align-items: center; color: var(--dim); }
 #sheet .c-part { display: flex; flex-direction: column; gap: 6px; align-items: stretch; width: 100%; }
 #sheet .c-part > * { max-width: 100%; } #sheet .c-part .c-safe, #sheet .c-part code { color: var(--text); }
@@ -867,3 +868,21 @@ body.resizing-x #session-console, body.resizing-y #session-console { pointer-eve
 .s-bug > summary:has(.s-bug-hold) .bt { flex: 1 1 0; }
 .s-bug > summary:has(.s-bug-hold) .grow { display: none; }
 .s-bug-hold { flex-basis: 100%; width: auto; white-space: normal; text-align: left; }
+
+/* a page of the header that is not there now */
+.navtab[hidden] { display: none; }
+/* zoomed in, or a very narrow window: help and Settings stay in reach, what is beside them gives way */
+#top > .icon-btn { flex-shrink: 0; }
+@media (max-width: 800px) { #top { gap: 6px; padding-left: 78px; padding-right: 8px; } body.plain-titlebar #top { padding-left: 8px; } #top .brand { display: none; } #top .grow { flex: 0; } #status { flex: 1 1 0; } .navtab { padding: 5px 6px; } #switcher .sel select { max-width: 110px; } #autorun > span:not(.sw) { display: none; } #health.need { min-width: 60px; } #health:not(.need) { max-width: 31px; padding-left: 11px; text-overflow: clip; } #health:not(.need) > span { text-overflow: clip; } }
+/* Settings: the row of links under the title */
+.s-links { display: flex; flex-wrap: wrap; gap: 0 16px; padding: 4px 24px; border-bottom: 1px solid var(--line); color: var(--dim); }
+#sheet-notes { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 6px 10px; font: inherit; resize: vertical; }
+/* nothing chosen: needs you, running, done */
+.s-now { padding: 20px 24px; max-width: 760px; } .s-now h3 { margin: 18px 0 4px; font-size: 13px; } .s-now section:first-child h3 { margin-top: 0; } .s-now h3 .n { color: var(--dim); font-weight: 400; margin-left: 4px; }
+.s-nowrow { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; width: 100%; min-height: 28px; align-items: center; text-align: left; padding: 0 8px; margin: 0 -8px; border-radius: 4px; }
+.s-nowrow:hover { background: var(--raise); } .s-nowrow .sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the draft's comment as Jira shows it, its text under "Edit the comment" */
+.s-preview { border: 1px solid var(--line); border-radius: 5px; padding: 8px 12px; background: var(--bg); overflow-wrap: anywhere; } .s-preview > :first-child { margin-top: 0; } .s-preview > :last-child { margin-bottom: 0; }
+.s-edit > summary { cursor: pointer; padding: 6px 0; color: var(--dim); }
+.btn > svg { width: 14px; height: 14px; }
+.g.s-not { display: block; width: auto; text-align: left; margin: 4px 0; }

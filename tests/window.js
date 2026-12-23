@@ -116,6 +116,7 @@ function electronBin() {
     custom: coEnv('custom', { TEST_LAB_SESSIONS_HOME: coHome('custom'), TEST_LAB_USERDATA: coData('custom', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
     'custom-run': coEnv('custom-run', { TEST_LAB_GIT_BIN: path.join(__dirname, 'fake-git.js'), TEST_LAB_GH_BIN: path.join(__dirname, 'fake-gh.js'), TEST_LAB_FAKE_GIT: path.join(T, 'fake-git.json'), TEST_LAB_SESSIONS_HOME: coHome('custom-run'), TEST_LAB_USERDATA: coData('custom-run', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
     clicks: coEnv('clicks', { TEST_LAB_SESSIONS_HOME: coHome('clicks'), TEST_LAB_USERDATA: coData('clicks', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
+    daily: coEnv('daily', { TEST_LAB_SESSIONS_HOME: coHome('daily'), TEST_LAB_USERDATA: coData('daily', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
     coordinator: coEnv('start', { TEST_LAB_SESSIONS_HOME: coHome('start') }),
     'coordinator-continue': coEnv('continue', { TEST_LAB_SESSIONS_HOME: coHome('continue', 'c0c0c0c0'), TEST_LAB_USERDATA: coData('continue', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop', owned: true } }) }),
     'coordinator-trust': coEnv('trust', { TEST_LAB_CLAUDE_CONFIG: (() => { const f = path.join(T, 'claude-trust.json'); fs.writeFileSync(f, JSON.stringify({ numStartups: 3, theme: 'dark', projects: { [path.join(T, 'elsewhere')]: { allowedTools: ['Read'], hasTrustDialogAccepted: true } }, oauthAccount: { emailAddress: 'someone@example.com' } }, null, 2)); return f; })(), TEST_LAB_SESSIONS_HOME: (() => { const h = coHome('trust'); fs.writeFileSync(path.join(h, 'fail-start'), 'Error: this Claude Code is too old for background sessions; run claude update'); return h; })(), TEST_LAB_USERDATA: coData('trust', {}) }),
@@ -140,7 +141,7 @@ function electronBin() {
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if ((only.includes('coordinator') || only.includes('coordinator-project') || only.includes('coordinator-attached')) && !only.includes('studio')) only.unshift('studio');
   if (['search', 'jql', 'settings', 'console', 'posted', 'permissions', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
-  const STEPS = ['studio', 'search', 'jql', 'setup', 'usability', 'onboarding', 'clicks', 'settings', 'permissions', 'custom', 'custom-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
+  const STEPS = ['studio', 'search', 'jql', 'setup', 'usability', 'onboarding', 'clicks', 'daily', 'settings', 'permissions', 'custom', 'custom-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
   // a misspelt step would run nothing and still say that all checks passed
   { const unknown = only.filter((x) => !STEPS.includes(x)); if (unknown.length) { console.error(`Unknown step: ${unknown.join(', ')}. Steps: ${STEPS.join(', ')}`); process.exit(2); } }
   // --use-mock-keychain: a test launch never asks the real macOS keychain (a fresh install's bundle has no access to it,
@@ -150,7 +151,7 @@ function electronBin() {
     const harness = step.startsWith('coordinator') ? 'coordinator' : step.startsWith('sessions') || step === 'pictures' ? 'sessions' : step;
     // on Windows a window never shown gets no wheel input: the studio step (wheel checks 8r, 8t) shows it, without focus
     // so do the real mouse events of the clicks step
-    if (process.platform === 'win32' && ['studio', 'clicks', 'custom', 'custom-run'].includes(step)) extra[step] = { ...(extra[step] ?? {}), TEST_LAB_SHOW_WINDOW: '1' };
+    if (process.platform === 'win32' && ['studio', 'clicks', 'daily', 'custom', 'custom-run'].includes(step)) extra[step] = { ...(extra[step] ?? {}), TEST_LAB_SHOW_WINDOW: '1' };
     // a ticket posted by an earlier build (tests/window/posted-fixture.js), in a copy of the studio step's data, with a
     // stand-in coordinator that is waiting for an answer
     if (step === 'posted') {
@@ -194,7 +195,7 @@ function electronBin() {
       for (const pid of fs.readdirSync(path.join(to, 'projects'))) { const f = path.join(to, 'projects', pid, 'state.json'); try { fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), on: true })); } catch { /* no state */ } } }
     // these build a project of their own and expect the tickets as they are at first: a step before them may have posted
     // SHOP-101 and moved it out of the pickup, so each gets a Jira of its own
-    const own = ['setup', 'usability', 'onboarding', 'clicks', 'custom', 'custom-run', 'pictures-setup'].includes(step) ? await require('./jira-stub.js')() : null;
+    const own = ['setup', 'usability', 'onboarding', 'clicks', 'daily', 'custom', 'custom-run', 'pictures-setup'].includes(step) ? await require('./jira-stub.js')() : null;
     let launches = 0;
     const launch = (more = {}) => new Promise((resolve) => {
       const beat = path.join(T, `beat-${step}-${launches += 1}.json`); const t0 = Date.now();

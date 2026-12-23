@@ -133,13 +133,13 @@ function coordinatorHtml() {
   const co = h.coordinator; const w = typeof coordWord === 'function' ? coordWord(h) : null;
   const tog = (act, on, label, tip) => `<button type="button" class="toggle ${on ? 'on' : ''}" data-chat="${act}" data-on="${on ? '0' : '1'}" aria-pressed="${on ? 'true' : 'false'}" aria-label="${esc(label)}" title="${esc(tip)}"><span class="sw"></span>${on ? 'on' : 'off'}</button>`;
   return `<section class="sgroup" data-group="coordinator"><h3>Coordinator</h3>
-    <div class="kvrow"><span class="dim">Session</span><span>${co ? `${esc(co.name ?? 'QA Loop')} · Claude Code session ${esc(co.job ?? '')} · ${esc(w?.[1].replace(/^\S+ coordinator /, '') ?? '')} <button type="button" class="link-btn" data-chat="open-console">open console</button>` : 'None yet <button type="button" class="btn" data-chat="start">start a QA Loop</button>'}
+    <div class="kvrow"><span class="dim">Session</span><span>${co ? `${esc(co.name ?? 'QA Loop')} · Claude Code session ${esc(co.job ?? '')} · ${esc(w?.[1].replace(/^\S+ coordinator /, '') ?? '')} <button type="button" class="link-btn" data-chat="open-console">open its panel</button>` : 'None yet <button type="button" class="btn" data-chat="start">start the coordinator</button>'}
       ${co ? `<div class="faint" id="coord-kind">${h.attached ? 'Attached: started outside Test Lab. It keeps its own instructions; Test Lab never restarts it or changes them.' : 'Started by Test Lab, with Test Lab\'s instructions.'}</div>` : ''}
       <button type="button" class="link-btn" data-chat="sessions" aria-expanded="${!!chat.sessions}">${chat.sessions ? 'close the list' : 'use another session…'}</button>${chat.sessions ? sessionsHtml(h) : ''}</span></div>
     <div class="kvrow"><span class="dim">Keep running</span>${tog('keep', h.keepRunning !== false, 'Keep a coordinator running', 'Test Lab starts the coordinator when it opens and keeps it running')}</div>
     ${h.handbook ? `<div class="s-warn" id="coord-handbook-set">${esc(h.handbook)}</div>` : ''}
     ${typeof chat !== 'undefined' && chat.togNote ? `<div class="dim">${esc(chat.togNote)}</div>` : ''}
-    <p class="dim">The console is that session's own terminal (<code>claude attach</code>). Start, stop and restart are in its header.</p></section>`;
+    <p class="dim">Its panel shows that session's own terminal. Start, stop and restart are at the top of it.</p></section>`;
 }
 // The Settings page (the prototype's): Jira, Project, Permissions, Coordinator, App. The QA loop workspace's own files
 // (accounts, tokens, the pipeline's Jira) stay under an "advanced" fold when that workspace is set up the old way.
@@ -166,12 +166,14 @@ function projectHtml() {
   return `<section class="sgroup" data-group="project"><h3>Project</h3>
     ${kv('Project folder', `<code>${esc(p.repo ?? '')}</code>`)}
     ${kv('<label for="sheet-env">Test environment name</label>', `<span class="frow2"><input id="sheet-env" type="text" data-sheet-env="${esc(p.id)}" value="${esc(v)}" placeholder="${esc(first)}" maxlength="40" spellcheck="false" style="width:220px">${sheet.envNote ? `<span class="dim">${esc(sheet.envNote)}</span>` : ''}</span>
-      <div class="faint">Where merged work is confirmed. Names the Loop's lanes ("Rework on ${esc(v.trim() || first)}"); empty: the first environment's name.</div>`)}
+      <div class="faint">Where merged work is confirmed.${hasLoop() ? ` Names the Loop's lanes ("Rework on ${esc(v.trim() || first)}");` : ''} Empty: the first environment's name.</div>`)}
     ${kv('Check Jira every', `<span class="frow2">${sheetSel('wf.pollMinutes', withStored(POLL_EVERY, p.workflow.pollMinutes, (n) => `${n} minutes`), p.workflow.pollMinutes)}${said('wf.pollMinutes')}</span>`)}
-    <h4>Every run</h4>${projectRunHtml(p)}
+    <h4>Every run</h4>${projectRunHtml(p)}${notesHtml(p)}
     <h4>How results are reported</h4>${projectRulesHtml(p)}
     ${accessHtml(p)}${customHtml(p)}${removeHtml(p)}</section>`;
 }
+// what every run of the project is told besides the ticket (the project's own notes; asked for in the long setup too)
+const notesHtml = (p) => `<div class="kvrow" id="sheet-notes-row"><label class="dim" for="sheet-notes">Tell every run</label><div class="kv"><textarea id="sheet-notes" data-part="notes" rows="3" maxlength="4000" placeholder="e.g. Feature flags are switched in the admin panel; staging resets every night">${esc(p.notes ?? '')}</textarea><span class="frow2"><span class="faint">Anything the agent should know. Each run gets it with its ticket.</span>${said('notes')}</span></div></div>`;
 // Settings → Permissions: what this project lets Test Lab do without asking, one switch each, saved at once
 function permissionsHtml() {
   const p = sheetProject(); if (!p) return '';
@@ -235,6 +237,8 @@ function onboardingBody() {
   return groupHtml(group(id), { withAsk: true });
 }
 
+// the row of links on top: where each part of the page is
+const SHEET_LINKS = [['[data-group=permissions]', 'Permissions'], ['[data-group=jira]', 'Jira'], ['[data-group=project]', 'Project'], ['#sheet-notes-row', 'Tell every run'], ['#sheet-access', 'Environments and accounts'], ['#sheet-custom', 'Advanced: plugins and checks'], ['[data-group=notifications]', 'Notifications'], ['[data-group=coordinator]', 'Coordinator'], ['[data-group=app]', 'App']];
 function renderSheet() {
   if (redrawLater('sheet', renderSheet)) return;
   if (sheet.drawing) { setTimeout(renderSheet, 0); return; } // see renderStudio
@@ -248,7 +252,7 @@ function renderSheet() {
   let head; let body; let foot;
   if (sheet.mode === 'settings') {
     head = '<h2>Settings</h2>';
-    body = jiraHtml() + projectHtml() + permissionsHtml() + notificationsHtml() + coordinatorHtml() + appHtml()
+    body = permissionsHtml() + jiraHtml() + projectHtml() + notificationsHtml() + coordinatorHtml() + appHtml()
       + (sheet.data.legacy ? `<details class="sgroup-adv"><summary class="dim">advanced: the QA loop workspace's own files</summary>${sheet.data.groups.map((g) => groupHtml(g, { withAsk: true })).join('')}${titlesHtml()}
         <div class="frow2">${targetPick}<span class="grow"></span><span class="note">${esc(sheet.note ?? '')}</span><button class="btn primary" data-sheet="save" ${sheet.busy ? 'disabled' : ''}>save</button></div></details>` : '');
     foot = '';
@@ -260,6 +264,7 @@ function renderSheet() {
       ${sheet.step ? '<button class="btn" data-sheet="back">← back</button>' : ''}
       ${last ? '<button class="btn primary" data-sheet="close">done</button>' : `<button class="btn primary" data-sheet="next" ${sheet.busy ? 'disabled' : ''}>${sheet.step === 0 ? 'start' : 'save and continue'} →</button>`}`;
   }
+  const links = sheet.mode === 'settings' && sheetProject() ? `<nav class="s-links" aria-label="Parts of Settings">${SHEET_LINKS.map(([to, name]) => `<button type="button" class="link-btn" data-sheet="goto" data-to="${to}">${name}</button>`).join('')}</nav>` : '';
   el.classList.toggle('page', sheet.mode === 'settings');
   // a redraw (Jira answering, a save) keeps what is being typed: unsaved field text, the focus and the caret
   const keyOf = (x) => x?.matches?.('input, textarea, select, button[id]') ? (x.id ? `#${x.id}` : [...x.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join('')) : null;
@@ -267,7 +272,7 @@ function renderSheet() {
   kept.push(...[...el.querySelectorAll('[data-access$=":password"], [data-sheet-claude-key]')].map((x) => [keyOf(x), x.value]));
   sheet.drawing = true; // a box taken away by the redraw loses the focus too, but nobody left it
   try {
-  el.innerHTML = `<div class="s-card"><div class="s-head">${head}<button class="x" data-sheet="close" aria-label="Close Settings">esc ✕</button></div><div class="s-body">${body}</div>${foot ? `<div class="s-foot">${foot}</div>` : ''}</div>`;
+  el.innerHTML = `<div class="s-card"><div class="s-head">${head}<button class="x" data-sheet="close" aria-label="Close Settings">esc ✕</button></div>${links}<div class="s-body">${body}</div>${foot ? `<div class="s-foot">${foot}</div>` : ''}</div>`;
   for (const [k, v] of kept) { const x = k && el.querySelector(k); if (x) x.value = v; }
   } finally { sheet.drawing = false; }
   refocus(el, mark);
@@ -326,6 +331,7 @@ document.addEventListener('click', async (e) => {
   e.preventDefault();
   const act = b.dataset.sheet;
   if (act === 'close') leaveSheet();
+  else if (act === 'goto') { const to = document.querySelector(`#sheet ${b.dataset.to}`); const at = to?.matches('h4, .kvrow') ? to : to?.querySelector('h3') ?? to; if (at) { if (!at.matches('.kvrow')) at.tabIndex = -1; at.scrollIntoView({ block: 'start' }); (at.matches('.kvrow') ? at.querySelector('textarea') : at).focus({ preventScroll: true }); } }
   else if (act === 'jira-connect') {
     const p = (sheet.projects ?? []).find((x) => x.id === b.dataset.pid); if (!p) return;
     const token = $('#sheet [data-sheet-jira-token]')?.value ?? '';

@@ -314,7 +314,8 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
   const onTestEnv = (e) => !!e && (e === 'trunk' || String(e).toLowerCase() === env.toLowerCase());
   const jiraBase = cfg?.jira?.site ? `https://${cfg.jira.site}/browse/` : null;
   const pipe = ws ? path.join(ws, '.achilles', 'pipeline') : null;
-  const base = { lanes: lanesFor(env), testEnv: env, roots, workspace: ws, jiraSite: cfg?.jira?.site ?? null, settings: { configPath: settings.configPath }, generatedAt: new Date().toISOString() };
+  // pipeline: a team's own QA pipeline works in one of these folders (without one there is no loop to show)
+  const base = { lanes: lanesFor(env), testEnv: env, roots, pipeline: roots.some((r) => exists(path.join(r, '.achilles', 'pipeline'))), workspace: ws, jiraSite: cfg?.jira?.site ?? null, settings: { configPath: settings.configPath }, generatedAt: new Date().toISOString() };
   if (!ws || !exists(path.join(ws, '.achilles'))) {
     return { ...base, error: ws ? `No .achilles directory under ${ws}` : 'No workspace configured', items: [], tickets: {}, loop: {}, activity: [] };
   }

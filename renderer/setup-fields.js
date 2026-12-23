@@ -3,7 +3,7 @@
    window: a password typed here goes to the main process and its box is emptied. */
 'use strict';
 
-const RUN_MODELS = [['claude-opus-5-5', 'Claude Opus 5.5'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5 (cheaper)'], ['claude-fable-5-2', 'Claude Fable 5.2 (most capable)']];
+const RUN_MODELS = [['claude-opus-5-6', 'Claude Opus 5.6'], ['claude-sonnet-5-6', 'Claude Sonnet 5.6 (cheaper)'], ['claude-fable-5-2', 'Claude Fable 5.2 (most capable)'], ['claude-opus-5-5', 'Claude Opus 5.5'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5']];
 const SUPERVISION = [['auto', 'Ask me only about commands it is unsure of'], ['supervised', 'Ask me before every command'], ['autonomous', 'Run commands without asking']];
 const RUN_LIMITS = [[5, '$5'], [15, '$15'], [30, '$30'], [60, '$60'], [0, 'No limit']];
 const NEW_LIMIT = 15; // a new project starts with a real limit; an existing one keeps what it has
@@ -89,7 +89,7 @@ function readyHtml() {
   if (!r.node || !r.npm) return line('bad', `<b>${r.node ? 'npm' : 'Node.js'} was not found.</b> Runs use it to execute the tests. Install Node.js from ${outLink('https://nodejs.org', 'nodejs.org')}, then check again.`, true);
   if (!r.git) return line('bad', `<b>git was not found.</b> Runs use it to read what a ticket changed. Install it from ${outLink('https://git-scm.com/downloads', 'git-scm.com')}, then check again.`, true);
   const who = d.demo ? 'demo engine (no Claude needed)' : key ? `Claude API key saved, runs use the Claude Code inside Test Lab${e.own?.version ? ` (${esc(e.own.version)})` : ''}` : `Claude Code ${esc(c.version ?? '')}, signed in${c.plan ? ` (${esc(c.plan)} plan)` : ''}`;
-  return line('ok', `This computer is ready: ${who} · Node.js ${esc(r.node.replace(/^v/, ''))} · git ${esc(r.git.replace(/^git version /, '').split(' ')[0])}${!d.demo && key ? `. <span class="dim">The first run may ask once whether to use this key: answer it in the run\'s session.${c.checked && !c.installed ? ' There will be no QA coordinator: it needs Claude Code installed on this computer.' : ''}</span>` : ''}`);
+  return line('ok', `This computer is ready: ${who} · Node.js ${esc(r.node.replace(/^v/, ''))} · git ${esc(r.git.replace(/^git version /, '').split(' ')[0])}${!d.demo && key ? `. <span class="dim">The first run may ask once whether to use this key: answer it in the run\'s session.${c.checked && !c.installed ? ' There will be no coordinator: it needs Claude Code installed on this computer.' : ''}</span>` : ''}`);
 }
 // the project list: what was worked in lately first, and a box that narrows a long list as you type
 function projectOptions(b) {
@@ -104,7 +104,7 @@ function projectOptions(b) {
 function quickJiraHtml(b) {
   const j = b.jira; const long = (j.projects?.length ?? 0) > 10;
   return `<h2>Connect Jira</h2>
-    <p>Test Lab tests the tickets your team marks as ready, with Claude, on this computer. It drafts what to tell the team; nothing reaches Jira until you approve it.</p>
+    <p>Test Lab tests the tickets your team marks as ready, with Claude, on this computer. It drafts what to tell the team. ${esc(thenWhat(b.perms, b.practices))}</p>
     ${readyHtml()}
     ${field('Site', text('jira.site', 'yourteam.atlassian.net'))}${field('E-mail', text('jira.email', 'you@company.com'))}
     ${field('API token', text('jira.token', j.me ? 'saved · leave empty to keep it' : 'paste the token', 'password'), `${outLink('https://id.atlassian.com/manage-profile/security/api-tokens', 'Create a token at Atlassian ↗')} Test Lab signs in to Jira as you. The token stays in this computer's keychain.`)}
@@ -176,7 +176,8 @@ async function partChanged(el) {
   const p = sheetProject(); if (!p) return; const path = el.dataset.part; const v = el.value.trim();
   const hold = (sheet.held ??= {})[p.id] ??= {}; const say = (text) => { sheet.said = { [path]: { ok: false, text } }; };
   let part;
-  if (path.startsWith('agent.')) part = { agent: { [path.slice(6)]: v } };
+  if (path === 'notes') part = { notes: v };
+  else if (path.startsWith('agent.')) part = { agent: { [path.slice(6)]: v } };
   else if (path.startsWith('wf.')) part = { [path.slice(3)]: v };
   else if (path === 'practices.defects.mode') {
     // the type chosen for each way of reporting is kept, as in the setup: looking at another way and back changes nothing
@@ -268,7 +269,7 @@ function engineHtml() {
     : !c.checked ? '<span class="dim">looking for it…</span>' : !c.installed ? '<span class="g fail" style="width:auto">not found: install it from claude.com/code and sign in</span>' : c.problem ? `<span class="g fail" style="width:auto">${c.problem === 'start' ? 'found, but it did not start: run "claude --version" in a terminal to see why' : 'it did not say whether it is signed in: run "claude auth status" in a terminal'}</span>` : c.old ? `<span class="g fail" style="width:auto">${esc(c.version ?? '')} is too old: run "claude update" in a terminal</span>` : !c.signedIn ? '<span class="g warn" style="width:auto">not signed in: run "claude auth login" in a terminal</span>' : `<span class="g pass" style="width:auto">✓ ${esc(c.version ?? '')}, signed in${c.plan ? ` · ${esc(c.plan)} plan` : ''}</span>`;
   return kv('Runs use', `<span class="frow2"><span class="sel"><select data-engine-mode aria-label="Runs use"><option value="claude-code" ${key ? '' : 'selected'}>Claude Code on this computer</option><option value="api-key" ${key ? 'selected' : ''}>A Claude API key</option></select>${icon('chevron')}</span>${now}${key ? '' : '<button type="button" class="btn" data-sheet="engine-check">check again</button>'}</span>
     ${key ? `<span class="frow2"><input type="password" data-sheet-claude-key aria-label="Claude API key" placeholder="${e.keySet ? 'new key' : 'sk-ant-…'}" autocomplete="off" style="width:260px"><button type="button" class="btn" data-sheet="claude-key">check and save</button>${said('key')}</span>` : ''}
-    <div class="faint">${key ? `Billed to the organization the key belongs to. Runs use the Claude Code inside Test Lab.${c.checked && !c.installed ? ' The QA coordinator needs Claude Code installed on this computer; without it there is none.' : ''}` : 'Runs count toward your Claude plan, shared with your other Claude Code sessions.'}</div>`);
+    <div class="faint">${key ? `Billed to the organization the key belongs to. Runs use the Claude Code inside Test Lab.${c.checked && !c.installed ? ' The coordinator needs Claude Code installed on this computer; without it there is none.' : ''}` : 'Runs count toward your Claude plan, shared with your other Claude Code sessions.'}</div>`);
 }
 
 /* ---------- events ---------- */

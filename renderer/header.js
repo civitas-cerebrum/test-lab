@@ -41,6 +41,12 @@ function autoLine(st) {
   if (a.note) return a.note;
   return st.on ? `${a.name} watches Jira and tests the tickets, in its own session.` : `${a.name} picks up no ticket. Switch auto pick-up on to have it watch Jira.`;
 }
+// what happens to results while auto pick-up is on: all of it by itself, nothing, or the part that is allowed
+const POST_WORDS = { defects: 'files bugs', comment: 'posts comments', move: 'moves tickets', pr: 'comments on pull requests' };
+function postsWord(p) {
+  const all = fullFlow(p); const on = PERMS.map(([a]) => a).filter((a) => p.workflow.permissions?.[a] && permSends(p)[a] && all.includes(a));
+  return !on.length ? 'drafts wait for you' : on.length === all.length ? 'posts by itself' : andList(on.map((a) => POST_WORDS[a]));
+}
 function renderStatus() {
   const el = document.getElementById('status'); if (!el || typeof studio === 'undefined') return;
   const st = studio.status; const p = typeof project === 'function' ? project() : null;
@@ -49,21 +55,24 @@ function renderStatus() {
   const asks = typeof runsNeed === 'function' && p && st ? runsNeed() : []; const both = asks.length && coordWaitsToo();
   const co = both ? '' : coordStatusHtml();
   if (!p || !st) { const html = [co, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); sw.hidden = true; fitStatus(el, html, html.replace(/>[^<]*<\/button>/, '>Coordinator needs your OK…</button>')); renderSwitcher(); return; }
-  sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on); sw.title = `Auto pick-up: ${autoLine(st)}`;
+  sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on); sw.title = `Auto pick-up: ${autoLine(st)}${st.on && !st.auto ? ` Results: ${postsWord(p)}.` : ''}`;
   const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
-  const need = n('needs-you'); const held = st.tickets.filter((t) => gateWaits(t)).length; const ready = n('awaiting-approval') - held; const running = n('running', 'posting'); const paused = n('paused');
+  const need = n('needs-you'); const held = st.tickets.filter((t) => gateWaits(t)).length; const failed = st.tickets.filter(postFailed).length; const ready = st.tickets.filter((t) => groupOf(t) === 'awaiting-approval').length; const running = n('running', 'posting'); const paused = n('paused');
   // level 0: in full · 1: short words · 2: without the Jira check · 3: without "Auto pick-up on" (the switch
   // beside the line shows it) · 4: what needs you and the coordinator's problem, then "…" · 5: without the "…" ·
   // 6: the problem as one word (its tooltip says what it is) · 7: without it, when the pill beside the line says it
   const trouble = jiraTrouble(st);
   const line = (level) => {
     const short = level > 0;
-    const parts = level >= 3 ? [] : [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto pick-up ${st.on ? 'on' : 'off'}</b>${!short && st.auto ? `<span class="dim" id="auto-by" title="${esc(autoLine(st))}">${esc(st.auto.pending ? `asking ${st.auto.name}…` : `(${st.auto.name})`)}</span>` : ''}`];
+    const parts = level >= 3 ? [] : [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto pick-up ${st.on ? 'on' : 'off'}</b>${!short && st.auto ? `<span class="dim" id="auto-by" title="${esc(autoLine(st))}">${esc(st.auto.pending ? `asking ${st.auto.name}…` : `(${st.auto.name})`)}</span>` : ''}${st.on && !st.auto && level < 2 ? `<span class="dim" id="auto-posts">&nbsp;· ${esc(postsWord(p))}</span>` : ''}`];
     if (co && !(level >= 7 && !document.getElementById('health')?.hidden)) parts.push(short ? co.replace(/>[^<]*<\/button>$/, `>${level >= 6 ? 'Coordinator…' : coordProblem()?.kind === 'trust' ? 'Coordinator needs your OK…' : 'Coordinator could not start…'}</button>`) : co);
     if (asks.length) parts.push(`<button type="button" class="link-btn need" data-s="allow-runs" title="${esc(`Claude Code has not been told that runs may work in ${asks.map((f) => f.dir).join(' and ')}. ${asks.some((f) => f.own) ? 'No test starts' : 'The tests that read it do not start'} until you give the OK.`)}">${level >= 6 ? 'Runs: OK…' : `${both && !short ? 'Runs and coordinator need your OK…' : short ? 'Runs need your OK…' : `Runs need your OK — let them use ${folderWords(asks)}…`}`}</button>`);
     // a Jira that cannot be read is said at every width: without it the line would look healthy
     if (trouble) parts.push(studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn warn" data-s="${trouble.s}" title="${esc(jiraTroubleTitle(st, trouble))}">${esc(level >= 6 ? 'Jira !' : short ? trouble.short : trouble.words)}</button>`);
-    if (need) parts.push(`<a data-act="needs" class="need">${need === 1 ? '1 needs you' : `${need} need you`}</a>`);
+    // a post that failed is counted beside the questions; where the line is short, with them
+    const all = level >= 4 ? need + failed : need;
+    if (all) parts.push(`<a data-act="needs" class="need">${all === 1 ? '1 needs you' : `${all} need you`}</a>`);
+    if (failed && level < 4) parts.push(`<a data-act="needs" data-what="failed" class="need" title="Something of a post did not reach Jira: click to see what, and to try again">${failed} posting failed</a>`);
     if (level >= 4) { if (level === 4 && (ready || held || running || paused)) parts.push('<span class="faint">…</span>'); return parts.join('<span class="sep" aria-hidden="true"> · </span>'); }
     if (ready) parts.push(`<span${short ? ' title="ready to post"' : ''}>${ready} ${short ? 'ready' : 'ready to post'}</span>`);
     if (held) parts.push(`<span${short ? ' title="held by the team\'s check"' : ''}>${held} ${short ? 'held' : "held by the team's check"}</span>`);
@@ -94,19 +103,22 @@ function sizeSwitcher(sel) {
   const t = sel.selectedOptions[0]?.textContent ?? ''; const c = (sizeSwitcher.c ??= document.createElement('canvas').getContext('2d'));
   c.font = getComputedStyle(sel).font; sel.style.width = `${Math.ceil(c.measureText(t).width) + 46}px`;
 }
+// a team's own QA pipeline was found (the header is drawn before the model is there)
+const hasLoop = () => typeof state !== 'undefined' && !!state.model?.pipeline;
 function renderSwitcher() {
   const el = document.getElementById('switcher'); const d = studio.data;
   const tab = studio.view === 'sessions' ? 'sessions' : studio.view === 'loop' || !studio.open ? 'loop' : 'studio';
-  for (const b of document.querySelectorAll('#top .navtab')) { b.classList.toggle('on', b.dataset.act === tab); if (b.dataset.act === 'sessions') { const n = (typeof ss !== 'undefined' ? ss.list : []).filter((x) => x.state === 'needs-you').length; b.dataset.n = n || ''; b.title = n ? `${n} session${n === 1 ? ' needs' : 's need'} you (s)` : 'Every session Test Lab started for a ticket (s)'; } }
+  for (const b of document.querySelectorAll('#top .navtab')) { if (b.dataset.act === 'loop') b.hidden = !hasLoop(); b.classList.toggle('on', b.dataset.act === tab); if (b.dataset.act === 'sessions') { const n = (typeof ss !== 'undefined' ? ss.list : []).filter((x) => x.state === 'needs-you').length; b.dataset.n = n || ''; b.title = n ? `${n} session${n === 1 ? ' needs' : 's need'} you (s)` : 'Every session Test Lab started for a ticket (s)'; } }
   if (!d?.projects?.length || studio.builder) { el.innerHTML = ''; el.dataset.html = ''; return; } // cleared: the next draw puts it back
   const html = `<span class="sel"><select data-s-change="project" aria-label="Project">${d.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === studio.pid ? 'selected' : ''}>${esc(p.name || p.jira.projectKey)}</option>`).join('')}<option disabled>──────</option><option value="__edit">Edit this project's setup…</option><option value="__new">+ New project…</option></select>${icon('chevron')}</span>`;
   if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
   const sel = el.querySelector('select'); if (sel) { sel.value = studio.pid ?? sel.value; sizeSwitcher(sel); }
 }
-// "needs you" in the status line: the first ticket that needs you, on Projects
-async function openNeeds() {
-  const t = studio.status?.tickets.find((x) => x.state === 'needs-you'); if (!t) return;
-  if (!studio.open) await openStudio();
-  studio.sel = t.key; studio.eventsRun = undefined; await loadStatus(); renderStudio();
+// "needs you" in the status line: the first ticket that needs you, with its question in view and under the keyboard,
+// from wherever the person is (Loop, Sessions, another tab of the ticket, the setup)
+async function openNeeds(what = null) {
+  const all = studio.status?.tickets ?? []; const t = (what === 'failed' ? null : all.find((x) => x.state === 'needs-you')) ?? all.find(postFailed); if (!t) return;
+  studio.pane = 'overview'; if (state.viewer) { state.viewer = null; showViewer(); }
+  await openProjectTicket(studio.pid, t.key); const pin = document.querySelector('#studio #pin'); pin?.scrollIntoView({ block: 'nearest' }); pin?.focus({ preventScroll: true });
 }
 setInterval(() => { if (typeof studio !== 'undefined' && studio.status) renderStatus(); }, 30_000);

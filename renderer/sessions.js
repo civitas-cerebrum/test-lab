@@ -147,7 +147,7 @@ async function openSessionOf(pid, key, runId = null) {
 
 function ssRowHtml({ s, older = false, earlier = 0, open = false }, i) {
   const [g, cls, word] = ssMark(s);
-  const what = s.state === 'needs-you' ? esc(s.waiting ?? 'It needs your answer.') : s.state === 'finished' ? `${s.ticketState === 'posted' ? 'posted · ' : ''}verdict: ${esc(s.verdict ?? '?')}` : s.state === 'open' ? 'reopened by you; it waits for your message' : s.state === 'working' ? `for ${esc(ssLong(s.startedAt))}` : s.endedAt ? `${esc(agoShort(s.endedAt))}` : '';
+  const what = s.state === 'needs-you' ? esc(s.waiting ?? 'It needs your answer.') : s.state === 'finished' ? `${s.ticketState === 'posted' ? 'posted · ' : ssDraft(s) ? 'its draft waits for you · ' : ''}verdict: ${esc(s.verdict ?? '?')}` : s.state === 'open' ? 'reopened by you; it waits for your message' : s.state === 'working' ? `for ${esc(ssLong(s.startedAt))}` : s.endedAt ? `${esc(agoShort(s.endedAt))}` : '';
   const fold = earlier ? `<button type="button" class="ss-fold link-btn" data-s="session-older" data-key="${esc(ssTicket(s))}" aria-expanded="${open}">${open ? '▾' : '▸'} ${earlier} earlier session${earlier === 1 ? '' : 's'} of ${esc(s.key)}</button>` : '';
   return `<button class="ss-row${i === ss.sel ? ' sel' : ''}${older ? ' older' : ''}" data-s="session-open" data-key="${esc(s.id)}" data-state="${esc(s.state)}"${older ? ' data-older="1"' : ''}><span class="g ${cls}" aria-hidden="true">${g}</span><span class="k">${esc(s.key)}</span><span class="t">${esc(s.summary)}</span><span class="st">${ssManyProjects() && s.project ? `<span class="pr">${esc(s.project)}</span> · ` : ''}${esc(s.stage)}${older ? ' · earlier' : earlier && open ? ' · latest' : ''}</span><span class="w"><b>${esc(word)}</b>${what ? ` · ${what}` : ''}</span></button>${fold}`;
 }
@@ -156,9 +156,9 @@ const ssManyProjects = () => new Set(ss.list.map((x) => x.pid)).size > 1;
 function ssCoordinatorHtml() {
   // the coordinator's own state: a ticket's session that waits is its own row, below
   const h = typeof chat !== 'undefined' && chat.health ? ownOf(chat.health) : null; const co = h?.coordinator;
-  if (!co) return '<div class="ss-co dim">No QA coordinator is running. <a data-act="console">Open the coordinator panel</a> to start one.</div>';
+  if (!co) return '<div class="ss-co dim">The coordinator is not running. <a data-act="console">Open its panel</a> to start it.</div>';
   const word = h.status === 'needs-you' ? 'needs you' : h.status === 'working' ? 'working' : h.status === 'idle' ? 'idle' : (h.label ?? h.status ?? '');
-  return `<button class="ss-row co${ss.sel === -1 ? ' sel' : ''}" data-act="console"><span class="g ${h.status === 'needs-you' ? 'warn' : h.status === 'working' ? 'run' : 'idle'}" aria-hidden="true">${h.status === 'needs-you' ? '◐' : '●'}</span><span class="k">Coordinator</span><span class="t">${esc(co.name ?? 'QA coordinator')}</span><span class="st">${h.attached ? 'yours' : 'Test Lab\'s own'}</span><span class="w"><b>${esc(word)}</b> · opens in its panel</span></button>`;
+  return `<button class="ss-row co${ss.sel === -1 ? ' sel' : ''}" data-act="console"><span class="g ${h.status === 'needs-you' ? 'warn' : h.status === 'working' ? 'run' : 'idle'}" aria-hidden="true">${h.status === 'needs-you' ? '◐' : '●'}</span><span class="k">Coordinator</span><span class="t">${esc(co.name ?? '')}</span><span class="st">${h.attached ? 'yours' : 'Test Lab\'s own'}</span><span class="w"><b>${esc(word)}</b> · opens in its panel</span></button>`;
 }
 function ssListHtml() {
   const rows = ssRows();
@@ -170,21 +170,23 @@ function ssListHtml() {
     ${rows.length ? rows.map(ssRowHtml).join('') : `<div class="dim ss-none">${ss.loaded ? 'No ticket has been tested in a session yet. Run a ticket from Projects, or switch auto pick-up on.' : 'Loading…'}</div>`}
     ${inside.map((i) => `<div class="ss-row ro"><span class="g run" aria-hidden="true">●</span><span class="k">${esc(i.ticket)}</span><span class="t">${esc(i.title ?? '')}</span><span class="st"></span><span class="w">inside ${esc(chat.health.coordinator?.name ?? 'the coordinator')}: talk to it in the coordinator panel</span></div>`).join('')}</div>`;
 }
+// a finished session whose draft the person still has to look at
+const ssDraft = (s) => s.state === 'finished' && s.latest !== false && s.ticketState === 'awaiting-approval';
 function ssDetailHtml(s) {
   const [g, cls, word] = ssMark(s);
-  const busy = ss.busy === s.id;
+  const busy = ss.busy === s.id; const draft = ssDraft(s) && !s.live; // what it was for waits on the ticket: that comes first
   const cont = s.continues === 'run'
     ? ['Continue the run', 'Starts this session again in Claude Code. It goes on where it stopped and writes its verdict for the ticket.']
     : ['Continue to talk to it', 'Starts this session again in Claude Code, with its whole conversation. It waits for your message; the ticket\'s draft stays as it is unless you ask it for a new verdict.'];
   const head = `<div class="ss-bar"><button class="btn" data-s="sessions-back" title="Back to all sessions">← sessions</button>
       <span class="who"><b>${esc(s.key)}</b> ${esc(s.summary)}</span><span class="grow"></span>
-      ${s.live ? `<button class="btn danger" data-s="session-stop" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''}>Stop</button>` : `<button class="btn primary" data-s="session-continue" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''} title="${esc(cont[1])}">${busy ? 'starting…' : cont[0]}</button>`}
-      <button class="btn" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Open ticket</button></div>
+      ${draft ? `<button class="btn primary" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Review the draft</button>` : ''}${s.live ? `<button class="btn danger" data-s="session-stop" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''}>Stop</button>` : `<button class="btn ${draft ? '' : 'primary'}" data-s="session-continue" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''} title="${esc(cont[1])}">${busy ? 'starting…' : cont[0]}</button>`}
+      ${draft ? '' : `<button class="btn" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Open ticket</button>`}</div>
     <div class="ss-meta"><span class="g ${cls}" aria-hidden="true">${g}</span> <b data-ss-state="${esc(s.state)}">${esc(word)}</b>${s.state === 'needs-you' && s.waiting ? ` · ${esc(s.waiting)}` : ''} · ${esc(s.stage)} · started ${esc(agoShort(s.startedAt))}${s.verdict ? ` · verdict: ${esc(s.verdict)}` : ''}${ssCost(s)}${s.project ? ` · ${esc(s.project)}` : ''}</div>`;
   if (s.live) {
     return `<div class="ss-page open">${head}
       ${sterm.secrets ? '<div class="ss-hint">Terminal output is live; secrets a command prints may show here.</div>' : ''}
-      <div class="ss-hint faint">What you type goes to this session as you, Esc included. <b>${SS_LEAVE}</b> goes back to the list (or ← sessions). A paste can be up to 4,000,000 characters; a longer one is not sent, and this line says so.</div>
+      <div class="ss-hint faint">What you type goes to this session as you, Esc included. <b>${SS_LEAVE}</b> goes back to the list (or ← sessions).</div>
       ${ss.paste?.id === s.id ? `<div class="ss-hint g fail" id="ss-paste" role="status">${esc(ss.paste.text)}</div>` : ''}
       ${s.newVerdict ? `<div class="ss-hint" id="ss-replaced">It wrote a new verdict (${esc(s.newVerdict)}): ${s.ticketState === 'posted' ? 'it was posted to Jira, as you allowed under Settings → Permissions. The ticket shows what was sent.' : s.ticketState === 'posting' ? 'it is being posted to Jira, as you allowed under Settings → Permissions.' : 'the ticket\'s draft was replaced and waits for your approval. The earlier draft is kept on the ticket, where you can bring it back.'}</div>` : ''}
       ${ss.note ? `<div class="g fail ss-note">${esc(ss.note)}</div>` : ''}
@@ -193,7 +195,7 @@ function ssDetailHtml(s) {
   const steps = ss.lastFor === s.id && ss.last ? ss.last : null;
   return `<div class="ss-page open">${head}
     ${ss.note ? `<div class="g fail ss-note">${esc(ss.note)}</div>` : ''}
-    <div class="ss-off"><p>This session is not running${s.state === 'finished' ? ': its verdict was read and Test Lab stopped it' : ''}. Its conversation is kept.</p>
+    <div class="ss-off">${draft ? '<p id="ss-draft"><b>Its draft waits for you.</b></p>' : ''}<p>This session is not running${s.state === 'finished' ? ': its verdict was read and Test Lab stopped it' : ''}. Its conversation is kept.</p>
       ${s.why ? `<p class="${s.limit_ ? 'g warn' : 'dim'}" id="ss-why">${esc(s.why)}</p>` : ''}
       <p class="dim">${esc(cont[1])} While it works it uses your Claude plan or API key.</p>
       <h4>What it did last</h4>${steps == null ? '<div class="dim">Loading…</div>' : steps.length ? `<ol class="ss-steps">${steps.map((x) => `<li>${esc(x.label)}${x.count > 1 ? ` <span class="faint">×${x.count}</span>` : ''}</li>`).join('')}</ol>` : '<div class="dim">Nothing was recorded for this run.</div>'}

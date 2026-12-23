@@ -20,11 +20,14 @@ function permSends({ workflow, stages = [], practices }) {
   const all = [{ posts: workflow.posts, onPass: workflow.onPass, onFail: workflow.onFail }, ...stages];
   return { defects: all.some((s) => s.posts?.defects), comment: all.some((s) => s.posts?.comment), move: all.some((s) => s.posts?.move && (s.onPass || s.onFail)), pr: !!practices?.github?.prComments && all.some((s) => s.posts?.pr) };
 }
+// What "Post automatically" stands for in this project: everything its runs send (pull requests only where it uses them)
+const fullFlow = (p) => { const s = permSends(p); return PERMS.map(([a]) => a).filter((a) => s[a] && !(a === 'defects' && inComment(p.practices))); };
 // attr: how the switch says which one it is to the page it is on
 // ticketsAttr: the attribute of the button that makes the project file its bugs as tickets; without one it is not offered
-function permRows(on, sends, attr, practices, ticketsAttr = '') {
+// only: the switches to show, where not all of them mean something
+function permRows(on, sends, attr, practices, ticketsAttr = '', only = null) {
   const offer = `<div class="s-warn" data-perm-tickets>With this on, the bugs a run finds still go in the comment only. As tickets, each run's confirmed bugs are filed and the comment names their keys. <button type="button" class="btn" id="perm-${attr}-tickets" ${ticketsAttr}>file them as tickets</button></div>`;
-  return PERMS.map(([a, label, , line]) => `<div class="perm" data-perm-row="${a}"><button type="button" class="toggle ${on?.[a] ? 'on' : ''}" id="perm-${attr}-${a}" data-${attr}="${a}" aria-pressed="${on?.[a] ? 'true' : 'false'}" aria-label="${esc(label)}" aria-describedby="perm-${attr}-${a}-d"><span class="sw" aria-hidden="true"></span><span class="pw-on">${on?.[a] ? 'on' : 'off'}</span></button>
+  return PERMS.filter(([a]) => !only || only.includes(a)).map(([a, label, , line]) => `<div class="perm" data-perm-row="${a}"><button type="button" class="toggle ${on?.[a] ? 'on' : ''}" id="perm-${attr}-${a}" data-${attr}="${a}" aria-pressed="${on?.[a] ? 'true' : 'false'}" aria-label="${esc(label)}" aria-describedby="perm-${attr}-${a}-d"><span class="sw" aria-hidden="true"></span><span class="pw-on">${on?.[a] ? 'on' : 'off'}</span></button>
       <div><b>${esc(label)}</b><div class="dim" id="perm-${attr}-${a}-d">${esc(a === 'defects' && inComment(practices) ? bugLine : line)}${sends[a] ? '' : ` <span class="faint">This project's setup sends none, so the switch changes nothing yet.</span>`}</div>${a === 'defects' && on?.[a] && ticketsAttr && inComment(practices) ? offer : ''}</div></div>`).join('');
 }
 // What happens to the draft of a run that is about to start (said in "Run again?")
