@@ -357,7 +357,7 @@ const writeIfChanged = (file, text) => { try { if (fs.readFileSync(file, 'utf8')
 // the coordinator reads states, it does not reach into a session.
 function sessionsBody(projects, { lastEvent = 0 } = {}) {
   return { note: 'Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.', lastEvent, projects: projects.map(({ name, permissions, status, sessions = [] }) => ({
-    project: name, autoPickup: !!status.on, withoutApproval: permissions ?? null, checkedJiraAt: status.polledAt ?? null,
+    project: name, autoPickup: !!status.on, withoutApproval: permissions ?? null, checkedJiraAt: status.lastPoll ?? null,
     tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null,
       session: s ? { state: s.state, needs: s.waiting ?? null, startedAt: s.startedAt, estimatedCostUsd: s.cost ?? null } : null }; }),
   })) };

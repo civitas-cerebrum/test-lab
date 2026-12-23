@@ -1,0 +1,47 @@
+// The coordinator's exchange with Test Lab: what sessions.json says, and how a run it asks for is answered. The pipeline
+// runs for real against the stand-in Jira and scripted runs (tests/scripted-engine.js), invented data only. Run: npm test
+const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+const APP = path.join(__dirname, '..'); const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-coord-')));
+const { createJiraClient } = require(`${APP}/src/product/jira.js`); const { createProjects } = require(`${APP}/src/product/projects.js`);
+const { createPipeline } = require(`${APP}/src/product/pipeline.js`); const { createVault } = require(`${APP}/src/product/vault.js`);
+const { engineDriver, createFakeEngine, quick } = require('./scripted-engine.js'); const coord = require(`${APP}/src/coordinator.js`);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, why = 'a condition', ms = 10_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = fn(); if (v) return v; await wait(20); } throw new Error(`timed out waiting for ${why}`); };
+const failed = []; // every check runs, so one broken thing does not hide the next
+const check = async (name, fn) => { try { await fn(); console.log(`ok   ${name}`); } catch (err) { failed.push(name); console.log(`FAIL ${name}\n     ${String(err.message ?? err).split('\n').slice(0, 12).join('\n     ')}`); } };
+const NONE = { defects: false, comment: false, move: false, pr: false }; const ALL = { defects: true, comment: true, move: true, pr: true };
+(async () => {
+  const jira = await require('./jira-stub.js')(); let seq = 0; fs.mkdirSync(`${T}/repo`, { recursive: true });
+  const client = createJiraClient({ site: 'x.atlassian.net', email: 'qa@example.test', token: 'stub-token', baseUrl: jira.url });
+  const safeStorage = { isEncryptionAvailable: () => true, encryptString: (s) => Buffer.from(`enc:${s}`), decryptString: (b) => b.toString().replace(/^enc:/, '') };
+  const base = (o = {}) => ({ name: 'Web shop', repo: `${T}/repo`, agent: { autonomy: 'autonomous' }, environments: [{ name: 'staging', url: 'https://staging.shop.example.test' }], ...o,
+    jira: { site: 'x.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP', ...o.jira },
+    workflow: { trigger: ['Ready for QA'], types: ['Story', 'Bug'], onPass: 'Tested', onFail: 'Rework', posts: { comment: true, defects: true, move: true, pr: false }, ...o.workflow },
+    practices: { defects: { mode: 'subtask', issueType: 'Rework', linkType: 'Relates', labels: [] }, moves: { never: ['Done'], skipLabel: '' }, comments: { maxWords: 0 }, ...o.practices } });
+  // a fresh Test Lab: its own data folder, one project, its pipeline; held: tickets the coordinator holds
+  function lab({ permissions = NONE, project = {}, jiraFor = () => client, auto = null } = {}) {
+    const dir = path.join(T, `lab${++seq}`); fs.mkdirSync(dir, { recursive: true });
+    const vault = createVault({ file: `${dir}/vault.json`, safeStorage }); vault.set('jira:token', 'stub-token');
+    const seal = { get: (id) => vault.get(`permissions:${id}`), set: (id, x) => vault.set(`permissions:${id}`, x), delete: (id) => vault.delete(`permissions:${id}`) };
+    const L = { dir, vault, held: new Set(), auto, projects: createProjects({ file: `${dir}/projects.json`, seal }) };
+    const s = L.projects.save(base(project), { permissions }); assert(s.ok, JSON.stringify(s)); L.pid = s.project.id;
+    L.pipe = createPipeline({ dir: `${dir}/state`, projects: L.projects, vault, sessions: engineDriver(createFakeEngine()), timing: quick, jiraFor, onChange: () => {}, notify: () => {}, autoRunner: () => L.auto,
+      heldElsewhere: (k) => (L.held.has(k) ? `${k} is held by QA Loop, which is working on it.` : null) });
+    L.t = (k) => L.pipe.status(L.pid).tickets.find((x) => x.key === k);
+    L.ask = (k, input = {}) => coord.runRequest({ pipeline: L.pipe, projects: L.projects }, k, input);
+    L.draft = async (k) => { const r = await L.pipe.run(L.pid, k); assert(r.ok, JSON.stringify(r)); await until(() => L.t(k)?.state === 'awaiting-approval', `${k}'s draft`); };
+    L.body = () => coord.sessionsBody(L.projects.all().projects.map((p) => ({ name: p.name, permissions: '', status: L.pipe.status(p.id), sessions: L.pipe.sessions(p.id) })));
+    return L;
+  }
+
+  // ── sessions.json, from the pipeline's own status (not from made-up fields) ──
+  await check('sessions.json says when Jira was last checked', async () => {
+    const L = lab(); assert.equal(L.body().projects[0].checkedJiraAt, null, 'not checked yet');
+    assert((await L.pipe.poll(L.pid)).ok); const at = L.body().projects[0].checkedJiraAt;
+    assert(at && Date.now() - Date.parse(at) < 60_000, `after a successful check it says ${at}`); L.pipe.close();
+  });
+
+  jira.close?.(); jira.srv?.close?.();
+  if (failed.length) { console.log(`\n${failed.length} failed: ${failed.join(' · ')}`); process.exit(1); }
+  console.log('all coordinator checks passed'); process.exit(0);
+})().catch((err) => { console.error(err); process.exit(1); });

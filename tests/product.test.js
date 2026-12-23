@@ -1372,7 +1372,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     {
       const cd2 = coord.prepareCoordDir(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-loop-')));
       assert.equal(fs.readFileSync(path.join(cd2, 'wait-events.js'), 'utf8'), coord.WAIT_EVENTS, 'the waiting script is put beside the files');
-      const stat = { on: true, polledAt: '2026-12-01T10:00:00Z', tickets: [{ key: 'SHOP-101', summary: 'Checkout', state: 'needs-you', stageName: 'Test' }, { key: 'SHOP-102', summary: 'Badge', state: 'awaiting-approval', stageName: 'Test', draft: { verdict: 'fail' } }] };
+      const stat = { on: true, lastPoll: '2026-12-01T10:00:00Z', tickets: [{ key: 'SHOP-101', summary: 'Checkout', state: 'needs-you', stageName: 'Test' }, { key: 'SHOP-102', summary: 'Badge', state: 'awaiting-approval', stageName: 'Test', draft: { verdict: 'fail' } }] };
       const sess = [{ key: 'SHOP-101', state: 'needs-you', waiting: 'Approve Bash: npx playwright test', startedAt: '2026-12-01T10:01:00Z', cost: 1.5, id: 'run:p:SHOP-101-x', sessionId: 'not-for-the-file' }];
       const body = coord.sessionsBody([{ name: 'Shop', permissions: 'Test Lab does nothing in Jira or GitHub on its own.', status: stat, sessions: sess }]);
       assert.deepEqual(body.projects[0].tickets[0], { ticket: 'SHOP-101', summary: 'Checkout', state: 'needs-you', stage: 'Test', verdict: null, error: null, session: { state: 'needs-you', needs: 'Approve Bash: npx playwright test', startedAt: '2026-12-01T10:01:00Z', estimatedCostUsd: 1.5 } });
