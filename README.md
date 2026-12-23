@@ -44,6 +44,7 @@ SHOP-101  Checkout with a saved card                      ready to post
 - [Attach to an existing QA loop](#attach-to-an-existing-qa-loop)
 - [Notifications](#notifications)
 - [Configuration](#configuration)
+- [Your team's rules and tools](#your-teams-rules-and-tools)
 - [Development](#development)
 - [License](#license)
 
@@ -279,6 +280,73 @@ Only the keys you change are rewritten; every other line and comment stays as it
 The app menu's **Project setup…** opens the three-step setup of the active project (or a new one). The older six-step wizard for an attached loop is no longer offered; installing the loop's plugins stays `node scripts/onboard.mjs` in its checkout.
 
 **Where Test Lab keeps its data.** Projects (`projects.json`), the encrypted vault (`vault.json`), per-project state and run logs (`projects/`), downloaded Achilles releases (`achilles/`) and the Jira title cache live in the app's user-data folder. No secret is stored in `projects.json`.
+
+## Your team's rules and tools
+
+A team with its own way of testing can plug it in per project, without changing Test Lab: **Settings → Project → Your team's rules and tools**. Everything is optional and off until you fill it in; a project that uses none of it runs exactly as before. The rules are kept in the project file (`projects.json`), so they hold no secrets.
+
+The examples are about a fictional web shop: tickets `SHOP-…`, repository `example-shop/web`.
+
+**Commands of your own** (3, 4 and 5) are given as a program and its arguments, one on each line. Test Lab starts the program itself, never through a shell, in the project folder unless you name another, stops it after its time limit, and masks and shortens what it prints. Nothing runs before you have looked at the exact command and confirmed it; another program, argument or folder asks again. A change *inside* a script does not ask again, and a run can write in the project folder: keep a script you rely on outside it. While a command is missing, unconfirmed or too slow, nothing it guards happens: no run starts, nothing is posted, no ticket is moved.
+
+**1. Plugins and your own settings.** Folders of Claude Code plugins that every run loads beside Achilles. A folder that is not a plugin keeps tickets waiting, with the reason. *Also load my own Claude Code settings* is off, so that runs behave the same on every computer.
+> `/Users/sam/qa/shop-plugin`, a folder with `.claude-plugin/plugin.json`, gives each run the team's skill for making test orders.
+
+**2. Rules file.** A path in the project, or an `https://` address, whose text (the first 20,000 characters) every run is given at its start. An address is fetched by Test Lab, not by Claude, never follows a redirect to another host, and a copy at most 24 hours old stands in when it does not answer. No rules, no run.
+> `docs/qa-rules.md`: "Test with the customer *Robin Example*. Prices are shown with VAT."
+
+**3. Check before posting.** Your command is asked about each thing a draft would send: `{kind}` is `jira-comment`, `jira-issue`, `attachment`, `pr-body` or `transition`, and `{file}` holds its text or is the file. Also available: `{key}` `{type}` `{from}` `{to}` `{run}`. All are asked before the first is sent, so one "no" means nothing of the draft is sent. Exit code 0 is yes. It may also print JSON: `{"ok": false, "problems": ["…"]}`, `{"post": "/full/path"}` to send another text or file instead (you see what changed), `{"transition": "Tested"}` to choose between the stage's own two statuses, or `{"hold": "why"}` to have a person look first.
+> `node`, `/Users/sam/qa/check-post.js`, `{kind}`, `{file}`. The script ends with code 1 and prints `The build number is missing`; the draft of SHOP-101 stays in Test Lab with that line and a *Check again* button.
+
+**4. Proof before the move.** Runs before a passed ticket is moved. On "no" the comment is sent, the ticket stays, and the ticket says why; *Retry* asks again.
+> `node`, `/Users/sam/qa/prove-done.js`, `{key}`. It looks for a receipt of SHOP-101; without one: `not moved: the team's proof said no (code 3): No receipt for SHOP-101`.
+
+**5. When a run may start.** A command (0 is yes; code 75 or `{"defer": 600, "reason": "…"}` is "later"; anything else is no), quiet hours, and accounts, ids and hosts that are never used. They hold for ▶, for continuing and for what the coordinator asks too. A ticket told "later" waits in the queue with the reason and is asked about again by itself. Test Lab does **one run at a time**; that is fixed and has no setting.
+> Quiet hours Monday to Friday, 22:00 to 06:00, while the nightly import runs. Never use the host `pay.example.com`.
+
+*Never use* is an instruction to every run, and Test Lab refuses a command or page fetch that names one. It cannot see what a test types into a page, reads from a file or opens in its own browser.
+
+**6. Call budgets.** How often runs may call something another party pays for or limits. An instruction; with a host, commands such as `curl` that name it are also counted, and refused once the budget is used. A loop in one command counts once, and calls made by tests, scripts or a browser are not seen.
+> *payment sandbox*, 20 calls per hour, host `sandbox.pay.example.com`.
+
+**7. Publishing.** A run can never push or open a pull request itself. What you list here it may ask Test Lab for, and Test Lab then does it **without asking you**, with your own `git` (2.31 or newer) and `gh` sign-in, and notes it on the ticket. Never the main branch, tags, releases, packages, a forced push or a deletion. The project's own git hooks and git settings do not take part, so a pre-push hook of yours does not run.
+> Push `qa/*` to `origin` of `example-shop/web`, and open pull requests there: the run for SHOP-101 puts its new test on `qa/shop-101`.
+
+**8. Allow without asking.** Claude Code permission rules, each with your reason, for runs that work without you. Rules that would let a run push, publish or write outside the project are refused. *Show the log* lists each call such a rule let through and everything published, and shows you the file. A call is noted when Claude Code is about to make it.
+> `Bash(npm run test:*)`, because "only runs our own specs".
+
+**9. Achilles version.** The newest one, the one that came with Test Lab, or always the same one. A chosen version is fetched and verified before the first run that needs it. One made for other libraries than your Test Lab carries cannot be used.
+> *Always this version*, `0.3.1`, until the team has tried the next.
+
+**10. Daily report.** One Markdown file a day in a folder of yours: tested, posted, bugs, waiting for approval, stopped by a limit or a check, had to wait, published, and the estimated cost. It is written only while Test Lab is open; missed days are written at the next start, seven at most. There is **no e-mail**: it is a file; mail it with your own tools.
+> 18:00, `/Users/sam/reports` gives `test-lab-report-web-shop-2026-03-02.md`.
+
+**11. Which tickets, and which you sign off.** The pickup query (Settings → Project) is your own JQL and may use `OR`; the statuses and label Test Lab must never touch are kept around all of it. *Sign off only when I am the …* moves a passed ticket only when that Jira field names you. Others get their comment and stay, and the draft says so before you post.
+> `status = "In test" OR Tester = currentUser() OR reporter = currentUser()`, and *sign off only when I am the* **Tester**.
+
+**The coordinator** is told which rules a project has, which ticket waits and why, and what was stopped or published. It cannot change them, and the publishing list is not for its use.
+
+The same rules in the project file (Settings writes this for you):
+
+```json
+{
+  "plugins": { "dirs": ["/Users/sam/qa/shop-plugin"], "ownSettings": false },
+  "rules": { "source": "docs/qa-rules.md" },
+  "gate": { "argv": ["node", "/Users/sam/qa/check-post.js", "{kind}", "{file}"], "timeoutSec": 60 },
+  "moveProof": { "argv": ["node", "/Users/sam/qa/prove-done.js", "{key}"], "timeoutSec": 60 },
+  "admission": {
+    "command": { "argv": ["node", "/Users/sam/qa/may-run.js", "{key}"], "timeoutSec": 30, "deferCode": 75 },
+    "blackouts": [{ "days": ["mon", "tue", "wed", "thu", "fri"], "from": "22:00", "to": "06:00" }],
+    "never": { "accounts": ["robin-live"], "ids": [], "hosts": ["pay.example.com"] }
+  },
+  "budgets": [{ "name": "payment sandbox", "limit": 20, "per": "hour", "host": "sandbox.pay.example.com" }],
+  "publish": { "push": [{ "remote": "origin", "repo": "example-shop/web", "branch": "qa/*" }], "pr": [{ "repo": "example-shop/web" }] },
+  "allow": [{ "rule": "Bash(npm run test:*)", "reason": "only runs our own specs" }],
+  "achilles": { "follow": "pin", "version": "0.3.1" },
+  "report": { "at": "18:00", "dir": "/Users/sam/reports" },
+  "signoff": { "onlyWhenIAm": "customfield_10060" }
+}
+```
 
 ## Development
 

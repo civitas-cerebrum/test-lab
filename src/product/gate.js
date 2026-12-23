@@ -57,10 +57,10 @@ async function checkDraft({ cmd, draft, key, type = '', from = '', run = '', fol
       if (!x || x.kind === 'transition') {
         // everything else has its yes; a move the check asked for is taken now, and asked about like any other
         if (wants && wants !== d.move && !(only)) {
-          const why = move(wants); if (why === false) { wants = null; if (!x) break; } else {
+          const why = move(wants); if (why === false) { wants = null; if (!x) break; i -= 1; continue; }
           if (why) return stop({ name: `the move to "${wants}"` }, why);
           if (moves++ > 1) return stop({ name: 'the move' }, 'it keeps naming another status');
-          gate.changed.move ??= { from: d.move ?? null }; d.move = wants; changed = true; wants = null; i = itemsOf(d, ctx).findIndex((y) => y.kind === 'transition') - 1; continue; }
+          gate.changed.move ??= { from: d.move ?? null }; d.move = wants; changed = true; wants = null; i = itemsOf(d, ctx).findIndex((y) => y.kind === 'transition') - 1; continue;
         }
         if (!x) break;
       }

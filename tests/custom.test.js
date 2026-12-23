@@ -440,6 +440,12 @@ function world(name, over = {}, opts = {}) {
     const body = CO.sessionsBody([{ name: 'Web shop', posting: 'confirm', status: w.pipe.status(w.pid), sessions: [], rules: w.pipe.teamRules(w.pid) }]).projects[0]; assert.deepEqual(body.rules, { rulesFile: 'docs/qa.md', quietHours: ['Friday, Saturday 22:00 to 06:00'], quietNow: null, checkBeforeARun: true, neverUse: { accounts: [], ids: [], hosts: ['pay.example.com'] }, runsMayAskToPublish: ['push qa/* to origin (example-shop/web)'], signsOffOnlyWhereTheOwnerIsThe: 'assignee' }, JSON.stringify(body.rules)); assert(body.tickets.find((t) => t.ticket === 'SHOP-104').waits.reason === 'nightly import' && !JSON.stringify(body).includes('THE TEXT'));
     await w.close(); console.log('c13 the coordinator: two lines more only when a project has rules, its rules and each ticket\'s wait in sessions.json, the rules file by its place only');
   }
+
+  { // c14 the README's example is one Test Lab takes as it stands (paths of the computer it is read on aside), and names every part
+    const C = require(`${APP}/src/product/custom.js`); const part = fs.readFileSync(path.join(APP, 'README.md'), 'utf8').split(/^## /m).find((x) => x.startsWith("Your team's rules and tools")); const ex = JSON.parse(/```json\n([\s\S]*?)```/.exec(part)[1]);
+    if (process.platform !== 'win32') assert.deepEqual(C.customProblems(C.cleanCustom(ex)), []); const flat = (o, at = '') => Object.entries(o).flatMap(([k, v]) => (v && typeof v === 'object' && !Array.isArray(v) ? flat(v, `${at}${k}.`) : [`${at}${k}`])); assert.deepEqual(flat(ex).filter((k) => !flat(C.NOTHING).includes(k)), []); for (const p of C.PARTS) assert(p.split('.').reduce((o, k) => o?.[k], ex), `the README's example leaves out ${p}`);
+    for (let i = 1; i <= 11; i += 1) assert(new RegExp(`^\\*\\*${i}\\. `, 'm').test(part), `point ${i}`); assert.equal((part.match(/^> /gm) ?? []).length, 11, 'one example a point'); console.log('c14 the README: one example for each of the eleven points, and a project file Test Lab takes');
+  }
   jira.close();
   console.log('all customisation checks passed');
   process.exit(0); // (the pipelines' timers)
