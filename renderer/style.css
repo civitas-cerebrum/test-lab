@@ -695,8 +695,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 #health { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #health > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 1300px) { #health:not(.need) { flex-shrink: 0; } #health:not(.need) .xtra { display: none; } } /* (a count of questions stays; why it is stopped or stale is in the tooltip and on the status line) */
-/* (at the narrowest the pill gives way too, in "…", before what needs you) */
-@media (max-width: 1020px) { #health:not(.need) { flex-shrink: 60; } #autorun .xtra, #top .brand > span { display: none; } #top { gap: 10px; } }
+@media (max-width: 1020px) { #autorun .xtra, #top .brand > span { display: none; } #top { gap: 10px; } }
 #switcher .sel select { max-width: 220px; text-overflow: ellipsis; }
 /* the Projects ask: one paragraph (title inline, the folder may break anywhere), its buttons beside it */
 .coord-ask .ca-text { flex: 1 1 auto; min-width: 0; line-height: 1.5; }
