@@ -66,7 +66,7 @@ let jira = null; const { world, BASE, plainStorage, sealFor } = require('./world
       assert.deepEqual(Object.keys(run).sort(), RUN_KEYS, 'what is recorded of the run');
       assert.deepEqual(Object.keys(t.draft).sort(), ['at', 'attachments', 'bugs', 'defects', 'doubts', 'move', 'notes', 'pr', 'pull', 'runId', 'secrets', 'sha', 'stage', 'stageName', 'summary', 'text', 'verdict', 'warnings'], 'what is recorded of the draft');
       assert.equal(PL.draftSha({ text: 'a', defects: [], attachments: [{ path: '/x.png' }], move: 'Tested', pr: null }), 'd77243b2b914f901', `a draft's fingerprint is now ${PL.draftSha({ text: 'a', defects: [], attachments: [{ path: '/x.png' }], move: 'Tested', pr: null })}`);
-      assert.deepEqual(fs.readdirSync(w.kit.data).sort(), ['guard', 'projects', 'projects.json', 'vault.json'], 'no new files in Test Lab\'s data folder');
+      assert.deepEqual(fs.readdirSync(w.kit.data).sort(), ['guard', 'projects', 'projects.json', 'projects.json.bak', 'vault.json', 'vault.json.bak'], 'no new files (but the last good copies) in Test Lab\'s data folder');
       assert.deepEqual(w.told.map((x) => x.kind), ['needs-you', 'approval'], 'the same events');
     } finally { await w.close(); }
     console.log('c0b untouched section, a whole run: command line, brief, settings.json, hook.json, guard, run folder, run record, draft and events are what they were');
@@ -312,7 +312,7 @@ let jira = null; const { world, BASE, plainStorage, sealFor } = require('./world
     const auto = (on) => w.may({ comment: on, defects: on, move: on, pr: on }); auto(true); jira.issues['SHOP-101'].fields.status.name = 'Ready for QA'; { const st = path.join(w.kit.data, 'projects', w.pid, 'state.json'); const j = JSON.parse(fs.readFileSync(st, 'utf8')); j.tickets['SHOP-101'].outside = false; fs.writeFileSync(st, JSON.stringify(j)); }
     say({ code: 0, rules: [{ when: 'kind=jira-comment', out: { ok: true, hold: 'A person signs this one' } }] }); await go(); await wait(200); assert(w.ticket('SHOP-101').state === 'awaiting-approval' && D().gate.hold === 'A person signs this one', 'held for a person'); r = await w.pipe.post(w.pid, 'SHOP-101', D().sha); assert(r.ok, 'the person may post it');
     jira.issues['SHOP-101'].fields.status.name = 'Ready for QA'; say({ code: 0 }); await go(); await until(() => w.ticket('SHOP-101').state === 'posted'); assert(w.ticket('SHOP-101').posted.auto, 'a yes: posted by itself');
-    auto(false); w.approvals.forget(w.pid, 'gate'); await go(); n = wrote(); r = await w.pipe.post(w.pid, 'SHOP-101', D().sha); assert(!r.ok && /not confirmed yet/.test(r.error) && !calls().length && wrote() === n, `unconfirmed: ${r.error}`);
+    auto(false); w.approvals.forget(w.pid, 'gate'); jira.issues['SHOP-101'].fields.status.name = 'Ready for QA'; await go(); n = wrote(); r = await w.pipe.post(w.pid, 'SHOP-101', D().sha); assert(!r.ok && /not confirmed yet/.test(r.error) && !calls().length && wrote() === n, `unconfirmed: ${r.error}`);
 
     // the proof: the comment goes, the ticket stays; a retry asks again
     const pf = path.join(dir, 'proof.json'); fs.writeFileSync(pf, JSON.stringify({ code: 4, out: 'No receipt for SHOP-101' })); put({ moveProof: { argv: ['node', TEAM, pf, '{key}', '{to}', '{file}'], timeoutSec: 20 } }); jira.issues['SHOP-101'].fields.status.name = 'Ready for QA'; await go();

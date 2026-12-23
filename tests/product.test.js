@@ -267,7 +267,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   // 8b a careless agent prints its environment and quotes a secret: masked in the log, the window and the draft
   const leaky = projects.save({ ...projects.get(pid), notes: 'Team note. [fake:leak]' }); assert(leaky.ok);
   const pipe3 = mk({ dir: `${dir}/state3` });
-  pipe3.requeue(pid, 'SHOP-104'); await pipe3.poll(pid); const r3 = await pipe3.run(pid, 'SHOP-104'); assert(r3.ok, JSON.stringify(r3));
+  jira.issues['SHOP-104'].fields.status.name = 'Ready for QA'; pipe3.requeue(pid, 'SHOP-104'); await pipe3.poll(pid); const r3 = await pipe3.run(pid, 'SHOP-104'); assert(r3.ok, JSON.stringify(r3));
   await until(answered(pipe3, 'SHOP-104', ['posted']), 8000); // every permission is on: what it says reaches Jira, and no write of it is left for later
   const evText = fs.readFileSync(fs.readdirSync(`${dir}/state3`, { recursive: true }).map((f) => `${dir}/state3/${f}`).find((f) => f.endsWith('.jsonl')), 'utf8');
   const draft3 = pipe3.status(pid).tickets.find((t) => t.key === 'SHOP-104').draft.text;

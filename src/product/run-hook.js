@@ -157,15 +157,17 @@ function placesOf(tool, t) {
 // protect: Test Lab's own files (its projects with their permissions, its vault, the tickets' records, the first verdicts,
 // this guard and the sessions' settings). No session edits them; the permissions are sealed in the vault as well, for a
 // write that goes another way (a command). An entry is a file, { tree: folder } for all that is in it, or
-// { under: folder, name } for that file (or folder, with all that is in it) of each project's folder in it.
+// { under: folder, name } for that file (or folder, with all that is in it) of each project's folder in it. A file's
+// copies beside it ("….bak", "….broken-…", the one being written) are as much Test Lab's own.
 const PROTECTED = 'That file is Test Lab\'s own. What Test Lab may do on its own is set by the owner in Settings → Permissions.';
 function own(file, protect, cwd) {
   const low = (p) => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p); // both compare names without regard to case
   const f = low(realish(file, cwd));
+  const is = (a, b) => a === b || a.startsWith(`${b}.`);
   return (protect ?? []).some((x) => {
-    if (typeof x === 'string') return low(realish(x, cwd)) === f;
+    if (typeof x === 'string') return is(f, low(realish(x, cwd)));
     const at = low(realish(x.tree ?? x.under, cwd)); if (!f.startsWith(at + path.sep)) return x.tree != null && f === at;
-    return x.tree != null || f.slice(at.length + 1).split(path.sep)[1] === low(x.name);
+    return x.tree != null || is(f.slice(at.length + 1).split(path.sep)[1] ?? '', low(x.name));
   });
 }
 

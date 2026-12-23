@@ -25,13 +25,14 @@ Fields named like `state` are in `sessions.json`. "Send to" names the screen tha
 **"Why isn't it picking up my ticket?"** Check in this order, and stop at the first that fits:
 1. `writtenAt` is old: Test Lab is closed, and it picks up only while it is open.
 2. The ticket is `removed`: the owner took it out, and a Jira check does not bring it back. On the ticket: **Run test**, or **Add to queue**.
-3. `autoPickup` is false: a queued ticket stays queued until somebody starts it.
-4. Another ticket of the project is `running` or `needs-you`. One runs at a time per project; one that needs an answer holds up the rest.
-5. The ticket's `error` says why it waits. "Waits for your OK": Claude Code was not told that runs may work in that folder. The owner presses "let runs use the folder…" and **Allow**. Or it is held: if you hold it in `held-by-coordinator.json` and are done, take it out.
-6. It is queued behind others, see "Which one is next?".
-7. `jiraError` has a text: Jira could not be read, see [troubleshooting](troubleshooting.md).
-8. It was tested before. It comes back by itself only after it left the pickup status and returned, with a Jira check in between. A posted ticket must also come back in another status than the one it had after posting, so a project that leaves tested tickets where they are never gets them back by itself. **Run again** on the ticket tests it.
-9. It is not in the list. You cannot see the filter. Possible: another status or issue type, a status Test Lab never touches, no Jira check since it moved, or more than 50 matches. Send to: Settings → **Jira** → **test the query**. A click on "Jira …" in the header checks now.
+3. `waitsForOwner` has a text: a data file of Test Lab was damaged. Nothing starts or is posted by itself until the owner has read what happened and presses **Go on with what is here**, above the list.
+4. `autoPickup` is false: a queued ticket stays queued until somebody starts it.
+5. Another ticket of the project is `running` or `needs-you`. One runs at a time per project; one that needs an answer holds up the rest.
+6. The ticket's `error` says why it waits. "Waits for your OK": Claude Code was not told that runs may work in that folder. The owner presses "let runs use the folder…" and **Allow**. Or it is held: if you hold it in `held-by-coordinator.json` and are done, take it out. Or another project here has the same Jira project and tests this ticket, or has posted it: then only the owner can have it tested here too, from its page.
+7. It is queued behind others, see "Which one is next?".
+8. `jiraError` has a text: Jira could not be read, see [troubleshooting](troubleshooting.md).
+9. It was tested before. A posted one comes back by itself only after it left the pickup status and returned, with a Jira check in between. It must also come back in another status than the one it had after posting, so a project that leaves tested tickets where they are never gets them back by itself. One that was stopped, failed or was not to be posted keeps its state and its draft when it comes back. **Run again** on the ticket tests it.
+10. It is not in the list. You cannot see the filter. Possible: another status or issue type, a status Test Lab never touches, no Jira check since it moved, or more than 500 matches (`moreThanListed` is there then). Send to: Settings → **Jira** → **test the query**. A click on "Jira …" in the header checks now.
 
 **"Which one is next?"** The one queued longest; a held one is passed over. `sessions.json` lists the `queued` ones newest first, so tickets near the *end* go first. Tickets that one Jira check found together cannot be told apart there: then name none as certain. To put one first: **Run test** on it, at a moment when the project tests nothing. To drop one: type its key in the search box, press Enter, **Remove from queue**.
 
@@ -76,7 +77,10 @@ Ask what should stop. All of these are the owner's buttons.
 - no permission is on for the project;
 - the draft was made before the permission was turned on;
 - the checks flagged it, for example something that looks like a secret;
-- the ticket is outside the pickup filter;
+- the ticket is outside the pickup filter, or left it while it was tested or posted;
+- the verdict is "pass" and the comment says anywhere that something fails, was not tested or is missing, or the other way round;
+- another project here has already posted this ticket;
+- a data file of Test Lab was damaged and the owner has not confirmed it yet;
 - a bug has no independent confirmation, and the comment and the move wait for that bug.
 
 On a ticket in another `state` the list is empty and means nothing.
@@ -89,7 +93,7 @@ On a ticket in another `state` the list is empty and means nothing.
 - It is ready to post again: press the main button of the draft once more, for example "Post comment + 1 file". What went out before is not sent twice. When `error` says it may have arrived, they look in Jira first.
 - It is posted, and a part was refused: **Retry posting** sends only that part.
 
-**"Where did my draft go?"** A new run set it aside. On the ticket: **Bring this draft back**.
+**"Where did my draft go?"** A new run set it aside. On the ticket: **Bring this draft back**. What the ticket has already is left out when it is posted again, unless the owner ticks it.
 
 ## Results
 

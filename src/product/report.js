@@ -3,7 +3,7 @@
 // file. What it tells comes from the project's journal (below), which outlives the tickets' own state: that only keeps
 // the last draft and post of each ticket.
 const fs = require('node:fs'); const path = require('node:path');
-const { customOf } = require('./custom');
+const { customOf } = require('./custom'); const { createSafeFile } = require('./safe-file');
 
 const CATCH_UP = 7;
 const two = (n) => String(n).padStart(2, '0');
@@ -47,7 +47,7 @@ function build({ project, from, to, now, events, tickets = [] }) {
 
 // check(): writes what is due. Called every so often and at the start; what was written is remembered in reports.json.
 function createReports({ dir, projects, journal, ticketsOf = () => [], mask = (_pid, x) => x, notify = () => {}, now = () => new Date() }) {
-  const file = path.join(dir, 'reports.json'); const read = () => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return j && typeof j === 'object' ? j : {}; } catch { return {}; } };
+  const store = createSafeFile({ file: path.join(dir, 'reports.json'), what: 'the record of the daily reports', space: 2 }); const read = () => store.read() ?? {};
   const failed = new Map(); // pid -> { day, error }
   // a new file each time: one that is there already, whoever's it is, is never written over
   function put(folder, name, text) { for (let i = 1; i < 50; i += 1) { const f = path.join(folder, `${name}${i > 1 ? `-${i}` : ''}.md`); try { fs.writeFileSync(f, text, { flag: 'wx' }); return f; } catch (err) { if (err.code !== 'EEXIST') throw err; } } throw new Error('there are too many files with that name'); }
@@ -72,8 +72,8 @@ function createReports({ dir, projects, journal, ticketsOf = () => [], mask = (_
       }
       journal.trim(p.id, +t);
     }
-    if (JSON.stringify(all) !== was) { fs.writeFileSync(`${file}.tmp`, JSON.stringify(all, null, 2)); fs.renameSync(`${file}.tmp`, file); }
+    if (JSON.stringify(all) !== was) store.write(all);
   }
-  return { check, status: (pid) => { const x = read()[pid]; const f = failed.get(pid); return x || f ? { last: x?.file ? { file: x.file, at: x.at } : null, error: f?.error ?? null } : null; } };
+  return { check, heard: store.heard, status: (pid) => { const x = read()[pid]; const f = failed.get(pid); return x || f ? { last: x?.file ? { file: x.file, at: x.at } : null, error: f?.error ?? null } : null; } };
 }
 module.exports = { createReports, createJournal, build };

@@ -102,7 +102,8 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
     if (res.status === 404) throw Object.assign(new Error('Jira does not know that address: check the site name'), { status: 404, kind: 'site' });
     if (!res.ok) { let msg = ''; try { const j = await res.json(); msg = (j.errorMessages ?? []).concat(Object.values(j.errors ?? {})).join('; '); } catch { /* no body */ } throw Object.assign(unsureError(`Jira answered ${res.status}${msg ? `: ${clip(msg, 200)}` : ''}`, method !== 'GET' && res.status >= 500, res.status >= 500 ? 'unreachable' : null), { retryAfterMs: retryAfter(res) }); }
     if (res.status === 204) return null;
-    if (method === 'GET') { try { return await res.json(); } catch { return null; } }
+    // (a zero byte in a ticket's text can be in no program argument and no file name: it is left out, as Jira shows nothing for it)
+    if (method === 'GET') { try { return JSON.parse(await res.text(), (_k, v) => (typeof v === 'string' && v.includes('\0') ? v.replaceAll('\0', '') : v)); } catch { return null; } }
     // an empty answer is how Jira says yes to a link or a move; one that breaks off or is no JSON (a proxy's page) says nothing
     try { const t = await res.text(); return t.trim() ? JSON.parse(t) : null; } catch { throw unreadable(); }
   }
@@ -144,10 +145,23 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
     // Custom fields that hold a person (a "Tester" or "QA" picker), which some teams use instead of the assignee.
     userFields: async () => ((await call('GET', '/rest/api/3/field')) ?? []).filter((f) => f.custom && f.schema?.type === 'user' && /^customfield_\d+$/.test(f.id ?? '')).map((f) => ({ id: f.id, name: clip(f.name, 60) })),
     // nothing found, or a query Jira does not take, can also mean that it took nobody as signed in: /myself answers that
-    search: async (jql, max = 50) => {
+    // fresh: ids of issues Jira answers about as they are now (its search otherwise runs a little behind a change)
+    search: async (jql, max = 50, { fresh = [] } = {}) => {
       const who = () => call('GET', '/rest/api/3/myself'); let r;
-      try { r = await call('GET', `/rest/api/3/search/jql?${q({ jql, maxResults: max, fields: 'summary,status,issuetype,assignee,parent,updated,labels' })}`); } catch (err) { if (/^Jira answered 400/.test(err.message)) await who(); throw err; }
+      try { r = await call('GET', `/rest/api/3/search/jql?${q({ jql, maxResults: max, fields: 'summary,status,issuetype,assignee,parent,updated,labels', ...(/^\d+$/.test(fresh[0] ?? '') ? { reconcileIssues: fresh[0] } : {}) })}`); } catch (err) { if (/^Jira answered 400/.test(err.message)) await who(); throw err; }
       const found = (r?.issues ?? []).map(shape); if (!found.length) await who(); return found;
+    },
+    // What a query finds, page by page, up to max: { issues, more }. more: Jira has others beyond these, so a ticket that is
+    // not among them may still match. An issue that moved to a later page while they were read is there once.
+    upTo: async (jql, max = 500) => {
+      const who = () => call('GET', '/rest/api/3/myself'); const all = new Map(); let next = null; let more = false;
+      do {
+        let r; try { r = await call('GET', `/rest/api/3/search/jql?${q({ jql, maxResults: 100, fields: 'summary,status,issuetype,assignee,parent,updated,labels', ...(next ? { nextPageToken: next } : {}) })}`); } catch (err) { if (/^Jira answered 400/.test(err.message)) await who(); throw err; }
+        const had = all.size; for (const i of (r?.issues ?? []).map(shape)) all.set(i.key, i);
+        next = r?.isLast === true ? null : r?.nextPageToken ?? null; more = !!next;
+        if (all.size === had) break; // a page with nothing new: asking on would not end
+      } while (next && all.size < max);
+      if (!all.size) await who(); return { issues: [...all.values()].slice(0, max), more: more || all.size > max };
     },
     // who a ticket names in one of its people fields: [{ id, name }] (none: nobody)
     issueUsers: async (key, field) => { const i = await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: field })}`); return [i.fields?.[field] ?? []].flat().filter((u) => u?.accountId).map((u) => ({ id: u.accountId, name: clip(u.displayName ?? '', 80) })); },

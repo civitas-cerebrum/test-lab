@@ -98,6 +98,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const pipeline = createPipeline({ team, trustedDir, trustedRepo: (d) => (demo && !process.env.TEST_LAB_CLAUDE_CONFIG) || trustedNow(d), dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, pluginVersion: () => achilles.current().version, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // the daily report of each project that has one: looked at a moment after the start (what was missed) and every half minute
   const reports = createReports({ dir: data, projects, journal: team.journal, ticketsOf: (pid) => pipeline.status(pid).tickets, mask: (pid, x) => pipeline.mask(pid, x), notify });
+  approvals.heard((e) => pipeline.damaged(e)); reports.heard((e) => pipeline.damaged({ ...e, hold: false })); // (only which day was reported last: nothing has to wait for it)
   const reportCheck = () => { try { reports.check(); } catch (err) { console.error('daily report:', err.message); } }; setTimeout(reportCheck, 3000).unref?.(); setInterval(reportCheck, 30_000).unref?.();
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
@@ -199,7 +200,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     onProjectsChanged();
     // an edit can change what each stage picks up: check Jira now, so tickets the old queries queued are skipped
     if (before) Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {});
-    return { ok: true, project: pub(r.project) };
+    return { ok: true, project: pub(r.project), ...(r.warnings ? { warnings: r.warnings } : {}) };
   }));
   // Settings edits only the queries: the pickup query (empty = built from the workflow) and the saved filters.
   ipcMain.handle('studio-save-test-env', safe(({ pid, name }) => {
@@ -300,6 +301,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     trustMemo.clear(); pipeline.trustGiven({ soon: !!key }); onTrusted(); return { ok: true, folders: dirs.length };
   }));
   ipcMain.handle('studio-poll', P((pid) => pipeline.poll(pid)));
+  ipcMain.handle('studio-confirm-damage', P((pid) => pipeline.confirmDamage(pid)));
   ipcMain.handle('studio-on', P((pid, on) => {
     // one switch: where the coordinator works this project's tickets, auto pick-up is that session's ticket watcher
     if (setAutoRunner && pipeline.auto(pid)) { pipeline.setOn(pid, false); return setAutoRunner(!!on); }
@@ -317,7 +319,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-draft-edit-defect', P((pid, key, i, change) => pipeline.editDefect(pid, String(key), Number(i), { summary: String(change?.summary ?? ''), body: String(change?.body ?? '') })));
   ipcMain.handle('studio-draft-attach-file', P((pid, key, file) => pipeline.attachFile(pid, String(key), String(file ?? ''))));
   ipcMain.handle('studio-draft-drop-attachment', P((pid, key, i) => pipeline.dropAttachment(pid, String(key), Number(i))));
-  ipcMain.handle('studio-approve', P((pid, key, fingerprint) => pipeline.post(pid, String(key), String(fingerprint))));
+  ipcMain.handle('studio-approve', P((pid, key, fingerprint, again) => pipeline.post(pid, String(key), String(fingerprint), { again: Array.isArray(again) ? again.map(String) : [] })));
   ipcMain.handle('studio-retry-post', P((pid, key) => pipeline.retryPost(pid, String(key))));
   ipcMain.handle('studio-recheck', P((pid, key) => pipeline.recheck(pid, String(key))));
   ipcMain.handle('studio-reject', P((pid, key) => pipeline.reject(pid, String(key))));
@@ -345,11 +347,12 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const sessionFor = (k) => { const r = runKey(k); const a = r ? pipeline.attachable(r.pid, r.runId) : null; return a ? { ...a, pid: r.pid, runId: r.runId, bin: sessionBin(), masking: pipeline.terminalMask(r.pid) } : null; };
   // the runs in flight when the app quits (one per project at most): their sessions go on, the quit question says so
   const inFlight = () => projects.all().projects.map((p) => pipeline.status(p.id).active).filter(Boolean).map((a) => ({ key: a.key, waiting: !!a.waiting }));
-  return { projects, pipeline, statusOf, jiraFor, sessionFor, allSessions, inFlight, whyNot: () => (canRun() ? null : whyNot()), close: () => pipeline.close() };
+  const sending = () => projects.all().projects.flatMap((p) => pipeline.sending(p.id)); // what is being posted then: the rest of it is not sent
+  return { projects, pipeline, statusOf, jiraFor, sessionFor, allSessions, inFlight, sending, whyNot: () => (canRun() ? null : whyNot()), close: () => pipeline.close() };
 }
 
 // Test Lab's own files, which no session may edit (run-hook.js, own): the projects with their permissions, the vault, the
 // tickets' records; what a person said yes to, the team's rules as last read, and the records of what the runs did
-const ownFiles = (data) => [path.join(data, 'projects.json'), path.join(data, 'vault.json'), path.join(data, 'command-approvals.json'), path.join(data, 'reports.json'), { tree: path.join(data, 'rules-cache') }, ...['state.json', 'runs', 'sessions', 'audit.jsonl', 'journal.jsonl'].map((name) => ({ under: path.join(data, 'projects'), name }))];
+const ownFiles = (data) => [path.join(data, 'projects.json'), path.join(data, 'vault.json'), path.join(data, 'command-approvals.json'), path.join(data, 'reports.json'), path.join(data, 'requests-handled.json'), { tree: path.join(data, 'rules-cache') }, ...['state.json', 'runs', 'sessions', 'audit.jsonl', 'journal.jsonl'].map((name) => ({ under: path.join(data, 'projects'), name }))];
 
 module.exports = { setupProduct, tokenName, ownFiles };
