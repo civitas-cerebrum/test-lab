@@ -84,6 +84,12 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
     const r = await L.ask('SHOP-103'); assert(r.queued && /My loop/.test(r.message) && !/it starts (when|after)/.test(r.message), JSON.stringify(r)); await L.pipe.stop(L.pid); await wait(700); assert.equal(L.pipe.status(L.pid).active, null, 'nothing starts it'); L.pipe.close();
   });
 
+  await check('the held tickets are right in every folder a coordinator runs in, also one with an older list', async () => {
+    const [a, b] = ['one', 'two'].map((n) => path.join(T, n, 'held-by-projects.json')); const now = [{ key: 'SHOP-101', project: 'Web shop', state: 'running' }];
+    fs.mkdirSync(path.dirname(b), { recursive: true }); fs.writeFileSync(b, JSON.stringify({ tickets: [{ key: 'SHOP-9' }] }));
+    coord.writeHolds(a, now); coord.writeHolds(b, now); for (const f of [a, b]) assert.deepEqual(JSON.parse(fs.readFileSync(f, 'utf8')).tickets, now, f);
+  });
+
   jira.close?.(); jira.srv?.close?.();
   if (failed.length) { console.log(`\n${failed.length} failed: ${failed.join(' · ')}`); process.exit(1); }
   console.log('all coordinator checks passed'); process.exit(0);

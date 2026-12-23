@@ -178,11 +178,11 @@ const IN_HAND = ['running', 'needs-you', 'posting', 'awaiting-approval'];
 function projectHolds(projects) { // [{ name, status: pipeline.status(pid) }]
   return projects.flatMap((p) => (p.status?.tickets ?? []).filter((t) => IN_HAND.includes(t.state)).map((t) => ({ key: t.key, project: p.name, state: t.state })));
 }
-let lastHeld = null;
 function writeHolds(file, holds) {
   const body = JSON.stringify({ note: 'Tickets a Test Lab project run holds. The coordinator does not claim or test these.', tickets: holds }, null, 2);
-  if (body === lastHeld && fs.existsSync(file)) return false;
-  try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, body); lastHeld = body; return true; } catch { return false; }
+  // (compared with the file itself: the coordinator may run in another folder than before, with an older list there)
+  let was = null; try { was = fs.readFileSync(file, 'utf8'); } catch { /* not yet */ } if (was === body) return false;
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, body); return true; } catch { return false; }
 }
 
 // The coordinator's claim on a ticket: the QA pipeline's current claim (.achilles/pipeline/current.json). Achilles

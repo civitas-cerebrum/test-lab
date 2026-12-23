@@ -472,6 +472,13 @@ module.exports = (win, app, product) => {
         await until(async () => (await health()).status === 'ready', 15000, 'ready after Allow');
         log('a2 readable again → Allow → trusted:', trusts(ws), '| starts:', bgs().length, '| dialog closed:', !(await js("!!document.querySelector('#coord-dialog')")));
         check(trusts(ws) && bgs().length === 1 && !(await js("!!document.querySelector('#coord-dialog')")), 'not one start after Allow');
+      } else if (which === 'folder') {
+        // the remembered session ran in another folder: a new one finds its files in the folder it runs in, from its first moment
+        await until(async () => (await health()).coordinator?.job === 'c0c0c0c0', 8000, 'the remembered loop'); await wait(1500); check(bgs().length === 0, 'something was started by itself');
+        const own = await js('window.lab.coordinatorOwn()'); const first = bgs()[0];
+        log('d1 its own session beside a remembered one elsewhere →', own.ok ? 'started' : own.error, '| in', path.basename(first?.cwd ?? 'none'), '| its files at the start:', first?.loop.join(', ') || 'none');
+        check(own.ok && fs.realpathSync(first.cwd) === fs.realpathSync(process.env.TEST_LAB_WORKSPACE), 'not started in the folder of the projects');
+        check(['sessions.json', 'permissions.json', 'wait-events.js', 'events', 'run-requests'].every((n) => first.loop.includes(n)), `its prompt names files that were prepared in another folder: ${first.loop.join(', ') || 'none are here'}`);
       } else if (which === 'git') {
         // a git checkout inside a trusted folder: Claude Code refuses it (its trust is kept at the checkout's root), so Test
         // Lab asks instead of trying; Allow records it at the checkout root; one start

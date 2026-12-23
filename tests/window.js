@@ -109,6 +109,8 @@ function electronBin() {
     'coordinator-allow': coEnv('allow', { TEST_LAB_CLAUDE_CONFIG: trustFile('allow', []), TEST_LAB_SESSIONS_HOME: coHome('allow'), TEST_LAB_USERDATA: coData('allow', {}) }),
     // a git checkout inside the (trusted) test folder, as on the live machine
     'coordinator-git': coEnv('git', { TEST_LAB_WORKSPACE: (() => { const w = path.join(T, 'ws-b', 'git-ws'); fs.mkdirSync(path.join(w, '.git'), { recursive: true }); return w; })(), TEST_LAB_SESSIONS_HOME: coHome('git'), TEST_LAB_USERDATA: coData('git', {}) }),
+    // a stopped loop of the person's own is remembered, in another folder than the one Test Lab's own would run in
+    'coordinator-folder': coEnv('folder', { TEST_LAB_SESSIONS_HOME: (() => { const h = coHome('folder', 'c0c0c0c0'); const f = path.join(h, '.claude', 'jobs', 'c0c0c0c0', 'state.json'); const old = path.join(T, 'old-place'); fs.mkdirSync(old, { recursive: true }); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), cwd: old, name: 'My loop' })); return h; })(), TEST_LAB_USERDATA: coData('folder', { 'coordinator.json': { job: 'c0c0c0c0', name: 'My loop', owned: false } }) }),
     instance: { TEST_LAB_USERDATA: (() => { const d = path.join(T, 'userdata-instance'); fs.mkdirSync(d, { recursive: true }); return d; })() },
     'coordinator-adopted': coEnv('adopted', { TEST_LAB_SESSIONS_HOME: coHome('adopted', 'c0c0c0c0'), TEST_LAB_USERDATA: coData('adopted', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop' } }) }),
     'coordinator-attached': coEnv('attached', { TEST_LAB_USERDATA: path.join(T, 'userdata-attached'), TEST_LAB_SESSIONS_HOME: (() => {
@@ -122,7 +124,7 @@ function electronBin() {
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if ((only.includes('coordinator') || only.includes('coordinator-project') || only.includes('coordinator-attached')) && !only.includes('studio')) only.unshift('studio');
   if (['search', 'jql', 'settings', 'console', 'posted', 'permissions', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
-  const STEPS = ['studio', 'search', 'jql', 'setup', 'usability', 'clicks', 'settings', 'permissions', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
+  const STEPS = ['studio', 'search', 'jql', 'setup', 'usability', 'clicks', 'settings', 'permissions', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
   // a misspelt step would run nothing and still say that all checks passed
   { const unknown = only.filter((x) => !STEPS.includes(x)); if (unknown.length) { console.error(`Unknown step: ${unknown.join(', ')}. Steps: ${STEPS.join(', ')}`); process.exit(2); } }
   // --use-mock-keychain: a test launch never asks the real macOS keychain (a fresh install's bundle has no access to it,

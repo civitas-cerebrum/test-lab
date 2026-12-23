@@ -310,19 +310,20 @@ const heldPathOf = (cwd) => path.join(coord.coordDirFor(cwd), 'held-by-projects.
 function coordWorkspace() { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } return c?.cwd ?? coordinatorPlan().cwd ?? null; }
 const coordDir = () => { const w = coordWorkspace(); return w ? coord.coordDirFor(w) : null; };
 // created on demand (and the old data folder's files moved in, once)
-function ensureCoordDir() { const w = coordWorkspace(); if (!w) return null; try { return coord.prepareCoordDir(w, { legacy: legacyCoordDir }); } catch { return null; } }
+// (w: the folder a session is about to start in, which is not the remembered one's when a new one starts elsewhere)
+function ensureCoordDir(w = coordWorkspace()) { if (!w) return null; try { return coord.prepareCoordDir(w, { legacy: legacyCoordDir }); } catch { return null; } }
 function migrateCoordDir() { if (legacyCoordDir && fs.existsSync(legacyCoordDir) && !fs.existsSync(path.join(legacyCoordDir, 'MOVED.txt'))) ensureCoordDir(); }
 // a session started outside Test Lab goes on under its own instructions: no Test Lab prompt, no extra folders
 const argsFor = (stopped, request = null) => { if (stopped?.owned === false) return coord.continueOwnArgs(stopped); const plan = coordinatorPlan(); const cwd = stopped?.cwd ?? plan.cwd; return coord.startArgs({ stopped, ...plan, heldFile: heldPathOf(cwd), request }); };
-function writeHolds() {
-  const dir = coordDir();
+function writeHolds(w = coordWorkspace()) {
+  const dir = w ? coord.coordDirFor(w) : null;
   if (!dir || !product) return;
   writePermissions(dir);
   try {
     const holds = coord.projectHolds((product.projects.all().projects ?? []).map((x) => ({ name: x.name, status: product.pipeline.status(x.id) })));
     const file = path.join(dir, 'held-by-projects.json');
     if (!holds.length && !fs.existsSync(file)) return; // nothing held: no folder needed yet
-    ensureCoordDir(); coord.writeHolds(file, holds);
+    ensureCoordDir(w); coord.writeHolds(file, holds);
   } catch { /* next tick */ }
 }
 // What the owner allowed Test Lab to do on its own, beside the held tickets: a running coordinator reads it when it matters,
@@ -335,17 +336,17 @@ function writePermissions(dir = coordDir()) {
 // check: skip a start Claude Code's record says it would refuse. "try again" passes false: Claude Code itself decides.
 async function startCoordinator(c, request = null, { check = true } = {}) {
   if (ensuring) return { ok: false, error: 'Test Lab is already starting the coordinator' };
-  writeSessions(); // its files are there before it is: what it reads first is real
   // a start in a folder Claude Code does not trust fails: say so, and let the owner answer Claude Code's prompt first
   const resumeIt = !!c?.sessionId;
   const plan = coordinatorPlan();
+  writeSessions(resumeIt ? c.cwd : plan.cwd); // its files are there before it is, in the folder it will run in: what it reads first is real
   const need = coord.foldersOf(argsFor(resumeIt ? c : null, request), resumeIt ? c.cwd : plan.cwd);
   const doubt = check ? need.find((f) => !coord.trusted(claudeConfig(), f)) : null;
   const ws = resumeIt ? c.cwd : plan.cwd;
   if (doubt) { startProblem = { ...coord.explainStart({ folder: doubt, workspace: ws }), allow: true, recordAt: coord.trustRecord(doubt) }; return { ok: false, trust: doubt, error: `${startProblem.why} ${startProblem.next}` }; }
   ensuring = true;
   try {
-    migrateCoordDir(); ensureCoordDir(); writeHolds();
+    migrateCoordDir(); ensureCoordDir(ws); writeHolds(ws);
     const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => argsFor(stopped, request) });
     if (r.ok && r.job && !c) remember({ job: r.job, name: coord.NAME }, { owned: true });
     if (r.ok) startProblem = null;
@@ -483,11 +484,11 @@ async function proposeFor(key, input, when) {
 // telling the owner, and the runs the coordinator asks for. Written only where a coordinator has a folder.
 // The folder and its parts exist before a coordinator is started and before the first run: a coordinator asked "how is
 // it going" on its first day reads a real file, and an event raised early is not lost.
-function loopFiles() { const dir = ensureCoordDir(); if (!dir) return null; try { for (const d of ['events', 'run-requests']) fs.mkdirSync(path.join(dir, d), { recursive: true }); } catch { return null; } return dir; }
+function loopFiles(w = coordWorkspace()) { const dir = ensureCoordDir(w); if (!dir) return null; try { for (const d of ['events', 'run-requests']) fs.mkdirSync(path.join(dir, d), { recursive: true }); } catch { return null; } return dir; }
 let sessionsSoon = null;
-const writeSessionsSoon = () => { clearTimeout(sessionsSoon); sessionsSoon = setTimeout(writeSessions, 200); }; // on every change of a run or a project, not only on the slow tick
-function writeSessions() {
-  const dir = product ? loopFiles() : null; if (!dir) return;
+const writeSessionsSoon = () => { clearTimeout(sessionsSoon); sessionsSoon = setTimeout(() => writeSessions(), 200); }; // on every change of a run or a project, not only on the slow tick
+function writeSessions(w = coordWorkspace()) {
+  const dir = product ? loopFiles(w) : null; if (!dir) return;
   try { coord.writeSessions(path.join(dir, 'sessions.json'), (product.projects.all().projects ?? []).map((p) => ({ id: p.id, name: p.name, permissions: permissionText(p), status: product.pipeline.status(p.id), sessions: product.pipeline.sessions(p.id) })), { mask: (p, v) => product.pipeline.mask(p.id, v) }); } catch { /* next tick */ }
 }
 // Written at once (the notification itself may wait a minute to see whether the owner answers first), once per event.

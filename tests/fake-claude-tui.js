@@ -183,7 +183,7 @@ function attachTester(id) {
 // what Test Lab asks to know whether runs can start: the version and the sign-in
 if (cmd === '--version') { process.stdout.write('2.1.355 (Claude Code)\n'); process.exit(0); }
 if (cmd === 'auth' && argv[1] === 'status') { process.stdout.write(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'max' })); process.exit(0); }
-if (cmd !== 'agents' && process.env.TEST_LAB_CLAUDE_LOG) fs.appendFileSync(process.env.TEST_LAB_CLAUDE_LOG, `${JSON.stringify({ argv, cwd: process.cwd(), loop: ['sessions.json', 'wait-events.js', 'events', 'run-requests'].filter((n) => fs.existsSync(path.join(process.cwd(), '.testlab', 'coordination', n))) })}\n`);
+if (cmd !== 'agents' && process.env.TEST_LAB_CLAUDE_LOG) fs.appendFileSync(process.env.TEST_LAB_CLAUDE_LOG, `${JSON.stringify({ argv, cwd: process.cwd(), loop: ['sessions.json', 'permissions.json', 'wait-events.js', 'events', 'run-requests', 'plugin'].filter((n) => fs.existsSync(path.join(process.cwd(), '.testlab', 'coordination', n))) })}\n`);
 
 if (cmd === 'agents') {
   if (fs.existsSync(path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'fail-list'))) process.exit(1); // the list does not answer for now
