@@ -21,8 +21,8 @@ module.exports = (win, app, product) => {
   process.on('uncaughtException', (err) => { console.log(`[h] FAILED an error nobody caught in the main process (a person gets a box with it): ${err?.stack ?? err}`); app.exit(1); });
   app.on('child-process-gone', (_e, d) => console.log('[h] a helper process ended:', d.type, d.reason, d.exitCode));
   wc.on('render-process-gone', (_e, d) => console.log('[h] the window\'s process ended:', d.reason, d.exitCode));
-  // A picture of a hidden window can stay out for ever: Chromium answers with the next frame, and a hidden window that
-  // is not asked to draw makes none. It is asked to draw; a picture that still does not come fails the step by name.
+  // Two steps on Windows stood still where a picture of the window was asked for; why is not known (120,000 pictures in a
+  // row all came). When one is late this says so and whether the window answers, asks it to draw, and fails by name.
   const capture = wc.capturePage.bind(wc);
   wc.capturePage = async (...a) => {
     const was = phase; to('taking a picture'); const t0 = Date.now(); let nudge; let late;

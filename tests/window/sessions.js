@@ -42,11 +42,17 @@ module.exports = (win, app) => {
         // the third and the fourth: a session that prints without a break and is slow to end. The fourth leaves it first,
         // and the app must go on answering (before Windows 11 24H2 both froze the app, src/closepty.js)
         if (['3', '4'].includes(process.env.TEST_LAB_QUIT_N)) fs.writeFileSync(path.join(jobsDir, jobOf('SHOP-104'), 'flood'), '');
+        // every terminal opened in this launch: none may be left when the app goes, whoever opened it
+        const lib = require('node-pty'); const spawned = []; const spawn = lib.spawn; lib.spawn = (...a) => { const p = spawn(...a); spawned.push(p.pid); return p; }; const alive = () => spawned.filter((p) => { try { process.kill(p, 0); return true; } catch { return false; } });
+        app.on('quit', () => { const left = alive(); log(left.length ? `FAILED the app goes and ${left.length} of ${spawned.length} terminals are left` : `z${process.env.TEST_LAB_QUIT_N} terminals left when the app goes: none of`, spawned.length); });
         await js(`openSessionOf(${JSON.stringify(pid)}, 'SHOP-104')`); await attached(15000);
         if (process.env.TEST_LAB_QUIT_N === '4') { await wait(1500); let held = 0; let last = Date.now(); const clock = setInterval(() => { held = Math.max(held, Date.now() - last); last = Date.now(); }, 20); await toList(); await wait(6000); clearInterval(clock); log('z4 left a session that keeps printing: the app was held for at most', held, 'ms'); check(held < 2500, `leaving a session held the app for ${held} ms`); await js(`openSessionOf(${JSON.stringify(pid)}, 'SHOP-104')`); await attached(15000); }
         await js('openChat()'); await until('con.attached', 10000, 'the coordinator console');
         await wait(400 + 150 * Number(process.env.TEST_LAB_QUIT_N ?? 0));
         log(`z${process.env.TEST_LAB_QUIT_N} quit with two terminals attached:`, JSON.stringify(await js('({ session: sterm.attached, coordinator: con.attached })')));
+        // (the second: the session opened twice at once keeps one terminal, and both kinds are being opened when it quits)
+        if (process.env.TEST_LAB_QUIT_N === '2') { const had = alive().length; await js(`(async () => { const o = () => window.lab.sessions.open(sterm.key, { cols: 80, rows: 24 }); await Promise.all([o(), o()]); })()`); await wait(1500); log('z2 opened twice at once, terminals alive:', alive().length); check(alive().length === had, `the session opened twice at once: ${alive().length} terminals live instead of ${had}`);
+          await js(`(() => { window.lab.sessions.open(sterm.key, { cols: 80, rows: 24 }); window.lab.consoleOpen({ cols: 80, rows: 24 }); })()`); }
         // (the first of them quits in the middle of a paste: what was cut is put down, to be said at the next opening)
         if (process.env.TEST_LAB_QUIT_N === '1') { const key = await js('sterm.key'); await js(`window.lab.sessions.input(sterm.key, 'a'.repeat(3000000))`); await wait(40);
           app.on('quit', () => { let cut = null; try { cut = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'pastes-cut.json'), 'utf8')); } catch { /* none */ } const ok = Array.isArray(cut) && cut.length === 1 && cut[0].key === key && cut[0].left > 0 && cut[0].left < 3000000; log(ok ? 'z1 the paste cut by the quit is put down:' : 'FAILED a quit in the middle of a paste puts nothing down:', JSON.stringify(cut)); }); }

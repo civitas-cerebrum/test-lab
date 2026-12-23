@@ -160,11 +160,13 @@ const masked = (m, out) => { if (!m) return out; const feed = streamMask(m.mask,
 // the last line a terminal printed, for when it closes by itself (Claude Code's own error is the useful part)
 const lastLine = (text) => String(text ?? '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[\]P^_][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, '').split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean).at(-1)?.slice(0, 240) ?? '';
 function closeSession(key, { finish = false, say } = {}) { const t = sessionTerms.get(key); if (t) { sessionTerms.delete(key); t.of = key; if (finish) letGo(t, say); else dropPty(t); } }
+const LEAVING = 'Test Lab is quitting.';
 async function openSession(sender, key, { cols = 100, rows = 30 } = {}) {
   key = String(key ?? ''); closeSession(key);
   const s = product?.sessionFor(key);
   if (!s) return { ok: false, error: 'This session is not running. Continue it to talk to it.' };
   if (!/^[a-f0-9]{6,12}$/.test(s.job) || !((await quiet(loop.listSessions(s.bin))) ?? []).some((x) => x.id === s.job)) return { ok: false, error: 'Claude Code no longer lists this session.' };
+  if (leavingApp) return { ok: false, error: LEAVING }; closeSession(key); // (opened twice, or a quit, while Claude Code was being asked: a terminal nobody closes keeps the app from ending)
   let pty;
   const l = launcher(s.bin);
   try { pty = guardPty(loadPty().spawn(l.file, [...l.pre, 'attach', s.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } })); }
@@ -183,7 +185,7 @@ async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   if (!co) return { ok: false, error: 'No coordinator session is running. The console attaches to a coordinator session; a project\'s runs are followed and answered on their ticket in the Projects view.' };
   const claudeBin = findBin('claude', process.env.TEST_LAB_CLAUDE_BIN);
   if (!/^[a-f0-9]{6,12}$/.test(co.job) || !((await quiet(loop.listSessions(claudeBin))) ?? []).some((s) => s.id === co.job)) return { ok: false, error: 'The coordinator session is not in Claude Code\'s list of sessions' };
-  closeConsole(); // (one opened while Claude Code was being asked)
+  if (leavingApp) return { ok: false, error: LEAVING }; closeConsole(); // (as above)
   let pty;
   const l = launcher(claudeBin);
   try { pty = guardPty(loadPty().spawn(l.file, [...l.pre, 'attach', co.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } })); }
