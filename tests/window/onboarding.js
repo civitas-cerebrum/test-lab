@@ -43,9 +43,11 @@ module.exports = (win, app) => {
       const now = JSON.parse(settings()); const was = JSON.parse(before); const added = Object.keys(now.projects).filter((k) => !was.projects[k]); log('o1d Allow → recorded:', added.length, '| header:', await header());
       check(added.length === 1 && now.projects[added[0]].hasTrustDialogAccepted === true && !(await js(`!!document.querySelector('#runs-ask')`)) && !/OK/.test(await header()), 'not only that folder was recorded, or the ask stayed');
       await until(`!coordProblem()`, 'the same OK counts for the coordinator', 20000); await until(`!!chat.health?.coordinator`, 'the coordinator starts after the one click', 25000);
+      // 5 stopping Test Lab's own coordinator holds no run up, and the question says so
+      js(`coordControl('stop')`); await until(`!!document.querySelector('#overlay .dialog')`, 'the question before a stop'); const stopQ = await text('#overlay .dialog'); log('o5 stop the coordinator:', stopQ); check(/Runs and auto pick-up go on/.test(stopQ) && !/picked up until/.test(stopQ), 'stopping the coordinator is said to stop the tests'); await click('#overlay [data-dlg=no]'); await wait(200);
       // 3 queued, with auto pick-up off
       await show('SHOP-102'); const says = await text('#queued-says'); const group = await js(`[...document.querySelectorAll('#studio .s-group')].map((g) => g.innerText).find((x) => /^QUEUED/.test(x)) ?? ''`); log('o3 queued:', says, '| group:', group); await shot('3-queued-off');
-      check(/auto pick-up is off, so it does not start by itself/.test(says) && /do not start by themselves/.test(group), '"Queued" with auto pick-up off reads as if it would start');
+      check(/auto pick-up is off, so it does not start by itself: press Run test when SHOP-101 is done/.test(says) && /do not start by themselves/.test(group), '"Queued" with auto pick-up off reads as if it would start');
       await js(`(async () => { await S().stop(studio.pid); await S().dequeue(studio.pid, 'SHOP-104'); await loadStatus(); renderStudio(); })()`);
       // 2 Jira: the token refused, missing, and Jira not reachable, each in its own words and with its own way out
       const { safeStorage } = require('electron'); const saved = vault(); const jiraKey = Object.keys(saved).find((k) => k.startsWith('jira:'));
