@@ -410,26 +410,26 @@ module.exports = (win, app, product) => {
         const h = await health();
         // read at the window's own width (a CI display may be narrower, where the line is shortened)
         win.setContentSize(1480, 900); for (let i = 0; i < 40 && (await js('innerWidth')) !== 1480; i++) await wait(50); await js(`window.dispatchEvent(new Event('resize'))`); await wait(300);
-        const head = await js("document.querySelector('#status [data-act=coord-ok]')?.innerText.replace(/\\s+/g, ' ') ?? ''"); // the redesigned header: the ask is in the one status line
+        const head = await js("document.querySelector('#status [data-s=allow-runs]')?.innerText.replace(/\\s+/g, ' ') ?? ''"); // (its folder is the project's: one ask for runs and coordinator) the redesigned header: the ask is in the one status line
         log('p1 project configured, data folder untrusted → status:', h.status, '| problem:', h.problem?.kind, '| console open:', await js('chat.open'), '| header:', head.slice(0, 120));
         check(bgs().length === 0, 'Test Lab tried a start Claude Code would refuse');
         check(h.product && h.problem?.kind === 'trust', "the project's status replaced the coordinator's problem");
-        check(!(await js('chat.open')) && /needs your OK/.test(head) && /let it use the folder/.test(head), `the header line does not ask (${await js('innerWidth')}px wide: ${head})`);
+        check(!(await js('chat.open')) && /Runs and coordinator need your OK/.test(head), `the header line does not ask (${await js('innerWidth')}px wide: ${head})`);
         await js('openStudio()'); await wait(1200);
         const onProjects = await js("document.querySelector('#studio .coord-ask')?.innerText.replace(/\\s+/g, ' ') ?? ''");
         log('p2 on Projects:', onProjects.slice(0, 160));
-        check(/needs your OK/.test(onProjects) && onProjects.includes(dataDir), 'Projects does not ask');
+        check(/Runs and the coordinator need your OK/.test(onProjects) && onProjects.includes(dataDir), 'Projects does not ask');
         await shot('coord-project-ask');
         // p3 (step 10: no coordinator session, no console): the console does not open; the ask stays in the status line
         const opened = await js('openChat()'); await wait(600);
-        const line = await js("document.querySelector('#status [data-act=coord-ok]')?.innerText ?? ''");
+        const line = await js("document.querySelector('#status [data-s=allow-runs]')?.innerText ?? ''");
         log('p3 no console without a session:', !opened, '| status line still asks:', line);
-        check(!opened && /needs your OK/.test(line), 'the ask left the status line, or a console opened without a session');
+        check(!opened && /need your OK/.test(line), 'the ask left the status line, or a console opened without a session');
         await js('closeChat()'); await js('openStudio()'); await wait(600);
-        await js("document.querySelector('#studio .coord-ask [data-chat=allow-ask]').click()"); await wait(300);
-        await js("document.querySelector('#coord-dialog [data-chat=allow]').click()");
+        await js("document.querySelector('#studio .coord-ask [data-s=allow-runs]').click()"); await until(() => js("!!document.querySelector('#overlay [data-dlg=allow]')"), 4000, 'the question');
+        await js("document.querySelector('#overlay [data-dlg=allow]').click()");
         await until(async () => (await health()).status === 'ready' || bgs().length >= 1, 10000, 'a start after the answer');
-        await until(() => js("!document.querySelector('#status [data-act=coord-ok]') && !document.querySelector('#studio .coord-ask')"), 6000, 'the ask gone from the header');
+        await until(() => js("!document.querySelector('#status [data-act=coord-ok], #status [data-s=allow-runs]') && !document.querySelector('#studio .coord-ask')"), 6000, 'the ask gone from the header');
         log('p4 answered → starts:', bgs().length, '| header ask gone');
         // the coordinator's ask notified once (over many checks), and clicking it opens the console
         const asked = (global.testLabNotifications ?? []).filter((n) => /QA coordinator needs your OK/.test(n.title));
@@ -449,6 +449,8 @@ module.exports = (win, app, product) => {
         check(p5.pill === '○ coordinator stopped' && p5.start && !p5.stopIcon, 'a stopped coordinator reads as running when the project is on');
         await noOverlap('p5');
         // the owner's screen: a session that cannot start shows its ask in the status line AND the pill, side by side
+        // (the queue went on after the OK: its run is stopped first, or "1 needs you" takes the ask's place in the narrow line)
+        await js(`(async () => { await S().on(studio.pid, false); await S().stop(studio.pid); })()`); await until(() => js(`(async () => { await loadStatus(); return !studio.status.active && !studio.status.tickets.some((t) => ['running', 'needs-you'].includes(t.state)); })()`), 10000, 'the run stopped');
         await js(`(() => { window.__rh = refreshHealth; refreshHealth = async () => {}; window.__h = chat.health; chat.health = { ...chat.health, problem: { kind: 'start', why: 'Claude Code refused to start it: a long reason that would push things around if it were shown in full.', next: 'Press try again.' }, coordinatorLabel: 'could not start', own: { ...(chat.health.own ?? {}), status: 'down' } }; renderStatus(); renderPill(); })()`); await wait(300);
         await noOverlap('p6 ask + pill', true);
         await js(`(async () => { refreshHealth = window.__rh; chat.health = window.__h; await refreshHealth(); })()`);
