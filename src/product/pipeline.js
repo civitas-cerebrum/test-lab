@@ -784,7 +784,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const checked = structuredClone(d); markSecrets(project, checked); const seen = saidOf(d); const fresh = saidOf(checked).filter((x) => !seen.includes(x));
       if (fresh.length) {
         const error = hideSecrets(`Not posted yet, there is something you have not seen: ${fresh.join(' ')} Post it again if it may go.`, knownIn(project));
-        update(pid, (st) => { const x = st.tickets[key]; if (x?.state !== 'awaiting-approval' || x.draft?.sha !== approvedSha) return; x.draft.secrets = checked.secrets; x.draft.defects?.forEach((y, i) => { const z = checked.defects[i]; if (z?.summary !== y.summary) return; for (const k of ['secret', 'hold']) if (z[k] === undefined) delete y[k]; else y[k] = z[k]; }); x.error = error; });
+        update(pid, (st) => { const x = st.tickets[key]; if (x?.state !== 'awaiting-approval' || x.draft?.sha !== approvedSha) return; x.draft.secrets = checked.secrets; x.draft.defects?.forEach((y, i) => { const z = checked.defects[i]; if (z?.summary !== y.summary) return; for (const k of ['secret', 'hold']) if (z[k] === undefined) delete y[k]; else y[k] = z[k]; }); }); // the draft's own lines say it from now on
         return { ok: false, error };
       }
     }
