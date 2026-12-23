@@ -12,7 +12,7 @@ module.exports = function startJira() {
   // refusals on demand: the next n attachment uploads or moves fail (product checks set them; window checks GET /__fail)
   // (429: not done, for sure). lost.<what>: the write is done but its answer never arrives (the connection is cut)
   // odd.<what>: the write is done and the answer is this, once: a status (500), 'cut' (it breaks off), 'page' (a proxy's), '{}'
-  const fails = { attach: 0, transition: 0, comment: 0, issue: 0, search: 0, link: 0, myself: 0 }; const lost = { issue: 0, comment: 0, transition: 0, attach: 0, pr: 0, link: 0 }; const odd = {};
+  const fails = { attach: 0, transition: 0, comment: 0, issue: 0, search: 0, link: 0, myself: 0 }; const lost = { issue: 0, comment: 0, transition: 0, attach: 0, pr: 0, link: 0 }; const odd = {}; let refusal = 429;
   const attached = {}; let onWrite = null; let onLink = null; // onWrite(kind): a check acts in the middle of a post (awaited before the answer)
   const srv = http.createServer((req, res) => {
     const parts = []; req.on('data', (d) => { parts.push(d); }); req.on('end', async () => {
@@ -27,7 +27,7 @@ module.exports = function startJira() {
       if (p === '/__writes') return send(200, writes);
       if (p === '/__tester') { extraFields.splice(0, 9, { id: 'customfield_10060', name: 'Tester', custom: true, schema: { type: 'user' } }); issues[u.searchParams.get('key')].fields.customfield_10060 = users.find((x) => x.accountId === u.searchParams.get('id')) ?? null; return send(200, {}); }
       if (p === '/__hold') { const go = held; held = u.searchParams.get('fields') ? [] : null; for (const f of go ?? []) f(); return send(200, {}); } // the answer about the fields is kept back until this is asked without ?fields
-      if (p === '/__fail') { for (const k of Object.keys(fails)) if (u.searchParams.has(k)) fails[k] = Number(u.searchParams.get(k)); return send(200, fails); }
+      if (p === '/__fail') { for (const k of Object.keys(fails)) if (u.searchParams.has(k)) fails[k] = Number(u.searchParams.get(k)); if (u.searchParams.has('lost')) lost[u.searchParams.get('lost')] = 1; refusal = Number(u.searchParams.get('code')) || 429; return send(200, fails); } // ?lost=comment: written, but no answer; ?code=400: a refusal that is not "busy"
       // a stand-in GitHub for pull-request comments (TEST_LAB_GITHUB_BASE points here)
       const gh = p.match(/^\/repos\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)\/comments$/);
       if (gh && req.method === 'POST') { if (req.headers.authorization !== 'Bearer gh-stub-token') return send(401, {}); writes.push({ kind: 'pr-comment', pr: `${gh[1]}/${gh[2]}#${gh[3]}`, body: JSON.parse(body).body }); if (await wrote('pr')) return; return send(201, { html_url: `https://github.com/${gh[1]}/${gh[2]}/pull/${gh[3]}#c1` }); }
@@ -101,7 +101,7 @@ module.exports = function startJira() {
         const i = issues[m[1]];
         if (!m[2]) return send(200, { id: i.id ?? m[1].replace(/\D/g, ''), ...i, fields: { ...i.fields, attachment: attached[m[1]] ?? [], issuelinks: writes.filter((w) => w.kind === 'link' && [w.from, w.to].includes(m[1])).map((w) => ({ type: { name: w.type }, ...(w.from === m[1] ? { inwardIssue: { key: w.to } } : { outwardIssue: { key: w.from } }) })) } });
         if (m[2] === '/comment' && req.method === 'GET') return send(200, { comments: [...writes.filter((w) => w.kind === 'comment' && w.key === m[1]).map((w) => ({ author: { displayName: 'Test Lab' }, created: w.created ?? '2026-12-01T10:00:00.000Z', body: w.body })), { author: { displayName: 'Dev Person' }, created: '2026-11-30T09:00:00.000Z', body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Fixed in build 412, please retest the coupon path.' }] }] } }].reverse() });
-        if (m[2] === '/comment' && req.method === 'POST' && fails.comment > 0) { fails.comment -= 1; return send(429, { errorMessages: ['Jira is busy. Try again.'] }); }
+        if (m[2] === '/comment' && req.method === 'POST' && fails.comment > 0) { fails.comment -= 1; return send(refusal, { errorMessages: ['Jira is busy. Try again.'] }); }
         if (m[2] === '/comment' && req.method === 'POST') { const b = JSON.parse(body); writes.push({ kind: 'comment', key: m[1], body: b.body, created: new Date().toISOString() }); if (await wrote('comment')) return; return send(201, { id: String(9000 + writes.length) }); }
         if (m[2] === '/transitions' && req.method === 'GET') return send(200, { transitions: [{ id: '31', name: 'Pass', to: { name: 'Tested' } }, { id: '41', name: 'Send back', to: { name: 'Rework' } }, { id: '51', name: 'Close', to: { name: 'Done' } }, { id: '61', name: 'To test', to: { name: 'Ready for QA' } }] });
         if (m[2] === '/transitions' && req.method === 'POST' && fails.transition > 0) { fails.transition -= 1; return send(429, { errorMessages: ['Jira is busy. Try again later.'] }); }

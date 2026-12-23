@@ -885,4 +885,4 @@ body.resizing-x #session-console, body.resizing-y #session-console { pointer-eve
 .s-preview { border: 1px solid var(--line); border-radius: 5px; padding: 8px 12px; background: var(--bg); overflow-wrap: anywhere; } .s-preview > :first-child { margin-top: 0; } .s-preview > :last-child { margin-bottom: 0; }
 .s-edit > summary { cursor: pointer; padding: 6px 0; color: var(--dim); }
 .btn > svg { width: 14px; height: 14px; }
-.g.s-not { display: block; width: auto; text-align: left; margin: 4px 0; }
+#studio .g.s-not { display: block; width: auto; text-align: left; margin: 4px 0; }

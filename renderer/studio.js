@@ -834,11 +834,11 @@ function partWords(ws) {
 }
 // A post that did not get through, in one line on top: why, what went and what did not, and the button that tries again
 function postFailedHtml(writes, button, why = null) {
-  const bad = writes.filter((w) => !w.ok); why ??= (bad.find((w) => canRetry(w) && !/^it waits for /.test(w.error ?? '')) ?? bad[0])?.error ?? ''; const sent = partWords(writes.filter((w) => w.ok)); const left = partWords(bad);
-  return `<div class="s-warn" id="post-failed" role="status"><b>Posting failed:</b> ${esc(String(why).trim().replace(/[.\s]+$/, ''))}. ${sent ? `Sent: ${esc(sent)}.` : 'Nothing was sent.'}${left ? ` Not sent: ${esc(left)}.` : ''} Press "${esc(button)}" to try again.</div>`;
+  const bad = writes.filter((w) => !w.ok); why ??= (bad.find((w) => canRetry(w) && !/^it waits for /.test(w.error ?? '')) ?? bad[0])?.error ?? ''; const sent = partWords(writes.filter((w) => w.ok)); const lost = partWords(bad.filter((w) => w.unsure)); const left = partWords(bad.filter((w) => !w.unsure)); // no answer came: it may be there, so neither "sent" nor "not sent" is said
+  return `<div class="s-warn" id="post-failed" role="status"><b>Posting failed:</b> ${esc(String(why).trim().replace(/[.\s]+$/, ''))}. ${sent ? `Sent: ${esc(sent)}.` : lost ? '' : 'Nothing was sent.'}${lost ? ` Not known: ${esc(lost)}.` : ''}${left ? ` Not sent: ${esc(left)}.` : ''} Press "${esc(button)}" to try again.</div>`;
 }
 // what a draft still holds and what of it went out before, as writes
-const draftWrites = (d) => [...(d.filed ?? []).map(() => ({ kind: 'defect', ok: true })), ...(d.done ?? []).map((w) => ({ kind: w.kind, to: w.to, ok: true })), ...(d.defects ?? []).map(() => ({ kind: 'defect' })), ...(d.text != null ? [{ kind: 'comment' }] : []), ...(d.attachments ?? []).map(() => ({ kind: 'attachment' })), ...(d.move ? [{ kind: 'move', to: d.move }] : []), ...(d.pr ? [{ kind: 'pr-comment' }] : [])];
+const draftWrites = (d) => [...(d.filed ?? []).map(() => ({ kind: 'defect', ok: true })), ...(d.done ?? []).map((w) => ({ kind: w.kind, to: w.to, ok: true })), ...(d.defects ?? []).map(() => ({ kind: 'defect' })), ...(d.text != null ? [{ kind: 'comment', unsure: !!d.tried?.comment }] : []), ...(d.attachments ?? []).map(() => ({ kind: 'attachment' })), ...(d.move ? [{ kind: 'move', to: d.move }] : []), ...(d.pr ? [{ kind: 'pr-comment' }] : [])];
 const failWhy = (t) => t.error.replace(/^Not (?:posted|filed, still waiting): /, '').replace(/^(?:comment|pr-comment): /, '');
 function postedHtml(t, below = false) { // below: under the ticket's state card, which has the focus mark and says what is wrong now
   const p = t.posted; const writes = p.writes ?? [];
