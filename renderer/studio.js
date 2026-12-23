@@ -811,8 +811,8 @@ function outcomeText(d) {
 }
 function overviewHtml(t, active, canRun) {
   const d = t.draft;
-  const waits = t.deferred && Date.parse(t.deferred.until) > Date.now() ? `<div class="g warn s-msg" data-deferred style="width:auto">Waits: ${esc(t.deferred.reason)}${/[.!?]$/.test(t.deferred.reason) ? '' : '.'} Tried again ${esc(new Date(t.deferred.until).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}, or press ▶ to ask now.</div>`
-    : t.state === 'queued' && studio.status?.quiet ? `<div class="g warn s-msg" data-deferred style="width:auto">Waits: ${esc(studio.status.quiet.text)}. No run starts before that.</div>` : '';
+  const waits = t.deferred && Date.parse(t.deferred.until) > Date.now() ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: ${esc(t.deferred.reason)}${/[.!?]$/.test(t.deferred.reason) ? '' : '.'} Tried again ${esc(new Date(t.deferred.until).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}, or press ▶ to ask now.</div>`
+    : t.state === 'queued' && studio.status?.quiet ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: ${esc(studio.status.quiet.text)}. No run starts before that.</div>` : '';
   const extra = waits && (t.state === 'queued' || t.rerunAsked) ? waits : t.state === 'queued' && !t.runs?.length ? '<div class="dim">Not run yet.</div>'
     : active && t.state !== 'needs-you' ? `<div><span class="g run">●</span> Running in a Claude Code session of its own <a data-s="pane" data-pane="activity">activity ›</a> <a data-s="open-session" data-key="${esc(t.key)}">open its session ›</a></div>` : '';
   const pin = earlierDraftHtml(t) + pinHtml(t, active); // what happened to the draft comes first: it is not below the fold
@@ -909,7 +909,7 @@ function postLabel(d) {
   return s[0].toUpperCase() + s.slice(1);
 }
 // what is typed in the comment stays with this draft through every redraw, until it is saved into it
-const editKey = (t) => `${t.key}:${t.draft?.at ?? ''}`;
+const editKey = (t) => `${t.key}:${t.draft?.at ?? ''}${t.draft?.gate?.textAt ?? ''}`; // (text the team's check wrote is not covered by what was typed before)
 const shortSha = (x) => `draft ${String(x ?? '').slice(0, 4)}·${String(x ?? '').slice(4, 8)}`;
 // What the confirm lists: every write of the post, in its order, with the fingerprint the post checks
 function confirmPostHtml(t, d) {
@@ -923,6 +923,18 @@ function confirmPostHtml(t, d) {
 }
 // the comment was cleared by hand: there is nothing to post with it, and that is said beside the button
 const emptied = (t) => t.draft?.text != null && !String(studio.commentEdits?.[editKey(t)] ?? t.draft.text).trim();
+// What the team's own check said about a draft: that it is reading it, what it stopped and why, what it changed
+function gateHtml(d) {
+  const g = d.gate; if (!studio.status?.gated && !g) return '';
+  if (g?.checking) return `<div class="s-gate" data-gate="checking" role="status"><b>The team's check is reading this draft.</b> It can be posted in a moment.</div>`;
+  const again = `<button type="button" class="btn" data-s="recheck" ${studio.busy === 'recheck' ? 'disabled' : ''}>${studio.busy === 'recheck' ? 'checking…' : 'Check again'}</button>`; const c = g?.changed ?? {};
+  const was = (what, x) => (x ? `<details><summary class="faint">${what} before the check</summary><pre class="s-pre">${esc(x)}</pre></details>` : '');
+  const ch = [c.text ? 'the comment' : null, (d.defects ?? []).some((x) => x.before) ? 'a bug' : null, c.pr ? 'the pull request comment' : null, c.files ? c.files.map((f) => `the file ${f.from} (now ${f.to})`).join(', ') : null, c.move ? `the move (${c.move.from ? `it was "${c.move.from}"` : 'there was none'})` : null].filter(Boolean);
+  const changed = ch.length ? `<div>It changed ${esc(ch.join(', '))}. What is below is what would be sent.</div>${was('The comment', c.text?.before)}${(d.defects ?? []).map((x) => was(`"${esc(x.before?.summary ?? '')}"`, x.before && `${x.before.summary}\n\n${x.before.body}`)).join('')}${was('The pull request comment', c.pr?.before)}` : '';
+  if (g?.blocked && !g.stale) return `<div class="s-gate bad" data-gate="blocked" role="alert"><b>The team's check stopped this draft. Nothing of it was sent.</b><div>About ${esc(g.blocked.what)}: ${esc(g.blocked.why)}.</div>${g.blocked.lines?.length ? `<ul>${g.blocked.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}${changed}<div class="frow2">${again}<span class="dim">Posting asks again too, so correct the draft or the check first.</span></div></div>`;
+  const notes = Object.values(g?.passed ?? {}).flatMap((x) => x.notes ?? []);
+  return `<div class="s-gate" data-gate="${!g || g.stale ? 'later' : 'passed'}">${!g ? "<b>The team's check has not read this draft.</b> It does when you post, before anything is sent." : g.stale ? "<b>This draft changed after the team's check.</b> What changed is checked when you post, before anything is sent." : "<b>The team's check has no objection.</b>"}${g?.hold && !g.stale ? `<div class="g warn" style="width:auto">It asks you to look first: ${esc(g.hold)}</div>` : ''}${notes.length ? `<ul>${notes.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}${changed}</div>`;
+}
 function draftHtml(t, d) {
   const verdict = d.verdict === 'pass' ? '<span class="g pass">Passed.</span>' : d.verdict === 'fail' ? '<span class="g fail">Failed.</span>' : '<span class="g warn">Blocked.</span>';
   const nothing = d.text == null && !d.defects?.length && !d.move && !d.pr;
@@ -930,8 +942,9 @@ function draftHtml(t, d) {
   return `<div class="pin-h"><span class="what">Ready to post to ${esc(t.key)}</span><span class="aside">nothing is sent until you press the button</span><span class="fp" title="What you approve is exactly what is sent">${shortSha(d.sha)}</span></div><div class="s-draft"${d.by === 'assistant' ? ' data-by="assistant"' : ''}>${head} ${esc(d.summary)} ${d.stageName ? `<span class="faint">· stage ${esc(d.stageName)}</span>` : ''}
     ${(d.warnings ?? []).map((w) => `<div class="s-warn">⚠ ${esc(w)}</div>`).join('')}
     ${(d.notes ?? []).map((w) => `<div class="faint">${esc(w)}</div>`).join('')}
+    ${gateHtml(d)}
     <div class="dim">${nothing ? 'This stage posts nothing; posting only marks it done.' : `Posting sends what is below to ${esc(t.key)}, exactly as shown.`}</div>
-    ${d.text != null ? `<div class="s-part">Comment</div><textarea data-draft rows="9" spellcheck="true" aria-label="Comment">${esc(studio.commentEdits?.[editKey(t)] ?? d.text)}</textarea>${d.defects?.length ? `<div class="faint">The keys of the new bugs are added at the end ("Bugs filed: …"), once Jira gives them.</div>` : ''}` : ''}
+    ${d.text != null ? `<div class="s-part">Comment</div><textarea data-draft data-for="${esc(editKey(t))}" ${d.gate?.checking ? 'readonly' : ''} rows="9" spellcheck="true" aria-label="Comment">${esc(studio.commentEdits?.[editKey(t)] ?? d.text)}</textarea>${d.defects?.length ? `<div class="faint">The keys of the new bugs are added at the end ("Bugs filed: …"), once Jira gives them.</div>` : ''}` : ''}
     ${d.filed?.length ? `<div class="s-part">Filed from this draft · ${d.filed.length}</div>${d.filed.map((f) => `<div class="s-item s-filed"><span class="grow"><b>${esc(f.summary)}</b> <span class="faint">filed · ${esc(f.key ?? '')} <a class="jira" data-href="${esc(f.url ?? '')}">open in Jira</a></span></span></div>`).join('')}` : ''}
     ${d.dropped?.length ? `<div class="s-part">Not filed · ${d.dropped.length}</div>${d.dropped.map((x, j) => `<div class="s-item s-dropped"><span class="grow faint">${esc(x.summary)}</span><span class="faint">Not filed</span><span class="faint" aria-hidden="true">·</span><button class="link-btn" data-s="restore-defect" data-j="${j}" title="Put it back with the bugs filed with the post">restore</button></div>`).join('')}` : ''}
     ${d.defects?.length ? `<div class="s-part">Bugs · ${d.defects.length} filed with the post</div>${d.defects.map((x, i) => defectHtml(t, x, i)).join('')}`
@@ -939,7 +952,7 @@ function draftHtml(t, d) {
     ${d.attachments?.length ? `<div class="s-part">Attachments · ${d.attachments.length}</div>${draftAttachments(d)}` : ''}
     ${d.move || d.moveOffered ? `<div class="s-part">Status</div><label class="s-chk s-move"><input type="checkbox" data-draft-move ${d.move ? 'checked' : ''}> <span>Move ${esc(t.key)} to <b>${esc(d.move ?? d.moveOffered)}</b></span></label>` : ''}
     ${d.pr ? `<div class="s-part">Pull request</div><div class="dim">${esc(d.pr.url)}</div><pre class="s-pre">${esc(d.pr.text)}</pre>` : ''}
-    <div class="frow2 s-postrow"><button class="btn primary" data-s="approve" ${studio.busy === 'approve' || emptied(t) ? 'disabled' : ''}>${studio.busy === 'approve' ? 'posting…' : emptied(t) ? 'Nothing to post yet' : esc(postLabel(d))}</button><button class="btn" data-s="reject" title="Nothing is sent. The draft is kept and can be reopened.">Don't post</button><span class="s-cleared g warn" role="status" style="width:auto"${emptied(t) ? '' : ' hidden'}>The comment is empty. Write it, or <button type="button" class="link-btn" data-s="text-back">put the draft's text back</button>.</span></div></div>`;
+    <div class="frow2 s-postrow"><button class="btn primary" data-s="approve" ${studio.busy === 'approve' || emptied(t) || d.gate?.checking ? 'disabled' : ''}>${studio.busy === 'approve' ? 'posting…' : d.gate?.checking ? 'being checked…' : emptied(t) ? 'Nothing to post yet' : esc(postLabel(d))}</button><button class="btn" data-s="reject" title="Nothing is sent. The draft is kept and can be reopened.">Don't post</button><span class="s-cleared g warn" role="status" style="width:auto"${emptied(t) ? '' : ' hidden'}>The comment is empty. Write it, or <button type="button" class="link-btn" data-s="text-back">put the draft's text back</button>.</span></div></div>`;
 }
 // the search's words marked in a text
 function hl(text) {
@@ -1027,7 +1040,7 @@ function renderStudio() {
   const el = $('#studio');
   el.hidden = !studio.open;
   if (!studio.open) { renderStatus(); placeSessionTerm(); return; }
-  const draftEl = $('#studio [data-draft]'); const typed = draftEl && document.activeElement === draftEl ? draftEl.value : null;
+  const draftEl = $('#studio [data-draft]'); const typed = draftEl && document.activeElement === draftEl ? draftEl.value : null; const typedFor = draftEl?.dataset.for;
   const mark = focusMark(el);
   const d = studio.data;
   // Choosing an option re-renders the screen; keep every scrolled area where it was (a new step starts at the top).
@@ -1041,7 +1054,7 @@ function renderStudio() {
   el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${studio.view === 'sessions' && !studio.builder ? sessionsPageHtml() : studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
   }); } finally { studio.drawing = false; }
-  if (typed != null) { const n = $('#studio [data-draft]'); if (n) n.value = typed; }
+  if (typed != null) { const n = $('#studio [data-draft]'); if (n && n.dataset.for === typedFor) n.value = typed; }
   if (stepped) landFocus(); else refocus(el, mark, focusNext);
   renderStatus();
   placePreview();
@@ -1279,6 +1292,7 @@ document.addEventListener('click', async (e) => {
     if (yes !== 'post') return;
     return act('approve', () => S().approve(pid, t.key, fp));
   }
+  if (a === 'recheck') return act('recheck', async () => { const kept = await saveTyped(t); return kept.ok ? S().recheck(pid, t.key) : kept; });
   if (a === 'earlier-all') { studio.earlierAll = t.key; return renderStudio(); }
   if (a === 'restore-draft') return act('restore-draft', () => S().restoreDraft(pid, t.key, Number(btn.dataset.i) || 0));
   // "don't post" keeps the draft, with what was typed into it (an edit that cannot be saved, such as an emptied comment, stops here)

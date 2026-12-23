@@ -85,6 +85,7 @@ contextBridge.exposeInMainWorld('lab', {
     attachFile: (...a) => ipcRenderer.invoke('studio-draft-attach-file', ...a),
     approve: (...a) => ipcRenderer.invoke('studio-approve', ...a),
     reject: (...a) => ipcRenderer.invoke('studio-reject', ...a),
+    recheck: (...a) => ipcRenderer.invoke('studio-recheck', ...a),
     retryPost: (...a) => ipcRenderer.invoke('studio-retry-post', ...a),
     requeue: (...a) => ipcRenderer.invoke('studio-requeue', ...a),
     jqlTest: (...a) => ipcRenderer.invoke('studio-jql-test', ...a),

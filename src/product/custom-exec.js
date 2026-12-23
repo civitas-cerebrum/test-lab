@@ -28,7 +28,7 @@ function kill(child) {
 }
 
 // { ran, code, stdout, lines, error }: ran is false when it could not be started or did not end in time (error says why).
-// lines: what it printed, masked and short enough to show.
+// lines: what it printed, masked and short enough to show (errLines: only what it wrote as errors).
 function runCommand({ argv, cwd, timeoutSec, values = {}, env = {}, mask = (x) => x }) {
   return new Promise((resolve) => {
     const no = (error, more = {}) => resolve({ ran: false, code: null, stdout: '', lines: [], error, ...more });
@@ -41,12 +41,13 @@ function runCommand({ argv, cwd, timeoutSec, values = {}, env = {}, mask = (x) =
     try { child = spawn(l.file, [...l.pre, ...f.argv.slice(1)], { cwd, env: { ...runEnv({ claudePath: 'none' }), ...env }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: !WIN, shell: false }); } catch (err) { return no(`it could not be started (${err.code ?? err.message})`); }
     const finish = (r) => { if (done) return; done = true; clearTimeout(timer); clearTimeout(hard); resolve(r); };
     const text = (k) => mask(Buffer.concat(out[k]).toString('utf8'));
-    const lines = () => { const all = `${text('stdout')}\n${text('stderr')}`.split(/\r?\n/).map((x) => x.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trimEnd()).filter((x) => x.trim()); return [...all.slice(0, 12).map((x) => (x.length > 300 ? `${x.slice(0, 300)}…` : x)), ...(all.length > 12 ? [`(${all.length - 12} more lines)`] : [])]; };
+    const shown = (raw) => { const all = raw.split(/\r?\n/).map((x) => x.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trimEnd()).filter((x) => x.trim()); return [...all.slice(0, 12).map((x) => (x.length > 300 ? `${x.slice(0, 300)}…` : x)), ...(all.length > 12 ? [`(${all.length - 12} more lines)`] : [])]; };
+    const lines = () => shown(`${text('stdout')}\n${text('stderr')}`);
     const timedOut = () => finish({ ran: false, code: null, stdout: text('stdout'), lines: lines(), error: `it did not finish within ${timeoutSec} second${timeoutSec === 1 ? '' : 's'} and was stopped` });
     let hard = null; const timer = setTimeout(() => { late = true; kill(child); hard = setTimeout(timedOut, 2000); }, timeoutSec * 1000);
     for (const k of ['stdout', 'stderr']) child[k].on('data', (d) => { if (size[k] < KEEP) { out[k].push(d.subarray(0, KEEP - size[k])); } size[k] += d.length; });
     child.on('error', (err) => finish({ ran: false, code: null, stdout: '', lines: [], error: err.code === 'EACCES' ? `"${argv[0]}" is not a program that can be started` : `it could not be started (${err.code ?? err.message})` }));
-    child.on('close', (code, signal) => (late ? timedOut() : code == null ? finish({ ran: false, code: null, stdout: text('stdout'), lines: lines(), error: `it was ended by ${signal}` }) : finish({ ran: true, code, stdout: text('stdout'), lines: lines(), error: null })));
+    child.on('close', (code, signal) => (late ? timedOut() : code == null ? finish({ ran: false, code: null, stdout: text('stdout'), lines: lines(), error: `it was ended by ${signal}` }) : finish({ ran: true, code, stdout: text('stdout'), lines: lines(), errLines: shown(text('stderr')), error: null })));
   });
 }
 // what it printed read as one JSON object, or null

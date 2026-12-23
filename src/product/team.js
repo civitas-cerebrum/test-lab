@@ -4,6 +4,7 @@ const fs = require('node:fs'); const path = require('node:path');
 const { customOf, customProblems, blackoutNow, DAY_NAME, DAYS } = require('./custom');
 const { runCommand, said } = require('./custom-exec');
 const { loadRules } = require('./team-rules');
+const { checkDraft, prove } = require('./gate');
 
 // A plugin folder Claude Code can load: { name } or { error }
 function pluginOf(dir) {
@@ -93,6 +94,11 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   const resumeNote = (x, was, rulesFile) => (x.rules && x.rules.sha !== was?.rules?.sha ? ` The team's rules changed since you started: read ${rulesFile} first; they replace the ones in the brief.` : '');
   // what a run's record keeps of it
   const record = (x) => ({ ...(x.plugins.length ? { plugins: x.plugins.map((p) => p.dir) } : {}), ...(x.rules ? { rules: { source: x.rules.source, sha: x.rules.sha, ...(x.rules.fetchedAt ? { fetchedAt: x.rules.fetchedAt } : {}), ...(x.rules.cut ? { cut: true } : {}) } } : {}) });
-  return { prepare, quiet, guard, brief, resumeNote, record, cacheFile };
+  // The check before posting, and the proof before a passed ticket moves; null when the project has none
+  const gated = (project) => !!approvals?.state(project, 'gate');
+  const check = (project, x) => { const cmd = approvals?.state(project, 'gate'); return cmd ? checkDraft({ ...x, cmd }) : null; };
+  const proof = (project, x) => { const cmd = approvals?.state(project, 'moveProof'); return cmd ? prove({ ...x, cmd }) : null; };
+
+  return { prepare, gated, check, proof, quiet, guard, brief, resumeNote, record, cacheFile };
 }
 module.exports = { createTeam, pluginOf, BRIEF_MAX };

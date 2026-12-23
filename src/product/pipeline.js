@@ -428,6 +428,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
         t.state = 'interrupted'; t.error = 'Test Lab was closed while this ran.'; delete t.waiting; cut.push(t);
       }
     });
+    if (Object.values(load(p.id).tickets).some((t) => t.draft?.gate?.checking)) update(p.id, (st) => { for (const t of Object.values(st.tickets)) if (t.draft?.gate?.checking) { delete t.draft.gate.checking; t.draft.gate.stale = true; } }); // the team's check was cut off: it is asked again at the post
     for (const t of cut) { const rid = t.runs?.at(-1)?.id; if (rid) maskVerdict(path.join(runDir(p, rid), 'verdict.json'), p.id); } // what a cut-off run left behind
     for (const t of cut) notify({ kind: 'unfinished', id: `${p.id}:${t.key}:${t.runs?.at(-1)?.id ?? 'run'}:interrupted`, target: { screen: 'ticket', pid: p.id, key: t.key }, title: `${t.key}: the run did not finish`, body: `${t.error} Open it to run it again.` });
   }
@@ -558,6 +559,43 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   const EARLIER_MAX = 6;
   const earlierOf = (t) => t.earlier ?? (t.draftBefore ? [{ ...t.draftBefore, setAsideAt: t.draftBefore.replacedAt, why: t.draftBefore.replacedBy }] : []);
   const keepDraft = (t, why) => { t.earlier = [{ ...t.draft, setAsideAt: now(), why }, ...earlierOf(t)].slice(0, EARLIER_MAX); delete t.draftBefore; };
+  // The team's own check of what a draft would send (src/product/gate.js). It runs once when the draft is made, so the
+  // person reads what will really go, and again at the post for whatever has no yes yet. While it runs the draft is not
+  // changed by anyone: an edit is refused with that reason, so a yes always belongs to the text it was given for.
+  const gating = new Map(); // `${pid}:${key}` -> the check going on
+  const isGated = (project) => !!(team && project?.custom && team.gated(project));
+  const moveWhyNot = (project, stage) => (to) => (project.practices.moves.never.includes(to) ? `the team said Test Lab never touches "${to}"` : !stage.posts.move ? 'this stage moves no ticket' : ![stage.onPass, stage.onFail].includes(to) ? `a check may only choose between this stage's own statuses (${[stage.onPass, stage.onFail].filter(Boolean).join(', ') || 'it has none'})` : null);
+  const draftRun = (t, d) => (d.runId ? t.runs?.find((r) => r.id === d.runId) ?? { id: d.runId } : null);
+  function askGate(project, t, d, { from, only = null }) {
+    const stage = stageOf(project, d.stage ?? t.stage ?? 'main'); const out = path.join(dir, project.id, 'out'); const run = draftRun(t, d);
+    return team.check(project, { draft: d, key: t.key, type: t.type ?? '', from: from ?? t.status ?? '', run: run?.id ?? '', only, folder: path.join(out, 'checked', `${t.key}-${Date.now().toString(36)}`), runFolders: run ? [runDir(project, run.id)] : [],
+      env: shellEnv(project), mask: masker(secretsOf(project)), move: d.by === 'assistant' || (d.moveOffered && !d.move) ? () => 'the move is switched off in this draft' : moveWhyNot(project, stage),
+      vet: (f) => { const { out: ok, refused } = vetAttachments([f], project, out); return ok.length ? { file: ok[0] } : { error: refused[0]?.why ?? 'not evidence' }; } });
+  }
+  // what the check left goes into the draft: its fingerprint follows
+  function takeGate(project, t, r) { const d = t.draft; for (const k of ['text', 'defects', 'attachments', 'move', 'pr']) d[k] = r.draft[k]; d.gate = r.gate; d.warnings = d.text ? commentWarnings(d.text, project.practices, d.verdict) : []; d.sha = draftSha(d); }
+  // after a draft was made or got another bug; answers the check's result, or null when the draft went meanwhile
+  function gateDraft(pid, key) {
+    const id = `${pid}:${key}`; if (gating.has(id)) return gating.get(id);
+    const project = projects.get(pid);
+    const go = (async () => {
+      for (let i = 0; i < 4; i += 1) {
+        const t = load(pid).tickets[key]; if (t?.state !== 'awaiting-approval' || !t.draft) return null;
+        update(pid, (st) => { const d = st.tickets[key].draft; d.gate = { ...d.gate, checking: true }; delete d.gate.stale; });
+        const r = await askGate(project, t, t.draft, {}); let took = false;
+        update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft?.sha === t.draft.sha) { takeGate(project, x, r); took = true; } else if (x?.draft?.gate) { delete x.draft.gate.checking; x.draft.gate.stale = true; } });
+        if (took) { if (!r.ok) notify({ kind: 'gate-blocked', id: `${id}:gate:${Date.now()}`, target: { screen: 'ticket', pid, key }, title: `${key}: the team's check stopped the draft`, body: r.error }); return r; }
+      }
+      return null;
+    })().catch(() => null).finally(() => { gating.delete(id); onChange(pid); });
+    gating.set(id, go); return go;
+  }
+  // The proof the team asks for before a passed ticket moves: null when it may, else the refused write
+  async function noProof(project, t, d, stage, from, to) {
+    if (!team || !project.custom || to !== stage.onPass) return null;
+    const run = draftRun(t, d); const r = await team.proof(project, { values: { key: t.key, type: t.type ?? '', from: from ?? '', to, run: run?.id ?? '', file: run ? path.join(runDir(project, run.id), 'verdict.json') : '' }, env: shellEnv(project), mask: masker(secretsOf(project)) });
+    return r && !r.ok ? { kind: 'move', ok: false, to, retry: true, error: r.error } : null;
+  }
   function finishRun(pid, key, runId, outFile, cost, failure, paused = false) {
     let v = null;
     try { v = JSON.parse(fs.readFileSync(outFile, 'utf8')); } catch { v = null; }
@@ -596,6 +634,11 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       t.state = 'awaiting-approval'; t.error = null;
     });
     if (live.get(pid)?.runId === runId) live.delete(pid);
+    // a team's check comes first: only then is it known what would be sent, and whether it may
+    if (isGated(project) && load(pid).tickets[key]?.state === 'awaiting-approval') gateDraft(pid, key).then((r) => { const t = load(pid).tickets[key]; if (r && t?.state === 'awaiting-approval' && t.draft?.runId === runId) announce(r); });
+    else announce();
+    setTimeout(() => tick(), 500);
+    function announce(gate = null) {
     const t = load(pid).tickets[key];
     if (t?.state === 'awaiting-approval') {
       const nothing = !t.draft.text && !t.draft.defects.length && !t.draft.move && !t.draft.pr;
@@ -603,10 +646,10 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       // coordinator, or moved out of the filter meanwhile) is never posted automatically, by whatever route its verdict
       // came (a run, a run again, a new verdict from a reopened session): its draft waits for approval.
       const held = !!t.outside;
-      if (project?.workflow.posting === 'auto' && !t.draft.warnings.length && !nothing && !held) post(pid, key, t.draft.sha, { auto: true }).catch(() => {});
-      else notify({ kind: 'approval', id: `${pid}:${key}:${t.draft.sha}`, target: { screen: 'ticket', pid, key }, title: `${key}: ${t.draft.verdict}, ${t.draft.warnings.length ? 'the draft needs a look' : 'ready for your approval'}`, body: t.draft.warnings[0] ?? t.draft.summary });
+      if (project?.workflow.posting === 'auto' && !t.draft.warnings.length && !nothing && !held && (!gate || (gate.ok && !gate.gate.hold))) post(pid, key, t.draft.sha, { auto: true }).catch(() => {});
+      else notify({ kind: 'approval', id: `${pid}:${key}:${t.draft.sha}`, target: { screen: 'ticket', pid, key }, title: `${key}: ${t.draft.verdict}, ${gate && !gate.ok ? 'stopped by the check before posting' : t.draft.warnings.length || gate?.gate.hold ? 'the draft needs a look' : 'ready for your approval'}`, body: (gate && !gate.ok ? gate.error : gate?.gate.hold) || (t.draft.warnings[0] ?? t.draft.summary) });
     } else if (t?.state === 'failed') notify({ kind: 'unfinished', id: `${pid}:${key}:${runId}`, target: { screen: 'ticket', pid, key }, title: `${key}: the run did not finish`, body: t?.error ?? '' });
-    setTimeout(() => tick(), 500);
+    }
   }
 
   // One run per project. The slot is claimed before the first await: two calls in the same moment (the queue's
@@ -628,11 +671,11 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   // and when it is tried again. No: it is taken out of the queue and says why (it would be asked about again at every tick).
   // A ticket that is not queued keeps its state either way, and the click gets the answer.
   const toldFix = new Set(); const later = (t) => !!t.deferred && Date.parse(t.deferred.until) > Date.now();
-  function notStarted(pid, key, why, continuing) {
+  function notStarted(pid, key, why, continuing, byQueue = false) {
     const t0 = load(pid).tickets[key]; const target = { screen: 'ticket', pid, key }; const waits = t0?.state === 'queued' || (t0?.state === 'awaiting-approval' && t0.rerunAsked);
     if (why.later) {
       if (waits) {
-        update(pid, (st) => { st.tickets[key].deferred = { ...why.later, at: now() }; });
+        update(pid, (st) => { const t = st.tickets[key]; t.deferred = { ...why.later, at: now() }; if (!byQueue && t.state === 'queued') { t.asked = true; t.askedAt ??= now(); } }); // (asked for by someone: it is tried again with auto pick-up off too)
         // said once for a reason, not at every try; what has to be put right is also shown on the desktop, once for the project
         const said = why.later.fix ? `${pid}:${why.later.reason}` : null;
         if (t0.deferred?.reason !== why.later.reason) notify({ kind: 'deferred', id: `${pid}:${key}:deferred:${Date.now()}`, target, title: `${key} waits in the queue`, body: why.later.reason });
@@ -646,7 +689,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     if (waits) { notify({ kind: 'unfinished', id: `${pid}:${key}:not-started:${Date.now()}`, target, title: `${key}: the run did not start`, body: why.error }); setTimeout(() => tick(), 500); }
     return { ok: false, error: why.error };
   }
-  async function startRun(pid, key, { resume = false, note = null, again = false, withoutUntrusted = false } = {}) {
+  async function startRun(pid, key, { resume = false, note = null, again = false, withoutUntrusted = false, byQueue = false } = {}) {
     const project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
     const jira = jiraFor(project);
@@ -662,7 +705,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     if (resume && !before) return { ok: false, error: 'This ticket has no run to resume; start it again instead.' };
     // the team's rules and tools: everything that can stop the run is asked before anything of the ticket changes
     const x = team && project.custom ? await team.prepare({ project, key, issue, resume: !!before, env: shellEnv(project), mask: maskFor(pid, project) }) : null;
-    if (x && !x.ok) return notStarted(pid, key, x, !!before);
+    if (x && !x.ok) return notStarted(pid, key, x, !!before, byQueue);
     if (x && load(pid).tickets[key]?.state === 'posting') return { ok: false, error: `${key} is being posted; run it when that is done.` };
     const runId = `${key}-${Date.now().toString(36)}`;
     // the run's own folder (its verdict and evidence) is inside the project, where the session may write without a
@@ -802,12 +845,18 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       if (pr.moves.never.includes(now_.status)) return { ok: false, error: `Not sent: ${key} is now in "${now_.status}", which the team said Test Lab never touches.` };
       if (pr.moves.skipLabel && (now_.labels ?? []).includes(pr.moves.skipLabel)) return { ok: false, error: `Not sent: ${key} has the label "${pr.moves.skipLabel}".` };
       const done = new Map();
+      // the team's check and proof hold for a retry too: what has its yes from the post is not asked about again
+      if (isGated(project)) {
+        const type = t.type ?? ''; const only = failed.map(([w], i) => (w.kind === 'comment' ? { id: 'comment', kind: 'jira-comment', name: 'the comment', text: d.text != null && String(w.text).startsWith(d.text) ? d.text : w.text, file: 'comment.md' } : w.kind === 'attachment' ? { id: `file:${i}`, kind: 'attachment', name: `the file ${w.name}`, path: w.path } : w.kind === 'pr-comment' ? { id: 'pr', kind: 'pr-body', name: 'the pull request comment', text: d.pr?.text ?? '', file: 'pull-request.md' } : { id: 'move', kind: 'transition', name: `the move to "${w.to}"`, from: now_.status, to: w.to })).map((x) => ({ key, type, ...x }));
+        const g = await askGate(project, t, d, { from: now_.status, only }); if (!g.ok) return { ok: false, error: `Not sent: ${g.error}` };
+      }
       for (const [w, i] of failed) {
         const out = [];
         if (w.kind === 'comment') { if (!w.text) continue; try { const c = await jira.comment(key, w.text); out.push({ ...w, ok: true, url: c.url, error: undefined, retried: now() }); } catch (err) { out.push({ ...w, error: err.message }); } }
         else if (w.kind === 'attachment') { if (!w.path) continue; const on = w.key ?? key; try { await attachChecked(jira, project, on, w.path); out.push({ ...w, ok: true, error: undefined, retried: now() }); } catch (err) { out.push({ ...w, error: err.message }); } }
         else if (w.kind === 'move') {
           if (![stage.onPass, stage.onFail].includes(w.to) || pr.moves.never.includes(w.to)) continue;
+          const no = await noProof(project, t, d, stage, now_.status, w.to); if (no) { done.set(i, [{ ...w, error: no.error }]); continue; }
           try { const tr = (await jira.transitions(key)).find((x) => x.to === w.to); if (tr) { await jira.transition(key, tr.id); out.push({ ...w, ok: true, error: undefined, retried: now() }); } else out.push({ ...w, error: `Jira offers no move to "${w.to}" from where the ticket is` }); } catch (err) { out.push({ ...w, error: err.message }); }
         } else if (w.kind === 'pr-comment') {
           const gh = githubFor(); if (!gh || !d.pr?.text) continue;
@@ -826,6 +875,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   const postFailed = (pid, key, error) => notify({ kind: 'post-failed', id: `${pid}:${key}:${Date.now()}:${(postFails += 1)}`, target: { screen: 'ticket', pid, key }, title: `${key}: posting failed`, body: String(error ?? '') });
   async function post(pid, key, approvedSha, { auto = false } = {}) {
     const project = projects.get(pid);
+    if (gating.has(`${pid}:${key}`)) await gating.get(`${pid}:${key}`); // the team's check may still change what would be sent
     const t = load(pid).tickets[key];
     if (!project || !t?.draft) return { ok: false, error: 'There is no draft to post' };
     if (t.state !== 'awaiting-approval') return { ok: false, error: 'This draft is not waiting for approval' };
@@ -843,6 +893,14 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     try { now_ = await jira.issue(key); } catch (err) { return giveBack(`Could not re-read ${key}: ${err.message}`); }
     if (pr.moves.never.includes(now_.status)) return giveBack(`Not posted: ${key} is now in "${now_.status}", which the team said Test Lab never touches.`);
     if (pr.moves.skipLabel && (now_.labels ?? []).includes(pr.moves.skipLabel)) return giveBack(`Not posted: ${key} has the label "${pr.moves.skipLabel}".`);
+    // The team's check, once more for whatever has no yes yet: everything is asked about before the first thing is sent.
+    // What it changes now was not read by anyone, so the draft waits again instead of going out.
+    if (isGated(project)) {
+      const g = await askGate(project, t, d, { from: now_.status });
+      update(pid, (st) => { const x = st.tickets[key]; if (g.changed) takeGate(project, x, g); else x.draft.gate = g.gate; });
+      if (!g.ok) { notify({ kind: 'gate-blocked', id: `${pid}:${key}:gate:${Date.now()}`, target: { screen: 'ticket', pid, key }, title: `${key}: the team's check stopped the draft`, body: g.error }); return giveBack(`Not posted: ${g.error}`); }
+      if (g.changed) return giveBack("Not posted yet: the team's check changed what would be sent. Read the draft again, then post it.");
+    }
     const writes = []; let url = null;
     // the bugs first, then the one comment, which names the new bugs' keys (it is never edited afterwards)
     const unfiled = []; // proposed bugs Jira refused: they stay in the queue for another try
@@ -862,12 +920,12 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     let moved = null;
     if (d.move) {
       if (![stage.onPass, stage.onFail].includes(d.move) || pr.moves.never.includes(d.move)) writes.push({ kind: 'move', ok: false, to: d.move, retry: false, error: 'not a move this stage may make' });
-      else {
+      else { const no = await noProof(project, t, d, stage, now_.status, d.move); if (no) writes.push(no); else {
         try {
           const tr = (await jira.transitions(key)).find((x) => x.to === d.move);
           if (tr) { await jira.transition(key, tr.id); moved = d.move; writes.push({ kind: 'move', ok: true, to: d.move }); } else writes.push({ kind: 'move', ok: false, to: d.move, retry: true, error: `Jira offers no move to "${d.move}" from where the ticket is` });
         } catch (err) { writes.push({ kind: 'move', ok: false, to: d.move, retry: true, error: err.message }); }
-      }
+      } }
     }
     if (d.pr) {
       const gh = githubFor();
@@ -911,7 +969,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       if (quiet || live.has(p.id) || starting.has(p.id)) continue;
       const queued = Object.values(st.tickets).filter((t) => t.state === 'queued' && !later(t)).sort((a, b) => String(a.queuedAt).localeCompare(String(b.queuedAt)));
       const next = queued.find((t) => { const why = holder(t.key); if (why) noteHeld(p.id, t.key, why); return !why; });
-      if (next) run(p.id, next.key).catch(() => {});
+      if (next) run(p.id, next.key, { byQueue: true }).catch(() => {});
       else { const asked = askedNext(); if (asked) run(p.id, asked.key, { again: true }).catch(() => {}); }
     }
   }
@@ -920,12 +978,13 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   // A change to a waiting draft: the warnings and the fingerprint follow it, so an earlier approval no longer fits.
   function changeDraft(pid, key, fn) {
     let out = null; const project = projects.get(pid);
+    if (gating.has(`${pid}:${key}`)) return { ok: false, error: "The team's check is reading this draft. Try again in a moment." };
     update(pid, (st) => {
       const t = st.tickets[key];
       if (!t?.draft || t.state !== 'awaiting-approval' || !project) return;
       if (fn(t.draft) === false) return;
       t.draft.warnings = t.draft.text ? commentWarnings(t.draft.text, project.practices, t.draft.verdict) : [];
-      t.draft.sha = draftSha(t.draft); out = t.draft.sha;
+      t.draft.sha = draftSha(t.draft); out = t.draft.sha; if (t.draft.gate) t.draft.gate.stale = true;
     });
     return out ? { ok: true, sha: out } : { ok: false, error: 'This draft is not waiting for approval' };
   }
@@ -992,6 +1051,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     });
     if (out?.already) return { ok: true, already: true, key, project: project.name, summary, waiting: load(pid).tickets[key]?.draft?.defects?.length ?? 0, attached: [], refused: [] };
     if (!out?.ok) return out ?? { ok: false, error: 'Not proposed' };
+    if (isGated(project)) gateDraft(pid, key);
     notify({ kind: 'approval', id: `${pid}:${key}:bug:${summary}`, target: { screen: 'ticket', pid, key }, title: `${key}: a bug waits for your approval`, body: summary });
     return { ok: true, key, project: project.name, summary, type: dp.issueType, parent: defect.parent, link: defect.link, attached: attachments.map((a) => a.name), refused: refused.map((x) => `${x.name} (${x.why})`), waiting: load(pid).tickets[key].draft.defects.length };
   }
@@ -1021,7 +1081,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       const st = load(pid); const slot = live.get(pid); const project = projects.get(pid);
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, removed: 7, skipped: 8 };
       const co = autoOf(project);
-      return { on: co ? co.on : !!st.on, auto: co, ...(team && project?.custom ? { quiet: team.quiet(project) } : {}), lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, waiting: slot.waiting?.text ?? null, cost: spentOf(slot) } : null,
+      return { on: co ? co.on : !!st.on, auto: co, ...(team && project?.custom ? { quiet: team.quiet(project), gated: isGated(project) } : {}), lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, waiting: slot.waiting?.text ?? null, cost: spentOf(slot) } : null,
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
         tickets: Object.values(st.tickets).map((t) => ({ ...t, earlier: earlierOf(t), draftBefore: undefined, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
@@ -1093,6 +1153,8 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     // a file the owner adds from the Evidence tab: the same rules as a run's evidence (inside the project or the
     // run's folders, an evidence type, a sane size); it changes the fingerprint like any edit
     retryPost,
+    // the team's check once more, after its own script or rules were put right
+    async recheck(pid, key) { const project = projects.get(pid); if (!isGated(project)) return { ok: false, error: 'This project has no check before posting' }; const r = await gateDraft(pid, key); return r ? { ok: true, passed: r.ok } : { ok: false, error: 'This draft is not waiting for approval' }; },
     attachFile(pid, key, file) {
       const project = projects.get(pid); if (!project) return { ok: false, error: 'No such project' };
       const { out, refused } = vetAttachments([String(file ?? '')], project, path.join(dir, pid, 'out'));

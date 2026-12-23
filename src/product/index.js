@@ -254,6 +254,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-draft-drop-attachment', P((pid, key, i) => pipeline.dropAttachment(pid, String(key), Number(i))));
   ipcMain.handle('studio-approve', P((pid, key, fingerprint) => pipeline.post(pid, String(key), String(fingerprint))));
   ipcMain.handle('studio-retry-post', P((pid, key) => pipeline.retryPost(pid, String(key))));
+  ipcMain.handle('studio-recheck', P((pid, key) => pipeline.recheck(pid, String(key))));
   ipcMain.handle('studio-reject', P((pid, key) => pipeline.reject(pid, String(key))));
   ipcMain.handle('studio-reopen', P((pid, key, what) => pipeline.reopen(pid, String(key), what === 'bugs' ? 'bugs' : 'draft')));
   ipcMain.handle('studio-draft-move', P((pid, key, on) => pipeline.setMove(pid, String(key), !!on)));

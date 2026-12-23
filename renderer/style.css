@@ -495,6 +495,7 @@ body.resizing-x #chat-console, body.resizing-y #chat-console { pointer-events: n
 .s-stage { border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; margin: 8px 0; }
 .s-stage .s-row { gap: 12px; flex-wrap: wrap; }
 .s-warn { margin: 6px 0; padding: 5px 9px; border-left: 3px solid var(--yellow); background: color-mix(in srgb, var(--yellow) 12%, transparent); color: var(--yellow); }
+.s-gate { margin: 6px 0; padding: 6px 9px; border-left: 3px solid var(--line, var(--yellow)); } .s-gate.bad { border-left-color: var(--red); } .s-gate ul { margin: 4px 0 4px 18px; }
 .s-part { margin-top: 12px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
 .s-item { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; padding: 5px 0; border-bottom: 1px solid var(--line); }
 .s-item pre, .s-draft .s-pre { white-space: pre-wrap; margin: 4px 0; padding: 6px 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; max-height: 200px; overflow: auto; }
