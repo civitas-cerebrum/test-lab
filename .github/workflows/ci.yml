@@ -1,7 +1,8 @@
 name: CI
 
-# Product and window tests on macOS and Windows, plus two Windows-only checks: an npm-installed Claude Code (a .cmd
-# shim) is found and run, and the npm package installs and starts the way `npx @civitas-cerebrum/test-lab` does.
+# Product and window tests on macOS and Windows (what uses terminals also on an older Windows, which closes them in
+# another way), plus two Windows-only checks: an npm-installed Claude Code (a .cmd shim) is found and run, and the npm
+# package installs and starts the way `npx @civitas-cerebrum/test-lab` does.
 
 on:
   push:
@@ -68,3 +69,19 @@ jobs:
           cd "$W/install" && npm init -y > /dev/null && npm install "$W/src/$(tail -1 ../tarball.txt)" --no-audit --no-fund
           TEST_LAB_HARNESS="$ROOT/tests/smoke-harness.js" TEST_LAB_USERDATA="$W/ud" TEST_LAB_NPM_REGISTRY=http://127.0.0.1:9 ./node_modules/.bin/test-lab 2>&1 | tee ../out.txt || true
           grep -q '^\[smoke\] ok' ../out.txt
+
+  # Windows before 11 24H2 closes a terminal in another way: it can hold the app that closes it for good. windows-latest
+  # is newer and cannot show it, so what opens and closes terminals also runs on the older one.
+  older-windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Install
+        run: npm ci
+      - name: Product tests
+        run: npm test
+      - name: Window tests with terminals
+        run: node tests/window.js studio sessions sessions-quit sessions-panel

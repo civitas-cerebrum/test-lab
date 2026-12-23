@@ -94,13 +94,15 @@ const sessionTerms = new Map(); // key -> { pty, job }
 // A pty is let go of in this order: its listeners first (a callback that fires while the app is quitting aborts the
 // process), then the process. What is typed or pasted goes in small pieces, each after the one before: a large paste
 // written in one piece is dropped by the pty.
-function dropPty(t) { if (!t) return; t.queue = ''; clearTimeout(t.pump); for (const s of t.subs ?? []) { try { s.dispose(); } catch { /* gone */ } } t.subs = []; try { t.pty.kill(); } catch { /* gone */ } }
+function dropPty(t) { if (!t) return; t.queue = ''; clearTimeout(t.pump); for (const s of t.subs ?? []) { try { s.dispose(); } catch { /* gone */ } } t.subs = []; const c = closePty(t.pty); closing.add(c); c.finally(() => closing.delete(c)); }
+const closing = new Set(); const { closePty, lives } = require('./closepty'); // terminals on their way out (on Windows that takes a moment, and never this thread)
 const PASTE_PIECE = 2048; const PASTE_MAX = 4e6;
 // A Windows console takes everything written to it at once, but hands it to the program key by key, some ten thousand
 // characters a second; what it has not handed over yet is lost when the terminal is let go. So there a paste is written
 // no faster than it arrives (what is still queued here is then what is really still to go), and the terminal is kept
 // for a while after the last piece, longer after a longer paste.
 const SLOW_PTY = process.platform === 'win32'; const PASTE_GAP_MS = SLOW_PTY ? 250 : 4;
+if (!app.isPackaged && process.env.TEST_LAB_HARNESS) global.testLabTerminals = () => [...sessionTerms].map(([key, t]) => ({ key, taken: t.sent ?? 0, waiting: t.queue?.length ?? 0, socket: t.pty._agent?._inSocket?.writableLength ?? null })); // how far a paste is, for the window checks
 const settleMs = (t) => (SLOW_PTY ? 3000 + Math.round((t.sent ?? 0) / 8) : 1500);
 // Nothing typed or pasted is dropped without a word. A paste that comes while one is still being written is queued
 // behind it. One that would take the queue over PASTE_MAX characters is not written at all, and `say` tells the
@@ -863,11 +865,12 @@ function mayQuit(unsaved = []) {
   if (HARNESS) return global.testLabAskQuit ? !!global.testLabAskQuit({ message, detail, buttons: [unsaved.length ? 'Keep editing' : 'Stay', quit] }) : true;
   return dialog.showMessageBoxSync({ type: 'question', message, detail, buttons: [unsaved.length ? 'Keep editing' : 'Stay', quit], defaultId: 0, cancelId: 0 }) === 1;
 }
-// Quitting with a terminal open: the terminals are closed first, and the app leaves when their programs have ended
-// (or after two seconds, whatever they do). node-pty reports a program's end from a thread of its own; when that
+// Quitting with a terminal open: the terminals are closed first, those left earlier included, and the app leaves when their programs have ended
+// (closePty sees to that; after five seconds whatever they do). node-pty reports a program's end from a thread of its own; when that
 // report arrived while the app was already being taken down, the app died with an abort instead of quitting, which
 // showed with several terminals open on a busy machine. The quit question is asked once, before any of this.
 let quitAsked = null; // null · 'asking' · 'yes'
+const quitSays = (what) => { if (HARNESS) global.testLabQuitSays?.(what); }; // each step of a quit, for the window checks: a quit that hangs is then known by its last one
 let leavingApp = null; // null: not quitting · 'closing': terminals are ending · 'go': nothing left to wait for
 app.on('before-quit', (e) => {
   if (leavingApp === 'go') return;
@@ -881,12 +884,14 @@ app.on('before-quit', (e) => {
   }
   const open = [term, ...sessionTerms.values(), ...leaving].filter(Boolean);
   const ended = open.map((t) => new Promise((done) => { try { t.pty.onExit(() => done()); } catch { done(); } }));
+  quitSays(`closing ${open.length} terminal(s), pid ${open.map((t) => t.pty.pid).join(', ')}`);
+  open.forEach((t, i) => ended[i].then(() => quitSays(`terminal ${t.pty.pid} ended`)));
   noteCutPastes();
-  closeConsole(); for (const k of [...sessionTerms.keys()]) closeSession(k); for (const t of [...leaving]) { leaving.delete(t); dropPty(t); }
-  product?.close();
-  if (!open.length) { leavingApp = 'go'; return; }
+  closeConsole(); quitSays('the coordinator console is closed'); for (const k of [...sessionTerms.keys()]) closeSession(k); for (const t of [...leaving]) { leaving.delete(t); dropPty(t); }
+  quitSays('the session terminals are closed'); product?.close(); quitSays('the runs are let go');
+  if (!open.length && !closing.size) { leavingApp = 'go'; return; }
   e.preventDefault(); leavingApp = 'closing';
-  const hard = setTimeout(() => { for (const t of open) { try { t.pty.kill('SIGKILL'); } catch { /* gone, or Windows */ } } }, 1000);
-  Promise.race([Promise.all(ended), new Promise((r) => setTimeout(r, 2000))]).then(() => { clearTimeout(hard); setTimeout(() => { leavingApp = 'go'; app.quit(); }, 50); });
+  // (the wait has an end for whatever cannot be ended at all; closePty ends a program after a second by itself)
+  Promise.race([Promise.all([...ended, ...closing]), new Promise((r) => setTimeout(r, 5000))]).then(() => { setTimeout(() => { leavingApp = 'go'; quitSays('leaving'); app.quit(); }, 50); });
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

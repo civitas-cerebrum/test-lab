@@ -169,6 +169,8 @@ function attachTester(id) {
     const lines = [`${st.name ?? id} · tester session ${id}`, `state: ${st.state}${st.waitingFor ? ` · ${st.waitingFor}` : ''}`, '', ...(st.needs ? [st.needs, '', ' ❯ 1. Yes', '   2. No'] : st.tester.step === 'talk' ? ['> (ask about this ticket; v writes a new verdict)'] : st.state === 'done' ? ['Turn finished.'] : ['Working…'])];
     process.stdout.write(`\x1b[2J\x1b[H${lines.map((l) => l.slice(0, cols - 1)).join('\r\n')}\r\n`);
   };
+  // a file "flood" in its job folder: it prints without a break and does not end when its console closes
+  if (fs.existsSync(path.join(jobs, id, 'flood'))) { for (const s of ['SIGHUP', 'SIGBREAK', 'SIGTERM']) { try { process.on(s, () => {}); } catch { /* not on this system */ } } const lots = `${'z'.repeat(110)}\r\n`.repeat(200); const go = () => { while (process.stdout.write(lots)); process.stdout.once('drain', go); }; go(); setInterval(() => {}, 1000); return; }
   process.stdin.setRawMode?.(true); process.stdin.resume();
   process.stdin.on('data', (d) => {
     const k = String(d);

@@ -14,7 +14,7 @@ module.exports = (win, app) => {
   const shot = async (name) => { try { const img = await win.webContents.capturePage(); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `${name}.png`), img.toPNG()); } catch { /* no screenshot */ } };
   const jobsDir = path.join(process.env.TEST_LAB_SESSIONS_HOME, '.claude', 'jobs');
   const calls = () => { try { return fs.readFileSync(process.env.TEST_LAB_CLAUDE_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-  const typed = () => { try { return fs.readFileSync(process.env.TEST_LAB_TUI_KEYS, 'utf8'); } catch { return ''; } };
+  let typedError = null; const typed = () => { try { return fs.readFileSync(process.env.TEST_LAB_TUI_KEYS, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') typedError = err.message; return ''; } };
   const jobOf = (k) => fs.readdirSync(jobsDir).map((id) => { try { return { id, ...JSON.parse(fs.readFileSync(path.join(jobsDir, id, 'state.json'), 'utf8')) }; } catch { return null; } }).filter((j) => j?.tester && String(j.name).startsWith(`${k} `)).sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt))).at(-1)?.id ?? null;
   const cdir = path.join(fs.realpathSync(process.env.TEST_LAB_WORKSPACE), '.testlab', 'coordination');
   const data = app.getPath('userData');
@@ -39,13 +39,22 @@ module.exports = (win, app) => {
         // fails this step when the app ends with anything but 0)
         await setProject(`p.notes = 'Team note. [fake:slow]'`); await start('SHOP-104');
         await until(async () => (await ticket('SHOP-104')).state === 'running' && jobOf('SHOP-104'), 15000, 'the run');
+        // the third and the fourth: a session that prints without a break and is slow to end. The fourth leaves it first,
+        // and the app must go on answering (before Windows 11 24H2 both froze the app, src/closepty.js)
+        if (['3', '4'].includes(process.env.TEST_LAB_QUIT_N)) fs.writeFileSync(path.join(jobsDir, jobOf('SHOP-104'), 'flood'), '');
         await js(`openSessionOf(${JSON.stringify(pid)}, 'SHOP-104')`); await attached(15000);
+        if (process.env.TEST_LAB_QUIT_N === '4') { await wait(1500); let held = 0; let last = Date.now(); const clock = setInterval(() => { held = Math.max(held, Date.now() - last); last = Date.now(); }, 20); await toList(); await wait(6000); clearInterval(clock); log('z4 left a session that keeps printing: the app was held for at most', held, 'ms'); check(held < 2500, `leaving a session held the app for ${held} ms`); await js(`openSessionOf(${JSON.stringify(pid)}, 'SHOP-104')`); await attached(15000); }
         await js('openChat()'); await until('con.attached', 10000, 'the coordinator console');
         await wait(400 + 150 * Number(process.env.TEST_LAB_QUIT_N ?? 0));
         log(`z${process.env.TEST_LAB_QUIT_N} quit with two terminals attached:`, JSON.stringify(await js('({ session: sterm.attached, coordinator: con.attached })')));
         // (the first of them quits in the middle of a paste: what was cut is put down, to be said at the next opening)
         if (process.env.TEST_LAB_QUIT_N === '1') { const key = await js('sterm.key'); await js(`window.lab.sessions.input(sterm.key, 'a'.repeat(3000000))`); await wait(40);
           app.on('quit', () => { let cut = null; try { cut = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'pastes-cut.json'), 'utf8')); } catch { /* none */ } const ok = Array.isArray(cut) && cut.length === 1 && cut[0].key === key && cut[0].left > 0 && cut[0].left < 3000000; log(ok ? 'z1 the paste cut by the quit is put down:' : 'FAILED a quit in the middle of a paste puts nothing down:', JSON.stringify(cut)); }); }
+        // what this quit does, step by step, in a file (what is printed may not get out of a process that hangs); a count
+        // that stops means the app's own thread is stuck, one that goes on that the app waits for something
+        { const at = process.env.TEST_LAB_QUIT_TRACE; const t0 = Date.now(); const say = (x) => { try { fs.appendFileSync(at, `${Date.now() - t0} ms ${x}\n`); } catch { /* no file */ } };
+          global.testLabQuitSays = say; let n = 0; setInterval(() => { n += 1; if (n < 5 || n % 15 === 0) say(`still answering after ${n} s`); }, 1000);
+          win.on('closed', () => say('the window is closed')); for (const e of ['will-quit', 'quit']) app.on(e, () => say(e)); process.on('exit', (c) => say(`the process exits with ${c}`)); say('asked to quit'); }
         app.quit(); return;
       }
       // not a check: the website's pictures, made from the app as it is (tests/window/pictures.js)
@@ -205,7 +214,10 @@ module.exports = (win, app) => {
         log('d page shortcuts typed in the terminal (s ? c ,) →', JSON.stringify(st), '| reached the session:', JSON.stringify(typed().slice(before)));
         check(st.open && st.view === 'sessions' && !st.help && !st.sheet && st.chat && typed().slice(before) === 's?c,', `a page shortcut fired while the terminal had the keyboard: ${JSON.stringify(st)} ${JSON.stringify(typed().slice(before))}`);
         before = typed().length; await js(`sterm.term.paste('x'.repeat(120000))`);
+        // where it is every two seconds, said when it does not arrive: taken from the window, not written yet, read by the session
+        const trail = []; const p0 = Date.now(); const watch = setInterval(() => { const t = global.testLabTerminals?.()[0]; trail.push(`${((Date.now() - p0) / 1000).toFixed(0)}s ${t ? `${t.taken}/${t.waiting}/${t.socket}` : 'no terminal'}/${typed().length - before}`); }, 2000);
         const got = await until(() => { const n = (typed().slice(before).match(/x/g) ?? []).length; return n >= 120000 ? n : null; }, 20000, 'the paste to arrive').catch(() => (typed().slice(before).match(/x/g) ?? []).length);
+        clearInterval(watch); if (got !== 120000) log('d the paste, taken/waiting/in the pipe/read:', trail.join(' | '), '| reading failed:', typedError);
         log('d a paste of 120,000 characters → reached the session:', got);
         check(got === 120000, `a large paste did not arrive whole: ${got} of 120000`);
         // Ctrl-C ends the terminal (not the session): said, with one button to open it again
