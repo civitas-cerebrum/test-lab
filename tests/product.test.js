@@ -1657,5 +1657,35 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert.doesNotThrow(() => ownHome(good, base)); for (const bad of [{ HOME: real }, { HOME: path.join(base, 'linked') }, { HOME: undefined }, { CLAUDE_CONFIG_DIR: path.join(real, '.claude') }, { CLAUDE_CONFIG_DIR: path.join(base, 'linked', '.claude') }, { CLAUDE_CONFIG_DIR: undefined }]) assert.throws(() => ownHome({ ...good, ...bad }, base), /real home|not set/, JSON.stringify(bad));
     fs.rmSync(at, { recursive: true, force: true }); console.log('21 the fresh-install check: npm ci gets a home and a Claude Code folder of its own, and it refuses the real ones');
   }
+  { // 22 a check of Jira that failed is not asked again at once (it was: hundreds of requests a second): a minute later, or
+    // when Jira says so in Retry-After, at most an hour; the person's own check asks at once; another project goes on
+    const http = require('node:http'); const hits = {}; const say = { status: 401, after: null };
+    const srv = http.createServer((req, res) => { const who = req.url.split('/')[1]; hits[who] = (hits[who] ?? 0) + 1; res.setHeader('content-type', 'application/json'); if (who === 'good') { res.end('{"issues":[]}'); return; } if (say.after) res.setHeader('retry-after', say.after); res.statusCode = say.status; res.end('{}'); });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r)); const at = `http://127.0.0.1:${srv.address().port}`; const gone = http.createServer(); await new Promise((r) => gone.listen(0, '127.0.0.1', r)); const off = `http://127.0.0.1:${gone.address().port}`; await new Promise((r) => gone.close(r));
+    const realFetch = globalThis.fetch; let offline = 0; globalThis.fetch = (u, o) => { if (String(u).startsWith(off)) offline += 1; return realFetch(u, o); }; const realNow = Date.now; const later = (ms) => { Date.now = () => realNow() + ms; };
+    const setup = (name, bases) => { const D = `${dir}/polls-${name}`; fs.mkdirSync(D, { recursive: true }); const ps = createProjects({ file: `${D}/projects.json`, vault }); const ids = Object.keys(bases).map((k) => { const s = ps.save({ name: k, repo: `${dir}/repo`, jira: { site: 'x.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: { trigger: ['Ready for QA'], types: ['Story'], pollMinutes: 5 }, environments: [], accounts: [] }); assert(s.ok, JSON.stringify(s)); return s.project.id; }); const base = Object.fromEntries(ids.map((id, i) => [id, Object.values(bases)[i]]));
+      const pipe = createPipeline({ dir: `${D}/state`, projects: ps, vault, engine: { start: () => { throw new Error('no run here'); } }, jiraFor: (p) => createJiraClient({ site: 'x.atlassian.net', email: 'qa@example.test', token: 'stub-token', baseUrl: base[p.id] }), onChange: () => {}, notify: () => {} }); return { pipe, ids }; };
+    const said = [];
+    // each: the loop turned on, 1.5 s; then again (each time the loop looks) inside the wait and after it
+    const failing = async (name, count, { status = 401, after = null, waitS = 60, each = 1 } = {}) => {
+      Object.assign(say, { status, after }); const { pipe, ids: [id] } = setup(name, { [name]: name === 'offline' ? off : `${at}/bad` }); const from = count(); const n = () => count() - from; const look = async () => { pipe.setOn(id, true); await wait(150); };
+      try {
+        pipe.setOn(id, true); await wait(1500); said.push(`${name} ${n()}`); assert.equal(n(), each, `${name}: ${n()} requests in 1.5 s`); assert(pipe.status(id).lastError, 'the failure is not shown');
+        later((waitS - 5) * 1000); await look(); assert.equal(n(), each, `${name}: asked again before ${waitS} s`); const own = await pipe.poll(id); assert(!own.ok); assert.equal(n(), 2 * each, `${name}: the person's own check did not ask at once`);
+        later((2 * waitS) * 1000); await look(); assert.equal(n(), 3 * each, `${name}: not asked again after the wait`);
+      } finally { Date.now = realNow; pipe.close(); }
+    };
+    const bad = () => hits.bad ?? 0;
+    try {
+      await failing('refused', bad); await failing('offline', () => offline, { each: 2 }); // (a connection that fails is tried once more, as every read is)
+      await failing('429', bad, { status: 429, after: '1800', waitS: 1800 }); await failing('429-short', bad, { status: 429, after: '1' }); await failing('429-date', bad, { status: 429, after: new Date(realNow() + 1800e3).toUTCString(), waitS: 1795 }); await failing('429-days', bad, { status: 429, after: '999999', waitS: 3600 });
+      Object.assign(say, { status: 401, after: null }); const b0 = bad(); const g0 = hits.good ?? 0; const two = setup('two', { good: `${at}/good`, bad: `${at}/bad` });
+      try {
+        for (const id of two.ids) two.pipe.setOn(id, true); await wait(1500); said.push(`two projects ${bad() - b0} + ${hits.good - g0}`); assert.equal(bad() - b0, 1, 'the failing project was asked again at once'); const g1 = hits.good; assert(g1 - g0 >= 1 && g1 - g0 <= 2 && two.pipe.status(two.ids[0]).lastPoll && !two.pipe.status(two.ids[0]).lastError);
+        later(301e3); two.pipe.setOn(two.ids[0], true); await wait(300); assert(hits.good > g1, 'the healthy project is not checked on time beside a failing one');
+      } finally { Date.now = realNow; two.pipe.close(); }
+    } finally { globalThis.fetch = realFetch; Date.now = realNow; srv.close(); }
+    console.log(`22 a failed check of Jira waits a minute, or as long as Jira asks (requests in 1.5 s: ${said.join(', ')}); a check the person asks for goes at once`);
+  }
   jira.close(); console.log('all product checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });
