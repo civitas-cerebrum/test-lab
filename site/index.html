@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Test Lab: autonomous, agentic QA for Jira teams</title>
-  <meta name="description" content="Test Lab is a desktop app that picks up the Jira tickets your team marks ready for QA, has Claude drive the Achilles testing method against your application, and hands you a verdict with evidence. Nothing is posted until you approve it.">
+  <meta name="description" content="Test Lab is a desktop app that picks up the Jira tickets your team marks ready for QA, has Claude drive the Achilles testing method against your application, and hands you a verdict with evidence. You approve what is posted, or say what it may post on its own.">
   <link rel="canonical" href="https://civitas-cerebrum.github.io/test-lab/">
   <meta name="theme-color" content="#0b0d10">
   <meta name="color-scheme" content="dark">
@@ -309,7 +309,7 @@
   <div class="wrap">
     <div class="badge-anchor"><div class="badge-glow" aria-hidden="true"></div><span class="badge"><span class="dot" aria-hidden="true"></span>Autonomous, agentic QA · desktop app</span></div>
     <h1>Jira in. <span class="hl">Tested tickets</span> out.<span class="cur" aria-hidden="true"></span></h1>
-    <p class="lede">Test Lab picks up the tickets your team marks ready for testing, has Claude drive the <b>Achilles</b> testing method against your application, and hands you a verdict with <b>videos, screenshots and a drafted comment</b>. Nothing reaches Jira until you approve it.</p>
+    <p class="lede">Test Lab picks up the tickets your team marks ready for testing, has Claude drive the <b>Achilles</b> testing method against your application, and hands you a verdict with <b>videos, screenshots and a drafted comment</b>. Nothing reaches Jira until you approve it, unless you turn on a permission for it.</p>
     <div class="cta">
       <a class="btn primary" href="https://github.com/civitas-cerebrum/test-lab/releases" rel="noopener">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
@@ -423,7 +423,7 @@
     <div class="wizard reveal">
       <div role="tablist" aria-label="Setup steps" class="wsteps" id="wsteps">
         <button role="tab" aria-selected="true" aria-controls="wpanel" data-img="img/setup-jira.webp" data-alt="The Connect Jira step: a line saying this computer is ready, with Claude Code signed in, then site, e-mail and API token, signed in as Tess Tester with project SHOP chosen."><span class="n">1</span><span class="l">Connect Jira</span><small>Says whether this computer is ready, signs in to Jira, lists your projects.</small></button>
-        <button role="tab" aria-selected="false" aria-controls="wpanel" data-img="img/setup-pick.webp" data-alt="The Pick status and project folder step: Ready for QA chosen, the project folder, and the staging address and Admin account name found in it."><span class="n">2</span><span class="l">Pick status &amp; project folder</span><small>Where tickets wait for a tester, and where your application or its tests live.</small></button>
+        <button role="tab" aria-selected="false" aria-controls="wpanel" data-img="img/setup-pick.webp" data-alt="The Pick status and project folder step: Ready for QA chosen, the project folder, the staging address and Admin account name found in it, and four switches, all off, for what Test Lab may do on its own."><span class="n">2</span><span class="l">Pick status &amp; project folder</span><small>Where tickets wait for a tester, where your application or its tests live, and what may be posted without asking.</small></button>
         <button role="tab" aria-selected="false" aria-controls="wpanel" data-img="img/setup-review.webp" data-alt="The Review step: what leaves the computer, the spending limit, supervision and model, and the team rules read from Jira, each one changeable."><span class="n">3</span><span class="l">Review</span><small>What leaves the computer, a spending limit, and your team's rules to correct.</small></button>
       </div>
       <div id="wpanel" role="tabpanel" aria-live="polite">
@@ -553,7 +553,7 @@
     <div class="reveal">
       <div class="tag">Safety</div>
       <h2>Autonomous testing, <span class="hl">supervised posting</span></h2>
-      <p class="sub">The agent is not allowed to write to Jira or GitHub. Test Lab does, after you approve, and only what the team said it may.</p>
+      <p class="sub">The agent is not allowed to write to Jira or GitHub. Test Lab does, after you approve or where you turned on a permission, and only what the team said it may.</p>
     </div>
     <div class="safety">
       <article class="card reveal" style="--c: var(--yellow)"><span class="ic">GATE</span><h3>An approval with a fingerprint</h3><p>Everything one approval sends (the comment, the defects, the attachments, the status move and a pull-request comment) is fingerprinted together. If the draft changes after you read it, the approval no longer fits and nothing is posted. A second approval finds the draft already taken.</p></article>

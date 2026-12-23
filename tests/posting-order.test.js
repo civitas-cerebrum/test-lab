@@ -118,7 +118,7 @@ const REFUSES = ['stop', 'crash', 'no answer in time'];
     } finally { L.close(); } });
   await check('proposed, the ticket leaves the filter while the check reads', async () => { const L = await lab({ team: ANSWERS.ok }); try {
     await L.run(); assert.equal(L.t().state, 'posted'); L.sent(); L.say({ sleep: 900 }); fs.writeFileSync(path.join(L.repo, '.achilles', 'defect-confirmations', KEY, `${KEY}-D7.json`), JSON.stringify({ ticket: KEY, 'defect-id': `${KEY}-D7`, verdict: 'bug', actual: bug.summary, evidence: [L.file], recordedAt: L.t().runs.at(-1).endedAt }));
-    const n = L.calls().length; const st = `${L.dir}/state/${L.pid}/state.json`; const going = L.pipe.propose(L.pid, KEY, bug); await until(() => L.calls().length > n, 'the question'); { const j = JSON.parse(fs.readFileSync(st, 'utf8')); j.tickets[KEY].outside = true; delete j.tickets[KEY].ownMove; fs.writeFileSync(st, JSON.stringify(j)); } const r = await going; assert(r.ok && !r.filed, r.note); assert.equal(L.sent().kinds, '-');
+    const n = L.calls().length; const st = `${L.dir}/state/${L.pid}/state.json`; const going = L.pipe.propose(L.pid, KEY, bug); await until(() => L.calls().length > n, 'the question'); { const j = JSON.parse(fs.readFileSync(st, 'utf8')); j.tickets[KEY].outside = true; fs.writeFileSync(st, JSON.stringify(j)); } const r = await going; assert(r.ok && !r.filed, r.note); assert.equal(L.sent().kinds, '-');
   } finally { L.close(); } });
   // O4 sign-off and proof: last, directly before the move; a no keeps the move here and nothing else
   for (const on of [true, false]) await check(`proof, switches ${on ? 'on' : 'off'}`, async () => {
