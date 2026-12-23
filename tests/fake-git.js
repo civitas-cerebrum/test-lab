@@ -5,6 +5,7 @@
 const fs = require('node:fs');
 const c = JSON.parse(fs.readFileSync(process.env.TEST_LAB_FAKE_GIT, 'utf8')); const argv = process.argv.slice(2);
 fs.appendFileSync(c.log, `${JSON.stringify({ argv, cwd: process.cwd(), git: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^GIT_/.test(k))) })}\n`);
+if (c.slow && argv.includes('ls-remote')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, c.slow); // the far end takes its time
 const args = argv.map((a) => { if (argv.includes('config') || !/^(https?|ssh|git):|^[\w.-]+@/.test(a)) return a; if (!c.map[a]) { process.stderr.write(`fatal: no such place in a check: ${a}\n`); process.exit(128); } return c.map[a]; });
 const r = require('node:child_process').spawnSync('git', args, { stdio: 'inherit', env: { ...process.env, GIT_CONFIG_GLOBAL: c.global ? c.global : process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
 process.exitCode = r.status ?? 1;
