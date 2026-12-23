@@ -17,10 +17,66 @@ const path = require('node:path');
 const NEVER = ['Bash(git push *)', 'Bash(gh pr create *)', 'Bash(gh pr comment *)', 'Bash(gh pr merge *)', 'Bash(gh pr review *)', 'Bash(gh pr edit *)', 'Bash(gh pr close *)', 'Bash(gh pr reopen *)', 'Bash(gh pr ready *)', 'Bash(gh issue *)', 'Bash(gh release *)', 'Bash(gh api *)', 'Bash(npm publish *)'];
 const PUBLISH_REFUSED = 'Publishing (push, pull requests, issues, releases, packages) is not available to a run. Test Lab posts results itself, as the person approved or allowed.';
 
+// A command line taken apart the way a shell does it: one list of words for each simple command, quotes and escapes
+// resolved, what stands in $( ) or ` ` or in brackets as commands of its own.
+function commandsIn(line, depth = 0) {
+  const out = []; let words = []; let w = null; const s = String(line ?? ''); if (depth > 4) return out;
+  const word = () => { if (w != null) words.push(w); w = null; }; const end = () => { word(); if (words.length) out.push(words); words = []; };
+  const inner = (from) => { let n = 1; let i = from; for (; i < s.length && n; i += 1) { if (s[i] === '(') n += 1; else if (s[i] === ')') n -= 1; } out.push(...commandsIn(s.slice(from, n ? i : i - 1), depth + 1)); return i; }; // the place after the closing bracket
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '\\') { i += 1; if (s[i] !== '\n' && i < s.length) w = (w ?? '') + (/[A-Za-z0-9_.]/.test(s[i]) && /[:\\/]|^[A-Za-z]:?/.test(w ?? '') && /^([A-Za-z]:|\.|.*[\\/])/.test(w ?? '') ? '/' : '') + s[i]; } // (C:\Git\git.exe keeps its folders)
+    else if (ch === "'") { const e = s.indexOf("'", i + 1); w = (w ?? '') + s.slice(i + 1, e < 0 ? s.length : e); i = e < 0 ? s.length : e; }
+    else if (ch === '"') {
+      w ??= ''; for (i += 1; i < s.length && s[i] !== '"'; i += 1) {
+        if (s[i] === '\\' && /["\\$`]/.test(s[i + 1] ?? '')) { i += 1; w += s[i]; } else if (s[i] === '$' && s[i + 1] === '(') { i = inner(i + 2) - 1; } else if (s[i] === '`') { const e = s.indexOf('`', i + 1); out.push(...commandsIn(s.slice(i + 1, e < 0 ? s.length : e), depth + 1)); i = e < 0 ? s.length : e; } else w += s[i];
+      }
+    } else if (/[;&|\n()`]/.test(ch)) end();
+    else if (/[\s<>]/.test(ch)) word();
+    else w = (w ?? '') + ch;
+  }
+  end(); return out;
+}
+const programOf = (w) => String(w).split(/[\\/]/).at(-1).toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
+// the words after a program's own options, some of which take the next word as their value
+function past(words, i, takes) { let k = i; while (k < words.length && words[k].startsWith('-')) k += takes.test(words[k]) ? 2 : 1; return k; }
+const GIT_SENDS = /^(push|send-pack|send-email|request-pull|http-push|remote-(https?|ftps?|ext|fd))$/; const PACKAGE_SENDS = /^(publish|unpublish|dist-tag|deprecate)$/;
+const LINE = new Set(['sh', 'bash', 'rbash', 'zsh', 'dash', 'ksh', 'fish', 'ash', 'csh', 'tcsh', 'cmd', 'powershell', 'pwsh', 'eval', 'ssh', 'su', 'watch', 'env', 'parallel', 'script']); // these read one of their words as a command line
+// Does one simple command publish? Looked for at every word, so also behind env, xargs, npx or find -exec.
+function sends(words) {
+  for (let i = 0; i < words.length; i += 1) {
+    const name = programOf(words[i]); const rest = words.slice(i + 1);
+    if (LINE.has(name) && (rest.some((w) => /\s/.test(w) && publishes(w)) || (name === 'eval' && publishes(rest.join(' '))))) return true;
+    if (name === 'git') {
+      const k = past(words, i + 1, /^(-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env|--super-prefix)$/); const sub = words[k] ?? ''; const more = words.slice(k + 1);
+      if (GIT_SENDS.test(sub) || (/^(subtree|lfs)$/.test(sub) && more.includes('push')) || (sub === 'svn' && more.includes('dcommit')) || (sub === 'p4' && more.includes('submit'))) return true;
+      // another name for one of these, given in the command itself (-c alias.x=push) or kept for later (git config alias.x push)
+      const alias = (v) => GIT_SENDS.test(v.split(/\s/)[0]) || (/^(subtree|lfs)\b/.test(v) && /\bpush\b/.test(v)) || (v.startsWith('!') && publishes(v.slice(1)));
+      if (words.slice(i + 1, k).some((w) => { const m = /^(?:-c)?alias\.[^=]+=([\s\S]*)$/i.exec(w); return m && alias(m[1]); })) return true;
+      if (sub === 'config' && more.some((w, j) => /^alias\./i.test(w) && alias(more[j + 1] ?? ''))) return true;
+      if (/^(submodule|bisect|rebase)$/.test(sub) && more.some((w) => /\s/.test(w) && publishes(w.replace(/^--exec=/, '')))) return true;
+    }
+    if (name === 'gh') {
+      const opts = /^(-R|--repo|--hostname)$/; const k = past(words, i + 1, opts); const sub = words[k] ?? '';
+      if (sub === 'pr' && !/^(view|diff|checks|list|status|checkout|--help|-h)$/.test(words[past(words, k + 1, opts)] ?? '')) return true;
+      if (/^(issue|release|api|repo|gist|secret|variable|workflow|label|alias|project)$/.test(sub)) return true;
+    }
+    if (/^(npm|pnpm|yarn|bun|lerna|cargo|poetry|changeset)$/.test(name)) {
+      const opts = /^(--prefix|-C|--dir|--cwd|-w|--workspace|--filter|-F|--registry|--userconfig|--otp|--tag|--manifest-path)$/; let k = past(words, i + 1, opts);
+      if (name === 'yarn' && words[k] === 'workspace') k = past(words, k + 2, opts); else if (name === 'yarn' && words[k] === 'npm') k = past(words, k + 1, opts); else if (/^(pnpm|yarn)$/.test(name) && /^(recursive|multi)$/.test(words[k] ?? '')) k = past(words, k + 1, opts);
+      if (PACKAGE_SENDS.test(words[k] ?? '')) return true;
+    }
+    if ((name === 'gem' && rest[0] === 'push') || (name === 'twine' && rest.includes('upload')) || (/^(docker|podman)$/.test(name) && (rest[0] === 'push' || (rest[0] === 'image' && rest[1] === 'push')))) return true;
+    if (name === 'curl' && rest.some((w) => /(^|[/.@])(atlassian\.net|api\.github\.com|uploads\.github\.com)([/:?]|$)/i.test(w)) && rest.some((w, j) => /^(-X|--request=?)(POST|PUT|PATCH|DELETE)$/i.test(w) || (/^(-X|--request)$/.test(w) && /^(POST|PUT|PATCH|DELETE)$/i.test(rest[j + 1] ?? '')) || /^(-[dFT]|--(data|form|json|upload-file))/.test(w))) return true;
+  }
+  return false;
+}
+
 // The patterns in NEVER miss `git -C dir push`, `/usr/bin/git push`, `cd x && git push`, an alias in a subshell and the
 // like. Anything that looks like publishing is refused here as well, on every Bash call, whoever approved it.
 function publishes(command) {
   const c = String(command ?? '');
+  if (commandsIn(c).some((words) => sends(words))) return true;
   // each simple command on its own: split on ; && || | newlines and command substitutions
   for (const seg of c.split(/;|&&|\|\||\||\n|\$\(|\)|`/)) {
     const words = seg.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
