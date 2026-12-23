@@ -89,7 +89,8 @@ function renderStatus() {
 // that still does not fit ends in "…".
 function fitStatus(el, ...forms) {
   const set = (html) => { if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; } };
-  const over = () => el.scrollWidth > el.clientWidth + 1;
+  // (scrollWidth is a whole number: a last word cut by half a pixel is seen only by its own edge)
+  const over = () => el.scrollWidth > el.clientWidth + 1 || (el.lastElementChild?.getBoundingClientRect().right ?? 0) > el.getBoundingClientRect().right + 0.4;
   const words = (html) => { const d = document.createElement('div'); d.innerHTML = html; return d.textContent.replace(/\s+/g, ' ').trim(); };
   let at = 0; for (; at < forms.length; at += 1) { set(forms[at]); if (!over()) break; }
   const cut = at >= forms.length; el.classList.toggle('cut', cut);

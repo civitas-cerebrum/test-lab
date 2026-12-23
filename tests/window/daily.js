@@ -30,7 +30,9 @@ module.exports = (win, app) => {
       await part('d1 no Loop tab without a pipeline; closing leads to the tickets', async (ok) => {
         ok(!(await js(`document.querySelector('#top [data-act=loop]').checkVisibility()`)), 'the Loop tab is there without a pipeline');
         await js('closeStudio()'); await wait(200); ok(await js(`studio.open && studio.view === 'tickets' && !!document.querySelector('.s-ticket')`), 'closing leads to a page that is not there');
-        await js(`(() => { state.model.pipeline = true; renderSwitcher(); renderStatus(); })()`); await wait(100); const there = await js(`document.querySelector('#top [data-act=loop]').checkVisibility()`); await js(`(() => { state.model.pipeline = false; renderSwitcher(); renderStatus(); })()`); ok(there, 'with a pipeline there is no Loop tab');
+        // a pipeline in the project's folder brings the tab by itself, and it goes with it
+        const tab = (there) => until(`document.querySelector('#top [data-act=loop]').checkVisibility() === ${there}`, 15000).then(() => true, () => false); const dir = `${repo}/.achilles/pipeline`; fs.mkdirSync(dir, { recursive: true }); await js('window.lab.refresh()'); ok(await tab(true), 'with a pipeline in the folder there is no Loop tab'); await click('#top [data-act=loop]'); ok(await js(`studio.view === 'loop'`), 'the Loop tab does not open it'); await click('#top [data-act=studio]');
+        fs.rmSync(dir, { recursive: true, force: true }); await js('window.lab.refresh()'); ok(await tab(false), 'the Loop tab stays without its pipeline');
       });
       await part('d2 Settings: links on top, Permissions first, "Tell every run", "Advanced"', async (ok) => {
         await click('#gear'); await until(`!!document.querySelector('#sheet [data-group=permissions]')`); await wait(300); await shot('settings');
@@ -65,7 +67,7 @@ module.exports = (win, app) => {
       await until2('SHOP-101', 'awaiting-approval'); await js(`openProjectTicket(${JSON.stringify(pid)}, 'SHOP-101')`); await until(`!!document.querySelector('#studio [data-s=approve]')`);
       await part('d7 the draft is shown as Jira will show it, and can still be edited', async (ok) => {
         await shot('draft'); ok(await js(`!!document.querySelector('#s-preview strong')`) && !/\*\*/.test(await text('#s-preview')), 'the ** are shown as typed');
-        ok(await js(`!!document.querySelector('.s-edit [data-draft]')`), 'the comment cannot be edited'); await click('.s-edit > summary'); await type('.s-edit [data-draft]', '**Checked** on staging'); await wait(150); ok(await js(`document.querySelector('#s-preview').innerHTML`) === '<p><strong>Checked</strong> on staging</p>', 'the preview does not follow what is typed');
+        ok(await js(`!!document.querySelector('.s-edit [data-draft]')`), 'the comment cannot be edited'); ok(await js(`(() => { document.querySelector('.s-edit > summary').click(); renderStudio(); return document.querySelector('.s-edit').open; })()`), 'news of a run right after the press shuts the box again'); await js(`document.querySelector('.s-edit > summary').click()`); await wait(100); await click('.s-edit > summary'); await type('.s-edit [data-draft]', '**Checked** on staging'); await wait(150); ok(await js(`document.querySelector('#s-preview').innerHTML`) === '<p><strong>Checked</strong> on staging</p>', 'the preview does not follow what is typed');
         await js(`renderStudio()`); await wait(100); ok(await js(`document.querySelector('.s-edit').open && document.querySelector('[data-draft]').value === '**Checked** on staging'`), 'a redraw closes the box or loses the text');
       });
       await part('d8 a finished session: its draft waits, and one press leads to it', async (ok) => {
@@ -105,10 +107,11 @@ module.exports = (win, app) => {
       });
       await part('d14 help text is 4.5:1 or more in both themes', async (ok) => {
         await js(`(() => { closeSheet(); studio.builder = null; studio.view = 'tickets'; studio.sel = 'SHOP-101'; renderStudio(); })()`); await wait(300);
-        for (const theme of ['dark', 'light']) { await h.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] }); await wait(200);
-          const low = await js(`(() => { const rgb = (s) => (s.match(/[\\d.]+/g) ?? []).map(Number); const lum = (c) => { const [r, g, b] = c.slice(0, 3).map((x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; }; const back = (e) => { for (let x = e; x; x = x.parentElement) { const c = rgb(getComputedStyle(x).backgroundColor); if (c.length === 3 || c[3] === 1) return c; } return [0, 0, 0]; };
+        const measure = () => js(`(() => { const rgb = (s) => (s.match(/[\\d.]+/g) ?? []).map(Number); const lum = (c) => { const [r, g, b] = c.slice(0, 3).map((x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; }; const back = (e) => { for (let x = e; x; x = x.parentElement) { const c = rgb(getComputedStyle(x).backgroundColor); if (c.length === 3 || c[3] === 1) return c; } return [0, 0, 0]; };
             const out = {}; for (const e of document.querySelectorAll('.dim, .faint')) { if (!e.checkVisibility() || !e.innerText?.trim()) continue; let o = 1; for (let x = e; x; x = x.parentElement) o *= Number(getComputedStyle(x).opacity); const a = rgb(getComputedStyle(e).color); const b = back(e); const m = a.slice(0, 3).map((v, i) => v * o + b[i] * (1 - o)); const [hi, lo] = [lum(m), lum(b)].sort((p, q) => q - p); const r = (hi + 0.05) / (lo + 0.05); if (r < 4.5) out[e.innerText.trim().slice(0, 30)] = r.toFixed(2); } return out; })()`);
-          ok(!Object.keys(low).length, `${theme}: ${JSON.stringify(low).slice(0, 300)}`); await shot(`theme-${theme}`); }
+        for (const theme of ['dark', 'light']) { await h.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] }); await wait(200);
+          for (const where of ['ticket', 'settings', 'auto pick-up']) { if (where === 'settings') { await js('openSettings()'); await until(`!!document.querySelector('#sheet [data-group=permissions]')`); } if (where === 'auto pick-up') { await js(`(() => { closeSheet(); localStorage.removeItem('autoPickupAsked:' + studio.pid); confirmAutoPickup(studio.pid); })()`); await until(`!!document.querySelector('#ap-choice')`); } await wait(200); const low = await measure(); ok(!Object.keys(low).length, `${theme}, ${where}: ${JSON.stringify(low).slice(0, 300)}`); if (where === 'ticket') await shot(`theme-${theme}`); }
+          await js(`document.querySelector('#overlay [data-dlg=no]').click()`); await wait(150); }
         await h.cdp('Emulation.setEmulatedMedia', { features: [] });
       });
       await part('d15 zoomed to 200% help and Settings stay in the window', async (ok) => {

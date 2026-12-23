@@ -915,7 +915,7 @@ const emptyPaneHtml = () => `<b class="s-next">Pick a ticket on the left and pre
 const agoOf = (t) => t.posted?.at ?? t.runs?.at(-1)?.endedAt ?? null;
 function nowHtml(tickets) {
   const y = new Date(); y.setHours(0, 0, 0, 0); y.setDate(y.getDate() - 1); const since = y.getTime();
-  const parts = [['needs', 'Needs you', tickets.filter(waitsForMe).sort((a, b) => Number(b.state === 'needs-you') - Number(a.state === 'needs-you')), 'Nothing waits for you.', stateLabel],
+  const parts = [['needs', 'Needs you', tickets.filter((t) => waitsForMe(t) || ['failed', 'interrupted'].includes(t.state)).sort((a, b) => Number(b.state === 'needs-you') - Number(a.state === 'needs-you')), 'Nothing waits for you.', stateLabel],
     ['running', 'Running', tickets.filter((t) => (t.state === 'running' || t.state === 'posting')), 'Nothing is running.', (t) => (t.state === 'posting' ? 'posting' : agoShort(t.runs?.at(-1)?.startedAt).replace(/^(.*) ago$/, 'started $1 ago'))],
     ['done', 'Done since yesterday', tickets.filter((t) => ['posted', 'rejected'].includes(t.state) && !postFailed(t) && Date.parse(agoOf(t)) >= since).sort((a, b) => String(agoOf(b)).localeCompare(String(agoOf(a)))), 'Nothing was finished since yesterday.', (t) => `${STATE_LABEL[t.state]} ${agoShort(agoOf(t))}`]];
   const row = (say) => (t) => `<button type="button" class="s-nowrow" data-s="select" data-key="${esc(t.key)}"><b>${esc(t.key)}</b><span class="sum">${esc(t.summary)}</span><span class="dim">${esc(say(t))}</span></button>`;
@@ -1487,6 +1487,8 @@ S().onChanged(async ({ pid, runId, event, achilles, engine }) => {
 // drawn only when open (a bug's evidence) is drawn on opening
 document.addEventListener('toggle', (e) => {
   const el = e.target; const id = el?.dataset?.keep; if (!id || !el.closest?.('#studio')) return;
-  const was = !!studio.kept[id]; studio.kept[id] = el.open;
-  if (el.open && !was && el.classList.contains('s-bug')) renderStudio();
+  studio.kept[id] = el.open;
+  if (el.open && el.classList.contains('s-bug') && !el.querySelector('.s-bug-body')) renderStudio();
 }, true);
+// "toggle" comes a moment after the press: a redraw in between (a run's news) drew it shut again, so the press says it first
+document.addEventListener('click', (e) => { const el = e.target.closest?.('#studio summary')?.parentElement; if (el?.dataset.keep && !e.defaultPrevented) studio.kept[el.dataset.keep] = !el.open; });
