@@ -20,11 +20,15 @@ module.exports = (win, app) => {
       check(made.ok && !('custom' in stored()), `the setup can write the team's rules: ${JSON.stringify(made).slice(0, 200)}`);
       const plain = fs.readFileSync(path.join(app.getPath('userData'), 'projects.json'), 'utf8');
       await js(`(async () => { studio.builder = null; await loadStudio(); renderStudio(); })()`); await wait(400);
+      await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__tester?key=SHOP-102&id=u4`); await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__hold?fields=1`);
       await click('#gear'); await until(`sheet.mode === 'settings' && !!document.querySelector('#sheet [data-custom-fold]')`);
       // w1 the section: one, after how results are reported, folded, nothing in use
       const heads = await js(`[...document.querySelectorAll('#sheet [data-group=project] h4')].map((h) => h.textContent)`); log('w1 headings:', heads.join(' / '), '|', await text('#sheet [data-custom-fold] summary'));
       check(heads.includes("Your team's rules and tools") && heads.includes('How results are reported') && !heads.includes("Your team's rules") && /None in use/.test(await text('#sheet [data-custom-fold] summary')), `headings: ${heads}`);
       await click('#sheet [data-custom-fold] summary'); await until(`document.querySelector('#sheet [data-custom-part=signoff]')?.checkVisibility()`); await shot('1-section');
+      // w1b Jira's people fields come later: they join their list, and the section someone is using is not drawn anew
+      const has = `[...document.querySelectorAll('#sheet [data-custom="signoff.onlyWhenIAm"] option')].some((o) => o.textContent === 'Tester')`; check(!(await js(has)), 'the fields were there at once: this check shows nothing'); await js(`document.querySelector('#sheet [data-custom-fold]').dataset.same = '1'; document.activeElement?.blur()`);
+      await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__hold`); await until(has); check(await js(`document.querySelector('#sheet [data-custom-fold]').dataset.same === '1' && document.querySelector('#sheet [data-custom-fold]').open`), 'the section is drawn anew under the person when Jira answers'); log('w1b the fields joined their list');
       // w2 a rules file is saved when its box is left; an address without https is not, and says why
       await type('#sheet [data-custom="rules.source"]', 'http://rules.example.com/qa.md'); await leave(); await until(`!!document.querySelector('#sheet [data-why=rules]')`);
       log('w2 refused:', await text('#sheet [data-why=rules]')); check(/Not saved yet: The rules address must start with https/.test(await text('#sheet [data-why=rules]')) && !stored().custom, 'an http address is taken, or refused without a reason');

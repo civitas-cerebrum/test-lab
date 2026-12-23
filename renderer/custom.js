@@ -9,9 +9,15 @@ async function loadCustom() {
   const p = sheetProject(); if (!p) return; const x = cust(p); if (x.info) return;
   const r = await S().customInfo(p.id).catch(() => null); if (!r?.ok) return;
   x.info = r; x.c = structuredClone(r.custom); if (sheet.mode === 'settings') renderSheet();
-  // the fields of this Jira that hold a person, for the sign-off rule; the rest of the section does not wait for them
-  const f = await S().userFields(p.id).catch(() => null); if (f?.ok) x.fields = f.fields; else x.fieldsError = f?.error ?? 'no answer'; if (sheet.mode === 'settings' && !document.activeElement?.closest?.('#sheet [data-custom-fold]')) renderSheet();
+  // the fields of this Jira that hold a person, for the sign-off rule. They come later than the section, which someone may
+  // be clicking in by then: only their own row is changed, never the section drawn anew
+  const f = await S().userFields(p.id).catch(() => null); if (f?.ok) x.fields = f.fields; else x.fieldsError = f?.error ?? 'no answer';
+  if (sheet.mode !== 'settings' || sheetProject()?.id !== p.id) return;
+  const el = document.querySelector('#sheet select[data-custom="signoff.onlyWhenIAm"]'); if (el) { const v = el.value; el.innerHTML = optionsHtml(signFields(p, v), v); }
+  const say = document.querySelector('#sheet [data-fields-error]'); if (say) say.innerHTML = fieldsErrorHtml(x);
 }
+const optionsHtml = (options, cur) => options.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(l)}</option>`).join('');
+const fieldsErrorHtml = (x) => (x.fieldsError ? `<div class="g warn s-why" style="width:auto">Jira's own people fields could not be read: ${esc(x.fieldsError)}</div>` : '');
 const cAt = (c, path) => path.split('.').reduce((o, k) => o?.[k], c);
 function cPut(c, path, v) { const keys = path.split('.'); const last = keys.pop(); cAt(c, keys.join('.') || '')[last] = v; }
 // rows that hold nothing yet are no answer to anything: they are neither sent nor complained about
@@ -36,7 +42,7 @@ function customHtml(p) {
   const { c, info } = x; const e = (v) => esc(v ?? '');
   const box = (path, ph, label, style = '', type = 'text') => `<input type="${type}" data-custom="${path}" value="${e(cAt(c, path))}" placeholder="${e(ph)}" aria-label="${e(label)}" autocomplete="off" spellcheck="false" style="${style}">`;
   const lines = (path, ph, label, rows = 2) => `<textarea data-custom="${path}" data-lines rows="${Math.max(rows, Math.min(10, cAt(c, path).length + 1))}" placeholder="${e(ph)}" aria-label="${e(label)}" spellcheck="false">${e(cAt(c, path).join('\n'))}</textarea>`;
-  const sel = (path, options, label) => `<span class="sel"><select data-custom="${path}" aria-label="${e(label)}">${options.map(([v, l]) => `<option value="${e(v)}" ${String(v) === String(cAt(c, path)) ? 'selected' : ''}>${e(l)}</option>`).join('')}</select>${icon('chevron')}</span>`;
+  const sel = (path, options, label) => `<span class="sel"><select data-custom="${path}" aria-label="${e(label)}">${optionsHtml(options, cAt(c, path))}</select>${icon('chevron')}</span>`;
   const tick = (path, label) => `<label class="s-chk"><input type="checkbox" data-custom="${path}" ${cAt(c, path) ? 'checked' : ''}> <span>${label}</span></label>`;
   const tell = (part) => (x.why[part] && !x.quiet ? `<div class="g warn s-why" style="width:auto" role="status" data-why="${part}">Not saved yet: ${e(x.why[part])}</div>` : x.ok === part ? `<div class="dim" role="status" data-ok="${part}">saved</div>` : '');
   const faint = (t) => `<div class="faint">${t}</div>`;
@@ -81,7 +87,7 @@ function customHtml(p) {
     ${row('Daily report', 'report', `<span class="s-row c-row">${box('report.at', '18:00', 'Time of the daily report', 'width:70px')}${box('report.dir', '/full/path/to/a/folder', 'Folder for the daily report', 'flex:1;width:auto')}</span>
       ${faint('One file a day: what was tested, posted and is waiting. Only while Test Lab is open; a missed day is written at the next start. It is a file; mail it with your own tools.')}${x.info.report?.error ? `<div class="g warn s-why" style="width:auto">The last one could not be written: ${esc(x.info.report.error)}. It is tried again by itself.</div>` : x.info.report?.last ? `<div class="dim">Last written ${esc(new Date(x.info.report.last.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))}: ${esc(x.info.report.last.file)}</div>` : ''}`)}
     ${row('Sign off only when', 'signoff', `<span class="frow2">I am the ${sel('signoff.onlyWhenIAm', signFields(p, c.signoff.onlyWhenIAm), 'The Jira field that must name you')}</span>
-      ${faint('Other tickets still get their comment, but are not moved after a pass; the draft says so before you post.')}${x.fieldsError ? `<div class="g warn s-why" style="width:auto">Jira's own people fields could not be read: ${esc(x.fieldsError)}</div>` : ''}`)}
+      ${faint('Other tickets still get their comment, but are not moved after a pass; the draft says so before you post.')}<div data-fields-error>${fieldsErrorHtml(x)}</div>`)}
     </details>`;
 }
 const rulesSays = (r) => (!r ? '' : r.error ? `<div class="g warn s-why" style="width:auto">${esc(r.error)}. No run starts until it is there.</div>` : r.chars == null ? '<div class="dim">Not fetched yet; it is fetched when a run starts.</div>'
