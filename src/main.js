@@ -96,6 +96,8 @@ const sessionTerms = new Map(); // key -> { pty, job }
 // written in one piece is dropped by the pty.
 function dropPty(t) { if (!t) return; t.queue = ''; clearTimeout(t.pump); for (const s of t.subs ?? []) { try { s.dispose(); } catch { /* gone */ } } t.subs = []; const c = closePty(t.pty); closing.add(c); c.finally(() => closing.delete(c)); }
 const closing = new Set(); const { closePty, guardPty, readPty, lives } = require('./closepty'); // terminals on their way out (on Windows that takes a moment, and never this thread)
+// (a terminal is opened once those have closed: node-pty's list has no lock, and one that ends just then can spoil the opening)
+const quiet = async (asked) => { const x = await asked; await Promise.race([Promise.all([...closing]), new Promise((r) => setTimeout(r, 2500))]); return x; };
 const PASTE_PIECE = 2048; const PASTE_MAX = 4e6;
 // A Windows console takes everything written to it at once, but hands it to the program key by key, some ten thousand
 // characters a second; what it has not handed over yet is lost when the terminal is let go. So there a paste is written
@@ -162,7 +164,7 @@ async function openSession(sender, key, { cols = 100, rows = 30 } = {}) {
   key = String(key ?? ''); closeSession(key);
   const s = product?.sessionFor(key);
   if (!s) return { ok: false, error: 'This session is not running. Continue it to talk to it.' };
-  if (!/^[a-f0-9]{6,12}$/.test(s.job) || !((await loop.listSessions(s.bin)) ?? []).some((x) => x.id === s.job)) return { ok: false, error: 'Claude Code no longer lists this session.' };
+  if (!/^[a-f0-9]{6,12}$/.test(s.job) || !((await quiet(loop.listSessions(s.bin))) ?? []).some((x) => x.id === s.job)) return { ok: false, error: 'Claude Code no longer lists this session.' };
   let pty;
   const l = launcher(s.bin);
   try { pty = guardPty(loadPty().spawn(l.file, [...l.pre, 'attach', s.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } })); }
@@ -180,7 +182,7 @@ async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   const co = coordination(model).coordinator;
   if (!co) return { ok: false, error: 'No coordinator session is running. The console attaches to a coordinator session; a project\'s runs are followed and answered on their ticket in the Projects view.' };
   const claudeBin = findBin('claude', process.env.TEST_LAB_CLAUDE_BIN);
-  if (!/^[a-f0-9]{6,12}$/.test(co.job) || !((await loop.listSessions(claudeBin)) ?? []).some((s) => s.id === co.job)) return { ok: false, error: 'The coordinator session is not in Claude Code\'s list of sessions' };
+  if (!/^[a-f0-9]{6,12}$/.test(co.job) || !((await quiet(loop.listSessions(claudeBin))) ?? []).some((s) => s.id === co.job)) return { ok: false, error: 'The coordinator session is not in Claude Code\'s list of sessions' };
   closeConsole(); // (one opened while Claude Code was being asked)
   let pty;
   const l = launcher(claudeBin);
