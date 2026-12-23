@@ -122,6 +122,8 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
     // Custom fields that hold a person (a "Tester" or "QA" picker), which some teams use instead of the assignee.
     userFields: async () => ((await call('GET', '/rest/api/3/field')) ?? []).filter((f) => f.custom && f.schema?.type === 'user' && /^customfield_\d+$/.test(f.id ?? '')).map((f) => ({ id: f.id, name: clip(f.name, 60) })),
     search: async (jql, max = 50) => ((await call('GET', `/rest/api/3/search/jql?${q({ jql, maxResults: max, fields: 'summary,status,issuetype,assignee,parent,updated,labels' })}`))?.issues ?? []).map(shape),
+    // who a ticket names in one of its people fields: [{ id, name }] (none: nobody)
+    issueUsers: async (key, field) => { const i = await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: field })}`); return [i.fields?.[field] ?? []].flat().filter((u) => u?.accountId).map((u) => ({ id: u.accountId, name: clip(u.displayName ?? '', 80) })); },
     issue: async (key) => {
       const i = await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'summary,status,issuetype,assignee,parent,updated,labels,description' })}`);
       return { ...shape(i), id: i.id ?? null, description: clip(adfText(i.fields?.description).trim(), 20000) };

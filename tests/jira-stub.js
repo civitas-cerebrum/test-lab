@@ -8,7 +8,7 @@ module.exports = function startJira() {
   add(101, 'Checkout with a saved card', 'Ready for QA', 'Story', 'u1'); add(102, 'Discount codes at checkout', 'Ready for QA', 'Story', 'u1'); add(103, 'Order history page', 'In Progress', 'Story', 'u2');
   add(104, 'Cart badge shows wrong count', 'Ready for QA', 'Bug', 'u1'); add(105, 'Password reset e-mail', 'In Review', 'Story', 'u4'); add(106, 'Guest checkout', 'Done', 'Story', 'u2'); add(107, 'Platform upgrade', 'Ready for QA', 'Epic', 'u3');
   add(108, 'Discount rounding is off', 'In Progress', 'Rework', 'u2'); add(109, 'Saved card not shown', 'Done', 'Rework', 'u4'); add(110, 'Cart icon misaligned', 'To Do', 'Bug', 'u2');
-  const writes = []; const seen = [];
+  const writes = []; const seen = []; const jqls = []; const extraFields = []; // jqls: every query asked; extraFields: more of /field, when a check wants them
   // refusals on demand: the next n attachment uploads or moves fail (product checks set them; window checks GET /__fail)
   const fails = { attach: 0, transition: 0, comment: 0 };
   const srv = http.createServer((req, res) => {
@@ -16,6 +16,7 @@ module.exports = function startJira() {
       const u = new URL(req.url, 'http://x'); const p = u.pathname; seen.push(`${req.method} ${p}`);
       const send = (code, obj) => { res.statusCode = code; res.setHeader('content-type', 'application/json'); res.end(obj === undefined ? '' : JSON.stringify(obj)); };
       if (p === '/__writes') return send(200, writes);
+      if (p === '/__tester') { extraFields.splice(0, 9, { id: 'customfield_10060', name: 'Tester', custom: true, schema: { type: 'user' } }); issues[u.searchParams.get('key')].fields.customfield_10060 = users.find((x) => x.accountId === u.searchParams.get('id')) ?? null; return send(200, {}); }
       if (p === '/__fail') { for (const k of Object.keys(fails)) if (u.searchParams.has(k)) fails[k] = Number(u.searchParams.get(k)); return send(200, fails); }
       // a stand-in GitHub for pull-request comments (TEST_LAB_GITHUB_BASE points here)
       const gh = p.match(/^\/repos\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)\/comments$/);
@@ -32,7 +33,7 @@ module.exports = function startJira() {
       }
       if (p === '/rest/api/3/project/SHOP/statuses') return send(200, [{ name: 'Story', subtask: false, statuses }, { name: 'Bug', subtask: false, statuses }, { name: 'Epic', subtask: false, statuses: statuses.slice(0, 2) }, { name: 'Sub-task', subtask: true, statuses }, { name: 'Rework', subtask: true, statuses: statuses.filter((x) => ['To Do', 'In Progress', 'Done'].includes(x.name)) }]);
       if (p === '/rest/api/3/issueLinkType') return send(200, { issueLinkTypes: [{ name: 'Blocks', outward: 'blocks', inward: 'is blocked by' }, { name: 'Relates', outward: 'relates to', inward: 'relates to' }] });
-      if (p === '/rest/api/3/field') return send(200, [{ id: 'customfield_10050', name: 'Story points', custom: true, schema: { type: 'number' } }]);
+      if (p === '/rest/api/3/field') return send(200, [{ id: 'customfield_10050', name: 'Story points', custom: true, schema: { type: 'number' } }, ...extraFields]);
       if (p === '/rest/dev-status/latest/issue/detail') return send(200, u.searchParams.get('applicationType') === 'GitHub' ? { detail: [{ pullRequests: [{ url: 'https://github.com/example-shop/web/pull/42', name: 'Discount codes', status: 'OPEN', source: { branch: 'feature/discounts' }, repositoryName: 'example-shop/web' }] }] } : { detail: [] });
       if (p === '/rest/api/3/issue' && req.method === 'POST') {
         const f = JSON.parse(body).fields;
@@ -52,7 +53,7 @@ module.exports = function startJira() {
         return send(200, pool.slice(at, at + max));
       }
       if (p === '/rest/api/3/search/jql') {
-        const jql = u.searchParams.get('jql') ?? '';
+        const jql = u.searchParams.get('jql') ?? ''; jqls.push(jql);
         let list = Object.values(issues);
         const st = jql.match(/status in \(([^)]*)\)/); if (st) { const names = [...st[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]); list = list.filter((i) => names.includes(i.fields.status.name)); }
         const ty = jql.match(/issuetype in \(([^)]*)\)/); if (ty) { const names = [...ty[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]); list = list.filter((i) => names.includes(i.fields.issuetype.name)); }
@@ -79,7 +80,7 @@ module.exports = function startJira() {
       send(404, { errorMessages: ['not found'] });
     });
   });
-  return new Promise((resolve) => srv.listen(Number(process.env.STUB_PORT) || 0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}`, writes, seen, issues, fails, close: () => srv.close() })));
+  return new Promise((resolve) => srv.listen(Number(process.env.STUB_PORT) || 0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}`, writes, seen, jqls, extraFields, issues, fails, close: () => srv.close() })));
 };
 
 if (require.main === module) module.exports().then((j) => console.log('stub jira on', j.url));

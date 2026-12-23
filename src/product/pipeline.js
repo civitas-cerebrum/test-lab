@@ -8,6 +8,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { NEED_DELAY_MS } = require('../notify');
 const S = require('./sessions');
+const { customOf } = require('./custom');
 const { pending: pendingRequests, readRequest, what, MAX_REQUESTS } = require('./publish');
 const { tokenName, allStages, stageJql } = require('./projects');
 const { plainSteps } = require('../../renderer/activity.js');
@@ -607,7 +608,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   function askGate(project, t, d, { from, only = null }) {
     const stage = stageOf(project, d.stage ?? t.stage ?? 'main'); const out = path.join(dir, project.id, 'out'); const run = draftRun(t, d);
     return team.check(project, { draft: d, key: t.key, type: t.type ?? '', from: from ?? t.status ?? '', run: run?.id ?? '', only, folder: path.join(out, 'checked', `${t.key}-${Date.now().toString(36)}`), runFolders: run ? [runDir(project, run.id)] : [],
-      env: shellEnv(project), mask: masker(secretsOf(project)), move: d.by === 'assistant' || (d.moveOffered && !d.move) ? () => 'the move is switched off in this draft' : moveWhyNot(project, stage),
+      env: shellEnv(project), mask: masker(secretsOf(project)), move: (to) => (d.by === 'assistant' || (d.moveOffered && !d.move && (!d.moveBarred || to === stage.onPass)) ? false : moveWhyNot(project, stage)(to)),
       vet: (f) => { const { out: ok, refused } = vetAttachments([f], project, out); return ok.length ? { file: ok[0] } : { error: refused[0]?.why ?? 'not evidence' }; } });
   }
   // what the check left goes into the draft: its fingerprint follows
@@ -628,9 +629,27 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     })().catch(() => null).finally(() => { gating.delete(id); onChange(pid); });
     gating.set(id, go); return go;
   }
+  // "Sign off only tickets where I am the …": null when this person may move the passed ticket, else why not. `ask` false:
+  // Jira did not say who it is, which is no answer.
+  async function signoff(project, key, stage, to) {
+    const field = customOf(project)?.signoff.onlyWhenIAm; if (!field || to !== stage.onPass) return null;
+    const jira = jiraFor(project); let me; let who; try { [me, who] = await Promise.all([jira.myself(), jira.issueUsers(key, field)]); } catch (err) { return { unsure: true, why: `Jira did not say who may sign off ${key} (${err.message})` }; }
+    if (who.some((u) => u.id === me.accountId)) return null;
+    const name = /^customfield/.test(field) ? (await jira.userFields().catch(() => [])).find((f) => f.id === field)?.name ?? field : field;
+    return { why: `the ${name} is ${who.length ? who.map((u) => u.name).join(', ') : 'nobody'}, and this project signs off only tickets where you are the ${name}` };
+  }
+  const bar = (d, why) => { d.moveOffered = d.move ?? d.moveOffered; d.move = null; d.moveBarred = why; d.sha = draftSha(d); };
+  // what a new draft waits for before anyone is told of it: who may sign it off, then the team's check
+  const looksFirst = (project) => isGated(project) || !!(team && customOf(project)?.signoff.onlyWhenIAm);
+  async function lookFirst(pid, key, runId) {
+    const project = projects.get(pid); const t = load(pid).tickets[key]; const stage = stageOf(project, t.draft.stage ?? t.stage ?? 'main'); const no = t.draft.move ? await signoff(project, key, stage, t.draft.move) : null;
+    if (no) update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft?.runId === runId && x.draft.move) bar(x.draft, no.why); });
+    return isGated(project) ? gateDraft(pid, key) : { ok: true, gate: {} };
+  }
   // The proof the team asks for before a passed ticket moves: null when it may, else the refused write
   async function noProof(project, t, d, stage, from, to) {
     if (!team || !project.custom || to !== stage.onPass) return null;
+    const no = await signoff(project, t.key, stage, to); if (no) return { kind: 'move', ok: false, to, retry: true, error: `not moved: ${no.why}` };
     const run = draftRun(t, d); const r = await team.proof(project, { values: { key: t.key, type: t.type ?? '', from: from ?? '', to, run: run?.id ?? '', file: run ? path.join(runDir(project, run.id), 'verdict.json') : '' }, env: shellEnv(project), mask: masker(secretsOf(project)) });
     return r && !r.ok ? { kind: 'move', ok: false, to, retry: true, error: r.error } : null;
   }
@@ -674,7 +693,7 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     if (live.get(pid)?.runId === runId) live.delete(pid);
     { const x = load(pid).tickets[key]; const r = x?.runs?.find((y) => y.id === runId); if (r) journal(pid, { what: 'run', key, run: runId, verdict: r.verdict ?? null, cost, state: x.state, ...(valid ? { summary: x.draft?.summary ?? '' } : { why: x.error ?? '' }), ...(!valid && x.limit ? { limit: true } : {}), ...(r.build ? { build: r.build } : {}), ...(r.achilles ? { achilles: r.achilles } : {}) }); }
     // a team's check comes first: only then is it known what would be sent, and whether it may
-    if (isGated(project) && load(pid).tickets[key]?.state === 'awaiting-approval') gateDraft(pid, key).then((r) => { const t = load(pid).tickets[key]; if (r && t?.state === 'awaiting-approval' && t.draft?.runId === runId) announce(r); });
+    if (looksFirst(project) && load(pid).tickets[key]?.state === 'awaiting-approval') lookFirst(pid, key, runId).catch(() => null).then((r) => { const t = load(pid).tickets[key]; if (r && t?.state === 'awaiting-approval' && t.draft?.runId === runId) announce(r); });
     else announce();
     setTimeout(() => tick(), 500);
     function announce(gate = null) {
@@ -936,6 +955,8 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
     try { now_ = await jira.issue(key); } catch (err) { return giveBack(`Could not re-read ${key}: ${err.message}`); }
     if (pr.moves.never.includes(now_.status)) return giveBack(`Not posted: ${key} is now in "${now_.status}", which the team said Test Lab never touches.`);
     if (pr.moves.skipLabel && (now_.labels ?? []).includes(pr.moves.skipLabel)) return giveBack(`Not posted: ${key} has the label "${pr.moves.skipLabel}".`);
+    // who may sign off is asked again: someone else may have become the tester since the draft was read
+    if (d.move && team && project.custom) { const no = await signoff(project, key, stage, d.move); if (no && !no.unsure) { update(pid, (st) => bar(st.tickets[key].draft, no.why)); return giveBack(`Not posted yet: ${key} would no longer be moved, because ${no.why}. Read the draft again, then post it.`); } }
     // The team's check, once more for whatever has no yes yet: everything is asked about before the first thing is sent.
     // What it changes now was not read by anyone, so the draft waits again instead of going out.
     if (isGated(project)) {
@@ -1207,7 +1228,14 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
       return dup ? { ok: false, error: `${out[0].name} is already attached` } : r;
     },
     // the status move of a draft, on or off; what the run offered is remembered, so it can be put back
-    setMove(pid, key, on) { return changeDraft(pid, key, (d) => { const to = d.move ?? d.moveOffered ?? null; if (!to) return false; d.moveOffered = to; d.move = on ? to : null; return true; }); },
+    setMove(pid, key, on) {
+      const project = projects.get(pid); const t = load(pid).tickets[key]; const d = t?.draft;
+      // a move the sign-off rule took away: Jira is asked again whether it may come back
+      if (on && d?.moveBarred && project) return signoff(project, key, stageOf(project, d.stage ?? t.stage ?? 'main'), d.moveOffered).then((no) => (no ? { ok: false, error: `${key} is not moved: ${no.why}.` } : this.setMoveNow(pid, key, on)));
+      return this.setMoveNow(pid, key, on);
+    },
+    setMoveNow(pid, key, on) {
+      return changeDraft(pid, key, (d) => { const to = d.move ?? d.moveOffered ?? null; if (!to) return false; d.moveOffered = to; d.move = on ? to : null; if (on) delete d.moveBarred; return true; }); },
     dropAttachment(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.attachments?.[i]) return false; d.attachments.splice(i, 1); return true; }); },
     // "don't post": a draft of the assistant's own bugs puts the ticket back where it was, with its run's draft
     // "don't post": nothing more is sent; bugs already filed from the draft one at a time stay in the ticket's record

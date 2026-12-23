@@ -9,6 +9,8 @@ async function loadCustom() {
   const p = sheetProject(); if (!p) return; const x = cust(p); if (x.info) return;
   const r = await S().customInfo(p.id).catch(() => null); if (!r?.ok) return;
   x.info = r; x.c = structuredClone(r.custom); if (sheet.mode === 'settings') renderSheet();
+  // the fields of this Jira that hold a person, for the sign-off rule; the rest of the section does not wait for them
+  const f = await S().userFields(p.id).catch(() => null); if (f?.ok) x.fields = f.fields; else x.fieldsError = f?.error ?? 'no answer'; if (sheet.mode === 'settings' && !document.activeElement?.closest?.('#sheet [data-custom-fold]')) renderSheet();
 }
 const cAt = (c, path) => path.split('.').reduce((o, k) => o?.[k], c);
 function cPut(c, path, v) { const keys = path.split('.'); const last = keys.pop(); cAt(c, keys.join('.') || '')[last] = v; }
@@ -79,12 +81,12 @@ function customHtml(p) {
     ${row('Daily report', 'report', `<span class="s-row c-row">${box('report.at', '18:00', 'Time of the daily report', 'width:70px')}${box('report.dir', '/full/path/to/a/folder', 'Folder for the daily report', 'flex:1;width:auto')}</span>
       ${faint('One file a day: what was tested, posted and is waiting. Only while Test Lab is open; a missed day is written at the next start. It is a file; mail it with your own tools.')}${x.info.report?.error ? `<div class="g warn s-why" style="width:auto">The last one could not be written: ${esc(x.info.report.error)}. It is tried again by itself.</div>` : x.info.report?.last ? `<div class="dim">Last written ${esc(new Date(x.info.report.last.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))}: ${esc(x.info.report.last.file)}</div>` : ''}`)}
     ${row('Sign off only when', 'signoff', `<span class="frow2">I am the ${sel('signoff.onlyWhenIAm', signFields(p, c.signoff.onlyWhenIAm), 'The Jira field that must name you')}</span>
-      ${faint('Other tickets still get their comment, but are not moved after a pass; the draft says so before you post.')}`)}
+      ${faint('Other tickets still get their comment, but are not moved after a pass; the draft says so before you post.')}${x.fieldsError ? `<div class="g warn s-why" style="width:auto">Jira's own people fields could not be read: ${esc(x.fieldsError)}</div>` : ''}`)}
     </details>`;
 }
 const rulesSays = (r) => (!r ? '' : r.error ? `<div class="g warn s-why" style="width:auto">${esc(r.error)}. No run starts until it is there.</div>` : r.chars == null ? '<div class="dim">Not fetched yet; it is fetched when a run starts.</div>'
   : `<div class="${r.chars > r.max ? 'g warn s-why' : 'dim'}" style="width:auto">${r.fetchedAt ? `Last fetched ${esc(new Date(r.fetchedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))}. ` : ''}${r.chars > r.max ? `It has ${r.chars.toLocaleString('en-US')} characters; what comes after ${r.max.toLocaleString('en-US')} is not given to Claude.` : `${r.chars.toLocaleString('en-US')} characters, all used.`}</div>`);
-const signFields = (p, cur) => withStored([['', '(no such rule)'], ['assignee', 'assignee'], ['reporter', 'reporter'], ...(cust(p).info?.userFields ?? []).map((f) => [f.id, f.name])], cur);
+const signFields = (p, cur) => withStored([['', '(no such rule)'], ['assignee', 'assignee'], ['reporter', 'reporter'], ...(cust(p).fields ?? []).map((f) => [f.id, f.name])], cur);
 
 // One part, sent as it is on screen. Answers whether it was saved.
 async function saveCust(p, part) {

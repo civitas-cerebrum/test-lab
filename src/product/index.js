@@ -241,6 +241,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
       rules: (p, c) => (c.rules.source && !isUrl(c.rules.source) ? rulesFile(c.rules.source, p, workspace()).error ?? null : null),
     },
     more: (p, c) => ({ plugins: c.plugins.dirs.map((d) => pluginOf(d)), rules: rulesInfo(p, c.rules.source), report: reports.status(p.id) }) });
+  ipcMain.handle('studio-user-fields', P(async (pid) => ({ ok: true, fields: await jiraFor(projects.get(pid)).userFields() })));
   ipcMain.handle('studio-status', P((pid) => ({ ok: true, ...pipeline.status(pid) })));
   ipcMain.handle('studio-poll', P((pid) => pipeline.poll(pid)));
   ipcMain.handle('studio-on', P((pid, on) => {

@@ -41,7 +41,7 @@ function replacement(p, roots, max) {
 // Asks about everything in `draft` that has no yes yet. Answers { ok, error, changed, draft, gate }: `draft` is what
 // would be sent after the check (a copy), `gate` what is kept with it: the yeses, what was changed and what it said.
 //   folder     a new folder for the files the check is given      runFolders   where it may take a replacement from
-//   move       (to) => null, or why the draft may not go there     vet          the evidence rules for a replaced file
+//   move       (to) => null, why the draft may not go there, or false: the move is off, and stays off     vet          the evidence rules for a replaced file
 async function checkDraft({ cmd, draft, key, type = '', from = '', run = '', folder, runFolders = [], env = {}, mask = (x) => x, move = () => null, vet, only = null }) {
   const d = JSON.parse(JSON.stringify(draft)); const was = d.gate ?? {}; const at = new Date().toISOString();
   const gate = { hash: cmd.hash, at, passed: {}, hold: null, changed: { ...(was.changed ?? {}) }, blocked: null, ...(was.textAt ? { textAt: was.textAt } : {}) };
@@ -57,9 +57,10 @@ async function checkDraft({ cmd, draft, key, type = '', from = '', run = '', fol
       if (!x || x.kind === 'transition') {
         // everything else has its yes; a move the check asked for is taken now, and asked about like any other
         if (wants && wants !== d.move && !(only)) {
-          const why = move(wants); if (why) return stop({ name: `the move to "${wants}"` }, why);
+          const why = move(wants); if (why === false) { wants = null; if (!x) break; } else {
+          if (why) return stop({ name: `the move to "${wants}"` }, why);
           if (moves++ > 1) return stop({ name: 'the move' }, 'it keeps naming another status');
-          gate.changed.move ??= { from: d.move ?? null }; d.move = wants; changed = true; wants = null; i = itemsOf(d, ctx).findIndex((y) => y.kind === 'transition') - 1; continue;
+          gate.changed.move ??= { from: d.move ?? null }; d.move = wants; changed = true; wants = null; i = itemsOf(d, ctx).findIndex((y) => y.kind === 'transition') - 1; continue; }
         }
         if (!x) break;
       }
