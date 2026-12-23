@@ -15,10 +15,11 @@ const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } 
 const inside = (child, parent) => { const r = path.relative(parent, child); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
 const no = (reason) => ({ ok: false, reason });
 
-// The requests of a run nobody has answered yet: [{ n, file }]. `known`: the numbers already taken up.
+// The requests of a run nobody has answered yet: [{ n, file }]. `known`: the numbers already taken up. A number has one
+// way to be written (1.json, never 01.json), so each file is one request on the ticket and one of the run's twenty.
 function pending(folder, known = []) {
   const dir = path.join(folder, 'publish-requests');
-  try { if (!fs.lstatSync(dir).isDirectory()) return []; return fs.readdirSync(dir).map((f) => /^(\d{1,4})\.json$/.exec(f)).filter((m) => m && !known.includes(Number(m[1]))).map((m) => ({ n: Number(m[1]), file: path.join(dir, m[0]) })).sort((a, b) => a.n - b.n); } catch { return []; }
+  try { if (!fs.lstatSync(dir).isDirectory()) return []; return fs.readdirSync(dir).map((f) => /^([1-9]\d{0,3})\.json$/.exec(f)).filter((m) => m && !known.includes(Number(m[1]))).map((m) => ({ n: Number(m[1]), file: path.join(dir, m[0]) })).sort((a, b) => a.n - b.n); } catch { return []; }
 }
 // One request read and its shape checked: { ok, r } or { ok: false, reason } or { wait } while it may still be being written
 function readRequest(file, now = Date.now()) {
@@ -29,6 +30,16 @@ function readRequest(file, now = Date.now()) {
   const extra = Object.keys(r).filter((k) => !fields.includes(k)); if (extra.length) return no(`"${extra[0].slice(0, 40)}" is not a field of a ${r.kind} request (they are ${fields.join(', ')}); there is no force, tag or delete`);
   const missing = fields.find((k) => typeof r[k] !== 'string' || !r[k].trim()); if (missing) return no(`"${missing}" is missing`);
   return { ok: true, r };
+}
+// The answer, beside the request. The folder is the run's: it may have put a link in its place, or something of its own
+// where the answer goes. A link is never followed and a folder never removed; then there is no answer, and the ticket still says it.
+function answer(folder, n, o) {
+  const box = path.join(folder, 'publish-requests'); const to = path.join(box, `${n}.result.json`);
+  try {
+    const at = real(folder); if (!at || real(box) !== path.join(at, 'publish-requests')) return false;
+    let there = null; try { there = fs.lstatSync(to); } catch { /* nothing yet */ } if (there?.isDirectory()) return false; if (there) fs.unlinkSync(to);
+    fs.writeFileSync(to, `${JSON.stringify(o, null, 2)}\n`, { flag: 'wx' }); return true;
+  } catch { return false; }
 }
 // In plain words, what a request asks for
 const what = (r) => (r.kind === 'push' ? `push ${r.branch} to ${r.remote}` : `open a pull request in ${r.repo} from ${r.head} to ${r.base}`);
@@ -88,4 +99,4 @@ function createPublisher({ bins = { git: ['git'], gh: ['gh'] }, timeoutSec = 120
   return { run: async (r, x) => { if (!bins) return no('this is a test launch: nothing is published'); try { return await (r.kind === 'push' ? push(r, x) : pr(r, x)); } catch (err) { return no(`it could not be done (${err.code ?? err.message})`); } } };
 }
 
-module.exports = { createPublisher, pending, readRequest, what, MAX_REQUESTS };
+module.exports = { createPublisher, pending, readRequest, answer, what, MAX_REQUESTS };

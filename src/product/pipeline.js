@@ -9,7 +9,7 @@ const crypto = require('node:crypto');
 const { NEED_DELAY_MS } = require('../notify');
 const S = require('./sessions');
 const { customOf } = require('./custom'); const { carryYes, holdsOf } = require('./gate');
-const { pending: pendingRequests, readRequest, what, MAX_REQUESTS } = require('./publish');
+const { pending: pendingRequests, answer: answerRequest, readRequest, what, MAX_REQUESTS } = require('./publish');
 const { tokenName, allStages, stageJql, mayAlone, permissionText, ACTIONS } = require('./projects');
 const { adfText, markdownToAdf } = require('./jira');
 const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, saysOtherwise, duplicateDoubt, recordOf, tellsOf } = require('./doubts');
@@ -437,26 +437,35 @@ function createPipeline({ trustedDir = () => true, dir, projects, vault, session
   }
   // What the run asks Test Lab to publish (src/product/publish.js): only for a live run of a project that allows some, one
   // request after another. It is noted on the run before anything is started, so a request is never done twice, also not
-  // when its answer was lost or Test Lab was closed in between.
-  const wants = (slot) => { const project = projects.get(slot.pid); return !!(team && !slot.talk && project?.custom && team.publishes(project)) && pendingRequests(runDir(project, slot.runId), slot.asked ?? []).length > 0; };
+  // when its answer was lost or Test Lab was closed in between; what could not be noted, and so would not be seen on the
+  // ticket, is not done. Past the limit only the numbers are kept (over): all are refused, and the ticket says how many.
+  const taken = (r) => [...(r?.published ?? []).map((x) => x.n), ...(r?.over ?? [])];
+  const wants = (slot) => { const project = projects.get(slot.pid); return !!(team && !slot.talk && project?.custom && team.publishes(project)) && pendingRequests(runDir(project, slot.runId), taken(runOf(slot.pid, slot.runId))).length > 0; };
   function serve(slot) {
     if (slot.serving || !wants(slot)) return slot.serving ?? null;
     const project = projects.get(slot.pid); const { pid, key, runId } = slot; const folder = runDir(project, runId);
-    const note = (n, o) => update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (!r) return; const i = (r.published ??= []).findIndex((x) => x.n === n); if (i < 0) { if (r.published.length < MAX_REQUESTS) r.published.push({ n, ...o }); } else Object.assign(r.published[i], o); });
-    const known = () => runOf(pid, runId)?.published ?? [];
+    const note = (n, o) => update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (!r) return; const x = (r.published ??= []).find((y) => y.n === n); if (x) Object.assign(x, o); else r.published.push({ n, ...o }); });
+    const run = () => runOf(pid, runId);
     slot.serving = (async () => {
-      slot.asked = known().map((x) => x.n);
-      for (const { n, file } of pendingRequests(folder, slot.asked)) {
+      for (const { n, file } of pendingRequests(folder, taken(run()))) {
         if (slot.done || slot.stopped || closed) return;
-        const q = known().length >= MAX_REQUESTS ? { ok: false, reason: `a run may ask ${MAX_REQUESTS} times` } : readRequest(file); if (q.wait) continue;
-        slot.asked.push(n); const asked = q.ok ? slot.mask(what(q.r)) : `request ${n}`; note(n, { asked, state: 'working', at: now() });
+        if ((run()?.published ?? []).length >= MAX_REQUESTS) { // all that wait, in one step: there may be thousands
+          const reason = `a run may ask ${MAX_REQUESTS} times`; const rest = pendingRequests(folder, taken(run())).map((x) => x.n); const first = !run()?.over?.length;
+          update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (r) (r.over ??= []).push(...rest); }); if (!run()?.over?.length) return;
+          for (const m of rest) answerRequest(folder, m, { state: 'refused', reason });
+          if (first) { const e = { what: 'publish', key, asked: `request ${n} and any after it`, ok: false, reason }; team.audit.append(pid, { ...e, run: runId }); journal(pid, e); }
+          onChange(pid); return;
+        }
+        const q = readRequest(file); if (q.wait) continue;
+        const asked = q.ok ? slot.mask(what(q.r)) : `request ${n}`; note(n, { asked, state: 'working', at: now() });
+        if (!run()?.published?.some((x) => x.n === n && x.state === 'working')) return; // not on the ticket: not done
         const done = !q.ok ? q : await team.publisher.run(q.r, { allow: team.publishes(projects.get(pid)) ?? { push: [], pr: [] }, repo: project.repo, folder, mask: slot.mask, stopped: () => (closed ? CLOSING : slot.done || !!slot.stopped), check: (text) => publicDoubt(projects.get(pid) ?? project, text),
           gate: isGated(project) ? async (text) => { const g = await askGate(project, load(pid).tickets[key], { text: null, defects: [], attachments: [], move: null, pr: { url: null, text }, runId }, {}); return !g.ok ? { ok: false, reason: g.error } : g.gate.hold ? { ok: false, reason: `the team's check wants a person to look first: ${g.gate.hold}` } : { ok: true, text: g.draft.pr.text }; } : null });
         const reason = done.ok ? null : slot.mask(done.reason); const at = now();
         note(n, { state: done.ok ? 'done' : 'refused', at, ...(done.ok ? { text: done.text, url: done.url ?? null } : { reason }) });
         journal(pid, { what: 'publish', key, asked, ok: done.ok, ...(done.ok ? { text: done.text } : { reason }) });
         team.audit.append(pid, { what: 'publish', key, run: runId, asked, ok: done.ok, ...(done.ok ? { text: done.text, repo: done.repo, url: done.url ?? null, ...(done.commit ? { commit: done.commit } : {}) } : { reason }) });
-        try { const to = path.join(folder, 'publish-requests', `${n}.result.json`); fs.rmSync(to, { force: true, recursive: true }); fs.writeFileSync(to, `${JSON.stringify(done.ok ? { state: 'done', text: done.text, url: done.url ?? null } : { state: 'refused', reason }, null, 2)}\n`, { flag: 'wx' }); } catch { /* the run took its folder away */ }
+        answerRequest(folder, n, done.ok ? { state: 'done', text: done.text, url: done.url ?? null } : { state: 'refused', reason });
         emit(slot, { at, kind: 'note', text: done.ok ? done.text : `Not published (${asked}): ${reason}` });
         notify({ kind: done.ok ? 'published' : 'publish-refused', id: `${pid}:${runId}:publish:${n}`, target: { screen: 'ticket', pid, key }, title: `${key}: ${done.ok ? done.text : `not published: ${asked}`}`, body: reason ?? done.url ?? '' });
         onChange(pid);
