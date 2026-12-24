@@ -119,7 +119,7 @@ function renderSwitcher() {
 // from wherever the person is (Loop, Sessions, another tab of the ticket, the setup)
 async function openNeeds(what = null) {
   const all = studio.status?.tickets ?? []; const st = studio.status; if (state.viewer) { state.viewer = null; showViewer(); }
-  if (what === 'damage' || (!what && (st?.doubtful || st?.unreadable))) { studio.open = true; studio.view = 'tickets'; studio.foreign = null; renderStudio(); renderSwitcher(); const b = document.querySelector('#damage-ask'); b?.scrollIntoView({ block: 'nearest' }); b?.querySelector('button')?.focus({ preventScroll: true }); return; }
+  if (what === 'damage' || (!what && (st?.doubtful || st?.unreadable))) { panelGivesWay(); studio.open = true; studio.view = 'tickets'; studio.foreign = null; studio.builder = null; renderStudio(); renderSwitcher(); const b = document.querySelector('#damage-ask'); b?.scrollIntoView({ block: 'nearest' }); b?.querySelector('button')?.focus({ preventScroll: true }); return; }
   const t = (what === 'failed' || what === 'rules' ? null : all.find((x) => x.state === 'needs-you') ?? all.find(needsMe));
   if (!t && what !== 'failed' && st?.notConfirmed) { await openSettings(); document.querySelector('#sheet-custom')?.scrollIntoView({ block: 'start' }); return; }
   return openTicketAsk(t ?? all.find(postFailed));

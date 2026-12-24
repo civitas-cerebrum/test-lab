@@ -917,22 +917,24 @@ function foreignHtml() {
 const emptyPaneHtml = () => `<b class="s-next">Pick a ticket on the left and press Run test.</b><p>Test Lab tests it here on this computer and asks you when it needs something. Then it drafts what to post. ${esc(thenSays())}</p>`;
 // Nothing chosen: what waits for the person, what runs, and what was done since yesterday morning, each a click away
 const agoOf = (t) => t.posted?.at ?? t.runs?.at(-1)?.endedAt ?? null;
+const askRow = (x) => `<button type="button" class="s-nowrow" ${x.at}><b>${esc(x.who)}</b><span class="sum">${esc(x.says)}</span><span class="dim">${esc(x.go)}</span></button>`;
 function nowHtml(tickets) {
   const y = new Date(); y.setHours(0, 0, 0, 0); y.setDate(y.getDate() - 1); const since = y.getTime();
-  const asks = projectAsks(); studio.asksDrawn = JSON.stringify(asks);
+  const asks = projectAsks();
   const parts = [['needs', 'Needs you', tickets.filter(waitsForMe).sort((a, b) => Number(needsMe(b)) - Number(needsMe(a))), 'Nothing waits for you.', stateLabel],
     // no question, so the header does not count them; a run at rest goes on only when the person says so
     ['didnt', "Didn't finish", tickets.filter((t) => [...DIDNT, 'paused'].includes(t.state) && !waitsForMe(t)), null, (t) => (t.state === 'paused' ? (t.limit ? 'reached its limit' : 'paused') : t.state === 'stopped' ? 'stopped by you' : agoShort(agoOf(t)))],
     ['running', 'Running', tickets.filter((t) => (t.state === 'running' || t.state === 'posting') && !needsMe(t)), 'Nothing is running.', (t) => (t.state === 'posting' ? 'posting' : agoShort(t.runs?.at(-1)?.startedAt).replace(/^(.*) ago$/, 'started $1 ago'))],
     ['done', 'Done since yesterday', tickets.filter((t) => ['posted', 'rejected'].includes(t.state) && !postFailed(t) && Date.parse(agoOf(t)) >= since).sort((a, b) => String(agoOf(b)).localeCompare(String(agoOf(a)))), 'Nothing was finished since yesterday.', (t) => `${STATE_LABEL[t.state]} ${agoShort(agoOf(t))}`]];
   const row = (say) => (t) => `<button type="button" class="s-nowrow" data-s="select" data-key="${esc(t.key)}"><b>${esc(t.key)}</b><span class="sum">${esc(t.summary)}</span><span class="dim">${esc(say(t))}</span></button>`;
-  const askRow = (x) => `<button type="button" class="s-nowrow" ${x.at}><b>${esc(x.who)}</b><span class="sum">${esc(x.says)}</span><span class="dim">${esc(x.go)}</span></button>`;
   return `<div class="s-now">${parts.filter(([, , list, none]) => none || list.length).map(([id, title, list, none, say]) => { const own = id === 'needs' ? asks : []; const n = list.length + own.length; return `<section data-now="${id}"><h3>${title}${n ? ` <span class="n">${n}</span>` : ''}</h3>${own.map(askRow).join('')}${list.length ? `${list.slice(0, 6).map(row(say)).join('')}${list.length > 6 ? `<div class="dim">and ${list.length - 6} more in the list</div>` : ''}` : own.length ? '' : `<div class="dim">${none}</div>`}</section>`; }).join('')}</div>`;
 }
 function ticketPane() {
   const t = ticket(); const p = project();
-  if (!t && (studio.status?.tickets.some((x) => x.runs?.length || waitsForMe(x)) || (studio.status?.tickets.length && projectAsks().length))) return nowHtml(studio.status.tickets);
-  if (!t) return `<div class="s-empty dim">${studio.status?.tickets.length ? emptyPaneHtml() : studio.status?.lastError ? 'Jira could not be read, so there is nothing to show yet. See above.' : `${p.workflow.jql ? 'No ticket matches your pickup query yet.' : `No ${esc(p.workflow.types.length ? p.workflow.types.join(' or ') : 'ticket')} is waiting in ${p.workflow.trigger.map((s) => `"${esc(s)}"`).join(' or ')} yet.`}${p.workflow.types.length && !p.workflow.jql ? ' Other ticket types are not picked up.' : ''} Test Lab checks Jira every ${p.workflow.pollMinutes} minutes while auto pick-up is on.<p><button type="button" class="btn" data-s="poll" ${studio.busy === 'poll' ? 'disabled' : ''}>${studio.busy === 'poll' ? 'Checking Jira…' : 'Check Jira now'}</button></p>`}</div>`;
+  const asks = t ? [] : projectAsks(); if (!t) studio.asksDrawn = JSON.stringify(asks); // (what the page says now: drawn again only when that changes)
+  if (!t && studio.status?.tickets.some((x) => x.runs?.length || waitsForMe(x))) return nowHtml(studio.status.tickets);
+  // nothing ran yet, or the list is empty: what the whole project waits for still comes first
+  if (!t) return `${asks.length ? `<div class="s-now"><section data-now="needs"><h3>Needs you <span class="n">${asks.length}</span></h3>${asks.map(askRow).join('')}</section></div>` : ''}<div class="s-empty dim">${studio.status?.tickets.length ? emptyPaneHtml() : studio.status?.lastError ? 'Jira could not be read, so there is nothing to show yet. See above.' : `${p.workflow.jql ? 'No ticket matches your pickup query yet.' : `No ${esc(p.workflow.types.length ? p.workflow.types.join(' or ') : 'ticket')} is waiting in ${p.workflow.trigger.map((s) => `"${esc(s)}"`).join(' or ')} yet.`}${p.workflow.types.length && !p.workflow.jql ? ' Other ticket types are not picked up.' : ''} Test Lab checks Jira every ${p.workflow.pollMinutes} minutes while auto pick-up is on.<p><button type="button" class="btn" data-s="poll" ${studio.busy === 'poll' ? 'disabled' : ''}>${studio.busy === 'poll' ? 'Checking Jira…' : 'Check Jira now'}</button></p>`}</div>`;
   const active = studio.status.active?.key === t.key ? studio.status.active : null;
   const canRun = canRunNow(t);
   const tab = TICKET_TABS.some(([id]) => id === studio.pane) ? studio.pane : 'overview';

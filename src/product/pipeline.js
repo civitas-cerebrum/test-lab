@@ -1466,7 +1466,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
 
   // Retry posting: only the writes Jira refused, each once, from the posted draft; the comment and the filed bugs that
   // went through are never sent again. One retry at a time per ticket.
-  const MOVE_WAITS = 'it waits for the comment, which Jira did not take';
+  const MOVE_WAITS = 'it waits for the comment, which is not known to be in Jira';
   async function retryPost(pid, key) {
     const project = projects.get(pid); const t = load(pid).tickets[key];
     if (!project || !t?.posted) return { ok: false, error: 'Nothing was posted for this ticket' };
