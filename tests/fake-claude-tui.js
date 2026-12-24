@@ -119,6 +119,7 @@ function writeVerdict(st, note = '') {
     comment: (leak ? `Logged in with ${Object.values(env).join(' / ')}. ` : '') + (/\[fake:path\]/.test(p) ? 'Evidence in /Users/someone/run/step-1.png. ' : '') + (fail ? '**Fails on staging.**\n\n- Applying a code twice doubles the discount.\n- Expected one application per order.' : '**Works on staging.**\n\n- Checked the happy path and two refusals.\n- No regressions in the cart.'),
     bugs: fail ? [{ title: 'Discount code applies twice', severity: 'high', body: 'Steps: apply SAVE10, then apply it again.\nExpected: one discount.\nActual: two.' }, { title: 'Total not rounded', severity: 'low', body: 'Steps: add three items at 0.333.\nExpected: 1.00.\nActual: 0.999.' }] : [],
     attachments: [shot, '/etc/hosts'], prComment: `Checked on the branch: ${fail ? 'fails' : 'works'}.` };
+  { const said = /\[fake:say ([^\]]+)\]/.exec(p); if (said) { body.comment = said[1]; body.summary = 'Checked on staging.'; } } // the comment, word for word
   // [fake:confirmed]: each bug has its defect id and the reproducer's record of it, as Achilles leaves them in the project
   if (/\[fake:confirmed\]/.test(p)) {
     const at = path.join(st.cwd, '.achilles', 'defect-confirmations', key); fs.mkdirSync(at, { recursive: true });

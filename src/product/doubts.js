@@ -2,7 +2,7 @@
 // that is not there, an issue Jira may already have. Reads only. A person's approval is never held by any of it.
 const fs = require('node:fs');
 const path = require('node:path');
-const { readDefects } = require('../indexer');
+const { readDefects } = require('../indexer'); const { recordRoots } = require('../checkout');
 
 const base = (p) => String(p ?? '').split(/[\\/]/).pop();
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
@@ -12,27 +12,40 @@ const defectNo = (id) => /(?:^|-)(D\d+)$/i.exec(String(id ?? '').trim())?.[1]?.t
 const LOCAL_PATH = /(^|[\s(`'"])(\/Users\/|\/home\/|~\/|[A-Za-z]:\\|file:\/\/)/;
 const TOOL = /(generated (with|by)|co-authored-by|\bclaude\b|chatgpt|\bas an ai\b|🤖)/i;
 
+// A ticket's records, from the project's folder and from the checkout it belongs to (src/checkout.js). That one is shared
+// by every worktree and folder of the repository, and the same ticket can be tested in two of them: a record from there
+// is this project's only when its evidence, written relative to the session's folder, is in this project's folder and was
+// made since the run began. The others are named apart, to say why they do not count.
+const evidenceOf = (j) => [...(Array.isArray(j?.evidence) ? j.evidence : [j?.evidence]), ...(noFilm(j ?? {}) ? [] : Array.isArray(j?.video) ? j.video : [j?.video])].map((e) => (typeof e === 'string' ? e : e?.path)).filter((e) => typeof e === 'string' && e);
+function recordsOf({ repo, key }, since = null) {
+  const own = []; const foreign = []; const at = (() => { try { return fs.realpathSync.native(repo); } catch { return path.resolve(repo); } })();
+  const ours = (f) => { try { const r = fs.realpathSync.native(path.resolve(repo, f)); return r.startsWith(at + path.sep) && (since == null || Number.isNaN(Date.parse(since)) || fs.statSync(r).mtimeMs >= Date.parse(since) - 2000); } catch { return false; } };
+  recordRoots(repo).forEach((root, i) => { for (const r of readDefects([root]).values()) if (r.ticketKey === key && !r.audit) (i === 0 || evidenceOf(readJson(r.file)).some(ours) ? own : foreign).push(r); });
+  const newest = new Map(); for (const r of own) { const was = newest.get(r.id); if (!was || (r.recordedAt ?? '') > (was.recordedAt ?? '')) newest.set(r.id, r); }
+  return { own: [...newest.values()], foreign };
+}
+
 // The run's own confirmations: Achilles records what the independent reproducer found per defect, in
 // .achilles/defect-confirmations/<KEY>/<KEY>-Dn.json (read as the ticket page reads them). run: this ticket's own last
 // run, { since, until }; a defect number is given out again by a later run, so a record from before it (or from after it
 // ended) says nothing about its bug. null: the ticket has no run. refused: the evidence that could not be attached,
 // [{ name, why }]. attached: the files that go along. disclose: the team says in its comments that a tool was used.
 function bugDoubts({ repo, key, run, refused = [], attached = [], disclose = '' }) {
-  let records = null;
+  let records = null; let foreign = [];
   const unconfirmed = (bug) => {
     const nothing = 'No independent confirmation is recorded for this bug'; const n = defectNo(bug.id);
     if (!run) return `${nothing}: this ticket has no run of its own in Test Lab.`;
     if (!n) return `${nothing}: it has no defect id.`;
     const other = /^([A-Z][A-Z0-9]+-\d+)-D\d+$/i.exec(String(bug.id).trim())?.[1]?.toUpperCase(); if (other && other !== key) return `Its defect id ${String(bug.id).trim()} belongs to ${other}, not to this ticket.`;
-    records ??= [...readDefects([repo]).values()].filter((r) => r.ticketKey === key && !r.audit);
+    if (!records) { const x = recordsOf({ repo, key }, run.since); records = x.own; foreign = x.foreign; }
     const r = records.find((x) => defectNo(x.id) === n); const missing = undecided({ repo, key, n, run, r });
     if (missing) return `${n} is unconfirmed: it needs ${missing}.`;
-    if (!r) return `${nothing}.`;
+    if (!r) return foreign.some((x) => defectNo(x.id) === n) ? `The confirmation of ${n} beside the repository has no evidence of this run in the project's folder, so it may be another folder's.` : `${nothing}.`;
     if (r.verdict !== 'bug') return `The independent check of ${n} ended with "${r.verdict}", not "bug".`;
     const at = (x) => Date.parse(x.recordedAt); const early = (x) => !(at(x) >= Date.parse(run.since)); const late = (x) => !!run.until && at(x) > Date.parse(run.until);
     if (early(r)) return `The confirmation of ${n} is from an earlier run, not from this ticket's last one.`;
     if (late(r)) return `The confirmation of ${n} was recorded after this ticket's last run ended, so it is not that run's.`;
-    const j = readJson(r.file) ?? {}; const film = noFilm(j); const files = [...(Array.isArray(j.evidence) ? j.evidence : [j.evidence]), ...(film ? [] : Array.isArray(j.video) ? j.video : [j.video])].map((e) => (typeof e === 'string' ? e : e?.path)).filter((e) => typeof e === 'string' && e);
+    const j = readJson(r.file) ?? {}; const film = noFilm(j); const files = evidenceOf(j);
     // coarse, by words: half of the title is in what the record says, and no other record of the run says more of it
     const fit = (x) => about(bug.title, x === r ? j : readJson(x.file)); const mine = fit(r);
     if (mine < ABOUT) return `The confirmation of ${n} is about something else: "${r.title.slice(0, 160)}".`;
@@ -102,7 +115,9 @@ function byFields(j) {
 function undecided({ repo, key, n, run, r }) {
   const j = r && r.verdict !== 'bug' ? readJson(r.file) : null;
   if (j && !j.verdict && (j.handover?.status === 'blocked' || j['blocked-reason'])) return needsOf(j).join('; ') || word(j['blocked-reason']).slice(0, 300) || 'more than the check could try';
-  const all = readJson(path.join(repo, '.achilles', 'defect-attempts', key, `${key}-${n}.json`))?.dispatches; const last = Array.isArray(all) ? all.at(-1) : null; const at = Date.parse(last?.at);
+  // (one that another folder of the repository left there can only make the bug wait)
+  const lasts = recordRoots(repo).map((root) => readJson(path.join(root, '.achilles', 'defect-attempts', key, `${key}-${n}.json`))?.dispatches).map((all) => (Array.isArray(all) ? all.at(-1) : null)).filter((x) => x && !Number.isNaN(Date.parse(x.at)));
+  const last = lasts.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0] ?? null; const at = Date.parse(last?.at);
   if (last?.outcome !== 'unconfirmed' || !(at >= Date.parse(run.since)) || (run.until && at > Date.parse(run.until)) || (r && Date.parse(r.recordedAt) >= at)) return null;
   return (Array.isArray(last.needs) ? last.needs.map(word).filter(Boolean).join('; ').slice(0, 300) : '') || 'more than the check could try';
 }
@@ -132,7 +147,7 @@ function unsettled(j) {
 }
 // What a defect's record says, to recognise the defect under another title; '' when there is none.
 function recordOf({ repo, key }, n) {
-  const r = n ? [...readDefects([repo]).values()].find((x) => x.ticketKey === key && defectNo(x.id) === n) : null; const j = r ? readJson(r.file) : null; if (!j) return '';
+  const r = n ? recordsOf({ repo, key }).own.find((x) => defectNo(x.id) === n) : null; const j = r ? readJson(r.file) : null; if (!j) return '';
   const causes = Array.isArray(j['root-cause']) ? j['root-cause'] : []; const steps = Array.isArray(j.steps) ? j.steps : [j.steps];
   return [j.summary, j.claim, j.question, j.actual, j.expected, ...steps, ...causes.flatMap((c) => [c?.location, c?.explanation])].filter((x) => typeof x === 'string').join(' ');
 }
@@ -197,6 +212,51 @@ function saysOtherwise(text, verdict, { lead = false } = {}) {
   return null;
 }
 
+// The other half of the same question, by single words: does a comment say anywhere that something fails? A pass goes out by
+// itself only when nothing in it does, and when it says in so many words that something works; a fail only when it names
+// something that fails. It holds too much rather than too little ("a wrong password shows an error" is a check that
+// passed, and waits for a person all the same). Quotes, code and tables count too. What does not count: a bad word that is
+// itself denied ("no errors", "nothing broke", "does not fail"), and what was so before and is fixed now.
+// Not seen: a failure told in plain words only ("the total shows 24", "the mail takes an hour").
+const BAD_NOUN = '(?:failures?|errors?|bugs?|defects?|issues?|problems?|regressions?|crash(?:es)?|mismatch(?:es)?|blockers?|warnings?|exceptions?|deviations?|differences?)';
+const BAD = `(?:${BAD_NOUN}|fail(?:s|ed|ing)?|wrong(?:ly)?|incorrect(?:ly)?|broken?|breaks?|breaking|block(?:s|ed|ing)?|untested|unverified|untestable|unfixed|unresolved|unfinished|incomplete(?:ly)?|crash(?:ed|ing)?|errored|regress(?:es|ed)|missing|misses|lacks?|lost|mismatched|unable|impossible|unexpected(?:ly)?|inconsistent(?:ly)?|misaligned|unreachable|unavailable|unusable|refused|rejected|timed out|times out|hangs|freezes|frozen|flaky|partly|partially|only (?:\\S+ ){0,5}?(?:tested|checked|verified|works?|working|passe[sd]|covered)|instead of|rather than|should (?:be|have|show|say)|down)`;
+const DENY = "(?:\\b(?:not|never|cannot|no|without|nothing|none|nobody|neither|nor|nowhere|hardly|barely)\\b|n['’]t\\b)"; const FILLER = '(?!(?:is|are|was|were|shows?|but|and|because|so|when|after|then|that|which|for|if|as|since|works?|only|mail|answer)\\b)[\\w-]+'; const END = '(?![\\w-])';
+const DENIED = new RegExp([
+  `(?<![\\w-])(?:no|without|zero|0|free of|not any)\\s+(?:any\\s+)?(?:${FILLER}\\s+){0,2}?${BAD_NOUN}${END}(?:(?:\\s*,\\s*|\\s+)(?:(?:and|or|nor)\\s+)?(?:${FILLER}\\s+){0,1}?${BAD_NOUN}${END})*(?:\\s+(?:(?:were|was|are|is)\\s+)?(?:found|seen|left|open|reported|remain(?:s|ing)?))?`,
+  `(?:\\b(?:not|never|no longer)|n['’]t)\\s+(?:be\\s+|been\\s+|being\\s+)?(?:fail(?:s|ed|ing)?|wrong|incorrect|broken?|breaks?|breaking|crash(?:es|ed|ing)?|blocked|missing|flaky)${END}`,
+  `(?:\\b(?:not|never)|n['’]t)\\s+(?:find|found|see|seen|show|give|cause|have|had|get|hit|produce)\\s+any\\s+(?:${FILLER}\\s+){0,1}?${BAD_NOUN}${END}`,
+  `(?<![\\w-])(?:nothing|none|0|zero)\\s+(?:is\\s+|was\\s+|has\\s+|had\\s+|went\\s+)?(?:fail(?:s|ed|ing)?|broken?|breaks?|wrong|missing|blocked|untested|crashed)${END}`,
+  `(?<![\\w-])(?:${BAD_NOUN}|failed|blocked|broken|missing|not tested|untested)\\s*(?::|=|[–—-]\\s)\\s*(?:none|nothing|no|0|zero|n\\/a)${END}`,
+].join('|'), 'gi');
+const BAD_WORD = new RegExp(`(?<![\\w-])${BAD}${END}|${DENY}|[✗✘❌✖⛔⊘🔴👎🐛]|\\b(?:could|would) (?:be|have) been\\b`, 'iu');
+const GOOD_WORD = /(?<![\w-])(?:pass(?:es|ed)?|works?|working|worked|correct(?:ly)?|as (?:described|expected|asked|intended|specified|designed|required)|verified|succe(?:eds?|eded|ssful|ssfully)|met|fixed|resolved)(?![\w-])|[✓✔✅👍]/iu;
+const CONTRAST = /\b(?:still|but|however|although|though|yet|except|only|partly|partially|again|not|never|now fails)\b|n['’]t\b/i;
+const NOTHING = /^(?:none|nothing|no|n\/a|-|–|—)\b.{0,20}$/i;
+// The statements of a text, line by line: a table's cells and a heading each stand alone. What it names (links, files) is left out.
+const statements = (text) => String(text ?? '').replace(/https?:\/\/\S+/g, ' … ').replace(/[^\s"'`(|]*\.(?:png|jpe?g|gif|webp|webm|mp4|mov|pdf|har|zip|html?|log|txt|json|csv|md)\b/gi, ' … ')
+  .split('\n').flatMap((l) => l.replace(/[*_`#>]+/g, ' ').split('|')).flatMap((l) => l.split(/(?<=[.!?])\s+/)).map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+function badStatement(text) {
+  const all = statements(text);
+  for (const [i, s] of all.entries()) {
+    const left = s.replace(DENIED, ' … '); if (!BAD_WORD.test(left)) continue;
+    if (/^[\w ]{3,40}:?$/.test(s) && NOTHING.test(all[i + 1] ?? '')) { all[i + 1] = '…'; continue; } // a heading "Defects", and "none" under it
+    // was so before, and is fixed: in the same clause, or an earlier state in this one and the fix beside it
+    const mended = MENDED.test(left) && !CONTRAST.test(left.replace(/\bno longer\b/gi, ''));
+    if (mended && left.split(/[,;:–—]|\band\b/).every((c) => !BAD_WORD.test(c) || MENDED.test(c) || BEFORE.test(c))) continue;
+    return s;
+  }
+  return null;
+}
+// raw: the run's own words, before a verdict line was put in front of them. own: whether they open with one.
+function contradicts(text, verdict, { own = false, raw = false } = {}) {
+  if (!text || !SAYS[verdict]) return null;
+  const line = OWN_LINE.exec(String(text).trim().replace(/^[*_#\s]+/, '')); const rest = line ? String(text).trim().replace(/^[*_#\s]+/, '').slice(line[0].length).replace(/^\*+/, '') : String(text);
+  const bad = badStatement(verdict === 'pass' && SAYS[line?.[1]?.toLowerCase()] === 'pass' ? rest : verdict === 'pass' ? text : rest);
+  if (verdict === 'pass') return bad ? { says: bad } : raw && !own && !statements(text).some((s) => GOOD_WORD.test(s)) ? { silent: 'nowhere says that something works or passes' } : null;
+  if (bad) return null; const good = statements(rest).find((s) => GOOD_WORD.test(s)); if (good) return { says: good };
+  return verdict === 'fail' && raw && !own ? { silent: 'names nothing that fails' } : null;
+}
+
 // Possible duplicates. Words Jira's search leaves out, or that say nothing, are not compared.
 const SMALL = new Set('the and are but for into not such that their then there these they this was will with has have when from its after before'.split(' '));
 const wordsOf = (s) => [...new Set(String(s ?? '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])].filter((w) => (w.length > 2 || /\d/.test(w)) && !SMALL.has(w));
@@ -225,4 +285,4 @@ async function duplicateDoubt(jira, { project, key, title, record = '', not = []
   } catch (err) { return `Jira could not be searched for a bug like this one: ${err?.message ?? err}.`; }
 }
 
-module.exports = { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, saysOtherwise, duplicateDoubt, nearQuery, recordOf, tellsOf };
+module.exports = { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, saysOtherwise, contradicts, duplicateDoubt, nearQuery, recordOf, tellsOf };

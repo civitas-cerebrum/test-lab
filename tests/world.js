@@ -15,8 +15,8 @@ module.exports = (T, jira) => {
   const sealFor = (vault, kind) => ({ has: (id) => vault.has(`${kind}:${id}`), get: (id) => vault.get(`${kind}:${id}`), set: (id, x) => vault.set(`${kind}:${id}`, x), delete: (id) => vault.delete(`${kind}:${id}`) }); // as src/product/index.js makes them
   function world(name, over = {}, opts = {}) {
     const kit = sessionKit(T, name); const repo = path.join(T, `${name}-repo`); fs.rmSync(repo, { recursive: true, force: true }); fs.mkdirSync(repo, { recursive: true });
-    const vault = createVault({ file: path.join(kit.data, 'vault.json'), safeStorage: plainStorage }); vault.set('account:x:none', 'unused-value');
-    const projects = P.createProjects({ file: path.join(kit.data, 'projects.json'), seal: { get: (id) => vault.get(`permissions:${id}`), set: (id, x) => vault.set(`permissions:${id}`, x), delete: (id) => vault.delete(`permissions:${id}`) }, rulesSeal: sealFor(vault, 'rules') });
+    let vault = createVault({ file: path.join(kit.data, 'vault.json'), safeStorage: plainStorage }); vault.set('account:x:none', 'unused-value');
+    let projects; const open = () => P.createProjects({ file: path.join(kit.data, 'projects.json'), seal: { get: (id) => vault.get(`permissions:${id}`), set: (id, x) => vault.set(`permissions:${id}`, x), delete: (id) => vault.delete(`permissions:${id}`) }, rulesSeal: sealFor(vault, 'rules') }); projects = open();
     if (opts.asPerson !== false) { const save = projects.save; projects.save = (x, o) => save(x, { rules: true, ...o }); } // what a check saves, the person saved in Settings
     const r = projects.save({ ...BASE, repo, ...over, workflow: { ...BASE.workflow, ...over.workflow }, agent: { ...over.agent } }); if (!r.ok) throw new Error(r.problems.join('; '));
     const told = []; const J = opts.jira ?? jira();
@@ -29,6 +29,8 @@ module.exports = (T, jira) => {
       run: (key, o) => w.pipe.run(w.pid, key, o),
       // answers what the stand-in asks until the ticket is neither running nor asking
       settled: (key, ms = 20000) => until(() => { const t = w.ticket(key); if (t && !['running', 'needs-you', 'queued', 'posting'].includes(t.state)) return t; w.kit.answer(w.pipe, w.pid); return null; }, ms),
+      // Test Lab closed and started again: on the tickets' records alone, or with every data file read anew
+      reopen() { w.pipe.close(); w.pipe = make(); }, restart() { w.pipe.close(); w.vault = vault = createVault({ file: path.join(kit.data, 'vault.json'), safeStorage: plainStorage }); w.projects = projects = open(); w.pipe = make(); },
       async close() { try { await w.pipe.stop(w.pid); } catch { /* none */ } w.pipe.close(); } };
     return w;
   }

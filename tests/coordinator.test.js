@@ -47,7 +47,7 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
     assert.deepEqual(put(21_000), [false, false], 'written again a second later with nothing new'); assert.deepEqual(put(22_000, 'Shop'), [true, true], 'a change waits for the next look'); L.pipe.close();
   });
   await check('sessions.json has the last Jira error, and only while it is the last word', async () => {
-    let down = true; const L = lab({ jiraFor: () => ({ ...client, search: (...a) => { if (down) throw new Error('Jira refused the sign-in for hunter2-key'); return client.search(...a); } }) });
+    let down = true; const L = lab({ jiraFor: () => ({ ...client, ...Object.fromEntries(['search', 'upTo'].map((k) => [k, (...a) => { if (down) throw new Error('Jira refused the sign-in for hunter2-key'); return client[k](...a); }])) }) });
     L.vault.set('github:token', 'hunter2-key'); await L.pipe.poll(L.pid); const f = path.join(T, 'jira-error', 'sessions.json');
     const put = () => { coord.writeSessions(f, L.projects.all().projects.map((p) => ({ id: p.id, name: p.name, permissions: '', status: L.pipe.status(p.id), sessions: [] })), { mask: (p, v) => L.pipe.mask(p.id, v) }); return JSON.parse(fs.readFileSync(f, 'utf8')).projects[0]; };
     assert.equal(put().jiraError, 'Jira refused the sign-in for ••••••'); down = false; await L.pipe.poll(L.pid); assert.equal(put().jiraError, null); L.pipe.close();

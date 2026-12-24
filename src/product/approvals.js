@@ -4,7 +4,7 @@
 // project file: { [project]: { [command]: { hash, argv, cwd, at } } }. Another program, argument or folder is another
 // hash, and asks again. The same yes is kept in the seal (the keychain-backed vault): a line written into this file by
 // another program is no yes, and neither is one from before there was a seal. What a script does when it is started is not covered: only its name and arguments are.
-const fs = require('node:fs'); const path = require('node:path'); const crypto = require('node:crypto');
+const { createSafeFile } = require('./safe-file'); const path = require('node:path'); const crypto = require('node:crypto');
 const { COMMANDS, customOf, partOf } = require('./custom');
 
 // The command as it would be started: the project folder stands in for an empty one.
@@ -17,8 +17,7 @@ function commandOf(project, id) {
 
 // seal: { get(project), set(project, text), delete(project) }; without one the file is taken
 function createApprovals({ file, seal = null }) {
-  const read = () => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return j && typeof j === 'object' && !Array.isArray(j) ? j : {}; } catch { return {}; } };
-  const write = (all) => { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(all, null, 2)); fs.renameSync(tmp, file); };
+  const store = createSafeFile({ file, what: "the commands you said yes to", space: 2 }); const read = () => store.read() ?? {}; const write = (all) => store.write(all);
   const kept = new Map(); // project -> { command: hash }, read from the seal once
   const sealed = (pid) => { if (!kept.has(pid)) { let x = null; try { x = JSON.parse(seal.get(pid)); } catch { /* none, or unreadable */ } kept.set(pid, x?.project === pid && x.commands && typeof x.commands === 'object' ? x.commands : {}); } return kept.get(pid); };
   const setSealed = (pid, commands) => { if (!seal) return; if (Object.keys(commands).length) seal.set(pid, JSON.stringify({ project: pid, commands })); else seal.delete(pid); kept.set(pid, commands); };
@@ -26,7 +25,7 @@ function createApprovals({ file, seal = null }) {
   // this one, and the rules it stands in are the person's. unsealed: only the file says yes.
   const state = (project, id) => { const c = commandOf(project, id); if (!c) return null; const a = read()[project.id]?.[id]; const said = a?.hash === c.hash; const ours = said && (!seal || sealed(project.id)[id] === c.hash); const yes = ours && !project.customOpen; return { ...c, confirmed: yes, at: yes ? a.at : null, changed: !!a && !said, unsealed: said && !ours }; };
   return {
-    state,
+    state, heard: store.heard,
     states: (project) => Object.fromEntries(Object.keys(COMMANDS).map((id) => [id, state(project, id)])),
     // `hash` is what the person was shown: when the stored command is another one by now, nothing is confirmed
     confirm(project, id, hash) {

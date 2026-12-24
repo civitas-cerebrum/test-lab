@@ -66,12 +66,38 @@ function jiraAskHtml() {
   const st = studio.status; const x = jiraTrouble(st); if (!x || studio.builder || studio.view === 'sessions') return '';
   return `<div class="s-note need coord-ask" id="jira-ask" role="status"><div class="ca-text"><b>${esc(x.b)}</b> ${x.next ? esc(x.next) : ''}${x.s === 'poll' && !x.next ? ` ${esc(st.lastError)}.` : ''} ${st.lastPoll ? `The list is from the last check that worked, ${esc(ago(st.lastPoll))}; no` : 'No'} new ticket comes in until this is fixed.</div><span class="frow2"><button type="button" class="btn ${x.retry ? '' : 'primary'}" data-s="${x.s}">${x.retry ? 'try again' : x.s === 'jira-site' ? 'check the site…' : 'open Settings → Jira'}</button></span></div>`;
 }
+// more tickets match than Test Lab reads from Jira
+function moreAskHtml() {
+  const n = studio.status?.more; if (!n || studio.builder || studio.view === 'sessions') return '';
+  return `<div class="s-note" id="more-ask" role="status">More than ${n} tickets match a pickup filter of this project. The list has the ${n} that were changed longest ago; the others are not tested until the filter is narrower or these have moved on.</div>`;
+}
+// a data file was damaged: what happened, and the person's word that the project may go on
+function damageAskHtml() {
+  const st = studio.status; if (!st || studio.builder || studio.view === 'sessions') return '';
+  if (st.unreadable) return `<div class="s-note need coord-ask" id="damage-ask" role="alert"><div class="ca-text"><b>This project's list of tickets cannot be read.</b> Nothing is started, posted or saved until it can: close the program that holds <code>${esc(st.unreadable)}</code>, or make the file readable.</div></div>`;
+  return st.doubtful ? `<div class="s-note need coord-ask" id="damage-ask" role="alert"><div class="ca-text"><b>Nothing starts or is posted by itself until you confirm.</b> ${esc(st.doubtful)} Look through the tickets and Settings first.</div><span class="frow2"><button type="button" class="btn primary" data-s="confirm-damage">Go on with what is here</button></span></div>` : '';
+}
+// What the whole project waits for, one row each on the start page. count: the header counts it with the tickets that need
+// the person; the others (an OK for a folder, Jira, the coordinator) have a place of their own in the header.
+function projectAsks() {
+  const st = studio.status; if (!st) return []; const out = []; const add = (who, says, go, at, count = false) => out.push({ who, says, go, at, count });
+  if (st.unreadable) add('Test Lab', "This project's list of tickets cannot be read", 'see what to do', 'data-act="needs" data-what="damage"', true);
+  else if (st.doubtful) add('Test Lab', 'A data file was damaged: nothing goes on by itself until you confirm', 'read and confirm', 'data-act="needs" data-what="damage"', true);
+  if (st.notConfirmed) add('Test Lab', `No run starts and nothing is posted: ${st.notConfirmed}`, 'open Settings', 'data-act="needs" data-what="rules"', true);
+  const fs = runsNeed(); if (fs.length) add('Runs', `Claude Code needs your OK for ${folderWords(fs)}`, 'give the OK', 'data-s="allow-runs"');
+  const x = jiraTrouble(st); if (x) add('Jira', x.b, x.retry ? 'try again' : 'put it right', `data-s="${x.s}"`);
+  const pr = typeof coordProblem === 'function' ? coordProblem() : null; const asked = typeof coordWord === 'function' && coordWord()?.[0] === 'need';
+  if (pr && !coordWaitsToo()) add('Coordinator', pr.kind === 'trust' ? 'It needs your OK for the folder it works in' : 'It could not start', 'see why', 'data-act="coord-ok"');
+  else if (asked) add('Coordinator', chat.health.questions?.[0]?.question ?? 'It asks you something', 'answer', 'data-act="coord-ok"');
+  return out;
+}
 async function openJiraToken() {
   await openSettings(); document.querySelector('#sheet [data-group=jira]')?.scrollIntoView({ block: 'start' });
   document.querySelector('#sheet [data-sheet-jira-token]')?.focus({ preventScroll: true });
 }
 async function attentionClick(a) {
   if (a === 'allow-runs') { const t = ticket(); await allowRuns(studio.pid, t?.needsOk ? t.key : null); return true; }
+  if (a === 'confirm-damage') { const r = await S().confirmDamage(studio.pid); if (!r?.ok) studio.note = r?.error ?? 'That did not work.'; await loadStatus(); renderStudio(); return true; }
   if (a === 'jira-signin') { await openJiraToken(); return true; }
   if (a === 'jira-site') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit(); document.querySelector('#studio [data-b="jira.site"]')?.focus(); return true; }
   return false;

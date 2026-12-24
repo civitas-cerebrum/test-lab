@@ -94,7 +94,9 @@ module.exports = function startJira() {
         const k1 = jql.match(/^key = "([^"]+)"$/); if (k1) { if (!issues[k1[1]]) return send(400, { errorMessages: [`An issue with key '${k1[1]}' does not exist for field 'key'.`] }); list = list.filter((i) => i.key === k1[1]); }
         const kr = jql.match(/key >= "([A-Z]+)-(\d+)" AND key <= "[A-Z]+-(\d+)"/); if (kr) list = list.filter((i) => { const [pk, n] = i.key.split('-'); return pk === kr[1] && Number(n) >= Number(kr[2]) && Number(n) <= Number(kr[3]); });
         const nl = jql.match(/labels not in \("([^"]+)"\)/); if (nl) list = list.filter((i) => !(i.fields.labels ?? []).includes(nl[1]));
-        return send(200, { issues: list, isLast: true });
+        const ka = jql.match(/\) AND key = "([^"]+)"$/); if (ka) list = list.filter((i) => i.key === ka[1]);
+        const at = Number(u.searchParams.get('nextPageToken') ?? 0); const max = Math.min(Number(u.searchParams.get('maxResults') ?? 50), 100); const last = at + max >= list.length; // in pages of at most 100, as Jira does
+        return send(200, { issues: list.slice(at, at + max), isLast: last, ...(last ? {} : { nextPageToken: String(at + max) }) });
       }
       const m = p.match(/^\/rest\/api\/3\/issue\/(SHOP-\d+)(\/comment|\/transitions)?$/);
       if (m && issues[m[1]]) {

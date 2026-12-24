@@ -243,29 +243,42 @@ function proposalAnswer(key, r) {
 // A request that was handled is kept in done/, where the coordinator can see what it asked. It is the coordinator's
 // own text and may hold a secret of a project, so it is not kept as it came: its text is written anew with the
 // secrets masked (`mask`), like everything else Test Lab leaves in these folders, and the answer is masked the same way.
-function putAway(dir, n, mask) {
-  const file = path.join(dir, n); const to = path.join(dir, 'done', String(mask(n))); fs.mkdirSync(path.join(dir, 'done'), { recursive: true });
-  let text = null; try { if (fs.statSync(file).isFile()) text = fs.readFileSync(file, 'utf8'); } catch { /* a folder, or gone */ }
-  if (text === null) { fs.renameSync(file, to); return; }
-  fs.writeFileSync(to, String(mask(text.slice(0, 64_000)))); fs.rmSync(file, { force: true });
+// A request is handled once: it is moved to "done" before anything is done for it, so one that cannot be moved is
+// refused, not done at every look. Which ones were handled (name, time and size: the same name written anew is a new
+// request) is remembered here and in Test Lab's own data (handled: { has(id), add(id) }). The text, or null when it is not
+// to be handled now. refused(name, why): the person is told.
+const handledHere = new Set();
+function claim(dir, n, { mask, handled = null, refused = () => {} }) {
+  const file = path.join(dir, n); let st; try { st = fs.lstatSync(file); } catch { return null; }
+  const id = `${path.basename(dir)}/${n}:${st.mtimeMs}:${st.size}`; if (handledHere.has(`${dir}|${id}`) || handled?.has(id)) return null;
+  const keep = () => { handledHere.add(`${dir}|${id}`); try { handled?.add(id); } catch { /* it is remembered here until the close */ } };
+  try {
+    const answer = path.join(dir, n.replace(/\.json$/, '.result.json')); if (fs.existsSync(answer) && !fs.statSync(answer).isFile()) throw new Error(`there is a folder where its answer goes (${path.basename(answer)})`);
+    const text = st.isFile() && st.size <= 64_000 ? fs.readFileSync(file, 'utf8') : null; const cut = text ?? (st.isFile() ? readStart(file) : null);
+    const to = path.join(dir, 'done', String(mask(n))); fs.mkdirSync(path.join(dir, 'done'), { recursive: true }); fs.renameSync(file, to); keep();
+    if (cut !== null) try { fs.writeFileSync(to, String(mask(cut))); } catch { fs.rmSync(to, { force: true }); } // written anew with the secrets masked, or not kept
+    return { st, text };
+  } catch (err) { keep(); const why = `The request ${n} could not be put away (${err.code ?? err.message}), so it was not carried out.`; try { fs.writeFileSync(path.join(dir, n.replace(/\.json$/, '.result.json')), String(mask(JSON.stringify({ at: new Date().toISOString(), ok: false, error: why, message: `Not started: ${why}` }, null, 2)))); } catch { /* the person is told */ } refused(n, why); return null; }
 }
+function readStart(file) { const fd = fs.openSync(file, 'r'); try { const b = Buffer.alloc(64_000); return b.toString('utf8', 0, fs.readSync(fd, b, 0, b.length, 0)); } finally { fs.closeSync(fd); } }
+function answerTo(dir, n, body, mask, refused = () => {}) { try { fs.writeFileSync(path.join(dir, n.replace(/\.json$/, '.result.json')), String(mask(JSON.stringify({ at: new Date().toISOString(), ...body }, null, 2)))); } catch (err) { refused(n, `The request ${n} was handled, but its answer could not be written (${err.code ?? err.message}): ${body.message ?? body.error ?? ''}`); } }
 const taking = new Set(); // files being taken now: filing can outlast a check, and the next check leaves them alone
-async function takeProposals(dir, propose, max = 20, mask = (x) => x) {
+async function takeProposals(dir, propose, max = 20, mask = (x) => x, more = {}) {
   let names = []; try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json') && !taking.has(path.join(dir, n))).slice(0, max); } catch { return 0; }
   for (const n of names) taking.add(path.join(dir, n));
   for (const n of names) {
-    const file = path.join(dir, n);
+    const file = path.join(dir, n); const got = claim(dir, n, { ...more, mask }); if (!got) { taking.delete(file); continue; }
     let out;
     try {
-      const st = fs.statSync(file);
+      const { st, text } = got; if (!st.isFile()) throw new Error('A proposal is one file with JSON in it; this is a folder.');
       if (st.size > 64_000) throw new Error('The proposal is over 64 kB.');
-      const input = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const input = JSON.parse(text);
       const key = String(input?.ticket ?? '');
       if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
       const { ticket, ...bug } = input;
       out = (await propose(key, bug, { madeAt: st.mtime.toISOString() })) ?? { ok: false, error: 'Not proposed' }; out = { ...out, message: proposalAnswer(key, out) };
     } catch (err) { out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; }
-    try { fs.writeFileSync(path.join(dir, n.replace(/\.json$/, '.result.json')), String(mask(JSON.stringify({ at: new Date().toISOString(), ...out }, null, 2)))); putAway(dir, n, mask); } catch { /* next tick */ }
+    answerTo(dir, n, out, mask, more.refused);
     taking.delete(file);
   }
   return names.length;
@@ -373,7 +386,7 @@ const writeIfChanged = (file, text) => { try { if (fs.readFileSync(file, 'utf8')
 // Claude Code was not told runs may work in: a queued ticket that needs one waits, and its error says so. estimatedCostUsd: the ticket's latest run in all, over the times it was continued.
 function sessionsBody(projects, { lastEvent = 0, at = new Date().toISOString() } = {}) {
   return { note: 'Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.', writtenAt: at, lastEvent, projects: projects.map(({ name, permissions, status, sessions = [], rules = null }) => ({
-    project: name, autoPickup: !!status.on, withoutApproval: permissions ?? null, checkedJiraAt: status.lastPoll ?? null, jiraError: status.lastError ?? null, jiraErrorKind: status.lastError ? status.lastErrorKind ?? null : null, foldersNeedOk: status.trust?.dirs ?? [], ...(rules ? { rules } : {}),
+    project: name, autoPickup: !!status.on, withoutApproval: permissions ?? null, checkedJiraAt: status.lastPoll ?? null, jiraError: status.lastError ?? null, jiraErrorKind: status.lastError ? status.lastErrorKind ?? null : null, ...(status.more ? { moreThanListed: status.more } : {}), ...(status.doubtful ? { waitsForOwner: status.doubtful } : {}), foldersNeedOk: status.trust?.dirs ?? [], ...(rules ? { rules } : {}),
     tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null, waitsBecause: t.waits ?? [], ...(t.deferred ? { waits: { until: t.deferred.until, reason: t.deferred.reason } } : {}), ...(t.state === 'awaiting-approval' && t.draft?.gate?.blocked ? { stoppedByCheck: `${t.draft.gate.blocked.what}: ${t.draft.gate.blocked.why}` } : {}),
       session: s ? { state: s.unsaved ? 'ended' : s.state, needs: s.unsaved ? null : s.waiting ?? null, startedAt: s.startedAt, estimatedCostUsd: s.total ?? null } : null }; }),
   })) };
@@ -411,18 +424,18 @@ function addEvent(dir, { kind, ticket = null, project = null, title = '', text =
 }
 // A run the coordinator asks for: {"ticket":"SHOP-101","action":"run"} (or "rerun" for a ticket already tested).
 // run(key, action) answers { ok, ... }; the answer is written next to the request, with a line in plain words.
-async function takeRunRequests(dir, run, max = 20, mask = (x) => x) {
+async function takeRunRequests(dir, run, max = 20, mask = (x) => x, more = {}) {
   let names = []; try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json')).slice(0, max); } catch { return 0; }
   for (const n of names) {
-    const file = path.join(dir, n); let out;
+    const got = claim(dir, n, { ...more, mask }); if (!got) continue; let out;
     try {
-      const stat = fs.statSync(file); if (!stat.isFile()) throw new Error('A request is one file with JSON in it; this is a folder.'); if (stat.size > 8000) throw new Error('The request is over 8 kB.');
-      let input; try { input = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { throw new Error('The request is not valid JSON. It should read {"ticket":"SHOP-101","action":"run"}.'); } const key = String(input?.ticket ?? ''); const action = input?.action ?? 'run';
+      const stat = got.st; if (!stat.isFile()) throw new Error('A request is one file with JSON in it; this is a folder.'); if (stat.size > 8000) throw new Error('The request is over 8 kB.');
+      let input; try { input = JSON.parse(got.text); } catch { throw new Error('The request is not valid JSON. It should read {"ticket":"SHOP-101","action":"run"}.'); } const key = String(input?.ticket ?? ''); const action = input?.action ?? 'run';
       if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
       if (action !== 'run' && action !== 'rerun') throw new Error('"action" must be "run" or "rerun".');
       out = (await run(key, { action, discardDraft: input?.discardDraft === true })) ?? { ok: false, error: 'Not started' };
     } catch (err) { out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; }
-    try { fs.writeFileSync(path.join(dir, n.replace(/\.json$/, '.result.json')), String(mask(JSON.stringify({ at: new Date().toISOString(), ...out, message: out.ok ? out.message ?? 'Done.' : `Not started: ${out.error}` }, null, 2)))); putAway(dir, n, mask); } catch { /* next tick */ }
+    answerTo(dir, n, { ...out, message: out.ok ? out.message ?? 'Done.' : `Not started: ${out.error}` }, mask, more.refused);
   }
   return names.length;
 }

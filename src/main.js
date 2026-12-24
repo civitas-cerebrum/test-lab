@@ -9,6 +9,7 @@ const path = require('node:path');
 const { pkgDir } = require('./pkgdir');
 const { launcher } = require('./winbin');
 const { Readable } = require('node:stream');
+const { recordRoots } = require('./checkout');
 const { buildModel, ticketDetail, publicModel, loadSettings } = require('./indexer');
 const settings = require('./settings');
 const { createJira } = require('./jira');
@@ -265,7 +266,10 @@ function productHealth() {
   }
   return watching;
 }
+// what the coordinator asks for is taken within seconds, not at the next slow tick, whoever started it: one timer
+let boxes = null; const watchBoxes = () => { boxes ??= setInterval(() => { takeProposals(); takeRunRequests(); }, 3000); };
 async function watchHealth() {
+  watchBoxes();
   let list = null;
   try { list = await loop.listSessions(findBin('claude', process.env.TEST_LAB_CLAUDE_BIN)); if (list) running = new Map(list.map((x) => [x.id, x])); } catch { /* keep the last answer */ }
   writeHolds(); writeSessions();
@@ -411,9 +415,7 @@ async function ensureCoordinator(list, force = false, check = true) {
   ensureKey = null;
   // (one that became a copy each time is not lost: it is continued again later, never replaced by a new one)
   if (!r.ok) { ensureFailedAt = d.action === 'continue' && !r.copy ? 0 : Date.now(); if (d.action === 'continue' && !r.trust && !r.copy) continueFailed = c.job; ensureWhy = `could not ${d.action}: ${r.error}`; } else ensureFailedAt = 0;
-  setTimeout(() => { refresh(true); watchHealth();
-  // what the coordinator asks for is taken within seconds, not at the next slow tick
-  setInterval(() => { takeProposals(); takeRunRequests(); }, 3000); win?.webContents.send('loop-health'); }, 1500);
+  setTimeout(() => { refresh(true); watchHealth(); win?.webContents.send('loop-health'); }, 1500);
 }
 // "try again", and the moment a folder is trusted: act now, not at the next check
 async function ensureNow({ check = true } = {}) {
@@ -535,8 +537,13 @@ const runFor = (key, input) => (product?.pipeline ? coord.runRequest({ pipeline:
 let takingRuns = false;
 // what the coordinator wrote is kept with every project's secrets masked
 const maskOwn = (x) => { try { return product?.pipeline?.maskAny(x) ?? x; } catch { return x; } };
-async function takeRunRequests() { const d = coordDir(); if (!d || takingRuns) return; takingRuns = true; try { await coord.takeRunRequests(path.join(d, 'run-requests'), runFor, 20, maskOwn); } catch { /* next tick */ } finally { takingRuns = false; } }
-function takeProposals() { const d = coordDir(); if (d) { coord.takeProposals(path.join(d, 'proposals'), proposeFor, 20, maskOwn).catch(() => { /* next tick */ }); } }
+// which requests were handled, in Test Lab's own data: one that cannot be moved out of the way is not done again after a restart
+let handledFile = null; const HANDLED_MAX = 500;
+const requestsOnce = () => { handledFile ??= require('./product/safe-file').createSafeFile({ file: path.join(app.getPath('userData'), 'requests-handled.json'), what: 'the record of handled requests' });
+  const list = () => { const l = handledFile.read()?.handled; return Array.isArray(l) ? l : []; };
+  return { handled: { has: (id) => list().includes(id), add: (id) => handledFile.write({ handled: [...list(), id].slice(-HANDLED_MAX) }) }, refused: (name, why) => notifier?.event({ kind: 'coordinator', always: true, id: `request:${name}:${why}`, target: { screen: 'console' }, title: 'A request of the coordinator was not carried out as asked', body: maskOwn(why) }) }; };
+async function takeRunRequests() { const d = coordDir(); if (!d || takingRuns) return; takingRuns = true; try { await coord.takeRunRequests(path.join(d, 'run-requests'), runFor, 20, maskOwn, requestsOnce()); } catch { /* next tick */ } finally { takingRuns = false; } }
+function takeProposals() { const d = coordDir(); if (d) { coord.takeProposals(path.join(d, 'proposals'), proposeFor, 20, maskOwn, requestsOnce()).catch(() => { /* next tick */ }); } }
 
 // Only files under the roots the model reads are ever served or opened, and never a secrets file.
 function allowed(p) {
@@ -617,7 +624,7 @@ function watch() {
   watchers = [];
   const ws = model?.workspace;
   if (!ws) return;
-  for (const dir of [path.join(ws, '.achilles', 'pipeline'), path.join(ws, '.achilles', 'pipeline', 'tickets'), path.join(ws, '.achilles', 'runs')]) {
+  for (const dir of recordRoots(ws).flatMap((r) => [['pipeline'], ['pipeline', 'tickets'], ['runs']].map((p) => path.join(r, '.achilles', ...p)))) {
     try { const w = fs.watch(dir, soon); w.on('error', () => {}); watchers.push(w); } catch { /* the poll below still covers it */ }
   }
 }
@@ -890,13 +897,14 @@ function unsavedInWindow() {
   return Promise.race([win.webContents.executeJavaScript('typeof unsavedAtQuit === "function" ? unsavedAtQuit() : []', true).catch(() => []), new Promise((r) => setTimeout(() => r([]), 1500))]).then((l) => (Array.isArray(l) ? l.map(String) : []));
 }
 function mayQuit(unsaved = []) {
-  const runs = product?.inFlight?.() ?? []; if (!runs.length && !unsaved.length) return true;
+  const runs = product?.inFlight?.() ?? []; const posts = product?.sending?.() ?? []; if (!runs.length && !unsaved.length && !posts.length) return true;
   const keys = runs.map((r) => r.key).join(', '); const many = runs.length > 1; const waits = runs.filter((r) => r.waiting).map((r) => r.key);
   const about = `${many ? 'Their sessions keep' : 'Its session keeps'} running in Claude Code and ${many ? 'go' : 'goes'} on testing while Test Lab is closed. Nothing is posted meanwhile: ${many ? 'the results are' : 'the result is'} read, and limits are watched again, when you open Test Lab.${waits.length ? ` ${waits.join(', ')} ${waits.length > 1 ? 'need' : 'needs'} your answer and will wait for it.` : ''} To stop ${many ? 'a run' : 'the run'}, press Stop on its ticket first.`;
   const lost = unsaved.length ? `Not saved in Settings, and dropped by quitting:\n${unsaved.join('\n')}` : '';
-  const message = !runs.length ? 'Quit without saving?' : `${keys} ${many ? 'are' : 'is'} being tested${unsaved.length ? ', and Settings holds something not saved' : ''}. Quit Test Lab?`;
-  const detail = [lost, runs.length ? about : ''].filter(Boolean).join('\n\n');
-  const quit = !runs.length ? 'Quit, drop it' : unsaved.length ? 'Quit: drop it, sessions keep running' : 'Quit, sessions keep running';
+  const cut = posts.length ? `${posts.join(', ')}: what has gone out stays in Jira. The rest is not sent; it waits for you when you open Test Lab.` : '';
+  const message = posts.length ? `${posts.join(', ')} ${posts.length > 1 ? 'are' : 'is'} being posted${runs.length ? `, and ${keys} ${many ? 'are' : 'is'} being tested` : ''}${unsaved.length ? ', and Settings holds something not saved' : ''}. Quit Test Lab?` : !runs.length ? 'Quit without saving?' : `${keys} ${many ? 'are' : 'is'} being tested${unsaved.length ? ', and Settings holds something not saved' : ''}. Quit Test Lab?`;
+  const detail = [cut, lost, runs.length ? about : ''].filter(Boolean).join('\n\n');
+  const quit = posts.length && !unsaved.length && !runs.length ? 'Quit, leave the rest' : !runs.length ? 'Quit, drop it' : unsaved.length ? 'Quit: drop it, sessions keep running' : 'Quit, sessions keep running';
   if (HARNESS) return global.testLabAskQuit ? !!global.testLabAskQuit({ message, detail, buttons: [unsaved.length ? 'Keep editing' : 'Stay', quit] }) : true;
   return dialog.showMessageBoxSync({ type: 'question', message, detail, buttons: [unsaved.length ? 'Keep editing' : 'Stay', quit], defaultId: 0, cancelId: 0 }) === 1;
 }

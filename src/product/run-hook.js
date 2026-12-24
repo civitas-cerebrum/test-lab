@@ -4,9 +4,10 @@
 // Claude Code starts it with Node for every tool call. The product loads the same file for `publishes` and NEVER, so
 // the rule a run is held to is written once.
 //   node run-hook.js pre <session folder>   PreToolUse: refuses publishing and a change to Test Lab's own files; asks before
-//                                           a read outside the run's folders
+//                                           a read outside the run's folders that is not of its own making
 //   node run-hook.js env <session folder>   SessionStart: hands the run's secrets to the session's shell, then removes them
-// The session folder holds hook.json ({ roots: [folders a run reads without a question], protect: [see `own`] }) and, for a moment at each
+// The session folder holds hook.json ({ roots: [folders a run reads without a question], protect: [see `own`], made: [see `its`],
+// not for a supervised run }) and, for a moment at each
 // start, secrets.json ({ NAME: value }), which only this script reads.
 'use strict';
 const fs = require('node:fs');
@@ -94,9 +95,9 @@ function publishes(command) {
 
 // A path's real form when only part of it exists (its nearest existing folder, real, and the rest as written), so a
 // symlink inside a root that leads out of it counts as outside, and macOS /var is /private/var on both sides.
-function realish(p, cwd = process.cwd()) {
+function realish(p, cwd = process.cwd(), real = fs.realpathSync) {
   let at = path.resolve(cwd, String(p)); const rest = [];
-  for (;;) { try { return path.join(fs.realpathSync(at), ...rest); } catch { const up = path.dirname(at); if (up === at) return path.resolve(cwd, String(p)); rest.unshift(path.basename(at)); at = up; } }
+  for (;;) { try { return path.join(real(at), ...rest); } catch { const up = path.dirname(at); if (up === at) return path.resolve(cwd, String(p)); rest.unshift(path.basename(at)); at = up; } }
 }
 // Windows compares folders without regard to case
 const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
@@ -105,30 +106,80 @@ function outside(file, roots, cwd) {
   return !roots.some((r) => { const root = fold(realish(r, cwd)); return f === root || f.startsWith(root + path.sep); });
 }
 
+// What an unattended run reads outside its folders without a question, because it is its own or a program's public files.
+// Asking would stop it until somebody looks, for a screenshot its own test has just made. made, as Test Lab wrote it when
+// the session started (never taken from the session's environment, which the project can set):
+//   since, temp   the system's temp folders, and when the session began: what was made or written there since, by this user
+//   session       where Claude Code keeps the sessions of this folder: only the folder of this one (its saved tool output)
+//   libraries     node_modules folders above the project and around Achilles: installed packages; and the copy of Achilles
+//                 that Claude Code keeps when the person installed it too (its experts find that one when they search)
+//   browsers      Playwright's browsers; not what else is kept beside them (a browser profile has sign-ins in it)
+// Every path is judged where it really is, so a link that leads out of these is a question like before.
+const BROWSER = /^(chromium|firefox|webkit|ffmpeg|winldd|android)[a-z0-9_.]*-\d+$/i; // (chromium_headless_shell-1260, webkit_mac14_special-2370)
+const SESSION = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+function its(file, made, { cwd, tool = 'Read', sessionId = null, protect = null, uid = process.getuid?.() ?? null } = {}) {
+  if (!made || own(file, protect, cwd)) return false;
+  const real = (p) => realish(p, cwd, fs.realpathSync.native); const f = real(file); // (native: Windows' short names, TEMP is often one, as long ones)
+  const under = (root) => { const r = real(root); const at = r.endsWith(path.sep) ? r : r + path.sep; return fold(f).startsWith(fold(at)) ? f.slice(at.length).split(path.sep) : null; };
+  const id = SESSION.test(String(sessionId ?? '')) ? fold(sessionId) : null;
+  if (made.session && id && fold(under(made.session)?.[0] ?? '') === id) return true;
+  if ((made.libraries ?? []).some((d) => path.basename(real(d)) === path.basename(d) && (under(d) || fold(real(d)) === fold(f)))) return true;
+  if (made.browsers && (BROWSER.test(under(made.browsers)?.[0] ?? '') || (tool === 'Glob' && fold(real(made.browsers)) === fold(f)))) return true;
+  if (process.platform === 'win32' && /^[\\/]tmp([\\/]|$)/.test(String(file)) && !fs.existsSync(f)) return true; // (Git Bash's /tmp is another folder than the one a file tool finds under that name: not there, so Claude Code says so)
+  return Number.isFinite(made.since) && (made.temp ?? []).some((dir) => {
+    const parts = under(dir); if (!parts) return false;
+    const mine = (st) => uid == null || st.uid === uid; // (Windows names no owner here; its temp folder is the user's own)
+    // Claude Code's own temp folder holds every session's output: this session's only
+    if (/^claude(-\d+)?$/i.test(parts[0]) && (!id || fold(parts[2] ?? '') !== id)) return false;
+    let at = real(dir); let since = false; let st = null;
+    for (const name of parts) {
+      at = path.join(at, name);
+      try { st = fs.lstatSync(at); } catch (err) { return err.code === 'ENOENT'; } // nothing there: nothing to read, and Claude Code says so
+      if (st.isSymbolicLink()) return false; // (it leads nowhere now)
+      if ((st.birthtimeMs >= made.since || (st.isFile() && st.mtimeMs >= made.since)) && mine(st)) since = true; // (written anew over an earlier run's file of that name: it keeps the date it was first made)
+    }
+    return since && mine(st) && !(st.isFile() && st.nlink > 1 && st.birthtimeMs < made.since); // (a second name of an older file is a link too)
+  });
+}
+
+// Git Bash on Windows writes C:\work as /c/work; a path a run took from a command may look like that.
+const native = (p, platform = process.platform) => (platform === 'win32' && typeof p === 'string' ? p.replace(/^[\\/]([A-Za-z])(?=[\\/]|$)/, (_m, d) => `${d.toUpperCase()}:`).replace(/^[A-Z]:$/, '$&\\') : p);
+// The places a Read, Glob or Grep looks in. A Glob can name its folder in the pattern itself.
+function placesOf(tool, t) {
+  const at = native(String(t.file_path ?? t.path ?? '')) || null; const home = (p) => (p && /^~(?=[\\/]|$)/.test(p) ? path.join(require('node:os').homedir(), p.slice(1)) : p); // (Claude Code reads ~ as the home folder)
+  if (tool !== 'Glob') return [home(at)].filter(Boolean);
+  // the pattern up to its first wildcard, and as far up as it goes after that
+  const parts = home(native(String(t.pattern ?? ''))).split(process.platform === 'win32' ? /[\\/]/ : '/'); const wild = parts.findIndex((x) => /[*?[{]/.test(x)); const cut = wild < 0 ? parts.length : wild;
+  const fixed = parts.slice(0, cut).join('/') + (cut === 1 && parts.length > 1 ? '/' : ''); const from = path.isAbsolute(fixed) ? fixed : path.join(home(at) ?? '.', cut === 1 && !parts[0] ? '' : fixed);
+  return [home(at), path.join(from, ...parts.slice(cut).filter((x) => x === '..'))].filter(Boolean);
+}
+
 // protect: Test Lab's own files (its projects with their permissions, its vault, the tickets' records, the first verdicts,
 // this guard and the sessions' settings). No session edits them; the permissions are sealed in the vault as well, for a
 // write that goes another way (a command). An entry is a file, { tree: folder } for all that is in it, or
-// { under: folder, name } for that file (or folder, with all that is in it) of each project's folder in it.
+// { under: folder, name } for that file (or folder, with all that is in it) of each project's folder in it. A file's
+// copies beside it ("….bak", "….broken-…", the one being written) are as much Test Lab's own.
 const PROTECTED = 'That file is Test Lab\'s own. What Test Lab may do on its own is set by the owner in Settings → Permissions.';
 function own(file, protect, cwd) {
   const low = (p) => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p); // both compare names without regard to case
   const f = low(realish(file, cwd));
+  const is = (a, b) => a === b || a.startsWith(`${b}.`);
   return (protect ?? []).some((x) => {
-    if (typeof x === 'string') return low(realish(x, cwd)) === f;
+    if (typeof x === 'string') return is(f, low(realish(x, cwd)));
     const at = low(realish(x.tree ?? x.under, cwd)); if (!f.startsWith(at + path.sep)) return x.tree != null && f === at;
-    return x.tree != null || f.slice(at.length + 1).split(path.sep)[1] === low(x.name);
+    return x.tree != null || is(f.slice(at.length + 1).split(path.sep)[1] ?? '', low(x.name));
   });
 }
 
 // What the hook answers for one tool call: {} lets Claude Code decide as it would; a decision overrides it.
-function decide(input, { roots = null, protect = null } = {}) {
+function decide(input, { roots = null, protect = null, made = null } = {}) {
   const tool = input?.tool_name; const t = input?.tool_input ?? {};
   const say = (permissionDecision, permissionDecisionReason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
   if (tool === 'Bash' && publishes(t.command)) return say('deny', PUBLISH_REFUSED);
-  if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool ?? '')) { const where = t.file_path ?? t.notebook_path ?? null; if (where && own(where, protect, input?.cwd || process.cwd())) return say('deny', PROTECTED); }
+  if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool ?? '')) { const where = native(t.file_path ?? t.notebook_path ?? null); if (where && own(where, protect, native(input?.cwd) || process.cwd())) return say('deny', PROTECTED); }
   if (roots && /^(Read|Glob|Grep)$/.test(tool ?? '')) {
-    const where = t.file_path ?? t.path ?? null;
-    if (where && outside(where, roots, input?.cwd || process.cwd())) return say('ask', 'Outside the ticket\'s folders');
+    const cwd = native(input?.cwd) || process.cwd();
+    if (placesOf(tool, t).some((where) => outside(where, roots, cwd) && !its(where, made, { cwd, tool, sessionId: input?.session_id, protect }))) return say('ask', 'Outside the ticket\'s folders');
   }
   return {};
 }
@@ -161,10 +212,10 @@ if (require.main === module) {
     let held = {}; try { held = JSON.parse(fs.readFileSync(path.join(String(dir ?? ''), 'hook.json'), 'utf8')) ?? {}; } catch { held = {}; }
     // a call the guard cannot read is not let through unseen: Bash is refused, anything else is left to Claude Code
     if (!input) { process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'Test Lab could not read this tool call' } })); process.exit(0); }
-    process.stdout.write(JSON.stringify(decide(input, { roots: held.roots ?? null, protect: held.protect ?? null })));
+    process.stdout.write(JSON.stringify(decide(input, { roots: held.roots ?? null, protect: held.protect ?? null, made: held.made ?? null })));
     process.exit(0);
   }
   process.exit(2);
 }
 
-module.exports = { NEVER, PUBLISH_REFUSED, publishes, decide, own, outside, realish, exportLine, handEnv };
+module.exports = { NEVER, PUBLISH_REFUSED, publishes, decide, own, its, native, outside, realish, exportLine, handEnv };

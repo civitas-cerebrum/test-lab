@@ -57,7 +57,7 @@ function renderStatus() {
   if (!p || !st) { const html = [co, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); sw.hidden = true; fitStatus(el, html, html.replace(/>[^<]*<\/button>/, '>Coordinator needs your OK…</button>')); renderSwitcher(); return; }
   sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on); sw.title = `Auto pick-up: ${autoLine(st)}${st.on && !st.auto ? ` Results: ${postsWord(p)}.` : ''}`;
   const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
-  const need = n('needs-you'); const held = st.tickets.filter((t) => gateWaits(t)).length; const failed = st.tickets.filter(postFailed).length; const ready = st.tickets.filter((t) => groupOf(t) === 'awaiting-approval').length; const running = n('running', 'posting'); const paused = n('paused');
+  const need = st.tickets.filter(needsMe).length + projectAsks().filter((x) => x.count).length; const held = st.tickets.filter((t) => gateWaits(t)).length; const failed = st.tickets.filter(postFailed).length; const ready = st.tickets.filter((t) => groupOf(t) === 'awaiting-approval').length; const running = st.tickets.filter((t) => ['running', 'posting'].includes(t.state) && !needsMe(t)).length; const paused = n('paused');
   // level 0: in full · 1: short words · 2: without the Jira check · 3: without "Auto pick-up on" (the switch
   // beside the line shows it) · 4: what needs you and the coordinator's problem, then "…" · 5: without the "…" ·
   // 6: the problem as one word (its tooltip says what it is) · 7: without it, when the pill beside the line says it
@@ -118,8 +118,14 @@ function renderSwitcher() {
 // "needs you" in the status line: the first ticket that needs you, with its question in view and under the keyboard,
 // from wherever the person is (Loop, Sessions, another tab of the ticket, the setup)
 async function openNeeds(what = null) {
-  const all = studio.status?.tickets ?? []; const t = (what === 'failed' ? null : all.find((x) => x.state === 'needs-you')) ?? all.find(postFailed); if (!t) return;
-  studio.pane = 'overview'; if (state.viewer) { state.viewer = null; showViewer(); }
+  const all = studio.status?.tickets ?? []; const st = studio.status; if (state.viewer) { state.viewer = null; showViewer(); }
+  if (what === 'damage' || (!what && (st?.doubtful || st?.unreadable))) { studio.open = true; studio.view = 'tickets'; studio.foreign = null; renderStudio(); renderSwitcher(); const b = document.querySelector('#damage-ask'); b?.scrollIntoView({ block: 'nearest' }); b?.querySelector('button')?.focus({ preventScroll: true }); return; }
+  const t = (what === 'failed' || what === 'rules' ? null : all.find((x) => x.state === 'needs-you') ?? all.find(needsMe));
+  if (!t && what !== 'failed' && st?.notConfirmed) { await openSettings(); document.querySelector('#sheet-custom')?.scrollIntoView({ block: 'start' }); return; }
+  return openTicketAsk(t ?? all.find(postFailed));
+}
+async function openTicketAsk(t) {
+  if (!t) return; studio.pane = 'overview';
   await openProjectTicket(studio.pid, t.key); const pin = document.querySelector('#studio #pin'); pin?.scrollIntoView({ block: 'nearest' }); pin?.focus({ preventScroll: true });
 }
 setInterval(() => { if (typeof studio !== 'undefined' && studio.status) renderStatus(); }, 30_000);

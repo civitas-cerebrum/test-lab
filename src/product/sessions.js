@@ -48,6 +48,18 @@ const permissionModeOf = (autonomy) => (autonomy === 'supervised' ? 'manual' : a
 const q = (p) => `"${String(p).replace(/\\/g, '/').replace(/(["$`])/g, '\\$1')}"`;
 const hookCommand = (node, script, mode, dir) => `${q(node)} ${q(script)} ${mode} ${q(dir)}`;
 
+// What the guard lets an unattended run read outside its folders (run-hook.js, its): where it may be, for this computer.
+// (/tmp is where Achilles and most tools put things on macOS and Linux, whatever TMPDIR says.) A temp folder that has the
+// home folder in it is none.
+function madeBy({ cwd, roots, home, env = process.env, platform = process.platform, tmp = os.tmpdir(), user = os.homedir(), P = path }) {
+  const holdsHome = (d) => { const r = P.relative(d, user); return r === '' || (!r.startsWith('..') && !P.isAbsolute(r)); };
+  const temp = [...new Set([tmp, ...(platform === 'win32' ? [] : ['/tmp'])])].filter((d) => P.isAbsolute(d) && !holdsHome(d));
+  const above = (d) => { const out = []; for (let at = P.resolve(d); ; at = P.dirname(at)) { out.push(P.basename(at) === 'node_modules' ? at : P.join(at, 'node_modules')); if (P.dirname(at) === at) return out; } };
+  const cache = platform === 'win32' ? env.LOCALAPPDATA || P.join(home, 'AppData', 'Local') : platform === 'darwin' ? P.join(home, 'Library', 'Caches') : env.XDG_CACHE_HOME || P.join(home, '.cache');
+  const set = env.PLAYWRIGHT_BROWSERS_PATH;
+  return { temp, ...(cwd ? { session: projectDir(cwd, home) } : {}), libraries: [...new Set(roots.filter(Boolean).flatMap(above)), ...['marketplaces', 'cache'].map((d) => P.join(home, '.claude', 'plugins', d, 'achilles'))], browsers: set && P.isAbsolute(set) ? set : P.join(cache, 'ms-playwright') };
+}
+
 // The run's settings file (--settings). It holds no secret and no value of the project: rules and the hook only.
 //   deny   publishing, in every mode (deny rules hold whatever the permission mode)
 //   allow  the run's own folder (the verdict and its evidence), the tools every run starts with; "without asking"
@@ -272,7 +284,9 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
   }
   // the folders a run reads without a question; the guard reads this file at every call, so it can be widened later
   // protect: Test Lab's own files, which no session edits (run-hook.js, own)
-  const setRoots = (dir, roots, protect = []) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'hook.json'), JSON.stringify({ roots: [...new Set(roots.filter(Boolean))], protect: [...protect, { tree: path.join(dataDir, 'guard') }] }, null, 1)); };
+  // made: what else it reads without a question, unless it is supervised (run-hook.js, its); decided at a start, kept after it
+  const heldOf = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'hook.json'), 'utf8')) ?? {}; } catch { return {}; } };
+  const setRoots = (dir, roots, protect = [], made = heldOf(dir).made) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'hook.json'), JSON.stringify({ roots: [...new Set(roots.filter(Boolean))], protect: [...protect, { tree: path.join(dataDir, 'guard') }], ...(made ? { made } : {}) }, null, 1)); };
   // where Claude Code keeps a session's own files (large tool results it spills to disk and reads back)
   const ownFiles = ({ cwd, sessionId }) => path.join(projectDir(cwd, home()), sessionId);
   // Written once per session and kept at the same path: a continued session reads the path it was started with.
@@ -284,10 +298,11 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
     fs.writeFileSync(settingsFile, JSON.stringify(settingsFor({ node: n, script, dir, autonomy, team: team ? { script: putTeamGuard(), allow: (team.allow ?? []).map((r) => r.rule) } : null }), null, 1));
     return settingsFile;
   }
-  function prepare({ dir, roots, protect = [], autonomy, team = null }) {
+  // a session that is continued keeps the moment it began: what it made before that is still its own
+  function prepare({ dir, cwd = null, roots, protect = [], autonomy, team = null }) {
     const n = node(); if (!n) return { ok: false, error: 'Node.js was not found on this computer. A run needs it (for the project\'s tests and for Test Lab\'s own guard): install Node.js, then run again.' };
     fs.mkdirSync(dir, { recursive: true });
-    setRoots(dir, roots, protect);
+    setRoots(dir, roots, protect, autonomy === 'supervised' ? null : { since: heldOf(dir).made?.since ?? Date.now(), ...madeBy({ cwd, roots, home: home() }) });
     const settingsFile = setTeam({ dir, autonomy, team });
     return { ok: true, settingsFile };
   }
@@ -402,4 +417,4 @@ function streamMask(mask, tailOf, out, holdMs = HOLD_MS, longMs = HOLD_LONG_MS) 
   };
 }
 
-module.exports = { exec, streamMask, createSessionDriver, testerArgs, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally };
+module.exports = { exec, streamMask, createSessionDriver, testerArgs, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally, madeBy };

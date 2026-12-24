@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { createSafeFile, plain } = require('./safe-file');
 const { cleanCustom, customProblems } = require('./custom');
 
 const str = (v, max = 300) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
@@ -192,8 +193,9 @@ function filled(p, i, permissions, open = null) {
 // what the person saved in Settings is kept there as it was. Rules that are not the same any more, in any direction (one
 // taken away loosens too), are "open": nothing starts and nothing is posted by them until the person has looked.
 function createProjects({ file, seal = null, rulesSeal = null }) {
-  const raw = () => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return { active: j.active ?? null, projects: (Array.isArray(j.projects) ? j.projects : []).filter((p) => p && typeof p === 'object') }; } catch { return { active: null, projects: [] }; } };
-  const write = (all) => { for (const p of all.projects) { delete p.defaulted; delete p.customOpen; } fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(all, null, 2)); fs.renameSync(tmp, file); };
+  const store = createSafeFile({ file, what: 'the list of projects', ok: (j) => plain(j) && Array.isArray(j.projects), space: 2 });
+  const raw = () => { const j = store.read(); return { active: j?.active ?? null, projects: (j?.projects ?? []).filter((p) => p && typeof p === 'object') }; };
+  const write = (all) => { for (const p of all.projects) { delete p.defaulted; delete p.customOpen; } store.write(all); };
   const sealed = new Map(); // id -> permissions, read from the seal once
   const sealOf = (id) => {
     if (!sealed.has(id)) { let x = null; try { x = JSON.parse(seal.get(id)); } catch { x = null; } sealed.set(id, x?.project === id ? cleanPermissions(x) : null); } // another project's seal counts for nothing
@@ -240,10 +242,10 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
       p.workflow = { ...workflow, permissions: perms }; changed = true; if (posting === 'auto') askAgain.push({ id: idOf(p, i), name: p.name ?? 'A project' });
       try { setSeal(idOf(p, i), perms); } catch { /* no keychain now: the file alone holds them off */ }
     }
-    if (changed) write(all);
+    if (changed) try { write(all); } catch (err) { console.error('projects', err.message); }
   }());
   return {
-    askAgain,
+    askAgain, heard: store.heard,
     all: () => read(),
     get: (id) => read().projects.find((p) => p.id === id) ?? null,
     active() { const a = read(); return a.projects.find((p) => p.id === a.active) ?? a.projects[0] ?? null; },
@@ -262,7 +264,8 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
       if (rules && !old?.customOpen) { try { sealRules(p.id, p.custom); } catch (err) { return { ok: false, problems: [`The team's rules could not be kept safely, so nothing was saved: ${err.message}`] }; } }
       if (old) all.projects[all.projects.indexOf(old)] = p; else all.projects.push(p);
       all.active = p.id; write(all); const open = openOf(p, p.id); if (open) p.customOpen = open;
-      return { ok: true, project: p };
+      const same = all.projects.filter((q) => q.id !== p.id && q.jira?.projectKey === p.jira.projectKey && String(q.jira?.site).toLowerCase() === p.jira.site.toLowerCase());
+      return { ok: true, project: p, ...(same.length ? { warnings: [`${same.map((q) => `"${q.name}"`).join(' and ')} here ${same.length === 1 ? 'uses' : 'use'} the Jira project ${p.jira.projectKey} too. A ticket that both filters find is tested and posted by one project only; the other waits and says so. Give each its own filter to avoid that.`] } : {}) };
     },
     // one switch, set by the person: nothing else of the project is read or checked again. Turning one off always works,
     // even when the seal cannot be written (the file alone holds it off).

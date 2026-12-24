@@ -154,7 +154,7 @@ function discoverRepo(typed, home) {
     ok: true, dir, name: pkg?.name ?? path.basename(dir), isGit: git(dir, ['rev-parse', '--is-inside-work-tree']) === 'true', branch: git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']), remote,
     frameworks, playwrightConfig: pwConfig, testDirs, ci, scripts: Object.keys(pkg?.scripts ?? {}).filter((s) => /test|e2e|spec|lint/.test(s)).slice(0, 12),
     envEnvironments, seedScripts, envFiles, envNames: [...envNames].slice(0, 80), accountVars, urls: [...urls].slice(0, 8), urlFiles: Object.fromEntries([...from].slice(0, 8)),
-    achilles: { runs: exists(path.join(dir, '.achilles', 'runs')), journeyMap: exists(path.join(dir, 'tests', 'e2e', 'docs', 'journey-map.md')) },
+    achilles: { runs: require('../checkout').recordRoots(dir).some((d) => exists(path.join(d, '.achilles', 'runs'))), journeyMap: exists(path.join(dir, 'tests', 'e2e', 'docs', 'journey-map.md')) },
     hasPackage: !!pkg,
   };
 }
