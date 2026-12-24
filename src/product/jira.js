@@ -163,7 +163,7 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       const at = `/rest/api/3/issue/${encodeURIComponent(key)}`; const f = sure(await call('GET', `${at}?${q({ fields: 'status' })}`), (r) => r?.fields?.status?.name).fields.status;
       const page = async (startAt) => sure(await call('GET', `${at}/changelog?${q({ startAt, maxResults: 100 })}`), (r) => Array.isArray(r?.values));
       let r = await page(0); let had = r.values; for (let n = 0; n < 3 && r.total > (r.startAt ?? 0) + r.values.length && r.values.length; n += 1) { r = await page(Math.max((r.startAt ?? 0) + r.values.length, r.total - 100)); had = [...had, ...r.values]; }
-      const all = had.flatMap((h) => (h.items ?? []).filter((x) => (x.fieldId ?? x.field) === 'status').map((x) => ({ at: Date.parse(h.created), n: Number(h.id) || 0, to: x.toString, toId: x.to ?? null, app: h.author?.accountType === 'app' })));
+      const all = had.flatMap((h) => (h.items ?? []).filter((x) => (x.fieldId ?? x.field) === 'status').map((x) => ({ at: Date.parse(h.created), n: Number(h.id) || 0, to: x.toString, toId: x.to ?? null, app: h.author?.accountType === 'app', who: h.author?.accountId ?? null })));
       return { status: f.name, statusId: f.id ?? null, changes: all.sort((x, y) => x.at - y.at || x.n - y.n) };
     },
     transition: (key, id) => call('POST', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`, { transition: { id } }),
