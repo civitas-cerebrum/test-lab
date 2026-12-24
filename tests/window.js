@@ -188,7 +188,7 @@ function electronBin() {
       fs.rmSync(path.join(repo, '.achilles', 'pipeline'), { recursive: true, force: true });
       extra[step] = coEnv(step, { TEST_LAB_TUI_COORD: '1', TEST_LAB_SESSIONS_CASE: step === 'sessions' ? 'all' : step === 'sessions-panel' ? 'panel' : step === 'pictures' ? 'pictures' : 'quit', TEST_LAB_SESSIONS_HOME: coHome(step), TEST_LAB_USERDATA: to, TEST_LAB_PANEL_DEFAULT: '1', TEST_LAB_NEED_DELAY_MS: '1500', TEST_LAB_TUI_KEYS: path.join(T, `tui-keys-${step}.log`) });
     }
-    if (step === 'coordinator-project') fs.rmSync(path.join(repo, '.achilles', 'pipeline'), { recursive: true, force: true });
+    if (['coordinator-project', 'daily'].includes(step)) fs.rmSync(path.join(repo, '.achilles', 'pipeline'), { recursive: true, force: true });
     if (step === 'coordinator-project') { const to = path.join(T, 'userdata-project'); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
       // the owner's case: the project watches Jira, so the project's status is what the header would show
       if (!fs.existsSync(path.join(to, 'projects'))) { console.log('— coordinator-project\n[h] FAILED the studio step left no project to copy (see the studio step above)'); failed = true; continue; }
