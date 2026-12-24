@@ -18,7 +18,7 @@ const slash = (s) => String(s).replace(/\\/g, '/');
 const OLD = { id: 'abcde12345', createdAt: '2026-12-01T00:00:00.000Z' };
 const ISSUE = { key: 'SHOP-101', type: 'Story', status: 'Ready for QA', summary: 'Checkout with a saved card', description: 'As a shopper I pay with a saved card.' };
 
-const RUN_KEYS = ['achilles', 'base', 'build', 'cost', 'endedAt', 'from', 'id', 'job', 'pull', 'sdir', 'sessionId', 'stage', 'startedAt', 'target', 'verdict'];
+const RUN_KEYS = ['achilles', 'base', 'build', 'by', 'cost', 'endedAt', 'from', 'id', 'job', 'pull', 'sdir', 'sessionId', 'stage', 'startedAt', 'target', 'verdict'];
 let jira = null; const { world, BASE, plainStorage, sealFor } = require('./world.js')(T, () => jira);
 
 (async () => {
