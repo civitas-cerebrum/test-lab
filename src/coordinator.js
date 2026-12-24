@@ -188,7 +188,7 @@ const continueOwnArgs = (stopped) => ['--bg', '--resume', stopped.sessionId, 'Th
 
 // Tickets Test Lab's project runs hold right now, for the coordinator to leave alone.
 const IN_HAND = ['running', 'needs-you', 'posting', 'awaiting-approval'];
-function projectHolds(projects) { // [{ name, status: pipeline.status(pid) }]
+function projectHolds(projects) { // [{ name, status: pipeline.glance(pid) }]
   return projects.flatMap((p) => (p.status?.tickets ?? []).filter((t) => IN_HAND.includes(t.state)).map((t) => ({ key: t.key, project: p.name, state: t.state })));
 }
 function writeHolds(file, holds) {
@@ -294,9 +294,9 @@ function writePermissions(dir, projects) { // [{ name, projectKey, text, may: { 
 }
 
 // A ticket the coordinator lists as its own in held-by-coordinator.json (the claim of a coordinator without the QA pipeline).
-function listedHold(file, key, who = 'the coordinator') {
-  let j = null; try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
-  const t = (Array.isArray(j?.tickets) ? j.tickets : []).find((x) => x && (x.key === key || x === key));
+const heldList = (file) => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return Array.isArray(j?.tickets) ? j.tickets : []; } catch { return []; } };
+function listedHold(list, key, who = 'the coordinator') { // list: heldList(file), or the file
+  const t = (typeof list === 'string' ? heldList(list) : list).find((x) => x && (x.key === key || x === key));
   return t ? `${key} is held by ${called(who, 'the coordinator')}, which is working on it${t.since ? ` since ${t.since}` : ''}. Test Lab does not start a project run on a ticket the coordinator holds: both would test it and draft for it. Wait until the coordinator finishes it, or ask it in its panel to release it.` : null;
 }
 
@@ -495,4 +495,4 @@ function explainStart({ folder = null, workspace = null, error = '' }) {
   return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
 }
 
-module.exports = { autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, listedHold, takeProposals, proposalAnswer, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+module.exports = { autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, heldList, listedHold, takeProposals, proposalAnswer, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };

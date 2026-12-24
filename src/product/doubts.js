@@ -240,6 +240,7 @@ const CONTRAST = /\b(?:still|but|however|although|though|yet|except|only|partly|
 const NOTHING = /^(?:none|nothing|no|n\/a|-|–|—)\b.{0,20}$/i;
 // The statements of a text, line by line: a table's cells and a heading each stand alone. What it names (links, files) is left out.
 const statements = (text) => String(text ?? '').replace(/https?:\/\/\S+/g, ' … ').replace(/[^\s"'`(|]*\.(?:png|jpe?g|gif|webp|webm|mp4|mov|pdf|har|zip|html?|log|txt|json|csv|md)\b/gi, ' … ')
+  .replace(/(?<=\p{L})(?:\*+|__)(?=\p{L})/gu, '') // (fa**ils** is one word to its reader)
   .split('\n').flatMap((l) => l.replace(/[*_`#>]+/g, ' ').split('|')).flatMap((l) => l.split(/(?<=[.!?])\s+/)).map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
 function badStatement(text) {
   const all = statements(text);

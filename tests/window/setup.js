@@ -17,6 +17,9 @@ module.exports = (win, app) => {
   win.webContents.once('did-finish-load', async () => {
     try {
       await wait(1500); await until(`studio.open && !!studio.builder`);
+      // the list of projects was damaged, its copy too: said in one line, with the file that was kept, until it is dismissed
+      const lost = await js(`(document.querySelector('#lost-list')?.innerText ?? '').replace(/\\s+/g, ' ').trim()`); log('s0', lost); await shot('0-lost'); if (!/^The list of projects could not be read\. The damaged file is kept in Test Lab's data folder: projects\.json\.broken-/.test(lost)) throw new Error(`a lost list of projects is not said: ${lost}`);
+      await click('#lost-list [data-s=lost-seen]'); await wait(200); await js('location.reload()'); await wait(1200); await until(`studio.open && !!studio.builder && !!studio.data`); if (await js(`!!document.querySelector('#lost-list')`)) throw new Error('it is said again after it was dismissed');
       const names = await steps(); log('s1 first launch: the setup has three steps:', names, '| at:', await on()); await shot('1-connect');
       if (names !== 'Connect Jira | Pick status & project folder | Review' || !/Connect Jira/.test(await on())) throw new Error(`the setup is not three steps: ${names}`);
       await sweep('1');

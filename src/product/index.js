@@ -101,7 +101,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   if (projects.askAgain.length) notify({ kind: 'approval', always: true, id: `ask-again:${projects.askAgain.map((p) => p.id).join()}:${Date.now()}`, target: { screen: 'settings' }, title: 'Automatic posting is off: Test Lab asks first now', body: `${projects.askAgain.map((p) => p.name).join(', ')}: every draft waits for you. Turn on what Test Lab may do without asking in Settings → Permissions.` });
   const pipeline = createPipeline({ team, trustedDir, trustedRepo: (d) => (demo && !process.env.TEST_LAB_CLAUDE_CONFIG) || trustedNow(d), dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, pluginVersion: () => achilles.current().version, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // the daily report of each project that has one: looked at a moment after the start (what was missed) and every half minute
-  const reports = createReports({ dir: data, projects, journal: team.journal, ticketsOf: (pid) => pipeline.status(pid).tickets, mask: (pid, x) => pipeline.mask(pid, x), notify });
+  const reports = createReports({ dir: data, projects, journal: team.journal, ticketsOf: (pid) => pipeline.glance(pid).tickets, mask: (pid, x) => pipeline.mask(pid, x), notify });
   approvals.heard((e) => pipeline.damaged(e)); reports.heard((e) => pipeline.damaged({ ...e, hold: false })); // (only which day was reported last: nothing has to wait for it)
   const reportCheck = () => { try { reports.check(); } catch (err) { console.error('daily report:', err.message); } }; setTimeout(reportCheck, 3000).unref?.(); setInterval(reportCheck, 30_000).unref?.();
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
@@ -131,7 +131,10 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const safe = (fn) => async (_e, ...args) => { try { return await fn(...args); } catch (err) { return { ok: false, error: String(err?.message ?? err).slice(0, 400) }; } };
   const pub = (p) => ({ ...p, jiraTokenSet: vault.has(tokenName(p.jira.site, p.jira.email)) || !!pipelineToken(p.jira.email), accounts: p.accounts.map((a) => ({ ...a, passwordSet: vault.has(`account:${p.id}:${a.env}`) })), properties: (p.properties ?? []).map((x) => ({ ...x, valueSet: x.secret ? vault.has(`prop:${p.id}:${x.name}`) : !!x.value })), githubSet: vault.has('github:token') });
 
-  ipcMain.handle('studio-state', safe(() => { const all = projects.all(); const active = projects.active(); return { ok: true, projects: all.projects.map((p) => ({ ...pub(p), pickupJql: triggerJql(p), builtJql: generatedJql(p) })), active: active?.id ?? null, legacySetup: !app.isPackaged && process.env.TEST_LAB_LEGACY_SETUP === '1', claudeKeySet: vault.has('claude:api-key'), keychain: vault.ready(), dev, demo, canRun: canRun(), engine: engineInfo(), achilles: { ...achilles.status(), dir: undefined, auto: autoUpdate() } }; }));
+  // The list of projects was damaged, its copy too: a first start again, unless it is said. The file that was put aside, until
+  // a project is saved (a list from which every project was removed is there, and empty).
+  const lostList = () => { const fs = require('node:fs'); try { if (fs.existsSync(path.join(data, 'projects.json'))) return null; const kept = fs.readdirSync(data).filter((n) => /^projects\.json(?:\.bak)?\.broken-/.test(n)); const of = (own) => kept.filter((n) => n.startsWith('projects.json.broken-') === own).sort().at(-1); const name = of(true) ?? of(false); return name ? { name, folder: data } : null; } catch { return null; } };
+  ipcMain.handle('studio-state', safe(() => { const all = projects.all(); const active = projects.active(); return { ok: true, ...(all.projects.length ? {} : { lost: lostList() }), projects: all.projects.map((p) => ({ ...pub(p), pickupJql: triggerJql(p), builtJql: generatedJql(p) })), active: active?.id ?? null, legacySetup: !app.isPackaged && process.env.TEST_LAB_LEGACY_SETUP === '1', claudeKeySet: vault.has('claude:api-key'), keychain: vault.ready(), dev, demo, canRun: canRun(), engine: engineInfo(), achilles: { ...achilles.status(), dir: undefined, auto: autoUpdate() } }; }));
   ipcMain.handle('studio-achilles-auto', safe((on) => { require('node:fs').writeFileSync(path.join(data, 'achilles', 'settings.json'), JSON.stringify({ auto: !!on })); return { ok: true }; }));
   ipcMain.handle('studio-achilles-check', safe(async () => ({ ok: true, ...(await achilles.update()), dir: undefined })));
   ipcMain.handle('studio-claude-key', safe(async (key) => {
@@ -294,7 +297,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const folderInfo = (pid, dirs) => dirs.map((dir) => ({ dir, record: coord.trustRecord(dir), home: coord.trustRecord(dir) === homeDir(), own: dir === projects.get(pid)?.repo }));
   // a token that is not there is known without asking Jira, also when nothing asks (auto pick-up off)
   const noToken = (pid) => { const p = projects.get(pid); if (!p || tokenFor(p.jira.site, p.jira.email)) return {}; const no = noTokenOf(p.jira.site, p.jira.email); return { lastError: no.error, lastErrorKind: no.kind }; };
-  const statusOf = (pid) => ({ ...pipeline.status(pid), ...noToken(pid) }); // for the window and for the coordinator's file: both are told the same
+  const statusOf = (pid, how) => ({ ...pipeline.status(pid, how), ...noToken(pid) }); // for the window and for the coordinator's file: both are told the same
   ipcMain.handle('studio-status', P((pid) => { const st = statusOf(pid); return { ok: true, ...st, trust: st.trust ? { ...st.trust, folders: folderInfo(pid, st.trust.dirs) } : null }; }));
   ipcMain.handle('studio-needs-ok', P((pid, key, opts) => ({ ok: true, folders: folderInfo(pid, pipeline.needsOk(pid, String(key), { resume: opts?.resume === true, withoutUntrusted: opts?.withoutUntrusted === true })) })));
   // The person's Allow, and nothing else: their OK for the folders this project's runs wait for is recorded in Claude
@@ -352,7 +355,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // for the session terminals (src/main.js): the live job behind a key, the program to attach with, the project's mask
   const sessionFor = (k) => { const r = runKey(k); const a = r ? pipeline.attachable(r.pid, r.runId) : null; return a ? { ...a, pid: r.pid, runId: r.runId, bin: sessionBin(), masking: pipeline.terminalMask(r.pid) } : null; };
   // the runs in flight when the app quits (one per project at most): their sessions go on, the quit question says so
-  const inFlight = () => projects.all().projects.map((p) => pipeline.status(p.id).active).filter(Boolean).map((a) => ({ key: a.key, waiting: !!a.waiting }));
+  const inFlight = () => projects.all().projects.map((p) => pipeline.glance(p.id).active).filter(Boolean).map((a) => ({ key: a.key, waiting: !!a.waiting }));
   const sending = () => projects.all().projects.flatMap((p) => pipeline.sending(p.id)); // what is being posted then: the rest of it is not sent
   return { projects, pipeline, statusOf, jiraFor, sessionFor, allSessions, inFlight, sending, whyNot: () => (canRun() ? null : whyNot()), close: () => pipeline.close() };
 }

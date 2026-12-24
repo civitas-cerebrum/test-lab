@@ -500,7 +500,7 @@ function practicesStep() {
       ${pr.defects.mode === 'issue' ? field('Link type', select('practices.defects.linkType', D?.practices?.linkTypes?.length ? D.practices.linkTypes : ['Relates'])) : ''}
       ${field('Labels', `<input type="text" data-b="labelsText" value="${esc(b.labelsText)}" placeholder="e.g. qa-found, regression">`, 'Comma separated; added to every bug Test Lab files.')}
       ${field('Format', `<textarea data-b="practices.defects.template" rows="4" placeholder="Steps to reproduce:\nExpected:\nActual:\nEnvironment:">${esc(pr.defects.template)}</textarea>`, 'How a bug is written in your team. The agent follows it.')}` : ''}
-    ${chk('practices.defects.attach', 'attach evidence (screenshots, videos, reports) to the ticket that was tested; a bug that names a file says where to look')}
+    ${chk('practices.defects.attach', 'attach evidence (screenshots, videos, reports) to the ticket that was tested; a bug that names a file says where it is')}
 
     <h3>Ticket moves</h3>
     <p class="dim">Statuses Test Lab never picks up, comments on or moves a ticket into. ${esc(D?.reasons?.never ?? '')}</p>
@@ -542,8 +542,8 @@ function practicesStep() {
 
 function builderHtml() {
   const b = studio.builder;
-  const last = b.step === BUILD_STEPS.length - 1;
-  return `<div class="s-build"><div class="s-steps">${BUILD_STEPS.map((s, i) => `<span class="${i === b.step ? 'on' : i < b.step ? 'done' : ''}">${i < b.step ? '✓' : i + 1} ${quickSetup() && s === 'jira' ? 'Connect Jira' : STEP_TITLES[s]}</span>`).join('')}</div>
+  const last = b.step === BUILD_STEPS.length - 1; const lost = studio.data?.lost; const seen = () => { try { return localStorage.getItem('lostList'); } catch { return null; } };
+  return `<div class="s-build">${lost && !studio.data.projects.length && seen() !== lost.name ? `<div class="s-note" id="lost-list" role="status">The list of projects could not be read. The damaged file is kept in Test Lab's data folder: <code title="${esc(`${lost.folder}${/^[A-Z]:/.test(lost.folder) ? '\\' : '/'}${lost.name}`)}">${esc(lost.name)}</code> <button type="button" class="link-btn" data-s="lost-seen">dismiss</button></div>` : ''}<div class="s-steps">${BUILD_STEPS.map((s, i) => `<span class="${i === b.step ? 'on' : i < b.step ? 'done' : ''}">${i < b.step ? '✓' : i + 1} ${quickSetup() && s === 'jira' ? 'Connect Jira' : STEP_TITLES[s]}</span>`).join('')}</div>
     <div class="s-step">${builderStep()}</div>
     ${studio.note ? `<div class="g fail s-msg s-navnote" role="alert">${esc(studio.note)}</div>` : ''}
     <div class="s-nav">${studio.data?.projects.length ? '<button class="btn" data-s="builder-cancel">cancel</button>' : ''}<span class="grow"></span>${b.step > 0 ? '<button class="btn" data-s="back">← back</button>' : ''}<button class="btn primary" data-s="${last ? 'create' : 'next'}" ${studio.busy === 'create' || (b.jira.busy && quickSetup()) ? 'disabled' : ''}>${last ? (b.id ? 'save project' : 'create project') : quickSetup() && BUILD_STEPS[b.step] === 'jira' && !b.jira.me ? (b.jira.busy ? 'connecting…' : 'connect →') : 'continue →'}</button></div></div>`;
@@ -1277,6 +1277,7 @@ document.addEventListener('click', async (e) => {
   if (a.startsWith('session') && await sessionsClick(btn)) return;
   if (await attentionClick(a)) return;
   if (a === 'close') return closeStudio();
+  if (a === 'lost-seen') { try { localStorage.setItem('lostList', studio.data.lost.name); } catch { /* storage off */ } studio.data.lost = null; return renderStudio(); }
   if (a === 'new') return startNew();
   if (a === 'edit') return startEdit();
   if (a === 'builder-cancel') { studio.builder = null; return renderStudio(); }

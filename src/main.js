@@ -254,7 +254,7 @@ function productHealth() {
   const all = product.projects.all().projects ?? [];
   let watching = null;
   for (const proj of all) {
-    const st = product.pipeline.status(proj.id);
+    const st = product.pipeline.glance(proj.id);
     const ref = { pid: proj.id, project: proj.name };
     if (st.active) {
       const key = st.active.key;
@@ -334,7 +334,7 @@ function writeHolds(w = coordWorkspace()) {
   if (!dir || !product) return;
   writePermissions(dir);
   try {
-    const holds = coord.projectHolds((product.projects.all().projects ?? []).map((x) => ({ name: x.name, status: product.pipeline.status(x.id) })));
+    const holds = coord.projectHolds((product.projects.all().projects ?? []).map((x) => ({ name: x.name, status: product.pipeline.glance(x.id) })));
     const file = path.join(dir, 'held-by-projects.json');
     if (!holds.length && !fs.existsSync(file)) return; // nothing held: no folder needed yet
     ensureCoordDir(w); coord.writeHolds(file, holds);
@@ -511,7 +511,7 @@ async function switchWatcher(on) {
 // on a ticket a project here has.
 async function proposeFor(key, input, when) {
   if (!product) return { ok: false, error: 'This Test Lab has no projects, so there is no approval queue.' };
-  for (const p of product.projects.all().projects ?? []) if (product.pipeline.status(p.id).tickets.some((t) => t.key === key)) return product.pipeline.propose(p.id, key, input, when);
+  for (const p of product.projects.all().projects ?? []) if (product.pipeline.glance(p.id).tickets.some((t) => t.key === key)) return product.pipeline.propose(p.id, key, input, when);
   return { ok: false, error: `${key} is not a ticket of a Test Lab project on this computer, so it has no approval queue.` };
 }
 // Test Lab's QA loop for the coordinator (src/coordinator.js): where every ticket and session stands, each event worth
@@ -519,11 +519,12 @@ async function proposeFor(key, input, when) {
 // The folder and its parts exist before a coordinator is started and before the first run: a coordinator asked "how is
 // it going" on its first day reads a real file, and an event raised early is not lost.
 function loopFiles(w = coordWorkspace()) { const dir = ensureCoordDir(w); if (!dir) return null; try { for (const d of ['events', 'run-requests']) fs.mkdirSync(path.join(dir, d), { recursive: true }); } catch { return null; } return dir; }
-let sessionsSoon = null;
-const writeSessionsSoon = () => { clearTimeout(sessionsSoon); sessionsSoon = setTimeout(() => writeSessions(), 200); }; // on every change of a run or a project, not only on the slow tick
+let sessionsSoon = null; let sessionsFrom = 0;
+// on every change of a run or a project, not only on the slow tick; many in a row are one, at most a second late
+const writeSessionsSoon = () => { sessionsFrom ||= Date.now(); clearTimeout(sessionsSoon); sessionsSoon = setTimeout(() => writeSessions(), Math.max(0, Math.min(200, sessionsFrom + 1000 - Date.now()))); };
 function writeSessions(w = coordWorkspace()) {
-  const dir = product ? loopFiles(w) : null; if (!dir) return;
-  try { coord.writeSessions(path.join(dir, 'sessions.json'), (product.projects.all().projects ?? []).map((p) => ({ id: p.id, name: p.name, permissions: permissionText(p), status: product.statusOf(p.id), sessions: product.pipeline.sessions(p.id), rules: product.pipeline.teamRules(p.id) })), { mask: (p, v) => product.pipeline.mask(p.id, v) }); } catch { /* next tick */ }
+  clearTimeout(sessionsSoon); sessionsFrom = 0; const dir = product ? loopFiles(w) : null; if (!dir) return;
+  try { coord.writeSessions(path.join(dir, 'sessions.json'), (product.projects.all().projects ?? []).map((p) => ({ id: p.id, name: p.name, permissions: permissionText(p), status: product.statusOf(p.id, { brief: true }), sessions: product.pipeline.sessions(p.id), rules: product.pipeline.teamRules(p.id) })), { mask: (p, v) => product.pipeline.mask(p.id, v) }); } catch { /* next tick */ }
 }
 // Written at once (the notification itself may wait a minute to see whether the owner answers first), once per event.
 const toldCoordinator = new Set();
@@ -531,7 +532,7 @@ function tellCoordinator(ev) {
   const key = ev?.target?.key; const dir = key ? loopFiles() : null; if (!dir) return;
   const id = `${ev.kind}:${ev.id}`; if (toldCoordinator.has(id)) return; toldCoordinator.add(id);
   const m = (v) => (product ? product.pipeline.mask(ev.target.pid, v) : v);
-  try { coord.addEvent(dir, { kind: ev.kind, ticket: key, project: product?.projects.get(ev.target.pid)?.name ?? null, title: m(ev.title), text: m(ev.body) }); writeSessions(); } catch { /* the notification still shows */ }
+  try { coord.addEvent(dir, { kind: ev.kind, ticket: key, project: product?.projects.get(ev.target.pid)?.name ?? null, title: m(ev.title), text: m(ev.body) }); writeSessionsSoon(); } catch { /* the notification still shows */ }
 }
 const runFor = (key, input) => (product?.pipeline ? coord.runRequest({ pipeline: product.pipeline, projects: product.projects, whyNot: () => product.whyNot() }, key, input) : { ok: false, error: 'Test Lab is still starting.' });
 let takingRuns = false;
@@ -692,14 +693,16 @@ app.whenReady().then(() => {
   asked = prefs.read().asked ?? null;
   legacyCoordDir = path.join(app.getPath('userData'), 'coordination');
   // a ticket the coordinator holds is not started by a project run (and the coordinator is told which tickets the runs hold)
+  // (the queue asks for one ticket after the other: what the coordinator holds is read once for all that are asked about in the same step)
+  let holding = null;
   const heldElsewhere = (key) => {
     if (!model) return null;
-    const co = coordination(model);
-    return coord.coordinatorHold(co, key) ?? coord.listedHold(path.join(coordDir() ?? legacyCoordDir, 'held-by-coordinator.json'), key, co.coordinator?.name);
+    if (!holding) { holding = { co: coordination(model), list: coord.heldList(path.join(coordDir() ?? legacyCoordDir, 'held-by-coordinator.json')) }; setImmediate(() => { holding = null; }); }
+    return coord.coordinatorHold(holding.co, key) ?? coord.listedHold(holding.list, key, holding.co.coordinator?.name);
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
-  product = setupProduct({ app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => { tellCoordinator(ev); notifier.event(ev); }, heldElsewhere, onTrusted: () => { if (startProblem?.kind === 'trust' && coord.trusted(claudeConfig(), startProblem.folder)) { startProblem = null; ensureNow().catch(() => {}); } }, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, workspace: loopWorkspace, reveal: (f) => desk.showItemInFolder(f), send: (ch, payload) => { if (ch === 'studio-changed') writeSessionsSoon(); if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { writeSessionsSoon(); writePermissions(); refresh(true); } });
+  product = setupProduct({ app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => { tellCoordinator(ev); notifier.event(ev); }, heldElsewhere, onTrusted: () => { if (startProblem?.kind === 'trust' && coord.trusted(claudeConfig(), startProblem.folder)) { startProblem = null; ensureNow().catch(() => {}); } }, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, workspace: loopWorkspace, reveal: (f) => desk.showItemInFolder(f), send: (ch, payload) => { if (ch === 'studio-changed' && !payload?.event) writeSessionsSoon(); /* (a line of a run's log changes nothing the coordinator reads) */ if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { writeSessionsSoon(); writePermissions(); refresh(true); } });
   protocol.handle('lab', handle);
   jira = createJira({
     cacheFile: path.join(app.getPath('userData'), 'jira-titles.json'),

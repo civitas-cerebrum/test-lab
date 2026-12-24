@@ -14,17 +14,21 @@ const patient = (fn) => { for (let i = 0; ; i += 1) { try { return fn(); } catch
 // can cost the last save, never both. (A disk that cannot be told to: written as before.)
 const toDisk = (tmp, text, mode) => { const o = { ...(mode ? { mode } : {}) }; try { fs.writeFileSync(tmp, text, { ...o, flush: true }); } catch (err) { if (!['EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(err.code)) throw err; fs.writeFileSync(tmp, text, o); } };
 const plain = (j) => !!j && typeof j === 'object' && !Array.isArray(j);
+const frozen = (x) => { if (x && typeof x === 'object' && !Object.isFrozen(x)) { Object.freeze(x); for (const k in x) frozen(x[k]); } return x; };
 const stamp = () => new Date().toISOString().replace(/\.\d+Z$/, '').replace(/[:T]/g, '-');
 
 // what: the file in plain words. ok(j): whether this is the file's shape. space: how it is laid out.
-// read(): the content, null when there is none. write(j). heard(fn): fn({ what, file, restored, copyAt, aside, stuck }).
+// read(): the content, null when there is none, a copy of its own for each caller. view(): the same for looking only: one
+// frozen object for all, taken from the file again when that is another one than before (its time, size or number). write(j). heard(fn): fn({ what, file, restored, copyAt, aside, stuck }).
 function createSafeFile({ file, what, ok = plain, mode, space = 0 }) {
   const bak = `${file}.bak`; let last = null; let copied = false; let stuck = null; let blind = false; const queue = []; let listener = null; let telling = false;
   let lost = false; // it was told that nothing good is left, and nothing good was read or written since
   let noCopy = false; // the copy is damaged and could not be put aside: there is none until the next good write
   const good = (text) => { try { const j = JSON.parse(text); return ok(j) ? j : null; } catch { return null; } };
   const put = (to, text) => { const tmp = `${to}.${process.pid}.tmp`; patient(() => toDisk(tmp, text, mode)); patient(() => fs.renameSync(tmp, to)); };
-  const copy = (text) => { try { put(bak, text); copied = true; noCopy = false; } catch { /* the file itself is fine; the next write tries again */ } };
+  // a long file is copied from the one just written, which the system does without moving its content again (megabytes, at every save)
+  const twin = () => { const tmp = `${bak}.${process.pid}.tmp`; try { fs.copyFileSync(file, tmp, fs.constants.COPYFILE_FICLONE); const fd = fs.openSync(tmp, 'r+'); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } fs.renameSync(tmp, bak); return true; } catch { return false; } };
+  const copy = (text) => { try { if (text.length < 200_000 || !twin()) put(bak, text); copied = true; noCopy = false; } catch { /* the file itself is fine; the next write tries again */ } };
   // one at a time: what a listener's own reading finds is told after it
   const deliver = () => { if (!listener || telling) return; telling = true; try { while (queue.length) { const e = queue.shift(); try { listener(e); } catch (err) { console.error(what, err.message); } } } finally { telling = false; } };
   const tell = (x) => { queue.push({ what, file, ...x }); deliver(); };
@@ -48,7 +52,10 @@ function createSafeFile({ file, what, ok = plain, mode, space = 0 }) {
     if (!quiet) tell({ restored: text != null, copyAt, aside: aside && path.basename(aside) });
     return text == null ? null : good(text);
   }
+  // the file as this last read or wrote it: what it holds is known, so a save does not read it from the disk first
+  let same = null; const markOf = () => { try { const s = fs.statSync(file, { bigint: true }); return `${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`; } catch { return null; } };
   function read() {
+    const mark = markOf(); if (last != null && mark && mark === same) return good(last); same = null;
     let text;
     try { text = patient(() => fs.readFileSync(file, 'utf8')); } catch (err) {
       if (err.code === 'ENOENT') { blind = false; if (!noCopy && fs.existsSync(bak)) return recover(true); last = null; return null; }
@@ -56,15 +63,20 @@ function createSafeFile({ file, what, ok = plain, mode, space = 0 }) {
       return recover(false);
     }
     const j = good(text); if (!j) return recover(false);
-    last = text; stuck = null; blind = false; lost = false; if (!copied) copy(text); return j;
+    last = text; stuck = null; blind = false; lost = false; if (!copied) copy(text); same = copied ? mark : null; return j;
+  }
+  let seen = null; // { mark, j }: what view() gave last, and the file it was read from
+  function view() {
+    const mark = markOf(); if (seen && mark && seen.mark === mark) return seen.j;
+    const j = frozen(read()); seen = mark && mark === markOf() ? { mark, j } : null; return j; // (put back or changed meanwhile: read again the next time)
   }
   return {
-    read, stuck: () => stuck,
+    read, view, stuck: () => stuck,
     write(j) {
       if (stuck) { read(); if (stuck) throw Object.assign(new Error(`Test Lab cannot read ${what} (${stuck}), so nothing is written over it: ${file}`), { code: stuck }); }
       // it could not be read a moment ago, and still cannot: what is there is put aside before anything takes its place
       if (blind) { read(); if (blind) { blind = false; recover(false); if (stuck) { blind = true; throw Object.assign(new Error(`Test Lab cannot read ${what} (${stuck}), so nothing is written over it: ${file}`), { code: stuck }); } } }
-      const text = JSON.stringify(j, null, space); fs.mkdirSync(path.dirname(file), { recursive: true }); put(file, text); last = text; lost = false; copy(text);
+      const text = JSON.stringify(j, null, space); fs.mkdirSync(path.dirname(file), { recursive: true }); seen = null; put(file, text); last = text; lost = false; same = markOf(); copy(text);
     },
     heard(fn) { listener = fn; deliver(); },
   };

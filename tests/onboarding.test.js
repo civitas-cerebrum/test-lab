@@ -148,6 +148,12 @@ const T = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-
     assert((await G.call['studio-allow-runs'](g.project.id, null, [mine])).ok); assert(coord.trusted(process.env.TEST_LAB_CLAUDE_CONFIG, mine)); assert.equal((await G.call['studio-status'](g.project.id)).trust, null); G.product.close(); process.env.TEST_LAB_CLAUDE_BIN = bin;
     console.log('6 API key without Claude Code: a copy that does not start is said at setup, and the folder\'s OK needs no terminal');
   }
+  { // 8 the list of projects and its copy are both damaged: the setup says so and names the file, until a project is saved
+    const D = path.join(T, 'lost'); fs.mkdirSync(D); for (const n of ['projects.json', 'projects.json.bak']) fs.writeFileSync(path.join(D, n), '{"active":"web-shop","projects":[{"na'); const lost = async (X) => (await X.call['studio-state']()).lost;
+    let L = open(D); const kept = await lost(L); assert.match(kept?.name ?? '', /^projects\.json\.broken-\d{4}/, JSON.stringify(kept)); assert.equal(kept.folder, D); assert(fs.existsSync(path.join(D, kept.name))); L.product.close(); L = open(D); assert.deepEqual(await lost(L), kept, 'said after a restart too');
+    const p = await L.call['studio-save-project']({ project: base(checkout('again')) }); assert(p.ok, JSON.stringify(p)); assert.equal(await lost(L), undefined); assert((await L.call['studio-project-remove'](p.project.id)).ok); assert.equal(await lost(L), null, 'a list that somebody emptied is not lost'); L.product.close(); L = open(path.join(T, 'new')); assert.equal(await lost(L), null, 'a first start'); L.product.close();
+    console.log('8 a list of projects that was lost is said on the setup page, with the file that was kept');
+  }
   jira.close?.();
   console.log('onboarding: all checks passed'); process.exit(0);
 })().catch((err) => { console.error(err); process.exit(1); });
