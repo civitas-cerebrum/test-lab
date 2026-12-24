@@ -279,7 +279,7 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
     const posted = async (n, over = PLAIN) => { await fresh(); Object.assign(say, { lag: null, down: false, history: null }); const w = world(`q29${n}`, over, opts); w.may(ALL); await w.pipe.poll(w.pid); await w.run(KEY); await w.settled(KEY); await until(() => w.ticket(KEY).state === 'posted'); return w; };
     const checks = async (w, n = 2) => { for (let i = 0; i < n; i += 1) assert((await w.pipe.poll(w.pid)).ok); return w.ticket(KEY).state; }; const now_ = () => jira.issues[KEY].fields.status.name;
     for (const [n, over, to] of [['pass', PLAIN, 'Tested'], ['fail', BUGS, 'Rework']]) for (const closed of [false, true]) {
-      const w = await posted(`${n}${closed}`, over); assert.equal(now_(), to); if (closed) w.pipe.close(); await wait(5); status('Ready for QA'); if (closed) w.reopen(); assert.equal(await checks(w, 1), 'queued', `${n} ${closed}`);
+      const w = await posted(`${n}${closed}`, over); assert.equal(now_(), to); if (closed) w.pipe.close(); await wait(5); status('Ready for QA'); if (closed) w.reopen(); assert.equal(await checks(w, 1), 'queued', `${n} ${closed}`); assert.equal(w.ticket(KEY).draft, null); assert.equal(w.ticket(KEY).earlier.length, 1, 'its draft is kept');
       // once: taken out of the queue, or tested again without a move, it is not brought back by the same hand-back
       const j = JSON.parse(fs.readFileSync(stateFile(w), 'utf8')); j.tickets[KEY].state = 'posted'; fs.writeFileSync(stateFile(w), JSON.stringify(j)); w.reopen(); assert.equal(await checks(w), 'posted', 'once'); await w.close();
     }

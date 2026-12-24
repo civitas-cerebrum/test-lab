@@ -819,7 +819,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         // a posted ticket counts as back only when Jira moved it since the post, not when a query edit brings it into view
         const moved = t.state !== 'posted' || !t.posted?.status || t.posted.status !== i.status;
         if (beingSent(pid, t.key)) continue; // looked at again when that is done
-        if ((t.away && moved && ['posted', 'skipped'].includes(t.state)) || (holds && said.back && t.state === 'posted')) { t.movedOut = null; t.state = 'queued'; t.queuedAt = now(); t.draft = null; t.error = null; }
+        if ((t.away && moved && ['posted', 'skipped'].includes(t.state)) || (holds && said.back && t.state === 'posted')) { t.movedOut = null; t.state = 'queued'; t.queuedAt = now(); if (t.draft) keepDraft(t, 'the ticket was handed back'); t.draft = null; t.error = null; }
         t.away = false;
       }
       // (not among the first ones of a longer list: that says nothing about it)
