@@ -284,8 +284,9 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
       const j = JSON.parse(fs.readFileSync(stateFile(w), 'utf8')); j.tickets[KEY].state = 'posted'; fs.writeFileSync(stateFile(w), JSON.stringify(j)); w.reopen(); assert.equal(await checks(w), 'posted', 'once'); await w.close();
     }
     { // tested again, moved again, handed back again: again work; the first hand-back does not count for the second move
-      const w = await posted('twice'); await wait(5); status('Ready for QA'); await checks(w, 1); await w.run(KEY); await w.settled(KEY); await until(() => w.ticket(KEY).state === 'posted'); assert.equal(now_(), 'Tested'); { const h = jira.histories[KEY]; const all = h.splice(0); h.push(...all.slice(0, 2)); say.lag = 'Ready for QA'; say.history = { status: 'Ready for QA' }; assert.equal(await checks(w), 'posted', 'only the hand-back of the round before'); say.history = null; h.splice(0, 9, ...all); }
+      const w = await posted('twice'); await wait(5); status('Ready for QA'); await checks(w, 1); await w.run(KEY); await w.settled(KEY); await until(() => w.ticket(KEY).state === 'posted'); assert.equal(now_(), 'Tested'); say.lag = 'Ready for QA';
       assert.equal(await checks(w, 3), 'posted', 'the search is behind'); assert.equal(w.ticket(KEY).status, 'Tested');
+      { const h = jira.histories[KEY]; const all = h.splice(0); h.push(...all.slice(0, 2)); say.lag = 'Ready for QA'; say.history = { status: 'Ready for QA' }; assert.equal(await checks(w), 'posted', 'only the hand-back of the round before'); say.history = null; h.splice(0, 9, ...all); }
       // it was seen away, and the next answer of the search is an old one
       say.lag = null; await checks(w, 1); say.lag = 'Ready for QA'; assert.equal(await checks(w, 2), 'posted', 'away, and the search is behind'); say.lag = null; await wait(5); status('In Progress'); status('Ready for QA'); assert.equal(await checks(w, 1), 'queued'); await w.close();
     }
