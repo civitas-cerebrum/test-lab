@@ -26,6 +26,7 @@ const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.s
 const VERDICTS = ['pass', 'fail', 'blocked'];
 const API_KEY_CAP_USD = 100;
 const AGAIN_MS = 24 * 3600e3; // a ticket's stage is run again by itself once, and once more only this long after the start before
+const BOUNCE_MS = 10 * 60e3; // an automation that undoes Test Lab's own move within this time did not hand the ticket back
 const PICKUP_MAX = 500; // tickets read from Jira for one stage
 const IN_HAND = ['running', 'needs-you', 'posting', 'awaiting-approval'];
 
@@ -772,7 +773,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // person's own check asks at once.
   const notBefore = new Map(); const RETRY_MS = 60e3; const RETRY_MAX_MS = 60 * 60e3;
   // A ticket that waits for the person's decision, kept for the stage it is in: { why, text }. again: it came back too often
-  // (AGAIN_MS); app: an automation moved it back; before: an earlier version tested it; unsure: Jira did not say whether it
+  // (AGAIN_MS); app: an automation undid Test Lab's move (move: which one); before: an earlier version tested it; unsure: Jira did not say whether it
   // was handed back (that one stays posted). It ends with a start, Run test, Add to queue or Remove from queue, never with time.
   const RUN_OR_REMOVE = 'Run test, or remove it from the queue.'; const noAnswer = new Set(); // tickets whose history did not come at the last check
   const turnOf = (t) => t.yourTurn?.[t.stage ?? 'main'] ?? null;
@@ -820,7 +821,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         if (other ? !t.posted : t.state !== 'posted' && turnOf(t)?.why !== 'app') continue;
         const say = (r) => told.set(i.key, { run, at: t.posted?.at, ...r }); const mute = `${pid}:${i.key}:${run}`;
         try {
-          if (other || t.away) { const stale = (await jira.issue(i.key)).status !== i.status; say({ stale, ...(stale || other ? {} : { app: await byApp(jira, i) }) }); }
+          if (other || t.away) { const stale = (await jira.issue(i.key)).status !== i.status; say({ stale, ...(stale || other ? {} : { app: await byApp(jira, t, i) }) }); }
           else if (t.state === 'posted') { say(await handedBack(jira, project, stage, t, i)); noAnswer.delete(mute); }
         } catch (err) {
           // The history was refused, or did not come twice in a row: that is said on the ticket, which goes on being asked about
@@ -860,8 +861,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         const moved = t.state !== 'posted' || !t.posted?.status || t.posted.status !== i.status;
         if (beingSent(pid, t.key)) continue; // looked at again when that is done
         if ((t.away && moved && ['posted', 'skipped'].includes(t.state)) || (holds && said.back && t.state === 'posted')) { 
-          const old = fromBefore(t); t.movedOut = null; t.state = 'queued'; t.queuedAt = now(); if (t.draft) keepDraft(t, 'the ticket was handed back'); t.draft = null; t.error = null; delete t.asked; delete t.pressed;
-          if (turnOf(t)?.why !== 'again') { setTurn(t, null); if (holds && said.app) { setTurn(t, 'app', `An automation in Jira moved ${t.key} back to "${i.status}", not a person. ${RUN_OR_REMOVE}`); turns.push(t); } else if (old) { setTurn(t, 'before', `${t.key} was tested by an earlier version of Test Lab and is back in "${i.status}". ${RUN_OR_REMOVE}`); turns.push(t); } else if (tooOften(t, ahead)) turns.push(t); }
+          const old = fromBefore(t); const move = turnOf(t)?.move ?? movedOut(t); t.movedOut = null; t.state = 'queued'; t.queuedAt = now(); if (t.draft) keepDraft(t, 'the ticket was handed back'); t.draft = null; t.error = null; delete t.asked; delete t.pressed;
+          if (turnOf(t)?.why !== 'again') { setTurn(t, null); if (holds && said.app) { setTurn(t, 'app', `An automation in Jira moved ${t.key} back to "${i.status}" right after Test Lab had moved it. ${RUN_OR_REMOVE}`); turnOf(t).move = move; turns.push(t); } else if (old) { setTurn(t, 'before', `${t.key} was tested by an earlier version of Test Lab and is back in "${i.status}". ${RUN_OR_REMOVE}`); turns.push(t); } else if (tooOften(t, ahead)) turns.push(t); }
         } else if (t.state === 'posted') {
           const was = turnOf(t)?.why; setTurn(t, null);
           if (holds && said.unsure) { setTurn(t, 'unsure', `${t.key} is in "${i.status}" again. It could not be told whether it was handed back: ${said.unsure}. Run test, or leave it as it is.`); if (was !== 'unsure') turns.push(t); }
@@ -1384,16 +1385,23 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   }
   async function handedBack(jira, project, stage, t, i) {
     const m = movedOut(t); const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase(); if (!m || m.inside || !jira.statusHistory || same(i.status, m.to) || (!stage.jql && (stage.statuses ?? []).some((s) => same(s, m.to)))) return {};
-    const h = await jira.statusHistory(t.key); const from = Date.parse(m.since ?? t.runs?.at(-1)?.startedAt); if (!same(h.status, i.status)) return { stale: true }; 
-    const went = h.changes.findIndex((c) => c.at >= from && (m.toId && c.toId ? c.toId === m.toId : same(c.to, m.to))); const last = h.changes.at(-1);
+    const h = await jira.statusHistory(t.key); if (!same(h.status, i.status)) return { stale: true }; 
+    const went = moveIn(h, t, m); const last = h.changes.at(-1);
     const leads = !!last && (last.toId && h.statusId ? last.toId === h.statusId : same(last.to, h.status)); if (went >= 0 && last === h.changes[went] && leads) return {}; // (that status has another name now)
     if (stage.jql && (await jira.search(`(${stageJql(project, stage).replace(/\s+ORDER BY[\s\S]*$/i, '')}) AND status = "${m.to.replace(/["\\]/g, '')}"`, 1)).length) return {};
-    return went < 0 || last === h.changes[went] || !leads ? { unsure: h.changes.length ? 'its history in Jira does not show the move Test Lab made and one after it' : 'Jira gave an empty history' } : { back: true, app: await automated(jira, last) };
+    return went < 0 || last === h.changes[went] || !leads ? { unsure: h.changes.length ? 'its history in Jira does not show the move Test Lab made and one after it' : 'Jira gave an empty history' } : { back: true, app: await bounced(jira, h, went) };
   }
-  // Whether the change that put a ticket in the status it has was made by an automation (Jira calls such an account an app).
-  // The account of the token is a person's, of whatever kind it is. No answer is no: the limit on runs by themselves holds then.
-  const automated = async (jira, change) => { if (!change?.app) return false; try { return (await jira.myself()).accountId !== change.who; } catch { return true; } };
-  async function byApp(jira, i) { try { const h = await jira.statusHistory(i.key); return h.status === i.status && await automated(jira, h.changes.at(-1)); } catch { return false; } }
+  // where a ticket's history has the move Test Lab made (m), or -1
+  const moveIn = (h, t, m) => { const from = Date.parse(m.since ?? t.runs?.at(-1)?.startedAt); return h.changes.findIndex((c) => c.at >= from && (m.toId && c.toId ? c.toId === m.toId : String(c.to).toLowerCase() === String(m.to).toLowerCase())); };
+  // Whether an automation (Jira calls such an account an app) undid that move: the very next change, within BOUNCE_MS by
+  // Jira's times. Anything else an automation does is a hand-back like a person's (a fix was merged or deployed), and the
+  // limit on runs by themselves holds for it. The account of the token is a person's, of whatever kind it is.
+  async function bounced(jira, h, went) {
+    const last = h.changes.at(-1); if (went < 0 || went !== h.changes.length - 2 || !last.app || last.at - h.changes[went].at > BOUNCE_MS) return false;
+    try { return (await jira.myself()).accountId !== last.who; } catch { return true; }
+  }
+  // the same for a ticket that a check saw away before it came back; no answer is no
+  async function byApp(jira, t, i) { const m = turnOf(t)?.move ?? movedOut(t); if (!m) return false; try { const h = await jira.statusHistory(i.key); return h.status === i.status && await bounced(jira, h, moveIn(h, t, m)); } catch { return false; } }
   // A ticket that is not among the ones read of a longer list (PICKUP_MAX): Jira is asked for that one.
   // { stage } whose filter brings it, { not: true }, or { unsure: why }
   async function inFilter(project, key) {

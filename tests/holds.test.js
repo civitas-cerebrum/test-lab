@@ -386,11 +386,16 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
       const w = await loop('q31others'); await w.back(); status('Ready for QA', 'SHOP-102'); await wait(5); status('Ready for QA'); await w.pipe.poll(w.pid); await until(() => { w.kit.answer(w.pipe, w.pid); w.pipe.tick(); return w.ticket('SHOP-102').state === 'posted'; }, 20000); assert(w.ticket(KEY).decide); assert.equal(w.runs(), 2); await w.close();
     }
   });
-  await check('q32 a status changed back by an automation is no hand-back: the ticket waits and says so; the account of the token counts as a person', async () => {
-    for (const seen of [false, true]) {
-      const w = await loop(`q32${seen}`); if (seen) { status('In Progress'); await w.pipe.poll(w.pid); assert(w.ticket(KEY).away); } jira.actor.accountType = 'app'; let t = await w.back(); assert.equal(w.runs(), 1, `seen away: ${seen}`); assert.equal(t.decide, 'An automation in Jira moved SHOP-101 back to "Ready for QA", not a person. Run test, or remove it from the queue.'); assert.equal(t.decideWhy, 'app'); await w.back(); assert.equal(w.turns().length, 1);
-      // a person takes it away and hands it back: that is one
-      jira.actor.accountType = 'atlassian'; jira.actor.accountId = 'u1'; status('In Progress'); await w.pipe.poll(w.pid); t = await w.back(); assert.equal(w.runs(), 2); assert.equal(t.state, 'posted'); await w.close();
+  await check('q32 an automation that undoes the move of Test Lab at once hands nothing back: the ticket waits and says so; whatever else an automation moves is a hand-back', async () => {
+    const app = () => Object.assign(jira.actor, { accountType: 'app', accountId: 'bot' }); const person = () => Object.assign(jira.actor, { accountType: 'atlassian', accountId: 'u2' }); const later = (min) => { const h = jira.histories[KEY]; h.at(-1).created = new Date(Date.parse(h.at(-2).created) + min * 60e3).toISOString(); };
+    for (const seen of [false, true]) for (const over of [PLAIN, BUGS]) {
+      const w = await loop(`q32${seen}${over === BUGS}`, over); if (seen) { await w.pipe.poll(w.pid); assert(w.ticket(KEY).away); } app(); await wait(5); status('Ready for QA'); later(9); await w.pipe.poll(w.pid); await w.rest(); let t = w.ticket(KEY); assert.equal(w.runs(), 1, `seen away: ${seen}`); assert.equal(t.decide, 'An automation in Jira moved SHOP-101 back to "Ready for QA" right after Test Lab had moved it. Run test, or remove it from the queue.'); assert.equal(t.decideWhy, 'app');
+      w.edit((x) => { x.state = 'skipped'; x.away = true; }); await w.pipe.poll(w.pid); await w.rest(); assert.equal(w.ticket(KEY).decideWhy, 'app', 'the search missed it once: the same move'); assert.equal(w.runs(), 1);
+      // taken up by a person, and brought back by an automation when the fix is there
+      person(); status('In Progress'); await w.pipe.poll(w.pid); app(); await wait(5); status('Ready for QA'); await w.pipe.poll(w.pid); t = w.ticket(KEY); assert(t.state === 'queued' && !t.decide); await until(() => { w.pipe.tick(); return w.runs() === 2; }); await w.close();
+    }
+    for (const seen of [false, true]) for (const [n, act] of [['by way of In Progress', () => { person(); status('In Progress'); app(); status('Ready for QA'); }], ['all by automations, by way of In Progress', () => { app(); status('In Progress'); status('Ready for QA'); }], ['two hours later', () => { app(); status('Ready for QA'); later(120); }], ['eleven minutes later', () => { app(); status('Ready for QA'); later(11); }]]) {
+      const w = await loop(`q32${seen}${n.replace(/\W/g, '')}`, BUGS); assert.equal(jira.issues[KEY].fields.status.name, 'Rework'); if (seen) { await w.pipe.poll(w.pid); assert(w.ticket(KEY).away); } await wait(5); act(); await w.pipe.poll(w.pid); assert.equal(w.ticket(KEY).state, 'queued'); assert(!w.ticket(KEY).decide, `${n}, seen away: ${seen}`); await until(() => { w.pipe.tick(); return w.runs() === 2; }); await w.close();
     }
     { // the token's own account counts as a person, also one that Jira calls an app
       const w = await loop('q32own'); Object.assign(jira.actor, { accountType: 'app', accountId: 'u1' }); await w.back(); assert.equal(w.runs(), 2); await w.close();
