@@ -1623,7 +1623,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (d.sha !== approvedSha || draftSha(d) !== approvedSha) return { ok: false, error: 'The draft changed after you read it. Read it again, then post.' };
     if (!auto) {
       const error = unseen(pid, key, project, d); if (error) return { ok: false, error };
-      const said = await movedSince(pid, key, stageOf(project, d.stage ?? t.stage ?? 'main'), [...earlyWrites(d).filter((w) => w.kind === 'move' && w.ok).map((w) => w.to), d.tried?.move ? d.move : null, d.by === 'assistant' ? t.posted?.movedTo : null].filter(Boolean)); if (said) return { ok: false, error: `Not posted yet: ${said} Post it again if it may go.` };
+      const said = await movedSince(pid, key, stageOf(project, d.stage ?? t.stage ?? 'main'), [...[...earlyWrites(d), ...(t.sent ?? [])].filter((w) => w.kind === 'move' && w.ok !== false).map((w) => w.to), d.tried?.move ? d.move : null, d.by === 'assistant' ? t.posted?.movedTo : null].filter(Boolean)); if (said) return { ok: false, error: `Not posted yet: ${said} Post it again if it may go.` };
     }
     if (!auto) {
       const o = elsewhere(pid, key); if (o?.posting) return { ok: false, error: `Not posted: ${o.text}. Try again in a moment.` };

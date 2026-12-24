@@ -15,7 +15,7 @@ const stamp = () => new Date().toISOString().replace(/\.\d+Z$/, '').replace(/[:T
 // what: the file in plain words. ok(j): whether this is the file's shape. space: how it is laid out.
 // read(): the content, null when there is none. write(j). heard(fn): fn({ what, file, restored, copyAt, aside, stuck }).
 function createSafeFile({ file, what, ok = plain, mode, space = 0 }) {
-  const bak = `${file}.bak`; let last = null; let copied = false; let stuck = null; const queue = []; let listener = null;
+  const bak = `${file}.bak`; let last = null; let copied = false; let stuck = null; let blind = false; const queue = []; let listener = null;
   const good = (text) => { try { const j = JSON.parse(text); return ok(j) ? j : null; } catch { return null; } };
   const put = (to, text) => { const tmp = `${to}.${process.pid}.tmp`; patient(() => fs.writeFileSync(tmp, text, mode ? { mode } : undefined)); patient(() => fs.renameSync(tmp, to)); };
   const copy = (text) => { try { put(bak, text); copied = true; } catch { /* the file itself is fine; the next write tries again */ } };
@@ -35,16 +35,19 @@ function createSafeFile({ file, what, ok = plain, mode, space = 0 }) {
   function read() {
     let text;
     try { text = patient(() => fs.readFileSync(file, 'utf8')); } catch (err) {
-      if (err.code === 'ENOENT') { if (fs.existsSync(bak)) return recover(true); last = null; return null; }
-      return last != null ? good(last) : recover(false); // held for longer than a moment: as it was last read
+      if (err.code === 'ENOENT') { blind = false; if (fs.existsSync(bak)) return recover(true); last = null; return null; }
+      if (last != null) { blind = true; return good(last); } // held for longer than a moment: as it was last read
+      return recover(false);
     }
     const j = good(text); if (!j) return recover(false);
-    last = text; stuck = null; if (!copied) copy(text); return j;
+    last = text; stuck = null; blind = false; if (!copied) copy(text); return j;
   }
   return {
     read, stuck: () => stuck,
     write(j) {
       if (stuck) { read(); if (stuck) throw Object.assign(new Error(`Test Lab cannot read ${what} (${stuck}), so nothing is written over it: ${file}`), { code: stuck }); }
+      // it could not be read a moment ago, and still cannot: what is there is put aside before anything takes its place
+      if (blind) { read(); if (blind) { blind = false; recover(false); if (stuck) { blind = true; throw Object.assign(new Error(`Test Lab cannot read ${what} (${stuck}), so nothing is written over it: ${file}`), { code: stuck }); } } }
       const text = JSON.stringify(j, null, space); fs.mkdirSync(path.dirname(file), { recursive: true }); put(file, text); last = text; copy(text);
     },
     heard(fn) { listener = fn; for (const e of queue.splice(0)) fn(e); },
