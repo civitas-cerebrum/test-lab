@@ -94,7 +94,7 @@ Do this:
 1. Call the delegate_qa tool once, with a task that names ${issue.key}, the stage and what to verify, and asks for the Achilles verify-change workflow run in full (every step, none trimmed; a step that cannot run is reported blocked with its reason), and a context holding the description, the earlier stages, environments, accounts and the team's practices above. The orchestrator works in the background and its hand-back arrives later as a message of its own; wait for it.
 2. If the hand-back asks for context you can answer from this message, answer by calling delegate_qa again with the run id it names. Otherwise ask the person with AskUserQuestion.
 3. When the hand-back is final, write the verdict file at: ${outFile}
-   It is JSON with exactly these keys: "verdict" ("pass", "fail" or "blocked"), "summary" (one sentence), "comment" (what to post on the ticket, in Markdown, written for the developer and the product owner. Its first line is the verdict line, alone, then a blank line: "✓ Passed: …", "✓ Passed with notes: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …", the verdict and one sentence saying why and what happens next. Then the rest: what was checked, on which build and environment, and what was found. Nothing, not even a title, comes before the verdict line), "bugs" (a list of {"title", "severity", "body", "id"}, empty when none; every bug needs its "id": the defect id its independent confirmation is recorded under in ${besideRepo(project.repo, issue.key)}.achilles/defect-confirmations/${issue.key}/, e.g. "D3". One without a recorded confirmation is listed without "id" and waits for the person; never make one up; "body" holds the steps, what was expected and what happened), "attachments" (absolute paths of the evidence worth attaching: screenshots, videos, reports; at most ten, empty when none; they are attached to ${issue.key}, not to the bugs, and a bug that names one gets a line that says so), "build" (the build that was tested, as the run identified it: its version code and commit, e.g. "build 1720033441 (b7c41d2e)"; empty when unknown)${stage.posts?.pr ? ', "prComment" (a short note for the pull request, in Markdown)' : ''}.
+   It is JSON with exactly these keys: "verdict" ("pass", "fail" or "blocked"), "summary" (one sentence), "comment" (what to post on the ticket, in Markdown, written for the developer and the product owner. Its first line is the verdict line, alone, then a blank line: "✓ Passed: …", "✓ Passed with notes: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …", the verdict and one sentence saying why and what happens next. Then the rest: what was checked, on which build and environment, and what was found. Nothing, not even a title, comes before the verdict line), "bugs" (a list of {"title", "severity", "body", "id"}, empty when none; every bug needs its "id": the defect id its independent confirmation is recorded under in ${besideRepo(project.repo, issue.key)}.achilles/defect-confirmations/${issue.key}/, e.g. "D3". One without a recorded confirmation is listed without "id" and waits for the person; never make one up; "body" holds the steps, what was expected and what happened), "attachments" (absolute paths of the evidence worth attaching: screenshots, videos, reports; at most ten, empty when none; they are attached to ${issue.key}, not to the bugs, and a bug that names one gets a line that says where to look), "build" (the build that was tested, as the run identified it: its version code and commit, e.g. "build 1720033441 (b7c41d2e)"; empty when unknown)${stage.posts?.pr ? ', "prComment" (a short note for the pull request, in Markdown)' : ''}.
 4. End with one line: VERDICT: pass, VERDICT: fail or VERDICT: blocked.
 
 Post nothing anywhere: no Jira comment, no issue, no pull request comment, no push. Only Test Lab posts, from the verdict file. As the person had it set when this run started: ${permissionText(project)}`;
@@ -154,14 +154,14 @@ function outFiles(t) {
   return seen.size ? [...seen.values()].map((f) => ({ ...f, gone: !there(f.path) })) : null;
 }
 
-// A run's files go on the ticket it tested, so a bug whose text names one says where it is. Said anew whenever a file is
-// taken off the draft or put on it. (A bug the coordinator proposed has its files with it.)
+// A run's files go on the ticket it tested, so a bug whose text names one says where to look (not that it is there: the
+// bug may go first). Said anew when a file is taken off the draft or put on it, never at another edit: what a person wrote stays. (A bug the coordinator proposed has its files with it.)
 function placeFiles(d, key) {
   for (const x of d.defects ?? []) {
     if (x.by === 'assistant' || typeof x.body !== 'string') continue; const end = `Found while testing ${key}.`; const i = x.body.lastIndexOf(end); if (i < 0) continue;
-    const rest = x.body.slice(i + end.length).replace(/^ Attached there: [^\n]*/, ''); const said = `${x.summary}\n${x.body.slice(0, i)}\n${rest}`.toLowerCase();
+    const rest = x.body.slice(i + end.length).replace(/^ Look there for [^\n]*/, ''); const said = `${x.summary}\n${x.body.slice(0, i)}\n${rest}`.toLowerCase();
     const names = [...new Set((d.attachments ?? []).map((a) => a.name))].filter((n) => said.includes(n.toLowerCase()));
-    x.body = `${x.body.slice(0, i)}${end}${names.length ? ` Attached there: ${names.join(', ')}` : ''}${rest}`;
+    x.body = `${x.body.slice(0, i)}${end}${names.length ? ` Look there for ${names.join(', ')}.` : ''}${rest}`;
   }
 }
 
@@ -901,7 +901,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // something go: what it wrote is looked through like the run's own words (doubts, warnings, secrets), and what made the
   // draft wait before still does, also when the check took the cause away.
   function takeGate(project, t, r) {
-    const d = t.draft; const was = structuredClone(d); for (const k of ['text', 'defects', 'attachments', 'move', 'pr']) d[k] = r.draft[k]; placeFiles(d, t.key); d.gate = r.gate;
+    const d = t.draft; const was = structuredClone(d); for (const k of ['text', 'defects', 'attachments', 'move', 'pr']) d[k] = r.draft[k]; if (JSON.stringify(d.attachments) !== JSON.stringify(was.attachments)) placeFiles(d, t.key); d.gate = r.gate;
     d.warnings = d.text ? commentWarnings(d.text, project.practices, d.verdict) : []; const { disclose } = project.practices.comments; const known = knownIn(project);
     const same = (a, b, keys) => keys.every((k) => JSON.stringify(a?.[k]) === JSON.stringify(b?.[k])); const files = !same(was, d, ['attachments']); const out = [];
     if (was.warnings?.length && !d.warnings.length) out.push("The checks flagged the comment as the run wrote it. The team's check changed it since, so it waits for you.");
@@ -1893,7 +1893,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     update(pid, (st) => {
       const t = st.tickets[key];
       if (!t?.draft || t.state !== 'awaiting-approval' || !project) return;
-      if (fn(t.draft) === false) return; placeFiles(t.draft, key);
+      if (fn(t.draft) === false) return;
       delete t.draft.due; // the person has it in hand: it goes when they post it
       t.draft.warnings = t.draft.text ? commentWarnings(t.draft.text, project.practices, t.draft.verdict) : [];
       if (t.draft.doubts?.verdict) t.draft.doubts.verdict = against(t.draft, knownIn(project)); // the line quotes the text as it is now
@@ -2138,7 +2138,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const { out, refused } = vetAttachments([String(file ?? '')], project, path.join(dir, pid, 'out'));
       if (!out.length) return { ok: false, error: `Not attached: ${refused[0]?.name ?? 'the file'} (${refused[0]?.why ?? 'not a file'})` };
       let dup = false;
-      const r = changeDraft(pid, key, (d) => { if ((d.attachments ??= []).some((x) => x.path === out[0].path)) { dup = true; return false; } d.attachments.push(out[0]); return true; });
+      const r = changeDraft(pid, key, (d) => { if ((d.attachments ??= []).some((x) => x.path === out[0].path)) { dup = true; return false; } d.attachments.push(out[0]); placeFiles(d, key); return true; });
       return dup ? { ok: false, error: `${out[0].name} is already attached` } : r;
     },
     // the status move of a draft, on or off; what the run offered is remembered, so it can be put back
@@ -2150,7 +2150,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     },
     setMoveNow(pid, key, on) {
       return changeDraft(pid, key, (d) => { const to = d.move ?? d.moveOffered ?? null; if (!to) return false; d.moveOffered = to; d.move = on ? to : null; if (on) delete d.moveBarred; return true; }); },
-    dropAttachment(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.attachments?.[i]) return false; d.attachments.splice(i, 1); return true; }); },
+    dropAttachment(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.attachments?.[i]) return false; d.attachments.splice(i, 1); placeFiles(d, key); return true; }); },
     // "don't post": a draft of the assistant's own bugs puts the ticket back where it was, with its run's draft
     // "don't post": nothing more is sent; bugs already filed from the draft one at a time stay in the ticket's record
     reject(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'awaiting-approval') return; ok = true;

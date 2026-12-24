@@ -124,7 +124,7 @@ async function removeProject(p) {
   const can = await S().projectInUse(p.id); if (!can?.ok || can.inUse.length) return stop(can);
   const st = await S().status(p.id); const ts = st?.tickets ?? [];
   const drafts = ts.filter((t) => t.state === 'awaiting-approval').length; const name = esc(p.name || p.jira.projectKey);
-  const others = (sheet.projects ?? []).filter((x) => x.id !== p.id); const same = others.some((x) => x.jira.site.toLowerCase() === p.jira.site.toLowerCase() && x.jira.email.toLowerCase() === p.jira.email.toLowerCase());
+  const others = (sheet.projects ?? []).filter((x) => x.id !== p.id); const at = (x) => x.jira.site.toLowerCase().replace(/:443$/, '').replace(/\.+$/, ''); const same = others.some((x) => at(x) === at(p) && x.jira.email.toLowerCase() === p.jira.email.toLowerCase());
   const yes = await confirmDialog(`<div id="project-remove"><h3>Remove ${name} from Test Lab?</h3>
     <p><b>What goes</b>, and cannot be brought back:</p><ul>
       <li>Test Lab's settings for it: stages, rules, environments, permissions, saved filters.</li>

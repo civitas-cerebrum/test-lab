@@ -500,7 +500,7 @@ function practicesStep() {
       ${pr.defects.mode === 'issue' ? field('Link type', select('practices.defects.linkType', D?.practices?.linkTypes?.length ? D.practices.linkTypes : ['Relates'])) : ''}
       ${field('Labels', `<input type="text" data-b="labelsText" value="${esc(b.labelsText)}" placeholder="e.g. qa-found, regression">`, 'Comma separated; added to every bug Test Lab files.')}
       ${field('Format', `<textarea data-b="practices.defects.template" rows="4" placeholder="Steps to reproduce:\nExpected:\nActual:\nEnvironment:">${esc(pr.defects.template)}</textarea>`, 'How a bug is written in your team. The agent follows it.')}` : ''}
-    ${chk('practices.defects.attach', 'attach evidence (screenshots, videos, reports) to the ticket that was tested; a bug that names a file says it is there')}
+    ${chk('practices.defects.attach', 'attach evidence (screenshots, videos, reports) to the ticket that was tested; a bug that names a file says where to look')}
 
     <h3>Ticket moves</h3>
     <p class="dim">Statuses Test Lab never picks up, comments on or moves a ticket into. ${esc(D?.reasons?.never ?? '')}</p>
