@@ -31,7 +31,7 @@
   function inline(tokens, marks = []) {
     const and = (m) => (marks.some((x) => x.type === m.type) ? marks : [...marks, m]);
     return (tokens ?? []).flatMap((t) => {
-      const web = /^(?:https?:\/\/[^\s/?#]|mailto:[^\s?])/i.test(t.href ?? ''); // (one that leads nowhere is text)
+      const web = /^(?:https?:\/\/[^\s/?#]|mailto:[^\s?])/i.test(t.href ?? '') && URL.canParse(t.href); // (one that leads nowhere is text)
       switch (t.type) {
         case 'strong': return inline(t.tokens, and(strong));
         case 'em': return inline(t.tokens, and({ type: 'em' }));
