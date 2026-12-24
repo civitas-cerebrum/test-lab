@@ -272,7 +272,7 @@ async function watchHealth() {
   watchBoxes();
   let list = null;
   try { list = await loop.listSessions(findBin('claude', process.env.TEST_LAB_CLAUDE_BIN)); if (list) running = new Map(list.map((x) => [x.id, x])); } catch { /* keep the last answer */ }
-  writeHolds(); writeSessions();
+  writeHolds(); writeSessionsCalm();
   takeProposals(); takeRunRequests();
   tellAuto();
   ensureCoordinator(list).catch(() => {});
@@ -521,10 +521,22 @@ async function proposeFor(key, input, when) {
 function loopFiles(w = coordWorkspace()) { const dir = ensureCoordDir(w); if (!dir) return null; try { for (const d of ['events', 'run-requests']) fs.mkdirSync(path.join(dir, d), { recursive: true }); } catch { return null; } return dir; }
 let sessionsSoon = null; let sessionsFrom = 0;
 // on every change of a run or a project, not only on the slow tick; many in a row are one, at most a second late
-const writeSessionsSoon = () => { sessionsFrom ||= Date.now(); clearTimeout(sessionsSoon); sessionsSoon = setTimeout(() => writeSessions(), Math.max(0, Math.min(200, sessionsFrom + 1000 - Date.now()))); };
+const writeSessionsSoon = () => { sessionsFrom ||= Date.now(); clearTimeout(sessionsSoon); sessionsSoon = setTimeout(() => writeSessionsCalm(), Math.max(0, Math.min(200, sessionsFrom + 1000 - Date.now()))); };
+const sessionsOf = (p) => ({ id: p.id, name: p.name, permissions: permissionText(p), status: product.statusOf(p.id, { brief: true }), sessions: product.pipeline.sessions(p.id), rules: product.pipeline.teamRules(p.id) });
+let sessionsRound = 0; let gathering = false; let gatherAgain = false;
+const putSessions = (dir, rows) => coord.writeSessions(path.join(dir, 'sessions.json'), rows, { mask: (p, v) => product.pipeline.mask(p.id, v) });
 function writeSessions(w = coordWorkspace()) {
-  clearTimeout(sessionsSoon); sessionsFrom = 0; const dir = product ? loopFiles(w) : null; if (!dir) return;
-  try { coord.writeSessions(path.join(dir, 'sessions.json'), (product.projects.all().projects ?? []).map((p) => ({ id: p.id, name: p.name, permissions: permissionText(p), status: product.statusOf(p.id, { brief: true }), sessions: product.pipeline.sessions(p.id), rules: product.pipeline.teamRules(p.id) })), { mask: (p, v) => product.pipeline.mask(p.id, v) }); } catch { /* next tick */ }
+  clearTimeout(sessionsSoon); sessionsFrom = 0; sessionsRound += 1; const dir = product ? loopFiles(w) : null; if (!dir) return;
+  try { putSessions(dir, (product.projects.all().projects ?? []).map(sessionsOf)); } catch { /* next tick */ }
+}
+// the same with a breath after each project, so that many tickets do not hold up the window; what was written at once meanwhile is newer
+async function writeSessionsCalm() {
+  if (gathering) { gatherAgain = true; return; }
+  clearTimeout(sessionsSoon); sessionsFrom = 0; const round = sessionsRound; const breath = () => new Promise((r) => { setImmediate(r); }); gathering = true;
+  try {
+    const dir = product ? loopFiles() : null; const rows = [];
+    if (dir) { for (const p of product.projects.all().projects ?? []) { await breath(); if (product.projects.get(p.id)) rows.push(sessionsOf(p)); } await breath(); if (round === sessionsRound) putSessions(dir, rows); }
+  } catch { /* next tick */ } finally { gathering = false; if (gatherAgain) { gatherAgain = false; writeSessionsSoon(); } }
 }
 // Written at once (the notification itself may wait a minute to see whether the owner answers first), once per event.
 const toldCoordinator = new Set();

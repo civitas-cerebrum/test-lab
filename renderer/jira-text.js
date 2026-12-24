@@ -10,7 +10,7 @@
   // The reader takes a text apart again for every sign that could begin something and goes one call deeper for every quote or
   // list in another: a long row of signs stood the app still for seconds, a deep one broke it off. So what is nested more
   // than DEEP times, or a paragraph with more than SIGNS such signs (LINKS
-  // links, which cost most), stays the text it is.
+  // links, which cost most), stays the text it is; one of many lines is read line by line first, and only such a line stays text.
   const DEEP = 12; const SIGNS = 200; const LINKS = 70; const many = (src, re, n) => src.length > n && (src.match(re) ?? []).length > n;
   const tooMany = (src) => many(src, /\*+|_+|~+|`+|\[|\]\(|<|!/g, SIGNS) || many(src, /\]\(/g, LINKS);
   class Reader extends marked.Lexer {
@@ -20,6 +20,7 @@
       this.deep += 1; try { return super.blockTokens(src, tokens, last); } finally { this.deep -= 1; }
     }
     inlineTokens(src, tokens = []) {
+      if (this.inner < DEEP && src.includes('\n') && tooMany(src)) { src.split('\n').forEach((l, i) => { if (i) tokens.push({ type: 'text', raw: '\n', text: '\n' }); this.inlineTokens(l, tokens); }); return tokens; }
       if (this.inner >= DEEP || tooMany(src)) { if (src) tokens.push({ type: 'text', raw: src, text: src }); return tokens; }
       this.inner += 1; try { return super.inlineTokens(src, tokens); } finally { this.inner -= 1; }
     }

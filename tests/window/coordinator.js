@@ -150,7 +150,7 @@ module.exports = (win, app, product) => {
           log('q run request for', keyQ, '→', res.message, '| event:', ev.kind, ev.title, '| printed by wait-events.js:', printed.map((e) => `${e.n} ${e.kind}`).join(', '), '| sessions.json:', JSON.stringify(sj2), '| last event before:', evBefore);
           check(res.ok && res.started && /is being tested in .*in a session of its own/.test(res.message) && !fs.existsSync(path.join(cdir, 'run-requests', `${keyQ}-check.json`)), `the run request was not started and answered: ${JSON.stringify(res)}`);
           { const same = fs.readdirSync(path.join(cdir, 'events')).filter((x) => parseInt(x, 10) > evBefore && x.includes(`needs-you-${keyQ}`)); check(same.length === 1, `one wait was written as ${same.length} events`); }
-          check(JSON.parse(fs.readFileSync(path.join(cdir, 'sessions.json'), 'utf8')).lastEvent >= ev.n, 'sessions.json does not carry the newest event\'s number');
+          await until(() => { try { return JSON.parse(fs.readFileSync(path.join(cdir, 'sessions.json'), 'utf8')).lastEvent >= ev.n; } catch { return false; } }, 3000, 'sessions.json carries the newest event\'s number');
           check(ev.ticket === keyQ && printed.some((e) => e.n === ev.n && e.kind === 'needs-you') && sj2.state === 'needs-you' && /^Approve /.test(sj2.session?.needs ?? '') && !/[a-f0-9]{8}-[a-f0-9]{4}-/.test(JSON.stringify(sj2)), `the waiting run is not told to the coordinator: ${JSON.stringify({ ev, sj2 })}`);
           await js(`window.lab.studio.stop(${JSON.stringify(pidQ)})`); await until(async () => !(await js(`window.lab.studio.status(${JSON.stringify(pidQ)}).then((s) => !!s.active)`)), 10000, 'the run stopped');
         }

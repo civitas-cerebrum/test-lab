@@ -190,7 +190,7 @@ const OVER = new Error('the time is over'); const clock = (until, now) => () => 
 const MARKED = /[\\&*_~`[<]/; const POINT = (n) => { try { return String.fromCodePoint(n); } catch { return ''; } };
 const HUB = (t) => t.replace(/<!--[\s\S]*?(?:-->|$)|<\/?[a-z][^<>]*>/gi, '').replace(/&#(?:x([0-9a-f]{1,6})|(\d{1,7}));/gi, (_, x, d) => POINT(x ? parseInt(x, 16) : Number(d))).replace(/&(quot|apos|lt|gt|nbsp|amp|lowbar|ast|hyphen|period|colon|excl|num|dollar|percnt|commat|sol|bsol|plus|equals|quest);/g, (_, n) => ({ quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ', amp: '&', lowbar: '_', ast: '*', hyphen: '-', period: '.', colon: ':', excl: '!', num: '#', dollar: '$', percnt: '%', commat: '@', sol: '/', bsol: '\\', plus: '+', equals: '=', quest: '?' })[n]);
 function seenAs(raw, as) {
-  if (!as || !MARKED.test(raw)) return []; const jira = shownText(raw); const out = new Set([jira]); if (as === 'github') out.add(HUB(jira)).add(shownText(HUB(raw)));
+  if (!as || !MARKED.test(raw)) return []; const jira = shownText(raw); const out = new Set([jira]); if (as === 'github') { const t = HUB(raw); out.add(HUB(jira)).add(shownText(t)); for (const re of [/\\([!-/:-@[-`{-~])|\*+|`+|~~|\[\]\([^()\s]*\)/g, /\\([!-/:-@[-`{-~])|\*\*+|`+|~~/g]) out.add(t.replace(re, (_, sign) => sign ?? '')); } // (GitHub has no limit on signs, as jira-text.js has: without them too)
   out.delete(raw); return [...out].filter((x) => x.trim());
 }
 // known: the values that are secret in this project, [{ name, value }]. until: when to give up, said as a find (now: the clock).

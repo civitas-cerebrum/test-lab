@@ -264,12 +264,14 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
       assert(w.pipe.editDefect(w.pid, KEY, 0, { summary: bug.summary, body: `Signed in with ${f(PW)}` }).ok); assert.match(t().defects[0].hold ?? '', /the value of ADMIN_PASSWORD/, `bug, ${name}`);
       const r = await w.pipe.propose(w.pid, KEY, { summary: `Another one, ${name}`, description: `Signed in with ${f(PW)}`, severity: 'low', originNote: 'seen on main' }); if (r.ok) assert.match(t().defects.at(-1).hold ?? '', /the value of ADMIN_PASSWORD/, `a proposed bug, ${name}: ${JSON.stringify(t().defects.at(-1))}`); else assert.fail(r.error);
     }
+    assert(w.pipe.editDefect(w.pid, KEY, 0, { summary: 'The `total is wrong', body: `Signed in with ${F.escaped(PW)}, the total\` was off.` }).ok); assert.match(t().defects[0].hold ?? '', /the value of ADMIN_PASSWORD/, 'a sign in the title');
     assert(w.pipe.editDraft(w.pid, KEY, `${text}\n\nSigned in with ${TOKEN}`).ok); assert.match(t().secrets.join(), /a GitHub token/); assert(w.pipe.editDraft(w.pid, KEY, text).ok); assert.deepEqual(t().secrets, []); await w.close();
     // a draft kept from before, without a word about it, is looked at when it is posted
     await fresh(); const v = world('q27b', { ...PLAIN, accounts: [{ label: 'Admin', username: 'admin@example.test', env: 'ADMIN' }] }); v.vault.set(`account:${v.pid}:ADMIN`, PW); await draft(v); const st = JSON.parse(fs.readFileSync(stateFile(v), 'utf8')); const d = st.tickets[KEY].draft; d.text += `\n\nSigned in with ${F.escaped(PW)}`; d.sha = require('../src/product/pipeline.js').draftSha(d); fs.writeFileSync(stateFile(v), JSON.stringify(st));
     const r = await v.pipe.post(v.pid, KEY, d.sha); assert(!r.ok && /the value of ADMIN_PASSWORD/.test(r.error), JSON.stringify(r)); assert.equal(kinds(), '-'); await v.close();
     // GitHub shows a pull-request comment its own way: a sign by its number, and no HTML
     const { secretsIn, hideSecrets } = require('../src/product/secrets.js'); const known = [{ name: 'X', value: PW }]; for (const x of [PW.replace('_', '&#95;'), PW.replace('_', '&#x5f;'), `${PW.slice(0, 4)}<!-- -->${PW.slice(4)}`, `${PW.slice(0, 4)}<b></b>${PW.slice(4)}`]) assert.deepEqual([secretsIn(`See ${x}`, known, { as: 'github' }).length, secretsIn(`See ${x}`, known).length], [1, 0], x);
+    assert(secretsIn(`${'`a` '.repeat(150)} See ${F.escaped(PW)}`, known, { as: 'github' }).length, 'past what is read as Markdown');
     assert(!/pass/.test(hideSecrets(`Login ${F.escaped(PW)}`, known)), 'a line that quotes it'); const { contradicts } = require('../src/product/doubts.js'); assert(contradicts('Signing in works. The discount **fa**ils.', 'pass'), 'a failing word with a part in bold');
   });
   await check('q28 what the app looks at often is read once, not once per ticket, and is not to be changed', async () => {

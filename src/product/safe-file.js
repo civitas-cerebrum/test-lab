@@ -26,8 +26,9 @@ function createSafeFile({ file, what, ok = plain, mode, space = 0 }) {
   let noCopy = false; // the copy is damaged and could not be put aside: there is none until the next good write
   const good = (text) => { try { const j = JSON.parse(text); return ok(j) ? j : null; } catch { return null; } };
   const put = (to, text) => { const tmp = `${to}.${process.pid}.tmp`; patient(() => toDisk(tmp, text, mode)); patient(() => fs.renameSync(tmp, to)); };
-  // a long file is copied from the one just written, which the system does without moving its content again (megabytes, at every save)
-  const twin = () => { const tmp = `${bak}.${process.pid}.tmp`; try { fs.copyFileSync(file, tmp, fs.constants.COPYFILE_FICLONE); const fd = fs.openSync(tmp, 'r+'); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } fs.renameSync(tmp, bak); return true; } catch { return false; } };
+  // a long file is copied from the one just written, which the system does without moving its content again (megabytes, at every save).
+  // The app does not wait until that copy is on the disk itself: the file is, at every save, before it takes its place, so a power cut costs the copy at most
+  const twin = () => { const tmp = `${bak}.${process.pid}.tmp`; try { fs.copyFileSync(file, tmp, fs.constants.COPYFILE_FICLONE); fs.renameSync(tmp, bak); } catch { return false; } try { const fd = fs.openSync(bak, 'r+'); fs.fsync(fd, () => fs.close(fd, () => {})); } catch { /* the system writes it in its own time */ } return true; };
   const copy = (text) => { try { if (text.length < 200_000 || !twin()) put(bak, text); copied = true; noCopy = false; } catch { /* the file itself is fine; the next write tries again */ } };
   // one at a time: what a listener's own reading finds is told after it
   const deliver = () => { if (!listener || telling) return; telling = true; try { while (queue.length) { const e = queue.shift(); try { listener(e); } catch (err) { console.error(what, err.message); } } } finally { telling = false; } };
@@ -76,7 +77,8 @@ function createSafeFile({ file, what, ok = plain, mode, space = 0 }) {
       if (stuck) { read(); if (stuck) throw Object.assign(new Error(`Test Lab cannot read ${what} (${stuck}), so nothing is written over it: ${file}`), { code: stuck }); }
       // it could not be read a moment ago, and still cannot: what is there is put aside before anything takes its place
       if (blind) { read(); if (blind) { blind = false; recover(false); if (stuck) { blind = true; throw Object.assign(new Error(`Test Lab cannot read ${what} (${stuck}), so nothing is written over it: ${file}`), { code: stuck }); } } }
-      const text = JSON.stringify(j, null, space); fs.mkdirSync(path.dirname(file), { recursive: true }); seen = null; put(file, text); last = text; lost = false; same = markOf(); copy(text);
+      const text = JSON.stringify(j, null, space); if (text === last && copied && same && same === markOf()) return; // (nothing changed, and the file is the one this wrote)
+      fs.mkdirSync(path.dirname(file), { recursive: true }); seen = null; put(file, text); last = text; lost = false; same = markOf(); copy(text);
     },
     heard(fn) { listener = fn; deliver(); },
   };

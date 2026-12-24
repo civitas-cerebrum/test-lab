@@ -298,7 +298,11 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // Secrets in what would go out (secrets.js): said by the key's name. The project's env files are read for it each time,
   // and nothing of them is kept. x.secret: the bug's hold is this one; it keeps the reason it had before.
   // unread: the env files that are there and cannot be read; what would go out waits, since it was not held against them.
-  const knownIn = (project) => { const unread = []; const known = [...envSecrets(project.repo, unread), ...[['the Claude key', 'claude:api-key'], ['the Jira token', tokenName(project.jira.site, project.jira.email)], ['the GitHub token', 'github:token'], ...(project.properties ?? []).filter((x) => x.secret).map((x) => [x.name, `prop:${project.id}:${x.name}`]), ...project.accounts.map((a) => [`${a.env}_PASSWORD`, `account:${project.id}:${a.env}`])].map(([name, id]) => ({ name, value: vault.get(id) })).filter((x) => typeof x.value === 'string' && x.value.length >= 6)]; known.unread = unread; return known; };
+  // shown: only to cover what is shown, again and again: the env files as they were at most half a minute ago (finding them
+  // takes a walk through the whole folder), and one project's walk at a time. What would go out is always held against them as they are now.
+  const envKept = new Map(); let walked = 0;
+  const envNow = (project, unread, shown) => { const k = envKept.get(project.id); if (shown && k?.repo === project.repo && (Date.now() - k.at < 30e3 || Date.now() - walked < 1000)) return k.list; const list = envSecrets(project.repo, unread); walked = Date.now(); envKept.set(project.id, { repo: project.repo, at: walked, list }); return list; };
+  const knownIn = (project, { shown = false } = {}) => { const unread = []; const known = [...envNow(project, unread, shown), ...[['the Claude key', 'claude:api-key'], ['the Jira token', tokenName(project.jira.site, project.jira.email)], ['the GitHub token', 'github:token'], ...(project.properties ?? []).filter((x) => x.secret).map((x) => [x.name, `prop:${project.id}:${x.name}`]), ...project.accounts.map((a) => [`${a.env}_PASSWORD`, `account:${project.id}:${a.env}`])].map(([name, id]) => ({ name, value: vault.get(id) })).filter((x) => typeof x.value === 'string' && x.value.length >= 6)]; known.unread = unread; return known; };
   const looksSecret = (what, found) => { const not = found.filter((x) => x.startsWith('it could not')); const has = found.filter((x) => !not.includes(x)); return [has.length ? `${what} has what looks like a secret: ${has.join(', ')}.` : null, ...not.map((x) => `${what} ${x.slice(3)}.`)].filter(Boolean).join(' ') || null; };
   const unreadEnv = (known) => [unreadFiles(known), known.unread?.more ? 'This project has more than 4,000 folders. Env files in the rest were not looked for, so this was not checked for the secrets in them.' : null].filter(Boolean).join(' ') || null;
   const unreadFiles = (known) => (known.unread?.length ? `${known.unread.slice(0, 3).join(', ')}${known.unread.length > 3 ? ` and ${known.unread.length - 3} more` : ''} could not be read, so this was not checked for the secrets in ${known.unread.length > 1 ? 'them' : 'it'}.` : null);
@@ -311,7 +315,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   };
   function markBug(x, known, until = Date.now() + IN_TIME) {
     if (x.secret) { if (x.secret.was) x.hold = x.secret.was; else delete x.hold; delete x.secret; }
-    const why = looksSecret('Its text', secretsIn(`${x.summary}\n${x.body}`, known, { until })) ?? (x.attachments ?? []).map((a) => fileSecret(a, known, until)).find(Boolean) ?? unreadEnv(known); if (why) { x.secret = { was: x.hold ?? null }; x.hold = why; }
+    const why = looksSecret('Its text', [...new Set([`${x.summary}\n${x.body}`, x.body].flatMap((s) => secretsIn(s, known, { until })))]) /* (the text on its own too: a sign in the title does not begin anything there) */ ?? (x.attachments ?? []).map((a) => fileSecret(a, known, until)).find(Boolean) ?? unreadEnv(known); if (why) { x.secret = { was: x.hold ?? null }; x.hold = why; }
     return !!why;
   }
   function markSecrets(project, d, known = knownIn(project)) {
@@ -455,13 +459,13 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   }
   // the session is known (now, or a while after the start on a slow machine): its transcript is read from here on,
   // its files join what the run may read, and the run records it
-  function knowSession(slot, sessionId, { from = 0, resumed = false } = {}) {
+  function knowSession(slot, sessionId, { from = 0, resumed = false, job = null } = {}) {
     const project = projects.get(slot.pid); if (!project || !sessionId) return;
     slot.sessionId = sessionId;
     slot.reader = sessions.reader({ cwd: project.repo, sessionId, from }); slot.base = resumed ? slot.reader.spent() : 0;
     const lim = limitOf(project); slot.allow = lim > 0 ? slot.base + lim : 0;
     try { sessions.setRoots(slot.sdir, rootsFor(project, slot.readDirs ?? [], sessionId, ownDirs(slot)), protect); } catch { /* the guard keeps the list it has */ }
-    if (!slot.talk) keepOn(slot, () => update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((x) => x.id === slot.runId); if (r) Object.assign(r, { sessionId, from, base: slot.base }); }));
+    if (!slot.talk) keepOn(slot, () => update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((x) => x.id === slot.runId); if (r) Object.assign(r, { sessionId, from, base: slot.base, ...(job ? { job } : {}) }); }));
   }
   const limitOf = (project) => { const a = authFor() ?? {}; return project.agent.budgetUsd > 0 ? project.agent.budgetUsd : !a.claudePath && a.apiKey ? API_KEY_CAP_USD : 0; };
   const spentOf = (slot) => { try { return slot.reader ? Math.max(0, Math.round((slot.reader.spent() - slot.base) * 100) / 100) : 0; } catch { return 0; } };
@@ -1220,7 +1224,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     }
     slot.readDirs = readDirs;
     // what this run's session was not given is on the ticket too, by name (not only in the run's notes)
-    if (!before) update(pid, (st) => { const t = st.tickets[key]; if (t) { if (notGiven.length) t.notGiven = notGiven; else delete t.notGiven; } });
+    if (!before && (notGiven.length || peek(pid).tickets[key]?.notGiven)) update(pid, (st) => { const t = st.tickets[key]; if (t) { if (notGiven.length) t.notGiven = notGiven; else delete t.notGiven; } });
     const rulesFile = path.join(outDir, 'team-rules.md');
     if (x?.rules) fs.writeFileSync(rulesFile, `${slot.mask(x.rules.text)}\n`);
     const fresh = (teamPart) => `${SYSTEM}\n\n${runPrompt({ project, issue, outFile, stage, history, prs, given: readDirs, notGiven, team: teamPart })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
@@ -1246,8 +1250,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     // (when it takes longer than this, the first look that sees it listed picks it up)
     let sid = before?.sessionId ?? null;
     for (let i = 0; i < 12 && !sid; i += 1) { sid = (await sessions.list())?.find((x) => x.id === started.job)?.sessionId ?? null; if (!sid) await new Promise((r) => setTimeout(r, 250)); }
-    keepOn(slot, () => update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (r) r.job = started.job; })); // (the session works: it is watched, and can be stopped, whether or not this could be saved yet)
-    if (sid) knowSession(slot, sid, { from, resumed: !!before });
+    if (!sid) keepOn(slot, () => update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (r) r.job = started.job; })); // (the session works: it is watched, and can be stopped, whether or not this could be saved yet)
+    if (sid) knowSession(slot, sid, { from, resumed: !!before, job: started.job });
     emit(slot, { at: now(), kind: 'status', sessionId: slot.sessionId, text: `${before ? 'Session resumed' : 'Session started'} · ${project.agent.model} · Claude Code session ${started.job}`, plugin: true });
     if (started.left?.length) emit(slot, { at: now(), kind: 'error', text: `Not handed to the run (a value with a line break cannot be passed to it): ${started.left.join(', ')}` });
     slot.job = started.job;
@@ -2043,7 +2047,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     status(pid, { brief = false } = {}) {
       const st = peek(pid); const slot = live.get(pid); const project = projects.get(pid);
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, removed: 7, skipped: 8 };
-      const co = autoOf(project); let known = null; const knownOnce = () => (known ??= knownIn(project)); const doubt = inDoubt(pid, st); const near = nearOf(pid); // each worked out once for all tickets
+      const co = autoOf(project); let known = null; const knownOnce = () => (known ??= knownIn(project, { shown: true })); const doubt = inDoubt(pid, st); const near = nearOf(pid); // each worked out once for all tickets
       return { on: co ? co.on : !!st.on, auto: co, ...(team && hasRules(project) ? { ...(project.customOpen ? { notConfirmed: openText(project.customOpen) } : {}), quiet: team.quiet(project), gated: isGated(project), asking: asking.get(pid) ?? null } : {}), lastPoll: st.lastPoll, lastError: st.lastError, lastErrorKind: st.lastErrorKind, ...(doubt ? { doubtful: doubt.text } : {}), ...(stateFile(pid).stuck() ? { unreadable: file(pid) } : {}), ...(st.more ? { more: PICKUP_MAX } : {}), trust: project ? trustOf(project, st) : null, active: activeOf(slot),
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
         tickets: Object.values(st.tickets).map((t) => ({ ...t, ...(t.deferred && forQuiet(t) && !quietOf(project) ? { deferred: undefined } : {}), earlier: earlierOf(t), draftBefore: undefined, sent: undefined, ...(brief ? {} : { ...((l) => (l.length ? { has: l.map(({ id, w }) => ({ id, kind: w.kind, key: w.key, url: w.url, at: w.at })) } : {}))(t.state === 'awaiting-approval' ? hasAlready(t, t.draft) : []), target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t) }), hold: holdSaid(project, t, knownOnce, doubt), waits: waitsSaid(project, t, knownOnce, doubt), ...(brief ? {} : recovery(pid, t)), ...waitsForOk(project, t), ...postedElsewhere(pid, t, co ? co.on : !!st.on, near), ...(unsaved(slot) && slot.key === t.key ? { notSaved: true, error: unsavedSaid(slot) } : {}), ...([...adrift].some((x) => x.sent && x.pid === pid && x.key === t.key) ? { notSaved: true, error: SENT_UNSAVED } : {}), ...([...talks.values()].some((x) => x.verdictUnsaved && x.pid === pid && x.key === t.key) ? { notSaved: true, error: `The new verdict of its reopened session could not be saved yet${TRIED}` } : {}) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
@@ -2066,7 +2070,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     // Its list, drafts and run records are deleted: the project's own folder in Test Lab's data, and nothing outside it.
     forget(pid) {
       const at = path.join(dir, String(pid)); if (!/^[A-Za-z0-9_-]+$/.test(String(pid)) || path.dirname(at) !== path.resolve(dir)) return { ok: false, error: 'Not a project of Test Lab' };
-      removed.add(pid); refused.delete(pid); for (const slot of [...adrift]) if (slot.pid === pid) adrift.delete(slot); for (const id of [...ungated.keys()]) if (id.startsWith(`${pid}:`)) ungated.delete(id); for (const x of [...toldFix]) if (x.startsWith(`${pid}:`)) toldFix.delete(x);
+      removed.add(pid); refused.delete(pid); envKept.delete(pid); for (const slot of [...adrift]) if (slot.pid === pid) adrift.delete(slot); for (const id of [...ungated.keys()]) if (id.startsWith(`${pid}:`)) ungated.delete(id); for (const x of [...toldFix]) if (x.startsWith(`${pid}:`)) toldFix.delete(x);
       team?.forget(pid);
       try { fs.rmSync(at, { recursive: true, force: true, maxRetries: 5 }); return { ok: true }; } catch (err) { return { ok: false, error: `Its run records could not be deleted (${err.code ?? err.message}): ${at}` }; }
     },

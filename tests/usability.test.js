@@ -199,6 +199,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     for (const x of ['*a ', '**a ', '_a ', '[', '![', '[a](', '`a ', '~~a ', '<', '!', '> ', '- ', '> - ']) { const md = long(x); const at = performance.now(); const out = said(md); jiraText(md); const ms = performance.now() - at; assert(ms < 3000, `${JSON.stringify(x)} took ${ms | 0} ms`); if (!/^[->]/.test(x)) assert.equal(out, md.replace(/\s+/g, ''), x); }
     const deep = `${'>'.repeat(4000)} the end`; assert.match(said(deep), /theend$/); assert.match(jiraText(`${'- '.repeat(500)}the end`), /the end/);
     assert(jiraText('> > > - **in** [here](https://x.example.test)').includes('<strong>in</strong> <a href="https://x.example.test">here</a>'), 'what people do nest stays'); assert(jiraText('**b** '.repeat(60)).includes('<strong>b</strong>'));
+    { const l = Array.from({ length: 60 }, (_, i) => `AC ${i}: \`SAVE10\` on \`cart_total\` **passes** !`).join('\n'); const h = jiraText(l); assert.deepEqual([h.split('<strong>passes</strong>').length, h.split('<code>cart_total</code>').length, h.split('<br>').length], [61, 61, 60], 'sixty lines in a row keep their marks'); }
     for (const x of ['[a](https://)', '[a](http://?x)', '[a](mailto:)', '![a](https://)']) assert(!/<a /.test(jiraText(x)) && jiraText(x).includes(x), `${x}: ${jiraText(x)}`); console.log('u14 a long row of signs and a deep nest are sent as text, in no time; a link to nowhere stays text');
   }
   jira.close(); console.log('all usability checks passed');
