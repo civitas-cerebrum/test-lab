@@ -7,13 +7,30 @@
   const node = typeof module !== 'undefined' && module.exports; const { marked } = node ? require('marked') : root;
   const NAMED = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&nbsp;': ' ' };
   const plain = (s) => String(s).replace(/&(?:amp|lt|gt|quot|#39|nbsp);/g, (x) => NAMED[x]);
+  // The reader takes a text apart again for every sign that could begin something and goes one call deeper for every quote or
+  // list in another: a long row of signs stood the app still for seconds, a deep one broke it off. So what is nested more
+  // than DEEP times, or a paragraph with more than SIGNS such signs (LINKS
+  // links, which cost most), stays the text it is.
+  const DEEP = 12; const SIGNS = 200; const LINKS = 70; const many = (src, re, n) => src.length > n && (src.match(re) ?? []).length > n;
+  const tooMany = (src) => many(src, /\*+|_+|~+|`+|\[|\]\(|<|!/g, SIGNS) || many(src, /\]\(/g, LINKS);
+  class Reader extends marked.Lexer {
+    deep = 0; inner = 0;
+    blockTokens(src, tokens = [], last = false) {
+      if (this.deep >= DEEP) { const text = src.trim(); if (text) tokens.push({ type: 'paragraph', raw: src, text, tokens: [{ type: 'text', raw: text, text }] }); return tokens; }
+      this.deep += 1; try { return super.blockTokens(src, tokens, last); } finally { this.deep -= 1; }
+    }
+    inlineTokens(src, tokens = []) {
+      if (this.inner >= DEEP || tooMany(src)) { if (src) tokens.push({ type: 'text', raw: src, text: src }); return tokens; }
+      this.inner += 1; try { return super.inlineTokens(src, tokens); } finally { this.inner -= 1; }
+    }
+  }
   const para = (content) => ({ type: 'paragraph', content }); const code = { type: 'code' }; const strong = { type: 'strong' };
   // each line of a text stays a line of its own, as the agent wrote it
   const lines = (s, marks) => s.split('\n').flatMap((x, i) => [...(i ? [{ type: 'hardBreak' }] : []), ...(x ? [{ type: 'text', text: x, ...(marks.length ? { marks } : {}) }] : [])]);
   function inline(tokens, marks = []) {
     const and = (m) => (marks.some((x) => x.type === m.type) ? marks : [...marks, m]);
     return (tokens ?? []).flatMap((t) => {
-      const web = /^(?:https?:\/\/|mailto:)/i.test(t.href ?? '');
+      const web = /^(?:https?:\/\/[^\s/?#]|mailto:[^\s?])/i.test(t.href ?? ''); // (one that leads nowhere is text)
       switch (t.type) {
         case 'strong': return inline(t.tokens, and(strong));
         case 'em': return inline(t.tokens, and({ type: 'em' }));
@@ -37,7 +54,7 @@
   // More cells than the head has: Markdown drops them, here the last column keeps them.
   function cellsOf(row, raw, n) {
     const all = raw.trim().replace(/^\|/, '').replace(/(^|[^\\])\|$/, '$1').split(/(?<!\\)\|/); if (all.length <= n) return row.map((c) => words(c.tokens));
-    return [...row.slice(0, n - 1).map((c) => words(c.tokens)), words(marked.Lexer.lexInline(all.slice(n - 1).join('|').replace(/\\\|/g, '|').trim()))];
+    return [...row.slice(0, n - 1).map((c) => words(c.tokens)), words(new Reader().inlineTokens(all.slice(n - 1).join('|').replace(/\\\|/g, '|').trim()))];
   }
   function rowsOf(t) {
     const raw = t.raw.replace(/\n+$/, '').split('\n').slice(2); const head = t.header.map((c) => words(c.tokens));
@@ -64,7 +81,8 @@
     });
   }
   function markdownToAdf(md) {
-    const content = blocks(marked.lexer(String(md ?? '').replace(/\r\n?/g, '\n')));
+    const text = String(md ?? '').replace(/\r\n?/g, '\n'); let content;
+    try { content = blocks(new Reader().lex(text)); } catch { const c = tidy(lines(text, [])); content = c.length ? [para(c)] : []; } // whatever the reader trips over is sent as it was written
     return { type: 'doc', version: 1, content: content.length ? content : [para([{ type: 'text', text: ' ' }])] };
   }
 
@@ -81,6 +99,18 @@
     return `<${TAG[n.type]}>${inner()}</${TAG[n.type]}>`;
   }
   const jiraText = (md) => html(markdownToAdf(md));
-  if (node) module.exports = { jiraText, markdownToAdf };
+  // What a reader of the ticket sees, as text: a word is whole again whatever marks it was written with, a cell stands in its
+  // row ("| a | b |", as Markdown has it), and where links lead is at the end. For the check for secrets (src/product/secrets.js).
+  function shownText(md) {
+    const links = []; const row = (cells) => `| ${cells.join(' | ')} |`;
+    const say = (n) => {
+      for (const m of n.marks ?? []) if (m.type === 'link') links.push(m.attrs.href);
+      if (n.type === 'text') return n.text; if (n.type === 'hardBreak') return '\n'; const inner = (n.content ?? []).map(say);
+      if (n.type === 'table') return inner.map((r, i) => (i ? r : `${r}\n${row(n.content[0].content.map(() => '---'))}`)).join('\n');
+      return n.type === 'tableRow' ? row(inner.map((c) => c.replace(/\n/g, ' '))) : ['paragraph', 'heading', 'codeBlock'].includes(n.type) ? inner.join('') : inner.join('\n');
+    };
+    return [say(markdownToAdf(md)), ...new Set(links)].join('\n');
+  }
+  if (node) module.exports = { jiraText, markdownToAdf, shownText };
   else Object.assign(root, { jiraText });
 })(this);

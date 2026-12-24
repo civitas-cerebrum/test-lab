@@ -193,5 +193,13 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     const { secretsIn } = require('../src/product/secrets.js'); assert(secretsIn('| Field | Value |\n|---|---|\n| password | Zx81-kv77Q |', []).length, 'a password in a table'); const { contradicts } = require('../src/product/doubts.js'); assert(contradicts(T1.replace('alone', 'AC2 | fails'), 'pass'), 'a failing row of a pass');
     console.log('u13 Markdown reaches Jira as its own tables, lists, links and code, and the preview shows just that');
   }
+  // u14 a text no one wrote for a reader (thousands of signs that begin something, quotes in quotes) is still sent, as text
+  {
+    const { markdownToAdf, adfText } = require('../src/product/jira.js'); const { jiraText } = require('../renderer/jira-text.js'); const N = 30000; const long = (x) => x.repeat(Math.ceil(N / x.length)).slice(0, N); const said = (md) => adfText(markdownToAdf(md)).replace(/\s+/g, '');
+    for (const x of ['*a ', '**a ', '_a ', '[', '![', '[a](', '`a ', '~~a ', '<', '!', '> ', '- ', '> - ']) { const md = long(x); const at = performance.now(); const out = said(md); jiraText(md); const ms = performance.now() - at; assert(ms < 3000, `${JSON.stringify(x)} took ${ms | 0} ms`); if (!/^[->]/.test(x)) assert.equal(out, md.replace(/\s+/g, ''), x); }
+    const deep = `${'>'.repeat(4000)} the end`; assert.match(said(deep), /theend$/); assert.match(jiraText(`${'- '.repeat(500)}the end`), /the end/);
+    assert(jiraText('> > > - **in** [here](https://x.example.test)').includes('<strong>in</strong> <a href="https://x.example.test">here</a>'), 'what people do nest stays'); assert(jiraText('**b** '.repeat(60)).includes('<strong>b</strong>'));
+    for (const x of ['[a](https://)', '[a](http://?x)', '[a](mailto:)', '![a](https://)']) assert(!/<a /.test(jiraText(x)) && jiraText(x).includes(x), `${x}: ${jiraText(x)}`); console.log('u14 a long row of signs and a deep nest are sent as text, in no time; a link to nowhere stays text');
+  }
   jira.close(); console.log('all usability checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });
