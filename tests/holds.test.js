@@ -11,6 +11,8 @@ const status = (s, key = KEY) => { jira.issues[key].fields.status.name = s; };
 const fresh = async () => { jira?.close(); jira = await require('./jira-stub.js')(); for (const k of ['SHOP-102', 'SHOP-104', 'SHOP-107']) status('To Do', k); };
 const BUGS = { agent: { autonomy: 'autonomous' }, notes: '[fake:fail][fake:confirmed]', practices: { defects: { mode: 'issue', issueType: 'Bug' } } }; const PLAIN = { agent: { autonomy: 'autonomous' } };
 const draft = async (w, key = KEY) => { await w.pipe.poll(w.pid); const r = await w.run(key); assert(r.ok, JSON.stringify(r)); return w.settled(key); };
+// what goes by itself has gone, or waits (a save is on the disk before the next write: slow on some computers)
+const calm = (w) => until(() => w.ticket(KEY).state !== 'posting' && !w.ticket(KEY).draft?.due, 15000);
 // the disk refuses the state of the tickets while on() says so
 function jam(w, on) { const real = fs.renameSync; const err = console.error; console.error = () => {}; fs.renameSync = (a, b) => { if (String(b) === stateFile(w) && on()) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); return real(a, b); }; return () => { fs.renameSync = real; console.error = err; }; }
 const only = process.argv[2]; const check = async (name, fn) => { if (only && !name.startsWith(only)) return; await fresh(); await fn(); console.log(`ok   ${name}`); };
@@ -166,7 +168,7 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
     const again = { ...BUGS, notes: '[fake:fail]' }; // posted, moved to Rework, handed back, tested again; then somebody takes it back to Rework
     for (const [how, auto] of [['by itself', true], ['by hand', false], ['polled', true], ['restarted', true]]) {
       await fresh(); const w = world(`q17${how.replace(' ', '')}`, again); let t = await draft(w); assert((await w.pipe.post(w.pid, KEY, t.draft.sha)).ok); assert.equal(jira.issues[KEY].fields.status.name, 'Rework'); status('Ready for QA'); w.projects.save({ ...w.projects.get(w.pid), notes: '' }); await w.pipe.poll(w.pid); if (how === 'restarted') w.restart(); if (auto) w.may(ALL);
-      const n = jira.writes.length; await w.run(KEY); await until(() => w.ticket(KEY).state === 'needs-you'); status('Rework'); if (how === 'polled') await w.pipe.poll(w.pid); t = await w.settled(KEY); await wait(200);
+      const n = jira.writes.length; await w.run(KEY); await until(() => w.ticket(KEY).state === 'needs-you'); status('Rework'); if (how === 'polled') await w.pipe.poll(w.pid); t = await w.settled(KEY); await wait(200); await calm(w);
       if (!auto) { const r = await w.pipe.post(w.pid, KEY, t.draft.sha); assert(!r.ok && /is in "Rework" now; it was in "Ready for QA"/.test(r.error), JSON.stringify(r)); } assert.equal(kinds(n), '-', `${how}: went out over the person's move`); assert.equal(jira.issues[KEY].fields.status.name, 'Rework', how); assert.equal(w.ticket(KEY).state, 'awaiting-approval');
       if (!auto) { assert((await w.pipe.post(w.pid, KEY, t.draft.sha)).ok, 'the next press sends'); assert.equal(jira.issues[KEY].fields.status.name, 'Tested'); } await w.close();
     }
@@ -180,7 +182,7 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
   await check('q18 a stage of its own that is edited or taken out after the comment: the rest waits', async () => {
     const PRE = { id: 'pre', name: 'Before merge', purpose: 'pre-merge', statuses: ['In Review'], onPass: 'Ready for QA', onFail: 'Rework', here: true, posts: { comment: true, defects: true, move: true, pr: false } };
     for (const [name, stages, why] of [['edited', [{ ...PRE, statuses: ['Reopened'] }], /had left the pickup filter/], ['taken out', [], /the stage "Before merge" was no longer in the project/], ['not here', [{ ...PRE, here: false }], /no longer picked up on this computer/], ['as it was', [PRE], null]]) {
-      await fresh(); status('In Review'); const w = world(`q18${name.replace(/ /g, '')}`, { ...PLAIN, stages: [PRE] }); w.may(ALL); jira.during((k) => { if (k === 'comment') { const r = w.projects.save({ ...w.projects.get(w.pid), stages }); assert(r.ok, JSON.stringify(r)); } }); await w.pipe.poll(w.pid); await w.run(KEY); await w.settled(KEY); await wait(400); jira.during(null);
+      await fresh(); status('In Review'); const w = world(`q18${name.replace(/ /g, '')}`, { ...PLAIN, stages: [PRE] }); w.may(ALL); jira.during((k) => { if (k === 'comment') { const r = w.projects.save({ ...w.projects.get(w.pid), stages }); assert(r.ok, JSON.stringify(r)); } }); await w.pipe.poll(w.pid); await w.run(KEY); await w.settled(KEY); await wait(400); await calm(w); jira.during(null);
       assert.equal(kinds(), why ? 'comment' : 'comment attachment move', name); if (why) assert.match(w.ticket(KEY).hold.join(' '), why); await w.close();
     }
   });

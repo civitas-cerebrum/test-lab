@@ -255,7 +255,8 @@ function standIn(dir) {
     const K = 'SHOP-101'; let pipe = open(); const t9 = () => pipe.status(P9).tickets.find((x) => x.key === K); const said = [];
     const go = async (notes, during = null) => {
       assert(projects9.save({ ...projects9.get(P9), notes }).ok); jira9.issues[K].fields.status.name = 'Ready for QA'; await pipe.poll(P9); pipe.requeue(P9, K); const n = jira9.writes.length; const r = await pipe.run(P9, K); assert(r.ok, JSON.stringify(r));
-      await until9(() => t9().state === 'needs-you', 'the question'); await during?.(); await until9(() => { kit9.answer(pipe, P9); return ['posted', 'awaiting-approval'].includes(t9().state); }, `the end of ${notes}`); await new Promise((x) => setTimeout(x, 150)); return { state: t9().state, hold: (t9().hold ?? []).join(' '), sent: jira9.writes.slice(n).map((w) => w.kind) };
+      await until9(() => t9().state === 'needs-you', 'the question'); await during?.(); await until9(() => { kit9.answer(pipe, P9); return ['posted', 'awaiting-approval'].includes(t9().state); }, `the end of ${notes}`); await new Promise((x) => setTimeout(x, 150)); await until9(() => t9().state !== 'posting' && (!t9().draft?.due || notes === 'closed at the draft'), `what goes by itself after ${notes}`); // (each save is on the disk before the next write: slow on some)
+      return { state: t9().state, hold: (t9().hold ?? []).join(' '), sent: jira9.writes.slice(n).map((w) => w.kind) };
     };
     const waits = (r, why, name) => { assert.equal(r.state, 'awaiting-approval', `${name} was posted by itself: ${JSON.stringify(r)}`); assert.deepEqual(r.sent, [], name); assert.match(r.hold, why, name); said.push(name); };
     { const r = await go('ended well'); assert.equal(r.state, 'posted', JSON.stringify(r)); assert.deepEqual(r.sent, ['comment', 'attachment', 'move']); }
