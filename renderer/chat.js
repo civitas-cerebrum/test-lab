@@ -162,7 +162,7 @@ function renderPill() {
   if (pill) {
     const h = chat.health; const w = coordWord(h);
     // the coordinator's pill: running / needs you / stopped; no coordinator session, no pill (the status line says the rest)
-    const was = `${pill.hidden}${pill.textContent}`; pill.hidden = !w; if (w) { pill.className = `pill ${w[0]}`; { const cut = w[1].indexOf('coordinator') + 'coordinator'.length; const all = document.createElement('span'); const more = document.createElement('span'); more.className = 'xtra'; more.textContent = w[1].slice(cut); all.append(w[1].slice(0, cut), more); pill.replaceChildren(all); /* one run of text, so the space between its words stays */ } pill.title = needsLine(ownOf(h)) || (h.reason ?? ''); }
+    const was = `${pill.hidden}${pill.textContent}`; pill.hidden = !w; if (w) { pill.className = `pill ${w[0]}`; { const cut = w[1].indexOf('coordinator') + 'coordinator'.length; const all = document.createElement('span'); const more = document.createElement('span'); more.className = 'xtra'; more.textContent = w[1].slice(cut); all.append(w[1].slice(0, cut), more); if (pill.innerHTML !== all.outerHTML) pill.replaceChildren(all); /* (new only when it says something else: a press during a look at the coordinator would hit a word that is gone, and be lost) */ /* one run of text, so the space between its words stays */ } pill.title = needsLine(ownOf(h)) || (h.reason ?? ''); }
     if (was !== `${pill.hidden}${pill.textContent}` && typeof renderStatus === 'function') { const st = $('#status'); if (st) st.dataset.html = ''; renderStatus(); } // the status line refits
   }
 }
