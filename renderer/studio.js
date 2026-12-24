@@ -34,10 +34,12 @@ const gateWaits = (t) => { const g = t?.state === 'awaiting-approval' ? t.draft?
 // given back to be read once more, or a ticket the team's rules keep where it is, is no failure.
 const canRetry = (w) => !w.ok && w.retry && !(w.kind === 'pr-comment' && w.unsure) && !/^not moved: /.test(w.error ?? '');
 const postFailed = (t) => !t?.notSaved && (t?.state === 'posted' ? (t.posted?.writes ?? []).some(canRetry) : t?.state === 'awaiting-approval' && !!t.error && !gateWaits(t) && !/^Not posted yet|^move to "[^"]*": not moved: /.test(t.error));
-// it goes no further without the person: a question, what could not be saved, a ticket another project has posted already
+// it goes no further without the person: a question, what could not be saved, a ticket another project has posted already or
+// that came back in a way Test Lab does not start a run for by itself (decideWhy)
+const DECIDE_LABEL = { again: 'came back again', app: 'moved back by an automation', before: 'back since an earlier version', unsure: 'handed back?' };
 const needsMe = (t) => t?.state === 'needs-you' || !!t?.notSaved || !!t?.decide;
 const groupOf = (t) => (needsMe(t) ? 'needs-you' : null) ?? gateWaits(t) ?? (postFailed(t) ? 'posting failed' : t.state);
-const stateLabel = (t) => (t.notSaved ? 'not saved yet' : t.decide ? 'posted from another project' : null) ?? gateWaits(t) ?? (postFailed(t) ? 'posting failed' : STATE_LABEL[t.state] ?? t.state);
+const stateLabel = (t) => (t.notSaved ? 'not saved yet' : t.decide ? DECIDE_LABEL[t.decideWhy] ?? 'posted from another project' : null) ?? gateWaits(t) ?? (postFailed(t) ? 'posting failed' : STATE_LABEL[t.state] ?? t.state);
 // it waits for the person: a question, a draft, a post that did not get through
 const waitsForMe = (t) => needsMe(t) || t?.state === 'awaiting-approval' || postFailed(t);
 const project = () => studio.data?.projects.find((p) => p.id === studio.pid) ?? null;
@@ -103,7 +105,7 @@ async function openProjectTicket(pid, key) {
 // is all of them off. They are saved as shown, only by the click on "Switch on".
 async function confirmAutoPickup(pid) {
   const p = project(); if (!p) return false;
-  const queued = (studio.status?.tickets ?? []).filter((t) => t.state === 'queued').length; const mins = p.workflow.pollMinutes;
+  const queued = (studio.status?.tickets ?? []).filter((t) => t.state === 'queued' && !t.decide).length; const mins = p.workflow.pollMinutes;
   // nothing allowed before: the full flow is ticked, in view, and each part can be unticked. What was allowed before is
   // shown as it is. Nothing is saved before "Switch on".
   const was = Object.fromEntries(PERMS.map(([a]) => [a, !!p.workflow.permissions?.[a]])); const none = Object.fromEntries(PERMS.map(([a]) => [a, false]));
@@ -120,7 +122,7 @@ async function confirmAutoPickup(pid) {
   document.addEventListener('change', pick, true); document.addEventListener('click', flip, true);
   const yes = await confirmDialog(`<h3>Switch auto pick-up on for ${esc(p.name)}?</h3>
     <div id="ap-choice">${inside()}</div>
-    <p>Test Lab will test every ticket that matches this project's filter, one at a time, each in a Claude Code session of its own. <b>${queued === 1 ? '1 ticket is' : `${queued} tickets are`} queued now</b>; Jira is checked every ${esc(String(mins))} minute${mins === 1 ? '' : 's'} for more. Every run uses your Claude plan or API key.</p>
+    <p>Test Lab will test every ticket that matches this project's filter, one at a time, each in a Claude Code session of its own. <b>${queued === 1 ? '1 ticket is' : `${queued} tickets are`} queued now</b>; Jira is checked every ${esc(String(mins))} minute${mins === 1 ? '' : 's'} for more. Every run uses your Claude plan or API key. A ticket that comes back is tested again by itself once in 24 hours; after that it waits for you.</p>
     <p class="dim">The switches are the project's permissions (also in Settings → Permissions), saved as shown when you switch on. A ticket outside the filter never posts by itself. Switching off starts no new run. A run that needs you sends a notification and shows under Sessions.</p>`, [['no', 'Not now'], ['yes', 'Switch on', 'primary']]);
   document.removeEventListener('change', pick, true); document.removeEventListener('click', flip, true);
   if (yes !== 'yes') return false;
@@ -435,7 +437,8 @@ function reviewWarnings(b) {
   const alone = permWords(b.perms, true, b.practices);
   if (alone.length) out.push(`Test Lab will ${andList(alone)} without your approval, as soon as a run ends. Turn it off ${quickSetup() ? 'on step 2' : 'on the Workflow step'} (or later in Settings → Permissions) unless that is what you want.`);
   for (const st of stages) for (const to of [st.onPass, st.onFail]) if (to && st.posts?.move !== false && cat.get(to) === 'done' && !/\btested\b|verified|accepted/i.test(to)) out.push(`"${st.name || 'A stage'}" moves tickets to "${to}", which Jira counts as finished: Test Lab would close tickets by itself.`);
-  for (const st of stages) if (!(quickSetup() && st.id === 'main') && !(st.id === 'main' ? b.customJql && b.wf.jql.trim() : st.jql)) for (const to of new Set([st.onPass, st.onFail])) if (to && st.posts?.move !== false && st.statuses.includes(to)) out.push(`Stage "${st.name || 'unnamed'}": ${backInQueue(to, to === st.onFail)}`); // the main stage says it beside the choice
+  for (const st of stages) if (!(quickSetup() && st.id === 'main')) for (const to of new Set([st.onPass, st.onFail])) if (to && st.posts?.move !== false && pickedIn(st).includes(to)) out.push(`Stage "${st.name || 'unnamed'}": ${backInQueue(to, to === st.onFail)}`); // the main stage says it beside the choice
+  out.push(...circlesOf(stages));
   const owner = new Map();
   for (const st of stages) {
     const byQuery = st.id === 'main' ? b.customJql && b.wf.jql.trim() : !!st.jql;
@@ -448,7 +451,7 @@ function reviewWarnings(b) {
 }
 
 function allBuilderStages(b) {
-  return [{ id: 'main', name: b.wf.name || 'Test', purpose: 'test', statuses: b.wf.trigger, onPass: b.wf.onPass, onFail: b.wf.onFail, posts: b.wf.posts, here: true }, ...b.stages.map((x) => ({ ...x, here: x.here !== false && x.here !== 'false' }))];
+  return [{ id: 'main', name: b.wf.name || 'Test', purpose: 'test', statuses: b.wf.trigger, jql: b.customJql ? b.wf.jql : '', onPass: b.wf.onPass, onFail: b.wf.onFail, posts: b.wf.posts, here: true }, ...b.stages.map((x) => ({ ...x, here: x.here !== false && x.here !== 'false' }))];
 }
 // In words: every write one stage may make, as the person will read it before approving.
 function writesOf(b, st) {
@@ -800,6 +803,7 @@ function pinHtml(t, active) {
   const d = t.draft;
   if (t.state === 'queued' && t.needsOk) return needsOkHtml(t);
   if (t.notSaved) return `<section class="pin q" id="pin" tabindex="-1" data-pin="not-saved"><div class="pin-h"><span class="what warn">Not saved yet</span></div><div>${esc(t.error)}</div><div class="dim">Make room on the disk, or close the program that holds Test Lab's files.</div></section>`;
+  if (t.decide && t.decideWhy) return `<section class="pin q" id="pin" tabindex="-1" data-pin="decide"><div class="pin-h"><span class="what warn">Your choice</span><span class="aside">nothing was started</span></div><div>${esc(t.decide)}</div><div class="frow2">${canRunNow(t) ? '<button type="button" class="btn primary" data-s="run">Run test</button>' : `<button type="button" class="btn" data-s="enqueue" data-key="${esc(t.key)}">Add to queue</button>`}<button type="button" class="btn" data-s="dequeue" data-key="${esc(t.key)}">${t.decideWhy === 'unsure' ? 'Leave it as it is' : 'Remove from queue'}</button></div></section>`;
   if (t.decide) return `<section class="pin q" id="pin" tabindex="-1" data-pin="decide"><div class="pin-h"><span class="what warn">Your choice</span><span class="aside">nothing was started</span></div><div>${esc(t.decide)}. It does not start here by itself: press Run test to test it here too, or take it out of the queue.</div><div class="frow2"><button type="button" class="btn" data-s="dequeue" data-key="${esc(t.key)}">Remove from queue</button></div></section>`;
   if (t.state === 'needs-you') return `<section class="pin q" id="pin" tabindex="-1" data-pin="question">${waitingHtml(t, active)}</section>`;
   if (d && t.state === 'awaiting-approval') return `<section class="pin" id="pin" tabindex="-1" data-pin="draft">${draftHtml(t, d)}</section>`;
@@ -925,7 +929,7 @@ function nowHtml(tickets) {
     // no question, so the header does not count them; a run at rest goes on only when the person says so
     ['didnt', "Didn't finish", tickets.filter((t) => [...DIDNT, 'paused'].includes(t.state) && !waitsForMe(t)), null, (t) => (t.state === 'paused' ? (t.limit ? 'reached its limit' : 'paused') : t.state === 'stopped' ? 'stopped by you' : agoShort(agoOf(t)))],
     ['running', 'Running', tickets.filter((t) => (t.state === 'running' || t.state === 'posting') && !needsMe(t)), 'Nothing is running.', (t) => (t.state === 'posting' ? 'posting' : agoShort(t.runs?.at(-1)?.startedAt).replace(/^(.*) ago$/, 'started $1 ago'))],
-    ['done', 'Done since yesterday', tickets.filter((t) => ['posted', 'rejected'].includes(t.state) && !postFailed(t) && Date.parse(agoOf(t)) >= since).sort((a, b) => String(agoOf(b)).localeCompare(String(agoOf(a)))), 'Nothing was finished since yesterday.', (t) => `${STATE_LABEL[t.state]} ${agoShort(agoOf(t))}`]];
+    ['done', 'Done since yesterday', tickets.filter((t) => ['posted', 'rejected'].includes(t.state) && !postFailed(t) && !needsMe(t) && Date.parse(agoOf(t)) >= since).sort((a, b) => String(agoOf(b)).localeCompare(String(agoOf(a)))), 'Nothing was finished since yesterday.', (t) => `${STATE_LABEL[t.state]} ${agoShort(agoOf(t))}`]];
   const row = (say) => (t) => `<button type="button" class="s-nowrow" data-s="select" data-key="${esc(t.key)}"><b>${esc(t.key)}</b><span class="sum">${esc(t.summary)}</span><span class="dim">${esc(say(t))}</span></button>`;
   return `<div class="s-now">${parts.filter(([, , list, none]) => none || list.length).map(([id, title, list, none, say]) => { const own = id === 'needs' ? asks : []; const n = list.length + own.length; return `<section data-now="${id}"><h3>${title}${n ? ` <span class="n">${n}</span>` : ''}</h3>${own.map(askRow).join('')}${list.length ? `${list.slice(0, 6).map(row(say)).join('')}${list.length > 6 ? `<div class="dim">and ${list.length - 6} more in the list</div>` : ''}` : own.length ? '' : `<div class="dim">${none}</div>`}</section>`; }).join('')}</div>`;
 }

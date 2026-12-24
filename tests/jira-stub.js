@@ -3,9 +3,9 @@ const http = require('node:http');
 module.exports = function startJira() {
   const statuses = [['To Do', 'new'], ['In Progress', 'indeterminate'], ['Rework', 'indeterminate'], ['In Review', 'indeterminate'], ['Ready for QA', 'indeterminate'], ['Tested', 'done'], ['Done', 'done']].map(([name, key]) => ({ name, statusCategory: { key } }));
   const users = [['u1', 'Tess Tester'], ['u2', 'Dev Devlin'], ['u3', 'Pat Product'], ['u4', 'Dana Developer']].map(([accountId, displayName]) => ({ accountId, displayName, active: true, accountType: 'atlassian' }));
-  const issues = {}; let changes = 0;
+  const issues = {}; let changes = 0; const actor = { accountId: 'u2', accountType: 'atlassian' }; // actor: who changes a status now ('app': an automation)
   // every change of a ticket's status, by a write or by a check that sets its name, is in the ticket's history, as in Jira.
-  const track = (key, first) => { let name = first; const log = []; const st = { get name() { return name; }, set name(v) { if (v === name) return; log.push({ id: String(10_000 + (changes += 1)), created: new Date().toISOString(), items: [{ field: 'status', fieldId: 'status', fromString: name, toString: v }] }); name = v; if (issues[key]) issues[key].fields.updated = log.at(-1).created; } }; histories[key] = log; return st; };
+  const track = (key, first) => { let name = first; const log = []; const st = { get name() { return name; }, set name(v) { if (v === name) return; log.push({ id: String(10_000 + (changes += 1)), created: new Date().toISOString(), author: { ...actor }, items: [{ field: 'status', fieldId: 'status', fromString: name, toString: v }] }); name = v; if (issues[key]) issues[key].fields.updated = log.at(-1).created; } }; histories[key] = log; return st; };
   const histories = {};
   const add = (n, summary, status, type, who) => { issues[`SHOP-${n}`] = { key: `SHOP-${n}`, fields: { summary, status: track(`SHOP-${n}`, status), issuetype: { name: type }, assignee: users.find((u) => u.accountId === who) ?? null, updated: `2026-12-${10 + (n % 9)}T10:00:00.000+0000`, labels: [], description: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: `As a shopper I want ${summary.toLowerCase()}.` }] }, { type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Given a cart, when I pay, then the order is confirmed.' }] }] }] }] } } }; };
   add(101, 'Checkout with a saved card', 'Ready for QA', 'Story', 'u1'); add(102, 'Discount codes at checkout', 'Ready for QA', 'Story', 'u1'); add(103, 'Order history page', 'In Progress', 'Story', 'u2');
@@ -116,7 +116,7 @@ module.exports = function startJira() {
       send(404, { errorMessages: ['not found'] });
     });
   });
-  return new Promise((resolve) => srv.listen(Number(process.env.STUB_PORT) || 0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}`, writes, seen, denied, nobody, jqls, extraFields, issues, fails, lost, odd, attached, pulls, histories, during: (fn) => { onWrite = fn; }, beforeLink: (fn) => { onLink = fn; }, close: () => srv.close() })));
+  return new Promise((resolve) => srv.listen(Number(process.env.STUB_PORT) || 0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}`, writes, seen, denied, nobody, jqls, extraFields, issues, fails, lost, odd, attached, pulls, histories, actor, during: (fn) => { onWrite = fn; }, beforeLink: (fn) => { onLink = fn; }, close: () => srv.close() })));
 };
 
 if (require.main === module) module.exports().then((j) => console.log('stub jira on', j.url));

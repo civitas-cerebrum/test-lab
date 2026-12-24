@@ -92,12 +92,12 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
   const inRules = (() => {
     const { cleanCustom } = require('../src/product/custom.js'); const team = require('../src/product/team.js').createTeam({ dir: T, now: () => new Date(2026, 11, 4, 23) }); // (a Friday night)
     const custom = cleanCustom({ rules: { source: 'docs/qa-rules.md' }, gate: { argv: ['node', 'check.js'] }, admission: { blackouts: [{ days: ['fri'], from: '22:00', to: '06:00' }] } });
-    return coord.sessionsBody([{ name: 'Web shop', rules: team.forCoordinator({ id: 'p', name: 'Web shop', repo: T, custom }), status: { on: true, more: 500, doubtful: 'The list of tickets could not be read.', tickets: [{ key: 'SHOP-101', state: 'awaiting-approval', deferred: { until: at, reason: 'nightly import' }, draft: { gate: { blocked: { what: 'the comment', why: 'it said no' } } } }] }, sessions: [{ key: 'SHOP-101', state: 'working', startedAt: at }] },
+    return coord.sessionsBody([{ name: 'Web shop', rules: team.forCoordinator({ id: 'p', name: 'Web shop', repo: T, custom }), status: { on: true, more: 500, doubtful: 'The list of tickets could not be read.', tickets: [{ key: 'SHOP-101', state: 'awaiting-approval', decide: 'It came back again.', deferred: { until: at, reason: 'nightly import' }, draft: { gate: { blocked: { what: 'the comment', why: 'it said no' } } } }] }, sessions: [{ key: 'SHOP-101', state: 'working', startedAt: at }] },
       { name: 'Back office', rules: team.forCoordinator({ id: 'q', name: 'Back office', repo: T, customOpen: { why: 'changed' } }), status: { tickets: [] } }]);
   })();
   await check('the fields of sessions.json are the ones it lists, no more and no fewer', () => {
     const p = /### sessions\.json\n\n([^\n]+)/.exec(text['references/abilities.md'])[1]; const [top, project, tick, session] = p.split(/Per project:|Per ticket:|The session, when/).map((x) => [...x.matchAll(/`([^`]+)`/g)].map((m) => m[1]).sort());
-    const keys = (o) => Object.keys(o).filter((k) => k !== 'note').sort(); const P = inRules.projects[0]; assert(!['rules', 'moreThanListed', 'waitsForOwner'].some((k) => k in body.projects[0]) && !('waits' in body.projects[0].tickets[0]) && !('stoppedByCheck' in body.projects[0].tickets[0]), 'said to be there only when it applies'); const t = P.tickets[0];
+    const keys = (o) => Object.keys(o).filter((k) => k !== 'note').sort(); const P = inRules.projects[0]; assert(!['rules', 'moreThanListed', 'waitsForOwner'].some((k) => k in body.projects[0]) && !('waits' in body.projects[0].tickets[0]) && !('stoppedByCheck' in body.projects[0].tickets[0]) && !('needsOwner' in body.projects[0].tickets[0]), 'said to be there only when it applies'); const t = P.tickets[0];
     assert.deepEqual(top, keys(body)); assert.deepEqual(project, keys(P)); assert.deepEqual(tick, keys(t)); assert.deepEqual(session, keys(t.session));
   });
   await check('what it says about the team\'s rules is so', () => {

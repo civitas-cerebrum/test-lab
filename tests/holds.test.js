@@ -330,6 +330,91 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
   await check('q30 a password is found however its accents are written', () => {
     const { secretsIn, hideSecrets } = require('../src/product/secrets.js'); const pw = 'Caf\u00e9-Zo\u00eb-2024'; const other = pw.normalize('NFD'); assert.notEqual(pw, other); for (const a of [pw, other]) for (const b of [pw, other, `${other.slice(0, 5)}**${other.slice(5)}**`, encodeURIComponent(other)]) { const known = [{ name: 'PW', value: a }]; assert.deepEqual(secretsIn(`Signed in with ${b} today`, known), ['the value of PW'], `${a} ${b}`); assert(!hideSecrets(`Signed in with ${b} today`, known).includes('2024')); }
   });
+  // The limit on runs nobody pressed for, and the other ways a ticket waits for the person after it was handed back.
+  const loop = async (n, over = PLAIN, opts = {}, at = 'Ready for QA') => {
+    await fresh(); status(at); const w = world(n, over, opts); w.may(ALL); await w.pipe.poll(w.pid); w.pipe.setOn(w.pid, true);
+    const still = () => { const t = w.ticket(KEY); return !!t && (['posted', 'failed'].includes(t.state) || !!t.decide) && !w.pipe.status(w.pid).active; };
+    w.runs = (stage) => w.ticket(KEY).runs.filter((r) => !stage || (r.stage ?? 'main') === stage).length;
+    w.rest = async () => { let quiet = 0; await until(() => { w.kit.answer(w.pipe, w.pid); w.pipe.tick(); quiet = still() ? quiet + 1 : 0; return quiet > 4; }, 20000); }; // until nothing goes on by itself any more
+    w.back = async (to = 'Ready for QA') => { await wait(5); status(to); assert((await w.pipe.poll(w.pid)).ok); await w.rest(); return w.ticket(KEY); };
+    w.edit = (fn) => { w.pipe.close(); const j = JSON.parse(fs.readFileSync(stateFile(w), 'utf8')); fn(j.tickets[KEY], j); fs.writeFileSync(stateFile(w), JSON.stringify(j)); w.reopen(); };
+    w.older = (h) => w.edit((t) => { for (const r of t.runs) r.startedAt = new Date(Date.parse(r.startedAt) - h * 3600e3).toISOString(); });
+    w.turns = () => w.told.filter((e) => /:turn:|:before:/.test(e.id)); await w.rest(); return w;
+  };
+  const AGAIN = /^SHOP-101 came back again (less than an hour|\d+ hours?) after its last test\. A rule in Jira may be sending it back\. Run test, or remove it from the queue\.$/;
+  await check('q31 a ticket that keeps coming back is run again by itself once in 24 hours; then it waits for the person, whatever brings it back', async () => {
+    { // a rule in Jira sends it back after every move
+      const w = await loop('q31rule'); assert.equal(w.runs(), 1); let t = await w.back(); assert.equal(w.runs(), 2, 'the ordinary second run goes by itself'); assert.equal(t.state, 'posted'); assert.equal(w.turns().length, 0);
+      for (let i = 0; i < 4; i += 1) { t = await w.back(); assert.equal(w.runs(), 2, `round ${i}`); assert.equal(t.state, 'queued'); assert.match(t.decide, AGAIN); assert.equal(t.decideWhy, 'again'); if (i === 1) w.reopen(); if (i === 2) w.restart(); }
+      assert.deepEqual(w.turns().map((e) => [e.kind, e.body === t.decide]), [['needs-you', true]], 'told once');
+      const body = require('../src/coordinator.js').sessionsBody([{ name: 'Web shop', status: w.pipe.status(w.pid, { brief: true }) }]); assert.equal(body.projects[0].tickets.find((x) => x.ticket === KEY).needsOwner, t.decide);
+      // it leaves the filter and comes back, and the 24 hours pass: it goes on waiting, and is not told again
+      status('In Progress'); await w.pipe.poll(w.pid); assert.equal(w.ticket(KEY).state, 'skipped'); assert(!w.ticket(KEY).decide); t = await w.back(); assert.match(t.decide, AGAIN); w.older(30); t = await w.back(); assert.equal(w.runs(), 2); assert.match(t.decide, AGAIN); assert.equal(w.turns().length, 1);
+      // Run test: the count starts anew, one more goes by itself after it
+      const r = await w.run(KEY); assert(r.ok, r.error); await w.rest(); assert.equal(w.runs(), 3); assert.equal(w.ticket(KEY).runs.at(-1).by, 'person'); await w.back(); assert.equal(w.runs(), 4); t = await w.back(); assert.equal(w.runs(), 4); assert.match(t.decide, AGAIN); assert.equal(w.turns().length, 2);
+      // taken out of the queue, and in again by the person: theirs too, though it starts when its turn comes
+      assert(w.pipe.dequeue(w.pid, KEY).ok); assert.equal(w.ticket(KEY).state, 'removed'); assert(!w.ticket(KEY).decide); assert((await w.pipe.enqueue(w.pid, KEY)).ok); await until(() => w.runs() === 5); await w.rest(); assert.equal(w.ticket(KEY).runs.at(-1).by, 'person'); await w.back(); assert.equal(w.runs(), 6); assert.match((await w.back()).decide, AGAIN); await w.close();
+    }
+    { // removed and brought back by Jira: the runs before still count; a day after the last one it may go again
+      const w = await loop('q31gone'); await w.back(); await w.back(); assert(w.pipe.dequeue(w.pid, KEY).ok); w.edit((t) => { t.state = 'posted'; t.away = true; }); assert.match((await w.back()).decide, AGAIN); assert.equal(w.runs(), 2);
+      assert(w.pipe.dequeue(w.pid, KEY).ok); w.edit((t) => { t.state = 'posted'; t.away = true; }); w.older(25); await w.back(); assert.equal(w.runs(), 3, 'over 24 hours since the last start'); await w.close();
+    }
+    { // the clock of this computer is set ahead, or back: Jira's clock says how long it was
+      const w = await loop('q31clock'); await w.back(); const real = Date.now; try { for (const h of [30, -30]) { Date.now = () => real() + h * 3600e3; w.pipe.close(); w.reopen(); const t = await w.back(); assert.equal(w.runs(), 2, `${h} hours`); assert.match(t.decide, /came back again/); w.edit((x) => { delete x.yourTurn; x.state = 'posted'; x.away = true; }); } } finally { Date.now = real; } await w.close();
+    }
+    { // the clock was wrong while the second run started, and is right again
+      for (const h of [30, -30]) { const Real = Date; const w = await loop(`q31was${h}`); try { await wait(5); status('Ready for QA'); w.pipe.setOn(w.pid, false); globalThis.Date = class extends Real { constructor(...a) { super(...(a.length ? a : [Real.now() + h * 3600e3])); } static now() { return Real.now() + h * 3600e3; } }; await w.pipe.poll(w.pid); w.pipe.setOn(w.pid, true); for (let i = 0; i < 100 && w.runs() < 2; i += 1) { w.pipe.tick(); await wait(40); } } finally { globalThis.Date = Real; } await w.rest(); assert.equal(w.runs(), 2); assert.equal(Math.round(w.ticket(KEY).runs.at(-1).off / 3600e3), -h); const t = await w.back(); assert.equal(w.runs(), 2, `${h} hours`); assert.match(t.decide, AGAIN); await w.close(); }
+    }
+    { // two stages that send it to each other: each is run again once
+      const stages = [{ id: 'pre', name: 'Before merge', purpose: 'test', statuses: ['Tested'], types: [], jql: '', onPass: 'Ready for QA', onFail: 'Rework', here: true }]; const w = await loop('q31two', { ...PLAIN, stages }, {}, 'Tested');
+      for (let i = 0; i < 7; i += 1) { assert((await w.pipe.poll(w.pid)).ok); await w.rest(); } assert.deepEqual([w.runs('pre'), w.runs('main')], [2, 2]); assert.match(w.ticket(KEY).decide, AGAIN); assert.equal(w.turns().length, 1);
+      const r = await w.run(KEY); assert(r.ok, r.error); await w.rest(); for (let i = 0; i < 7; i += 1) { assert((await w.pipe.poll(w.pid)).ok); await w.rest(); } assert.deepEqual([w.runs('pre'), w.runs('main')], [4, 4], 'a press starts both anew'); await w.close();
+    }
+    { // the coordinator's request goes through, at once or in its turn, and counts; a continued run is no run again
+      const w = await loop('q31co'); await w.back(); await w.back(); assert(w.ticket(KEY).decide); let r = await w.pipe.request(w.pid, KEY); assert(r.ok && r.started, JSON.stringify(r)); await w.rest(); assert.equal(w.runs(), 3); assert.equal(w.ticket(KEY).runs.at(-1).by, 'coordinator'); const t = await w.back(); assert.equal(w.runs(), 3, 'it counted'); assert.match(t.decide, AGAIN);
+      w.edit((x, j) => { x.asked = true; delete x.yourTurn; j.on = false; }); w.pipe.tick(); await until(() => w.runs() === 4); await w.rest(); assert.equal(w.ticket(KEY).runs.at(-1).by, 'coordinator'); await w.close();
+      const c = await loop('q31cont'); c.edit((x) => { x.runs.push({ ...x.runs[0], id: `${KEY}-more`, resumedFrom: x.runs[0].id }); }); await c.back(); assert.equal(c.runs(), 3, 'its second run goes by itself'); await c.close(); void r;
+    }
+    { // on record from a version that did not say who started a run
+      const w = await loop('q31up'); await w.back(); w.edit((t) => { for (const r of t.runs) delete r.by; t.state = 'queued'; t.movedOut = null; t.posted = null; }); await w.rest(); assert.equal(w.runs(), 2); assert.match(w.ticket(KEY).decide, AGAIN); await w.close();
+    }
+    { // others go on while one waits
+      const w = await loop('q31others'); await w.back(); status('Ready for QA', 'SHOP-102'); await wait(5); status('Ready for QA'); await w.pipe.poll(w.pid); await until(() => { w.kit.answer(w.pipe, w.pid); w.pipe.tick(); return w.ticket('SHOP-102').state === 'posted'; }, 20000); assert(w.ticket(KEY).decide); assert.equal(w.runs(), 2); await w.close();
+    }
+  });
+  await check('q32 a status changed back by an automation is no hand-back: the ticket waits and says so; the account of the token counts as a person', async () => {
+    for (const seen of [false, true]) {
+      const w = await loop(`q32${seen}`); if (seen) { status('In Progress'); await w.pipe.poll(w.pid); assert(w.ticket(KEY).away); } jira.actor.accountType = 'app'; let t = await w.back(); assert.equal(w.runs(), 1, `seen away: ${seen}`); assert.equal(t.decide, 'An automation in Jira moved SHOP-101 back to "Ready for QA", not a person. Run test, or remove it from the queue.'); assert.equal(t.decideWhy, 'app'); await w.back(); assert.equal(w.turns().length, 1);
+      // a person takes it away and hands it back: that is one
+      jira.actor.accountType = 'atlassian'; jira.actor.accountId = 'u1'; status('In Progress'); await w.pipe.poll(w.pid); t = await w.back(); assert.equal(w.runs(), 2); assert.equal(t.state, 'posted'); await w.close();
+    }
+    { // a ticket that is new, or moves on to its next stage, may be brought by an automation
+      const stages = [{ id: 'pre', name: 'Before merge', purpose: 'test', statuses: ['In Review'], types: [], jql: '', onPass: 'Tested', onFail: 'Rework', here: true }]; const w = await loop('q32new', { ...PLAIN, stages }, {}, 'In Review'); jira.actor.accountType = 'app'; assert.equal(w.runs(), 1); await w.back(); assert.equal(w.runs(), 2); assert.equal(w.ticket(KEY).stageName, 'Test'); await w.close();
+    }
+  });
+  await check('q33 tickets an earlier version posted and that were handed back since do not start after the upgrade: they wait, told as one; the next hand-back is one like any other', async () => {
+    for (const how of ['nothing kept', 'its move kept', 'seen away']) {
+      const w = await loop(`q33${how.replace(/\W/g, '')}`); w.pipe.setOn(w.pid, false); const others = Array.from({ length: 12 }, (_, i) => `SHOP-${700 + i}`);
+      w.edit((t, j) => { for (const r of t.runs) delete r.by; if (how !== 'its move kept') delete t.movedOut; if (how === 'seen away') t.away = true; for (const key of others) { j.tickets[key] = { ...structuredClone(t), key }; j.tickets[key].runs[0].id = `${key}-r1`; } });
+      await wait(5); status('Ready for QA'); for (const key of others) { jira.issues[key] = structuredClone({ ...jira.issues[KEY], key, fields: { ...jira.issues[KEY].fields, status: { name: 'Ready for QA' } } }); jira.histories[key] = structuredClone(jira.histories[KEY]); }
+      // one that was not handed back until now
+      jira.issues['SHOP-711'].fields.status = { name: 'Tested' }; const h = jira.histories['SHOP-711']; const last = h.pop();
+      w.pipe.setOn(w.pid, true); for (let i = 0; i < 3; i += 1) { assert((await w.pipe.poll(w.pid)).ok); w.pipe.tick(); await wait(100); } const l = w.pipe.status(w.pid).tickets; assert.equal(l.filter((t) => t.decideWhy === 'before').length, 12, how); assert.equal(w.kit.starts().length, 1, how); assert.match(w.ticket(KEY).decide, /^SHOP-101 was tested by an earlier version of Test Lab and is back in "Ready for QA"\./);
+      assert.equal(w.turns().length, 1, 'one notification'); assert.match(w.turns()[0].title, /^12 tickets wait for you$/); assert.match(w.turns()[0].body, /SHOP-101.* and 2 more/);
+      jira.issues['SHOP-711'].fields.status = { name: 'Ready for QA' }; h.push(last); await w.pipe.poll(w.pid); assert(!w.ticket('SHOP-711').decide, 'handed back after the upgrade'); await until(() => { w.kit.answer(w.pipe, w.pid); w.pipe.tick(); return w.ticket('SHOP-711').runs.length === 2; }); await w.close();
+    }
+  });
+  await check('q34 Jira refuses the history, or it is empty: the ticket says that it could not be told, and is asked about again', async () => {
+    const say = {}; const opts = { pipeline: { jiraFor: (p) => { const c = require('../src/product/jira.js').createJiraClient({ ...p.jira, token: 'stub-token', baseUrl: jira.url }); return { ...c, statusHistory: async (k) => { if (say.err) throw say.err; const h = await c.statusHistory(k); return say.empty ? { ...h, changes: [] } : h; } }; } } };
+    for (const [n, set, why, checks] of [['refused', { err: Object.assign(new Error('Jira says this account may not do that'), { status: 403 }) }, /Jira did not give its history \(Jira says this account may not do that\)/, 1], ['empty', { empty: true }, /Jira gave an empty history/, 1], ['silent', { err: new Error('Jira did not answer in time') }, /did not answer in time/, 2]]) {
+      Object.assign(say, { err: null, empty: false }); const w = await loop(`q34${n}`, PLAIN, opts); Object.assign(say, set); await wait(5); status('Ready for QA'); for (let i = 1; i <= checks; i += 1) { await w.pipe.poll(w.pid); assert.equal(!!w.ticket(KEY).decide, i === checks, `${n}: check ${i}`); }
+      let t = w.ticket(KEY); assert.equal(t.state, 'posted'); assert.match(t.decide, /^SHOP-101 is in "Ready for QA" again\. It could not be told whether it was handed back: .*\. Run test, or leave it as it is\.$/); assert.match(t.decide, why); await w.pipe.poll(w.pid); assert.equal(w.turns().length, 1); assert.equal(w.runs(), 1);
+      if (n === 'empty') { assert(w.pipe.dequeue(w.pid, KEY).ok); await w.pipe.poll(w.pid); t = w.ticket(KEY); assert(!t.decide && t.state === 'posted', 'left as it is'); await w.close(); continue; }
+      Object.assign(say, { err: null }); await w.pipe.poll(w.pid); await w.rest(); assert.equal(w.runs(), 2, 'Jira answers: it was handed back'); assert(!w.ticket(KEY).decide); await w.close();
+      // it is still where it was put: the search is behind, and nothing is said
+      Object.assign(say, { err: null, empty: false }); const v = await loop(`q34${n}lag`, PLAIN, opts); Object.assign(say, set); for (let i = 0; i < 3; i += 1) await v.pipe.poll(v.pid); assert(!v.ticket(KEY).decide); await v.close();
+    }
+  });
   await check('q28 what the app looks at often is read once, not once per ticket, and is not to be changed', async () => {
     const seed = (n, by = 0) => Object.fromEntries(Array.from({ length: n }, (_, i) => { const key = `SHOP-${3000 + i}`; const state = ['posted', 'awaiting-approval', 'queued', 'failed'][(i + by) % 4]; return [key, { key, summary: `Old ${i}`, status: 'Ready for QA', type: 'Bug', stage: 'main', state, outside: false, queuedAt: new Date(i * 1000).toISOString(), history: [], runs: state === 'queued' ? [] : [{ id: `${key}-r`, startedAt: '2026-12-01T10:00:00.000Z', endedAt: '2026-12-01T10:10:00.000Z', stage: 'main', target: {}, sessionId: `s-${i}`, job: `j${i}` }], ...(state === 'posted' ? { posted: { text: 't', at: '2026-12-01T10:00:00.000Z', writes: [{ kind: 'comment', ok: true }] } } : state === 'awaiting-approval' ? { draft: { text: '✗ Failed: x', verdict: 'fail', defects: [], attachments: [], warnings: ['The comment has 300 words; the limit is 200.'], secrets: ['The comment has what looks like a secret: x.'], runId: `${key}-r`, sha: 'x', at: '2026-12-01T10:00:00.000Z' } } : {}) }]; }));
     const reads = async (n) => {

@@ -28,8 +28,22 @@ function runRows(c) {
     ${c.row('Supervision', c.sel('agent.autonomy', SUPERVISION), HINT.supervision(c.get('agent.autonomy')))}
     ${c.row('Model', c.sel('agent.model', withStored(RUN_MODELS, c.get('agent.model'))), c.unknownModel ? HINT.unknownModel(c.unknownModel, c.get('agent.model')) : '')}`;
 }
-// Moved after a run to a status tickets are picked up in: it is queued again at once, with nothing changed about it
-const backInQueue = (to, failed) => `A ${failed ? 'failed' : 'passed'} ticket goes straight back into the queue: Test Lab also picks tickets up in "${to}". It is tested again before anyone has looked at it. Choose another status, or "leave it where it is".`;
+// Moved after a run to a status the same stage picks tickets up in: it never leaves the filter, so a hand-back cannot be told
+const backInQueue = (to, failed) => `A ${failed ? 'failed' : 'passed'} ticket stays in the pickup filter: Test Lab also picks tickets up in "${to}". So Test Lab cannot tell when it is handed back, and does not test it again by itself. Choose another status, or "leave it where it is".`;
+// The statuses a stage picks tickets up in: its list, or those its own query names (status = "…" or status in (…))
+const pickedIn = (st) => (st.jql?.trim() ? [...st.jql.matchAll(/\bstatus\s*(?:=|\bin\b)\s*(\([^)]*\)|"[^"]*"|'[^']*'|[^\s()]+)/gi)].flatMap((m) => m[1].replace(/^\(|\)$/g, '').split(',').map((s) => s.trim().replace(/^["']|["']$/g, ''))).filter(Boolean) : st.statuses ?? []);
+// Stages that feed each other: what one moves a ticket to, another picks up, and so on back to the first. One sentence for
+// each circle; a stage that feeds itself is said by backInQueue.
+function circlesOf(stages) {
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase(); const name = (st) => `"${st.name || 'unnamed'}"`; const seen = new Set(); const out = [];
+  const next = (st) => (st.posts?.move === false ? [] : [['passed', st.onPass], ['failed', st.onFail]].flatMap(([how, to]) => { const by = to && stages.find((x) => pickedIn(x).some((s) => same(s, to))); return by && by !== st ? [{ from: st, how, to, by }] : []; }));
+  const walk = (first, way) => { for (const step of next(way.at(-1)?.by ?? first)) {
+    if (step.by === first) { const all = [...way, step]; const id = all.map((x) => x.from.id).sort().join(); if (!seen.has(id)) { seen.add(id); out.push(`Tickets can go round in a circle: ${all.map((x) => `${name(x.from)} moves a ${x.how} one to "${x.to}", where ${name(x.by)} picks it up`).join('; ')}. By itself Test Lab tests a ticket again once per stage in 24 hours; after that it waits for you.`); } }
+    else if (!way.some((x) => x.from === step.by)) walk(first, [...way, step]);
+  } };
+  for (const st of stages) walk(st, []);
+  return out;
+}
 function moveRow(c, path, label) {
   const never = c.get('practices.moves.never') ?? [];
   return c.row(label, c.sel(path, withStored((c.statuses ?? []).filter((n) => !never.includes(n)), c.get(path)), 'leave it where it is'), c.get(path) && c.picked.includes(c.get(path)) ? `<span class="g warn s-loops" style="width:auto">${esc(backInQueue(c.get(path), path === 'wf.onFail'))}</span>` : undefined);
@@ -39,7 +53,7 @@ function ruleRows(c) {
   const never = c.get('practices.moves.never') ?? []; const data = c.get('practices.testData.mode');
   // a status tickets are picked up in or moved to cannot be one Test Lab never touches: it is not offered
   const names = [...new Set([...(c.statuses ?? []), ...never])].filter((n) => never.includes(n) || !c.used.includes(n));
-  return `${moveRow(c, 'wf.onPass', 'After it passes, move to')}${moveRow(c, 'wf.onFail', 'After it fails, move to')}
+  return `${moveRow(c, 'wf.onPass', 'After it passes, move to')}${moveRow(c, 'wf.onFail', 'After it fails, move to')}${circlesOf(c.stages).map((w) => `<div class="g warn s-circle" style="width:auto;text-align:left">${esc(w)}</div>`).join('')}
     ${c.row('Report a bug', c.sel('practices.defects.mode', BUG_STYLES))}
     ${mode !== 'comment' ? c.row('Issue type for bugs', c.sel('practices.defects.issueType', withStored(types, type), type ? null : 'choose…'), !types.length && c.types ? `This Jira project has no ${mode === 'subtask' ? 'sub-task' : 'issue'} types to choose from.` : '') : ''}
     ${c.row('Never touch tickets in', c.chips(names, never), 'Test Lab never picks up, comments on or moves these. Click to add or remove.')}
@@ -51,7 +65,7 @@ function ruleRows(c) {
 const builderCtx = (b) => ({
   row: (l, i, h) => field(l, i, h), sel: (p, o, empty = null) => select(p, o, { empty }), get: (p) => getPath(b, p), text: (p, ph) => text(p, ph),
   chips: (names, picked) => `<span class="s-flow">${names.map((n) => `<button type="button" class="s-status ${picked.includes(n) ? 'on' : ''}" data-s="never" data-name="${esc(n)}" aria-pressed="${picked.includes(n)}">${esc(n)}</button>`).join('') || '<span class="dim">no other statuses</span>'}</span>`,
-  picked: b.customJql && b.wf.jql.trim() ? [] : b.wf.trigger,
+  stages: allBuilderStages(b), picked: pickedIn(allBuilderStages(b)[0]),
   statuses: b.disc?.statuses.map((s) => s.name) ?? null, types: b.disc?.types ?? null, used: allBuilderStages(b).flatMap((st) => [...st.statuses, st.onPass, st.onFail]).filter(Boolean),
 });
 function quickReviewHtml(b, env) {
@@ -157,7 +171,8 @@ const sheetCtx = (p) => ({
   sel: (path, o, empty = null) => { rowPath = path; return sheetSel(path, o, held(p, path), empty); }, get: (path) => (path === 'practices.moves.never' ? p.practices?.moves?.never ?? [] : held(p, path)),
   text: (path, ph) => { rowPath = path; return `<input type="text" data-part="${path}" value="${esc(held(p, path))}" placeholder="${esc(ph)}" aria-label="${esc(PART_LABEL[path])}" spellcheck="false" style="width:260px">`; },
   chips: (names, picked) => { rowPath = 'never'; return `<span class="s-flow">${names.map((n) => `<button type="button" class="s-status ${picked.includes(n) ? 'on' : ''}" data-sheet="never" data-name="${esc(n)}" aria-pressed="${picked.includes(n)}">${esc(n)}</button>`).join('') || `<span class="dim">${sheetDisc(p) ? 'no other statuses' : 'reading the statuses…'}</span>`}</span>`; },
-  picked: p.workflow.jql?.trim() ? [] : p.workflow.trigger ?? [],
+  stages: [{ id: 'main', name: p.workflow.name || 'Test', statuses: p.workflow.trigger ?? [], jql: p.workflow.jql, onPass: held(p, 'wf.onPass'), onFail: held(p, 'wf.onFail'), posts: p.workflow.posts }, ...(p.stages ?? [])],
+  picked: pickedIn({ statuses: p.workflow.trigger, jql: p.workflow.jql }),
   statuses: sheet.statuses?.[p.id] ?? null, types: sheetDisc(p)?.types ?? null,
   used: [...(p.workflow.trigger ?? []), p.workflow.onPass, p.workflow.onFail, ...(p.stages ?? []).flatMap((s) => [...s.statuses, s.onPass, s.onFail])].filter(Boolean),
 });

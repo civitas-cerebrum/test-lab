@@ -54,6 +54,7 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
   const auth = `Basic ${Buffer.from(`${email}:${token}`).toString('base64')}`;
   // A kept-alive connection can be closed by Jira (or a proxy) just as the next call goes out on it: the call fails
   // before it reaches Jira. A read is sent again once, on a new connection; a write never (it may have been done).
+  let ahead = 0; // how far Jira's clock is ahead of this computer's, by its last answer (0: it did not say)
   async function call(method, path, body, again = method === 'GET' ? 6 : 0) {
     let res;
     try {
@@ -63,10 +64,11 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       // pause lets the closes that already arrived be noticed. A server that is not there is asked once more only.
       if (again && err.name !== 'TimeoutError' && err.name !== 'AbortError') { await new Promise((r) => { setTimeout(r, 25); }); return call(method, path, body, lostAnswer(err) ? again - 1 : 0); }
       throw unsureError(err.name === 'TimeoutError' ? 'Jira did not answer in time' : 'Jira could not be reached', method !== 'GET' && lostAnswer(err), 'unreachable'); }
+    { const at = Date.parse(res.headers?.get?.('date') ?? ''); if (Number.isFinite(at)) ahead = at - Date.now(); }
     // Jira Cloud may take a token it does not accept as nobody signed in, and answer 200 with an empty list or a 400/404:
     // this header then says so. (A write it answered with yes was done, so that stays a yes.)
     if ((method === 'GET' || !res.ok) && /AUTHENTICATED_FAILED|AUTHENTICATION_DENIED/.test(res.headers?.get?.('x-seraph-loginreason') ?? '')) throw refusedSignIn();
-    if (res.status === 401 || res.status === 403) throw res.status === 401 ? refusedSignIn() : new Error('Jira says this account may not do that');
+    if (res.status === 401 || res.status === 403) throw res.status === 401 ? refusedSignIn() : Object.assign(new Error('Jira says this account may not do that'), { status: 403 });
     if (res.status === 404) throw Object.assign(new Error('Jira does not know that address: check the site name'), { status: 404, kind: 'site' });
     if (!res.ok) { let msg = ''; try { const j = await res.json(); msg = (j.errorMessages ?? []).concat(Object.values(j.errors ?? {})).join('; '); } catch { /* no body */ } throw Object.assign(unsureError(`Jira answered ${res.status}${msg ? `: ${clip(msg, 200)}` : ''}`, method !== 'GET' && res.status >= 500, res.status >= 500 ? 'unreachable' : null), { retryAfterMs: retryAfter(res) }); }
     if (res.status === 204) return null;
@@ -156,11 +158,12 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
     transitions: async (key) => ((await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`))?.transitions ?? []).map((t) => ({ id: t.id, name: t.name, to: t.to?.name ?? null, toId: t.to?.id ?? null })),
     // Where a ticket is now, and its last changes of status, oldest first, each with Jira's own time: read from the ticket
     // itself, not from the search, which can run a minute behind a move. (Jira lists a ticket's changes from the oldest on, so the last page is what is read.)
+    clockAhead: () => (Math.abs(ahead) > 5000 ? ahead : 0), // (its answers name whole seconds, and take some time to arrive)
     statusHistory: async (key) => {
       const at = `/rest/api/3/issue/${encodeURIComponent(key)}`; const f = sure(await call('GET', `${at}?${q({ fields: 'status' })}`), (r) => r?.fields?.status?.name).fields.status;
       const page = async (startAt) => sure(await call('GET', `${at}/changelog?${q({ startAt, maxResults: 100 })}`), (r) => Array.isArray(r?.values));
       let r = await page(0); let had = r.values; for (let n = 0; n < 3 && r.total > (r.startAt ?? 0) + r.values.length && r.values.length; n += 1) { r = await page(Math.max((r.startAt ?? 0) + r.values.length, r.total - 100)); had = [...had, ...r.values]; }
-      const all = had.flatMap((h) => (h.items ?? []).filter((x) => (x.fieldId ?? x.field) === 'status').map((x) => ({ at: Date.parse(h.created), n: Number(h.id) || 0, to: x.toString, toId: x.to ?? null })));
+      const all = had.flatMap((h) => (h.items ?? []).filter((x) => (x.fieldId ?? x.field) === 'status').map((x) => ({ at: Date.parse(h.created), n: Number(h.id) || 0, to: x.toString, toId: x.to ?? null, app: h.author?.accountType === 'app' })));
       return { status: f.name, statusId: f.id ?? null, changes: all.sort((x, y) => x.at - y.at || x.n - y.n) };
     },
     transition: (key, id) => call('POST', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`, { transition: { id } }),
