@@ -500,7 +500,7 @@ function practicesStep() {
       ${pr.defects.mode === 'issue' ? field('Link type', select('practices.defects.linkType', D?.practices?.linkTypes?.length ? D.practices.linkTypes : ['Relates'])) : ''}
       ${field('Labels', `<input type="text" data-b="labelsText" value="${esc(b.labelsText)}" placeholder="e.g. qa-found, regression">`, 'Comma separated; added to every bug Test Lab files.')}
       ${field('Format', `<textarea data-b="practices.defects.template" rows="4" placeholder="Steps to reproduce:\nExpected:\nActual:\nEnvironment:">${esc(pr.defects.template)}</textarea>`, 'How a bug is written in your team. The agent follows it.')}` : ''}
-    ${chk('practices.defects.attach', 'attach evidence (screenshots, videos, reports) to the ticket')}
+    ${chk('practices.defects.attach', 'attach evidence (screenshots, videos, reports) to the ticket that was tested; a bug that names a file says it is there')}
 
     <h3>Ticket moves</h3>
     <p class="dim">Statuses Test Lab never picks up, comments on or moves a ticket into. ${esc(D?.reasons?.never ?? '')}</p>
@@ -890,7 +890,7 @@ function overviewHtml(t, active, canRun) {
   const extra = waits && (t.state === 'queued' || t.rerunAsked || studio.status?.asking === t.key) ? waits : t.state === 'queued' && !t.needsOk && !t.decide ? `<div class="dim" id="queued-says">${t.runs?.length ? '' : 'Not run yet. '}${esc(queuedSays(t))}</div>`
     : active && t.state !== 'needs-you' ? `<div><span class="g run">●</span> Running in a Claude Code session of its own <a data-s="pane" data-pane="activity">activity ›</a> <a data-s="open-session" data-key="${esc(t.key)}">open its session ›</a></div>` : '';
   const pin = earlierDraftHtml(t) + pinHtml(t, active); // what happened to the draft comes first: it is not below the fold
-  const outcome = d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${window.DOMPurify.sanitize(window.marked.parse(outcomeText(d)), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></section>` : '';
+  const outcome = d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${jiraText(outcomeText(d))}</div></section>` : '';
   const pubs = (t.runs ?? []).flatMap((r) => r.published ?? []); const over = (t.runs ?? []).reduce((n, r) => n + (r.over?.length ?? 0), 0); const published = pubs.length ? `<section class="s-gate" data-published><b>Published for this ticket's runs</b>${pubs.map((p) => `<div>${p.state === 'done' ? `✓ ${esc(p.text)}${p.url ? ` <a class="jira" data-href="${esc(p.url)}">open</a>` : ''}` : p.state === 'working' ? `<span class="dim">${esc(p.asked)}…</span>` : `<span class="g fail" style="width:auto">✗ not published: ${esc(p.asked)}:</span> <span class="dim">${esc(p.reason)}</span>`}</div>`).join('')}${over ? `<div><span class="g fail" style="width:auto">✗ not published:</span> <span class="dim">${over} more request${over === 1 ? '' : 's'} past the limit of one run</span></div>` : ''}</section>` : '';
   return `${runRowHtml(t, active, canRun)}${pin}${published}${shelvedHtml(t)}${extra}${outcome ? '' : ticketTextHtml(t)}
     ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}
@@ -968,7 +968,7 @@ function defectHtml(t, x, i) {
     <div class="faint">${where}${origin}${x.edited || e ? ' · edited' : ''}</div>
     ${x.hold ? `<div class="g warn" style="width:auto">${esc(x.hold)}</div>` : ''}
     ${x.attachments?.length ? `<div class="faint">evidence on the new issue:</div>${defectAttachments(x, i)}` : ''}
-    <details ${e ? 'open' : ''}><summary class="faint">body</summary><textarea data-defect-body="${i}" rows="10" spellcheck="true">${esc(e?.body ?? x.body)}</textarea></details></span><span class="s-dacts"><span class="faint">filed with the post</span><button class="btn" data-s="drop-defect" data-i="${i}" title="Leave this bug out: it is not filed. It stays listed with restore until the draft is posted or closed.">don't file</button></span></div>`;
+    <details ${e ? 'open' : ''}><summary class="faint">body</summary><textarea data-defect-body="${i}" rows="10" spellcheck="true">${esc(e?.body ?? x.body)}</textarea><div class="faint">as Jira will show it:</div><div class="md s-preview" data-defect-preview="${i}">${jiraText(e?.body ?? x.body)}</div></details></span><span class="s-dacts"><span class="faint">filed with the post</span><button class="btn" data-s="drop-defect" data-i="${i}" title="Leave this bug out: it is not filed. It stays listed with restore until the draft is posted or closed.">don't file</button></span></div>`;
 }
 // one bug's evidence: pictures and videos as thumbnails, other files as rows
 function defectAttachments(x, i) {
@@ -1195,7 +1195,7 @@ document.addEventListener('input', (e) => {
   if (e.target?.id === 's-find' && e.target.closest('#studio')) { studio.q = e.target.value; studio.jira = null; const at = caretOf(e.target); renderStudio(); const n = $('#s-find'); if (n) { n.focus(); restoreCaret(n, at); } return; }
   // a defect being edited: kept until approval, so a redraw (a live run updates the view) does not lose it
   const di = e.target?.dataset?.defectSummary ?? e.target?.dataset?.defectBody;
-  if (di != null && e.target.closest('#studio')) { const t = studio.status?.tickets.find((x) => x.key === studio.sel); const x = t?.draft?.defects?.[Number(di)]; if (x) { const k = `${t.key}:${di}`; const was = studio.defectEdits[k] ?? { summary: x.summary, body: x.body }; studio.defectEdits[k] = { ...was, [e.target.dataset.defectSummary != null ? 'summary' : 'body']: e.target.value }; } }
+  if (di != null && e.target.closest('#studio')) { const t = studio.status?.tickets.find((x) => x.key === studio.sel); const x = t?.draft?.defects?.[Number(di)]; if (x) { const k = `${t.key}:${di}`; const was = studio.defectEdits[k] ?? { summary: x.summary, body: x.body }; studio.defectEdits[k] = { ...was, [e.target.dataset.defectSummary != null ? 'summary' : 'body']: e.target.value }; const see = document.querySelector(`#studio [data-defect-preview="${di}"]`); if (see) see.innerHTML = jiraText(studio.defectEdits[k].body); } }
   if (e.target?.dataset?.draft != null && e.target.closest('#studio')) { const t = ticket(); if (t?.draft) { (studio.commentEdits ??= {})[editKey(t)] = e.target.value; const see = $('#s-preview'); if (see) see.innerHTML = jiraText(e.target.value); typedSoon(studio.pid, t.key); const none = emptied(t); const b = $('#studio [data-s=approve]'); if (b && !studio.busy) { b.disabled = none; b.textContent = none ? 'Nothing to post yet' : postLabel(t.draft); } const say = $('#studio .s-cleared'); if (say) say.hidden = !none; } } // in place: no redraw while typing
   const path = e.target.dataset?.b;
   if (path && studio.builder && quickSetup() && /^jira\./.test(path) && studio.builder.jira.error) { studio.builder.jira.error = null; $('#studio .s-jiraerr')?.remove(); }

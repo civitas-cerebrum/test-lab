@@ -230,5 +230,12 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
       assert(w.pipe.status(w.pid).doubtful, name); assert.equal(told(), 1, `${name}: told ${told()} times`); assert(w.pipe.confirmDamage(w.pid).ok); for (let i = 0; i < 3; i += 1) { w.vault.names(); if (name === 'command-approvals.json') gate(); w.pipe.tick(); await wait(30); } assert(!w.pipe.status(w.pid).doubtful, `${name}: the yes did not stick`); await w.close();
     }
   });
+  await check('q25 a table reaches Jira as a table, is found again after a lost answer, and a bug that names a file says on which ticket it is', async () => {
+    const { adfText } = require('../src/product/jira.js'); const w = world('q25', { ...BUGS, notes: '[fake:fail][fake:confirmed][fake:names]' }); let t = await draft(w); const TABLE = '✗ Failed: the discount is applied twice.\n\n| Criterion | Result |\n|---|---|\n| 1. Once | **Pass** |\n| 2. Twice | Fail |';
+    assert.match(t.draft.defects[0].body, /Found while testing SHOP-101\. Attached there: step-1\.png$/); assert.match(t.draft.defects[1].body, /Found while testing SHOP-101\.$/, 'a bug that names none');
+    assert(w.pipe.dropAttachment(w.pid, KEY, 0).ok); assert.match(w.ticket(KEY).draft.defects[0].body, /Found while testing SHOP-101\.$/, 'a file that was taken off'); assert(w.pipe.attachFile(w.pid, KEY, t.draft.attachments[0].path).ok); assert.match(w.ticket(KEY).draft.defects[0].body, /Attached there: step-1\.png$/);
+    assert(w.pipe.editDraft(w.pid, KEY, TABLE).ok); jira.lost.comment = 1; await w.pipe.post(w.pid, KEY, w.ticket(KEY).draft.sha); assert.equal(jira.lost.comment, 0); const n = jira.writes.filter((x) => x.kind === 'comment'); assert.equal(n.length, 1); assert(n[0].body.content.some((x) => x.type === 'table'), 'the table is text'); assert.match(adfText(n[0].body), /Bugs filed: SHOP-500/);
+    if (w.ticket(KEY).state !== 'posted' || w.ticket(KEY).posted.writes.some((x) => !x.ok)) await w.pipe.retryPost(w.pid, KEY); assert.equal(jira.writes.filter((x) => x.kind === 'comment').length, 1, 'sent twice'); assert(w.ticket(KEY).posted.writes.find((x) => x.kind === 'comment').ok); assert.match(adfText(jira.issues['SHOP-500'].fields.description), /Attached there: step-1\.png/); await w.close();
+  });
   jira?.close(); console.log('all checks of what waits passed'); process.exit(0); // (the pipelines' timers)
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

@@ -24,49 +24,17 @@ function adfText(node, depth = 0) {
     case 'paragraph': return `${kids()}\n\n`;
     case 'heading': return `${'#'.repeat(node.attrs?.level ?? 2)} ${kids()}\n\n`;
     case 'bulletList': return `${(node.content ?? []).map((li) => `${'  '.repeat(depth)}- ${adfText(li.content ?? [], depth + 1).trim()}`).join('\n')}\n\n`;
-    case 'orderedList': return `${(node.content ?? []).map((li, i) => `${'  '.repeat(depth)}${i + 1}. ${adfText(li.content ?? [], depth + 1).trim()}`).join('\n')}\n\n`;
+    case 'orderedList': return `${(node.content ?? []).map((li, i) => `${'  '.repeat(depth)}${(node.attrs?.order ?? 1) + i}. ${adfText(li.content ?? [], depth + 1).trim()}`).join('\n')}\n\n`;
     case 'codeBlock': return `\`\`\`\n${kids()}\n\`\`\`\n\n`;
     case 'rule': return '---\n\n';
+    case 'table': return `${kids()}\n`;
     case 'tableRow': return `${(node.content ?? []).map((c) => adfText(c.content ?? [], depth).trim()).join(' | ')}\n`;
     default: return kids();
   }
 }
 
-// Markdown the agent wrote -> ADF: headings, bullets, bold, inline code, paragraphs. Anything else stays text.
-function inline(text) {
-  const out = [];
-  const re = /\*\*([^*]+)\*\*|`([^`]+)`/g;
-  let last = 0; let m;
-  while ((m = re.exec(text))) {
-    if (m.index > last) out.push({ type: 'text', text: text.slice(last, m.index) });
-    out.push(m[1] != null ? { type: 'text', text: m[1], marks: [{ type: 'strong' }] } : { type: 'text', text: m[2], marks: [{ type: 'code' }] });
-    last = re.lastIndex;
-  }
-  if (last < text.length) out.push({ type: 'text', text: text.slice(last) });
-  return out.length ? out : [{ type: 'text', text: ' ' }];
-}
-function markdownToAdf(md) {
-  const content = [];
-  let list = null;
-  for (const block of String(md ?? '').replace(/\r/g, '').split(/\n{2,}/)) {
-    for (const line of block.split('\n')) {
-      const t = line.trimEnd();
-      if (!t.trim()) continue;
-      const bullet = t.match(/^\s*[-*]\s+(.*)$/);
-      const head = t.match(/^(#{1,6})\s+(.*)$/);
-      if (bullet) {
-        if (!list) { list = { type: 'bulletList', content: [] }; content.push(list); }
-        list.content.push({ type: 'listItem', content: [{ type: 'paragraph', content: inline(bullet[1]) }] });
-        continue;
-      }
-      list = null;
-      if (head) content.push({ type: 'heading', attrs: { level: Math.min(6, head[1].length) }, content: inline(head[2]) });
-      else content.push({ type: 'paragraph', content: inline(t) });
-    }
-    list = null;
-  }
-  return { type: 'doc', version: 1, content: content.length ? content : [{ type: 'paragraph', content: [{ type: 'text', text: ' ' }] }] };
-}
+// Markdown the agent wrote -> ADF: the same conversion the window shows before anything goes.
+const { markdownToAdf } = require('../../renderer/jira-text.js');
 
 // A write whose answer never came may still have been done: the error says so (unsure), and nobody sends it again
 // without looking first. A connection that was never made cannot have done anything.

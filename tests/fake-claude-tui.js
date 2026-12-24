@@ -120,6 +120,7 @@ function writeVerdict(st, note = '') {
     bugs: fail ? [{ title: 'Discount code applies twice', severity: 'high', body: 'Steps: apply SAVE10, then apply it again.\nExpected: one discount.\nActual: two.' }, { title: 'Total not rounded', severity: 'low', body: 'Steps: add three items at 0.333.\nExpected: 1.00.\nActual: 0.999.' }] : [],
     attachments: [shot, '/etc/hosts'], prComment: `Checked on the branch: ${fail ? 'fails' : 'works'}.` };
   { const said = /\[fake:say ([^\]]+)\]/.exec(p); if (said) { body.comment = said[1]; body.summary = 'Checked on staging.'; } } // the comment, word for word
+  if (/\[fake:names\]/.test(p)) for (const b of body.bugs.slice(0, 1)) b.body += '\nEvidence: step-1.png shows it.'; // a bug that names a file of the ticket
   // [fake:confirmed]: each bug has its defect id and the reproducer's record of it, as Achilles leaves them in the project
   if (/\[fake:confirmed\]/.test(p)) {
     const at = path.join(st.cwd, '.achilles', 'defect-confirmations', key); fs.mkdirSync(at, { recursive: true });

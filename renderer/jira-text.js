@@ -1,23 +1,86 @@
-// A draft's comment as Jira will show it: the same few marks src/product/jira.js (markdownToAdf) turns into Jira's own
-// format (headings, bullets, bold, code), and everything else as the text it is. Loaded by the window (a plain script)
-// and by the tests, which hold it against what is really sent.
+// A comment or a bug's text, written in Markdown, as Jira gets it (ADF, Atlassian's document format) and as the window
+// shows it before it goes: one conversion for both, so what is approved is what is sent. The Markdown is read by the
+// reader the ticket's page uses (marked). What Jira has no form for stays as readable text; nothing is left out.
+// Loaded by the window (a plain script, after marked) and by src/product/jira.js.
 'use strict';
 ((root) => {
-  const safe = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-  const inline = (t) => t.split(/(\*\*[^*]+\*\*|`[^`]+`)/).map((x) => (/^\*\*[^*]+\*\*$/.test(x) ? `<strong>${safe(x.slice(2, -2))}</strong>` : /^`[^`]+`$/.test(x) ? `<code>${safe(x.slice(1, -1))}</code>` : safe(x))).join('');
-  function jiraText(md) {
-    let out = ''; let list = false; const close = () => { if (list) out += '</ul>'; list = false; };
-    for (const block of String(md ?? '').replace(/\r/g, '').split(/\n{2,}/)) {
-      for (const line of block.split('\n')) {
-        const t = line.trimEnd(); if (!t.trim()) continue;
-        const bullet = t.match(/^\s*[-*]\s+(.*)$/); const head = t.match(/^(#{1,6})\s+(.*)$/);
-        if (bullet) { if (!list) out += '<ul>'; list = true; out += `<li>${inline(bullet[1])}</li>`; continue; }
-        close(); out += head ? `<h${head[1].length}>${inline(head[2])}</h${head[1].length}>` : `<p>${inline(t)}</p>`;
+  const node = typeof module !== 'undefined' && module.exports; const { marked } = node ? require('marked') : root;
+  const NAMED = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&nbsp;': ' ' };
+  const plain = (s) => String(s).replace(/&(?:amp|lt|gt|quot|#39|nbsp);/g, (x) => NAMED[x]);
+  const para = (content) => ({ type: 'paragraph', content }); const code = { type: 'code' }; const strong = { type: 'strong' };
+  // each line of a text stays a line of its own, as the agent wrote it
+  const lines = (s, marks) => s.split('\n').flatMap((x, i) => [...(i ? [{ type: 'hardBreak' }] : []), ...(x ? [{ type: 'text', text: x, ...(marks.length ? { marks } : {}) }] : [])]);
+  function inline(tokens, marks = []) {
+    const and = (m) => (marks.some((x) => x.type === m.type) ? marks : [...marks, m]);
+    return (tokens ?? []).flatMap((t) => {
+      const web = /^(?:https?:\/\/|mailto:)/i.test(t.href ?? '');
+      switch (t.type) {
+        case 'strong': return inline(t.tokens, and(strong));
+        case 'em': return inline(t.tokens, and({ type: 'em' }));
+        case 'del': return t.raw.startsWith('~~') ? inline(t.tokens, and({ type: 'strike' })) : [...lines('~', marks), ...inline(t.tokens, marks), ...lines('~', marks)]; // (one ~ is "about")
+        case 'codespan': return lines(t.text.replace(/\n/g, ' '), [...marks.filter((m) => m.type === 'link'), code]); // (Jira takes code with a link, with nothing else)
+        case 'link': return web ? inline(t.tokens, and({ type: 'link', attrs: { href: t.href } })) : lines(t.raw, marks);
+        case 'image': return web ? lines(plain(t.text) || t.href, and({ type: 'link', attrs: { href: t.href } })) : lines(t.raw, marks);
+        case 'br': return [{ type: 'hardBreak' }];
+        case 'escape': return lines(plain(t.text), marks);
+        case 'html': return /^<br\s*\/?>$/i.test(t.raw.trim()) ? [{ type: 'hardBreak' }] : lines(t.raw, marks);
+        default: return t.tokens ? inline(t.tokens, marks) : lines(plain(t.text ?? t.raw ?? ''), marks);
       }
-      close();
-    }
-    return out;
+    });
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = { jiraText };
+  // neighbours with the same marks are one text; no break at either end
+  function tidy(list) {
+    const out = []; for (const x of list) { const was = out.at(-1); if (x.type === 'text' && was?.type === 'text' && JSON.stringify(was.marks) === JSON.stringify(x.marks)) was.text += x.text; else out.push({ ...x }); }
+    while (out[0]?.type === 'hardBreak') out.shift(); while (out.at(-1)?.type === 'hardBreak') out.pop(); return out;
+  }
+  const words = (tokens, marks) => tidy(inline(tokens, marks));
+  // More cells than the head has: Markdown drops them, here the last column keeps them.
+  function cellsOf(row, raw, n) {
+    const all = raw.trim().replace(/^\|/, '').replace(/(^|[^\\])\|$/, '$1').split(/(?<!\\)\|/); if (all.length <= n) return row.map((c) => words(c.tokens));
+    return [...row.slice(0, n - 1).map((c) => words(c.tokens)), words(marked.Lexer.lexInline(all.slice(n - 1).join('|').replace(/\\\|/g, '|').trim()))];
+  }
+  function rowsOf(t) {
+    const raw = t.raw.replace(/\n+$/, '').split('\n').slice(2); const head = t.header.map((c) => words(c.tokens));
+    return [head, ...t.rows.map((r, i) => cellsOf(r, raw[i] ?? '', head.length))];
+  }
+  const cell = (type) => (content) => ({ type, attrs: {}, content: [para(content)] });
+  // where: 'item' or 'quote', which take fewer kinds of blocks in Jira than the page does
+  function blocks(tokens, where = null) {
+    return (tokens ?? []).flatMap((t) => {
+      switch (t.type) {
+        case 'space': return [];
+        case 'heading': { const c = words(t.tokens, where ? [strong] : []); return !c.length ? [] : where ? [para(c)] : [{ type: 'heading', attrs: { level: t.depth }, content: c }]; }
+        case 'code': return [{ type: 'codeBlock', attrs: /^[\w+#.-]{1,40}$/.test(t.lang ?? '') ? { language: t.lang } : {}, content: t.text ? [{ type: 'text', text: t.text }] : [] }];
+        case 'hr': return where ? [] : [{ type: 'rule' }];
+        case 'blockquote': { const c = blocks(t.tokens, where ?? 'quote'); return where || !c.length ? c : [{ type: 'blockquote', content: c }]; }
+        case 'list': return [{ type: t.ordered ? 'orderedList' : 'bulletList', ...(t.ordered ? { attrs: { order: Number(t.start) || 1 } } : {}), content: t.items.map((i) => {
+          const c = blocks(i.tokens, 'item'); if (i.task) { const box = `${i.checked ? '☑' : '☐'} `; if (c[0]?.type === 'paragraph') c[0] = para(tidy([{ type: 'text', text: box }, ...c[0].content])); else c.unshift(para([{ type: 'text', text: box }])); }
+          return { type: 'listItem', content: ['paragraph', 'codeBlock'].includes(c[0]?.type) ? c : [para([]), ...c] };
+        }) }];
+        case 'table': { const rows = rowsOf(t); if (where) return rows.map((r) => para(tidy(r.flatMap((c, i) => [...(i ? [{ type: 'text', text: ' | ' }] : []), ...c])))); return [{ type: 'table', attrs: { isNumberColumnEnabled: false, layout: 'default' }, content: rows.map((r, i) => ({ type: 'tableRow', content: r.map(cell(i ? 'tableCell' : 'tableHeader')) })) }]; }
+        case 'paragraph': case 'text': { const c = t.tokens ? words(t.tokens) : tidy(lines(plain(t.text), [])); return c.length ? [para(c)] : []; }
+        default: { const c = tidy(lines(String(t.raw ?? '').trim(), [])); return c.length ? [para(c)] : []; } // (HTML, a link's definition: shown as written)
+      }
+    });
+  }
+  function markdownToAdf(md) {
+    const content = blocks(marked.lexer(String(md ?? '').replace(/\r\n?/g, '\n')));
+    return { type: 'doc', version: 1, content: content.length ? content : [para([{ type: 'text', text: ' ' }])] };
+  }
+
+  const safe = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const TAG = { paragraph: 'p', bulletList: 'ul', listItem: 'li', blockquote: 'blockquote', table: 'table', tableRow: 'tr', tableHeader: 'th', tableCell: 'td' }; const MARK = { strong: 'strong', em: 'em', strike: 'del', code: 'code' };
+  function html(n) {
+    const inner = () => (n.content ?? []).map(html).join('');
+    if (n.type === 'text') return (n.marks ?? []).reduceRight((x, m) => (m.type === 'link' ? `<a href="${safe(m.attrs.href)}">${x}</a>` : `<${MARK[m.type]}>${x}</${MARK[m.type]}>`), safe(n.text));
+    if (n.type === 'hardBreak') return '<br>'; if (n.type === 'rule') return '<hr>'; if (n.type === 'doc') return inner();
+    if (n.type === 'heading') return `<h${n.attrs.level}>${inner()}</h${n.attrs.level}>`; if (n.type === 'codeBlock') return `<pre><code>${inner()}</code></pre>`;
+    if (n.type === 'orderedList') return `<ol${n.attrs.order === 1 ? '' : ` start="${n.attrs.order}"`}>${inner()}</ol>`;
+    // a list's or a cell's only paragraph, as Jira sets it: without room around it
+    if ((n.type === 'listItem' || n.type.startsWith('tableC') || n.type === 'tableHeader') && n.content[0]?.type === 'paragraph') return `<${TAG[n.type]}>${(n.content[0].content ?? []).map(html).join('')}${n.content.slice(1).map(html).join('')}</${TAG[n.type]}>`;
+    return `<${TAG[n.type]}>${inner()}</${TAG[n.type]}>`;
+  }
+  const jiraText = (md) => html(markdownToAdf(md));
+  if (node) module.exports = { jiraText, markdownToAdf };
   else Object.assign(root, { jiraText });
 })(this);
