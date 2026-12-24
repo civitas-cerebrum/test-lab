@@ -153,7 +153,14 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
     // The latest comments, oldest first, as plain text: read to find out whether a comment had arrived.
     comments: async (key, max = 20) => sure(await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/comment?${q({ orderBy: '-created', maxResults: max })}`), (r) => Array.isArray(r?.comments)).comments
       .map((c) => ({ author: c.author?.displayName ?? null, created: c.created ?? null, text: clip(adfText(c.body).trim(), 4000) })).reverse(),
-    transitions: async (key) => ((await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`))?.transitions ?? []).map((t) => ({ id: t.id, name: t.name, to: t.to?.name ?? null })),
+    transitions: async (key) => ((await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`))?.transitions ?? []).map((t) => ({ id: t.id, name: t.name, to: t.to?.name ?? null, toId: t.to?.id ?? null })),
+    // Where a ticket is now, and its last changes of status, oldest first, each with Jira's own time: read from the ticket
+    // itself, not from the search, which can run a minute behind a move. (Jira gives a ticket's last 100 changes here.)
+    statusHistory: async (key) => {
+      const i = sure(await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'status', expand: 'changelog' })}`), (r) => r?.fields?.status?.name && Array.isArray(r.changelog?.histories));
+      const all = i.changelog.histories.flatMap((h) => (h.items ?? []).filter((x) => (x.fieldId ?? x.field) === 'status').map((x) => ({ at: Date.parse(h.created), n: Number(h.id) || 0, to: x.toString, toId: x.to ?? null })));
+      return { status: i.fields.status.name, statusId: i.fields.status.id ?? null, changes: all.sort((a, b) => a.at - b.at || a.n - b.n) };
+    },
     transition: (key, id) => call('POST', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`, { transition: { id } }),
     // Defect reporting, after approval only: a sub-task under the ticket or an issue of its own, linked back.
     // a summary up to Jira's 255 characters goes whole (proposed and edited bugs are refused above it, never cut)

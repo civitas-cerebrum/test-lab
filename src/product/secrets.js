@@ -150,15 +150,15 @@ const INVISIBLE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g;
 const alnum = (c) => c !== undefined && /[A-Za-z0-9]/.test(c);
 const forms = new WeakMap();
 function formsOf(k) {
-  let f = forms.get(k); if (f) return f; const low = k.value.toLowerCase(); const strong = k.value.length >= 8 && !/^[A-Za-z]+(?:[ -][A-Za-z]+)*$/.test(k.value) && !/^[\d\W]+$/.test(k.value);
-  const json = JSON.stringify(k.value).slice(1, -1); const parts = [];
-  for (const o of [0, 1, 2]) { const b = Buffer.concat([Buffer.alloc(o), Buffer.from(k.value)]); const c = b.toString('base64').slice([0, 2, 3][o], Math.floor((b.length * 8) / 6)); if (c.length >= 10) { parts.push(c); const u = c.replace(/\+/g, '-').replace(/\//g, '_'); if (u !== c) parts.push(u); } }
-  f = { low, strong, json: json === k.value ? null : json.toLowerCase(), b64: parts }; forms.set(k, f); return f;
+  let f = forms.get(k); if (f) return f; const value = k.value.normalize('NFC'); const low = value.toLowerCase(); const strong = k.value.length >= 8 && !/^[A-Za-z]+(?:[ -][A-Za-z]+)*$/.test(k.value) && !/^[\d\W]+$/.test(k.value);
+  const json = JSON.stringify(value).slice(1, -1); const parts = [];
+  for (const w of new Set([k.value, value, value.normalize('NFD')])) for (const o of [0, 1, 2]) { const b = Buffer.concat([Buffer.alloc(o), Buffer.from(w)]); const c = b.toString('base64').slice([0, 2, 3][o], Math.floor((b.length * 8) / 6)); if (c.length >= 10) { parts.push(c); const u = c.replace(/\+/g, '-').replace(/\//g, '_'); if (u !== c) parts.push(u); } }
+  f = { low, strong, json: json === value ? null : json.toLowerCase(), b64: parts }; forms.set(k, f); return f;
 }
 const decode = (t) => t.replace(/(?:%[0-9a-f]{2}){1,2000}/gi, (x) => { try { return decodeURIComponent(x); } catch { return x; } });
 function knownFinds(raw, known, hit, tick) {
   if (!known.length) return; const low = raw.toLowerCase(); const views = [[low, raw]];
-  if (raw.includes('%')) { const one = decode(raw); if (one !== raw) { const two = decode(one); for (const v of new Set([one, two, two.replace(/\+/g, ' ')])) views.push([v.toLowerCase(), null]); } } else if (raw.includes('+')) views.push([low.replace(/\+/g, ' '), null]);
+  if (raw.includes('%')) { const one = decode(raw); if (one !== raw) { const two = decode(one); for (const v of new Set([one, two, two.replace(/\+/g, ' ')])) views.push([v.normalize('NFC').toLowerCase(), null]); } } else if (raw.includes('+')) views.push([low.replace(/\+/g, ' '), null]);
   if (/\*\*|`/.test(raw)) views.push([low.replace(/\*\*|`/g, ''), null]);
   for (const k of known) {
     tick(); const f = formsOf(k); let done = false;
@@ -196,10 +196,10 @@ function seenAs(raw, as) {
 // known: the values that are secret in this project, [{ name, value }]. until: when to give up, said as a find (now: the clock).
 // as: who shows it, 'jira' or 'github' (a pull-request comment), or null for a text that is no Markdown (a file).
 function secretsIn(text, known = [], { until = Infinity, now = Date.now, as = 'jira' } = {}) {
-  const whole = String(text ?? '').replace(INVISIBLE, ''); if (!whole) return [];
+  const whole = String(text ?? '').replace(INVISIBLE, '').normalize('NFC'); if (!whole) return []; // (an é is one character or two: the same one here, in the values too)
   const out = new Set(); const hit = (what) => { out.add(what); }; const tick = clock(until, now);
   try {
-    for (const raw of [whole, ...seenAs(whole, as)]) if (raw.length <= PIECE + AFTER) finds(raw, known, hit, 0, Infinity, tick);
+    for (const raw of [whole, ...seenAs(whole, as).map((x) => x.normalize('NFC'))]) if (raw.length <= PIECE + AFTER) finds(raw, known, hit, 0, Infinity, tick);
     else for (let i = 0; i < raw.length && out.size < 10; i += PIECE) {
       const at = Math.max(0, i - BEFORE);
       finds(raw.slice(at, i + PIECE + AFTER), known, hit, i - at, i - at + PIECE, tick);
@@ -216,7 +216,7 @@ function hideSecrets(text, known = [], { now = Date.now, until = now() + 500 } =
   try { return covered(text, known, { until, now }); } catch (err) { if (err !== OVER) throw err; return '•••••• (not shown: it could not be checked for secrets in time)'; }
 }
 function covered(text, known, time) {
-  let t = text.replace(INVISIBLE, ''); for (let n = 0; n < 5; n += 1) { const values = new Set(); finds(t, known, (_, v) => { if (v) values.add(v); }, 0, Infinity, clock(time.until, time.now)); if (!values.size) break; for (const v of [...values].sort((a, b) => b.length - a.length)) t = t.split(v).join('••••••'); }
+  let t = text.replace(INVISIBLE, '').normalize('NFC'); for (let n = 0; n < 5; n += 1) { const values = new Set(); finds(t, known, (_, v) => { if (v) values.add(v); }, 0, Infinity, clock(time.until, time.now)); if (!values.size) break; for (const v of [...values].sort((a, b) => b.length - a.length)) t = t.split(v).join('••••••'); }
   return secretsIn(t, known, time).length ? '•••••• (not shown: it has a secret)' : t;
 }
 

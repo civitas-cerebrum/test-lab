@@ -274,6 +274,47 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
     assert(secretsIn(`${'`a` '.repeat(150)} See ${F.escaped(PW)}`, known, { as: 'github' }).length, 'past what is read as Markdown');
     assert(!/pass/.test(hideSecrets(`Login ${F.escaped(PW)}`, known)), 'a line that quotes it'); const { contradicts } = require('../src/product/doubts.js'); assert(contradicts('Signing in works. The discount **fa**ils.', 'pass'), 'a failing word with a part in bold');
   });
+  await check('q29 a ticket handed back between two checks of Jira is tested again, once; the search alone, a move that was not made or not confirmed, and a status inside the filter never do that', async () => {
+    const say = { lag: null, down: false }; const opts = { pipeline: { jiraFor: (p) => { const c = require('../src/product/jira.js').createJiraClient({ ...p.jira, token: 'stub-token', baseUrl: jira.url }); return { ...c, statusHistory: async (k) => { if (say.down) throw new Error('Jira did not answer in time'); return c.statusHistory(k); }, upTo: async (...a) => { const r = await c.upTo(...a); if (say.lag && !r.issues.some((x) => x.key === KEY)) r.issues.push({ ...(await c.issue(KEY)), status: say.lag }); return r; } }; } } };
+    const posted = async (n, over = PLAIN) => { await fresh(); Object.assign(say, { lag: null, down: false }); const w = world(`q29${n}`, over, opts); w.may(ALL); await w.pipe.poll(w.pid); await w.run(KEY); await w.settled(KEY); await until(() => w.ticket(KEY).state === 'posted'); return w; };
+    const checks = async (w, n = 2) => { for (let i = 0; i < n; i += 1) assert((await w.pipe.poll(w.pid)).ok); return w.ticket(KEY).state; }; const now_ = () => jira.issues[KEY].fields.status.name;
+    for (const [n, over, to] of [['pass', PLAIN, 'Tested'], ['fail', BUGS, 'Rework']]) for (const closed of [false, true]) {
+      const w = await posted(`${n}${closed}`, over); assert.equal(now_(), to); if (closed) w.pipe.close(); await wait(5); status('Ready for QA'); if (closed) w.reopen(); assert.equal(await checks(w, 1), 'queued', `${n} ${closed}`);
+      // once: taken out of the queue, or tested again without a move, it is not brought back by the same hand-back
+      const j = JSON.parse(fs.readFileSync(stateFile(w), 'utf8')); j.tickets[KEY].state = 'posted'; fs.writeFileSync(stateFile(w), JSON.stringify(j)); w.reopen(); assert.equal(await checks(w), 'posted', 'once'); await w.close();
+    }
+    { // tested again, moved again, handed back again: again work; the first hand-back does not count for the second move
+      const w = await posted('twice'); await wait(5); status('Ready for QA'); await checks(w, 1); await w.run(KEY); await w.settled(KEY); await until(() => w.ticket(KEY).state === 'posted'); assert.equal(now_(), 'Tested'); say.lag = 'Ready for QA'; assert.equal(await checks(w, 3), 'posted', 'the search is behind'); assert.equal(w.ticket(KEY).status, 'Tested');
+      // it was seen away, and the next answer of the search is an old one
+      say.lag = null; await checks(w, 1); say.lag = 'Ready for QA'; assert.equal(await checks(w, 2), 'posted', 'away, and the search is behind'); say.lag = null; await wait(5); status('In Progress'); status('Ready for QA'); assert.equal(await checks(w, 1), 'queued'); await w.close();
+    }
+    { const w = await posted('noanswer'); await wait(5); status('Ready for QA'); say.down = true; assert.equal(await checks(w), 'posted', 'Jira did not say'); say.down = false; assert.equal(await checks(w, 1), 'queued', 'asked again'); await w.close(); }
+    { // the ticket's history does not have the move, or no change after it
+      const w = await posted('history'); await wait(5); status('Ready for QA'); const h = jira.histories[KEY]; const all = h.splice(0); assert.equal(await checks(w), 'posted', 'no history'); h.push(all.at(-1)); assert.equal(await checks(w), 'posted', 'without the move'); h.unshift(all.at(-2)); assert.equal(await checks(w, 1), 'queued'); await w.close();
+    }
+    { // no move was made: the ticket stays where it was, and is not tested again
+      status('Ready for QA'); const w = world('q29none', { ...PLAIN, workflow: { onPass: '', onFail: '' } }, opts); w.may(ALL); await w.pipe.poll(w.pid); await w.run(KEY); await w.settled(KEY); await until(() => w.ticket(KEY).state === 'posted'); assert.equal(now_(), 'Ready for QA'); assert.equal(await checks(w, 3), 'posted'); await wait(5); status('In Progress'); status('Ready for QA'); assert.equal(await checks(w), 'posted'); await w.close();
+    }
+    { // the answer to the move was lost: not confirmed, not tested again; found there by the retry, it counts
+      status('Ready for QA'); const w = world('q29lost', PLAIN, opts); await w.pipe.poll(w.pid); await w.run(KEY); await w.settled(KEY); jira.lost.transition = 1; await w.pipe.post(w.pid, KEY, w.ticket(KEY).draft.sha); assert.equal(now_(), 'Tested'); const p = w.ticket(KEY); assert.equal(p.state, 'posted'); assert(p.posted.writes.some((x) => x.kind === 'move' && !x.ok && x.unsure)); await wait(5); status('Ready for QA'); assert.equal(await checks(w), 'posted', 'nobody confirmed the move');
+      status('Tested'); assert((await w.pipe.retryPost(w.pid, KEY)).ok); await wait(5); status('Ready for QA'); assert.equal(await checks(w, 1), 'queued'); await w.close();
+    }
+    // the status it is moved to is in the filter too, in a list or in a query of the project's own: never by itself, however often it is moved
+    for (const [n, workflow] of [['list', { trigger: ['Ready for QA', 'Tested'] }], ['query', { jql: 'project = SHOP AND status in ("Ready for QA", "Tested")' }]]) {
+      const w = world(`q29in${n}`, { ...PLAIN, workflow }, opts); status('Ready for QA'); w.may(ALL); await w.pipe.poll(w.pid); await w.run(KEY); await w.settled(KEY); await until(() => w.ticket(KEY).state === 'posted'); status('Tested', 'SHOP-102'); for (let i = 0; i < 2; i += 1) { await wait(5); status('Ready for QA'); assert.equal(await checks(w), 'posted', n); status('Tested'); assert.equal(await checks(w), 'posted', n); } await w.close(); status('To Do', 'SHOP-102');
+    }
+    { // several stages: handed back within the first one; and from the second one to the first
+      const w = await posted('stages', { ...PLAIN, stages: [{ id: 'merge', name: 'Before merge', purpose: 'test', statuses: ['Tested'], types: [], jql: '', onPass: 'Rework', onFail: 'Rework', here: true }] }); assert.equal(now_(), 'Tested'); await wait(5); status('Ready for QA'); assert.equal(await checks(w, 1), 'queued'); assert.equal(w.ticket(KEY).stageName, 'Test');
+      await w.run(KEY); await w.settled(KEY); await until(() => w.ticket(KEY).state === 'posted'); assert.equal(await checks(w, 1), 'queued'); assert.equal(w.ticket(KEY).stageName, 'Before merge'); await w.run(KEY); await w.settled(KEY); await until(() => w.ticket(KEY).state === 'posted'); assert.equal(now_(), 'Rework');
+      say.lag = 'Tested'; assert.equal(await checks(w), 'posted', 'the search is behind'); say.lag = null; await wait(5); status('Ready for QA'); assert.equal(await checks(w, 1), 'queued'); assert.equal(w.ticket(KEY).stageName, 'Test'); await w.close();
+    }
+    { // posted by a Test Lab that kept nothing about it: what it does know says the same
+      const w = await posted('old'); const j = JSON.parse(fs.readFileSync(stateFile(w), 'utf8')); delete j.tickets[KEY].movedOut; for (const x of j.tickets[KEY].posted.writes) { delete x.since; delete x.toId; } fs.writeFileSync(stateFile(w), JSON.stringify(j)); w.reopen(); assert.equal(await checks(w, 0), 'posted'); await wait(5); status('Ready for QA'); assert.equal(await checks(w, 1), 'queued'); await w.close();
+    }
+  });
+  await check('q30 a password is found however its accents are written', () => {
+    const { secretsIn, hideSecrets } = require('../src/product/secrets.js'); const pw = 'Caf\u00e9-Zo\u00eb-2024'; const other = pw.normalize('NFD'); assert.notEqual(pw, other); for (const a of [pw, other]) for (const b of [pw, other, `${other.slice(0, 5)}**${other.slice(5)}**`, encodeURIComponent(other)]) { const known = [{ name: 'PW', value: a }]; assert.deepEqual(secretsIn(`Signed in with ${b} today`, known), ['the value of PW'], `${a} ${b}`); assert(!hideSecrets(`Signed in with ${b} today`, known).includes('2024')); }
+  });
   await check('q28 what the app looks at often is read once, not once per ticket, and is not to be changed', async () => {
     const seed = (n, by = 0) => Object.fromEntries(Array.from({ length: n }, (_, i) => { const key = `SHOP-${3000 + i}`; const state = ['posted', 'awaiting-approval', 'queued', 'failed'][(i + by) % 4]; return [key, { key, summary: `Old ${i}`, status: 'Ready for QA', type: 'Bug', stage: 'main', state, outside: false, queuedAt: new Date(i * 1000).toISOString(), history: [], runs: state === 'queued' ? [] : [{ id: `${key}-r`, startedAt: '2026-12-01T10:00:00.000Z', endedAt: '2026-12-01T10:10:00.000Z', stage: 'main', target: {}, sessionId: `s-${i}`, job: `j${i}` }], ...(state === 'posted' ? { posted: { text: 't', at: '2026-12-01T10:00:00.000Z', writes: [{ kind: 'comment', ok: true }] } } : state === 'awaiting-approval' ? { draft: { text: '✗ Failed: x', verdict: 'fail', defects: [], attachments: [], warnings: ['The comment has 300 words; the limit is 200.'], secrets: ['The comment has what looks like a secret: x.'], runId: `${key}-r`, sha: 'x', at: '2026-12-01T10:00:00.000Z' } } : {}) }]; }));
     const reads = async (n) => {

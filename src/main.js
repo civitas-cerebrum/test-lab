@@ -546,7 +546,9 @@ function tellCoordinator(ev) {
   const m = (v) => (product ? product.pipeline.mask(ev.target.pid, v) : v);
   try { coord.addEvent(dir, { kind: ev.kind, ticket: key, project: product?.projects.get(ev.target.pid)?.name ?? null, title: m(ev.title), text: m(ev.body) }); writeSessionsSoon(); } catch { /* the notification still shows */ }
 }
-const runFor = (key, input) => (product?.pipeline ? coord.runRequest({ pipeline: product.pipeline, projects: product.projects, whyNot: () => product.whyNot() }, key, input) : { ok: false, error: 'Test Lab is still starting.' });
+// (sessions.json is written before the coordinator reads the answer: it looks there next)
+const runFor = async (key, input) => { const r = await askRun(key, input); writeSessions(); return r; };
+const askRun = (key, input) => (product?.pipeline ? coord.runRequest({ pipeline: product.pipeline, projects: product.projects, whyNot: () => product.whyNot() }, key, input) : { ok: false, error: 'Test Lab is still starting.' });
 let takingRuns = false;
 // what the coordinator wrote is kept with every project's secrets masked
 const maskOwn = (x) => { try { return product?.pipeline?.maskAny(x) ?? x; } catch { return x; } };
