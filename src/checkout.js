@@ -25,4 +25,12 @@ function checkoutRoot(dir) {
 // The folders whose .achilles belongs to a project: its own first, then the checkout's when that is another one.
 const recordRoots = (dir) => { const root = checkoutRoot(dir); return root === real(dir) ? [dir] : [dir, root]; };
 
-module.exports = { checkoutRoot, recordRoots };
+// The same folder in the repository's other checkouts (its worktrees and the main one), which share those records.
+function otherCheckouts(dir) {
+  const at = real(dir); const root = checkoutRoot(dir); const inHere = (top) => at === top || at.startsWith(top + path.sep); const all = [root]; const list = path.join(root, '.git', 'worktrees');
+  try { for (const n of fs.readdirSync(list)) try { all.push(real(path.dirname(fs.readFileSync(path.join(list, n, 'gitdir'), 'utf8').trim()))); } catch { /* one that is gone */ } } catch { /* it has none */ }
+  const top = all.filter(inHere).sort((a, b) => b.length - a.length)[0]; if (!top) return [];
+  return [...new Set(all)].filter((x) => x !== top).map((x) => path.join(x, path.relative(top, at)));
+}
+
+module.exports = { checkoutRoot, recordRoots, otherCheckouts };

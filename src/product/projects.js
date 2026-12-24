@@ -91,7 +91,8 @@ function cleanPractices(x = {}) {
 }
 
 // A Jira site and an e-mail as a person pastes them: the host of a whole link, without the spaces around it
-const siteOf = (x) => String(x ?? '').trim().slice(0, 2000).replace(/^https?:\/\//i, '').replace(/[/?#].*$/, '').trim().toLowerCase().slice(0, 200);
+// (the port a browser leaves out, and the dot a full host name may end in, name the same site)
+const siteOf = (x) => { const s = String(x ?? '').trim().slice(0, 2000); return s.replace(/^https?:\/\//i, '').replace(/[/?#].*$/, '').trim().toLowerCase().replace(/^http:/i.test(s) ? /:(?:443|80)$/ : /:443$/, '').replace(/\.+(?=$|:\d+$)/, '').slice(0, 200); };
 const emailOf = (x) => String(x ?? '').trim().slice(0, 200);
 
 // The models a project can choose; the first is a new project's. One from before a choice was stored, or whose stored
@@ -264,7 +265,7 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
       if (rules && !old?.customOpen) { try { sealRules(p.id, p.custom); } catch (err) { return { ok: false, problems: [`The team's rules could not be kept safely, so nothing was saved: ${err.message}`] }; } }
       if (old) all.projects[all.projects.indexOf(old)] = p; else all.projects.push(p);
       all.active = p.id; write(all); const open = openOf(p, p.id); if (open) p.customOpen = open;
-      const same = all.projects.filter((q) => q.id !== p.id && q.jira?.projectKey === p.jira.projectKey && String(q.jira?.site).toLowerCase() === p.jira.site.toLowerCase());
+      const same = all.projects.filter((q) => q.id !== p.id && q.jira?.projectKey === p.jira.projectKey && siteOf(q.jira?.site) === siteOf(p.jira.site));
       return { ok: true, project: p, ...(same.length ? { warnings: [`${same.map((q) => `"${q.name}"`).join(' and ')} here ${same.length === 1 ? 'uses' : 'use'} the Jira project ${p.jira.projectKey} too. A ticket that both filters find is tested and posted by one project only; the other waits and says so. Give each its own filter to avoid that.`] } : {}) };
     },
     // one switch, set by the person: nothing else of the project is read or checked again. Turning one off always works,
@@ -331,12 +332,13 @@ function generatedJql(p) {
 const vaultText = (s) => s.toLowerCase().replace(/[^a-z0-9:_.-]/g, '_');
 const tokenName = (site, email) => vaultText(`jira:${siteOf(site)}:${emailOf(email)}`).slice(0, 120);
 // An earlier Test Lab stored the token under the text as it was typed (a whole link, a space around the e-mail), where
-// its project never found it. That name among the stored ones, or null. A name is cut at 120 characters: a long link may
-// have pushed the e-mail out, then the same Jira site is enough (Jira checks the two together).
+// its project never found it. That name among the stored ones, or null. A name is cut at 120 characters: one of that
+// length may have lost the e-mail, or its end, and a _ before the e-mail may have been a space or be part of it: nobody can
+// tell whose token that is. It is left, and the person signs in again.
 function strayToken(names, site, email) {
-  const re = (s) => vaultText(s).replace(/[.\\]/g, '\\$&'); const host = `^jira:_*(?:https?:__)?${re(siteOf(site))}`;
-  const whole = new RegExp(`${host}(?:_.*)?:_*${re(emailOf(email))}_*$`); const cut = new RegExp(`${host}_`);
-  return names.find((n) => n !== tokenName(site, email) && whole.test(n)) ?? names.find((n) => n.length === 120 && cut.test(n)) ?? null;
+  const re = (s) => vaultText(s).replace(/[.\\]/g, '\\$&');
+  const whole = new RegExp(`^jira:_*(?:https?:__)?${re(siteOf(site))}\\.*(?::443)?(?:_.*)?:${re(emailOf(email))}_*$`);
+  return names.find((n) => n.length < 120 && n !== tokenName(site, email) && whole.test(n)) ?? null;
 }
 
 const triggerJql = (p) => p.workflow.jql || generatedJql(p);

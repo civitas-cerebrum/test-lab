@@ -61,9 +61,11 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const pipelineToken = (email) => { try { const c = require('../settings').jiraCredentials(); return c.token && c.email && String(c.email).trim().toLowerCase() === String(email ?? '').trim().toLowerCase() ? c.token : null; } catch { return null; } };
   const tokenFor = (site, email) => vault.get(tokenName(site, email)) ?? pipelineToken(email);
   // a token an earlier Test Lab stored under the text as it was typed goes under the name its project looks for
-  for (const p of projects.all().projects) { const name = tokenName(p.jira.site, p.jira.email); if (vault.has(name)) continue; const old = strayToken(vault.names(), p.jira.site, p.jira.email); const token = old && vault.get(old); if (token) try { vault.set(name, token); if (old.length < 120) vault.delete(old); } catch { /* no keychain now: the next start tries again */ } }
+  for (const p of projects.all().projects) { const name = tokenName(p.jira.site, p.jira.email); if (vault.has(name)) continue; const old = strayToken(vault.names(), p.jira.site, p.jira.email); const token = old && vault.get(old); if (token) try { vault.set(name, token); vault.delete(old); } catch { /* no keychain now: the next start tries again */ } }
   const NO_TOKEN = 'No Jira token is saved for this project: enter it in Settings → Jira';
-  const jiraFor = (p) => { const token = tokenFor(p.jira.site, p.jira.email); if (!token) throw Object.assign(new Error(NO_TOKEN), { kind: 'signin' }); return jiraWith({ ...p.jira, token }); };
+  const LOCKED = "The saved Jira token cannot be read now: this computer's keychain is locked, or refused Test Lab. Unlock it and try again. If that does not help, enter the token again in Settings → Jira";
+  const noTokenOf = (site, email) => (vault.locked(tokenName(site, email)) ? { error: LOCKED, kind: 'keychain' } : { error: NO_TOKEN, kind: 'signin' });
+  const jiraFor = (p) => { const token = tokenFor(p.jira.site, p.jira.email); if (!token) { const no = noTokenOf(p.jira.site, p.jira.email); throw Object.assign(new Error(no.error), { kind: no.kind }); } return jiraWith({ ...p.jira, token }); };
   const notify = (ev) => { if (notifyEvent) { notifyEvent(ev); return; } try { if (Notification.isSupported() && !(dev && process.env.TEST_LAB_HARNESS)) new Notification({ title: ev.title, body: String(ev.body ?? '').slice(0, 220) }).show(); } catch { /* no notifications here */ } };
   const githubFor = () => { const token = vault.get('github:token'); return token ? createGithub({ token }) : null; };
   // A ticket's run is a Claude Code background session. Claude Code mode: the person's installed Claude Code and its
@@ -149,7 +151,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     const site = siteOf(typedSite); const email = emailOf(typedEmail); const name = tokenName(site, email); // cleaned once, here: the window goes on with what this answers
     const typed = String(token ?? '').trim(); const fromPipeline = !typed && !vault.get(name) && !!pipelineToken(email);
     const t = typed || tokenFor(site, email);
-    if (!t) return { ok: false, error: 'Enter the API token.' };
+    if (!t) return { ok: false, error: vault.locked(name) ? `${LOCKED}.` : 'Enter the API token.' };
     const client = jiraWith({ site, email, token: t });
     const me = await client.myself();
     const list = await client.projects();
@@ -158,12 +160,12 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   }));
   ipcMain.handle('studio-jira-discover', safe(async ({ site, email, projectKey }) => {
     const token = tokenFor(site, email);
-    if (!token) return { ok: false, error: 'Connect to Jira first.' };
+    if (!token) return { ok: false, error: vault.locked(tokenName(site, email)) ? `${LOCKED}.` : 'Connect to Jira first.' };
     return { ok: true, ...(await discoverJira(jiraWith({ site, email, token }), String(projectKey))) };
   }));
   ipcMain.handle('studio-jql-test', safe(async ({ site, email, jql }) => {
     const token = tokenFor(site, email);
-    if (!token) return { ok: false, error: 'Connect to Jira first.' };
+    if (!token) return { ok: false, error: vault.locked(tokenName(site, email)) ? `${LOCKED}.` : 'Connect to Jira first.' };
     if (!String(jql ?? '').trim()) return { ok: false, error: 'The query is empty.' };
     const found = await jiraWith({ site, email, token }).search(String(jql).slice(0, 2000), 50);
     return { ok: true, count: found.length, capped: found.length >= 50, sample: found.slice(0, 5).map((i) => ({ key: i.key, summary: i.summary, status: i.status })) };
@@ -291,7 +293,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const homeDir = () => { try { return require('node:fs').realpathSync(require('node:os').homedir()); } catch { return require('node:os').homedir(); } };
   const folderInfo = (pid, dirs) => dirs.map((dir) => ({ dir, record: coord.trustRecord(dir), home: coord.trustRecord(dir) === homeDir(), own: dir === projects.get(pid)?.repo }));
   // a token that is not there is known without asking Jira, also when nothing asks (auto pick-up off)
-  const noToken = (pid) => { const p = projects.get(pid); return p && !tokenFor(p.jira.site, p.jira.email) ? { lastError: NO_TOKEN, lastErrorKind: 'signin' } : {}; };
+  const noToken = (pid) => { const p = projects.get(pid); if (!p || tokenFor(p.jira.site, p.jira.email)) return {}; const no = noTokenOf(p.jira.site, p.jira.email); return { lastError: no.error, lastErrorKind: no.kind }; };
   const statusOf = (pid) => ({ ...pipeline.status(pid), ...noToken(pid) }); // for the window and for the coordinator's file: both are told the same
   ipcMain.handle('studio-status', P((pid) => { const st = statusOf(pid); return { ok: true, ...st, trust: st.trust ? { ...st.trust, folders: folderInfo(pid, st.trust.dirs) } : null }; }));
   ipcMain.handle('studio-needs-ok', P((pid, key, opts) => ({ ok: true, folders: folderInfo(pid, pipeline.needsOk(pid, String(key), { resume: opts?.resume === true, withoutUntrusted: opts?.withoutUntrusted === true })) })));

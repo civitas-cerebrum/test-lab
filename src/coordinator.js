@@ -382,7 +382,7 @@ const writeIfChanged = (file, text) => { try { if (fs.readFileSync(file, 'utf8')
 // projects: [{ name, permissions (in words), status (pipeline.status), sessions (pipeline.sessions) }]. No secrets, no session ids:
 // the coordinator reads states, it does not reach into a session. writtenAt: written anew at every look (20 s), changed or
 // not, so an old time says that Test Lab is closed. waitsBecause: why a draft is not sent by itself. jiraError: the last
-// Jira check failed with this; jiraErrorKind: signin, site or unreachable, where that is known. foldersNeedOk: the folders
+// Jira check failed with this; jiraErrorKind: signin, keychain, site or unreachable, where that is known. foldersNeedOk: the folders
 // Claude Code was not told runs may work in: a queued ticket that needs one waits, and its error says so. estimatedCostUsd: the ticket's latest run in all, over the times it was continued.
 function sessionsBody(projects, { lastEvent = 0, at = new Date().toISOString() } = {}) {
   return { note: 'Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.', writtenAt: at, lastEvent, projects: projects.map(({ name, permissions, status, sessions = [], rules = null }) => ({

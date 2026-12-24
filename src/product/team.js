@@ -45,7 +45,7 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   async function ready({ project, key, issue, resume, env, mask }) {
     if (project.customOpen) return { ok: false, error: `No run starts in ${project.name}: ${openText(project.customOpen)}.` };
     const c = customOf(project); if (!c) return { ok: true };
-    const q = quiet(project); if (q) return { ok: false, error: `No run starts now: ${q.text} (Settings → Project).`, later: { until: q.until, reason: q.text } };
+    const q = quiet(project); if (q) return { ok: false, error: `No run starts now: ${q.text} (Settings → Project).`, later: { until: q.until, reason: q.text, quiet: true } };
     // the file may have been edited outside Test Lab since it was checked
     const bad = customProblems(c); if (bad.length) return { ok: false, error: `Settings → Project → Advanced: plugins and checks: ${bad[0].text}` };
     // (a continued session keeps the plugins it was started with: Claude Code takes no new ones then)
@@ -57,7 +57,7 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
     if (c.rules.source) { const r = await loadRules({ source: c.rules.source, project, workspace: workspace(), cacheFile: cacheFile(project.id), fetchImpl }); if (!r.ok) return { ok: false, error: `${r.error}. A run does not start without the team's rules.` }; out.rules = r; }
     // which Achilles: another than the newest has to be there before anything starts (a continued run keeps the one it has)
     if (!resume && achilles && c.achilles.follow !== 'latest') { const a = await achilles(c.achilles); if (a.error) return { ok: false, error: `${a.error}. Change it in Settings → Project, or try again when it can be fetched.` }; out.achilles = a; }
-    const late = quiet(project); return late ? { ok: false, error: `No run starts now: ${late.text} (Settings → Project).`, later: { until: late.until, reason: late.text } } : out; // begun meanwhile
+    const late = quiet(project); return late ? { ok: false, error: `No run starts now: ${late.text} (Settings → Project).`, later: { until: late.until, reason: late.text, quiet: true } } : out; // begun meanwhile
   }
   // The team's own check before a run: 0 lets it start; its "later" code, or {"defer": seconds, "reason": "…"}, keeps the
   // ticket waiting; anything else is a no, with what it printed.

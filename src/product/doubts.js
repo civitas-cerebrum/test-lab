@@ -2,7 +2,7 @@
 // that is not there, an issue Jira may already have. Reads only. A person's approval is never held by any of it.
 const fs = require('node:fs');
 const path = require('node:path');
-const { readDefects } = require('../indexer'); const { recordRoots } = require('../checkout');
+const { readDefects } = require('../indexer'); const { checkoutRoot, recordRoots, otherCheckouts } = require('../checkout');
 
 const base = (p) => String(p ?? '').split(/[\\/]/).pop();
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
@@ -15,12 +15,18 @@ const TOOL = /(generated (with|by)|co-authored-by|\bclaude\b|chatgpt|\bas an ai\
 // A ticket's records, from the project's folder and from the checkout it belongs to (src/checkout.js). That one is shared
 // by every worktree and folder of the repository, and the same ticket can be tested in two of them: a record from there
 // is this project's only when its evidence, written relative to the session's folder, is in this project's folder and was
-// made since the run began. The others are named apart, to say why they do not count.
+// made since the run began. A file of that very name that was also made lately in another checkout leaves open whose record
+// it is (OTHERS_MS: a run there may have begun earlier). The others are named apart, to say why they do not count.
+const OTHERS_MS = 3 * 3600e3;
 const evidenceOf = (j) => [...(Array.isArray(j?.evidence) ? j.evidence : [j?.evidence]), ...(noFilm(j ?? {}) ? [] : Array.isArray(j?.video) ? j.video : [j?.video])].map((e) => (typeof e === 'string' ? e : e?.path)).filter((e) => typeof e === 'string' && e);
 function recordsOf({ repo, key }, since = null) {
   const own = []; const foreign = []; const at = (() => { try { return fs.realpathSync.native(repo); } catch { return path.resolve(repo); } })();
   const ours = (f) => { try { const r = fs.realpathSync.native(path.resolve(repo, f)); return r.startsWith(at + path.sep) && (since == null || Number.isNaN(Date.parse(since)) || fs.statSync(r).mtimeMs >= Date.parse(since) - 2000); } catch { return false; } };
-  recordRoots(repo).forEach((root, i) => { for (const r of readDefects([root]).values()) if (r.ticketKey === key && !r.audit) (i === 0 || evidenceOf(readJson(r.file)).some(ours) ? own : foreign).push(r); });
+  const roots = recordRoots(repo); const others = since == null ? [] : otherCheckouts(repo);
+  const twin = (f) => !path.isAbsolute(f) && others.some((o) => { try { const m = fs.statSync(path.resolve(o, f)).mtimeMs; return !(m < Date.parse(since) - OTHERS_MS); } catch { return false; } });
+  const mine = (r, i) => { const files = evidenceOf(readJson(r.file)).filter(ours); return i > 0 ? files.some((f) => !twin(f)) : !files.length || !shared || files.some((f) => !twin(f)); };
+  const shared = others.length > 0 && roots.length === 1 && checkoutRoot(repo) === at; // the main checkout itself: its worktrees write their records here
+  roots.forEach((root, i) => { for (const r of readDefects([root]).values()) if (r.ticketKey === key && !r.audit) (mine(r, i) ? own : foreign).push(r); });
   const newest = new Map(); for (const r of own) { const was = newest.get(r.id); if (!was || (r.recordedAt ?? '') > (was.recordedAt ?? '')) newest.set(r.id, r); }
   return { own: [...newest.values()], foreign };
 }

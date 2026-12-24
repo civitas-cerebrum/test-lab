@@ -10,6 +10,7 @@ Read the ticket's `error` first: it usually has the reason, and often the fix. W
 | Another `error` with "could not be saved yet" | The same, for a start that came to nothing or a new verdict of a reopened session. A ticket that reads "running" with it is not running | The same |
 | "needs you", but no question to be seen | Its turn ended without a result | **Open its session** and tell it to finish and write its verdict |
 | `jiraErrorKind` is `signin` | No token is saved, or Jira refused it: expired, withdrawn, or of another e-mail. `jiraError` says which | Settings → **Jira**: the token box, then **sign in again** |
+| `jiraErrorKind` is `keychain` | A token is saved, but this computer's keychain is locked or refused Test Lab | Unlock the keychain, then a click on the header checks again. If that does not help: Settings → **Jira**, enter the token again |
 | `jiraErrorKind` is `site` | There is no Jira at the project's address | **Edit this project's setup…**: check **Site** |
 | `jiraErrorKind` is `unreachable`, the header says **Jira not reachable** | Network, VPN, or Jira is down. Not the sign-in | Check the network. With auto pick-up on, Test Lab tries again by itself: after a minute, or as long as Jira asks, at most an hour. A click on the header checks at once |
 | "The draft changed after you read it." | It was edited in between | Read it again and post again |

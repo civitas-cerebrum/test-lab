@@ -165,6 +165,13 @@ module.exports = (win, app) => {
         }
         await js(`(() => { studio.status = __st; renderStudio(); renderStatus(); })()`);
       });
+      await part('d22 before Jira was ever checked the page says that, with the button; a locked keychain is not a missing token', async (ok) => {
+        const put = (st) => js(`(() => { window.__st ??= studio.status; studio.status = { ...__st, lastError: null, lastErrorKind: null, tickets: [], ...${JSON.stringify(st)} }; studio.sel = null; renderStudio(); renderStatus(); })()`); await js('window.__st = null');
+        await put({ lastPoll: null }); await wait(100); let t = await text('#studio .s-empty'); ok(/Jira was not checked yet for this project/.test(t) && !/is waiting in/.test(t) && await at('#studio .s-empty [data-s=poll]'), `never checked: ${t}`); await shot('never-checked');
+        await put({ lastPoll: new Date().toISOString() }); await wait(100); t = await text('#studio .s-empty'); ok(/No Story or Bug is waiting in "Ready for QA" yet/.test(t), `checked: ${t}`);
+        await put({ lastPoll: null, lastError: 'The saved Jira token cannot be read now', lastErrorKind: 'keychain' }); await wait(100); t = `${await header()} ${await text('#studio')}`; ok(/cannot be read/.test(await header()) && /keychain is locked/.test(t) && !/No (Jira )?token/i.test(t), `keychain: ${t.slice(0, 300)}`); await shot('keychain');
+        await js(`(() => { studio.status = __st; renderStudio(); renderStatus(); })()`);
+      });
       if (wrong.length) throw new Error(`${wrong.length} of the day's checks: ${wrong.join(', ')} (see WRONG above)`);
       done = true; log('all of the day\'s checks passed'); app.quit();
     } catch (e) { await shot('failed').catch(() => {}); done = true; log('FAILED', e.stack ?? String(e)); app.exit(1); }

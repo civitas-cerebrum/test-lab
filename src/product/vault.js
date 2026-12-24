@@ -21,6 +21,8 @@ function createVault({ file, safeStorage }) {
       if (typeof v !== 'string') return null;
       try { return safeStorage.decryptString(Buffer.from(v, 'base64')); } catch { return null; }
     },
+    // stored, but the keychain does not give it now (locked, or it refused Test Lab): not the same as never saved
+    locked(name) { return this.has(name) && this.get(name) === null; },
     delete(name) { const all = read(); if (name in all) { delete all[name]; write(all); } },
   };
 }

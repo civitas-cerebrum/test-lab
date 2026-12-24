@@ -116,15 +116,23 @@ function outside(file, roots, cwd) {
 //   browsers      Playwright's browsers; not what else is kept beside them (a browser profile has sign-ins in it)
 // Every path is judged where it really is, so a link that leads out of these is a question like before.
 const BROWSER = /^(chromium|firefox|webkit|ffmpeg|winldd|android)[a-z0-9_.]*-\d+$/i; // (chromium_headless_shell-1260, webkit_mac14_special-2370)
+const BROWSERS = /^(chromium|firefox|webkit|ffmpeg|winldd|android)/i; // (as a pattern begins that finds nothing else there; the names alone may always be listed)
 const SESSION = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-function its(file, made, { cwd, tool = 'Read', sessionId = null, protect = null, uid = process.getuid?.() ?? null } = {}) {
+// something in this folder was there before (its folder was moved in). Looked at as far as 3000 entries: a folder with more
+// than that is one the run unpacked
+function olderIn(dir, since) {
+  const todo = [dir]; let left = 3000;
+  while (todo.length) { const d = todo.pop(); let l; try { l = fs.readdirSync(d, { withFileTypes: true }); } catch { continue; } for (const e of l) { if (--left < 0) return false; const f = path.join(d, e.name); try { if (fs.lstatSync(f).ctimeMs < since) return true; } catch { continue; } if (e.isDirectory()) todo.push(f); } }
+  return false;
+}
+function its(file, made, { cwd, tool = 'Read', rest = [], sessionId = null, protect = null, uid = process.getuid?.() ?? null } = {}) {
   if (!made || own(file, protect, cwd)) return false;
   const real = (p) => realish(p, cwd, fs.realpathSync.native); const f = real(file); // (native: Windows' short names, TEMP is often one, as long ones)
   const under = (root) => { const r = real(root); const at = r.endsWith(path.sep) ? r : r + path.sep; return fold(f).startsWith(fold(at)) ? f.slice(at.length).split(path.sep) : null; };
   const id = SESSION.test(String(sessionId ?? '')) ? fold(sessionId) : null;
   if (made.session && id && fold(under(made.session)?.[0] ?? '') === id) return true;
   if ((made.libraries ?? []).some((d) => path.basename(real(d)) === path.basename(d) && (under(d) || fold(real(d)) === fold(f)))) return true;
-  if (made.browsers && (BROWSER.test(under(made.browsers)?.[0] ?? '') || (tool === 'Glob' && fold(real(made.browsers)) === fold(f)))) return true;
+  if (made.browsers && (BROWSER.test(under(made.browsers)?.[0] ?? '') || (tool === 'Glob' && fold(real(made.browsers)) === fold(f) && ((rest.length < 2 && !rest[0]?.includes('**')) || BROWSERS.test(rest[0]))))) return true;
   if (process.platform === 'win32' && /^[\\/]tmp([\\/]|$)/.test(String(file)) && !fs.existsSync(f)) return true; // (Git Bash's /tmp is another folder than the one a file tool finds under that name: not there, so Claude Code says so)
   return Number.isFinite(made.since) && (made.temp ?? []).some((dir) => {
     const parts = under(dir); if (!parts) return false;
@@ -137,21 +145,44 @@ function its(file, made, { cwd, tool = 'Read', sessionId = null, protect = null,
       try { st = fs.lstatSync(at); } catch (err) { return err.code === 'ENOENT'; } // nothing there: nothing to read, and Claude Code says so
       if (st.isSymbolicLink()) return false; // (it leads nowhere now)
       if ((st.birthtimeMs >= made.since || (st.isFile() && st.mtimeMs >= made.since)) && mine(st)) since = true; // (written anew over an earlier run's file of that name: it keeps the date it was first made)
+      if (since && st.ctimeMs < made.since) return false; // an older one, in a folder that was moved here: unpacked and copied files keep an old date too, but this one says when they came
     }
+    if (since && st?.isDirectory() && tool !== 'Read' && olderIn(at, made.since)) return false;
     return since && mine(st) && !(st.isFile() && st.nlink > 1 && st.birthtimeMs < made.since); // (a second name of an older file is a link too)
   });
 }
 
 // Git Bash on Windows writes C:\work as /c/work; a path a run took from a command may look like that.
 const native = (p, platform = process.platform) => (platform === 'win32' && typeof p === 'string' ? p.replace(/^[\\/]([A-Za-z])(?=[\\/]|$)/, (_m, d) => `${d.toUpperCase()}:`).replace(/^[A-Z]:$/, '$&\\') : p);
-// The places a Read, Glob or Grep looks in. A Glob can name its folder in the pattern itself.
+// a pattern with each choice of its braces written out: "{a,b}/*" is "a/*" and "b/*". null: more than anybody means
+function spread(p, max = 200) {
+  const done = []; const todo = [p];
+  while (todo.length) {
+    if (done.length + todo.length > max) return null; const s = todo.pop(); let cut = null;
+    for (let i = s.indexOf('{'); i >= 0 && !cut; i = s.indexOf('{', i + 1)) {
+      const commas = []; let deep = 0; let k = i;
+      for (; k < s.length; k += 1) { if (s[k] === '{') deep += 1; else if (s[k] === '}') { deep -= 1; if (!deep) break; } else if (s[k] === ',' && deep === 1) commas.push(k); }
+      if (k < s.length && commas.length) cut = [i, ...commas, k];
+    }
+    if (!cut) { done.push(s); continue; }
+    for (let n = 0; n + 1 < cut.length; n += 1) todo.push(s.slice(0, cut[0]) + s.slice(cut[n] + 1, cut[n + 1]) + s.slice(cut.at(-1) + 1));
+  }
+  return done;
+}
+// The places a Read, Glob or Grep looks in: [{ at, rest }], rest: what a Glob's pattern goes on with from there. A Glob can
+// name its folder in the pattern itself. null: it cannot be told.
 function placesOf(tool, t) {
   const at = native(String(t.file_path ?? t.path ?? '')) || null; const home = (p) => (p && /^~(?=[\\/]|$)/.test(p) ? path.join(require('node:os').homedir(), p.slice(1)) : p); // (Claude Code reads ~ as the home folder)
-  if (tool !== 'Glob') return [home(at)].filter(Boolean);
-  // the pattern up to its first wildcard, and as far up as it goes after that
-  const parts = home(native(String(t.pattern ?? ''))).split(process.platform === 'win32' ? /[\\/]/ : '/'); const wild = parts.findIndex((x) => /[*?[{]/.test(x)); const cut = wild < 0 ? parts.length : wild;
-  const fixed = parts.slice(0, cut).join('/') + (cut === 1 && parts.length > 1 ? '/' : ''); const from = path.isAbsolute(fixed) ? fixed : path.join(home(at) ?? '.', cut === 1 && !parts[0] ? '' : fixed);
-  return [home(at), path.join(from, ...parts.slice(cut).filter((x) => x === '..'))].filter(Boolean);
+  const split = (p) => p.split(process.platform === 'win32' ? /[\\/]/ : '/'); const own = at ? [{ at: home(at), rest: [] }] : [];
+  if (tool === 'Grep' && t.glob) { const all = spread(String(t.glob)); if (!all) return null; return [...own, ...all.map((g) => split(g).filter((x) => x === '..')).filter((x) => x.length).map((up) => ({ at: path.join(home(at) ?? '.', ...up), rest: [] }))]; }
+  if (tool !== 'Glob') return own;
+  const all = spread(String(t.pattern ?? '')); if (!all) return null;
+  return [...own, ...all.map((p) => {
+    // the pattern up to its first wildcard, and as far up as it goes after that
+    const parts = split(home(native(p))); const wild = parts.findIndex((x) => /[*?[{]/.test(x)); const cut = wild < 0 ? parts.length : wild;
+    const fixed = parts.slice(0, cut).join('/') + (cut === 1 && parts.length > 1 ? '/' : ''); const from = path.isAbsolute(fixed) ? fixed : path.join(home(at) ?? '.', cut === 1 && !parts[0] ? '' : fixed);
+    return { at: path.join(from, ...parts.slice(cut).filter((x) => x === '..')), rest: parts.slice(cut) };
+  })];
 }
 
 // protect: Test Lab's own files (its projects with their permissions, its vault, the tickets' records, the first verdicts,
@@ -179,7 +210,8 @@ function decide(input, { roots = null, protect = null, made = null } = {}) {
   if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool ?? '')) { const where = native(t.file_path ?? t.notebook_path ?? null); if (where && own(where, protect, native(input?.cwd) || process.cwd())) return say('deny', PROTECTED); }
   if (roots && /^(Read|Glob|Grep)$/.test(tool ?? '')) {
     const cwd = native(input?.cwd) || process.cwd();
-    if (placesOf(tool, t).some((where) => outside(where, roots, cwd) && !its(where, made, { cwd, tool, sessionId: input?.session_id, protect }))) return say('ask', 'Outside the ticket\'s folders');
+    const places = placesOf(tool, t);
+    if (!places || places.some(({ at, rest }) => outside(at, roots, cwd) && !its(at, made, { cwd, tool, rest, sessionId: input?.session_id, protect }))) return say('ask', 'Outside the ticket\'s folders');
   }
   return {};
 }

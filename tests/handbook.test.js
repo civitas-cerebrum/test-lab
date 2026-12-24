@@ -154,7 +154,7 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
     // made of parts, or not the app's: a path, a command, a tool of Claude Code
     const others = ['.testlab/coordination', '.testlab/runs/<run>/verdict.json', '<run>', 'date -u', 'claude', 'run-requests/SHOP-101-1.json', 'run-requests/SHOP-101-1.result.json', 'proposals/SHOP-101-total-wrong.json', 'proposals/SHOP-101-total-wrong.result.json', 'message', 'ok', 'started', 'queued', 'introduced'];
     assert(/^\s*undetermined: \(key/m.test(pipeline)); others.push('undetermined');
-    { const jira = read(APP, 'src', 'product', 'jira.js'); for (const k of ['signin', 'site', 'unreachable']) { assert(new RegExp(`'${k}'`).test(jira), `no Jira error of kind ${k}`); others.push(k); } }
+    { const jira = read(APP, 'src', 'product', 'jira.js'); assert(/kind: 'keychain'/.test(read(APP, 'src', 'product', 'index.js'))); others.push('keychain'); for (const k of ['signin', 'site', 'unreachable']) { assert(new RegExp(`'${k}'`).test(jira), `no Jira error of kind ${k}`); others.push(k); } }
     const words = [...new Set([...all.replace(/```[\s\S]*?```/g, '').matchAll(/`([^`\n]+)`/g)].map((m) => m[1]))]; assert(words.length > 50); assert.deepEqual(words.filter((w) => !others.includes(w) && !ok(w)), []);
     for (const w of ['checkedAt', 'run-request.json', 'discard', 'cancel']) assert(!ok(w), `the check would accept ${w}`);
   });

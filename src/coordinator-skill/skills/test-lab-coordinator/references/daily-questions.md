@@ -81,7 +81,7 @@ Ask what should stop. All of these are the owner's buttons.
 - no permission is on for the project;
 - the draft was made before the permission was turned on;
 - the checks flagged it, for example something that looks like a secret;
-- the ticket is outside the pickup filter, or left it while it was tested or posted;
+- the ticket is outside the pickup filter, or left it while it was tested or posted (also when somebody moved it to the status Test Lab had moved it to after an earlier run), or its stage was changed or taken out of the project meanwhile;
 - the verdict is "pass" and the comment says anywhere that something fails, was not tested or is missing, or the other way round;
 - another project here has already posted this ticket;
 - a data file of Test Lab was damaged and the owner has not confirmed it yet;
