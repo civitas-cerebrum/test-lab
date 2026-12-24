@@ -155,11 +155,13 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       .map((c) => ({ author: c.author?.displayName ?? null, created: c.created ?? null, text: clip(adfText(c.body).trim(), 4000) })).reverse(),
     transitions: async (key) => ((await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`))?.transitions ?? []).map((t) => ({ id: t.id, name: t.name, to: t.to?.name ?? null, toId: t.to?.id ?? null })),
     // Where a ticket is now, and its last changes of status, oldest first, each with Jira's own time: read from the ticket
-    // itself, not from the search, which can run a minute behind a move. (Jira gives a ticket's last 100 changes here.)
+    // itself, not from the search, which can run a minute behind a move. (Jira lists a ticket's changes from the oldest on, so the last page is what is read.)
     statusHistory: async (key) => {
-      const i = sure(await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'status', expand: 'changelog' })}`), (r) => r?.fields?.status?.name && Array.isArray(r.changelog?.histories));
-      const all = i.changelog.histories.flatMap((h) => (h.items ?? []).filter((x) => (x.fieldId ?? x.field) === 'status').map((x) => ({ at: Date.parse(h.created), n: Number(h.id) || 0, to: x.toString, toId: x.to ?? null })));
-      return { status: i.fields.status.name, statusId: i.fields.status.id ?? null, changes: all.sort((a, b) => a.at - b.at || a.n - b.n) };
+      const at = `/rest/api/3/issue/${encodeURIComponent(key)}`; const f = sure(await call('GET', `${at}?${q({ fields: 'status' })}`), (r) => r?.fields?.status?.name).fields.status;
+      const page = async (startAt) => sure(await call('GET', `${at}/changelog?${q({ startAt, maxResults: 100 })}`), (r) => Array.isArray(r?.values));
+      let r = await page(0); let had = r.values; for (let n = 0; n < 3 && r.total > (r.startAt ?? 0) + r.values.length && r.values.length; n += 1) { r = await page(Math.max((r.startAt ?? 0) + r.values.length, r.total - 100)); had = [...had, ...r.values]; }
+      const all = had.flatMap((h) => (h.items ?? []).filter((x) => (x.fieldId ?? x.field) === 'status').map((x) => ({ at: Date.parse(h.created), n: Number(h.id) || 0, to: x.toString, toId: x.to ?? null })));
+      return { status: f.name, statusId: f.id ?? null, changes: all.sort((x, y) => x.at - y.at || x.n - y.n) };
     },
     transition: (key, id) => call('POST', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`, { transition: { id } }),
     // Defect reporting, after approval only: a sub-task under the ticket or an issue of its own, linked back.

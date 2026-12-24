@@ -789,7 +789,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         if (other ? !t.posted : t.state !== 'posted') continue;
         try {
           if (other || t.away) told.set(i.key, { run, at: t.posted?.at, stale: (await jira.issue(i.key)).status !== i.status });
-          else { const r = await handedBack(jira, project, stage, t, i); if (r.back || r.inside || r.stale) told.set(i.key, { run, at: t.posted?.at, ...r }); }
+          else { const r = await handedBack(jira, project, stage, t, i); if (r.back || r.stale) told.set(i.key, { run, at: t.posted?.at, ...r }); }
         } catch { told.set(i.key, { run, at: t.posted?.at, stale: true }); }
       }
     } catch (err) { notBefore.set(pid, Date.now() + Math.min(RETRY_MAX_MS, Math.max(RETRY_MS, err.retryAfterMs ?? 0))); update(pid, (st) => { st.lastError = err.message; st.lastErrorKind = err.kind ?? null; }); return { ok: false, error: err.message }; }
@@ -802,7 +802,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         if (!t) { st.tickets[i.key] = { key: i.key, summary: i.summary, status: i.status, type: i.type, assignee: i.assignee, stage: stage.id, stageName: stage.name, state: 'queued', queuedAt: now(), runs: [], history: [], outside: false }; continue; }
         const said = told.get(i.key); const holds = said && said.run === t.runs?.at(-1)?.id && said.at === t.posted?.at; // (nothing of it changed while Jira answered)
         if (holds && said.stale) continue; // the ticket is somewhere else than the search says, or could not be asked: looked at again at the next check
-        Object.assign(t, { summary: i.summary, type: i.type, assignee: i.assignee }); seenIn(t, i.status); if (holds && said.inside && t.movedOut !== null) t.movedOut = { ...movedOut(t), inside: true };
+        Object.assign(t, { summary: i.summary, type: i.type, assignee: i.assignee }); seenIn(t, i.status);
         t.outside = false; // the pickup filter brings it
         t.history ??= [];
         if ((t.stage ?? 'main') !== stage.id) {
@@ -1306,7 +1306,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const ownStatus = (t, at) => (t?.ownMove && ofLastRun(t, at) ? t.ownMove : null);
   const ofLastRun = (t, at) => !(Date.parse(at) < Date.parse(t.runs?.at(-1)?.startedAt));
   const seenIn = (x, status) => { x.status = status; if (x.ownMove && x.ownMove !== status) delete x.ownMove; };
-  const movedBy = (x, writes) => { const m = writes.filter((w) => w.kind === 'move' && w.ok && !w.before).at(-1); if (m) { x.ownMove = m.to; x.status = m.to; x.movedOut = { to: m.to, ...(m.toId ? { toId: m.toId } : {}), ...(m.since ? { since: m.since } : {}) }; } return m ?? null; };
+  const movedBy = (x, writes) => { const m = writes.filter((w) => w.kind === 'move' && w.ok && !w.before).at(-1); if (m) { x.ownMove = m.to; x.status = m.to; x.movedOut = { to: m.to, ...(m.toId ? { toId: m.toId } : {}), ...(m.since ? { since: m.since } : {}), ...(m.inside ? { inside: true } : {}) }; } return m ?? null; };
   // movedOut: the same move, kept for one question: was the ticket handed back since? A check of Jira may see nothing of it
   // in between. It is gone (null) once the ticket is work again, so that one hand-back is one run, over a restart too. since:
   // when the ticket had last changed right before the move, on Jira's clock. A post from before this was kept says it itself.
@@ -1315,15 +1315,19 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     return m && !(p.early ?? []).some((w) => w.kind === 'move') ? { to: m.to } : null;
   };
   // The search brought a posted ticket (i) that Test Lab had moved out: { back } when the ticket's own history has that move,
-  // a later change of its status, and the status the search gave. { inside }: the stage's filter brings the status it was
-  // moved to as well, so it never left, and a run for each move would go on for ever. An error is no answer: asked again at the next check.
+  // a later change of its status, and the status the search gave. Never when the stage's filter brings the status it was
+  // moved to as well: it never left, and a run for each move would go on for ever. An error is no answer: asked again at the next check.
+  // Asked right after a move, where the stage has a query of its own (what it brings cannot be read from it): does it still
+  // bring this ticket, in the status it has now? No answer: the query is asked for that status when the ticket comes back.
+  async function stillInside(jira, project, stage, key, id, to) {
+    if (!stage.jql) return {}; try { const hit = (await jira.search(`(${stageJql(project, stage).replace(/\s+ORDER BY[\s\S]*$/i, '')}) AND key = "${key}"`, 5, { fresh: [id] })).find((x) => x.key === key); return hit?.status === to ? { inside: true } : {}; } catch { return {}; }
+  }
   async function handedBack(jira, project, stage, t, i) {
-    const m = movedOut(t); const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase(); if (!m || m.inside || !jira.statusHistory) return {};
-    if (same(i.status, m.to) || (!stage.jql && (stage.statuses ?? []).some((s) => same(s, m.to)))) return { inside: true };
+    const m = movedOut(t); const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase(); if (!m || m.inside || !jira.statusHistory || same(i.status, m.to) || (!stage.jql && (stage.statuses ?? []).some((s) => same(s, m.to)))) return {};
     const h = await jira.statusHistory(t.key); const from = Date.parse(m.since ?? t.runs?.at(-1)?.startedAt); if (!same(h.status, i.status)) return { stale: true }; if (!Number.isFinite(from)) return {};
     const went = h.changes.findIndex((c) => c.at >= from && (m.toId && c.toId ? c.toId === m.toId : same(c.to, m.to))); const last = h.changes.at(-1);
     if (went < 0 || last === h.changes[went] || !(last.toId && h.statusId ? last.toId === h.statusId : same(last.to, h.status))) return {};
-    if (stage.jql && (await jira.search(`(${stageJql(project, stage).replace(/\s+ORDER BY[\s\S]*$/i, '')}) AND status = "${m.to.replace(/["\\]/g, '')}"`, 1)).length) return { inside: true };
+    if (stage.jql && (await jira.search(`(${stageJql(project, stage).replace(/\s+ORDER BY[\s\S]*$/i, '')}) AND status = "${m.to.replace(/["\\]/g, '')}"`, 1)).length) return {};
     return { back: true };
   }
   // A ticket that is not among the ones read of a longer list (PICKUP_MAX): Jira is asked for that one.
@@ -1594,7 +1598,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
             else if (w.kind === 'attachment') { go(); await attachChecked(jira, project, on, w.path); out = good(); }
             else if (w.kind === 'link') { go(); await jira.link(w.type, w.key, key); out = good(); }
             else if (w.kind === 'move' && (peek(pid).tickets[key]?.posted?.writes ?? []).some((x) => x.kind === 'comment' && !x.ok)) out = { ...clean, error: MOVE_WAITS };
-            else if (w.kind === 'move') { const tr = (await jira.transitions(key)).find((x) => x.to === w.to); const no = tr ? await noProof(project, t, d, stage, now_.status, w.to) : null; if (no) { out = { ...clean, error: no.error }; if (closed) shut = CLOSED_FIRST; } else if (tr) { go(); await jira.transition(key, tr.id); out = good({ since: now_.updated, toId: tr.toId }); } else out = { ...clean, error: `Jira offers no move to "${w.to}" from where the ticket is` }; }
+            else if (w.kind === 'move') { const tr = (await jira.transitions(key)).find((x) => x.to === w.to); const no = tr ? await noProof(project, t, d, stage, now_.status, w.to) : null; if (no) { out = { ...clean, error: no.error }; if (closed) shut = CLOSED_FIRST; } else if (tr) { go(); await jira.transition(key, tr.id); out = good({ since: now_.updated, toId: tr.toId, ...(await stillInside(jira, project, stage, key, now_.id, w.to)) }); } else out = { ...clean, error: `Jira offers no move to "${w.to}" from where the ticket is` }; }
             else { mark(() => put(i, { ...clean, retry: false, unsure: true, tried: now(), error: `Test Lab was closed before GitHub had answered. ${PR_MAYBE}` })); const c = await gh.comment(d.pr.url, d.pr.text); out = good({ url: c.url }); }
           }
         } catch (err) { if (err.stopped || err.unsaved) { shut = err.message; out = w; } else out = { ...clean, error: saidError(err, w.kind === 'pr-comment' ? PR_MAYBE : MAYBE), ...(err.unsure ? (w.kind === 'pr-comment' ? { retry: false, unsure: true } : { unsure: true, tried: err.tried ?? now(), ...(err.tried && before ? { was: before } : {}) }) : {}) }; }
@@ -1812,7 +1816,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         try {
           let went = {}; const there = d.tried?.move && now_.status === d.move; const tr = there ? null : (await jira.transitions(key)).find((x) => x.to === d.move);
           const no = tr && goes('move') ? await noProof(project, t, d, stage, now_.status, d.move) : null; shut = !!no && closed; // the last thing before the move
-          if (no) { if (!auto || !closed) writes.push(no); } else if (tr) { if (goes('move') && await still() && goes('move')) { doing({ kind: 'move', to: d.move }); await jira.transition(key, tr.id); moved = d.move; went = { since: now_.updated, toId: tr.toId }; } } else if (there) moved = d.move;
+          if (no) { if (!auto || !closed) writes.push(no); } else if (tr) { if (goes('move') && await still() && goes('move')) { doing({ kind: 'move', to: d.move }); await jira.transition(key, tr.id); moved = d.move; went = { since: now_.updated, toId: tr.toId, ...(await stillInside(jira, project, stage, key, now_.id, d.move)) }; } } else if (there) moved = d.move;
           else writes.push({ kind: 'move', ok: false, to: d.move, retry: true, error: `Jira offers no move to "${d.move}" from where the ticket is` });
           if (moved) writes.push({ kind: 'move', ok: true, to: d.move, ...went, ...alone('move') });
         } catch (err) { pass(err); writes.push({ kind: 'move', ok: false, to: d.move, retry: true, ...(err.unsure ? { unsure: true, tried: now() } : {}), error: saidError(err) }); }
