@@ -69,7 +69,7 @@ function createSafeFile({ file, what, ok = plain, mode, space = 0 }) {
   let seen = null; // { mark, j }: what view() gave last, and the file it was read from
   function view() {
     const mark = markOf(); if (seen && mark && seen.mark === mark) return seen.j;
-    const j = frozen(read()); seen = mark && mark === markOf() ? { mark, j } : null; return j; // (put back or changed meanwhile: read again the next time)
+    const j = frozen(read()); seen = j && !stuck && !blind && mark && mark === markOf() ? { mark, j } : null; return j; // (not readable now, put back or changed meanwhile: read again the next time)
   }
   return {
     read, view, stuck: () => stuck,

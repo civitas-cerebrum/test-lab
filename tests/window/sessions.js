@@ -309,7 +309,7 @@ module.exports = (win, app) => {
         fs.rmSync(cdir, { recursive: true, force: true });
         await start('SHOP-104'); await until(async () => (await ticket('SHOP-104')).state === 'needs-you', 20000, 'the run needs you');
         const ev = await until(() => { try { return fs.readdirSync(path.join(cdir, 'events')).filter((x) => x.includes('needs-you-SHOP-104')); } catch { return null; } }, 10000, 'the event').catch(() => []);
-        const sj = (() => { try { return JSON.parse(fs.readFileSync(path.join(cdir, 'sessions.json'), 'utf8')); } catch { return null; } })();
+        const sj = await until(() => { try { const j = JSON.parse(fs.readFileSync(path.join(cdir, 'sessions.json'), 'utf8')); return j.lastEvent >= 1 ? j : null; } catch { return null; } }, 3000, 'sessions.json with the event').catch(() => null); // (written up to a second after it)
         log('g no coordinator, its folder removed → events:', ev.join(', ') || 'none', '| sessions.json:', sj ? `last event ${sj.lastEvent}` : 'missing');
         check(ev.length === 1 && sj?.lastEvent >= 1 && fs.existsSync(path.join(cdir, 'wait-events.js')), 'an event raised while no coordinator runs is lost');
         await stopAll();
