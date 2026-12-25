@@ -176,7 +176,7 @@ function advance(id) {
     if (t.mode === 'acceptEdits' || t.mode === 'bypassPermissions') return to('ask', { state: 'blocked', status: 'waiting', waitingFor: 'input needed', needs: 'answer: Which environment should this be verified on?' });
     const cmd = t.mode === 'auto' ? 'npm run seed:staging -- --market uk' : 'npx playwright test checkout';
     // [fake:quote]: what it asks quotes a secret from its environment, as a real command line can
-    if (/\[fake:quote\]/.test(p)) { const sec = Object.values(shellEnv(st))[0] ?? 'no-secret'; return to('perm', { state: 'blocked', status: 'waiting', waitingFor: 'permission prompt', detail: `curl with ${sec}`, needs: `approve Bash: curl -u admin:${sec} https://staging.example.test/seed` }); }
+    if (/\[fake:quote\]/.test(p)) { const env = shellEnv(st); const sec = env[Object.keys(env).find((k) => /PASS|SECRET|TOKEN|KEY/i.test(k)) ?? ''] ?? 'no-secret'; return to('perm', { state: 'blocked', status: 'waiting', waitingFor: 'permission prompt', detail: `curl with ${sec}`, needs: `approve Bash: curl -u admin:${sec} https://staging.example.test/seed` }); }
     return to('perm', { state: 'blocked', status: 'waiting', waitingFor: 'permission prompt', needs: `approve Bash: ${cmd}` });
   }
   if (t.step === 'perm') { const a = answered(); if (!a) return st; bash(st, t.mode === 'auto' ? 'npm run seed:staging -- --market uk' : 'npx playwright test checkout'); return to('ask', { state: 'blocked', status: 'waiting', waitingFor: 'input needed', needs: 'answer: Which environment should this be verified on?' }); }
