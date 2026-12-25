@@ -23,6 +23,8 @@ const { buildOf } = require('../../renderer/build-text.js');
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex').slice(0, 16);
 const now = () => new Date().toISOString();
+// Who a run is, also as the holder of a phone (device-leases.js): two Test Labs may start one ticket in the same millisecond
+const newRunId = (key) => `${key}-${Date.now().toString(36)}${crypto.randomInt(36 ** 5).toString(36).padStart(5, '0')}`;
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
 const VERDICTS = ['pass', 'fail', 'blocked'];
 const API_KEY_CAP_USD = 100;
@@ -745,13 +747,13 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (!swept) { swept = true; const ours = new Set(); eachProject((p) => { for (const t of Object.values(peek(p.id).tickets)) for (const r of t.runs ?? []) ours.add(r.id); }); for (const h of phones.holders()) if (ours.has(h) && !mine().some((x) => x.runId === h) && ![...desks.values()].some((d) => d.holder === h)) await phones.desk(h, {}).endFound('Test Lab was closed before its run was cleared up'); }
     for (const [slot, desk] of [...desks]) {
       if (slot.done || slot.wrapped || !mine().includes(slot)) { await slot.leaving; desks.delete(slot); await desk.end(slot.talk ? 'the conversation ended' : 'the run ended'); wake('device'); continue; }
-      desk.auto(!slot.talk && ownAuto(slot.pid)); const { got, lost } = await desk.look(); if (got.length) slot.restsSince = null; for (const udid of got) { usesPhone(slot, udid); phoneNote(slot, `Uses the phone ${udid}.`); }
+      desk.auto(!slot.talk && ownAuto(slot.pid)); const { got, used, lost } = await desk.look(); if (got.length || used) slot.restsSince = null; for (const udid of got) { usesPhone(slot, udid); phoneNote(slot, `Uses the phone ${udid}.`); }
       const no = lost ?? desk.blocked(); if (no) usesPhone(slot, no.udid);
       if (no && !slot.talk && (no.lost || ownAuto(slot.pid))) { await cutRun(slot, no); continue; } if (no) phoneNote(slot, no.reason);
       // It waits for an answer, or for nothing it says: after a while others may have the phone, and its next command takes it
       // again. (Not while it asks for a permission: what it asks about would run without.)
       const rests = slot.phase === 'idle' || (slot.phase === 'waiting' && slot.asksFor === 'input needed'); slot.restsSince = rests ? slot.restsSince ?? Date.now() : null;
-      if (rests && Date.now() - slot.restsSince >= T.phoneIdleMs) { if (desk.held().length) { await desk.letGo('the run waits for an answer'); wake('device'); } continue; }
+      if (rests && Date.now() - slot.restsSince >= T.phoneIdleMs) { if (desk.held().length) { if (await desk.rest('the run waits for an answer')) wake('device'); else slot.restsSince = null; } continue; }
       if (Date.now() - (slot.beatAt ?? 0) >= T.beatMs) { slot.beatAt = Date.now(); await desk.beat(); }
     }
   }
@@ -814,7 +816,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (!project || !r?.sessionId || !r.sdir) return { ok: false, error: 'This run has no session to continue.' };
     const id = `${pid}:${r.sessionId}`; if (talks.has(id)) return { ok: true, already: true };
     { const need = untrustedOf(project, { resume: true }); if (need.length) return heldByTrust(project, need); }
-    const newRun = `${key}-${Date.now().toString(36)}`; const outFile = path.join(runDir(project, newRun), 'verdict.json');
+    const newRun = newRunId(key); const outFile = path.join(runDir(project, newRun), 'verdict.json');
     const slot = { id, talk: true, pid, key, runId: newRun, of: runId, job: null, sessionId: r.sessionId, sdir: r.sdir, outFile, mask: maskFor(pid, project), waiting: null, startedAt: now(), base: 0, allow: 0, at: Date.now() };
     talks.set(id, slot);
     const fail = (error) => { talks.delete(id); return { ok: false, error }; };
@@ -1380,7 +1382,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     }
     { const need = untrustedOf(project, { stage, resume: !!before, withoutUntrusted }); if (need.length) return heldByTrust(project, need); } // (a folder can have been added, or its OK taken back, while Jira or the team's check answered)
     if (x && peek(pid).tickets[key]?.state === 'posting') return { ok: false, error: `${key} is being posted; run it when that is done.` };
-    const runId = `${key}-${Date.now().toString(36)}`;
+    const runId = newRunId(key);
     // its phone first: without the lease nothing is started and nothing is written down
     const sdir = before?.sdir ?? sessionDir(pid, runId); const need = phoneNeed(project, known ?? { summary: issue.summary }, stage); const desk = phones?.on() ? phones.desk(runId, { sdir, ticket: key, project: project.name }) : null; let phone = null;
     if (need) { const got = await desk.takeAny(need.phones); if (closed || !got.ok) { await desk.letGo('the run did not start'); return closed ? { ok: false, error: `The run did not start: ${CLOSING}` } : notStarted(pid, key, waitFor(got), !!before, { byQueue, withoutUntrusted }); } phone = got.phone; if (peek(pid).tickets[key]?.state === 'posting') { await desk.letGo('the run did not start'); return { ok: false, error: `${key} is being posted; run it when that is done.` }; } }
@@ -2559,4 +2561,4 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   };
 }
 
-module.exports = { STALL_MS, MAX_WORK_MS, createPipeline, runTarget, testedOf, outFiles, runPrompt, sha, draftSha, commentWarnings, leadWithVerdict, verdictLineOf };
+module.exports = { newRunId, STALL_MS, MAX_WORK_MS, createPipeline, runTarget, testedOf, outFiles, runPrompt, sha, draftSha, commentWarnings, leadWithVerdict, verdictLineOf };

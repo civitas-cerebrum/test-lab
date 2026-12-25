@@ -108,8 +108,9 @@ const mine = (udid, holder, leases) => {
   if (!e || typeof e !== 'object' || typeof e.holder !== 'string') return { ok: false, why: 'unreadable', text: badText(udid, `its entry in ${FILE} is not a lease`) };
   return e.holder === holder ? null : { ok: false, why: 'not-yours', lease: e, text: heldText(udid, e) };
 };
-const beating = (udid, { holder }) => (leases) => { const no = mine(udid, holder, leases); if (no) return { result: no }; leases[udid] = { ...leases[udid], heartbeat: new Date().toISOString() }; return { result: { ok: true, lease: leases[udid] }, changed: true }; };
-const releasing = (udid, { holder }) => (leases) => { const no = mine(udid, holder, leases); if (no) return { result: no.why === 'gone' ? { ok: true, already: true } : no }; delete leases[udid]; return { result: { ok: true }, changed: true }; };
+const beating = (udid, { holder }) => (leases) => { const no = mine(udid, holder, leases); if (no) return { result: no }; const was = leases[udid].heartbeat; leases[udid] = { ...leases[udid], heartbeat: new Date().toISOString() }; return { result: { ok: true, lease: leases[udid], was }, changed: true }; };
+// seen: the heartbeat it had when it was found to be at rest; a command that took it again since then keeps it
+const releasing = (udid, { holder, seen = null }) => (leases) => { const no = mine(udid, holder, leases); if (no) return { result: no.why === 'gone' ? { ok: true, already: true } : no }; if (seen && leases[udid].heartbeat !== seen) return { result: { ok: false, why: 'used', text: `The phone ${udid} is in use again.` } }; delete leases[udid]; return { result: { ok: true }, changed: true }; };
 
 const take = (dir, udid, who, { waitMs } = {}) => change(dir, udid, taking(udid, who), waitMs);
 const beat = (dir, udid, who, { waitMs } = {}) => change(dir, udid, beating(udid, who), waitMs);

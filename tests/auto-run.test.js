@@ -82,8 +82,9 @@ const checks = {
     assert.equal(L2(`${said} · resets Dec 26 at 3pm (Europe/Amsterdam)`, d(1, 0)).until, new Date(2026, 11, 26, 15, 0).getTime()); assert.equal(L2(`${said} · resets Jan 2, 9:30am`, new Date(2026, 11, 30, 8, 0).getTime()).until, new Date(2027, 0, 2, 9, 30).getTime()); for (const x of ['resets soon', 'resets next Tuesday', 'resets in 3 hours', 'resets Mar 1 at 9am', 'resets 99pm', 'se restablece a las 3']) assert(L2(`${said} · ${x}`, d(1, 0)).blind, x);
   },
   async A31() { // several Test Labs and the coordinator as real processes at one phone, each run through its real hook: never two at once, every run gets its turn, and no lease is left
+    { const ids = Array.from({ length: 40 }, () => require('../src/product/pipeline.js').newRunId('SHOP-101')); assert.equal(new Set(ids).size, 40, 'two runs of one ticket in the same millisecond would be one holder'); assert(ids.every((x) => /^SHOP-101-[a-z0-9]+$/.test(x))); }
     const coordDir = path.join(T, 'shared', '.testlab', 'coordination'); fs.mkdirSync(coordDir, { recursive: true }); const cmd = L.installCommand(coordDir); const log = path.join(T, 'shared', 'log'); fs.writeFileSync(log, ''); const inside = path.join(T, 'shared', 'inside'); const N = 4; let stop = false;
-    const on = `const fs=require('fs');try{fs.writeFileSync(${JSON.stringify(inside)},'coordinator',{flag:'wx'})}catch{fs.appendFileSync(${JSON.stringify(log)},'TWO\\n')}setTimeout(()=>{fs.rmSync(${JSON.stringify(inside)},{force:true});fs.appendFileSync(${JSON.stringify(log)},'coordinator\\n')},15)`;
+    const on = `const fs=require('fs');try{fs.writeFileSync(${JSON.stringify(inside)},'coordinator since '+Date.now(),{flag:'wx'})}catch(e){fs.appendFileSync(${JSON.stringify(log)},'TWO coordinator at '+Date.now()+' '+e.code+'\\n')}setTimeout(()=>{fs.rmSync(${JSON.stringify(inside)},{force:true});fs.appendFileSync(${JSON.stringify(log)},'coordinator\\n')},15)`;
     const go = (args, env) => new Promise((r) => { const c = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env } }); let out = ''; c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { out += d; }); c.on('exit', (code) => r({ code, out })); });
     const co = (async () => { while (!stop) { await go([cmd, 'hold', PHONE, 'SHOP-9', '--', process.execPath, '-e', on]); await wait(200); } })();
     const all = await Promise.all(Array.from({ length: N }, (_, i) => go([__filename, 'lab-process'], { LAB_COORD: coordDir, LAB_INSIDE: inside, LAB_LOG: log }))); stop = true; await co; for (const l of all) assert.equal(l.code, 0, l.out.slice(-1500));
@@ -110,7 +111,11 @@ const checks = {
   async A14() { // a run that waits for an answer lets go of its phone after a while and takes it again; one that asks for a permission keeps it
     const X = lab({ only: ['SHOP-101'], timing: { phoneIdleMs: 1500 } }); await X.w.pipe.poll(X.pid); await X.w.pipe.run(X.pid, 'SHOP-101'); const s = await X.run('SHOP-101'); await s.cue({ ask: 'permission prompt' }); await wait(2500); assert.equal(X.holder(), s.id, 'what it asks about would run without the phone'); await s.cue({ ask: 'input needed' }); await until(() => !X.holder(), 'the phone to be let go'); assert(s.live());
     // its next command takes the phone again, also while the last look at the run still says that it waits: the time counts anew
-    assert.equal(await s.cmd('adb shell ls'), null); for (let i = 0; i < 10; i += 1) { assert.equal(X.holder(), s.id, 'not let go from under a run that goes on'); await wait(50); } await s.cue({ work: true }); await X.close();
+    const keeps = async (ms) => { const t = Date.now(); assert.equal(await s.cmd('adb shell ls'), null); for (;;) { const h = X.holder(); if (Date.now() - t > ms) return; assert.equal(h, s.id, 'not let go from under a run that goes on'); await wait(50); } }; await keeps(1000);
+    // and when it still had the phone: the command counts, not only that it took it
+    await keeps(1300); await until(() => !X.holder(), 'let go again once it rests');
+    // a command that comes right between the look at the run and the letting go wins
+    const had = (await L.take(X.coordDir, PHONE, { holder: 'r1' })).lease.heartbeat; await wait(5); await L.take(X.coordDir, PHONE, { holder: 'r1' }); assert.equal((await L.release(X.coordDir, PHONE, { holder: 'r1', seen: had })).why, 'used'); assert.equal(X.holder(), 'r1'); assert((await L.release(X.coordDir, PHONE, { holder: 'r1' })).ok); await s.cue({ work: true }); await X.close();
   },
   async A22() { // the run's own adb follows its lease, and what it left running is stopped before the phone is let go. Not on Windows, where only the commands' text is read
     const places = path.join(T, 'places'); if (WIN) { assert.equal(createPlaces({ root: places, adb: () => null }).open('x', {}).shell, undefined); return; }
@@ -190,7 +195,7 @@ const checks = {
 async function labProcess() {
   const { LAB_INSIDE: inside, LAB_LOG: log } = process.env; const X = lab({ coordDir: process.env.LAB_COORD, only: ['SHOP-101', 'SHOP-104'] }); jira.issues['SHOP-104'].fields.summary = 'Cart badge shows wrong count'; await X.on(); const keys = ['SHOP-101', 'SHOP-104']; const ready = (k) => X.t(k)?.state === 'awaiting-approval';
   const use = async (k) => { for (let n = 1; !ready(k); n += 1) { const s = await X.run(k, n); if (await s.cmd('adb shell ls')) { await until(() => X.t(k).state !== 'running', `${k} to be cut`); continue; } // somebody else has it: it goes on later
-    try { fs.writeFileSync(inside, 'run', { flag: 'wx' }); } catch { fs.appendFileSync(log, `TWO ${s.id} sees ${X.holder()}\n`); } await wait(20); fs.rmSync(inside, { force: true }); fs.appendFileSync(log, 'run\n'); await s.pass(); await until(() => ready(k), `${k} to finish`); } };
+    const other = () => { try { return fs.readFileSync(inside, 'utf8'); } catch { return 'gone'; } }; try { fs.writeFileSync(inside, `${s.id} since ${Date.now()}`, { flag: 'wx' }); } catch (e) { fs.appendFileSync(log, `TWO ${s.id} at ${Date.now()}, the phone is ${X.holder()}'s, there is ${other()} (${e.code})\n`); } await wait(20); fs.rmSync(inside, { force: true }); fs.appendFileSync(log, 'run\n'); await s.pass(); await until(() => ready(k), `${k} to finish`); } };
   await Promise.all(keys.map(use)); await until(() => !keys.some((k) => X.holder()?.startsWith(`${k}-`) && X.t(k).runs.some((r) => r.id === X.holder())), 'its phone to be let go'); await X.close();
 }
 (async () => {

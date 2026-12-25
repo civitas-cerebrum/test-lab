@@ -58,9 +58,12 @@ async function guard(sdir, input, { graceMs = GRACE_MS, gateMs = GATE_MS } = {})
 function createPhones({ dir = () => null, adb = async () => null, adbBin = () => null, places = null, graceMs = GRACE_MS, onRelease = () => {} } = {}) {
   // one run's place at the phones. ticket, project: for the words others read
   function desk(holder, { sdir = null, ticket = null, project = null } = {}) {
-    let place = null; const known = new Set(heldBy(dir(), holder)); const who = { holder, ticket };
+    let place = null; const known = new Set(heldBy(dir(), holder)); const beats = new Map(); let touched = false; const who = { holder, ticket };
     const drop = (udid) => { place?.drop(udid); mark(json(path.join(sdir ?? '', CONF))?.held, udid, false); };
-    const release = async (udid, reason) => { drop(udid); known.delete(udid); const at = dir(); if (at && (await L.release(at, udid, who)).ok) onRelease({ udid, ticket, project, reason }); };
+    const release = async (udid, reason, seen = null) => {
+      const at = dir(); if (seen) { drop(udid); const r = at ? await L.release(at, udid, { ...who, seen }) : null; if (r?.why === 'used') { place?.hold(udid); mark(json(path.join(sdir ?? '', CONF))?.held, udid, true); return false; } known.delete(udid); if (r?.ok) onRelease({ udid, ticket, project, reason }); return true; }
+      drop(udid); known.delete(udid); if (at && (await L.release(at, udid, who)).ok) onRelease({ udid, ticket, project, reason }); return true;
+    };
     return {
       holder, sdir, ticket, project,
       // before a start or a continue: who the run is, for its hook; and its own adb (not on Windows), whose lines its start hook hands to the session's shell. env: no secret
@@ -74,17 +77,21 @@ function createPhones({ dir = () => null, adb = async () => null, adbBin = () =>
       // any one of these phones: { ok, phone } or { ok: false, cause, udid, reason }
       async takeAny(phones) { const at = dir(); if (!at) return { ok: true, phone: null }; let no = null; for (const p of phones) { const r = await L.take(at, p.udid, who); if (r.ok) { known.add(p.udid); place?.hold(p.udid); return { ok: true, phone: p }; } no ??= { ok: false, cause: 'device', udid: p.udid, reason: r.text }; } return no; },
       held: () => heldBy(dir(), holder),
-      // what changed since the last look: { got: [udid], lost: { udid, reason } | null }. A lease that is gone from the file is taken back
+      // what changed since the last look: { got: [udid], used, lost: { udid, reason } | null }. used: a command of the run took the
+      // phone it had once more (its hook renews the heartbeat, and it was not this desk that did). A lease that is gone from the file is taken back
       async look() {
-        const at = dir(); if (!at) return { got: [], lost: null }; const file = L.read(at); if (file.error) return { got: [], lost: null }; // cannot be read now: every command checks
-        const now = heldBy(at, holder); const got = now.filter((u) => !known.has(u)); got.forEach((u) => known.add(u)); let lost = null;
+        const at = dir(); if (!at) return { got: [], used: false, lost: null }; const file = L.read(at); if (file.error) return { got: [], used: false, lost: null }; // cannot be read now: every command checks
+        const now = heldBy(at, holder); const got = now.filter((u) => !known.has(u)); got.forEach((u) => known.add(u)); let lost = null; let used = touched; touched = false;
+        for (const u of now) { const hb = file.leases?.[u]?.heartbeat ?? null; if (beats.has(u) && beats.get(u) !== hb) used = true; beats.set(u, hb); } for (const u of [...beats.keys()]) if (!now.includes(u)) beats.delete(u);
         for (const udid of [...known]) if (!now.includes(udid)) { const r = await L.take(at, udid, who); if (r.ok) continue; if (r.why !== 'held') continue; known.delete(udid); drop(udid); lost ??= { cause: 'device', udid, lost: true, reason: `The phone was lost to somebody else while the run used it. ${r.text}` }; }
-        return { got, lost };
+        return { got, used, lost };
       },
-      async beat() { const at = dir(); if (at) for (const udid of heldBy(at, holder)) if ((await L.beat(at, udid, who)).ok) place?.hold(udid); },
+      async beat() { const at = dir(); if (at) for (const udid of heldBy(at, holder)) { const r = await L.beat(at, udid, who); if (!r.ok) continue; if (beats.has(udid) && beats.get(udid) !== r.was) touched = true; beats.set(udid, r.lease.heartbeat); place?.hold(udid); } },
       // the hook's word that a phone was not to be had, once
       blocked() { const f = path.join(sdir ?? '', NOTE); const b = sdir && json(f); if (!b) return null; try { fs.rmSync(f, { force: true }); } catch { /* read once more at the next look */ } return b.holder === holder ? b : null; },
       letGo: async (reason) => { for (const udid of heldBy(dir(), holder)) await release(udid, reason); },
+      // the same for a run at rest: only what no command of it has touched since the last look. false: one has
+      async rest(reason) { let all = true; for (const udid of heldBy(dir(), holder)) if (!beats.has(udid) || !(await release(udid, reason, beats.get(udid)))) all = false; return all; },
       // the same for one that is only known by its name, after a crash
       async endFound(reason) { this.find(); await this.end(reason); },
       // the run is over: no phone for its last commands, what it left running is stopped, and only then its phones are let go
