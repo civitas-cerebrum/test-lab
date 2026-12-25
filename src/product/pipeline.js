@@ -1505,7 +1505,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const ownStatus = (t, at) => (t?.ownMove && ofLastRun(t, at) ? t.ownMove : null);
   const ofLastRun = (t, at) => !(Date.parse(at) < Date.parse(t.runs?.at(-1)?.startedAt));
   const seenIn = (x, status) => { x.status = status; if (x.ownMove && x.ownMove !== status) delete x.ownMove; };
-  const movedBy = (x, writes) => { const m = writes.filter((w) => w.kind === 'move' && w.ok && !w.before).at(-1); if (m) { x.ownMove = m.to; x.status = m.to; x.movedOut = { to: m.to, ...(m.toId ? { toId: m.toId } : {}), ...(m.since ? { since: m.since } : {}), ...(m.inside ? { inside: true } : {}) }; } return m ?? null; };
+  const movedBy = (x, writes) => { const m = writes.filter((w) => w.kind === 'move' && w.ok && !w.before).at(-1); if (m) { x.ownMove = m.to; x.status = m.to; x.movedOut = { to: m.to, ...(m.toId ? { toId: m.toId } : {}), ...(m.since ? { since: m.since } : {}), ...(m.inside ? { inside: true } : {}), ...(x.draft?.asked ? { asked: true } : {}) }; } return m ?? null; };
   // movedOut: the same move, kept for one question: was the ticket handed back since? A check of Jira may see nothing of it
   // in between. It is gone (null) once the ticket is work again, so that one hand-back is one run, over a restart too. since:
   // when the ticket had last changed right before the move, on Jira's clock. A post from before this was kept says it itself.
@@ -1533,6 +1533,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // Test Lab's own move put the ticket where the filter finds it (the coordinator asked for that). The move is no hand-back
   // and starts nothing; one is a later change into that status, after a status the filter does not bring.
   async function cameBack(jira, project, stage, t, i, m) {
+    if (stage.jql && !t.away && !m.asked) return {}; // a query of its own, and never seen away: a run's own move within the filter, as ever
     const h = await jira.statusHistory(t.key); if (String(h.status).toLowerCase() !== String(i.status).toLowerCase()) return { stale: true };
     const went = moveIn(h, t, m); if (went < 0) return t.away ? { unsure: h.changes.length ? 'its history in Jira does not show the move Test Lab made' : 'Jira gave an empty history' } : {};
     const after = h.changes.slice(went + 1); const last = after.at(-1); if (!last || !(last.toId && h.statusId ? last.toId === h.statusId : String(last.to).toLowerCase() === String(h.status).toLowerCase())) return {};
