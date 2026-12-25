@@ -69,14 +69,15 @@ function madeBy({ cwd, roots, home, env = process.env, platform = process.platfo
 //          SessionStart: the run's secrets handed to the session's shell
 //   team     a project with a never-use list, call budgets or allow rules of its own: a second guard beside the first
 //            (run-custom.js), for the tools those can name. Without one, nothing of it is in the file.
-function settingsFor({ node, script, dir, autonomy = 'auto', team = null }) {
+//   phone    a run that shares phones (phones.js): a guard of its own for shell commands. Its time is longer than any wait inside it
+function settingsFor({ node, script, dir, autonomy = 'auto', team = null, phone = null }) {
   const deny = NEVER.map((r) => r.replace(/ \*\)$/, ':*)'));
   const allow = ['Write(.testlab/runs/**)', 'Edit(.testlab/runs/**)', 'Read', 'Glob', 'Grep', 'mcp__achilles__delegate_qa',
     ...(autonomy === 'autonomous' ? ['Bash', 'Agent', 'Task', 'Skill', 'mcp__achilles'] : []), ...(team?.allow ?? [])];
   return {
     permissions: { deny, allow },
     hooks: {
-      PreToolUse: [{ matcher: 'Bash|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: hookCommand(node, script, 'pre', dir) }] }, ...(team ? [{ matcher: 'Bash|WebFetch|Read|Edit|Write|mcp__.*', hooks: [{ type: 'command', command: hookCommand(node, team.script, 'pre', dir) }] }] : [])],
+      PreToolUse: [{ matcher: 'Bash|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: hookCommand(node, script, 'pre', dir) }] }, ...(team ? [{ matcher: 'Bash|WebFetch|Read|Edit|Write|mcp__.*', hooks: [{ type: 'command', command: hookCommand(node, team.script, 'pre', dir) }] }] : []), ...(phone ? [{ matcher: 'Bash|PowerShell|Monitor', hooks: [{ type: 'command', command: hookCommand(node, phone, 'pre', dir), timeout: 180 }] }] : [])],
       SessionStart: [{ hooks: [{ type: 'command', command: hookCommand(node, script, 'env', dir) }] }],
     },
   };
@@ -269,8 +270,9 @@ const JOB = /^[a-f0-9]{6,12}$/;
 function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = () => (process.versions.electron ? onPath('node', process.platform === 'win32' ? ['.exe'] : ['']) : process.execPath) }) {
   const guard = path.join(dataDir, 'guard', 'run-hook.js');
   // the guard is copied out of the app (a packaged app's files are inside an archive Node cannot run from)
-  const putGuard = () => { const src = fs.readFileSync(path.join(__dirname, 'run-hook.js')); fs.mkdirSync(path.dirname(guard), { recursive: true }); let had = null; try { had = fs.readFileSync(guard); } catch { /* first time */ } if (!had || !had.equals(src)) fs.writeFileSync(guard, src); return guard; };
-  const putTeamGuard = () => { const file = path.join(dataDir, 'guard', 'run-custom.js'); const src = fs.readFileSync(path.join(__dirname, 'run-custom.js')); let had = null; try { had = fs.readFileSync(file); } catch { /* first time */ } if (!had || !had.equals(src)) fs.writeFileSync(file, src); return file; };
+  const putFile = (from) => { const file = path.join(dataDir, 'guard', path.basename(from)); const src = fs.readFileSync(path.join(__dirname, from)); fs.mkdirSync(path.dirname(file), { recursive: true }); let had = null; try { had = fs.readFileSync(file); } catch { /* first time */ } if (!had || !had.equals(src)) fs.writeFileSync(file, src); return file; };
+  const putGuard = () => putFile('run-hook.js'); const putTeamGuard = () => putFile('run-custom.js');
+  const putPhoneGuard = () => { for (const f of ['../device-leases.js', 'device.js', 'phones.js']) putFile(f); return putFile('run-phone.js'); }; // (the rule itself first, the guard that asks it last)
   const secretsFile = (dir) => path.join(dir, 'secrets.json');
   // true when the file was still there (the session's start hook had not taken it)
   const dropSecrets = (dir) => { try { const was = fs.existsSync(secretsFile(dir)); fs.rmSync(secretsFile(dir), { force: true }); return was; } catch { return false; } };
@@ -295,7 +297,7 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
     const n = node(); const script = putGuard();
     if (team) { const f = path.join(dir, 'team.json'); fs.writeFileSync(`${f}.tmp`, JSON.stringify(team, null, 1)); fs.renameSync(`${f}.tmp`, f); }
     const settingsFile = path.join(dir, 'settings.json');
-    fs.writeFileSync(settingsFile, JSON.stringify(settingsFor({ node: n, script, dir, autonomy, team: team ? { script: putTeamGuard(), allow: (team.allow ?? []).map((r) => r.rule) } : null }), null, 1));
+    fs.writeFileSync(settingsFile, JSON.stringify(settingsFor({ node: n, script, dir, autonomy, team: team ? { script: putTeamGuard(), allow: (team.allow ?? []).map((r) => r.rule) } : null, phone: fs.existsSync(path.join(dir, 'phones.json')) ? putPhoneGuard() : null }), null, 1));
     return settingsFile;
   }
   // a session that is continued keeps the moment it began: what it made before that is still its own

@@ -15,7 +15,9 @@
 // settings file's own hooks the way Claude Code does (SessionStart with CLAUDE_ENV_FILE, PreToolUse before a command),
 // and writes a transcript with usage. Markers in the brief: [fake:fail] [fake:leak] [fake:quote] [fake:path] [fake:stall] (ends
 // its turn without a verdict) [fake:slow] (keeps working) [fake:spend] (records a large usage) [fake:push] (tries to
-// publish). TEST_LAB_FAKE_STEP_MS: how long each working step lasts (default 150).
+// publish) [fake:hand] (driven by the check: what the file cue.json in its job folder lists, one after the other, before and
+// after it is continued: { bash } { ask: 'input needed' } { work } { end: '<API Error …>' } { verdict: {…} }; the answers go to cue.out).
+// TEST_LAB_FAKE_STEP_MS: how long each working step lasts (default 150).
 'use strict';
 const fs = require('node:fs'); const path = require('node:path'); const crypto = require('node:crypto');
 const argv = process.argv.slice(2);
@@ -73,6 +75,7 @@ function hook(st, event, input, env = {}) {
   return last;
 }
 // one Bash call: the deny rules, then the guard hook; the result goes in the transcript as Claude Code words it
+let lastSaid = null; // why the last command was refused
 function bash(st, command) {
   const id = `toolu_${seq += 1}_${Date.now()}`;
   say(st, 'assistant', [{ type: 'tool_use', id, name: 'Bash', input: { command, description: 'Run it' } }]);
@@ -81,7 +84,7 @@ function bash(st, command) {
   const out = denied ? null : hook(st, 'PreToolUse', { tool_name: 'Bash', tool_input: { command } });
   const refused = denied ? `Permission to use Bash with command ${command} has been denied.` : out?.hookSpecificOutput?.permissionDecision === 'deny' ? out.hookSpecificOutput.permissionDecisionReason : null;
   say(st, 'user', [{ type: 'tool_result', tool_use_id: id, is_error: !!refused, content: refused ?? 'ok' }]);
-  return !refused;
+  lastSaid = refused; return !refused;
 }
 const outOf = (prompt) => prompt.match(/write (?:the|a new) verdict file at:?\s*(\S+\.json)/i)?.[1] ?? null;
 function startTester(id, sessionId, prompt) {
@@ -98,7 +101,7 @@ function startTester(id, sessionId, prompt) {
 }
 function resumeTester(id, st, prompt) {
   const talk = /reopened this session/i.test(prompt);
-  const next = { ...st, state: talk ? 'done' : 'working', status: talk ? 'idle' : 'busy', waitingFor: null, needs: undefined, updatedAt: new Date().toISOString(), tester: { ...st.tester, step: talk ? 'talk' : 'resumed', at: Date.now(), prompt, out: outOf(prompt) ?? null, resumes: (st.tester.resumes ?? 0) + 1 } };
+  const next = { ...st, state: talk ? 'done' : 'working', status: talk ? 'idle' : 'busy', waitingFor: null, needs: undefined, updatedAt: new Date().toISOString(), tester: { ...st.tester, step: talk ? 'talk' : st.tester.hand ? 'hand' : 'resumed', at: Date.now(), prompt, out: outOf(prompt) ?? null, resumes: (st.tester.resumes ?? 0) + 1 } };
   write(id, next);
   hook(next, 'SessionStart', { source: 'resume' }, { CLAUDE_ENV_FILE: next.tester.envFile });
   say(next, 'user', prompt);
@@ -140,6 +143,20 @@ function advance(id) {
   const to = (step, patch = {}) => { st = { ...st, ...patch, updatedAt: new Date().toISOString(), tester: { ...st.tester, step, at: Date.now() } }; write(id, st); return st; };
   const working = { state: 'working', status: 'busy', waitingFor: null, needs: undefined };
   const due = Date.now() - t.at >= STEP_MS;
+  if (t.step === 'start' && due && /\[fake:hand\]/.test(p)) { st.tester.hand = true; return to('hand', working); }
+  if (t.step === 'hand') {
+    const cue = path.join(jobs, id, 'cue.json'); const mine = `${cue}.${process.pid}`; try { fs.renameSync(cue, mine); } catch { return st; }
+    let list = []; try { list = JSON.parse(fs.readFileSync(mine, 'utf8')); } catch { /* none */ }
+    for (const c of list) {
+      if (c.bash) { const ok = bash(st, c.bash); fs.writeFileSync(`${path.join(jobs, id, 'cue.out')}.tmp`, JSON.stringify({ n: c.n, ok, said: ok ? null : lastSaid })); fs.renameSync(`${path.join(jobs, id, 'cue.out')}.tmp`, path.join(jobs, id, 'cue.out')); }
+      if (c.say) say(st, 'assistant', text(c.say), { stop: 'tool_use' });
+      if (c.ask) to('hand', { state: 'blocked', status: 'waiting', waitingFor: c.ask, needs: 'answer: Which market?' });
+      if (c.work) to('hand', working);
+      if (c.end) { say(st, 'assistant', text(c.end), c.fine ? {} : { apiError: true, stop: 'stop_sequence' }); to('hand', { state: 'done', status: 'idle', waitingFor: null, needs: undefined }); }
+      if (c.verdict) { if (c.verdict === true) writeVerdict(st); else { fs.mkdirSync(path.dirname(t.out), { recursive: true }); fs.writeFileSync(t.out, JSON.stringify(c.verdict)); say(st, 'assistant', text('VERDICT: pass')); } to('hand', { state: 'done', status: 'idle', waitingFor: null, needs: undefined }); }
+    }
+    return st;
+  }
   if (t.step === 'start' && due) {
     // commands take a moment, and another look at the session may come meanwhile: only the first plays them
     if (/\[fake:bash /.test(p)) { try { fs.writeFileSync(path.join(jobs, id, 'playing'), '', { flag: 'wx' }); } catch { return st; } }

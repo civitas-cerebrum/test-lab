@@ -3,6 +3,7 @@
 // own env files), and its only network use is optional read-only Jira lookups for ticket titles.
 const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, protocol, safeStorage, shell } = require('electron');
 const { setupProduct } = require('./product');
+const shared = require('./coordination-files');
 const { permissionText } = require('./product/projects');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -332,7 +333,7 @@ const argsFor = (stopped, request = null, handbook = undefined) => { if (stopped
 function writeHolds(w = coordWorkspace()) {
   const dir = w ? coord.coordDirFor(w) : null;
   if (!dir || !product) return;
-  writePermissions(dir);
+  writePermissions(dir); if (fs.existsSync(dir)) shared.prepare(dir); // (the phones' command and rules, beside the leases)
   try {
     const holds = coord.projectHolds((product.projects.all().projects ?? []).map((x) => ({ name: x.name, status: product.pipeline.glance(x.id) })));
     const file = path.join(dir, 'held-by-projects.json');
@@ -520,6 +521,15 @@ async function proposeFor(key, input, when) {
 // it going" on its first day reads a real file, and an event raised early is not lost.
 function loopFiles(w = coordWorkspace()) { const dir = ensureCoordDir(w); if (!dir) return null; try { for (const d of ['events', 'run-requests']) fs.mkdirSync(path.join(dir, d), { recursive: true }); } catch { return null; } return dir; }
 let sessionsSoon = null; let sessionsFrom = 0;
+// Where the phones' leases are: the folder shared with the coordinator, or, without a workspace yet, Test Lab's own
+const leaseDir = () => coordDir() ?? legacyCoordDir;
+// Whether there is a network at all, and whether Claude's address answers: asked only before a start and while a run waits
+// for it. Behind a proxy the second question cannot be asked this way. A window check answers with a file (offline while it exists).
+async function online() {
+  if (HARNESS) return !(process.env.TEST_LAB_OFFLINE && fs.existsSync(process.env.TEST_LAB_OFFLINE));
+  if (!require('electron').net.isOnline()) return false; if (process.env.HTTPS_PROXY || process.env.https_proxy || process.env.ANTHROPIC_BASE_URL) return true;
+  return new Promise((resolve) => { const c = require('node:net').connect({ host: 'api.anthropic.com', port: 443, timeout: 6000 }); const end = (ok) => { c.destroy(); resolve(ok); }; c.once('connect', () => end(true)); c.once('error', () => end(false)); c.once('timeout', () => end(false)); });
+}
 // on every change of a run or a project, not only on the slow tick; many in a row are one, at most a second late
 const writeSessionsSoon = () => { sessionsFrom ||= Date.now(); clearTimeout(sessionsSoon); sessionsSoon = setTimeout(() => writeSessionsCalm(), Math.max(0, Math.min(200, sessionsFrom + 1000 - Date.now()))); };
 const sessionsOf = (p) => ({ id: p.id, name: p.name, permissions: permissionText(p), status: product.statusOf(p.id, { brief: true }), sessions: product.pipeline.sessions(p.id), rules: product.pipeline.teamRules(p.id) });
@@ -716,7 +726,7 @@ app.whenReady().then(() => {
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
-  product = setupProduct({ app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => { tellCoordinator(ev); notifier.event(ev); }, heldElsewhere, onTrusted: () => { if (startProblem?.kind === 'trust' && coord.trusted(claudeConfig(), startProblem.folder)) { startProblem = null; ensureNow().catch(() => {}); } }, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, workspace: loopWorkspace, reveal: (f) => desk.showItemInFolder(f), send: (ch, payload) => { if (ch === 'studio-changed' && !payload?.event) writeSessionsSoon(); /* (a line of a run's log changes nothing the coordinator reads) */ if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { writeSessionsSoon(); writePermissions(); refresh(true); } });
+  product = setupProduct({ leaseDir, online, app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => { tellCoordinator(ev); notifier.event(ev); }, heldElsewhere, onTrusted: () => { if (startProblem?.kind === 'trust' && coord.trusted(claudeConfig(), startProblem.folder)) { startProblem = null; ensureNow().catch(() => {}); } }, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, workspace: loopWorkspace, reveal: (f) => desk.showItemInFolder(f), send: (ch, payload) => { if (ch === 'studio-changed' && !payload?.event) writeSessionsSoon(); /* (a line of a run's log changes nothing the coordinator reads) */ if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { writeSessionsSoon(); writePermissions(); refresh(true); } });
   protocol.handle('lab', handle);
   jira = createJira({
     cacheFile: path.join(app.getPath('userData'), 'jira-titles.json'),

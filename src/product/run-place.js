@@ -5,8 +5,11 @@
 // - what it leaves running. Every shell command writes down its process group, and every process carries the place's
 //   name in its environment; at the end of the run those are stopped, before its phones are let go. The adb server, which
 //   everybody shares, stays.
-// Claude Code sources CLAUDE_ENV_FILE before each command, after the owner's own shell profile: a profile that puts the
-// SDK first on the PATH does not get around it. Not on Windows: there only the text of the commands is checked.
+// The lines (shell) go into the session's CLAUDE_ENV_FILE by its start hook. Claude Code sources that before each command,
+// after the owner's own shell profile: a profile that puts the SDK first on the PATH does not get around it. Not on
+// Windows: there only the text of the commands is checked, and nothing is written (a line that is no plain NAME=value
+// would keep the file's other values from Claude Code's PowerShell commands).
+// A session lives on while Test Lab is closed, and so does its place: at() finds it again.
 'use strict';
 const fs = require('node:fs'); const path = require('node:path'); const { execFile, spawnSync } = require('node:child_process');
 
@@ -69,7 +72,7 @@ function stopAllNow(id, file) { const nap = new Int32Array(new SharedArrayBuffer
 
 // root: Test Lab's own folder for these. adb(): the real one (device.js findAdb). env: what a run starts from
 function createPlaces({ root, adb = () => null, env: base = process.env } = {}) {
-  const none = { env: {}, hold() {}, drop() {}, end: async () => {}, endNow() {} }; if (!root || process.platform === 'win32') return { open: () => none, sweep: async () => {} };
+  const none = { env: {}, hold() {}, drop() {}, end: async () => {}, endNow() {} }; if (!root || process.platform === 'win32') return { open: () => none, at: () => none, names: () => [], sweep: async () => {} };
   // env: the project's own variables; an SDK it names is the one its runs use. The rest is findAdb's to say, which in a
   // window check is only ever the stand-in
   const real = (env) => { const said = (base.TEST_LAB_ADB || base.TEST_LAB_HARNESS ? [] : [env.ANDROID_HOME, env.ANDROID_SDK_ROOT]).filter(Boolean).map((d) => path.join(d, 'platform-tools', 'adb')).find(isFile); const x = said ?? adb(); if (!x) return null; const file = typeof x === 'string' ? x : x.file; return { file, line: typeof x === 'string' ? q(x) : `env ELECTRON_RUN_AS_NODE=1 ${[x.file, ...(x.pre ?? [])].map(q).join(' ')}` }; };
@@ -89,17 +92,23 @@ function createPlaces({ root, adb = () => null, env: base = process.env } = {}) 
       fs.writeFileSync(path.join(bin, 'adb'), script({ held, real: a.line }), { mode: 0o755 }); env.PATH = `${bin}${path.delimiter}${from.PATH ?? '/usr/bin:/bin'}`;
       lines.push('unalias adb 2>/dev/null', 'unset -f adb 2>/dev/null', `export PATH=${q(bin)}:"$PATH"`, ...(sdk ? [`export ANDROID_HOME=${q(home)} ANDROID_SDK_ROOT=${q(home)}`] : []));
     }
-    fs.writeFileSync(path.join(dir, 'env.sh'), `${[...lines, `echo "$$ $(date +%s)" >> ${q(groups)} 2>/dev/null`, 'true'].join('\n')}\n`);
+    const shell = `${[`export ${MARK}=${q(name)}`, ...lines, `echo "$$ $(date +%s)" >> ${q(groups)} 2>/dev/null`, 'true'].join('\n')}\n`; fs.writeFileSync(path.join(dir, 'env.sh'), shell);
+    return { env, shell, ...handle(name) };
+  }
+  function handle(name) {
+    const dir = path.join(root, name); const held = path.join(dir, 'held'); const groups = path.join(dir, 'groups');
     const file = (udid) => (NAME.test(udid) ? path.join(held, udid) : null); const clear = () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* the next start clears it */ } };
     return {
-      env, hold(udid) { const f = file(udid); try { if (f) fs.writeFileSync(f, ''); } catch { /* the place is gone: adb refuses */ } }, drop(udid) { const f = file(udid); if (f) fs.rmSync(f, { force: true }); },
+      held, hold(udid) { const f = file(udid); try { if (f) fs.writeFileSync(f, ''); } catch { /* the place is gone: adb refuses */ } }, drop(udid) { const f = file(udid); if (f) fs.rmSync(f, { force: true }); },
       // no phone any more at once, then what still runs, then the folder
       async end() { fs.rmSync(held, { recursive: true, force: true }); await stopAll(name, groups).catch(() => {}); clear(); }, endNow() { try { fs.rmSync(held, { recursive: true, force: true }); stopAllNow(name, groups); } catch { /* the next start does it */ } clear(); },
       marksForTest: () => fs.readdirSync(held).map((n) => path.join(held, n)), groupsForTest: () => groups,
     };
   }
+  const names = () => { try { return isOurs() ? fs.readdirSync(root).filter((n) => /^[\w.-]+$/.test(n)) : []; } catch { return []; } };
+  const at = (name) => (names().includes(name) ? handle(name) : none);
   // what a Test Lab that crashed left: its places, with what still runs in them
   async function sweep(keep = []) { if (!isOurs()) return; let names = []; try { names = fs.readdirSync(root); } catch { return; } for (const n of names) if (!keep.includes(n)) { fs.rmSync(path.join(root, n, 'held'), { recursive: true, force: true }); await stopAll(n, path.join(root, n, 'groups')).catch(() => {}); fs.rmSync(path.join(root, n), { recursive: true, force: true }); } }
-  return { open, sweep };
+  return { open, at, names, sweep };
 }
 module.exports = { createPlaces };

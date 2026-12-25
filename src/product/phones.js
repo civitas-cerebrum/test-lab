@@ -1,73 +1,97 @@
-// The phones Test Lab's sessions hold. A desk is one session's place at the phones (a run, or the ticket assistant for
-// one answer): it takes a phone's lease (src/device-leases.js, shared with the QA coordinator) before the session uses
-// it, keeps it alive, checks it again before every command that uses a phone, and lets go at the end. The session itself
-// never touches the lease file.
+// The phones a run may use. One phone has one holder at a time (src/device-leases.js, shared with the QA coordinator).
+// A run is a Claude Code session that goes on while Test Lab is closed, so two programs look after its phones by the
+// same files:
+//   guard()         inside the session's hook (run-phone.js), before every shell command: a command that uses a phone
+//                   takes the phone first, under the run's id, or is refused
+//   createPhones()  in Test Lab: which phone a run needs before it starts, the heartbeat while it lives, and letting go
+//                   once its session has stopped
+// What a run holds is read from the lease file itself, never kept twice. phones.json in the session's folder says who the
+// run is; phone-wait.json there is the hook's word that a phone was not to be had.
 'use strict';
-const L = require('../device-leases'); const D = require('./device');
+const fs = require('node:fs'); const path = require('node:path');
+// (copied beside each other into Test Lab's data folder for the hook; two folders in the app itself)
+const L = (() => { try { return require('./device-leases'); } catch (err) { if (err.code !== 'MODULE_NOT_FOUND') throw err; return require('../device-leases'); } })(); const D = require('./device');
 
+const CONF = 'phones.json'; const NOTE = 'phone-wait.json'; const GRACE_MS = 45e3; const GATE_MS = 100e3; // (the hook's own time in the settings file is longer)
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const json = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
+const put = (f, v) => { const tmp = `${f}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(v, null, 1), { mode: 0o600 }); fs.renameSync(tmp, f); };
 const offText = (udid) => `The phone ${udid} is not connected: adb does not see it as a ready device.`;
-const within = (p, ms, late) => { let t; return Promise.race([p, new Promise((r) => { t = setTimeout(() => r(late), ms); })]).finally(() => clearTimeout(t)); };
+const NAME = /^[A-Za-z0-9_][A-Za-z0-9._:-]*$/;
+// the phones this holder has by the lease file (one whose heartbeat ran out is still its own until somebody takes it)
+const heldBy = (dir, holder) => Object.entries(dir ? L.read(dir).leases ?? {} : {}).filter(([, e]) => e?.holder === holder).map(([udid]) => udid);
+// the mark a run's own adb goes by (run-place.js)
+const mark = (held, udid, on) => { if (!held || !NAME.test(udid)) return; const f = path.join(held, udid); try { if (on) fs.writeFileSync(f, ''); else fs.rmSync(f, { force: true }); } catch { /* the place is gone: its adb refuses */ } };
 
-// dir(): the coordination folder, or null (no leases then). adb(): Map(serial → state) or null. onRelease({ udid, project, reason, ticket })
-function createPhones({ dir = () => null, adb = async () => null, beatMs = 60e3, graceMs = 45e3, onRelease = () => {} } = {}) {
-  const desks = new Set();
-  // auto(): whether auto-run is on. onBlock({ cause: 'device' | 'adb', udid, reason, lost }): the session cannot use the phone it needs
-  // place: the run's own adb (run-place.js), which goes by the phones marked here
-  function open({ holder, ticket, project, repo, env = {}, place = null, auto = () => false, onBlock = () => {}, onHeld = () => {} }) {
-    const held = new Map(); // udid → the folder its lease is in (the coordination folder can move while a run lives)
-    let timer = null; let over = false; const who = { holder, ticket };
-    const beat = async () => {
-      for (const [udid, at] of [...held]) {
-        let r = await L.beat(at, udid, who); if (over) return;
-        if (r.ok) place?.hold(udid); if (r.ok || !['not-yours', 'gone'].includes(r.why)) continue; // a file that cannot be read now: tried again at the next beat, and every command checks
-        if (r.why === 'gone') { r = await L.take(at, udid, who); if (r.ok) { if (over) await L.release(at, udid, who); else place?.hold(udid); continue; } }
-        place?.drop(udid); if (held.delete(udid)) onBlock({ cause: 'device', udid, reason: `The phone was lost to somebody else while the run used it. ${r.text}`, lost: true });
-      }
-    };
-    async function take(udid) {
-      const at = held.get(udid) ?? dir(); if (!at) return { ok: true };
-      const r = held.has(udid) ? await L.beat(at, udid, who) : await L.take(at, udid, who);
-      const got = r.ok || (r.why === 'gone' && (await L.take(at, udid, who)).ok); if (!got) { if (held.has(udid) && r.why === 'not-yours') { held.delete(udid); place?.drop(udid); } return r; }
-      if (over) { await L.release(at, udid, who); return { ok: false, why: 'over', text: 'The run has ended.' }; }
-      place?.hold(udid); if (!held.has(udid)) { held.set(udid, at); onHeld(udid); } timer ??= setInterval(() => { beat().catch(() => {}); }, beatMs); timer.unref?.(); return { ok: true };
+// null: go ahead; { deny }: not now, and why. conf: phones.json; note(block): said to Test Lab
+async function check(conf, command, { cwd, adb, note, graceMs }) {
+  const { dir, holder, ticket = null, repo, env = {}, auto = false, held: marks = null } = conf; if (!dir) return null;
+  const use = D.deviceUse(command, { cwd: cwd ?? repo, repo, env }); if (!use) return null; if (conf.over) return { deny: 'This run has ended, so it has no phone any more. The command did not run.' };
+  const phones = D.capabilities(repo, env); const has = heldBy(dir, holder);
+  let w = D.which(use, { held: has, phones }); if (w.unknown && !use.unsure) w = D.which(use, { held: has, phones, states: await adb() });
+  if (w.unknown) return { deny: 'Test Lab cannot tell which phone this command uses, so it did not run: every phone is shared, and one is used by one run at a time. Name the phone in the command itself: adb -s <udid>, or a capabilities file with its appium:udid (E2E_CAPABILITIES=tests/capabilities/<device>.json).' };
+  for (const udid of w.udids) {
+    const r = await L.take(dir, udid, { holder, ticket }); let block = r.ok ? null : { cause: 'device', udid, reason: r.text };
+    if (r.ok) mark(marks, udid, true);
+    if (!block && auto && !use.recovers && use.platform !== 'ios' && !phones.some((p) => p.udid === udid && p.platform === 'ios')) { // off adb for longer than a restart takes
+      let states = await adb(); for (const end = Date.now() + graceMs; D.offAdb(states, udid) && Date.now() < end;) { await wait(Math.min(1500, Math.max(5, graceMs / 8))); states = await adb(); }
+      if (D.offAdb(states, udid)) block = { cause: 'adb', udid, reason: offText(udid) };
     }
-    // before a run: any one of these phones. { ok, phone } or { ok: false, udid, reason }
-    async function takeAny(phones) { let no = null; for (const p of phones) { const r = await take(p.udid); if (r.ok) return { ok: true, phone: p }; no ??= { ok: false, cause: 'device', udid: p.udid, reason: r.text }; } return no; }
-    async function gone(udid, ios) { // off adb for longer than a restart takes
-      if (ios) return false; const end = Date.now() + graceMs; let states = await adb();
-      while (D.offAdb(states, udid) && Date.now() < end && !over) { await wait(Math.min(1500, Math.max(5, graceMs / 8))); states = await adb(); }
-      return D.offAdb(states, udid);
-    }
-    // null: go ahead; { deny }: not now, and why
-    async function check(command, { cwd } = {}) {
-      if (!dir() && !held.size) return null;
-      const use = D.deviceUse(command, { cwd: cwd ?? repo, repo, env }); if (!use) return null; if (over) return { deny: 'The run has ended.' };
-      const phones = D.capabilities(repo, env); let w = D.which(use, { held: [...held.keys()], phones }); if (w.unknown && !use.unsure) w = D.which(use, { held: [...held.keys()], phones, states: await adb() });
-      if (w.unknown) return { deny: 'Test Lab cannot tell which phone this command uses, so it did not run: every phone is shared, and one is used by one run at a time. Name the phone in the command itself: adb -s <udid>, or a capabilities file with its appium:udid (E2E_CAPABILITIES=tests/capabilities/<device>.json).' };
-      for (const udid of w.udids) {
-        const r = await take(udid); let block = r.ok ? null : { cause: 'device', udid, reason: r.text };
-        if (!block && auto() && !use.recovers && await gone(udid, use.platform === 'ios' || phones.some((p) => p.udid === udid && p.platform === 'ios'))) block = { cause: 'adb', udid, reason: offText(udid) };
-        if (block) { if (r.why !== 'over') setImmediate(() => onBlock(block)); return { deny: `${block.reason} The command did not run. Do not look for a way around it: Test Lab gives this run the phone when it is free${auto() ? ', and continues it then' : '; do what needs no phone, or say in the verdict that the phone was not free'}.` }; }
-      }
-      return null;
-    }
-    const gate = (command, x) => within(check(command, x), 100e3, { deny: 'Test Lab could not make sure of the phone in time, so the command did not run. Try it again.' });
-    const end = () => { over = true; clearInterval(timer); timer = null; };
-    const desk = {
-      gate, takeAny, holds: () => [...held.keys()],
-      async letGo(reason = 'the run ended') { end(); for (const udid of held.keys()) place?.drop(udid); await place?.end(); for (const [udid, at] of [...held]) { held.delete(udid); const r = await L.release(at, udid, who); if (r.ok) onRelease({ udid, project, ticket, reason }); } desks.delete(desk); }, // only now: the app may close while this waits
-      letGoNow(reason = 'Test Lab was closed') { end(); desks.delete(desk); for (const udid of held.keys()) place?.drop(udid); place?.endNow(); for (const [udid, at] of [...held]) { held.delete(udid); try { if (L.releaseNow(at, udid, who).ok) onRelease({ udid, project, ticket, reason }); } catch { /* it runs out by itself */ } } },
-    };
-    desks.add(desk); return desk;
+    if (block) { note(block); return { deny: `${block.reason} The command did not run. Do not look for a way around it: ${auto ? 'Test Lab stops this run now and continues it by itself when it can have the phone.' : 'do what needs no phone, try the command again later, or say in the verdict that the phone was not free.'}` }; }
   }
-  // why none of these phones can be had now, or null. mine(holder): a holder that is out of the way when the phone is needed
-  function inUse(phones, mine = () => false) {
-    const at = dir(); if (!at) return null; let no = null;
-    for (const p of phones) { const s = L.look(at, p.udid); if (s.free || (s.why === 'held' && mine(s.lease.holder))) return null; no ??= { cause: 'device', udid: p.udid, reason: s.text }; }
-    return no;
-  }
-  const off = (phones, states) => (phones.length && phones.every((p) => p.platform !== 'ios' && D.offAdb(states, p.udid)) ? { cause: 'adb', udid: phones[0].udid, reason: offText(phones[0].udid) } : null);
-  return { open, inUse, off, adb, on: () => !!dir(), leftovers: async (isMine) => { const at = dir(); return at ? L.releaseMine(at, isMine).catch(() => []) : []; }, closeNow: () => { for (const d of [...desks]) d.letGoNow(); } };
+  return null;
 }
-module.exports = { createPhones };
+// One command of a session, as its hook hands it over. Whatever goes wrong in here refuses a command that uses a phone.
+async function guard(sdir, input, { graceMs = GRACE_MS, gateMs = GATE_MS } = {}) {
+  const command = input?.tool_input?.command; const conf = json(path.join(sdir, CONF)); if (!conf || typeof command !== 'string') return null;
+  const adb = D.createAdb(conf.adb ?? null); const late = { deny: 'Test Lab could not make sure of the phone in time, so the command did not run. Try it again.' }; let t;
+  const note = (block) => { try { put(path.join(sdir, NOTE), { ...block, holder: conf.holder, at: new Date().toISOString() }); } catch { /* the command is refused all the same */ } };
+  try { return await Promise.race([check(conf, command, { cwd: input.cwd, adb, note, graceMs: conf.graceMs ?? graceMs }), new Promise((r) => { t = setTimeout(() => r(late), gateMs); })]); }
+  catch (err) { return { deny: `Test Lab could not check whether this command uses a phone (${String(err.message ?? err).slice(0, 160)}), so it did not run.` }; } finally { clearTimeout(t); }
+}
+
+// dir(): the folder the leases are in, or null (no leases then). adb(): Map(serial → state) or null. adbBin(): the adb the
+// hook asks. places: run-place.js. onRelease({ udid, ticket, project, reason })
+function createPhones({ dir = () => null, adb = async () => null, adbBin = () => null, places = null, graceMs = GRACE_MS, onRelease = () => {} } = {}) {
+  // one run's place at the phones. ticket, project: for the words others read
+  function desk(holder, { sdir = null, ticket = null, project = null } = {}) {
+    let place = null; const known = new Set(heldBy(dir(), holder)); const who = { holder, ticket };
+    const drop = (udid) => { place?.drop(udid); mark(json(path.join(sdir ?? '', CONF))?.held, udid, false); };
+    const release = async (udid, reason) => { drop(udid); known.delete(udid); const at = dir(); if (at && (await L.release(at, udid, who)).ok) onRelease({ udid, ticket, project, reason }); };
+    return {
+      holder, sdir, ticket, project,
+      // before a start or a continue: who the run is, for its hook; and its own adb (not on Windows), whose lines its start hook hands to the session's shell. env: no secret
+      open({ repo, env = {}, auto = false }) {
+        fs.mkdirSync(sdir, { recursive: true }); place = places?.open(holder, { env }) ?? null; fs.rmSync(path.join(sdir, NOTE), { force: true });
+        if (place?.shell) fs.writeFileSync(path.join(sdir, 'place.sh'), place.shell); else fs.rmSync(path.join(sdir, 'place.sh'), { force: true }); for (const udid of heldBy(dir(), holder)) place?.hold?.(udid);
+        put(path.join(sdir, CONF), { dir: dir(), holder, ticket, repo, env, auto, adb: adbBin(), graceMs, ...(place?.held ? { held: place.held } : {}) }); 
+      },
+      find() { place = places?.at(holder) ?? null; }, // the place a run was given before Test Lab was started again
+      auto(on) { const f = path.join(sdir, CONF); const c = json(f); if (c && !c.over && (!!c.auto !== on || c.dir !== dir())) put(f, { ...c, auto: on, dir: dir() }); }, // (the coordination folder can move while a run lives)
+      // any one of these phones: { ok, phone } or { ok: false, cause, udid, reason }
+      async takeAny(phones) { const at = dir(); if (!at) return { ok: true, phone: null }; let no = null; for (const p of phones) { const r = await L.take(at, p.udid, who); if (r.ok) { known.add(p.udid); place?.hold(p.udid); return { ok: true, phone: p }; } no ??= { ok: false, cause: 'device', udid: p.udid, reason: r.text }; } return no; },
+      held: () => heldBy(dir(), holder),
+      // what changed since the last look: { got: [udid], lost: { udid, reason } | null }. A lease that is gone from the file is taken back
+      async look() {
+        const at = dir(); if (!at) return { got: [], lost: null }; const file = L.read(at); if (file.error) return { got: [], lost: null }; // cannot be read now: every command checks
+        const now = heldBy(at, holder); const got = now.filter((u) => !known.has(u)); got.forEach((u) => known.add(u)); let lost = null;
+        for (const udid of [...known]) if (!now.includes(udid)) { const r = await L.take(at, udid, who); if (r.ok) continue; if (r.why !== 'held') continue; known.delete(udid); drop(udid); lost ??= { cause: 'device', udid, lost: true, reason: `The phone was lost to somebody else while the run used it. ${r.text}` }; }
+        return { got, lost };
+      },
+      async beat() { const at = dir(); if (at) for (const udid of heldBy(at, holder)) if ((await L.beat(at, udid, who)).ok) place?.hold(udid); },
+      // the hook's word that a phone was not to be had, once
+      blocked() { const f = path.join(sdir ?? '', NOTE); const b = sdir && json(f); if (!b) return null; try { fs.rmSync(f, { force: true }); } catch { /* read once more at the next look */ } return b.holder === holder ? b : null; },
+      letGo: async (reason) => { for (const udid of heldBy(dir(), holder)) await release(udid, reason); },
+      // the same for one that is only known by its name, after a crash
+      async endFound(reason) { this.find(); await this.end(reason); },
+      // the run is over: no phone for its last commands, what it left running is stopped, and only then its phones are let go
+      async end(reason) { if (sdir) try { const f = path.join(sdir, CONF); const c = json(f); if (c?.holder === holder) put(f, { ...c, over: true }); } catch { /* its session is gone */ } for (const udid of heldBy(dir(), holder)) drop(udid); await place?.end(); for (const udid of heldBy(dir(), holder)) await release(udid, reason); },
+    };
+  }
+  // why none of these phones can be had now, or null
+  function inUse(phones, holder = null) { const at = dir(); if (!at) return null; let no = null; for (const p of phones) { const s = L.look(at, p.udid, holder); if (s.free) return null; no ??= { cause: 'device', udid: p.udid, reason: s.text }; } return no; }
+  const off = (phones, states) => (phones.length && phones.every((p) => p.platform !== 'ios' && D.offAdb(states, p.udid)) ? { cause: 'adb', udid: phones[0].udid, reason: offText(phones[0].udid) } : null);
+  const holders = () => [...new Set([...Object.values(dir() ? L.read(dir()).leases ?? {} : {}).map((e) => e?.holder).filter((h) => typeof h === 'string' && !L.isCoordinator(h)), ...(places?.names() ?? [])])];
+  return { on: () => !!dir(), desk, inUse, off, adb, holders };
+}
+module.exports = { createPhones, guard, heldBy, CONF, NOTE };

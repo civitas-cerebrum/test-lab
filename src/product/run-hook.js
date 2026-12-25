@@ -224,7 +224,10 @@ function exportLine(name, value) {
 }
 // SessionStart: Claude Code names a file (CLAUDE_ENV_FILE) whose lines its later Bash commands start with. The run's
 // secrets go there and nowhere else; the file Test Lab left them in is removed here, the moment it was read.
+// place.sh: the run's own adb and the mark on what it starts (run-place.js). Never on Windows, where a line that is no
+// plain NAME='value' would keep the whole file from Claude Code's PowerShell commands.
 function handEnv(dir, envFile) {
+  if (envFile && process.platform !== 'win32') { let place = null; try { place = fs.readFileSync(path.join(dir, 'place.sh'), 'utf8'); } catch { /* none: a run without phones */ } if (place) fs.appendFileSync(envFile, place); }
   const file = path.join(dir, 'secrets.json');
   let j = null; try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return { ok: false, why: 'none' }; }
   try { fs.rmSync(file, { force: true }); } catch { /* Test Lab removes it too */ }
