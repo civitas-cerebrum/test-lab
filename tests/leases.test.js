@@ -10,7 +10,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 if (process.argv[2] === 'racer') {
   const L = require(MODULE); const [, , , dir, log, holder, rounds] = process.argv;
   (async () => {
-    let got = 0; let tries = 0; const end = Date.now() + 40_000;
+    let got = 0; let tries = 0; const end = Date.now() + 150_000; // (a slow Windows runner needs 40 s for all of it)
     while (got < Number(rounds)) {
       if (Date.now() > end) { fs.appendFileSync(log, `STARVED ${holder} ${got}\n`); process.exit(1); }
       tries += 1; const r = await L.take(dir, P, { holder, ticket: 'SHOP-1' });
@@ -76,7 +76,7 @@ const old = (min) => new Date(Date.now() - min * 60e3).toISOString();
     const d = fresh(); const log = path.join(T, 'race.log'); fs.writeFileSync(log, ''); fs.writeFileSync(file(d), JSON.stringify({ [P]: { holder: 'gone', ticket: null, since: old(60), heartbeat: old(11) } })); fs.writeFileSync(lock(d), ''); const x = new Date(Date.now() - 60_000); fs.utimesSync(lock(d), x, x);
     const N = 12; const R = 25; let over = false; const crashes = (async () => { let k = 0; while (!over && k < 15) { k += 1; await run([__filename, 'crasher', d]); await wait(40); } return k; })();
     const all = await Promise.all(Array.from({ length: N }, (_, i) => run([__filename, 'racer', d, log, i ? `SHOP-${i}-run` : 'coordinator', String(R)]))); over = true; const k = await crashes;
-    const lines = fs.readFileSync(log, 'utf8').trim().split('\n'); const bad = lines.filter((l) => !l.startsWith('ok ')); assert.deepEqual(bad, [], all.map((r) => r.out).join('')); assert.equal(lines.length, N * R); assert.deepEqual(disk(d), {});
+    const lines = fs.readFileSync(log, 'utf8').trim().split('\n'); const bad = lines.filter((l) => !l.startsWith('ok ')); assert.deepEqual(bad, [], `${bad.slice(0, 20).join(' | ')} after ${lines.length} lines ${all.map((r) => r.out).join('')}`); assert.equal(lines.length, N * R); assert.deepEqual(disk(d), {});
     console.log(`L5 ${N} processes took one phone ${N * R} times, ${k} others died holding the lock: never two at once`);
   }
   { // L6 many processes finding the same stale lock at the same moment, again and again
