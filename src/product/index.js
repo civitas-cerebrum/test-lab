@@ -3,7 +3,7 @@
 const path = require('node:path');
 const { pkgDir } = require('../pkgdir');
 const { createVault } = require('./vault');
-const { createProjects, patched, asTickets, ACTIONS, triggerJql, generatedJql, tokenName, strayToken, siteOf, emailOf } = require('./projects');
+const { createProjects, patched, asTickets, SWITCHES, triggerJql, generatedJql, tokenName, strayToken, siteOf, emailOf } = require('./projects');
 const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover');
 const { createSearch } = require('./search.js');
@@ -224,7 +224,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // pick-up dialog changed, { pid, permissions: { [action]: on } }, saved together. Nothing that waits is sent by it.
   ipcMain.handle('studio-save-permission', safe(({ pid, action, on, permissions = { [action]: on } }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
-    const change = Object.entries(permissions ?? {}); if (!change.length || change.some(([a, x]) => !ACTIONS.includes(a) || typeof x !== 'boolean')) return { ok: false, error: 'No such permission' };
+    const change = Object.entries(permissions ?? {}); if (!change.length || change.some(([a, x]) => !SWITCHES.includes(a) || typeof x !== 'boolean')) return { ok: false, error: 'No such permission' };
     const r = projects.setPermissions(p.id, Object.fromEntries(change));
     if (!r.ok) return r;
     onProjectsChanged();

@@ -1,4 +1,4 @@
-// A run's routine questions, answered for the person while auto-run is on (Settings → Permissions, off by default). Which
+// A run's routine questions, answered for the person while auto pick-up is on (Settings → Permissions, off by default). Which
 // ones is a short list Test Lab owns: each has an id, fixed words, two fixed options and a fixed safe one. A run asks one
 // by copying it whole; a question in its own words, with anything changed, added or left out, waits for the person, always.
 // The word check below was the gate once and let through what it had no word for; it now stands behind the list and can
@@ -36,7 +36,7 @@ function routineAnswer(ev) {
   const l = Array.isArray(ev.questions) ? ev.questions : []; const same = (o, p) => o?.label === p.label && String(o?.description ?? '') === p.description;
   const kind = l.length === 1 && !ev.more ? KINDS.find((k) => l[0]?.question === k.question && l[0].header === k.header && !l[0].multi && Array.isArray(l[0].options) && l[0].options.length === k.options.length && k.options.every((p, i) => same(l[0].options[i], p))) : null;
   if (!kind) return wait('it is not one of the questions Test Lab defines');
-  const no = marked(ev); return no.waits ? no : { kind: kind.id, ...(kind.gap ? { gap: true } : {}), max: kind.max, answers: { [kind.question]: kind.options[0].label }, list: [{ question: kind.question, answer: kind.options[0].label }], why: 'this is one of the few questions Test Lab defines itself, each with a fixed safe answer, and you let it answer them while auto-run is on' };
+  const no = marked(ev); return no.waits ? no : { kind: kind.id, ...(kind.gap ? { gap: true } : {}), max: kind.max, answers: { [kind.question]: kind.options[0].label }, list: [{ question: kind.question, answer: kind.options[0].label }], why: 'this is one of the few questions Test Lab defines itself, each with a fixed safe answer, and you let it answer them while auto pick-up is on' };
 }
 const keptSubject = (text) => KEPT.find(([, re]) => re.test(text))?.[0] ?? null;
 // the second look: { waits } when the text marks no single default or may touch a kept subject

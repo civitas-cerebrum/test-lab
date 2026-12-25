@@ -16,7 +16,7 @@
 // and writes a transcript with usage. Markers in the brief: [fake:fail] [fake:leak] [fake:quote] [fake:path] [fake:stall] (ends
 // its turn without a verdict) [fake:slow] (keeps working) [fake:spend] (records a large usage) [fake:push] (tries to
 // publish) [fake:hand] (driven by the check: what the file cue.json in its job folder lists, one after the other, before and
-// after it is continued: { bash } { ask: 'input needed' } { work } { end: '<API Error …>' } { verdict: {…} }; the answers go to cue.out).
+// after it is continued: { bash } { ask: 'input needed' } { say } { question: {…} } { work } { end: '<API Error …>' } { verdict: {…} }; the answers go to cue.out).
 // TEST_LAB_FAKE_STEP_MS: how long each working step lasts (default 150).
 'use strict';
 const fs = require('node:fs'); const path = require('node:path'); const crypto = require('node:crypto');
@@ -67,7 +67,7 @@ function hook(st, event, input, env = {}) {
     if (group.matcher && input?.tool_name && !new RegExp(`^(${group.matcher})$`).test(input.tool_name)) continue;
     for (const h of group.hooks ?? []) {
       const bare = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(PATH|Path|PATHEXT|SystemRoot|ComSpec|HOME|USERPROFILE|TMPDIR|TEMP|TMP)$/.test(k)));
-      const r = require('node:child_process').spawnSync(h.command, { shell: true, input: JSON.stringify({ hook_event_name: event, cwd: st.cwd, ...input }), env: { ...bare, ...env }, encoding: 'utf8' });
+      const r = require('node:child_process').spawnSync(h.command, { shell: true, input: JSON.stringify({ hook_event_name: event, session_id: st.sessionId, transcript_path: transcriptOf(st), cwd: st.cwd, ...input }), env: { ...bare, ...env }, encoding: 'utf8' });
       fs.appendFileSync(path.join(jobs, st.tester.job, 'hooks.log'), `${JSON.stringify({ event, command: h.command, status: r.status, out: String(r.stdout ?? '').slice(0, 2000), err: String(r.stderr ?? '').slice(0, 500) })}\n`);
       try { const o = JSON.parse(r.stdout); if (!last || strict(o) > strict(last)) last = o; } catch { last = last ?? null; }
     }
@@ -86,6 +86,12 @@ function bash(st, command) {
   say(st, 'user', [{ type: 'tool_result', tool_use_id: id, is_error: !!refused, content: refused ?? 'ok' }]);
   lastSaid = refused; return !refused;
 }
+// the question tool: a hook that allows it with the answers filled in has answered it; otherwise it waits for the person
+function question(st, input) {
+  const id = `toolu_${seq += 1}_${Date.now()}`; say(st, 'assistant', [{ type: 'tool_use', id, name: 'AskUserQuestion', input }]);
+  const o = hook(st, 'PreToolUse', { tool_name: 'AskUserQuestion', tool_input: input, tool_use_id: id })?.hookSpecificOutput; const answers = o?.permissionDecision === 'allow' ? o.updatedInput?.answers : null;
+  if (answers) say(st, 'user', [{ type: 'tool_result', tool_use_id: id, is_error: false, content: JSON.stringify(answers) }]); return answers ?? null;
+}
 const outOf = (prompt) => prompt.match(/write (?:the|a new) verdict file at:?\s*(\S+\.json)/i)?.[1] ?? null;
 function startTester(id, sessionId, prompt) {
   const arg = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : null; };
@@ -102,9 +108,9 @@ function startTester(id, sessionId, prompt) {
 function resumeTester(id, st, prompt) {
   const talk = /reopened this session/i.test(prompt);
   const next = { ...st, state: talk ? 'done' : 'working', status: talk ? 'idle' : 'busy', waitingFor: null, needs: undefined, updatedAt: new Date().toISOString(), tester: { ...st.tester, step: talk ? 'talk' : st.tester.hand ? 'hand' : 'resumed', at: Date.now(), prompt, out: outOf(prompt) ?? null, resumes: (st.tester.resumes ?? 0) + 1 } };
-  write(id, next);
+  const waits = next.tester.step === 'hand'; write(id, waits ? { ...next, tester: { ...next.tester, step: 'waking' } } : next); // no cue is taken before the prompt is there
   hook(next, 'SessionStart', { source: 'resume' }, { CLAUDE_ENV_FILE: next.tester.envFile });
-  say(next, 'user', prompt);
+  say(next, 'user', prompt); if (waits) write(id, next);
   if (talk) say(next, 'assistant', text('I am here. Ask me about this ticket.'));
 }
 // what the session's shell would have in its environment (the env file's exports), for the careless-agent script
@@ -150,6 +156,7 @@ function advance(id) {
     for (const c of list) {
       if (c.bash) { const ok = bash(st, c.bash); fs.writeFileSync(`${path.join(jobs, id, 'cue.out')}.tmp`, JSON.stringify({ n: c.n, ok, said: ok ? null : lastSaid })); fs.renameSync(`${path.join(jobs, id, 'cue.out')}.tmp`, path.join(jobs, id, 'cue.out')); }
       if (c.say) say(st, 'assistant', text(c.say), { stop: 'tool_use' });
+      if (c.question) { const answers = question(st, c.question); if (!answers) to('hand', { state: 'blocked', status: 'waiting', waitingFor: 'input needed', needs: `answer: ${c.question.questions?.[0]?.question}` }); fs.writeFileSync(`${path.join(jobs, id, 'cue.out')}.tmp`, JSON.stringify({ n: c.n, ok: !!answers, answers })); fs.renameSync(`${path.join(jobs, id, 'cue.out')}.tmp`, path.join(jobs, id, 'cue.out')); }
       if (c.ask) to('hand', { state: 'blocked', status: 'waiting', waitingFor: c.ask, needs: 'answer: Which market?' });
       if (c.work) to('hand', working);
       if (c.end) { say(st, 'assistant', text(c.end), c.fine ? {} : { apiError: true, stop: 'stop_sequence' }); to('hand', { state: 'done', status: 'idle', waitingFor: null, needs: undefined }); }

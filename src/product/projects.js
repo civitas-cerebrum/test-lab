@@ -29,15 +29,19 @@ const POSTS_ALL = { comment: true, defects: true, move: true, pr: false };
 // The old workflow.posting ('confirm' | 'auto') becomes all off, whatever it said: an upgrade never turns a switch on. A
 // project that posted automatically is named once, so the person can turn on what they want.
 const ACTIONS = ['defects', 'comment', 'move', 'pr'];
+// routine: Test Lab answers a run's few routine questions while auto pick-up is on (routine.js). It posts nothing and gives none of
+// the four above. Kept the same way, sealed, and written only while it is on, so a project without it reads as before.
+const SWITCHES = [...ACTIONS, 'routine'];
 function cleanPermissions(x) {
   const out = Object.fromEntries(ACTIONS.map((a) => [a, x?.[a] === true])); out.since = {};
   for (const a of ACTIONS) if (out[a]) { const at = x.since?.[a]; if (typeof at === 'string' && !Number.isNaN(Date.parse(at))) out.since[a] = at; else out[a] = false; } // on since when is unknown: off
+  if (x?.routine === true && typeof x.since?.routine === 'string' && !Number.isNaN(Date.parse(x.since.routine))) { out.routine = true; out.since.routine = x.since.routine; }
   return out;
 }
 // A change the person made: only the named switches move; one that was already on keeps its date.
 function changePermissions(was, change, at = new Date().toISOString()) {
   const next = cleanPermissions(was);
-  for (const a of ACTIONS) if (typeof change?.[a] === 'boolean') { if (change[a] && !next[a]) next.since[a] = at; if (!change[a]) delete next.since[a]; next[a] = change[a]; }
+  for (const a of SWITCHES) if (typeof change?.[a] === 'boolean') { if (change[a] && !next[a]) next.since[a] = at; if (!change[a]) delete next.since[a]; next[a] = change[a]; if (a === 'routine' && !change[a]) delete next.routine; }
   return next;
 }
 // Whether Test Lab may do this now, on its own, with something made at madeAt.
@@ -46,6 +50,8 @@ function mayAlone(p, action, madeAt) {
   if (x?.[action] !== true) return false;
   return Date.parse(madeAt) >= Date.parse(x.since?.[action]);
 }
+// Whether a question asked at askedAt may be answered with its fixed default.
+const routineOn = (p, askedAt) => mayAlone(p, 'routine', askedAt);
 // The setting in plain words, for the agents and the coordinator's file: what goes out without the person's approval.
 const ACTION_WORDS = { defects: 'create bug tickets (each one independently confirmed)', comment: 'post comments on tickets (with their evidence)', move: 'move tickets', pr: 'comment on pull requests' };
 function permissionText(p) {
@@ -203,10 +209,10 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
     return sealed.get(id);
   };
   const setSeal = (id, perms) => { if (!seal) return; seal.set(id, JSON.stringify({ ...perms, project: id })); sealed.set(id, cleanPermissions(perms)); };
-  const both = (a, b) => cleanPermissions({ ...b, ...Object.fromEntries(ACTIONS.map((k) => [k, a[k] && b[k]])) });
+  const both = (a, b) => cleanPermissions({ ...b, ...Object.fromEntries(SWITCHES.map((k) => [k, a[k] && b[k]])) });
   function permissionsOf(p, id) {
     const said = cleanPermissions(p.workflow?.permissions);
-    if (!seal || !ACTIONS.some((a) => said[a])) return said; // all off: nothing to confirm (and no keychain read)
+    if (!seal || !SWITCHES.some((a) => said[a])) return said; // all off: nothing to confirm (and no keychain read)
     return both(said, sealOf(id) ?? cleanPermissions(null));
   }
   const rulesText = (custom) => { const c = cleanCustom(custom); return c ? JSON.stringify(c) : ''; };
@@ -261,7 +267,7 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
       const p = clean(input, old ?? {}, perms);
       const bad = problems(p);
       if (bad.length) return { ok: false, problems: bad };
-      if (!old || permissions) { try { setSeal(p.id, perms); } catch (err) { if (ACTIONS.some((a) => perms[a])) return { ok: false, problems: [`The permissions could not be kept safely, so nothing was saved: ${err.message}`] }; } }
+      if (!old || permissions) { try { setSeal(p.id, perms); } catch (err) { if (SWITCHES.some((a) => perms[a])) return { ok: false, problems: [`The permissions could not be kept safely, so nothing was saved: ${err.message}`] }; } }
       if (rules && !old?.customOpen) { try { sealRules(p.id, p.custom); } catch (err) { return { ok: false, problems: [`The team's rules could not be kept safely, so nothing was saved: ${err.message}`] }; } }
       if (old) all.projects[all.projects.indexOf(old)] = p; else all.projects.push(p);
       all.active = p.id; write(all); const open = openOf(p, p.id); if (open) p.customOpen = open;
@@ -273,7 +279,7 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
     setPermissions(id, change) {
       const all = read(); const p = all.projects.find((x) => x.id === id); if (!p) return { ok: false, error: 'No such project' };
       const was = p.workflow.permissions; const perms = changePermissions(was, change);
-      try { setSeal(id, perms); } catch (err) { if (ACTIONS.some((a) => perms[a] && !was[a])) return { ok: false, error: `The permission could not be kept safely, so it stays off: ${err.message}` }; }
+      try { setSeal(id, perms); } catch (err) { if (SWITCHES.some((a) => perms[a] && !was[a])) return { ok: false, error: `The permission could not be kept safely, so it stays off: ${err.message}` }; }
       p.workflow.permissions = perms; write(all);
       return { ok: true, project: p };
     },
@@ -371,4 +377,4 @@ function stageJql(p, st) {
 // what the lanes, hints and messages call the project's test environment
 const testEnvName = (p) => String(p?.testEnv ?? '').trim() || p?.environments?.find((e) => e?.name)?.name || 'test env';
 
-module.exports = { asTickets, testEnvName, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, strayToken, siteOf, emailOf, allStages, stageJql, cleanPractices, PURPOSES, ACTIONS, cleanPermissions, changePermissions, mayAlone, permissionText };
+module.exports = { asTickets, testEnvName, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, strayToken, siteOf, emailOf, allStages, stageJql, cleanPractices, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, permissionText };
