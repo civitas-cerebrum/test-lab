@@ -194,7 +194,7 @@ const continueOwnArgs = (stopped) => ['--bg', '--resume', stopped.sessionId, 'Th
 // Tickets Test Lab's project runs hold right now, for the coordinator to leave alone.
 const IN_HAND = ['running', 'needs-you', 'posting', 'awaiting-approval'];
 function projectHolds(projects) { // [{ name, status: pipeline.glance(pid) }]
-  return projects.flatMap((p) => (p.status?.tickets ?? []).filter((t) => IN_HAND.includes(t.state) || (t.state === 'queued' && t.deferred?.resume)).map((t) => ({ key: t.key, project: p.name, state: t.state }))); // (one that was cut off and continues by itself has its ticket still)
+  return projects.flatMap((p) => (p.status?.tickets ?? []).filter((t) => IN_HAND.includes(t.state) || (t.state === 'queued' && (t.deferred?.resume || t.asked))).map((t) => ({ key: t.key, project: p.name, state: t.state }))); // (one that was cut off and continues by itself has its ticket still, and one the person asked for is Test Lab's from that moment)
 }
 function writeHolds(file, holds) {
   const body = JSON.stringify({ note: 'Tickets a Test Lab project run holds. The coordinator does not claim or test these. Before you use a phone, read phone-rules.txt in this folder.', tickets: holds }, null, 2);
