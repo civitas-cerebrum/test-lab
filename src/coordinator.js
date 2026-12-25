@@ -484,16 +484,18 @@ async function runRequest({ pipeline: P, projects, whyNot = () => null }, key, i
   return P.request(p.id, key, { action: input.action === 'rerun' ? 'rerun' : 'run', discardDraft: input.discardDraft === true });
 }
 // One event, numbered so the coordinator can ask for "everything after n". The newest 200 are kept.
-function addEvent(dir, { kind, ticket = null, project = null, title = '', text = '' }) {
+function addEvent(dir, { kind, ticket = null, project = null, title = '', text = '', udid = null }) {
   const ev = path.join(dir, 'events'); fs.mkdirSync(ev, { recursive: true });
   const had = fs.readdirSync(ev).map((n) => [Number(/^(\d+)-/.exec(n)?.[1]), n]).filter(([k]) => Number.isFinite(k)).sort((a, b) => a[0] - b[0]);
   const n = (had.at(-1)?.[0] ?? 0) + 1;
   const safe = (v) => String(v ?? '').replace(/[^A-Za-z0-9-]/g, '').slice(0, 40) || 'x';
   const file = path.join(ev, `${String(n).padStart(6, '0')}-${safe(kind)}-${safe(ticket ?? 'testlab')}.json`);
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify({ n, at: new Date().toISOString(), kind, ticket, project, title: String(title).slice(0, 300), text: String(text).slice(0, 1000) }, null, 1)); fs.renameSync(`${file}.tmp`, file);
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify({ n, at: new Date().toISOString(), kind, ticket, project, title: String(title).slice(0, 300), text: String(text).slice(0, 1000), ...(udid ? { udid } : {}) }, null, 1)); fs.renameSync(`${file}.tmp`, file);
   for (const [, old] of had.slice(0, Math.max(0, had.length - 199))) { try { fs.rmSync(path.join(ev, old)); } catch { /* gone */ } }
   return n;
 }
+// A phone one of Test Lab's runs let go of: whoever waits for it hears at once (e: from phones.js, onRelease)
+const phoneFree = (dir, { udid, ticket = null, project = null, reason = '' }) => addEvent(dir, { kind: 'device-released', ticket, project, udid, title: `The phone ${udid} is free`, text: `${ticket ? `${ticket}: ` : ''}${reason}` });
 // A run the coordinator asks for: {"ticket":"SHOP-101","action":"run"} (or "rerun" for a ticket already tested).
 // run(key, action) answers { ok, ... }; the answer is written next to the request, with a line in plain words.
 async function takeRunRequests(dir, run, max = 20, mask = (x) => x, more = {}) {
@@ -567,4 +569,4 @@ function explainStart({ folder = null, workspace = null, error = '' }) {
   return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
 }
 
-module.exports = { autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, heldList, listedHold, takeProposals, takeJiraRequests, writeResult, createProofs, calledBy, jiraRequestText, proposalAnswer, privateOf, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+module.exports = { autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, heldList, listedHold, takeProposals, takeJiraRequests, writeResult, createProofs, calledBy, jiraRequestText, proposalAnswer, privateOf, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, phoneFree, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
