@@ -16,13 +16,14 @@ function jam(w, when = () => true) {
   fs.renameSync = (a, b) => { if (String(b) === path.join(w.kit.data, 'projects', w.pid, 'state.json')) { const t = fs.readFileSync(a, 'utf8'); if (when(JSON.parse(t), t)) { j.n += 1; throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); } } return real(a, b); };
   return j;
 }
+const noon = () => { const d = new Date(); d.setHours(12, 0, 0, 0); return d; }; // by day: on a Friday night the real clock is in the quiet hours these checks set
 const only = process.argv[2]; const check = async (name, fn) => { if (only && !name.startsWith(only)) return; await fn(); console.log(`ok   ${name}`); };
 const draft = async (w, key) => { assert((await w.run(key)).ok); return w.settled(key); };
 
 (async () => {
   jira = await require('./jira-stub.js')();
   await check('m1 a run request is told every reason it waits: rules nobody confirmed, a run, quiet hours, a folder without the OK', async () => {
-    let clock = null; let no = false; let co = null; const w = world('m1', { agent: { autonomy: 'autonomous' }, notes: '[fake:slow]' }, { team: { now: () => clock ?? new Date() }, pipeline: { trustedRepo: () => !no, autoRunner: () => co } }); const f = file('m1'); const ask = (k, o) => w.pipe.request(w.pid, k, o);
+    let clock = null; let no = false; let co = null; const w = world('m1', { agent: { autonomy: 'autonomous' }, notes: '[fake:slow]' }, { team: { now: () => clock ?? noon() }, pipeline: { trustedRepo: () => !no, autoRunner: () => co } }); const f = file('m1'); const ask = (k, o) => w.pipe.request(w.pid, k, o);
     rules(w, { admission: { command: cmd(f), blackouts: FRI } }); const good = fs.readFileSync(path.join(w.kit.data, 'projects.json'), 'utf8');
     outside(w, (p) => { delete p.custom; }); assert.equal(w.projects.get(w.pid).customOpen.why, 'removed');
     let r = await ask('SHOP-101'); assert(r.ok && r.queued && !r.started && /waits: No run starts in Web shop: this project's plugins and checks were taken out of the project file outside Test Lab\. Look at them and confirm them in Settings → Project/.test(r.message), r.message); assert(!w.kit.starts().length && !calls(f), 'nothing starts, the team is not asked');

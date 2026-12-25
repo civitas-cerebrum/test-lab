@@ -1319,7 +1319,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     console.log('20c health: "ready" when up in ready mode; settings on by default and kept');
     const co = { coordinator: { name: 'QA Loop' }, tickets: [{ item: 'current', ticket: 'SHOP-102', claimedAt: '2026-12-18T09:00:00Z' }, { item: 'run:qa-x', ticket: 'SHOP-101' }] };
     assert(/SHOP-102 is held by the coordinator/.test(coord.coordinatorHold(co, 'SHOP-102'))); assert.equal(coord.coordinatorHold(co, 'SHOP-101'), null, 'an Achilles run folder is not a coordinator claim (project runs leave them too)');
-    assert.deepEqual(coord.projectHolds([{ name: 'Shop', status: { tickets: [{ key: 'SHOP-1', state: 'running' }, { key: 'SHOP-2', state: 'queued' }, { key: 'SHOP-3', state: 'awaiting-approval' }] } }]).map((x) => x.key), ['SHOP-1', 'SHOP-3']);
+    assert.deepEqual(coord.projectHolds([{ name: 'Shop', status: { tickets: [{ key: 'SHOP-1', state: 'running' }, { key: 'SHOP-2', state: 'queued' }, { key: 'SHOP-3', state: 'awaiting-approval' }, { key: 'SHOP-4', state: 'queued', asked: true }] } }]).map((x) => x.key), ['SHOP-1', 'SHOP-3', 'SHOP-4'], 'one the person asked for is held while it waits its turn');
     const hf = path.join(home, 'coordination', 'held.json'); coord.writeHolds(hf, [{ key: 'SHOP-1', project: 'Shop', state: 'running' }]); assert.equal(JSON.parse(fs.readFileSync(hf, 'utf8')).tickets[0].key, 'SHOP-1');
     let n = 0; const heldKeys = new Set();
     const pipeH = mk({ dir: `${dir}/stateH`, sessions: counting(() => { n += 1; }), heldElsewhere: (k) => coord.coordinatorHold({ coordinator: { name: 'QA Loop' }, tickets: heldKeys.has(k) ? [{ item: 'current', ticket: k }] : [] }, k) });

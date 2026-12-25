@@ -202,11 +202,87 @@ function own(file, protect, cwd) {
   });
 }
 
+// { tree, shut: true }: what no run reads, writes in or names in a command: the folder the coordinator asks for Jira writes
+// in, and its session's record. It stops a run that tries, not a program that hides the name: a run has the person's rights
+// on this computer. So it is the first wall only; what comes in by that folder is held against the coordinator's own calls
+// (src/coordinator.js, calledBy). A run's ordinary searches are none of this: a pattern does not mean a folder whose name
+// begins with a dot, for a shell as for most tools, and the project's own folder is searched as ever.
+const SHUT = { named: 'Only the QA coordinator asks for things there. A run leaves its result and Test Lab posts it. Leave that folder out of the command.', parent: 'What the QA coordinator asks for, or the record of its session, is in that folder too. Name the folder you mean instead: this run\'s own (.testlab/runs/…), or one of the project\'s, such as src or tests.' };
+const shutOf = (protect) => (protect ?? []).filter((x) => x?.shut);
+const inShut = (file, protect, cwd) => own(native(file), shutOf(protect), cwd);
+const low = (p) => p.toLowerCase(); const segs = (p) => p.split(/[\\/]/).map(low);
+// a path with wildcards that can mean something in there
+function mayMean(word, protect, cwd) {
+  if (/\.(?!jsonl?$)[a-z0-9]+$/i.test(word)) return false; // (nothing with such an ending is there)
+  const all = spread(word); if (!all) return true;
+  const means = (from, to) => { const fits = (i, k) => {
+    if (k >= to.length) return true; if (i >= from.length) return false; const hidden = to[k].startsWith('.') && !from[i].startsWith('.');
+    if (from[i] === '**') return fits(i + 1, k) || (!hidden && fits(i, k + 1));
+    const one = from[i] === to[k] || (/[*?[]/.test(from[i]) && !hidden && new RegExp(`^${from[i].replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*+/g, '.*').replace(/\?/g, '.').replace(/\[!/g, '[^')}$`).test(to[k])); return one && fits(i + 1, k + 1);
+  }; try { return fits(0, 0); } catch { return true; } };
+  const trees = shutOf(protect).flatMap((x) => [x.tree, realish(x.tree, cwd)]).map((d) => segs(path.resolve(d)));
+  return all.some((w) => [cwd, realish(cwd, cwd)].some((c) => { const from = segs(path.resolve(c, native(w))); return trees.some((to) => means(from, to)); }));
+}
+// A folder above what is shut: 'in' is one that has little else of interest to a run (from the hidden folder down:
+// .testlab, .claude), 'above' one outside the run's own folders (the home folder, say). null: not above it, or the project's
+function parentOf(dir, protect, cwd, roots) {
+  const d = low(realish(dir, cwd)); const at = d.endsWith(path.sep) ? d : d + path.sep; let found = null;
+  for (const x of shutOf(protect)) { const tree = low(realish(x.tree, cwd)); if (!tree.startsWith(at)) continue; if (tree.slice(at.length - 1).split(path.sep).slice(1, -1).some((n) => n.startsWith('.'))) found ??= 'above'; else if (tree.split(path.sep).slice(0, -1).some((n) => n.startsWith('.'))) return 'in'; }
+  return found === 'above' && (roots ?? []).length && !outside(dir, roots, cwd) ? null : found;
+}
+const LISTS = /^(ls|dir|cd|pushd|popd|test|\[|\[\[|mkdir|stat|du|echo|printf|pwd|dirname|basename|realpath|readlink|file|tree|git|for|export|set-location|get-location|test-path)$/;
+const WALKS = /^(rg|ag|ack|tar|zip|7z|rsync|ditto|cpio|robocopy|xcopy|scp)$/;
+// a program that goes through a folder's files, or copies a folder over it
+function walks(name, words, line) {
+  const flag = (re) => words.some((w) => re.test(w)); if (WALKS.test(name)) return true;
+  if (/^([ef]?grep|cp|diff)$/.test(name)) return flag(/^-[a-z]*[ra]/i) || flag(/^--(recursive|archive|dereference-recursive)/);
+  if (name === 'find') return flag(/^-(exec|execdir|ok|okdir|delete|fprint\w*)$/) || /\bxargs\b|\bcat\b|\bwhile\b|-files0-from/.test(line);
+  return /^(copy-item|cpi|copy|move-item|get-childitem|gci|select-string|sls)$/.test(name) && (flag(/^-r/i) || /\bget-content\b|\bgc\b|\bselect-string\b/i.test(line));
+}
+const RUNS = /^(sh|bash|zsh|dash|ksh|source|\.|node|bun|deno|tsx|ts-node|python3?|ruby|perl|pwsh|powershell)$/; const SHELLS = /\.(sh|bash|zsh|command|ps1)$|^[^.]*$/;
+const named = (text, protect, cwd) => { const c = low(text.replace(/\\+/g, '/').replace(/["']/g, '')); return /(?<![\w-])jira-requests\/|\/jira-requests(?![\w-])|\btlp_/.test(c) || low(text.replace(/["'\\]/g, '')).includes('/jira-requests')
+  || shutOf(protect).some((x) => { const name = low(path.basename(x.tree).replace(/\.jsonl$/, '')); return [x.tree, realish(x.tree, cwd)].some((d) => c.includes(low(d.replace(/\\/g, '/')))) || (/^[a-f0-9]{8}(-|$)/.test(name) && c.includes(name)); }); };
+// What a command does with what is shut: null, 'named' or 'parent'. since: when the run began; a script written after that is read too
+function touches(command, protect, cwd, { roots = null, since = 0 } = {}, depth = 0) {
+  if (!shutOf(protect).length || depth > 3) return null; if (inShut('.', protect, cwd)) return 'named'; const home = require('node:os').homedir();
+  let line = String(command ?? ''); if (named(line, protect, cwd)) return 'named';
+  line = line.replace(/\$(HOME\b|\{HOME\}|env:USERPROFILE\b|env:HOME\b)/gi, () => home); const vars = new Map();
+  for (const m of line.matchAll(/(?:^|[\s;&(])\$?([A-Za-z_]\w*)\s?=\s?("[^"$`]*"|'[^']*'|[^\s;&|)$`"']+)/g)) vars.set(m[1], m[2].replace(/^["']|["']$/g, ''));
+  for (let i = 0; i < 3 && vars.size; i += 1) line = line.replace(/\$\{(\w+)\}|\$(\w+)/g, (all, a, b) => vars.get(a ?? b) ?? all); if (named(line, protect, cwd)) return 'named';
+  let out = null; const say = (x) => { if (x === 'named' || !out) out = x; };
+  for (const text of line.includes('\\') ? [line, line.replace(/\\+(?=[\w.-])/g, '/')] : [line]) {
+    let at = cwd;
+    for (const all of commandsIn(text)) {
+      let i = 0; while (i < all.length && (/^[A-Za-z_]\w*=/.test(all[i]) || /^(do|then|else|if|while|until|sudo|env|time|nohup|exec|command|xargs|!|\{)$/.test(all[i]))) i += 1; const words = all.slice(i); if (!words.length) continue;
+      const name = programOf(words[0]); const args = words.slice(1).flatMap((w) => (/^-/.test(w) ? (w.includes('=') ? [w.slice(w.indexOf('=') + 1)] : []) : [w])).slice(0, 300).map((w) => w.replace(/^~(?=[\\/]|$)/, () => home));
+      if (/^(cd|pushd|set-location|sl)$/.test(name)) { const to = args[0] ?? home; if (/[*?[{]/.test(to) && mayMean(to, protect, at)) return 'named'; at = path.resolve(at, native(to)); if (inShut('.', protect, at)) return 'named'; continue; }
+      const goes = walks(name, words, text);
+      for (const w of args) {
+        if (!w || w.length > 2000) continue; if (/\s/.test(w)) { if (LINE.has(name)) { const x = touches(w, protect, at, { roots, since }, depth + 1); if (x) say(x); } if (!w.includes('/')) continue; }
+        if (/[*?[{]/.test(w)) { if (mayMean(w, protect, at)) return 'named'; continue; }
+        if (inShut(w, protect, at)) return 'named'; const p = parentOf(w, protect, at, roots); if (p === 'in' ? !LISTS.test(name) && (name !== 'find' || goes) : p === 'above' && goes) say('parent');
+      }
+      if (goes && !args.some((w) => /[\\/]/.test(w)) && parentOf('.', protect, at, roots)) say('parent');
+      const file = RUNS.test(name) ? args.find((w) => /\.\w+$|\//.test(w)) : /[\\/]/.test(words[0]) ? words[0] : null;
+      if (file) { let body = null; try { const f = path.resolve(at, native(file)); const st = fs.statSync(f); if (st.isFile() && st.size < 1e6 && Math.max(st.mtimeMs, st.ctimeMs) >= since) body = fs.readFileSync(f, 'utf8'); } catch { /* none */ } if (body != null && !body.includes('\0')) { if (named(body, protect, at)) return 'named'; if (SHELLS.test(path.basename(file))) { const x = touches(body, protect, at, { roots, since }, depth + 1); if (x) say(x); } } }
+    }
+  }
+  return out;
+}
+
 // What the hook answers for one tool call: {} lets Claude Code decide as it would; a decision overrides it.
 function decide(input, { roots = null, protect = null, made = null } = {}) {
   const tool = input?.tool_name; const t = input?.tool_input ?? {};
   const say = (permissionDecision, permissionDecisionReason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
   if (tool === 'Bash' && publishes(t.command)) return say('deny', PUBLISH_REFUSED);
+  if (shutOf(protect).length) {
+    const cwd = native(input?.cwd) || process.cwd();
+    if (/^(Bash|PowerShell|Monitor)$/.test(tool ?? '')) { const x = touches(t.command, protect, cwd, { roots, since: made?.since ?? 0 }); if (x) return say('deny', SHUT[x]); }
+    if (/^(Read|Glob|Grep)$/.test(tool ?? '')) {
+      const places = placesOf(tool, t) ?? []; if (places.some(({ at, rest }) => inShut(at, protect, cwd) || (rest.length && mayMean([at, ...rest].join('/'), protect, cwd)))) return say('deny', SHUT.named);
+      if (tool === 'Grep' && (places.length ? places : [{ at: '.' }]).some(({ at }) => parentOf(at, protect, cwd, roots))) return say('deny', SHUT.parent);
+    }
+  }
   if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool ?? '')) { const where = native(t.file_path ?? t.notebook_path ?? null); if (where && own(where, protect, native(input?.cwd) || process.cwd())) return say('deny', PROTECTED); }
   if (roots && /^(Read|Glob|Grep)$/.test(tool ?? '')) {
     const cwd = native(input?.cwd) || process.cwd();
@@ -224,7 +300,10 @@ function exportLine(name, value) {
 }
 // SessionStart: Claude Code names a file (CLAUDE_ENV_FILE) whose lines its later Bash commands start with. The run's
 // secrets go there and nowhere else; the file Test Lab left them in is removed here, the moment it was read.
+// place.sh: the run's own adb and the mark on what it starts (run-place.js). Never on Windows, where a line that is no
+// plain NAME='value' would keep the whole file from Claude Code's PowerShell commands.
 function handEnv(dir, envFile) {
+  if (envFile && process.platform !== 'win32') { let place = null; try { place = fs.readFileSync(path.join(dir, 'place.sh'), 'utf8'); } catch { /* none: a run without phones */ } if (place) fs.appendFileSync(envFile, place); }
   const file = path.join(dir, 'secrets.json');
   let j = null; try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return { ok: false, why: 'none' }; }
   try { fs.rmSync(file, { force: true }); } catch { /* Test Lab removes it too */ }

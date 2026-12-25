@@ -3,12 +3,12 @@
 const path = require('node:path');
 const { pkgDir } = require('../pkgdir');
 const { createVault } = require('./vault');
-const { createProjects, patched, asTickets, ACTIONS, triggerJql, generatedJql, tokenName, strayToken, siteOf, emailOf } = require('./projects');
+const { createProjects, patched, asTickets, SWITCHES, triggerJql, generatedJql, tokenName, strayToken, siteOf, emailOf } = require('./projects');
 const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover');
 const { createSearch } = require('./search.js');
 const { createPipeline } = require('./pipeline');
-const { createSessionDriver } = require('./sessions');
+const { createSessionDriver } = require('./sessions'); const { createPhones } = require('./phones'); const { createPlaces } = require('./run-place'); const { createAdb, findAdb } = require('./device');
 const { createGithub, createPullState, runGh } = require('./github');
 const { createAchilles } = require('./achilles');
 const { widenPath, claudeStatus, versionOf } = require('./claude');
@@ -35,7 +35,7 @@ async function checkClaudeKey(key) {
 }
 
 // notifyEvent: Test Lab's notifier (src/notify.js); without one, a plain notification as before
-function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsHome = () => require('node:os').homedir(), onProjectsChanged = () => {}, onTrusted = () => {}, heldElsewhere = () => null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null, workspace = () => null, reveal = () => {} }) {
+function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsHome = () => require('node:os').homedir(), onProjectsChanged = () => {}, onTrusted = () => {}, heldElsewhere = () => null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null, workspace = () => null, reveal = () => {}, leaseDir = () => null, online = async () => true, onRequest = () => true, onPhoneFree = () => {}, coordPrivate = () => [] }) {
   const data = app.getPath('userData');
   const dev = !app.isPackaged;
   const vault = createVault({ file: path.join(data, 'vault.json'), safeStorage });
@@ -77,7 +77,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // how often sessions are looked at, and (for the checks) how long an ended turn without a result may sit before it is
   // flagged and how long a run may work: TEST_LAB_SESSION_POLL_MS, TEST_LAB_STALL_MS, TEST_LAB_MAX_WORK_MS, TEST_LAB_NEED_DELAY_MS (unpackaged only)
   const envMs = (name) => (dev && Number(process.env[name]) > 0 ? Number(process.env[name]) : null);
-  const timing = { ...(envMs('TEST_LAB_SESSION_POLL_MS') ? { pollMs: envMs('TEST_LAB_SESSION_POLL_MS'), goneEveryMs: 100 } : {}), ...(envMs('TEST_LAB_STALL_MS') ? { stallMs: envMs('TEST_LAB_STALL_MS') } : {}), ...(envMs('TEST_LAB_MAX_WORK_MS') ? { maxWorkMs: envMs('TEST_LAB_MAX_WORK_MS') } : {}), ...(envMs('TEST_LAB_NEED_DELAY_MS') ? { needDelayMs: envMs('TEST_LAB_NEED_DELAY_MS') } : {}) };
+  const timing = { ...(envMs('TEST_LAB_AGAIN_MS') ? { againMs: envMs('TEST_LAB_AGAIN_MS'), backoff: [envMs('TEST_LAB_AGAIN_MS')] } : {}), ...(envMs('TEST_LAB_SESSION_POLL_MS') ? { pollMs: envMs('TEST_LAB_SESSION_POLL_MS'), goneEveryMs: 100, landedMs: 300 } : {}), ...(envMs('TEST_LAB_STALL_MS') ? { stallMs: envMs('TEST_LAB_STALL_MS') } : {}), ...(envMs('TEST_LAB_MAX_WORK_MS') ? { maxWorkMs: envMs('TEST_LAB_MAX_WORK_MS') } : {}), ...(envMs('TEST_LAB_NEED_DELAY_MS') ? { needDelayMs: envMs('TEST_LAB_NEED_DELAY_MS') } : {}) };
   // Claude Code's own settings, the file main.js reads and the person's Allow writes
   const claudeConfig = () => (dev && process.env.TEST_LAB_CLAUDE_CONFIG) || path.join(process.env.CLAUDE_CONFIG_DIR || require('node:os').homedir(), '.claude.json');
   // asked at every look at a project: read again only when the file changed (or after two seconds: a folder can become a checkout)
@@ -99,7 +99,10 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // automatic posting from an earlier Test Lab is off now: said once, by name, also to someone who turned approval
   // notifications off (they had nothing to approve until now)
   if (projects.askAgain.length) notify({ kind: 'approval', always: true, id: `ask-again:${projects.askAgain.map((p) => p.id).join()}:${Date.now()}`, target: { screen: 'settings' }, title: 'Automatic posting is off: Test Lab asks first now', body: `${projects.askAgain.map((p) => p.name).join(', ')}: every draft waits for you. Turn on what Test Lab may do without asking in Settings → Permissions.` });
-  const pipeline = createPipeline({ team, trustedDir, trustedRepo: (d) => (demo && !process.env.TEST_LAB_CLAUDE_CONFIG) || trustedNow(d), dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, pluginVersion: () => achilles.current().version, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  // The phones runs share with each other and with the QA coordinator (phones.js). Window checks name a stand-in adb or have
+  // none. A run's own adb, and the marks on what it starts, are in a folder of this Test Lab in the temp folder (run-place.js).
+  const adbBin = findAdb; const phones = createPhones({ onRelease: (e) => { try { onPhoneFree(e); } catch { /* the lease is gone all the same; the coordinator's own look shows it */ } }, dir: leaseDir, adb: createAdb(adbBin), adbBin, ...(envMs('TEST_LAB_PHONE_GRACE_MS') ? { graceMs: envMs('TEST_LAB_PHONE_GRACE_MS') } : {}), places: createPlaces({ root: path.join(require('node:os').tmpdir(), `test-lab-runs-${require('node:crypto').createHash('sha256').update(data).digest('hex').slice(0, 12)}`), adb: adbBin }) });
+  const pipeline = createPipeline({ phones, online, onRequest, coordPrivate, team, trustedDir, trustedRepo: (d) => (demo && !process.env.TEST_LAB_CLAUDE_CONFIG) || trustedNow(d), dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, pluginVersion: () => achilles.current().version, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // the daily report of each project that has one: looked at a moment after the start (what was missed) and every half minute
   const reports = createReports({ dir: data, projects, journal: team.journal, ticketsOf: (pid) => pipeline.glance(pid).tickets, mask: (pid, x) => pipeline.mask(pid, x), notify });
   approvals.heard((e) => pipeline.damaged(e)); reports.heard((e) => pipeline.damaged({ ...e, hold: false })); // (only which day was reported last: nothing has to wait for it)
@@ -221,7 +224,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // pick-up dialog changed, { pid, permissions: { [action]: on } }, saved together. Nothing that waits is sent by it.
   ipcMain.handle('studio-save-permission', safe(({ pid, action, on, permissions = { [action]: on } }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
-    const change = Object.entries(permissions ?? {}); if (!change.length || change.some(([a, x]) => !ACTIONS.includes(a) || typeof x !== 'boolean')) return { ok: false, error: 'No such permission' };
+    const change = Object.entries(permissions ?? {}); if (!change.length || change.some(([a, x]) => !SWITCHES.includes(a) || typeof x !== 'boolean')) return { ok: false, error: 'No such permission' };
     const r = projects.setPermissions(p.id, Object.fromEntries(change));
     if (!r.ok) return r;
     onProjectsChanged();
@@ -331,6 +334,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-approve', P((pid, key, fingerprint, again) => pipeline.post(pid, String(key), String(fingerprint), { again: Array.isArray(again) ? again.map(String) : [] })));
   ipcMain.handle('studio-retry-post', P((pid, key) => pipeline.retryPost(pid, String(key))));
   ipcMain.handle('studio-recheck', P((pid, key) => pipeline.recheck(pid, String(key))));
+  // a comment or a move the coordinator asked for: sha is what the person was shown, to the status the button named
+  ipcMain.handle('studio-request-decide', P((pid, key, id, d) => pipeline.decideRequest(pid, String(key), String(id), { approve: d?.approve === true, sha: d?.sha ?? null, to: d?.to ?? null })));
   ipcMain.handle('studio-reject', P((pid, key) => pipeline.reject(pid, String(key))));
   ipcMain.handle('studio-reopen', P((pid, key, what) => pipeline.reopen(pid, String(key), what === 'bugs' ? 'bugs' : 'draft')));
   ipcMain.handle('studio-draft-move', P((pid, key, on) => pipeline.setMove(pid, String(key), !!on)));
@@ -342,6 +347,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-find', P((pid, kind, text) => search.find(pid, kind === 'sprint' ? 'sprint' : 'search', String(text ?? ''))));
   ipcMain.handle('studio-dequeue', P((pid, key) => pipeline.dequeue(pid, String(key))));
   ipcMain.handle('studio-enqueue', P((pid, key) => (/^[A-Z][A-Z0-9]+-\d+$/.test(String(key)) ? pipeline.enqueue(pid, String(key)) : { ok: false, error: 'That is not a ticket key' })));
+  // ▶ while another ticket runs: this one is next, by the person's word
+  ipcMain.handle('studio-run-after', P((pid, key) => pipeline.runAfter(pid, String(key))));
   ipcMain.handle('studio-resume', P((pid, key) => { if (!canRun()) return { ok: false, error: whyNot() }; return pipeline.resume(pid, String(key)); }));
   ipcMain.handle('studio-requeue', P((pid, key) => pipeline.requeue(pid, String(key))));
   // The Sessions view. The window names a session by Test Lab's own key for it ("run:<project>:<run>"), never by a
@@ -357,7 +364,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // the runs in flight when the app quits (one per project at most): their sessions go on, the quit question says so
   const inFlight = () => projects.all().projects.map((p) => pipeline.glance(p.id).active).filter(Boolean).map((a) => ({ key: a.key, waiting: !!a.waiting }));
   const sending = () => projects.all().projects.flatMap((p) => pipeline.sending(p.id)); // what is being posted then: the rest of it is not sent
-  return { projects, pipeline, statusOf, jiraFor, sessionFor, allSessions, inFlight, sending, whyNot: () => (canRun() ? null : whyNot()), close: () => pipeline.close() };
+  return { projects, pipeline, shut: coordPrivate, statusOf, jiraFor, sessionFor, allSessions, inFlight, sending, whyNot: () => (canRun() ? null : whyNot()), close: () => pipeline.close() };
 }
 
 // Test Lab's own files, which no session may edit (run-hook.js, own): the projects with their permissions, the vault, the

@@ -679,6 +679,10 @@ function askHtml() {
 // verdict that was posted. Approving and editing stay in the Projects view, one click away.
 function verdictHtml() {
   const c = state.runCtl; if (!c || c.key !== state.ticket) return '';
+  const asks = requestsWaiting(c.t).length;
+  return `${asks ? `<div class="s-draft verdict" data-asks>The coordinator asks for ${asks === 1 ? 'a Jira action' : `${asks} Jira actions`} on this ticket. Nothing is sent until you approve it. <button class="btn" data-act="open-project" data-pid="${esc(c.pid)}" data-key="${esc(c.key)}">open in Projects →</button></div>` : ''}${runVerdictHtml(c)}`;
+}
+function runVerdictHtml(c) {
   const t = c.t; const d = t?.draft;
   const glyph = (v) => v === 'pass' ? '<span class="g v-badge pass">✓ Passed</span>' : v === 'fail' ? '<span class="g v-badge fail">✗ Failed</span>' : '<span class="g v-badge warn">⊘ Blocked</span>';
   const open = `<button class="btn" data-act="open-project" data-pid="${esc(c.pid)}" data-key="${esc(c.key)}">${d ? 'review, edit and post →' : 'open in Projects →'}</button>`;
@@ -829,7 +833,7 @@ document.addEventListener('click', (e) => {
   if ((el = at('[data-act]'))) {
     const act = el.dataset.act;
     // the header's other pages are behind Settings: it closes first, through its own question
-    if (sheet.mode === 'settings' && ['loop', 'studio', 'sessions', 'needs', 'coord-ok', 'console', 'health'].includes(act)) { leaveSheet().then((ok) => { if (ok) (el.isConnected ? el : document.querySelector(`header [data-act="${act}"]`))?.click(); }); return; }
+    if (sheet.mode === 'settings' && ['loop', 'studio', 'sessions', 'needs', 'ready', 'requests', 'coord-ok', 'console', 'health'].includes(act)) { leaveSheet().then((ok) => { if (ok) (el.isConnected ? el : document.querySelector(`header [data-act="${act}"]`))?.click(); }); return; }
     if (act === 'close') closeDetail();
     else if (act === 'parent-only') { state.hit = null; state.scope = null; renderMain(); renderDetail(); }
     else if (act === 'close-viewer') { state.viewer = null; showViewer(); }
@@ -842,6 +846,7 @@ document.addEventListener('click', (e) => {
     else if (act === 'sessions') showSessions();
     else if (act === 'help') toggleHelp();
     else if (act === 'needs') openNeeds(el.dataset.what);
+    else if (act === 'ready' || act === 'requests') openOldest(act);
     else if (act === 'coord-ok') openCoordinatorAsk();
     else if (act === 'studio') { panelGivesWay(); studio.view = 'tickets'; studio.foreign = null; openStudio(); }
     else if (act === 'console' || act === 'health') { if (chat.open && !el.classList.contains('ss-row') && !(act === 'health' && coordWord()?.[0] === 'need')) closeChat(); else openChat(); } // the Sessions list's row only ever opens it; so does the pill while a question waits

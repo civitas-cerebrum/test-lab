@@ -1,0 +1,66 @@
+// The ticket list's rules, in one place for the list, the header's links and the ticket's page: which group a ticket is
+// in, their order, how long one waits, why it waits, and its dot. Loaded by the window (a plain script) and by the
+// checks (CommonJS).
+(function (root) {
+  // a draft the team's own check stopped, or wants a person to look at first, is not "ready to post"
+  const gateWaits = (t) => { const g = t?.state === 'awaiting-approval' ? t.draft?.gate : null; return !g || g.stale || g.checking ? null : g.blocked ? 'stopped by the check' : g.hold ? 'look first' : null; };
+  // A post of which something did not arrive and can be tried again: neither "ready to post" nor "posted". A draft that was
+  // given back to be read once more, or a ticket the team's rules keep where it is, is no failure.
+  const canRetry = (w) => !w.ok && w.retry && !(w.kind === 'pr-comment' && w.unsure) && !/^not moved: /.test(w.error ?? '');
+  const postFailed = (t) => !t?.notSaved && (t?.state === 'posted' ? (t.posted?.writes ?? []).some(canRetry) : t?.state === 'awaiting-approval' && !!t.error && !gateWaits(t) && !/^Not posted yet|^move to "[^"]*": not moved: /.test(t.error));
+  // it goes no further without the person: a question, what could not be saved, a ticket another project has posted already or
+  // that came back in a way Test Lab does not start a run for by itself (decideWhy)
+  const needsMe = (t) => t?.state === 'needs-you' || !!t?.notSaved || !!t?.decide;
+  const groupOf = (t) => (needsMe(t) ? 'needs-you' : null) ?? gateWaits(t) ?? (postFailed(t) ? 'posting failed' : t.state);
+  // what the coordinator asked for in Jira and is not over: it waits for the person whatever the ticket's own run does
+  const requestsWaiting = (t) => (t?.requests ?? []).filter((r) => r.state === 'waiting' || r.state === 'sending');
+  // it waits for the person: a question, a draft, a post that did not get through, something the coordinator asks for
+  const waitsForMe = (t) => needsMe(t) || t?.state === 'awaiting-approval' || postFailed(t) || requestsWaiting(t).length > 0;
+
+  const GROUPS = [
+    { title: 'NEEDS YOU', states: ['needs-you'], order: 'oldest' }, { title: 'POSTING FAILED', states: ['posting failed'], order: 'oldest' }, { title: "STOPPED BY THE TEAM'S CHECK", states: ['stopped by the check'], order: 'oldest' }, { title: 'LOOK FIRST', states: ['look first'], order: 'oldest' },
+    { title: 'READY TO POST', states: ['awaiting-approval'], order: 'oldest' }, { title: 'RUNNING', states: ['running', 'posting'] }, { title: 'PAUSED', states: ['paused'] }, { title: 'QUEUED', states: ['queued'], order: 'turn' },
+    { title: "DIDN'T FINISH", states: ['failed', 'interrupted', 'stopped'], order: 'newest' }, { title: 'POSTED', states: ['posted'], order: 'newest' }, { title: 'NOT POSTED', states: ['rejected'] }, { title: 'REMOVED FROM QUEUE', states: ['removed'] }, { title: 'OUT OF SCOPE', states: ['skipped'] },
+  ];
+  // since when a ticket waits (or is posted, or ended), or null where that says nothing
+  function sinceOf(t) {
+    if (t.decide) return t.yourTurn?.[t.stage ?? 'main']?.at ?? t.queuedAt ?? null; // since it came back
+    if (t.state === 'needs-you') return t.waiting?.since ?? null;
+    if (t.state === 'awaiting-approval') return t.draft?.at ?? null;
+    if (t.state === 'queued') return (t.deferred?.resume ? t.deferred.since : null) ?? t.queuedAt ?? null; // one that was cut off: since then
+    if (t.state === 'posted') return t.posted?.at ?? null;
+    if (['failed', 'interrupted', 'stopped', 'paused'].includes(t.state)) return t.runs?.at(-1)?.endedAt ?? t.runs?.at(-1)?.startedAt ?? null;
+    return null;
+  }
+  // "now", "5m", "19h", "2d"
+  function shortAge(iso) { const m = (Date.now() - Date.parse(iso)) / 60e3; return !iso || Number.isNaN(m) ? '' : m < 1 ? 'now' : m < 60 ? `${Math.floor(m)}m` : m < 48 * 60 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; }
+  // the groups that have a ticket. place: where a queued one stands in the line (from the pipeline); one without waits behind
+  function groupsOf(tickets) {
+    const at = (t) => String(sinceOf(t) ?? '');
+    const by = {
+      oldest: (a, b) => (at(a) || '9').localeCompare(at(b) || '9'), newest: (a, b) => at(b).localeCompare(at(a)),
+      turn: (a, b) => (a.place ?? 1e9) - (b.place ?? 1e9) || at(a).localeCompare(at(b)),
+    };
+    return GROUPS.map((g) => { const l = tickets.filter((t) => g.states.includes(groupOf(t))); return { ...g, tickets: g.order ? l.sort((a, b) => by[g.order](a, b) || 0) : l }; }).filter((g) => g.tickets.length);
+  }
+  // the next one of a group: after the ticket that is open, round again; from anywhere else the first
+  const nextOf = (list, key) => (list.length ? list[(list.findIndex((t) => t.key === key) + 1) % list.length] : null);
+  const more = (first, n) => (n > 1 ? `${first} (+${n - 1} more)` : first);
+  const askingFirst = (tickets) => { const at = (t) => requestsWaiting(t).map((r) => r.takenAt).filter(Boolean).sort()[0] ?? '9'; return tickets.filter((t) => requestsWaiting(t).length).sort((a, b) => at(a).localeCompare(at(b))); };
+  const requestText = (r) => `The coordinator asks to ${r.action === 'move' ? 'move it' : r.action === 'both' ? 'comment and move it' : 'comment'}${r.action === 'comment' ? '' : ` to ${r.to}`}`;
+  // Why a ticket waits for the person, in one line for its row; '' when there is nothing beyond its group
+  function reasonOf(t) {
+    const own = t.notSaved ? [t.error] : t.decide ? [t.decide] : t.state === 'needs-you' ? [t.waiting?.text ?? 'The run asks something.'] : t.state === 'awaiting-approval' ? draftReasons(t) : postFailed(t) ? [`Not sent: ${(t.posted.writes.find(canRetry).error ?? 'no reason given')}`] : [];
+    const l = [...own.filter(Boolean), ...requestsWaiting(t).map(requestText)]; return l.length ? more(l[0], l.length) : '';
+  }
+  function draftReasons(t) { const g = t.draft?.gate; const w = t.draft?.warnings ?? []; const gate = gateWaits(t) ? [g.blocked ? `${g.blocked.what}: ${g.blocked.why}` : g.hold] : []; const l = [...(postFailed(t) ? [t.error] : []), ...gate, ...w, ...(t.hold ?? []).filter((x) => !w.length || !/^The checks flagged/.test(x))]; return l.length ? l : t.error ? [t.error] : []; }
+  const DOT = { 'needs-you': 'warn', 'awaiting-approval': 'warn', running: 'run', posting: 'run', failed: 'fail', interrupted: 'fail' };
+  // a posted ticket's dot is its verdict's: red for a fail, never green because it was posted
+  const dotOf = (t) => (postFailed(t) ? 'fail' : t.state === 'posted' ? { pass: 'pass', fail: 'fail', blocked: 'warn' }[t.draft?.verdict] ?? 'idle' : DOT[t.state] ?? 'idle');
+  const nth = (n) => `${n}${[11, 12, 13].includes(n % 100) ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
+  // ▶ on a ticket while another one runs
+  const askedText = (after, resume) => `${resume ? 'Continue' : 'Run'} after ${after}`;
+  const api = { GROUPS, gateWaits, canRetry, postFailed, needsMe, groupOf, waitsForMe, sinceOf, shortAge, groupsOf, nextOf, requestsWaiting, askingFirst, reasonOf, dotOf, nth, askedText };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else Object.assign(root, api);
+})(this);

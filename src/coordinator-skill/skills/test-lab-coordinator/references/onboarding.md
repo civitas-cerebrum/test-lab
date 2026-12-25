@@ -25,7 +25,7 @@ The first time, the switch asks what may go to Jira without asking. **Post autom
 
 ## Permissions last
 
-Settings → **Permissions** has four switches per project: **Create bug tickets**, **Post comments on tickets**, **Move tickets** and **Comment on pull requests**. Suggest them only when the owner asks, or has read several drafts and changed little in them; then one at a time. **Move tickets** can set off the team's own Jira automation. A switch counts for drafts made after it was turned on.
+Settings → **Permissions** has four switches per project: **Create bug tickets**, **Post comments on tickets**, **Move tickets** and **Comment on pull requests**. Suggest them only when the owner asks, or has read several drafts and changed little in them; then one at a time. **Move tickets** can set off the team's own Jira automation. A switch counts for drafts made after it was turned on. A fifth switch, **Answer routine questions with the safe default**, sends nothing: while auto pick-up is on, Test Lab then answers three fixed questions of a run itself; every other question, and every permission prompt, still waits for the owner.
 
 ## Things a run often asks for
 

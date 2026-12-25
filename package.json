@@ -37,7 +37,7 @@
     "dist:launcher": "node scripts/build-launcher.js",
     "prestart": "node scripts/dev-name.js",
     "postinstall": "node scripts/dev-name.js",
-    "test": "node tests/secrets.test.js && node tests/product.test.js && node tests/coordinator.test.js && node tests/handbook.test.js && node tests/permissions.test.js && node tests/sessions.test.js && node tests/closepty.test.js && node tests/usability.test.js && node tests/onboarding.test.js && node tests/custom.test.js && node tests/combined.test.js && node tests/holds.test.js && node tests/posting-order.test.js",
+    "test": "node tests/secrets.test.js && node tests/product.test.js && node tests/coordinator.test.js && node tests/handbook.test.js && node tests/permissions.test.js && node tests/sessions.test.js && node tests/closepty.test.js && node tests/usability.test.js && node tests/onboarding.test.js && node tests/custom.test.js && node tests/combined.test.js && node tests/holds.test.js && node tests/posting-order.test.js && node tests/leases.test.js && node tests/device-need.test.js && node tests/run-place.test.js && node tests/coordination.test.js && node tests/auto-run.test.js && node tests/routine.test.js && node tests/requests.test.js && node tests/ticket-list.test.js && node tests/jira-text.test.js",
     "test:window": "node tests/window.js",
     "prepare:npm": "node scripts/npm-package.js",
     "test:fresh": "node tests/fresh-install.js"

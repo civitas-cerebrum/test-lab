@@ -418,7 +418,9 @@ body.docked #chat { box-shadow: none; }
 .s-cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(300px, 34%) minmax(0, 1fr); }
 .s-list { overflow: auto; border-right: 1px solid var(--line); padding: 6px 0; }
 .s-group { padding: 10px 16px 4px; color: var(--dim); font-size: 11px; letter-spacing: .1em; }
-.s-ticket { display: grid; grid-template-columns: 16px auto minmax(0, 1fr) auto auto; gap: 8px; width: 100%; text-align: left; padding: 5px 16px; align-items: baseline; }
+.s-ticket { display: grid; grid-template-columns: 16px auto minmax(0, 1fr) auto auto; gap: 0 8px; width: 100%; text-align: left; padding: 5px 16px; align-items: baseline; }
+.s-ticket .age { color: var(--faint); font-size: 11px; min-width: 24px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.s-ticket .why { grid-column: 2 / -1; color: var(--text); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .s-ticket:hover { background: var(--panel); } .s-ticket.on { background: var(--raise); box-shadow: inset 2px 0 var(--accent); }
 .s-ticket .sum { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* the ticket pane scrolls as a whole: a long approval draft, the posted block and the log or chat below can be taller
@@ -586,7 +588,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .tabs [role=tab].on { color: var(--text); border-bottom-color: var(--accent); }
 .tabs [role=tab]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .tabs .n { color: var(--faint); margin-left: 5px; }
-.tabs .mk { margin-left: 5px; } .tabs .mk.needs, .tabs .mk.paused { color: var(--yellow); } .tabs .mk.ready { color: var(--accent); } .tabs .mk.didnt { color: var(--red); }
+.tabs .mk { margin-left: 5px; } .tabs .mk.needs, .tabs .mk.paused { color: var(--yellow); } .tabs .mk.ready { color: var(--accent); } .tabs .mk.didnt { color: var(--red); } .tabs .mk.stopped { color: var(--faint); }
 .s-panel { display: flex; flex-direction: column; gap: 10px; outline: none; }
 .s-panel > * { flex-shrink: 0; } .s-panel > .s-log { flex: 1 0 320px; max-height: 70vh; }
 .pin { border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--accent) 4%, var(--panel)); padding: 12px 14px 14px; }
@@ -613,7 +615,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .chips button[aria-pressed="true"] { color: var(--text); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .chips .add { border-style: dashed; color: var(--faint); }
 .s-group.jira { color: var(--blue); }
-.s-group .n { color: var(--faint); margin-left: 4px; }
+.s-group .n { color: var(--faint); margin-left: 4px; letter-spacing: 0; font-variant-numeric: tabular-nums; }
 .lnote { padding: 10px 16px; color: var(--dim); }
 .lnote.err { color: var(--yellow); }
 .hint-row { display: block; width: 100%; text-align: left; padding: 8px 16px; color: var(--accent); }
@@ -885,3 +887,10 @@ body.resizing-x #session-console, body.resizing-y #session-console { pointer-eve
 .s-edit > summary { cursor: pointer; padding: 6px 0; color: var(--dim); }
 .btn > svg { width: 14px; height: 14px; }
 #studio .g.s-not { display: block; width: auto; text-align: left; margin: 4px 0; }
+
+/* after a post: the next draft, one key away */
+.s-nextd { display: block; width: 100%; text-align: left; padding: 8px 14px; margin-bottom: 8px; border: 1px solid var(--green); border-radius: 8px; background: color-mix(in srgb, var(--green) 7%, var(--panel)); cursor: pointer; } .s-nextd b { color: var(--accent); }
+/* what a run decided, what it leaves to you, and what was answered for you */
+.s-answers { margin-top: 14px; } .s-answers ul { margin: 0; padding-left: 18px; } .s-answers li { margin-bottom: 6px; } .s-answers h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+/* the post buttons stay in view at the end of the pane while the draft is read */
+.s-postrow { position: sticky; bottom: -12px; z-index: 2; padding: 10px 0 12px; background: color-mix(in srgb, var(--accent) 4%, var(--panel)); border-top: 1px solid var(--line); }

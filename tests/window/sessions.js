@@ -111,7 +111,8 @@ module.exports = (win, app) => {
       const jobA = jobOf('SHOP-104');
       // the secret is the one the stand-in found in the run's environment and quoted in what it asks
       const SECRET = /admin:(\S+) /.exec(JSON.parse(fs.readFileSync(path.join(jobsDir, jobA, 'state.json'), 'utf8')).needs ?? '')?.[1] ?? '';
-      check(SECRET.length >= 8, `the stand-in did not quote a secret (the check would prove nothing): ${SECRET}`);
+      check(['hunter2-fixture', 'bs-window-secret'].includes(SECRET), `the stand-in did not quote a stored secret of the project (the check would prove nothing): ${SECRET}`);
+      { const f = path.join(data, 'projects', pid, 'sessions', path.basename((await ticket('SHOP-104')).runs.at(-1).id), 'phones.json'); const c = JSON.parse(fs.readFileSync(f, 'utf8')); check(Object.keys(c).every((k) => ['dir', 'holder', 'ticket', 'repo', 'env', 'auto', 'phone', 'adb', 'graceMs', 'held', 'over'].includes(k)), `phones.json keeps more than who the run is: ${Object.keys(c)}`); }
       await until(() => (global.testLabNotifications ?? []).some((n) => /SHOP-104 needs you/.test(n.title)), 10000, 'the notification');
       {
         const seen = {}; const dom = () => js(`document.documentElement.outerHTML.includes(${JSON.stringify(SECRET)})`);

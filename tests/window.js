@@ -142,8 +142,8 @@ function electronBin() {
   const only = process.argv.slice(2); // e.g. node tests/window.js console
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if ((only.includes('coordinator') || only.includes('coordinator-project') || only.includes('coordinator-attached')) && !only.includes('studio')) only.unshift('studio');
-  if (['search', 'jql', 'settings', 'console', 'posted', 'permissions', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
-  const STEPS = ['studio', 'search', 'jql', 'setup', 'usability', 'onboarding', 'clicks', 'daily', 'settings', 'permissions', 'custom', 'custom-run', 'holds', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
+  if (['search', 'jql', 'settings', 'console', 'posted', 'permissions', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'auto-run', 'inbox', 'drafts', 'slips'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
+  const STEPS = ['studio', 'search', 'jql', 'setup', 'usability', 'onboarding', 'clicks', 'daily', 'settings', 'permissions', 'custom', 'custom-run', 'holds', 'inbox', 'drafts', 'slips', 'auto-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
   // a misspelt step would run nothing and still say that all checks passed
   { const unknown = only.filter((x) => !STEPS.includes(x)); if (unknown.length) { console.error(`Unknown step: ${unknown.join(', ')}. Steps: ${STEPS.join(', ')}`); process.exit(2); } }
   // --use-mock-keychain: a test launch never asks the real macOS keychain (a fresh install's bundle has no access to it,
@@ -153,7 +153,7 @@ function electronBin() {
     const harness = step.startsWith('coordinator') ? 'coordinator' : step.startsWith('sessions') || step === 'pictures' ? 'sessions' : step;
     // on Windows a window never shown gets no wheel input: the studio step (wheel checks 8r, 8t) shows it, without focus
     // so do the real mouse events of the clicks step
-    if (process.platform === 'win32' && ['studio', 'clicks', 'daily', 'custom', 'custom-run'].includes(step)) extra[step] = { ...(extra[step] ?? {}), TEST_LAB_SHOW_WINDOW: '1' };
+    if (process.platform === 'win32' && ['studio', 'clicks', 'daily', 'custom', 'custom-run', 'inbox', 'drafts', 'slips', 'auto-run'].includes(step)) extra[step] = { ...(extra[step] ?? {}), TEST_LAB_SHOW_WINDOW: '1' };
     // a ticket posted by an earlier build (tests/window/posted-fixture.js), in a copy of the studio step's data, with a
     // stand-in coordinator that is waiting for an answer
     if (step === 'posted') {
@@ -163,6 +163,21 @@ function electronBin() {
       const home = path.join(T, 'home-posted'); const pj = 'c0ffee57'; fs.mkdirSync(path.join(home, '.claude', 'jobs', pj), { recursive: true });
       fs.writeFileSync(path.join(home, '.claude', 'jobs', pj, 'state.json'), JSON.stringify({ sessionId: '00000000-0000-4000-8000-000000000057', cwd: repo, name: 'fake loop', state: 'working', needs: 'reply to a Zephyr access check? <b>not bold</b>' }));
       extra.posted = { ...extra.console, TEST_LAB_USERDATA: to, TEST_LAB_SESSIONS_HOME: home, TEST_LAB_COORDINATOR_JOB: pj, TEST_LAB_TUI_LOG: path.join(T, 'tui-posted.log'), TEST_LAB_TUI_KEYS: path.join(T, 'tui-keys-posted.log') };
+    }
+    // the inbox, drafts and slips steps: each its own copy of the project, with a busy day's tickets
+    if (['inbox', 'drafts', 'slips'].includes(step)) {
+      const to = path.join(T, `userdata-${step}`); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
+      if (!fs.existsSync(path.join(to, 'projects'))) { console.log(`— ${step}\n[h] FAILED the studio step left no project to copy (see the studio step above)`); failed = true; continue; }
+      const fx = require('./window/inbox-fixture.js'); fx.issues(jira); fx.seed(to, repo, { twins: step === 'slips' }); extra[step] = { ...(extra[step] ?? {}), TEST_LAB_USERDATA: to, TEST_LAB_SESSIONS_HOME: coHome(step) };
+    }
+    // auto-run: its own copy of the project in its own workspace, with one invented phone on a stand-in adb
+    if (step === 'auto-run') {
+      const to = path.join(T, 'userdata-auto-run'); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
+      if (!fs.existsSync(path.join(to, 'projects'))) { console.log('— auto-run\n[h] FAILED the studio step left no project to copy (see the studio step above)'); failed = true; continue; }
+      const ws = path.join(T, 'ws-auto'); const home2 = path.join(ws, 'repo'); const PHONE = 'FAKE0PIXEL01'; fs.mkdirSync(path.join(home2, 'tests', 'capabilities'), { recursive: true }); fs.writeFileSync(path.join(home2, 'playwright.config.ts'), ''); fs.writeFileSync(path.join(home2, 'tests', 'capabilities', 'pixel.json'), JSON.stringify({ platformName: 'Android', 'appium:udid': PHONE })); fs.writeFileSync(path.join(T, 'adb-list.txt'), `${PHONE}\tdevice\n`);
+      const pf = path.join(to, 'projects.json'); const pj = JSON.parse(fs.readFileSync(pf, 'utf8')); pj.projects = pj.projects.slice(0, 1); for (const p of pj.projects) { delete p.workflow.permissions; p.repo = home2; p.workflow.jql = ''; p.workflow.trigger = ['Ready for QA']; p.workflow.types = ['Story', 'Bug']; p.notes = '[fake:hand]'; p.stages = []; p.agent = { ...p.agent, autonomy: 'autonomous', budgetUsd: 0 }; } pj.active = pj.projects[0].id; fs.writeFileSync(pf, JSON.stringify(pj)); fs.rmSync(path.join(to, 'projects'), { recursive: true, force: true });
+      const vf = path.join(to, 'vault.json'); const v = JSON.parse(fs.readFileSync(vf, 'utf8')); for (const k of Object.keys(v)) if (k.startsWith('permissions:')) delete v[k]; fs.writeFileSync(vf, JSON.stringify(v));
+      extra['auto-run'] = coEnv('auto-run', { ...(extra['auto-run'] ?? {}), TEST_LAB_WORKSPACE: ws, TEST_LAB_SESSIONS_HOME: coHome('auto-run'), TEST_LAB_USERDATA: to, TEST_LAB_ADB: path.join(__dirname, 'fake-adb.js'), TEST_LAB_ADB_LIST: path.join(T, 'adb-list.txt'), TEST_LAB_FAKE_PHONE: PHONE, TEST_LAB_AGAIN_MS: '400', TEST_LAB_PHONE_GRACE_MS: '300' }); fs.writeFileSync(path.join(to, 'coordinator-settings.json'), JSON.stringify({ keepRunning: false, folder: ws }));
     }
     // the permissions step works on its own copy of the studio step's project
     if (step === 'permissions') {
@@ -197,7 +212,7 @@ function electronBin() {
       for (const pid of fs.readdirSync(path.join(to, 'projects'))) { const f = path.join(to, 'projects', pid, 'state.json'); try { fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), on: true })); } catch { /* no state */ } } }
     // these build a project of their own and expect the tickets as they are at first: a step before them may have posted
     // SHOP-101 and moved it out of the pickup, so each gets a Jira of its own
-    const own = ['setup', 'usability', 'onboarding', 'clicks', 'daily', 'custom', 'custom-run', 'pictures-setup'].includes(step) ? await require('./jira-stub.js')() : null;
+    const own = ['setup', 'usability', 'onboarding', 'clicks', 'daily', 'custom', 'custom-run', 'auto-run', 'pictures-setup'].includes(step) ? await require('./jira-stub.js')() : null; if (step === 'auto-run') own.issues['SHOP-101'].fields.summary = '[Android] Checkout with a saved card';
     let launches = 0;
     const launch = (more = {}) => new Promise((resolve) => {
       const beat = path.join(T, `beat-${step}-${launches += 1}.json`); const t0 = Date.now();

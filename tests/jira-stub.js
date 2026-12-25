@@ -16,7 +16,7 @@ module.exports = function startJira() {
   // (429: not done, for sure). lost.<what>: the write is done but its answer never arrives (the connection is cut)
   // odd.<what>: the write is done and the answer is this, once: a status (500), 'cut' (it breaks off), 'page' (a proxy's), '{}'
   const fails = { attach: 0, transition: 0, comment: 0, issue: 0, search: 0, link: 0, myself: 0 }; const lost = { issue: 0, comment: 0, transition: 0, attach: 0, pr: 0, link: 0 }; const odd = {}; let refusal = 429;
-  const attached = {}; let onWrite = null; let onLink = null; // onWrite(kind): a check acts in the middle of a post (awaited before the answer)
+  const slow = { comment: 0 }; /* the next comment is written only after so many ms, whether or not anybody still waits for the answer */ const attached = {}; let onWrite = null; let onLink = null; // onWrite(kind): a check acts in the middle of a post (awaited before the answer)
   const srv = http.createServer((req, res) => {
     const parts = []; req.on('data', (d) => { parts.push(d); }); req.on('end', async () => {
       const raw = Buffer.concat(parts); const body = raw.toString();
@@ -75,7 +75,7 @@ module.exports = function startJira() {
       if (p === '/rest/api/3/issueLink' && req.method === 'POST') { const b = JSON.parse(body); await onLink?.(); if (fails.link > 0) { fails.link -= 1; return send(429, { errorMessages: ['Jira is busy. Try again.'] }); } writes.push({ kind: 'link', type: b.type.name, from: b.outwardIssue.key, to: b.inwardIssue.key }); if (await wrote('link')) return; return send(201); }
       const at = p.match(/^\/rest\/api\/3\/issue\/(SHOP-\d+)\/attachments$/);
       if (at && req.method === 'POST' && fails.attach > 0) { fails.attach -= 1; return send(429, { errorMessages: ['Jira is busy. Try again later.'] }); }
-      if (at && req.method === 'POST') { const name = (body.match(/filename="([^"]+)"/) ?? [])[1] ?? '?'; writes.push({ kind: 'attachment', key: at[1], name, token: req.headers['x-atlassian-token'] }); const bin = raw.toString('latin1'); const from = bin.indexOf('\r\n\r\n') + 4; const size = bin.lastIndexOf('\r\n--') - from; (attached[at[1]] ??= []).push({ filename: name, size, created: new Date().toISOString() }); if (await wrote('attach')) return; return send(200, [{ filename: name }]); }
+      if (at && req.method === 'POST') { const name = (body.match(/filename="([^"]+)"/) ?? [])[1] ?? '?'; writes.push({ kind: 'attachment', key: at[1], name, content: (body.match(/\r\n\r\n([\s\S]*)\r\n--[^\r\n]*--\s*$/) ?? [])[1] ?? null, token: req.headers['x-atlassian-token'] }); const bin = raw.toString('latin1'); const from = bin.indexOf('\r\n\r\n') + 4; const size = bin.lastIndexOf('\r\n--') - from; (attached[at[1]] ??= []).push({ filename: name, size, created: new Date().toISOString() }); if (await wrote('attach')) return; return send(200, [{ filename: name }]); }
       if (p === '/rest/api/3/user/assignable/search') {
         // project BIG has 450 assignable people, served 200 at a time like Jira
         const pool = u.searchParams.get('project') === 'BIG' ? Array.from({ length: 450 }, (_, i) => ({ accountId: `big-${i}`, displayName: `Person ${i}`, active: true, accountType: 'atlassian' })) : users;
@@ -108,15 +108,15 @@ module.exports = function startJira() {
         if (!m[2]) return send(200, { id: i.id ?? m[1].replace(/\D/g, ''), ...i, fields: { ...i.fields, attachment: attached[m[1]] ?? [], issuelinks: writes.filter((w) => w.kind === 'link' && [w.from, w.to].includes(m[1])).map((w) => ({ type: { name: w.type }, ...(w.from === m[1] ? { inwardIssue: { key: w.to } } : { outwardIssue: { key: w.from } }) })) } });
         if (m[2] === '/comment' && req.method === 'GET') return send(200, { comments: [...writes.filter((w) => w.kind === 'comment' && w.key === m[1]).map((w) => ({ author: { displayName: 'Test Lab' }, created: w.created ?? '2026-12-01T10:00:00.000Z', body: w.body })), { author: { displayName: 'Dev Person' }, created: '2026-11-30T09:00:00.000Z', body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Fixed in build 412, please retest the coupon path.' }] }] } }].reverse() });
         if (m[2] === '/comment' && req.method === 'POST' && fails.comment > 0) { fails.comment -= 1; return send(refusal, { errorMessages: ['Jira is busy. Try again.'] }); }
-        if (m[2] === '/comment' && req.method === 'POST') { const b = JSON.parse(body); writes.push({ kind: 'comment', key: m[1], body: b.body, created: new Date().toISOString() }); if (await wrote('comment')) return; return send(201, { id: String(9000 + writes.length) }); }
-        if (m[2] === '/transitions' && req.method === 'GET') return send(200, { transitions: [{ id: '31', name: 'Pass', to: { name: 'Tested' } }, { id: '41', name: 'Send back', to: { name: 'Rework' } }, { id: '51', name: 'Close', to: { name: 'Done' } }, { id: '61', name: 'To test', to: { name: 'Ready for QA' } }] });
+        if (m[2] === '/comment' && req.method === 'POST') { const b = JSON.parse(body); if (slow.comment) { const ms = slow.comment; slow.comment = 0; await new Promise((r) => { setTimeout(r, ms); }); } writes.push({ kind: 'comment', key: m[1], body: b.body, created: new Date().toISOString() }); if (await wrote('comment')) return; return send(201, { id: String(9000 + writes.length) }); }
+        if (m[2] === '/transitions' && req.method === 'GET') return send(200, { transitions: [{ id: '31', name: 'Pass', to: { name: 'Tested', statusCategory: { key: 'done' } } }, { id: '41', name: 'Send back', to: { name: 'Rework', statusCategory: { key: 'indeterminate' } } }, { id: '51', name: 'Close', to: { name: 'Done', statusCategory: { key: 'done' } } }, { id: '61', name: 'To test', to: { name: 'Ready for QA', statusCategory: { key: 'indeterminate' } } }] });
         if (m[2] === '/transitions' && req.method === 'POST' && fails.transition > 0) { fails.transition -= 1; return send(429, { errorMessages: ['Jira is busy. Try again later.'] }); }
         if (m[2] === '/transitions' && req.method === 'POST') { const b = JSON.parse(body); const to = { 31: 'Tested', 41: 'Rework', 51: 'Done', 61: 'Ready for QA' }[b.transition.id] ?? 'Rework'; i.fields.status.name = to; writes.push({ kind: 'move', key: m[1], to }); if (await wrote('transition')) return; return send(204); }
       }
       send(404, { errorMessages: ['not found'] });
     });
   });
-  return new Promise((resolve) => srv.listen(Number(process.env.STUB_PORT) || 0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}`, writes, seen, denied, nobody, jqls, extraFields, issues, fails, lost, odd, attached, pulls, histories, actor, during: (fn) => { onWrite = fn; }, beforeLink: (fn) => { onLink = fn; }, close: () => srv.close() })));
+  return new Promise((resolve) => srv.listen(Number(process.env.STUB_PORT) || 0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}`, writes, seen, denied, nobody, jqls, extraFields, issues, fails, slow, lost, odd, attached, pulls, histories, actor, during: (fn) => { onWrite = fn; }, beforeLink: (fn) => { onLink = fn; }, close: () => srv.close() })));
 };
 
 if (require.main === module) module.exports().then((j) => console.log('stub jira on', j.url));

@@ -155,7 +155,7 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
     // The latest comments, oldest first, as plain text: read to find out whether a comment had arrived.
     comments: async (key, max = 20) => sure(await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/comment?${q({ orderBy: '-created', maxResults: max })}`), (r) => Array.isArray(r?.comments)).comments
       .map((c) => ({ author: c.author?.displayName ?? null, created: c.created ?? null, text: clip(adfText(c.body).trim(), 4000) })).reverse(),
-    transitions: async (key) => ((await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`))?.transitions ?? []).map((t) => ({ id: t.id, name: t.name, to: t.to?.name ?? null, toId: t.to?.id ?? null })),
+    transitions: async (key) => ((await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`))?.transitions ?? []).map((t) => ({ id: t.id, name: t.name, to: t.to?.name ?? null, toId: t.to?.id ?? null, category: t.to?.statusCategory?.key ?? null })),
     // Where a ticket is now, and its last changes of status, oldest first, each with Jira's own time: read from the ticket
     // itself, not from the search, which can run a minute behind a move. (Jira lists a ticket's changes from the oldest on, so the last page is what is read.)
     clockAhead: () => (Math.abs(ahead) > 5000 ? ahead : 0), // (its answers name whole seconds, and take some time to arrive)
@@ -178,9 +178,9 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
     // What a ticket is linked to, to look before a link whose answer was lost is sent again.
     linked: async (key) => (sure(await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'issuelinks' })}`), (r) => r?.fields).fields.issuelinks ?? []).map((l) => ({ type: l.type?.name ?? null, key: (l.inwardIssue ?? l.outwardIssue)?.key ?? null })),
     linkTypes: async () => ((await call('GET', '/rest/api/3/issueLinkType'))?.issueLinkTypes ?? []).map((t) => ({ name: t.name, outward: t.outward, inward: t.inward })),
-    attach: async (key, file) => {
+    attach: async (key, file, bytes = null) => { // bytes: the file as it was looked through, whatever lies there by now
       const fs = require('node:fs'); const path = require('node:path');
-      const form = new FormData(); form.append('file', new Blob([fs.readFileSync(file)]), path.basename(file));
+      const form = new FormData(); form.append('file', new Blob([bytes ?? fs.readFileSync(file)]), path.basename(file));
       let res;
       try { res = await fetch(`${base}/rest/api/3/issue/${encodeURIComponent(key)}/attachments`, { method: 'POST', headers: { authorization: auth, accept: 'application/json', 'X-Atlassian-Token': 'no-check' }, body: form, signal: AbortSignal.timeout(120000) }); }
       catch (err) { throw unsureError('Jira could not be reached', lostAnswer(err)); }
