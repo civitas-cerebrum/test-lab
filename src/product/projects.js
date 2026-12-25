@@ -237,7 +237,10 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
     if (c) rulesSeal.set(id, JSON.stringify({ project: id, custom: c })); else if (rulesOf(id)) rulesSeal.delete(id);
     confirmed.set(id, c ? { text: rulesText(c), custom: c } : null);
   }
-  const read = () => { const all = raw(); return { ...all, projects: all.projects.map((p, i) => filled(p, i, permissionsOf(p, idOf(p, i)), openOf(p, idOf(p, i)))) }; };
+  // The never-touch statuses and the skip label as they were when Test Lab started, or as the person saved them since: an
+  // edit of the file while Test Lab runs changes neither.
+  const moves = new Map(); const movesOf = (p) => { if (!moves.has(p.id)) moves.set(p.id, structuredClone(p.practices?.moves ?? null)); const m = moves.get(p.id); return m ? { ...p, practices: { ...p.practices, moves: structuredClone(m) } } : p; };
+  const read = () => { const all = raw(); return { ...all, projects: all.projects.map((p, i) => movesOf(filled(p, i, permissionsOf(p, idOf(p, i)), openOf(p, idOf(p, i))))) }; };
   const askAgain = []; // projects that posted automatically before there were permissions: the person is told once
   // Projects saved before there were permissions, once, when Test Lab starts: all off. A file made to look like one gains
   // nothing by it, with or without its seal.
@@ -270,7 +273,7 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
       if (!old || permissions) { try { setSeal(p.id, perms); } catch (err) { if (SWITCHES.some((a) => perms[a])) return { ok: false, problems: [`The permissions could not be kept safely, so nothing was saved: ${err.message}`] }; } }
       if (rules && !old?.customOpen) { try { sealRules(p.id, p.custom); } catch (err) { return { ok: false, problems: [`The team's rules could not be kept safely, so nothing was saved: ${err.message}`] }; } }
       if (old) all.projects[all.projects.indexOf(old)] = p; else all.projects.push(p);
-      all.active = p.id; write(all); const open = openOf(p, p.id); if (open) p.customOpen = open;
+      all.active = p.id; moves.set(p.id, structuredClone(p.practices.moves)); write(all); const open = openOf(p, p.id); if (open) p.customOpen = open;
       const same = all.projects.filter((q) => q.id !== p.id && q.jira?.projectKey === p.jira.projectKey && siteOf(q.jira?.site) === siteOf(p.jira.site));
       return { ok: true, project: p, ...(same.length ? { warnings: [`${same.map((q) => `"${q.name}"`).join(' and ')} here ${same.length === 1 ? 'uses' : 'use'} the Jira project ${p.jira.projectKey} too. A ticket that both filters find is tested and posted by one project only; the other waits and says so. Give each its own filter to avoid that.`] } : {}) };
     },
@@ -293,7 +296,7 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
       return { ok: true };
     },
     setActive(id) { const all = read(); if (all.projects.some((p) => p.id === id)) { all.active = id; write(all); } },
-    remove(id) { const all = read(); all.projects = all.projects.filter((p) => p.id !== id); if (all.active === id) all.active = all.projects[0]?.id ?? null; write(all); for (const s of [seal, rulesSeal]) { try { s?.delete(id); } catch { /* no keychain */ } } sealed.delete(id); confirmed.delete(id); },
+    remove(id) { const all = read(); all.projects = all.projects.filter((p) => p.id !== id); if (all.active === id) all.active = all.projects[0]?.id ?? null; write(all); for (const s of [seal, rulesSeal]) { try { s?.delete(id); } catch { /* no keychain */ } } sealed.delete(id); confirmed.delete(id); moves.delete(id); },
   };
 }
 

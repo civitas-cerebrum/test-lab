@@ -21,7 +21,7 @@ function sessionKit(T, name = 'kit') {
   return {
     home, data, log, bin, driver, calls, state, envOf,
     // short waits, so a run takes about a second
-    timing: { pollMs: 50, goneTries: 40, goneEveryMs: 40 },
+    timing: { pollMs: 50, goneTries: 40, goneEveryMs: 40, landedMs: 0 },
     // every `claude --bg` so far: { argv, cwd, prompt, resume }
     starts: () => calls().filter((c) => c.argv.includes('--bg')).map((c) => ({ ...c, prompt: c.argv.at(-1), resume: c.argv.includes('--resume') ? c.argv[c.argv.indexOf('--resume') + 1] : null })),
     // the person answering in the session's terminal: here the answer is left where the stand-in reads it

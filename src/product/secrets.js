@@ -9,7 +9,7 @@ const { shownText } = require('../../renderer/jira-text.js');
 const TEXT_FILE = /\.(?:log|json|har|txt|md|csv|tsv|xml|html?|ya?ml)$/i;
 const SHAPES = [
   [/-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/, 'a private key'], [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/, 'an AWS key'], [/\b(?:gh[pousr]_[A-Za-z0-9]{20,2000}|github_pat_\w{20,2000})/, 'a GitHub token'], [/\bglpat-[\w-]{16,2000}/, 'a GitLab token'],
-  [/\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,2000}|\bwhsec_[A-Za-z0-9+/]{16,2000}/, 'a payment provider key'], [/\bsk-[A-Za-z0-9_-]{20,2000}/, 'an API key'], [/\bnpm_[A-Za-z0-9]{30,2000}/, 'an npm token'], [/\bxox[abeprs]-[\w-]{10,2000}|hooks\.slack\.com\/services\/\w+\/\w+\/\w{8,2000}/, 'a Slack token'],
+  [/\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,2000}|\bwhsec_[A-Za-z0-9+/]{16,2000}/, 'a payment provider key'], [/\bsk-[A-Za-z0-9_-]{20,2000}/, 'an API key'], [/\btlp_[\w-]{20,2000}/, 'the coordinator\'s proof'], [/\bnpm_[A-Za-z0-9]{30,2000}/, 'an npm token'], [/\bxox[abeprs]-[\w-]{10,2000}|hooks\.slack\.com\/services\/\w+\/\w+\/\w{8,2000}/, 'a Slack token'],
   [/\bATATT[\w=-]{20,2000}/, 'an Atlassian token'], [/\bAIza[\w-]{30,2000}|\bya29\.[\w-]{20,2000}|\bGOCSPX-[\w-]{20,2000}/, 'a Google key'], [/\bSG\.[\w-]{16,2000}\.[\w-]{16,2000}/, 'a mail service key'], [/\bshp(?:at|ss|ca|pa)_[a-f0-9]{24,2000}/i, 'a shop token'],
   [/\bSK[0-9a-f]{32}\b/, 'a Twilio key'], [/(?<!\d)\d{8,10}:AA[\w-]{30,2000}/, 'a Telegram bot token'], [/\bhf_[A-Za-z0-9]{30,2000}/, 'a Hugging Face token'], [/\bdo[opr]_v1_[a-f0-9]{64}\b/, 'a DigitalOcean token'],
   [/[?&;](?:X-(?:Amz|Goog)-(?:Signature|Security-Token)|sig|signature)=(?=[^\s&"'<>]{0,2000}?\d)[\w%+/.=-]{16,2000}/i, 'a signed link'],
@@ -222,9 +222,9 @@ function covered(text, known, time) {
 
 const HTML = { quot: '"', '#34': '"', '#x22': '"', '#39': "'", '#x27': "'", apos: "'", lt: '<', gt: '>', nbsp: ' ', amp: '&' };
 const IN_TIME = 2000; // ms for a file, or for all of a draft's
-function secretsInFile(file, known = [], { now = Date.now, until = now() + IN_TIME } = {}) {
+function secretsInFile(file, known = [], { now = Date.now, until = now() + IN_TIME, bytes = null } = {}) { // bytes: what the file held when it was read, whatever a read gives now
   if (!TEXT_FILE.test(file)) return [];
-  let b; try { b = fs.readFileSync(file); } catch { return ['it could not be read to look for secrets']; }
+  let b; try { b = bytes ?? fs.readFileSync(file); } catch { return ['it could not be read to look for secrets']; }
   if (now() > until || b.length > 200e6) return [LATE];
   if (b[0] === 0xfe && b[1] === 0xff) b = Buffer.from(b.subarray(0, b.length & ~1)).swap16();
   let t = b[0] === 0xff && b[1] === 0xfe ? b.toString('utf16le') : b.toString('utf8'); if (t.includes('\0')) t = t.replace(/\0/g, '');

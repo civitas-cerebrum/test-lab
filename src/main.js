@@ -268,13 +268,13 @@ function productHealth() {
   return watching;
 }
 // what the coordinator asks for is taken within seconds, not at the next slow tick, whoever started it: one timer
-let boxes = null; const watchBoxes = () => { boxes ??= setInterval(() => { takeProposals(); takeRunRequests(); }, 3000); };
+let boxes = null; const watchBoxes = () => { boxes ??= setInterval(() => { takeProposals(); takeJiraRequests(); takeRunRequests(); }, 3000); };
 async function watchHealth() {
   watchBoxes();
   let list = null;
   try { list = await loop.listSessions(findBin('claude', process.env.TEST_LAB_CLAUDE_BIN)); if (list) running = new Map(list.map((x) => [x.id, x])); } catch { /* keep the last answer */ }
   writeHolds(); writeSessionsCalm();
-  takeProposals(); takeRunRequests();
+  takeProposals(); takeJiraRequests(); takeRunRequests();
   tellAuto();
   ensureCoordinator(list).catch(() => {});
   let h; try { h = loopStatus(); } catch { return; }
@@ -329,7 +329,7 @@ function ensureCoordDir(w = coordWorkspace()) { if (!w) return null; try { retur
 function migrateCoordDir() { if (legacyCoordDir && fs.existsSync(legacyCoordDir) && !fs.existsSync(path.join(legacyCoordDir, 'MOVED.txt'))) ensureCoordDir(); }
 // a session started outside Test Lab goes on under its own instructions: no Test Lab prompt, no extra folders
 // handbook: where this start has it, or null when it could not be put in place
-const argsFor = (stopped, request = null, handbook = undefined) => { if (stopped?.owned === false) return coord.continueOwnArgs(stopped); const plan = coordinatorPlan(); const cwd = stopped?.cwd ?? plan.cwd; return coord.startArgs({ stopped, ...plan, heldFile: heldPathOf(cwd), handbook: handbook === undefined && cwd ? handbooks.handbookAt(cwd) : handbook ?? null, request, teamRules: (product?.projects.all().projects ?? []).some((p) => p.custom || p.customOpen) }); };
+const argsFor = (stopped, request = null, handbook = undefined, proof = null) => { if (stopped?.owned === false) return coord.continueOwnArgs(stopped); const plan = coordinatorPlan(); const cwd = stopped?.cwd ?? plan.cwd; return coord.startArgs({ stopped, ...plan, heldFile: heldPathOf(cwd), handbook: handbook === undefined && cwd ? handbooks.handbookAt(cwd) : handbook ?? null, request, proof, teamRules: (product?.projects.all().projects ?? []).some((p) => p.custom || p.customOpen) }); };
 function writeHolds(w = coordWorkspace()) {
   const dir = w ? coord.coordDirFor(w) : null;
   if (!dir || !product) return;
@@ -377,9 +377,10 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
     const r = await startCoordinator(null, request, { check });
     if (r.ok) handbookProblem = `Test Lab started a new conversation with the coordinator: something in ${book.dir} could not be removed (${book.error}), and the earlier one might have loaded it.${handbookProblem ? ' The new one works without its handbook.' : ''}`; return r;
   }
-  ensuring = true;
+  ensuring = true; let handed = false; const proof = c?.owned === false ? null : proofsOf().next(); // one the person attached never gets one: what it asks for waits for their click
   try {
-    const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => argsFor(stopped, request, book.ok ? book : null) });
+    const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => { handed = true; return argsFor(stopped, request, book.ok ? book : null, proof?.value); } });
+    if (r.ok && handed) proof?.keep(); // one that already ran keeps the proof it has
     if (r.ok && r.job && !c) remember({ job: r.job, name: coord.NAME }, { owned: true });
     if (r.ok) startProblem = null;
     else if (r.copy) {
@@ -519,7 +520,7 @@ async function proposeFor(key, input, when) {
 // telling the owner, and the runs the coordinator asks for. Written only where a coordinator has a folder.
 // The folder and its parts exist before a coordinator is started and before the first run: a coordinator asked "how is
 // it going" on its first day reads a real file, and an event raised early is not lost.
-function loopFiles(w = coordWorkspace()) { const dir = ensureCoordDir(w); if (!dir) return null; try { for (const d of ['events', 'run-requests']) fs.mkdirSync(path.join(dir, d), { recursive: true }); } catch { return null; } return dir; }
+function loopFiles(w = coordWorkspace()) { const dir = ensureCoordDir(w); if (!dir) return null; try { for (const d of ['events', 'run-requests', JIRA_REQUESTS]) fs.mkdirSync(path.join(dir, d), { recursive: true }); } catch { return null; } return dir; }
 let sessionsSoon = null; let sessionsFrom = 0;
 // Where the phones' leases are: the folder shared with the coordinator, or, without a workspace yet, Test Lab's own
 const leaseDir = () => coordDir() ?? legacyCoordDir;
@@ -568,6 +569,16 @@ const requestsOnce = () => { handledFile ??= require('./product/safe-file').crea
   const list = () => { const l = handledFile.read()?.handled; return Array.isArray(l) ? l : []; };
   return { handled: { has: (id) => list().includes(id), add: (id) => handledFile.write({ handled: [...list(), id].slice(-HANDLED_MAX) }) }, refused: (name, why) => notifier?.event({ kind: 'coordinator', always: true, id: `request:${name}:${why}`, target: { screen: 'console' }, title: 'A request of the coordinator was not carried out as asked', body: maskOwn(why) }) }; };
 async function takeRunRequests() { const d = coordDir(); if (!d || takingRuns) return; takingRuns = true; try { await coord.takeRunRequests(path.join(d, 'run-requests'), runFor, 20, maskOwn, requestsOnce()); } catch { /* next tick */ } finally { takingRuns = false; } }
+// A comment or a status move the coordinator asks for: only on a ticket of a project's Jira project, known here or not. It is
+// checked and sent by the pipeline (src/product/requests.js); the outcome is written beside the request, again when the owner decides.
+const JIRA_REQUESTS = 'jira-requests'; let proofs = null; const proofsOf = () => (proofs ??= coord.createProofs({ get: (k) => product?.vault.get(k) ?? null, set: (k, v) => product.vault.set(k, v) }));
+async function askJira(key, input, when) {
+  const all = product?.projects.all().projects ?? []; const p = all.find((x) => product.pipeline.glance(x.id).tickets.some((t) => t.key === key)) ?? all.find((x) => key.startsWith(`${x.jira.projectKey}-`));
+  if (p) return product.pipeline.askJira(p.id, key, input, when);
+  const error = `${key} is not in the Jira project of a Test Lab project on this computer.`; product?.pipeline.requestRefused(null, key, error); return { ok: false, error };
+}
+const jiraAnswer = ({ file, ...out }) => { const d = coordDir(); return !file || (!!d && coord.writeResult(path.join(d, JIRA_REQUESTS), file, out, maskOwn)); };
+function takeJiraRequests() { const d = coordDir(); if (d && product) coord.takeJiraRequests(path.join(d, JIRA_REQUESTS), askJira, { mask: maskOwn, ...requestsOnce(), proven: (p) => proofsOf().ok(p), unread: (name, error) => product.pipeline.requestUnread(name, error) }).catch(() => { /* next tick */ }); }
 function takeProposals() { const d = coordDir(); if (d) { coord.takeProposals(path.join(d, 'proposals'), proposeFor, 20, maskOwn, requestsOnce()).catch(() => { /* next tick */ }); } }
 
 // Only files under the roots the model reads are ever served or opened, and never a secrets file.
@@ -726,7 +737,7 @@ app.whenReady().then(() => {
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
-  product = setupProduct({ leaseDir, online, app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => { tellCoordinator(ev); notifier.event(ev); }, heldElsewhere, onTrusted: () => { if (startProblem?.kind === 'trust' && coord.trusted(claudeConfig(), startProblem.folder)) { startProblem = null; ensureNow().catch(() => {}); } }, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, workspace: loopWorkspace, reveal: (f) => desk.showItemInFolder(f), send: (ch, payload) => { if (ch === 'studio-changed' && !payload?.event) writeSessionsSoon(); /* (a line of a run's log changes nothing the coordinator reads) */ if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { writeSessionsSoon(); writePermissions(); refresh(true); } });
+  product = setupProduct({ leaseDir, online, onRequest: jiraAnswer, coordPrivate: () => { const d = coordDir(); return d ? [{ tree: path.join(d, JIRA_REQUESTS) }] : []; }, app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => { tellCoordinator(ev); notifier.event(ev); }, heldElsewhere, onTrusted: () => { if (startProblem?.kind === 'trust' && coord.trusted(claudeConfig(), startProblem.folder)) { startProblem = null; ensureNow().catch(() => {}); } }, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, workspace: loopWorkspace, reveal: (f) => desk.showItemInFolder(f), send: (ch, payload) => { if (ch === 'studio-changed' && !payload?.event) writeSessionsSoon(); /* (a line of a run's log changes nothing the coordinator reads) */ if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { writeSessionsSoon(); writePermissions(); refresh(true); } });
   protocol.handle('lab', handle);
   jira = createJira({
     cacheFile: path.join(app.getPath('userData'), 'jira-titles.json'),
