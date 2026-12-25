@@ -922,11 +922,12 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const st = peek(pid);
       for (const { i, stage } of found.values()) {
         const t = st.tickets[i.key]; if (!t || IN_HAND.includes(t.state) || beingSent(pid, i.key)) continue; const other = (t.stage ?? 'main') !== stage.id; const run = t.runs?.at(-1)?.id;
-        if (other ? !t.posted : t.state !== 'posted' && turnOf(t)?.why !== 'app') continue;
+        const own = !other && t.ownMove === i.status && ['posted', 'skipped'].includes(t.state); // Test Lab itself put it in this status: only its history tells a later hand-back
+        if (other ? !t.posted : t.state !== 'posted' && !own && turnOf(t)?.why !== 'app') continue;
         const say = (r) => told.set(i.key, { run, at: t.posted?.at, ...r }); const mute = `${pid}:${i.key}:${run}`;
         try {
-          if (other || t.away) { const stale = (await jira.issue(i.key)).status !== i.status; say({ stale, ...(stale || other ? {} : { app: await byApp(jira, t, i) }) }); }
-          else if (t.state === 'posted') { say(await handedBack(jira, project, stage, t, i)); noAnswer.delete(mute); }
+          if ((other || t.away) && !own) { const stale = (await jira.issue(i.key)).status !== i.status; say({ stale, ...(stale || other ? {} : { app: await byApp(jira, t, i) }) }); }
+          else if (t.state === 'posted' || own) { say(await handedBack(jira, project, stage, t, i)); noAnswer.delete(mute); }
         } catch (err) {
           // The history was refused, or did not come twice in a row: that is said on the ticket, which goes on being asked about
           const sure = err.status >= 400 && err.status < 500 && err.status !== 429; const twice = noAnswer.has(mute); noAnswer.add(mute); let there = false;
@@ -964,10 +965,10 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         // a posted ticket counts as back only when Jira moved it since the post, not when a query edit brings it into view
         const moved = t.state !== 'posted' || !t.posted?.status || t.posted.status !== i.status;
         if (beingSent(pid, t.key)) continue; // looked at again when that is done
-        if ((t.away && moved && t.ownMove !== i.status && ['posted', 'skipped'].includes(t.state)) || (holds && said.back && t.state === 'posted')) { 
-          const old = fromBefore(t); const move = turnOf(t)?.move ?? movedOut(t); t.movedOut = null; t.state = 'queued'; t.queuedAt = now(); if (t.draft) keepDraft(t, 'the ticket was handed back'); t.draft = null; t.error = null; delete t.asked; delete t.pressed;
+        if ((t.away && moved && t.ownMove !== i.status && ['posted', 'skipped'].includes(t.state)) || (holds && said.back && ['posted', 'skipped'].includes(t.state))) {
+          const old = fromBefore(t); const move = turnOf(t)?.move ?? movedOut(t); t.movedOut = null; t.state = 'queued'; t.queuedAt = now(); if (t.draft) keepDraft(t, 'the ticket was handed back'); t.draft = null; t.error = null; delete t.asked; delete t.pressed; delete t.ownMove;
           if (turnOf(t)?.why !== 'again') { setTurn(t, null); if (holds && said.app) { setTurn(t, 'app', `An automation in Jira moved ${t.key} back to "${i.status}" right after Test Lab had moved it. ${RUN_OR_REMOVE}`); turnOf(t).move = move; turns.push(t); } else if (old) { setTurn(t, 'before', `${t.key} was tested by an earlier version of Test Lab and is back in "${i.status}". ${RUN_OR_REMOVE}`); turns.push(t); } else if (tooOften(t, ahead)) turns.push(t); }
-        } else if (t.state === 'posted') {
+        } else if (t.state === 'posted' || (holds && said.unsure && t.state === 'skipped')) {
           const was = turnOf(t)?.why; setTurn(t, null);
           if (holds && said.unsure) { setTurn(t, 'unsure', `${t.key} is in "${i.status}" again. It could not be told whether it was handed back: ${said.unsure}. Run test, or leave it as it is.`); if (was !== 'unsure') turns.push(t); }
         }
@@ -1514,12 +1515,24 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (!stage.jql) return {}; try { const hit = (await jira.search(`(${stageJql(project, stage).replace(/\s+ORDER BY[\s\S]*$/i, '')}) AND key = "${key}"`, 5, { fresh: [id] })).find((x) => x.key === key); return hit?.status === to ? { inside: true } : {}; } catch { return {}; }
   }
   async function handedBack(jira, project, stage, t, i) {
-    const m = movedOut(t); const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase(); if (!m || m.inside || !jira.statusHistory || same(i.status, m.to) || (!stage.jql && (stage.statuses ?? []).some((s) => same(s, m.to)))) return {};
+    const m = movedOut(t); const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase(); if (!m || !jira.statusHistory) return {}; if (same(i.status, m.to)) return cameBack(jira, project, stage, t, i, m); if (m.inside || (!stage.jql && (stage.statuses ?? []).some((s) => same(s, m.to)))) return {};
     const h = await jira.statusHistory(t.key); if (!same(h.status, i.status)) return { stale: true }; 
     const went = moveIn(h, t, m); const last = h.changes.at(-1);
     const leads = !!last && (last.toId && h.statusId ? last.toId === h.statusId : same(last.to, h.status)); if (went >= 0 && last === h.changes[went] && leads) return {}; // (that status has another name now)
     if (stage.jql && (await jira.search(`(${stageJql(project, stage).replace(/\s+ORDER BY[\s\S]*$/i, '')}) AND status = "${m.to.replace(/["\\]/g, '')}"`, 1)).length) return {};
     return went < 0 || last === h.changes[went] || !leads ? { unsure: h.changes.length ? 'its history in Jira does not show the move Test Lab made and one after it' : 'Jira gave an empty history' } : { back: true, app: await bounced(jira, h, went) };
+  }
+  // Test Lab's own move put the ticket where the filter finds it (the coordinator asked for that). The move is no hand-back
+  // and starts nothing; one is a later change into that status, after a status the filter does not bring.
+  async function cameBack(jira, project, stage, t, i, m) {
+    const h = await jira.statusHistory(t.key); if (String(h.status).toLowerCase() !== String(i.status).toLowerCase()) return { stale: true };
+    const went = moveIn(h, t, m); if (went < 0) return t.away ? { unsure: h.changes.length ? 'its history in Jira does not show the move Test Lab made' : 'Jira gave an empty history' } : {};
+    const after = h.changes.slice(went + 1); const last = after.at(-1); if (!last || !(last.toId && h.statusId ? last.toId === h.statusId : String(last.to).toLowerCase() === String(h.status).toLowerCase())) return {};
+    for (const s of new Set(after.slice(0, -1).map((c) => c.to))) {
+      const inside = stage.jql ? (await jira.search(`(${stageJql(project, stage).replace(/\s+ORDER BY[\s\S]*$/i, '')}) AND status = "${String(s).replace(/["\\]/g, '')}"`, 1)).length > 0 : (stage.statuses ?? []).some((x) => String(x).toLowerCase() === String(s).toLowerCase());
+      if (!inside) return { back: true, app: !!last.app && last.at - h.changes[went].at <= BOUNCE_MS };
+    }
+    return {};
   }
   // where a ticket's history has the move Test Lab made (m), or -1
   const moveIn = (h, t, m) => { const from = Date.parse(m.since ?? t.runs?.at(-1)?.startedAt); return h.changes.findIndex((c) => c.at >= from && (m.toId && c.toId ? c.toId === m.toId : String(c.to).toLowerCase() === String(m.to).toLowerCase())); };
