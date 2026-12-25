@@ -18,6 +18,7 @@ const ALONE_PER_HOUR = 20; // requests sent without a click, over all projects; 
 const HIDDEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/;
 const NOT_A_BUG = /^\s*(?:[✓✗⊘]\s*)?(?:\*\*)?not a bug(?::\*\*|\*\*:|:)\s*\S/i; // a coordinator's answer to a bug ticket
 const UNPROVEN = 'It does not show that the coordinator Test Lab started wrote it, so any program on this computer may have. Restart the coordinator in the console if it was running before Test Lab was updated; one started outside Test Lab always needs your click.';
+const UNCALLED = 'It carries the coordinator\'s proof, but the coordinator\'s own conversation does not show it writing this request with its Write tool in the last minutes, so another program may have.';
 const LEADS = /^The comment does not open with its verdict line/; const FREE = ['posted', 'rejected', 'failed', 'stopped', 'interrupted', 'skipped', 'removed', 'queued', 'paused', 'awaiting-approval'];
 const NAMED = /^([A-Z][A-Z0-9]+-\d+)(?:-.*)?\.json$/;
 
@@ -104,8 +105,9 @@ function createRequests(d) {
   }
 
   // One request from the coordinator's folder. madeAt: when the file was written; file: its name; proven: it carried the
-  // proof only the coordinator's session was given (src/coordinator.js), which is never passed on to here.
-  function ask(pid, key, input = {}, { madeAt = null, file = '', proven = false } = {}) {
+  // proof only the coordinator's session was given (src/coordinator.js), which is never passed on to here; called: that
+  // session's own record shows it writing exactly this. Without both it waits for the click.
+  function ask(pid, key, input = {}, { madeAt = null, file = '', proven = false, called = false } = {}) {
     return inLine(`${pid}:${key}`, async () => {
       const project = projects.get(pid); const str = (v) => (typeof v === 'string' ? v.trim() : '');
       if (!project || !key.startsWith(`${project.jira.projectKey}-`)) { const error = `${key} is not a ticket of this Test Lab project.`; refusedNote(null, key, error); return { ok: false, error }; }
@@ -161,7 +163,7 @@ function createRequests(d) {
       r.draft = { text: hasText ? r.text : null, defects: [], attachments: r.attachments.map(({ path, name, size }) => ({ path, name, size })), move: r.to ?? null, pr: null, warnings: hasText ? commentWarnings(r.text, project.practices).filter((w) => !(LEADS.test(w) && NOT_A_BUG.test(body))) : [], notes: [], bugs: [], verdict: null, summary: '', at, runId: null, stage: stage.id, stageName: stage.name };
       markSecrets(project, r.draft); for (const [p, bytes] of held) { const why = looksSecret(r.attachments.find((a) => a.path === p).name, secretsInFile(p, knownIn(project), { bytes })); if (why && !r.draft.secrets.includes(why)) r.draft.secrets.push(why); }
       r.draft.sha = d.draftSha(r.draft); if (hasText) r.hold.push(...await commentDoubts(project, jira, r, body, refused, given));
-      if (t?.outside !== false && may(project, r)) r.hold.push(`${key} is outside the pickup filter, so nothing of it goes out by itself.`); if (!proven) r.hold.push(UNPROVEN);
+      if (t?.outside !== false && may(project, r)) r.hold.push(`${key} is outside the pickup filter, so nothing of it goes out by itself.`); if (!proven) r.hold.push(UNPROVEN); else if (!called) r.hold.push(UNCALLED);
       const free = !r.hold.length && may(project, r); const over = free && lately() >= ALONE_PER_HOUR;
       if (over) r.hold.push(`Test Lab already did ${ALONE_PER_HOUR} coordinator requests without a click in the last hour; the rest waits for you.`);
       r.sha = fingerprint(r); store(pid, r, { rid, sum, issue }); if (!recOf(pid, key, r.id)) return { ok: false, error: `${key} left Test Lab meanwhile.` };

@@ -578,7 +578,8 @@ async function askJira(key, input, when) {
   const error = `${key} is not in the Jira project of a Test Lab project on this computer.`; product?.pipeline.requestRefused(null, key, error); return { ok: false, error };
 }
 const jiraAnswer = ({ file, ...out }) => { const d = coordDir(); return !file || (!!d && coord.writeResult(path.join(d, JIRA_REQUESTS), file, out, maskOwn)); };
-function takeJiraRequests() { const d = coordDir(); if (d && product) coord.takeJiraRequests(path.join(d, JIRA_REQUESTS), askJira, { mask: maskOwn, ...requestsOnce(), proven: (p) => proofsOf().ok(p), unread: (name, error) => product.pipeline.requestUnread(name, error) }).catch(() => { /* next tick */ }); }
+const calledNow = (file, input) => { const c = coordinatorNow(); return !!c?.sessionId && !!c.cwd && coord.calledBy({ transcript: path.join(projectDir(c.cwd, (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir()), `${c.sessionId}.jsonl`), tail: loop.tailLines, file, input }); }; // held against the coordinator's own record
+function takeJiraRequests() { const d = coordDir(); if (d && product) coord.takeJiraRequests(path.join(d, JIRA_REQUESTS), askJira, { mask: maskOwn, ...requestsOnce(), proven: (p) => proofsOf().ok(p), called: calledNow, unread: (name, error) => product.pipeline.requestUnread(name, error) }).catch(() => { /* next tick */ }); }
 function takeProposals() { const d = coordDir(); if (d) { coord.takeProposals(path.join(d, 'proposals'), proposeFor, 20, maskOwn, requestsOnce()).catch(() => { /* next tick */ }); } }
 
 // Only files under the roots the model reads are ever served or opened, and never a secrets file.

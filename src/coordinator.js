@@ -293,15 +293,17 @@ async function takeProposals(dir, propose, max = 20, mask = (x) => x, more = {})
 // Comments and status moves the coordinator asks for (src/product/requests.js), as the proposals but with their order minded:
 // a move asked for on its own is taken last, after settleMs, and never while another request for its ticket lies there, so a
 // comment written beside it is dealt with first. A file that is still being written (new, and no JSON yet) is left for the
-// next look. proven(proof): whether the session Test Lab started wrote it. unread(name, error): one that never reached ask().
-async function takeJiraRequests(dir, ask, { settleMs = 5000, max = 20, mask = (x) => x, unread = () => {}, proven = () => false, ...more } = {}) {
+// next look. proven(proof): it carries what only the session Test Lab started was given. called(file, input): that session's own
+// record shows it writing exactly this; the record can be a moment behind, so one with the proof is left for calledMs. unread(name,
+// error): one that never reached ask().
+async function takeJiraRequests(dir, ask, { settleMs = 5000, calledMs = 10_000, max = 20, mask = (x) => x, unread = () => {}, proven = () => false, called = () => false, ...more } = {}) {
   let names = []; try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json') && !taking.has(path.join(dir, n))).slice(0, 1000); } catch { return 0; }
   const files = names.map((name) => {
     const x = { name, age: Infinity, input: null, key: /^([A-Z][A-Z0-9]+-\d+)/.exec(name)?.[1] ?? null };
     try { const st = fs.lstatSync(path.join(dir, name)); x.age = Math.max(0, Date.now() - Math.max(st.mtimeMs, st.ctimeMs)); if (st.isFile() && st.size <= 64_000) x.input = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { /* not readable, or not whole */ }
     x.alone = x.input?.action === 'move' && x.input.text == null; x.keys = [x.key, String(x.input?.ticket ?? '')].filter(Boolean); return x;
   });
-  const ready = files.filter((x) => (x.input ? !x.alone || (x.age >= settleMs && !files.some((y) => y !== x && !y.alone && y.keys.some((k) => x.keys.includes(k)))) : x.age >= settleMs));
+  const ready = files.filter((x) => (x.input ? !x.alone || (x.age >= settleMs && !files.some((y) => y !== x && !y.alone && y.keys.some((k) => x.keys.includes(k)))) : x.age >= settleMs)).filter((x) => !x.input || x.age >= calledMs || !proven(x.input.proof) || called(path.join(dir, x.name), x.input));
   const order = [...ready.filter((x) => !x.alone), ...ready.filter((x) => x.alone)].slice(0, max).map((x) => x.name); const bare = (x) => mask(String(x).replace(PROOFS, 'taken out')); // the proof is kept nowhere
   for (const n of order) taking.add(path.join(dir, n));
   for (const n of order) {
@@ -309,7 +311,7 @@ async function takeJiraRequests(dir, ask, { settleMs = 5000, max = 20, mask = (x
     try {
       const { st, text } = got; if (!st.isFile()) throw new Error('Not a file.'); if (st.size > 64_000) throw new Error('The request is over 64 kB.');
       let input; try { input = JSON.parse(text); } catch { throw new Error('It is not valid JSON.'); } const key = String(input?.ticket ?? ''); if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
-      const { ticket, proof, ...rest } = input; out = (await ask(key, rest, { madeAt: new Date(Math.min(st.mtimeMs, st.ctimeMs)).toISOString(), file: n, proven: proven(proof) })) ?? { ok: false, error: 'Not taken' }; // (a file's own date can be set to anything, the time it was put there cannot)
+      const { ticket, proof, ...rest } = input; out = (await ask(key, rest, { madeAt: new Date(Math.min(st.mtimeMs, st.ctimeMs)).toISOString(), file: n, proven: proven(proof), called: called(path.join(dir, n), input) })) ?? { ok: false, error: 'Not taken' }; // (a file's own date can be set to anything, the time it was put there cannot)
     } catch (err) { out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; try { unread(n, out.error); } catch { /* only said */ } }
     answerTo(dir, n, out, bare, more.refused); taking.delete(path.join(dir, n));
   }
@@ -329,8 +331,28 @@ function createProofs({ get, set }) {
     ok(v) { if (typeof v !== 'string' || !v) return false; let k = own; if (!k) { try { k = get(PROOF_KEY); } catch { k = null; } } return !!k && hash(v) === k; },
   };
 }
+// The second half of it: the proof can be read somewhere, so by itself it opens nothing. The request is also held against the
+// coordinator's own conversation as Claude Code records it: a call of its Write tool, a short while ago, to this very file,
+// with this very content (ticket, action, text, move, files, id and time), and not one that was refused. So a proof read
+// elsewhere carries no other request, and the same one works once (its id). What a program or an expert of the coordinator
+// wrote waits for the click. A program with the owner's rights that forges Claude Code's own record is not stopped by this.
+const CALLED_WITHIN = 15 * 60e3; const RECORD_TAIL = 8 * 1024 * 1024;
+function calledBy({ transcript, tail, file, input, now = Date.now() }) {
+  const at = (f) => { let p = path.resolve(f); try { p = path.join(fs.realpathSync(path.dirname(p)), path.basename(p)); } catch { /* as written */ } return process.platform === 'linux' ? p : p.toLowerCase(); };
+  const lines = (transcript && tail(transcript, RECORD_TAIL)?.lines) || []; const want = at(file); const same = JSON.stringify(input); const said = new Set(); const refused = new Set();
+  for (const line of lines) {
+    if (!line.includes('"tool_use"') && !line.includes('"tool_result"')) continue; let j; try { j = JSON.parse(line); } catch { continue; } if (j.isSidechain || !Array.isArray(j.message?.content)) continue;
+    const when = Date.parse(j.timestamp); const fresh = when > now - CALLED_WITHIN && when < now + 60e3;
+    for (const c of j.message.content) {
+      if (j.type === 'user' && c?.type === 'tool_result' && c.is_error) refused.add(c.tool_use_id);
+      if (j.type !== 'assistant' || !fresh || c?.type !== 'tool_use' || c.name !== 'Write' || !path.isAbsolute(String(c.input?.file_path ?? '')) || at(c.input.file_path) !== want) continue;
+      try { if (JSON.stringify(JSON.parse(c.input.content)) === same) said.add(c.id); } catch { /* another text */ }
+    }
+  }
+  return [...said].some((id) => !refused.has(id));
+}
 // How the coordinator asks for them: in its prompt, and in the permissions file for one that already runs.
-const jiraRequestText = (dir) => `A Jira comment or status move the owner asks for: you never write to Jira yourself; ask Test Lab, one JSON file per request in ${dir}, named <TICKET>-<anything>.json. A comment: {"id":"<new and unique, such as a UUID>","at":"<the time now, UTC, from the date command>","ticket":"SHOP-101","action":"comment","text":"<Markdown>","attachments":["<absolute path>"]}. A comment and the move that follows it go in ONE file: the same with "move":{"from":"<the status Jira shows now>","to":"<target status>"}; the ticket moves only once the comment is there, and a move to a Done status is always asked that way. A move alone: {"id":…,"at":…,"ticket":…,"action":"move","from":…,"to":…}. Every request also carries "proof": the value your start prompt gives you (without it, it waits for the owner's click), needs its own new "id", and works once. The comment opens with its verdict line ("✓ Passed: …", "✗ Failed: …", "⊘ Blocked: …") or, on a bug ticket, "Not a bug: …", has no local paths and no secrets. At most 10 files, each inside the project and looked at as a whole by somebody: then <file>.reviewed.json next to it holds {"reviewed":true,"sha256":"<of the file>"}. Test Lab writes <same name>.result.json: "state" is "done", "waiting" (for the owner's click; "note" says why) or later "declined", or "ok" is false with the "error". Read it and tell the owner; do not ask twice for the same thing. Test Lab sends it at once only where the owner's comment and move permissions are on and no check finds anything.`;
+const jiraRequestText = (dir) => `A Jira comment or status move the owner asks for: you never write to Jira yourself; ask Test Lab, one JSON file per request in ${dir}, named <TICKET>-<anything>.json, written by yourself with your Write tool in one go (one written by a command, a script or an expert, or changed afterwards, waits for the owner's click). A comment: {"id":"<new and unique, such as a UUID>","at":"<the time now, UTC, from the date command>","ticket":"SHOP-101","action":"comment","text":"<Markdown>","attachments":["<absolute path>"]}. A comment and the move that follows it go in ONE file: the same with "move":{"from":"<the status Jira shows now>","to":"<target status>"}; the ticket moves only once the comment is there, and a move to a Done status is always asked that way. A move alone: {"id":…,"at":…,"ticket":…,"action":"move","from":…,"to":…}. Every request also carries "proof": the value your start prompt gives you (without it, it waits for the owner's click), needs its own new "id", and works once. The comment opens with its verdict line ("✓ Passed: …", "✗ Failed: …", "⊘ Blocked: …") or, on a bug ticket, "Not a bug: …", has no local paths and no secrets. At most 10 files, each inside the project and looked at as a whole by somebody: then <file>.reviewed.json next to it holds {"reviewed":true,"sha256":"<of the file>"}. Test Lab writes <same name>.result.json: "state" is "done", "waiting" (for the owner's click; "note" says why) or later "declined", or "ok" is false with the "error". Read it and tell the owner; do not ask twice for the same thing. Test Lab sends it at once only where the owner's comment and move permissions are on and no check finds anything.`;
 
 // what no run reads, writes in or names: the folder of requests, and the record of the coordinator's session (its start
 // message has the proof), also as Claude Code keeps it for the job
@@ -545,4 +567,4 @@ function explainStart({ folder = null, workspace = null, error = '' }) {
   return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
 }
 
-module.exports = { autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, heldList, listedHold, takeProposals, takeJiraRequests, writeResult, createProofs, jiraRequestText, proposalAnswer, privateOf, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+module.exports = { autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, heldList, listedHold, takeProposals, takeJiraRequests, writeResult, createProofs, calledBy, jiraRequestText, proposalAnswer, privateOf, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };

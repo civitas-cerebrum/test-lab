@@ -88,6 +88,7 @@ Only when the owner wants it. Write `jira-requests/SHOP-101-1.json`; the name be
 ```
 
 - Every request also carries `proof`, the value from your start message. Put it in this file and nowhere else. Without it, the request waits for the owner's click.
+- Write the file yourself with the Write tool, in one go. Test Lab compares it with your own conversation: one written by a command, a script or an expert, or changed afterwards, waits for the owner's click.
 - `id` is new each time; `at` is the time now, in UTC.
 - Leave `move` out for a comment alone. For a move alone, write `move` as the `action`, with `from` and `to` at the top, and no `text`. A move to a Done status always goes with its comment.
 - The comment opens with its verdict line, or `Not a bug: …`. No local paths, no secrets.
