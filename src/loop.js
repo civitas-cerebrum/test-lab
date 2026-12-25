@@ -147,7 +147,10 @@ function pendingQuestion(events) {
   return null;
 }
 
-// Up, working, waiting for a person, quiet for too long, or not there at all.
+// What a session waits for, when it does not say so itself.
+const WAITS = { 'permission prompt': 'It asks permission for an action: see its terminal below.', 'input needed': 'It asked a question: see its terminal below.' };
+
+// Up, working, waiting for a person, or not there at all.
 // mode: what the person chose for the coordinator, 'ready' (waits in the console, picks up no ticket) or 'watching'.
 // seeWatcher: whether Test Lab can see a running watcher at all (it knows the QA pipeline's script name).
 function health({ model, coordinator, events = [], running = null, now = Date.now(), home = os.homedir(), mode = 'watching', seeWatcher = true }) {
@@ -158,21 +161,29 @@ function health({ model, coordinator, events = [], running = null, now = Date.no
   const timeline = tailLines(path.join(home, '.claude', 'jobs', coordinator.job, 'timeline.jsonl'), 20_000);
   let last = null;
   for (const l of (timeline?.lines ?? []).reverse()) { try { last = JSON.parse(l); break; } catch { /* a cut line */ } }
-  const state = live?.state ?? last?.state ?? coordinator.state;
-  const detail = last?.detail || coordinator.detail || '';
-  const at = last?.at ?? coordinator.updatedAt ?? null;
+  // The list of live sessions is asked only now and then; the job file changes at once. A session that is active and
+  // needs nothing has its answer already, whatever the older list still says.
+  const answered = coordinator.tempo === 'active' && !coordinator.needs;
+  const listed = live?.state ?? last?.state ?? coordinator.state;
+  const state = answered && listed === 'blocked' ? 'working' : listed;
+  // a timeline line without text is a turn's start: its detail is the message that started it, not the session's words
+  const words = last?.text === '' && last.detail ? last.detail : null; const own = (d) => (d && d !== words ? d : '');
+  const detail = own(last?.detail) || own(coordinator.detail) || '';
+  // the newest sign of life: Claude Code writes the timeline only now and then, the conversation at every step
+  const at = [last?.at, coordinator.updatedAt, events.at(-1)?.at].filter((x) => Number.isFinite(Date.parse(x))).sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null;
   const quietMin = at ? Math.round((now - Date.parse(at)) / 60e3) : null;
   const ask = pendingQuestion(events);
   if (/^(stopped|failed|exited|dead)$/.test(state ?? '')) return { status: 'down', label: state, reason: `The coordinator session is ${state}.`, detail, at };
   if (ask) return { status: 'needs-you', label: 'needs your answer', reason: 'The coordinator asked a question and is waiting for the answer.', questions: ask.questions, detail, at: ask.at ?? at };
-  if (state === 'blocked' || coordinator.needs) return { status: 'needs-you', label: 'needs your answer', reason: clip(coordinator.needs || (last?.state === 'blocked' && detail) || live?.waitingFor || 'The session says it is blocked.', 600), text: last?.state === 'blocked' ? clip(last?.text, 1500) : '', detail, at };
+  if (state === 'blocked' || coordinator.needs) return { status: 'needs-you', label: 'needs your answer', reason: clip(coordinator.needs || (last?.state === 'blocked' && detail) || WAITS[live?.waitingFor] || 'It waits for you: what it asks is in its terminal below.', 600), text: last?.state === 'blocked' ? clip(last?.text, 1500) : '', detail, at };
   const pollMin = model.loop?.lastPoll ? Math.round((now - Date.parse(model.loop.lastPoll)) / 60e3) : null;
   // ready: up and waiting for the person; no watcher is expected, so its absence is not a warning
   if (!coordinator.watching && mode !== 'watching') return { status: 'ready', mode: 'ready', label: state === 'working' ? 'ready · working' : 'ready', reason: 'The coordinator is up and waiting for you in its panel. It picks up no Jira ticket by itself: auto pick-up, in the header of a project, has its tickets tested.', detail, at };
   if (!coordinator.watching && seeWatcher) return { status: 'stale', mode: 'watching', label: 'watcher not running', reason: 'The session is up, but it is not running the ticket watcher, so no new work will arrive.', detail, at };
   if (pollMin != null && pollMin > 45) return { status: 'stale', mode: 'watching', label: 'not polling', reason: `Jira was last polled ${pollMin} minutes ago.`, detail, at };
-  if (state === 'working' && quietMin != null && quietMin > 90) return { status: 'stale', mode: 'watching', label: 'quiet', reason: `Nothing has moved for ${quietMin} minutes.`, detail, at };
-  return { status: state === 'working' ? 'working' : 'idle', mode: 'watching', label: state === 'working' ? 'working' : 'watching', reason: detail || 'The coordinator watches Jira for tickets to test.', detail, at };
+  // a long step (a test suite, its experts at work) writes nothing for a while: said in the reason, no warning
+  if (state === 'working' && quietMin != null && quietMin > 90) return { status: 'working', mode: 'watching', label: 'working', reason: `It is working. Its last new line was ${quietMin} minutes ago.`, detail, at };
+  return { status: state === 'working' ? 'working' : 'idle', mode: 'watching', label: state === 'working' ? 'working' : 'watching', reason: detail || (state === 'working' ? 'It is working.' : 'The coordinator watches Jira for tickets to test.'), detail, at };
 }
 
 function run(bin, args, { cwd, timeoutMs = 30000 } = {}) {

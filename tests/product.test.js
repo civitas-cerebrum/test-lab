@@ -1294,6 +1294,22 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert.equal(h({ mode: 'watching' }).label, 'watcher not running', 'watching mode without a watcher is still a warning');
     assert.equal(h({ mode: 'watching', seeWatcher: false }).label, 'watching', 'a watcher Test Lab cannot see is not reported missing');
     assert.equal(h({ mode: 'ready', coordinator: { ...c, watching: true } }).mode, 'watching', 'a coordinator that runs the watcher is watching, whatever was chosen');
+    // after an answer the list of live sessions can still say "blocked"; the person's own message is never the question
+    const tl = path.join(home, '.claude', 'jobs', 'aaaa1111'); fs.mkdirSync(tl, { recursive: true });
+    const line = (o) => fs.writeFileSync(path.join(tl, 'timeline.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), state: 'blocked', ...o })}\n`);
+    const old = (waitingFor = null) => new Map([['aaaa1111', { id: 'aaaa1111', state: 'blocked', waitingFor }]]); const q = (o, w) => h({ mode: 'ready', running: old(w), coordinator: { ...c, state: 'blocked', ...o } });
+    line({ detail: 'one by one please', text: '' });
+    assert.equal(q({ tempo: 'active' }).status, 'ready', 'an answered question still counts as waiting while the session works on'); assert.equal(q({ tempo: 'active' }).label, 'ready · working');
+    assert.equal(q({ tempo: 'active', needs: 'answer: Which one?' }).status, 'needs-you', 'a question of an active session is lost');
+    assert.deepEqual([q({ tempo: 'blocked', needs: 'answer: Which one?' }).status, q({ tempo: 'blocked', needs: 'answer: Which one?' }).reason], ['needs-you', 'answer: Which one?']);
+    for (const w of [null, 'input needed', 'permission prompt', 'something new']) { const r = q({ tempo: 'blocked' }, w); assert.equal(r.status, 'needs-you'); assert(!/one by one/.test(r.reason) && /terminal below/.test(r.reason), `the person's own message is shown as the question: ${r.reason}`); }
+    line({ detail: 'awaiting your yes to file it', text: 'May I file it?' }); assert.equal(q({}).reason, 'awaiting your yes to file it', 'the session\'s own line is lost');
+    // an old timeline line is no silence while the conversation goes on, and a long step is no warning
+    const ago = (m) => new Date(Date.now() - m * 60e3).toISOString(); const busy = (o) => h({ mode: 'watching', running: new Map([['aaaa1111', { state: 'working' }]]), coordinator: { ...c, watching: true, state: 'working', tempo: 'active', updatedAt: ago(1100) }, ...o });
+    line({ at: ago(1100), detail: 'one by one please', text: '' });
+    { const r = busy({ events: [{ kind: 'say', at: ago(1), text: 'x' }] }); assert.deepEqual([r.status, r.label], ['working', 'working']); assert.deepEqual([r.reason, r.detail], ['It is working.', ''], 'the person\'s message is shown as the session\'s words'); }
+    { const r = busy({ events: [{ kind: 'say', at: ago(120), text: 'x' }] }); assert.equal(r.status, 'working', 'a long step is shown as a warning'); assert(/last new line was 120 minutes ago/.test(r.reason), r.reason); }
+    fs.rmSync(tl, { recursive: true });
     assert.equal(loop.printedJob('Started 1a2b3c4d in the background. claude attach 1a2b3c4d'), '1a2b3c4d'); assert.equal(loop.printedJob('session 00000000-0000-4000-8000-000000000001'), null);
     const prefsFile = path.join(home, 'coordinator-settings.json'); const pr = coord.createPrefs(prefsFile);
     assert.deepEqual([pr.read().keepRunning, pr.read().stoppedByUser], [true, false], 'on by default'); assert(!('watcher' in pr.read()), 'no ticket-watcher choice any more');

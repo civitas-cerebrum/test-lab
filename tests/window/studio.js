@@ -800,19 +800,19 @@ module.exports = (win, app, getProduct = () => null) => {
           // 2 (live: the search box showed only its 1px border) "/" focuses it with the 2px accent ring, not clipped
           await js(`document.activeElement?.blur()`);
           for (const type of ['keyDown', 'char', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: '/' }); await wait(150);
-          const ring = JSON.parse(await js(`JSON.stringify((() => { const i = document.querySelector('#s-find'); const q = i; const cs = getComputedStyle(i); const acc = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+          const ring = JSON.parse(await js(`JSON.stringify((() => { const i = document.querySelector('#s-find'); const q = i.closest('.qbox'); const cs = getComputedStyle(q); const own = getComputedStyle(i).outlineStyle; const acc = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
             const tmp = document.createElement('i'); tmp.style.color = acc; document.body.append(tmp); const accRgb = getComputedStyle(tmp).color; tmp.remove();
             const w = parseFloat(cs.outlineWidth); const off = parseFloat(cs.outlineOffset) || 0; const r = q.getBoundingClientRect(); const out = Math.max(0, w + off);
             const ring = { l: r.left - out, r: r.right + out, t: r.top - out, b: r.bottom + out };
             const clips = []; for (let a = q.parentElement; a && a !== document.body; a = a.parentElement) { const s = getComputedStyle(a); if (s.overflow !== 'visible' || s.overflowX !== 'visible') { const ar = a.getBoundingClientRect(); if (ring.l < ar.left || ring.r > ar.right || ring.t < ar.top || ring.b > ar.bottom) clips.push(a.className || a.id || a.tagName); } }
-            return { focused: document.activeElement === i, style: cs.outlineStyle, width: w, color: cs.outlineColor === accRgb, clips }; })())`));
+            return { focused: document.activeElement === i, style: cs.outlineStyle, width: w, color: cs.outlineColor === accRgb, own, clips }; })())`));
           log('2 "/" → search ring:', JSON.stringify(ring));
-          if (!ring.focused || ring.style !== 'solid' || ring.width < 2 || !ring.color || ring.clips.length) throw new Error(`the search box has no full 2px accent ring: ${JSON.stringify(ring)}`);
+          if (!ring.focused || ring.style !== 'solid' || ring.width < 2 || !ring.color || ring.own !== 'none' || ring.clips.length) throw new Error(`the search box has no full 2px accent ring: ${JSON.stringify(ring)}`);
           { const at = JSON.parse(await js(`(() => { document.activeElement?.blur(); const r = document.querySelector('#s-find').getBoundingClientRect(); return JSON.stringify({ x: Math.round(r.left + 20), y: Math.round(r.top + r.height / 2) }); })()`));
             win.webContents.sendInputEvent({ type: 'mouseDown', x: at.x, y: at.y, button: 'left', clickCount: 1 }); win.webContents.sendInputEvent({ type: 'mouseUp', x: at.x, y: at.y, button: 'left', clickCount: 1 }); await wait(150);
-            const m = JSON.parse(await js(`(() => { const i = document.querySelector('#s-find'); const cs = getComputedStyle(i); return JSON.stringify({ focused: document.activeElement === i, style: cs.outlineStyle, width: parseFloat(cs.outlineWidth) }); })()`));
+            const m = JSON.parse(await js(`(() => { const i = document.querySelector('#s-find'); const cs = getComputedStyle(i.closest('.qbox')); return JSON.stringify({ focused: document.activeElement === i, style: cs.outlineStyle, width: parseFloat(cs.outlineWidth), own: getComputedStyle(i).outlineStyle }); })()`));
             log('2 a click → search ring:', JSON.stringify(m));
-            if (!m.focused || m.style !== 'solid' || m.width < 2) throw new Error(`a click into the search box shows no 2px ring: ${JSON.stringify(m)}`); }
+            if (!m.focused || m.style !== 'solid' || m.width < 2 || m.own !== 'none') throw new Error(`a click into the search box shows no 2px ring: ${JSON.stringify(m)}`); }
           await js(`document.activeElement?.blur()`);
           await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false });
           log('4d Tab order:', stops.map((x) => `${x.id}${x.seen ? '' : '(hidden!)'}${x.ring ? '' : '(no ring)'}`).join(' → '));
