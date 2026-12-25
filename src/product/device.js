@@ -61,6 +61,9 @@ const FLUTTER_HERE = /\bflutter\b.*\s(?:-d|--device-id)[\s=]+["']?(?:chrome|edge
 const PHONE_SET = /\bplatformName["'`]?\s*[:=][^,;}\n]*["'`](?:android|ios)["'`]|\bautomationName["'`]?\s*[:=](?!\s*["'`](?:mac2?|windows|chromium|gecko|safari|novawindows)["'`])|["'`]appium:(?!automationName)|\budid["'`]?\s*:|\bservices["'`]?\s*[:=][\s\S]{0,400}?["'`]appium["'`]|@wdio\/appium-service/i;
 const DESKTOP_SET = /\bplatformName["'`]?\s*[:=]\s*["'`](?:mac|windows|linux)|\bautomationName["'`]?\s*[:=]\s*["'`](?:mac2?|windows|chromium|gecko|safari|novawindows)["'`]/i;
 const phoneSet = (t) => PHONE_SET.test(t) && !(DESKTOP_SET.test(t) && !/["'`](?:android|ios|uiautomator2|xcuitest|espresso)["'`]/i.test(t));
+// phones rented at a service: none of this computer's, so none to share. An Appium service of its own beside it is one here.
+const CLOUD = /browserstack|\bbstack:|saucelabs|\bsauce(?::options|_username)|["'`]sauce["'`]|lambdatest|\blt(?::options|_username)|testingbot|perfectomobile|kobiton|headspin|\bdevicefarm\b/i;
+const cloudSet = (t) => CLOUD.test(t) && !/\bservices["'`]?\s*[:=][\s\S]{0,400}?["'`]appium["'`]|@wdio\/appium-service/i.test(t);
 const bare = (t) => t.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (_, s) => s ?? ' '); // without comments; "//" in an address stays
 // tests of a website: they name a browser and nothing of a phone
 const WEB_ONLY = (t) => /\bbrowserName\b/.test(t) && !phoneSet(t) && !/\bplatformName["'`]?\s*:\s*[^\s"'`]/.test(t);
@@ -68,11 +71,11 @@ const WEB_ONLY = (t) => /\bbrowserName\b/.test(t) && !phoneSet(t) && !/\bplatfor
 function ownCaps(t) { const m = /\bcapabilities["'`]?\s*[:=]\s*(?=\[)/.exec(t); if (!m) return null; let d = 0; for (let i = m.index + m[0].length, from = i; i < t.length; i += 1) { if (/[[{]/.test(t[i])) d += 1; else if (/[\]}]/.test(t[i]) && !(d -= 1)) { const c = t.slice(from, i + 1); return /\.\.\.|[[,]\s*[A-Za-z_$][\w.$]*(?:\([^)]*\))?\s*(?=[,\]])/.test(c) ? null : c; } } return null; }
 const PULLS = /(?:from|import|require\(|import\()\s*["'](\.[^"']+)["']/g;
 const beside = (from, rel) => { const base = path.resolve(path.dirname(from), rel); return [base, ...['.ts', '.js', '.mjs', '.cjs', '.json', '/index.ts', '/index.js'].map((e) => base + e), base.replace(/\.js$/, '.ts')].find((x) => { try { return fs.statSync(x).isFile(); } catch { return false; } }) ?? null; };
-// 'phone', 'web' or null (not known) of a settings file, with the files beside it that it pulls in, a few levels deep.
+// 'phone', 'web' (no phone of this computer) or null (not known) of a settings file, with the files beside it that it pulls in, a few levels deep.
 // Capabilities it writes out itself for a browser are what runs, whatever a shared file has for others.
 function settingsOf(file) {
   const seen = new Set(); const read = (f, depth) => { if (!f || seen.has(f) || seen.size >= 20) return ''; seen.add(f); const t = text(f, 1_000_000); if (t == null) return ''; const code = bare(t); return [code, ...(depth < 5 ? [...code.matchAll(PULLS)].map((m) => read(beside(f, m[1]), depth + 1)) : [])].join('\n'); };
-  const t = text(file, 1_000_000); if (t == null) return null; const own = bare(t); if (phoneSet(own)) return 'phone'; const caps = ownCaps(own); if (caps && WEB_ONLY(caps)) return 'web'; const all = read(file, 0); return phoneSet(all) ? 'phone' : WEB_ONLY(all) ? 'web' : null;
+  const t = text(file, 1_000_000); if (t == null) return null; const own = bare(t); const all = read(file, 0); if (cloudSet(own) || (cloudSet(all) && !/\budid\b/.test(own))) return 'web'; if (phoneSet(own)) return 'phone'; const caps = ownCaps(own); if (caps && WEB_ONLY(caps)) return 'web'; return phoneSet(all) ? 'phone' : WEB_ONLY(all) ? 'web' : null;
 }
 const IN_FILE = /\badb\b|\bE2E_PLATFORM\b|\bwdio\s+session\b|playwright\.platform|\bwebdriverio\b|\bdevicectl\b|\bidevice\w+|\bfastboot\b/;
 const APPIUM = /:4723\/(?!status\b)/; // a session on an Appium server, which uses its own adb
@@ -136,7 +139,7 @@ function targetUses(body, goals) {
 // a script and what it pulls in from beside it, comments left out: null, or { sure }
 function usesInFile(file, seen = new Set(), dirs = []) {
   if (seen.size > 40 || seen.has(file)) return null; seen.add(file); const body = text(file); if (body == null) return null; let use = null;
-  const code = body.split('\n').filter((l) => !/^\s*(#|\/\/|\*|\/\*)/.test(l)).join('\n'); if (IN_FILE.test(code) && !(WEB_ONLY(code) && !/\badb\b/.test(code))) { use = { sure: sureText(code) }; if (use.sure) return use; }
+  const code = body.split('\n').filter((l) => !/^\s*(#|\/\/|\*|\/\*)/.test(l)).join('\n'); if (IN_FILE.test(code) && !((WEB_ONLY(code) || cloudSet(code)) && !/\badb\b/.test(code))) { use = { sure: sureText(code) }; if (use.sure) return use; }
   for (const l of code.split(/\n|;|&&|\|\|/)) if (/\bwdio\s+run\b/.test(l) && wdioSettings(l, {}, ...dirs, path.dirname(file)) === 'phone') return { sure: true };
   for (const m of code.matchAll(/(?:from|import|require\(|import\()\s*["'](\.[^"']+)["']|(?:^|\n)\s*(?:source|\.|bash|sh)\s+["']?([^\s"';]+)/g)) { const base = path.resolve(path.dirname(file), m[1] ?? m[2]); const f = [base, ...['.ts', '.js', '.mjs', '.cjs', '/index.ts', '/index.js'].map((e) => base + e), base.replace(/\.js$/, '.ts')].find((x) => { try { return fs.statSync(x).isFile(); } catch { return false; } }); const u = f && usesInFile(f, seen, dirs); if (u) { use = u; if (u.sure) return u; } }
   return use;
