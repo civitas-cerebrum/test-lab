@@ -147,6 +147,11 @@ const checks = {
     for (const [x, held_] of [[{ notTested: GAP }, false], [{ notTested: ['iOS'] }, true], [{ notTested: [{ what: 'iOS' }] }, true]]) { const { X, s, n } = await start(); await s.pass(x); const t = await ended(X); assert.equal(asked(X).length, 0); assert.equal(jira.writes.length === n, held_, JSON.stringify(x)); if (held_) { assert.match(held(X), /iOS/); assert.match(t.draft.text, /Not tested[\s\S]*iOS/); } await X.close(); }
     { const { X, s, n } = await start(false); await s.pass(); await ended(X); assert.equal(asked(X).length, 0, 'auto pick-up off: as before'); assert(jira.writes.length > n); await X.close(); }
   },
+  async A29() { // ▶ on another ticket while one runs: it is next, with auto pick-up off, and one that stopped part-way goes on in its own session
+    const X = lab({ only: ['SHOP-102', 'SHOP-104'] }); jira.issues['SHOP-104'].fields.summary = 'Cart badge shows wrong count'; await X.w.pipe.poll(X.pid); const P = X.w.pipe; assert((await P.run(X.pid, 'SHOP-102')).ok); const first = await X.run('SHOP-102'); await P.stop(X.pid, 'SHOP-102'); await until(() => X.t('SHOP-102').state === 'stopped');
+    assert((await P.run(X.pid, 'SHOP-104')).ok); const s = await X.run('SHOP-104'); assert.equal(P.runAfter(X.pid, 'SHOP-104').already, true); const r = P.runAfter(X.pid, 'SHOP-102'); assert(r.ok && r.queued, JSON.stringify(r)); let t = X.t('SHOP-102'); assert.equal(t.state, 'queued'); assert(t.asked && t.deferred.resume); assert.equal(t.place, 1); assert(!X.t('SHOP-104').place, 'one that runs has no place'); await wait(300); assert.equal(X.starts('SHOP-102'), 1, 'one at a time');
+    assert(P.dequeue(X.pid, 'SHOP-102').ok); t = X.t('SHOP-102'); assert.equal(t.state, 'stopped', 'taken back: as it was'); assert(!t.deferred && !t.asked && t.resumable, JSON.stringify(t)); assert(P.runAfter(X.pid, 'SHOP-102').ok); await s.pass(); const b = await X.run('SHOP-102', 2); assert.equal(b.sessionId, first.sessionId, 'its own session'); assert.equal(b.by, 'person'); assert(!X.t('SHOP-102').place); assert.equal(P.status(X.pid).on, false); await b.pass(); await until(() => X.t('SHOP-102').state === 'awaiting-approval'); await X.close();
+  },
 };
 (async () => {
   jira = await require('./jira-stub.js')(); const only = process.argv.slice(2); let bad = 0;

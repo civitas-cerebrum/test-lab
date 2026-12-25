@@ -347,6 +347,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-find', P((pid, kind, text) => search.find(pid, kind === 'sprint' ? 'sprint' : 'search', String(text ?? ''))));
   ipcMain.handle('studio-dequeue', P((pid, key) => pipeline.dequeue(pid, String(key))));
   ipcMain.handle('studio-enqueue', P((pid, key) => (/^[A-Z][A-Z0-9]+-\d+$/.test(String(key)) ? pipeline.enqueue(pid, String(key)) : { ok: false, error: 'That is not a ticket key' })));
+  // ▶ while another ticket runs: this one is next, by the person's word
+  ipcMain.handle('studio-run-after', P((pid, key) => pipeline.runAfter(pid, String(key))));
   ipcMain.handle('studio-resume', P((pid, key) => { if (!canRun()) return { ok: false, error: whyNot() }; return pipeline.resume(pid, String(key)); }));
   ipcMain.handle('studio-requeue', P((pid, key) => pipeline.requeue(pid, String(key))));
   // The Sessions view. The window names a session by Test Lab's own key for it ("run:<project>:<run>"), never by a

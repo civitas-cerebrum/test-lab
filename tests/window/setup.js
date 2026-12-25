@@ -43,7 +43,7 @@ module.exports = (win, app) => {
       if (JSON.stringify(pick.on) !== '["Ready for QA"]' || !pick.adv || pick.advOpen || !/Choose the project folder/.test(noFolder ?? '')) throw new Error(`the pick step does not propose the status, hide the rest under advanced, or require the folder: ${JSON.stringify({ pick, noFolder })}`);
       // the setup asks, in plain sight, what Test Lab may do on its own: all off; Review then says what goes without asking
       const asked = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#s-perms .perm button')].map((b) => [b.dataset.perm, b.getAttribute('aria-pressed'), b.checkVisibility() && !b.closest('details')]))`)); log('s3c the setup asks for permissions:', JSON.stringify(asked));
-      if (JSON.stringify(asked) !== JSON.stringify(['defects', 'comment', 'move', 'pr'].map((a) => [a, 'false', true]))) throw new Error(`the setup does not ask for each permission, off: ${JSON.stringify(asked)}`);
+      if (JSON.stringify(asked) !== JSON.stringify(['defects', 'comment', 'move', 'pr', 'routine'].map((a) => [a, 'false', true]))) throw new Error(`the setup does not ask for each permission, off: ${JSON.stringify(asked)}`);
       await click('[data-perm=defects]'); await wait(100); await click('[data-perm=comment]'); await wait(150);
       const kept = await js(`document.activeElement?.dataset?.perm`); if (kept !== 'comment') throw new Error(`the switch loses the focus when it is pressed: ${kept}`);
       await click('[data-s=next]'); await wait(300);
@@ -57,7 +57,7 @@ module.exports = (win, app) => {
       if (!/Review/.test(review.at) || !/To Claude/.test(review.leaves) || !/To Jira/.test(review.leaves) || !/Stays here/.test(review.leaves) || !/Test Lab will create bug tickets and post comments on tickets without your approval/.test(review.warn) || !/step 2/.test(review.warn) || !/without asking what you allowed: create bug tickets and post comments on tickets/.test(review.leaves)) throw new Error(`the review does not say what leaves, or does not warn about what goes without asking: ${JSON.stringify(review)}`);
       await click('[data-s=back]'); await wait(200); await click('[data-perm=comment]'); await click('[data-perm=defects]'); await click('[data-s=next]'); await wait(300);
       const said = await js(`[...document.querySelectorAll('[data-perms]')].map((l) => l.innerText).join(' | ')`); log('s4a review, all off:', said);
-      if (!/Without asking you: nothing\./.test(said) || !/Only after you approve: create bug tickets, post comments on tickets, move tickets and comment on pull requests\./.test(said)) throw new Error(`the review does not say what will and will not happen without asking: ${said}`);
+      if (!/Without asking you: nothing\./.test(said) || !/Only after you approve: create bug tickets, post comments on tickets, move tickets and comment on pull requests\./.test(said) || !/routine questions: wait for you/.test(said)) throw new Error(`the review does not say what will and will not happen without asking: ${said}`);
       const calm = await js(`document.querySelectorAll('.s-warn').length`);
       // Review checks Claude is ready before finishing: a run engine that is not signed in / not found blocks Create
       { await js(`(() => { window.__d = { demo: studio.data.demo, canRun: studio.data.canRun, engine: studio.data.engine }; Object.assign(studio.data, { demo: false, canRun: false, engine: { mode: 'claude-code', claude: { found: false } } }); renderStudio(); })()`);

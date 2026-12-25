@@ -61,6 +61,12 @@
     const raw = t.raw.replace(/\n+$/, '').split('\n').slice(2); const head = t.header.map((c) => words(c.tokens));
     return [head, ...t.rows.map((r, i) => cellsOf(r, raw[i] ?? '', head.length))];
   }
+  // A sentence on the line right under a table is no row of it, though Markdown takes it for one: it follows the table. (In
+  // a table of one column a line without a bar may well be a row.)
+  function endOf(t, rows, where) {
+    const raw = t.raw.replace(/\n+$/, '').split('\n'); let n = raw.length; if (t.header.length > 1) while (n > 2 && !/(?<!\\)\|/.test(raw[n - 1])) n -= 1;
+    return n === raw.length ? [rows, []] : [rows.slice(0, n - 1), blocks(new Reader().lex(raw.slice(n).join('\n')), where)];
+  }
   const cell = (type) => (content) => ({ type, attrs: {}, content: [para(content)] });
   // where: 'item' or 'quote', which take fewer kinds of blocks in Jira than the page does
   function blocks(tokens, where = null) {
@@ -75,7 +81,7 @@
           const c = blocks(i.tokens, 'item'); if (i.task) { const box = `${i.checked ? '☑' : '☐'} `; if (c[0]?.type === 'paragraph') c[0] = para(tidy([{ type: 'text', text: box }, ...c[0].content])); else c.unshift(para([{ type: 'text', text: box }])); }
           return { type: 'listItem', content: ['paragraph', 'codeBlock'].includes(c[0]?.type) ? c : [para([]), ...c] };
         }) }];
-        case 'table': { const rows = rowsOf(t); if (where) return rows.map((r) => para(tidy(r.flatMap((c, i) => [...(i ? [{ type: 'text', text: ' | ' }] : []), ...c])))); return [{ type: 'table', attrs: { isNumberColumnEnabled: false, layout: 'default' }, content: rows.map((r, i) => ({ type: 'tableRow', content: r.map(cell(i ? 'tableCell' : 'tableHeader')) })) }]; }
+        case 'table': { const [rows, after] = endOf(t, rowsOf(t), where); if (where) return [...rows.map((r) => para(tidy(r.flatMap((c, i) => [...(i ? [{ type: 'text', text: ' | ' }] : []), ...c])))), ...after]; return [{ type: 'table', attrs: { isNumberColumnEnabled: false, layout: 'default' }, content: rows.map((r, i) => ({ type: 'tableRow', content: r.map(cell(i ? 'tableCell' : 'tableHeader')) })) }, ...after]; }
         case 'paragraph': case 'text': { const c = t.tokens ? words(t.tokens) : tidy(lines(plain(t.text), [])); return c.length ? [para(c)] : []; }
         default: { const c = tidy(lines(String(t.raw ?? '').trim(), [])); return c.length ? [para(c)] : []; } // (HTML, a link's definition: shown as written)
       }

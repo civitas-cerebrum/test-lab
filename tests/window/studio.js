@@ -209,7 +209,7 @@ module.exports = (win, app, getProduct = () => null) => {
         if (pg.names.overview !== 'Overview, needs your answer' || pg.pins !== 1 || pg.pinKind !== 'question' || !/The run needs you/.test(pg.pin) || !/Approve Bash: /.test(pg.pin) || !/Open its session/.test(pg.pin) || !pg.runrow) throw new Error(`Overview does not hold the question as its one card: ${JSON.stringify(pg)}`);
         const row = await js(`document.querySelector('#studio .s-ticket[data-key="SHOP-101"]').innerText.replace(/\\s+/g, ' ')`);
         log('4 list row:', row);
-        if (!/needs you/.test(row) || /Approve Bash|Open its session/i.test(row)) throw new Error(`the list row repeats the question: ${row}`);
+        if (!/Approve Bash: npm run seed/.test(row) || /needs you|Open its session/i.test(row) || await js(`document.querySelectorAll('#studio .s-ticket[data-key="SHOP-101"] .why').length`) !== 1) throw new Error(`the list row does not say, once, what the run asks: ${row}`); // its reason on the row instead of a badge that repeats the group
         // keyboard: arrows, End, Home on the tablist; 1–6 anywhere on the page
         await js(`document.querySelector('#studio [role=tab][data-tab=overview]').focus()`);
         await key('ArrowRight'); await key('ArrowRight'); const a = await page();
@@ -833,7 +833,7 @@ module.exports = (win, app, getProduct = () => null) => {
           if (wrong.length || !marks.some(([st]) => st === 'needs-you') || !marks.some(([st]) => st === 'awaiting-approval')) throw new Error(`the list marks a ticket that does not need you with ⚠, or the reverse: ${JSON.stringify(wrong)}`);
           log('4b a stopped ticket, one vocabulary: group', groupOf, '| head:', voc.head.slice(0, 60));
           if (!/^DIDN'T FINISH/i.test(groupOf ?? '') || voc.group.some((g) => /^STOPPED/i.test(g)) || /\bstopped\b/i.test(voc.head.split('·')[0])) throw new Error(`a stopped ticket is not under "Didn't finish" everywhere: ${JSON.stringify({ groupOf, ...voc })}`); }
-        { const pg = await page(); log('4 stopped card:', pg.pinKind, '|', pg.pin?.slice(0, 80), '|', pg.names.overview); if (pg.pins !== 1 || pg.pinKind !== 'recovery' || !/^Didn't finish/.test(pg.pin) || pg.names.overview !== "Overview, didn't finish") throw new Error(`a stopped ticket's Overview does not show the recovery card: ${JSON.stringify(pg)}`); }
+        { const pg = await page(); log('4 stopped card:', pg.pinKind, '|', pg.pin?.slice(0, 80), '|', pg.names.overview); if (pg.pins !== 1 || pg.pinKind !== 'recovery' || !/^Stopped by you its session is kept/.test(pg.pin) || (pg.pin.match(/stopped by you/gi) ?? []).length !== 1 || pg.names.overview !== "Overview, didn't finish") throw new Error(`a stopped ticket's Overview does not show the recovery card: ${JSON.stringify(pg)}`); }
         // 8 the recovery card: Continue (primary) and Start over, on the card only (the Will-test row
         // has none); it names the step it reached; Start over asks first and "Keep it" starts nothing
         {

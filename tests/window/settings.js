@@ -56,7 +56,7 @@ module.exports = (win, app) => {
       await until(`(sheet.projects.find((p) => p.id === studio.pid)?.workflow.onPass ?? '') === 'Tested'`); void back;
       // 6 Permissions: four switches, all off, each with its line (tests/window/permissions.js covers what they do)
       const perms = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#sheet [data-group=permissions] .perm')].map((r) => [r.dataset.permRow, r.querySelector('button').getAttribute('aria-pressed'), r.querySelector('.dim').innerText.length > 20]))`)); log('6 permissions:', JSON.stringify(perms));
-      check(JSON.stringify(perms) === JSON.stringify([['defects', 'false', true], ['comment', 'false', true], ['move', 'false', true], ['pr', 'false', true]]), `the permissions of a project nobody changed: ${JSON.stringify(perms)}`);
+      check(JSON.stringify(perms) === JSON.stringify([['defects', 'false', true], ['comment', 'false', true], ['move', 'false', true], ['pr', 'false', true], ['routine', 'false', true]]), `the permissions of a project nobody changed: ${JSON.stringify(perms)}`);
       // 7 App: the version, and Achilles auto-update switched off and on again; Privacy: what leaves, run setup again
       const flip = async () => { const was = await js(`document.querySelector('#sheet [data-group=app] [aria-pressed]').getAttribute('aria-pressed')`); await js(`document.querySelector('#sheet [data-group=app] [aria-pressed]').click()`); await until(`document.querySelector('#sheet [data-group=app] [aria-pressed]')?.getAttribute('aria-pressed') !== ${JSON.stringify(was)}`); return js(`document.querySelector('#sheet [data-group=app] [aria-pressed]').getAttribute('aria-pressed')`); };
       const first = await flip(); const second = await flip();

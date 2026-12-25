@@ -148,22 +148,40 @@ const INVISIBLE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g;
 // The project's own values and the ways they may be written. A value that is one plain word counts only on its own, or a
 // longer word that has it inside would; any other one is found in capitals, inside a longer run, URL-encoded and in base64.
 const alnum = (c) => c !== undefined && /[A-Za-z0-9]/.test(c);
-const forms = new WeakMap();
+// The value with line breaks or spaces inside it, as it stands in the text; null when it is only words and numbers that
+// follow one another ("iPhone 15 Pro"), which is ordinary text.
+const PLAIN_PART = /^(?:[a-z]?[A-Z]?[a-z]*|[A-Z]+|\d+)$/;
+function apart(raw, tight) {
+  const re = new RegExp([...tight].map((c) => c.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')).join('[\\s\\\\]*'), 'gi');
+  for (const m of raw.matchAll(re)) { const p = m[0].split(GAPS); if (p.length < 2) continue; if (!p.every((x) => PLAIN_PART.test(x)) || m[0].replace(GAPS, '').length / p.length < 2) return m[0]; }
+  return null;
+}
+// what a page's own spelling of a sign stands for (&#95;, &amp;)
+const PAGE = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+const unpage = (t) => t.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|(amp|lt|gt|quot|apos|nbsp));/gi, (x, d, h, n) => { if (n) return PAGE[n.toLowerCase()]; const c = d ? Number(d) : parseInt(h, 16); return c > 0 && c <= 0x10ffff ? String.fromCodePoint(c) : x; });
+const forms = new WeakMap(); const GAPS = /[\s\\]+/g;
 function formsOf(k) {
   let f = forms.get(k); if (f) return f; const value = k.value.normalize('NFC'); const low = value.toLowerCase(); const strong = k.value.length >= 8 && !/^[A-Za-z]+(?:[ -][A-Za-z]+)*$/.test(k.value) && !/^[\d\W]+$/.test(k.value);
   const json = JSON.stringify(value).slice(1, -1); const parts = [];
   for (const w of new Set([k.value, value, value.normalize('NFD')])) for (const o of [0, 1, 2]) { const b = Buffer.concat([Buffer.alloc(o), Buffer.from(w)]); const c = b.toString('base64').slice([0, 2, 3][o], Math.floor((b.length * 8) / 6)); if (c.length >= 10) { parts.push(c); const u = c.replace(/\+/g, '-').replace(/\//g, '_'); if (u !== c) parts.push(u); } }
-  f = { low, strong, json: json === value ? null : json.toLowerCase(), b64: parts }; forms.set(k, f); return f;
+  // the value in hex; and without the breaks and spaces somebody may have put into it
+  const hex = k.value.length >= 8 ? Buffer.from(k.value).toString('hex') : null; const tight = low.replace(GAPS, '');
+  f = { low, strong, hex, tight: strong && tight.length >= 8 ? tight : null, json: json === value ? null : json.toLowerCase(), b64: parts }; forms.set(k, f); return f;
 }
 const decode = (t) => t.replace(/(?:%[0-9a-f]{2}){1,2000}/gi, (x) => { try { return decodeURIComponent(x); } catch { return x; } });
 function knownFinds(raw, known, hit, tick) {
   if (!known.length) return; const low = raw.toLowerCase(); const views = [[low, raw]];
   if (raw.includes('%')) { const one = decode(raw); if (one !== raw) { const two = decode(one); for (const v of new Set([one, two, two.replace(/\+/g, ' ')])) views.push([v.normalize('NFC').toLowerCase(), null]); } } else if (raw.includes('+')) views.push([low.replace(/\+/g, ' '), null]);
   if (/\*\*|`/.test(raw)) views.push([low.replace(/\*\*|`/g, ''), null]);
+  if (raw.includes('\\')) views.push([low.replace(/\\(?=[^\w\s])|\\(?=_)/g, ''), null]);
+  if (raw.includes('&') && /&(?:#|\w{2,4};)/.test(raw)) views.push([unpage(raw).normalize('NFC').toLowerCase(), null]);
+  let tight = null; // made once, when a value asks for it
   for (const k of known) {
     tick(); const f = formsOf(k); let done = false;
     for (const [v, own] of views) { for (const w of f.json ? [f.low, f.json] : [f.low]) for (let i = v.indexOf(w); i >= 0 && !done; i = v.indexOf(w, i + 1)) if (f.strong || (!alnum(v[i - 1]) && !alnum(v[i + w.length]))) { done = true; hit(`the value of ${k.name}`, own ? own.slice(i, i + w.length) : null); } if (done) break; }
-    if (!done) for (const b of f.b64) if (raw.includes(b)) { hit(`the value of ${k.name}`, b); break; }
+    if (!done) for (const b of f.b64) if (raw.includes(b)) { hit(`the value of ${k.name}`, b); done = true; break; }
+    if (!done && f.hex) { const i = low.indexOf(f.hex); if (i >= 0) { hit(`the value of ${k.name}`, raw.slice(i, i + f.hex.length)); done = true; } }
+    if (!done && f.tight && (tight ??= low.replace(GAPS, '')).includes(f.tight)) { const v = apart(raw, f.tight); if (v) hit(`the value of ${k.name}`, v); }
   }
 }
 // What is in one piece of text; hit(what, value) per find. from, to: as in pairs.

@@ -1,4 +1,4 @@
-// A project's state as a busy day leaves it, for the inbox checks: questions, drafts, a queue, runs that did not finish
+// A project's state as a busy day leaves it, for the inbox checks: tickets to decide about, drafts, a queue, runs that did not finish
 // and posted tickets of different ages. Everything is invented. seed(userdata): writes it over the project of the studio
 // step's data; issues(jira): the tickets the stand-in Jira has to know.
 const fs = require('node:fs'); const path = require('node:path'); const { draftSha } = require('../../src/product/pipeline.js');
@@ -21,11 +21,11 @@ function seed(userdata, repo, { twins = false } = {}) { // twins: two drafts tha
   const dir = path.join(userdata, 'projects', p.id); fs.rmSync(path.join(userdata, 'projects'), { recursive: true, force: true }); fs.mkdirSync(path.join(dir, 'out'), { recursive: true });
   const tickets = {}; const add = (n, state, o = {}) => { const key = `SHOP-${n}`; tickets[key] = { key, summary: NAMES[n], status: 'In Review', type: 'Story', assignee: 'Tess Tester', stage: 'main', stageName: 'Test', state, queuedAt: ago(5000), runs: [], history: [], manual: true, ...o }; return tickets[key]; };
   const run = (n, min, o = {}) => ({ id: `SHOP-${n}-seed${n}`, startedAt: ago(min + 9), endedAt: ago(min), sessionId: `demo-seed-${n}`, stage: 'main', cost: 0.4, ...o });
-  const asks = (n, min, requests) => add(n, 'needs-you', { runs: [run(n, min, { open: true, verdict: null })], parked: { at: ago(min - 1), runId: `SHOP-${n}-seed${n}`, requests: requests.map((x, i) => ({ id: `SHOP-${n}-seed${n}:r${i + 1}`, at: ago(min), ...x })) } });
-  const opt = (...l) => l.map((label) => ({ label, description: '' }));
-  asks(601, 190, [{ kind: 'permission', tool: 'Bash', text: 'Seed staging with a test order · npm run seed:staging -- --market uk --items 3 --with-voucher --keep' }]);
-  asks(602, 42, [{ kind: 'question', questions: [{ question: 'Which market should the delivery note be checked in?', header: '', multi: false, options: opt('UK', 'Netherlands') }] }]);
-  asks(603, 12, [{ kind: 'question', questions: [{ question: 'Which voucher?', header: '', multi: false, options: opt('Ten percent', 'Five off') }, { question: 'Which discounts should be combined?', header: '', multi: true, options: opt('Loyalty', 'Staff', 'Student') }, { question: 'Which basket size?', header: '', multi: false, options: [] }] }]);
+  // tickets that came back and wait for the person's word: the list has them under NEEDS YOU without a session behind them
+  const back = (n, min, why, text) => add(n, 'queued', { manual: false, queuedAt: ago(min), runs: [run(n, min + 60, { verdict: 'pass' })], yourTurn: { main: { why, text, at: ago(min) } } });
+  back(601, 190, 'again', `SHOP-601 came back again 2 hours after its last test. A rule in Jira may be sending it back. Run test, or take it off the list.`);
+  back(602, 42, 'app', 'An automation in Jira moved SHOP-602 back to "In Review" right after Test Lab had moved it. Run test, or take it off the list.');
+  back(603, 12, 'again', 'SHOP-603 came back again less than an hour after its last test. Run test, or take it off the list.');
   const draft = (n, min, verdict, o = {}) => {
     const out = path.join(dir, 'out', `SHOP-${n}-seed${n}`); fs.mkdirSync(out, { recursive: true });
     const attachments = (o.files ?? []).map((name) => { const f = path.join(out, name); fs.writeFileSync(f, PNG); return { path: f, name, size: PNG.length }; });
