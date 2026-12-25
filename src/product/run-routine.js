@@ -16,7 +16,7 @@ function lastSaid(file) {
   return null;
 }
 // { answers, entry } or { waits: why }
-function answer(dir, input, { routineAnswer, keptSubject } = require('./routine')) {
+function answer(dir, input, { routineAnswer, saidDoubt } = require('./routine')) {
   let conf = null; try { conf = JSON.parse(fs.readFileSync(path.join(dir, CONF), 'utf8')); } catch { /* none */ }
   if (conf?.on !== true) return { waits: 'the switch is off' }; if (input?.tool_name !== 'AskUserQuestion' || input.agent_id) return { waits: "not the run's own question" };
   const x = input.tool_input ?? {}; const more = (o, known) => Object.entries(o ?? {}).some(([k, v]) => !known.includes(k) && v != null); const qs = Array.isArray(x.questions) ? x.questions : [];
@@ -24,7 +24,7 @@ function answer(dir, input, { routineAnswer, keptSubject } = require('./routine'
   const a = routineAnswer(ev); if (a.waits) return a;
   // counted over the whole session; the word check also reads what the run said before it asked: that is what the fixed question is about
   const log = path.join(dir, LOG); const given = lines(log); if (given.length >= MAX || given.filter((e) => e.kind === a.kind).length >= a.max) return { waits: 'it was answered often enough' };
-  const said = lastSaid(input.transcript_path); const fresh = said && !given.some((e) => e.saidId === said.id); if (a.gap && !fresh) return { waits: 'the run did not say what it is about' }; if (said && keptSubject(said.text)) return { waits: 'what it is about is the owner\'s' };
+  const said = lastSaid(input.transcript_path); const fresh = said && !given.some((e) => e.saidId === said.id); if (a.gap && !fresh) return { waits: 'the run did not say what it is about' }; { const doubt = saidDoubt(said?.text); if (doubt) return { waits: `what the run said before it is not clearly harmless (${doubt})` }; }
   const entry = { id: String(input.tool_use_id ?? `${Date.now()}`), at: new Date().toISOString(), runId: conf.runId ?? null, kind: a.kind, ...(said ? { saidId: said.id } : {}), ...(fresh ? { said: said.text.slice(0, 4000) } : {}), list: a.list, why: a.why };
   fs.appendFileSync(log, `${JSON.stringify(entry)}\n`, { mode: 0o600 }); return { answers: a.answers, entry };
 }

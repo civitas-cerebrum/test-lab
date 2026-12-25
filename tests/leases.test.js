@@ -52,7 +52,13 @@ const old = (min) => new Date(Date.now() - min * 60e3).toISOString();
     put(old(9.9)); assert.equal((await L.take(d, P, { holder: 'r', ticket: 'S-1' })).why, 'held'); put(old(10.1)); assert((await L.take(d, P, { holder: 'r', ticket: 'S-1' })).ok, 'expired'); assert.equal(disk(d).OTHER.more, 'kept', "another phone's entry is left as it was");
     assert.equal((await L.beat(d, P, { holder: 'coordinator' })).why, 'not-yours', 'one that slept past its lease does not take it back');
     put(old(30)); assert((await L.beat(d, P, { holder: 'coordinator' })).ok, 'late, but nobody took it: still its own');
-    put(new Date(Date.now() + 3600e3).toISOString()); { const r = await L.take(d, P, { holder: 'r', ticket: 'S-1' }); assert(!r.ok && r.why === 'unreadable', 'a heartbeat from the future is not trusted either way'); }
+    put(new Date(Date.now() + 3600e3).toISOString()); { const r = await L.take(d, P, { holder: 'r', ticket: 'S-1' }); assert(!r.ok && r.why === 'unreadable', 'a heartbeat from the future is not trusted either way'); assert.match(r.text, /clock was set back/); }
+    { // … and does not hold the phone for ever: the same one, ten minutes after it was first seen, is a dead holder's; one that lives writes a new one
+      const e = disk(d)[P]; assert.equal(e.ahead.heartbeat, e.heartbeat); assert.equal(e.holder, 'coordinator'); const age = (min, x = {}) => fs.writeFileSync(file(d), JSON.stringify({ [P]: { ...e, ...x, ahead: { ...e.ahead, at: old(min) } } }));
+      age(9.5); assert.equal((await L.take(d, P, { holder: 'r', ticket: 'S-1' })).why, 'unreadable'); assert(Date.now() - Date.parse(disk(d)[P].ahead.at) > 9 * 60e3, 'the first time counts'); assert(!L.look(d, P, 'r').free);
+      age(10.1, { heartbeat: new Date(Date.now() + 1800e3).toISOString() }); assert.equal((await L.take(d, P, { holder: 'r', ticket: 'S-1' })).why, 'unreadable', 'another heartbeat since: it lives');
+      age(10.1); assert((await L.beat(d, P, { holder: 'coordinator' })).ok); assert.equal((await L.take(d, P, { holder: 'r', ticket: 'S-1' })).why, 'held', 'its next heartbeat is a right one'); age(10.1); assert(L.look(d, P, 'r').free); assert((await L.take(d, P, { holder: 'r', ticket: 'S-1' })).ok); assert.equal(disk(d)[P].ahead, undefined);
+      put(new Date(Date.now() + 3600e3).toISOString()); assert(!L.look(d, P).free); assert(disk(d)[P].ahead, 'a look notes it too: a run that waits in the queue only looks'); put(old(1), { heartbeat: new Date(Date.now() + 3600e3).toISOString() }); assert((await L.release(d, P, { holder: 'coordinator' })).ok); put(new Date(Date.now() + 3600e3).toISOString()); }
     console.log('L2 a lease ends after 10 minutes without a heartbeat, never before');
   }
   { // L3 a file nobody can read right: busy, said so, and left alone

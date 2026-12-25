@@ -38,6 +38,21 @@ function routineAnswer(ev) {
   if (!kind) return wait('it is not one of the questions Test Lab defines');
   const no = marked(ev); return no.waits ? no : { kind: kind.id, ...(kind.gap ? { gap: true } : {}), max: kind.max, answers: { [kind.question]: kind.options[0].label }, list: [{ question: kind.question, answer: kind.options[0].label }], why: 'this is one of the few questions Test Lab defines itself, each with a fixed safe answer, and you let it answer them while auto pick-up is on' };
 }
+// The same subjects in the languages a run may slip into; the words above are English only.
+const KEPT_ELSEWHERE = /\b(verwijder\w*|wis|wissen|gewist|betaal\w*|bestel\w*|plaats\w*|wachtwoord\w*|inlog\w*|productie|l(ö|oe|o)sch\w*|bezahl\w*|zahl(en|ung|t)|passwort\w*|anmeld\w*|produktion\w*|supprim\w*|efface\w*|paie\w*|payer|achet\w*|mot de passe|elimin\w*|borra\w*|pagar?|pago\w*|compra\w*|contrase\w*|cancell\w*|acquist\w*|apaga\w*|senha|parola|sil(in\w*|di\w*|me\w*|ecek\w*)?|(ö|o)de(me\w*|n\w*|r)|(ş|s)ifre\w*|sipari\w*|sat(ı|i)n al\w*|canl(ı|i)|usu(n|ń|w)\w*|zap(ł|l)a\w*|has(ł|l)o)\b/iu;
+const ENGLISH = new Set('the a an and or but so this that these those it its is are was were be been has have had do does did not no can cannot could would will should there here because which what when while where with without from for of on in at to by as if then than only still yet also after before until all any one two each other both'.split(' '));
+const PLAIN = new Set('the and but so this that these those its are were been has have had does did not cannot could would will should there here because which what when while where with without from of then than only still yet also after before until any each other both it'.split(' ')); // hardly a word anywhere else
+const ELSEWHERE = /\b(ik|het|een|niet|nog|wordt|zijn|alle|voor|naar|maar|ich|der|das|und|ist|nicht|noch|wird|eine?|alle[ns]?|auf|mit|je|les|des|une|est|pas|dans|pour|sur|toutes?|el|los|las|una|para|por|pero|todos|todas|esta|il|che|sono|tutti|per|os|uma|bir|ve|bu|icin|tum|jest|sie|nie|wszystkie|jag|och|alla)\b/i;
+// What the run said before it asked: clearly English, clause by clause, and about none of these subjects. null, or why it is not.
+// Anything Test Lab cannot judge is the person's: an automatic answer needs a yes to this, not the lack of a no.
+function saidDoubt(text) {
+  const t = String(text ?? '').trim(); if (!/[a-z]{2}/i.test(t)) return 'nothing'; const about = keptSubject(t); if (about) return about; if (KEPT_ELSEWHERE.test(t)) return 'the owner\'s, in another language';
+  if (/[^\p{ASCII}‘’“”–—•→×✓…]/u.test(t)) return 'not plain English';
+  const plain = t.replace(/`[^`]*`|https?:\/\/\S+|"[^"]*"|“[^”]*”|\b[A-Z][A-Z0-9]+-\d+\b|\S*[\/_=]\S*/g, ' '); let clause = [];
+  const judge = () => { const w = clause; clause = []; return !w.length || (w.some((x) => PLAIN.has(x)) && w.filter((x) => ENGLISH.has(x)).length / w.length >= 0.2); };
+  for (const part of plain.split(/[.!?;:,()\n–—•→]+|\s-\s/)) { const w = part.toLowerCase().match(/[a-z]+(?:['’][a-z]+)?/g) ?? []; if (!w.length) continue; if (ELSEWHERE.test(part)) return 'not plain English'; if (w.length < 4) { if (w.length > 1 && !w.some((x) => ENGLISH.has(x))) return 'not plain English'; clause.push(...w); continue; } const rest = clause; clause = w; if (!judge()) return 'not plain English'; clause = rest; }
+  return clause.length < 4 || judge() ? (clause.length && !(plain.toLowerCase().match(/[a-z]+/g) ?? []).some((x) => PLAIN.has(x)) ? 'not plain English' : null) : 'not plain English';
+}
 const keptSubject = (text) => KEPT.find(([, re]) => re.test(text))?.[0] ?? null;
 // the second look: { waits } when the text marks no single default or may touch a kept subject
 function marked(ev) {
@@ -79,4 +94,4 @@ function gapsOf(answers, v, issue = '', hide = (s) => s) {
   for (const e of named) if (!used.has(e)) { lines.push(full(e.what)); if (pass && e.criterion !== false) holds.push(e.criterion === true ? `This pass leaves out something the ticket asks for: ${line(hide(e.what), 200)}.` : `This pass leaves something out and does not say whether the ticket asks for it: ${line(hide(e.what), 200)}.`); }
   return { lines: [...new Set(lines)], holds };
 }
-module.exports = { gapsOf, saysGaps, routineAnswer, routineBrief, keptSubject, KINDS };
+module.exports = { gapsOf, saysGaps, routineAnswer, routineBrief, keptSubject, saidDoubt, KINDS };

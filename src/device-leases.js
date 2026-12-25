@@ -63,11 +63,16 @@ function read(dir) { // { leases } or { error }
   try { const j = JSON.parse(text); if (j && typeof j === 'object' && !Array.isArray(j)) return { leases: j }; } catch { /* below */ }
   return { error: `${file} is not valid JSON` };
 }
-function stateOf(e, now = Date.now()) { // 'held' | 'expired' | 'unreadable'
+// A heartbeat from the future: this computer's clock was set back since. Whoever lives writes a new one within a minute, so
+// the same one, still there ten minutes after it was first seen like that (ahead, noted in the entry), is a dead holder's.
+function stateOf(e, now = Date.now()) { // 'held' | 'expired' | 'unreadable' | 'ahead'
   const beat = e && typeof e === 'object' && typeof e.holder === 'string' && e.holder ? Date.parse(e.heartbeat) : NaN;
-  if (Number.isNaN(beat) || beat - now > AHEAD_MS) return 'unreadable';
+  if (Number.isNaN(beat)) return 'unreadable'; if (beat - now > AHEAD_MS) return seenAhead(e, now) && now - Date.parse(e.ahead.at) > TTL_MS ? 'expired' : 'ahead';
   return now - beat > TTL_MS ? 'expired' : 'held';
 }
+const seenAhead = (e, now = Date.now()) => e.ahead?.heartbeat === e.heartbeat && Date.parse(e.ahead?.at) <= now + AHEAD_MS;
+const aheadText = (udid, e) => `The phone ${udid} counts as in use by ${isCoordinator(e.holder) ? 'the QA coordinator' : `the run ${e.holder}`}: its last sign of life lies in the future, as after this computer's clock was set back. If no new one comes, it is free ten minutes after that was first seen.`;
+const noteAhead = (udid) => (leases) => { const e = has(leases, udid) ? leases[udid] : null; if (stateOf(e) !== 'ahead' || seenAhead(e)) return { result: null }; leases[udid] = { ...e, ahead: { heartbeat: e.heartbeat, at: new Date().toISOString() } }; return { result: null, changed: true }; };
 const clock = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : ` since ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 const heldText = (udid, e) => `The phone ${udid} is in use by ${isCoordinator(e.holder) ? 'the QA coordinator' : `the run ${e.holder}`}${e.ticket ? ` (${e.ticket})` : ''}${clock(e.since)}.`;
 const badText = (udid, why) => `Who has the phone ${udid} cannot be told: ${why}. It counts as in use until the file is right again.`;
@@ -93,6 +98,7 @@ async function change(dir, udid, fn, waitMs = WAIT_MS) { for (const end = Date.n
 const taking = (udid, { holder, ticket = null }) => (leases) => {
   const at = new Date().toISOString(); const e = has(leases, udid) ? leases[udid] : null; const st = has(leases, udid) ? stateOf(e) : 'free';
   if (st === 'unreadable') return { result: { ok: false, why: 'unreadable', text: badText(udid, `its entry in ${FILE} is not a lease`) } };
+  if (st === 'ahead' && e.holder !== holder) return { result: { ok: false, why: 'unreadable', text: aheadText(udid, e) }, changed: !!noteAhead(udid)(leases).changed };
   if (st === 'held' && e.holder !== holder) return { result: { ok: false, why: 'held', lease: e, text: heldText(udid, e) } };
   leases[udid] = st !== 'free' && e.holder === holder ? { ...e, ticket: ticket ?? e.ticket ?? null, heartbeat: at } : { holder, ticket, since: at, heartbeat: at };
   return { result: { ok: true, lease: leases[udid] }, changed: true };
@@ -120,6 +126,7 @@ async function releaseMine(dir, isMine) {
 function look(dir, udid, holder = null) {
   const { leases, error } = read(dir); if (error) return { free: false, why: 'unreadable', text: badText(udid, error) }; if (!has(leases, udid)) return { free: true };
   const e = leases[udid]; const st = stateOf(e); if (st === 'unreadable') return { free: false, why: st, text: badText(udid, `its entry in ${FILE} is not a lease`) };
+  if (st === 'ahead' && e.holder !== holder) { if (!seenAhead(e)) once(dir, udid, noteAhead(udid)); return { free: false, why: 'unreadable', text: aheadText(udid, e) }; }
   return st === 'expired' || e.holder === holder ? { free: true, lease: e } : { free: false, why: 'held', lease: e, text: heldText(udid, e) };
 }
 // The coordinator's command, kept the same as this file.
