@@ -24,7 +24,7 @@ With no ticket chosen, the page beside the list shows what needs them, "Didn't f
 
 ## Picking up and running
 
-**"How is it going?"** Needs you first, then what could not be posted, then ready to post, then didn't finish and paused, then what is running, then posted. For the order of events, read the files in `events/`.
+**"How is it going?"** Needs you first, then what could not be posted, then ready to post, then didn't finish and paused, then what is running, then posted. For the order of events, read the files in `events/`. One of kind `device-released` says that a phone is free again (`udid`); that is for you when you wait for the phone, not news for the owner.
 
 **"Why isn't it picking up my ticket?"** Check in this order, and stop at the first that fits:
 1. `writtenAt` is old: Test Lab is closed, and it picks up only while it is open.
