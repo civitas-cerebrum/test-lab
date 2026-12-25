@@ -202,11 +202,37 @@ function own(file, protect, cwd) {
   });
 }
 
+// { tree, shut: true }: what no run reads, writes in or names in a command: the folder the coordinator asks for Jira writes
+// in, and its session's record, which has the proof of who asks. It stops a run that tries, not a program that hides the
+// name: a run has the person's rights on this computer.
+const SHUT = 'Only the QA coordinator asks for things there. A run leaves its result and Test Lab posts it.';
+const shutOf = (protect) => (protect ?? []).filter((x) => x?.shut);
+const inShut = (file, protect, cwd) => own(native(file), shutOf(protect), cwd);
+// a path with wildcards that can mean something in there
+function mayMean(word, protect, cwd) {
+  const low = (p) => p.toLowerCase(); const all = spread(word); if (!all) return true;
+  return all.some((w) => { const from = path.resolve(cwd, native(w)).split(/[\\/]/).map(low); return shutOf(protect).some((x) => [x.tree, realish(x.tree, cwd)].some((d) => { const to = path.resolve(d).split(/[\\/]/).map(low);
+    const fits = (i, k) => (k >= to.length ? true : i >= from.length ? false : from[i] === '**' ? fits(i + 1, k) || fits(i, k + 1) : new RegExp(`^${from[i].replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*+/g, '.*').replace(/\?/g, '.').replace(/\[!/g, '[^')}$`).test(to[k]) && fits(i + 1, k + 1)); try { return fits(0, 0); } catch { return true; } })); });
+}
+function touches(command, protect, cwd) {
+  const shut = shutOf(protect); if (!shut.length) return false; if (inShut('.', protect, cwd)) return true; const home = require('node:os').homedir().replace(/\\/g, '/');
+  // (a backslash hides a letter in a shell, and is a folder's mark on Windows: both are looked at)
+  const plain = String(command ?? '').replace(/["']/g, ''); const low = (s) => s.toLowerCase();
+  return [plain.replace(/\\/g, ''), plain.replace(/\\+/g, '/')].map((c) => c.replace(/(^|[\s=:;|&<>()])~(?=\/|\s|$)/g, `$1${home}`).replace(/\$(HOME|\{HOME\}|env:USERPROFILE)(?![\w])/gi, () => home)).some((c) => /(?<![\w-])jira-requests(?![\w-])|\btlp_/i.test(c)
+    || shut.some((x) => { const name = path.basename(x.tree).replace(/\.jsonl$/, ''); return [x.tree, realish(x.tree, cwd)].some((d) => low(c).includes(low(d.replace(/\\/g, '/')))) || (/^[a-f0-9]{8}(-|$)/i.test(name) && low(c).includes(low(name))); })
+    || c.split(/[\s;|&<>()=`$]+/).some((w) => (/[*?[{]/.test(w) ? mayMean(w, protect, cwd) : w.includes('/') && inShut(w, protect, cwd))));
+}
+
 // What the hook answers for one tool call: {} lets Claude Code decide as it would; a decision overrides it.
 function decide(input, { roots = null, protect = null, made = null } = {}) {
   const tool = input?.tool_name; const t = input?.tool_input ?? {};
   const say = (permissionDecision, permissionDecisionReason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
   if (tool === 'Bash' && publishes(t.command)) return say('deny', PUBLISH_REFUSED);
+  if (shutOf(protect).length) {
+    const cwd = native(input?.cwd) || process.cwd();
+    if (/^(Bash|PowerShell|Monitor)$/.test(tool ?? '') && touches(t.command, protect, cwd)) return say('deny', SHUT);
+    if (/^(Read|Glob|Grep)$/.test(tool ?? '') && (placesOf(tool, t) ?? []).some(({ at, rest }) => inShut(at, protect, cwd) || (rest.length && mayMean([at, ...rest].join('/'), protect, cwd)))) return say('deny', SHUT);
+  }
   if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool ?? '')) { const where = native(t.file_path ?? t.notebook_path ?? null); if (where && own(where, protect, native(input?.cwd) || process.cwd())) return say('deny', PROTECTED); }
   if (roots && /^(Read|Glob|Grep)$/.test(tool ?? '')) {
     const cwd = native(input?.cwd) || process.cwd();

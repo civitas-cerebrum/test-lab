@@ -157,7 +157,7 @@ function sayCutPaste(key, say) {
   const rest = cut.filter((c) => c?.key !== key); try { if (rest.length) fs.writeFileSync(cutFile(), JSON.stringify(rest)); else fs.rmSync(cutFile(), { force: true }); } catch { /* said again next time */ }
   say(`A paste here was cut when Test Lab quit: the last ${count(mine.reduce((n, c) => n + (Number(c.left) || 0), 0))} characters were not sent. Paste it again if it is still needed.`);
 }
-const { streamMask } = require('./product/sessions');
+const { streamMask, projectDir } = require('./product/sessions');
 // what a terminal shows: each piece with the secrets as they are now, looked up once for the piece
 const masked = (m, out) => { if (!m) return out; const feed = streamMask(m.mask, m.tail, out); return (d) => { m.look(); feed(d); }; };
 // the last line a terminal printed, for when it closes by itself (Claude Code's own error is the useful part)
@@ -737,7 +737,7 @@ app.whenReady().then(() => {
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
-  product = setupProduct({ leaseDir, online, onRequest: jiraAnswer, coordPrivate: () => { const d = coordDir(); return d ? [{ tree: path.join(d, JIRA_REQUESTS) }] : []; }, app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => { tellCoordinator(ev); notifier.event(ev); }, heldElsewhere, onTrusted: () => { if (startProblem?.kind === 'trust' && coord.trusted(claudeConfig(), startProblem.folder)) { startProblem = null; ensureNow().catch(() => {}); } }, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, workspace: loopWorkspace, reveal: (f) => desk.showItemInFolder(f), send: (ch, payload) => { if (ch === 'studio-changed' && !payload?.event) writeSessionsSoon(); /* (a line of a run's log changes nothing the coordinator reads) */ if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { writeSessionsSoon(); writePermissions(); refresh(true); } });
+  product = setupProduct({ leaseDir, online, onRequest: jiraAnswer, coordPrivate: () => { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } return coord.privateOf({ dir: coordDir(), coordinator: c, home: (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), projectDir }); }, app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => { tellCoordinator(ev); notifier.event(ev); }, heldElsewhere, onTrusted: () => { if (startProblem?.kind === 'trust' && coord.trusted(claudeConfig(), startProblem.folder)) { startProblem = null; ensureNow().catch(() => {}); } }, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, workspace: loopWorkspace, reveal: (f) => desk.showItemInFolder(f), send: (ch, payload) => { if (ch === 'studio-changed' && !payload?.event) writeSessionsSoon(); /* (a line of a run's log changes nothing the coordinator reads) */ if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { writeSessionsSoon(); writePermissions(); refresh(true); } });
   protocol.handle('lab', handle);
   jira = createJira({
     cacheFile: path.join(app.getPath('userData'), 'jira-titles.json'),

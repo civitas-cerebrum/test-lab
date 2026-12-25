@@ -364,7 +364,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // the runs in flight when the app quits (one per project at most): their sessions go on, the quit question says so
   const inFlight = () => projects.all().projects.map((p) => pipeline.glance(p.id).active).filter(Boolean).map((a) => ({ key: a.key, waiting: !!a.waiting }));
   const sending = () => projects.all().projects.flatMap((p) => pipeline.sending(p.id)); // what is being posted then: the rest of it is not sent
-  return { projects, pipeline, statusOf, jiraFor, sessionFor, allSessions, inFlight, sending, whyNot: () => (canRun() ? null : whyNot()), close: () => pipeline.close() };
+  return { projects, pipeline, shut: coordPrivate, statusOf, jiraFor, sessionFor, allSessions, inFlight, sending, whyNot: () => (canRun() ? null : whyNot()), close: () => pipeline.close() };
 }
 
 // Test Lab's own files, which no session may edit (run-hook.js, own): the projects with their permissions, the vault, the

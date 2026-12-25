@@ -784,12 +784,13 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       for (const slot of slots) { try { await look(slot, listed.find((x) => x.id === slot.job) ?? null); } catch { /* one session's trouble does not stop the others */ } }
     } finally { looking = false; }
   }
+  const keepShut = () => { let l = null; for (const slot of [...live.values(), ...talks.values()]) if (slot.sdir && !slot.done) try { l ??= coordPrivate(); const k = JSON.stringify(l); if (slot.shut !== k && sessions.setShut(slot.sdir, l)) slot.shut = k; } catch { /* the next time */ } };
   const watcher = setInterval(() => {
     // first what could not be saved: it needs no answer from Claude Code, and may be of a start that has no session
     for (const slot of [...live.values(), ...talks.values()]) if (!slot.done) { if (slot.ending) end(slot); else try { settle(slot); } catch { /* the next time */ } }
     for (const slot of [...adrift]) { try { settle(slot); } catch { /* the next time */ } if (!slot.owed?.length) adrift.delete(slot); }
     for (const [pid, key] of [...ungated.values()]) if (!gating.has(`${pid}:${key}`)) ungate(pid, key);
-    watch().catch(() => {}); carePhones(); for (const slot of live.values()) if (slot.job && !slot.done && !slot.stopped) serve(slot);
+    keepShut(); watch().catch(() => {}); carePhones(); for (const slot of live.values()) if (slot.job && !slot.done && !slot.stopped) serve(slot);
   }, T.pollMs);
   // a session is continued only once Claude Code no longer lists it (continuing a listed one starts a copy)
   async function unlisted(job) {

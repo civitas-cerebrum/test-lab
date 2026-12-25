@@ -78,7 +78,7 @@ function settingsFor({ node, script, dir, autonomy = 'auto', team = null, phone 
   return {
     permissions: { deny, allow },
     hooks: {
-      PreToolUse: [{ matcher: 'Bash|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: hookCommand(node, script, 'pre', dir) }] }, ...(team ? [{ matcher: 'Bash|WebFetch|Read|Edit|Write|mcp__.*', hooks: [{ type: 'command', command: hookCommand(node, team.script, 'pre', dir) }] }] : []), ...(phone ? [{ matcher: 'Bash|PowerShell|Monitor', hooks: [{ type: 'command', command: hookCommand(node, phone, 'pre', dir), timeout: 180 }] }] : []), ...(routine ? [{ matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: hookCommand(node, routine, 'pre', dir) }] }] : [])],
+      PreToolUse: [{ matcher: 'Bash|PowerShell|Monitor|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: hookCommand(node, script, 'pre', dir) }] }, ...(team ? [{ matcher: 'Bash|WebFetch|Read|Edit|Write|mcp__.*', hooks: [{ type: 'command', command: hookCommand(node, team.script, 'pre', dir) }] }] : []), ...(phone ? [{ matcher: 'Bash|PowerShell|Monitor', hooks: [{ type: 'command', command: hookCommand(node, phone, 'pre', dir), timeout: 180 }] }] : []), ...(routine ? [{ matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: hookCommand(node, routine, 'pre', dir) }] }] : [])],
       SessionStart: [{ hooks: [{ type: 'command', command: hookCommand(node, script, 'env', dir) }] }],
     },
   };
@@ -291,6 +291,8 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
   // made: what else it reads without a question, unless it is supervised (run-hook.js, its); decided at a start, kept after it
   const heldOf = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'hook.json'), 'utf8')) ?? {}; } catch { return {}; } };
   const setRoots = (dir, roots, protect = [], made = heldOf(dir).made) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'hook.json'), JSON.stringify({ roots: [...new Set(roots.filter(Boolean))], protect: [...protect, { tree: path.join(dataDir, 'guard') }], ...(made ? { made } : {}) }, null, 1)); };
+  // what no run touches (run-hook.js, touches) can change while it goes on: the coordinator may be started anew
+  const setShut = (dir, list) => { const file = path.join(dir, 'hook.json'); const h = heldOf(dir); if (!h.roots) return false; fs.writeFileSync(`${file}.tmp`, JSON.stringify({ ...h, protect: [...(h.protect ?? []).filter((x) => !x?.shut), ...list] }, null, 1)); fs.renameSync(`${file}.tmp`, file); return true; };
   // where Claude Code keeps a session's own files (large tool results it spills to disk and reads back)
   const ownFiles = ({ cwd, sessionId }) => path.join(projectDir(cwd, home()), sessionId);
   // Written once per session and kept at the same path: a continued session reads the path it was started with.
@@ -387,7 +389,7 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
       },
     };
   }
-  return { list, start, resume, stop, gone, needsOf, reader, size, prepare, setTeam, setRoots, ownFiles, dropSecrets, guard: () => guard };
+  return { list, start, resume, stop, gone, needsOf, reader, size, prepare, setTeam, setRoots, setShut, ownFiles, dropSecrets, guard: () => guard };
 }
 
 // A terminal's output is masked piece by piece, as it comes. A secret cut in two by the pty would pass, so the end of a
