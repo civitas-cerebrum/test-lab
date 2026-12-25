@@ -26,7 +26,10 @@ const mark = (held, udid, on) => { if (!held || !NAME.test(udid)) return; const 
 // null: go ahead; { deny }: not now, and why. conf: phones.json; note(block): said to Test Lab
 async function check(conf, command, { cwd, adb, note, graceMs }) {
   const { dir, holder, ticket = null, repo, env = {}, auto = false, held: marks = null } = conf; if (!dir) return null;
-  const use = D.deviceUse(command, { cwd: cwd ?? repo, repo, env }); if (!use) return null; if (conf.over) return { deny: 'This run has ended, so it has no phone any more. The command did not run.' };
+  const use = D.deviceUse(command, { cwd: cwd ?? repo, repo, env }); if (!use) return null;
+  // a command that only may use a phone is no reason to stop a run that has nothing to do with one
+  if (!use.sure && !use.udids.length && !conf.phone && !heldBy(dir, holder).length && !D.phonesIn(repo, env)) return null;
+  if (conf.over) return { deny: 'This run has ended, so it has no phone any more. The command did not run.' };
   const phones = D.capabilities(repo, env); const has = heldBy(dir, holder);
   let w = D.which(use, { held: has, phones }); if (w.unknown && !use.unsure) w = D.which(use, { held: has, phones, states: await adb() });
   if (w.unknown) return { deny: 'Test Lab cannot tell which phone this command uses, so it did not run: every phone is shared, and one is used by one run at a time. Name the phone in the command itself: adb -s <udid>, or a capabilities file with its appium:udid (E2E_CAPABILITIES=tests/capabilities/<device>.json).' };
@@ -61,10 +64,10 @@ function createPhones({ dir = () => null, adb = async () => null, adbBin = () =>
     return {
       holder, sdir, ticket, project,
       // before a start or a continue: who the run is, for its hook; and its own adb (not on Windows), whose lines its start hook hands to the session's shell. env: no secret
-      open({ repo, env = {}, auto = false }) {
+      open({ repo, env = {}, auto = false, phone = false }) {
         fs.mkdirSync(sdir, { recursive: true }); place = places?.open(holder, { env }) ?? null; fs.rmSync(path.join(sdir, NOTE), { force: true });
         if (place?.shell) fs.writeFileSync(path.join(sdir, 'place.sh'), place.shell); else fs.rmSync(path.join(sdir, 'place.sh'), { force: true }); for (const udid of heldBy(dir(), holder)) place?.hold?.(udid);
-        put(path.join(sdir, CONF), { dir: dir(), holder, ticket, repo, env, auto, adb: adbBin(), graceMs, ...(place?.held ? { held: place.held } : {}) }); 
+        put(path.join(sdir, CONF), { dir: dir(), holder, ticket, repo, env, auto, phone, adb: adbBin(), graceMs, ...(place?.held ? { held: place.held } : {}) }); 
       },
       find() { place = places?.at(holder) ?? null; }, // the place a run was given before Test Lab was started again
       auto(on) { const f = path.join(sdir, CONF); const c = json(f); if (c && !c.over && (!!c.auto !== on || c.dir !== dir())) put(f, { ...c, auto: on, dir: dir() }); }, // (the coordination folder can move while a run lives)

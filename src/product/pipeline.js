@@ -17,7 +17,7 @@ const { tokenName, siteOf, allStages, stageJql, mayAlone, routineOn, permissionT
 const { adfText, markdownToAdf } = require('./jira');
 const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, saysOtherwise, contradicts, duplicateDoubt, recordOf, tellsOf } = require('./doubts');
 const { secretsIn, secretsInFile, envSecrets, hideSecrets, IN_TIME } = require('./secrets');
-const { WAIT, netTurn, limitTurn, limitText } = require('./waits'); const { needOf: phoneNeedOf } = require('./device'); const { createRequests } = require('./requests'); const { CONF: PHONES } = require('./phones'); const { routineBrief, gapsOf, saysGaps } = require('./routine'); const { lines: routineLines, CONF: ROUTINE, LOG: ANSWERED } = require('./run-routine');
+const { WAIT, netTurn, limitTurn, limitText } = require('./waits'); const { needOf: phoneNeedOf, askedForPhone } = require('./device'); const { createRequests } = require('./requests'); const { CONF: PHONES } = require('./phones'); const { routineBrief, gapsOf, saysGaps } = require('./routine'); const { lines: routineLines, CONF: ROUTINE, LOG: ANSWERED } = require('./run-routine');
 const { plainSteps } = require('../../renderer/activity.js');
 const { buildOf } = require('../../renderer/build-text.js');
 
@@ -716,6 +716,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   }
   // the phones this ticket can be tested on, or null: none, or not known until its run uses one
   const phoneEnv = (project) => Object.fromEntries((project.properties ?? []).filter((x) => !x.secret && x.value).map((x) => [x.name, x.value]));
+  const aboutPhone = (t) => !!t?.device || askedForPhone(t?.summary);
   const phoneNeed = (project, t, stage) => (phones?.on() ? phoneNeedOf({ repo: project.repo, summary: t?.summary ?? '', purpose: stage.purpose, known: t?.device ?? null, env: phoneEnv(project) }) : null);
   const waitFor = (why) => ({ error: why.reason, later: { cause: why.cause, reason: why.reason, until: new Date(Date.now() + T.againMs).toISOString(), ...(why.udid ? { udid: why.udid } : {}) } });
   // why this ticket cannot start now, asked before Jira is read and before anything of it changes; null: nothing known against it
@@ -815,7 +816,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const from = sessions.size({ cwd: project.repo, sessionId: r.sessionId });
       // the team's never-use list, budgets and allow rules as they are today, not as they were when the run started
       if (team && (hasRules(project) || fs.existsSync(path.join(r.sdir, 'team.json')))) sessions.setTeam({ dir: r.sdir, autonomy: project.agent.autonomy, team: team.guardNow(project) });
-      if (phones?.on() && fs.existsSync(path.join(r.sdir, PHONES))) { const d = phones.desk(newRun, { sdir: r.sdir, ticket: key, project: project.name }); desks.set(slot, d); d.open({ repo: project.repo, env: phoneEnv(project) }); }
+      if (phones?.on() && fs.existsSync(path.join(r.sdir, PHONES))) { const d = phones.desk(newRun, { sdir: r.sdir, ticket: key, project: project.name }); desks.set(slot, d); d.open({ repo: project.repo, env: phoneEnv(project), phone: aboutPhone(peek(pid).tickets[key]) }); }
       const out = await sessions.resume({ cwd: project.repo, sessionId: r.sessionId, auth: authFor(), dir: r.sdir, secrets: shellEnv(project),
         prompt: `The QA owner reopened this session to talk with you about ${key}. Your earlier verdict stands; this conversation does not change it. Wait for their message and answer it. The rules of the brief at the start of this conversation still hold: post nothing anywhere and push nothing. Only if they ask you to test again or to change the verdict, write a new verdict file at ${outFile} (the same format as before) and end with the VERDICT line; Test Lab then drafts it like any other. As they have it set now: ${permissionText(project)}` });
       if (!out.ok && out.trust) { talks.delete(id); refused.set(pid, new Set([...(refused.get(pid) ?? []), project.repo])); return heldByTrust(project, [project.repo]); }
@@ -1433,7 +1434,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     const told = less ? `${prompt}${autoBrief(routine)}` : prompt; let started; let from = 0;
     try {
       if (less || lessOf(sdir)) putLess(sdir, { hook: routine, on: routine, runId, ...(less ? { issue: clip(`${issue.summary}\n${issue.description ?? ''}`, 20000) } : {}) });
-      desk?.open({ repo: project.repo, env: phoneEnv(project), auto: ownAuto(pid) });
+      desk?.open({ repo: project.repo, env: phoneEnv(project), auto: ownAuto(pid), phone: !!phone || aboutPhone(load(pid).tickets[key]) });
       const prep = sessions.prepare({ dir: sdir, cwd: project.repo, roots: rootsFor(project, readDirs, before?.sessionId ?? null, ownDirs(slot)), protect: [...protect, ...coordPrivate()], autonomy: project.agent.autonomy, team: x?.custom ? team.guard(x, { pid, autonomy: project.agent.autonomy }) : null });
       if (!prep.ok) return fail(prep.error);
       if (before) {

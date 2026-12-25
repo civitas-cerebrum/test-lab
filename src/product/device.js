@@ -1,8 +1,9 @@
 // Which phone a run needs. Before it starts: the ticket's platform ("[Android] …") and the project's capabilities files
 // (tests/capabilities/*.json, one per device, the only place Achilles lets a device be named). While it runs: every shell
 // command is read before it is given, through npm scripts and script files, for whether it uses a phone and which one.
-// A command that only mentions one (grep, git, echo) does not count; when in doubt it does: the price of a mistake that
-// way is a wait, the other way it is two runs on one phone.
+// A command that only mentions one (grep, git, echo) does not count. "sure" says that it addresses adb, a device or an
+// emulator itself. What only may (WebdriverIO, a word in a script) counts where the project or its ticket has to do with
+// phones (phonesIn, phones.js) and nowhere else: a website's tests are never held up for a phone.
 'use strict';
 const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
 const { execFile } = require('node:child_process');
@@ -35,10 +36,26 @@ function needOf({ repo, summary = '', purpose = null, known = null, env = {} }) 
   const phones = platform ? one(all.filter((c) => c.platform === platform)) : []; return phones.length ? { platform, phones } : null;
 }
 
+// Whether this project has to do with phones at all: a phone among its capabilities (with or without a udid), Achilles'
+// platform tests, or an app of its own beside them.
+function phonesIn(repo, env = {}) {
+  const has = (...p) => fs.existsSync(path.join(repo ?? '', ...p)); const list = (d) => { try { return fs.readdirSync(path.join(repo ?? '', d)); } catch { return []; } };
+  return /^(android|ios)$/i.test(env.E2E_PLATFORM ?? '') || list('tests/capabilities').some((n) => n.endsWith('.json') && /^(android|ios)$/i.test(json(path.join(repo, 'tests', 'capabilities', n))?.platformName ?? '')) || has('tests', 'platform') || list('.').some((n) => /^playwright\.platform\.config\./.test(n))
+    || ['', 'app', 'android/app'].some((d) => has(d, 'src', 'main', 'AndroidManifest.xml')) || list('ios').some((n) => /\.xc(odeproj|workspace)$/.test(n));
+}
+const askedForPhone = (summary) => /^\s*\[(android|ios)\]/i.test(String(summary ?? ''));
+
 /* ---------- a command ---------- */
 const READS = /^(grep|egrep|fgrep|rg|ag|cat|bat|less|more|head|tail|sed|echo|printf|ls|find|which|type|whereis|man|git|wc|diff|jq|test|\[|\[\[|stat|file|cp|mv|mkdir|touch|chmod|rm|tee|cd|export|curl|open|code|unzip|tar)$/;
 const ADB = /(?:^|[\s"'=(/\\])adb(?:\.exe)?["']?(?=\s|$|["'])|\$\{?\w*ADB\w*\}?/;
 const OTHER = /\bwdio\s+session\b(?!.*\s(--help|--version)\b)|\bwdio\s+run\b|(^|[\s/])(scrcpy|fastboot|maestro|ios-deploy|idevice\w+)\b|\bdevicectl\b|gradlew?\b.*\b(connected\w*Test\b|install[A-Z]\w*|:install\w+)|\bflutter\s+(run|drive|install)\b|\bdetox\s+test\b/;
+// adb told to do something, in a command line or in a program's list of words ('adb', ['shell', …]); not the word alone
+const ADB_CALL = /\badb(?:\.exe)?["'`]?(?:[\s,"'`[(]+-(?:[deat]|[stHPL][\s,"'`]+[^\s,"'`]+))*[\s,"'`[(]+(?:shell|install(?:-multiple)?|uninstall|push|pull|logcat|reboot|root|unroot|remount|forward|reverse|exec-out|emu|wait-for-\w+|reconnect|tcpip|usb|disconnect|sideload|bugreport|kill-server|jdwp)\b/;
+const SURE_FILE = /\bE2E_PLATFORM["'\]]*\s*[=:]\s*["']?(?:android|ios)\b|\bplatformName["']?\s*:\s*["'](?:android|ios)\b|\bdevicectl\b|\bidevice(?:info|installer|_id|syslog)\b|\bfastboot\s+(?:-s|flash|boot|reboot|devices|erase)\b|:4723\b/i;
+const sureText = (t) => ADB_CALL.test(t) || SURE_FILE.test(t);
+const SURE = /(^|[\s/])(scrcpy|fastboot|maestro|ios-deploy|idevice\w+)\b|\bdevicectl\b|gradlew?\b.*\b(connected\w*Test|:?install\w*(Debug|Release|AndroidTest))\b|\bflutter\s+(drive|install)\b|\bdetox\s+test\b|\bwdio\s+session\b.*\s(android|ios)\b/;
+// tests of a website with WebdriverIO: their settings name a browser and nothing of a phone
+const WEB_ONLY = (t) => /\bbrowserName\b/.test(t) && !/platformName|appium|\budid\b|deviceName|\bandroid\b|\bios\b/i.test(t);
 const IN_FILE = /\badb\b|\bE2E_PLATFORM\b|\bwdio\s+session\b|playwright\.platform|\bwebdriverio\b|\bdevicectl\b|\bidevice\w+|\bfastboot\b/;
 const APPIUM = /:4723\/(?!status\b)/; // a session on an Appium server, which uses its own adb
 const SCRIPT = /\.(sh|bash|zsh|command|[cm]?[jt]s|py|rb|pl)$/;
@@ -52,13 +69,13 @@ function deviceUse(command, { cwd, repo = cwd, env = {} } = {}, depth = 0) {
   for (const m of c.matchAll(/(?:^|[\s;&(])(?:echo|printf)\s+(?:-\w+\s+)?("(?:[^"\\]|\\.)*"|'[^']*')[^;&|\n]*?>>?\s*("[^"]*"|'[^']*'|[^\s;&|]+)/g)) put(m[2], strip(m[1]));
   c = c.replace(/^(\s*(?:cat|tee)\b[^\n|]*<<-?\s*["']?(\w+)["']?[^\n|]*)\n[\s\S]*?\n\s*\2\b/gm, '$1');
   const set = { ...env }; for (const m of c.matchAll(/(?:^|[\s;&(])([A-Za-z_]\w*)=("[^"]*"|'[^']*'|[^\s;&|)]+)/g)) if (!/^\$\(/.test(m[2])) set[m[1]] = strip(m[2]);
-  const out = { udids: [], platform: null, unsure: false, recovers: true }; let found = false;
+  const out = { udids: [], platform: null, unsure: false, recovers: true, sure: false }; let found = false;
   const name = (raw) => { const v = fill(strip(raw), set); if (v && /^[\w.:-]+$/.test(v)) out.udids.push(v); else out.unsure = true; };
   const capsFile = (raw) => { const v = fill(strip(raw), set); const f = v && [path.resolve(cwd ?? repo, v), path.resolve(repo, v), path.join(repo, 'tests', 'capabilities', path.basename(v))].map((x) => readCapabilities(x, set)).find(Boolean); if (f) { if (f.udid) out.udids.push(f.udid); out.platform = f.platform; } else out.unsure = true; };
-  const add = (seg, recovers = false) => { found = true; if (!recovers) out.recovers = false; for (const m of seg.matchAll(/(?:\s-s|\s--udid|\s--serial|\s--device-id)[\s=]+("[^"]*"|'[^']*'|\S+)/g)) if (!/wdio/.test(seg)) name(m[1]); const cf = /--capabilities[\s=]+("[^"]*"|'[^']*'|\S+)/.exec(seg); if (cf) capsFile(cf[1]); else if (!/\badb\b/i.test(seg) && set.E2E_CAPABILITIES) capsFile(set.E2E_CAPABILITIES); if (/\bios\b|devicectl|idevice|ios-deploy/i.test(seg)) out.platform ??= 'ios'; };
-  const inner = (u) => { if (!u) return; found = true; out.udids.push(...u.udids); out.unsure ||= u.unsure; out.platform ??= u.platform; if (!u.recovers) out.recovers = false; };
+  const add = (seg, recovers = false, sure = false) => { found = true; out.sure ||= sure; if (!recovers) out.recovers = false; for (const m of seg.matchAll(/(?:\s-s|\s--udid|\s--serial|\s--device-id)[\s=]+("[^"]*"|'[^']*'|\S+)/g)) if (!/wdio/.test(seg)) name(m[1]); const cf = /--capabilities[\s=]+("[^"]*"|'[^']*'|\S+)/.exec(seg); if (cf) capsFile(cf[1]); else if (!/\badb\b/i.test(seg) && set.E2E_CAPABILITIES) capsFile(set.E2E_CAPABILITIES); if (/\bios\b|devicectl|idevice|ios-deploy/i.test(seg)) out.platform ??= 'ios'; };
+  const inner = (u) => { if (!u) return; found = true; out.udids.push(...u.udids); out.unsure ||= u.unsure; out.sure ||= u.sure; out.platform ??= u.platform; if (!u.recovers) out.recovers = false; };
   let at = cwd ?? repo; // follows cd
-  const file = (rel) => { const made = wrote.get(path.resolve(at, rel)); if (made != null) { if (IN_FILE.test(made)) add(' '); return; } const f = [path.resolve(at, rel), path.resolve(cwd ?? repo, rel), path.resolve(repo, rel)].find((x) => { try { return fs.statSync(x).isFile(); } catch { return false; } }); if (f && usesInFile(f)) add(' '); };
+  const file = (rel) => { const made = wrote.get(path.resolve(at, rel)); if (made != null) { if (IN_FILE.test(made)) add(' ', false, sureText(made)); return; } const f = [path.resolve(at, rel), path.resolve(cwd ?? repo, rel), path.resolve(repo, rel)].find((x) => { try { return fs.statSync(x).isFile(); } catch { return false; } }); const u = f && usesInFile(f); if (u) add(' ', false, u.sure); };
   for (const seg of c.split(/;|&&|\|\||\||\n|\$\(|`|(?<=\s)&(?=\s)/)) {
     const words = seg.match(/"[^"]*"|'[^']*'|[^\s]+/g) ?? []; let i = 0;
     while (i < words.length && (/^[A-Za-z_]\w*=/.test(words[i]) || /^(sudo|env|time|nohup|exec|xargs|then|do|if|while|!|\(|\{)$/.test(words[i]) || (words[i] === 'timeout' && ++i))) i += 1;
@@ -67,35 +84,38 @@ function deviceUse(command, { cwd, repo = cwd, env = {} } = {}, depth = 0) {
     if (/^["']?\$/.test(words[i] ?? '')) { const v = fill(strip(words[i]), set); if (v && !/\s/.test(v)) words[i] = v; }
     const first = path.basename(strip(words[i] ?? '').replace(/^\(/, '')); if (first === 'cd') { const to = fill(strip(words[i + 1] ?? '').replace(/\)$/, ''), set); if (to) at = path.resolve(at, to); continue; }
     if (first === 'find') { const k = words.findIndex((w) => /^-(exec|execdir|ok|okdir)$/.test(w)); if (k > 0) inner(deviceUse(words.slice(k + 1).filter((w) => !/^(\\|\+)$/.test(w)).join(' '), { cwd: at, repo, env: set }, depth + 1)); continue; }
-    if (first === 'curl' && APPIUM.test(seg)) { add(' '); continue; }
-    if (first === 'make' || first === 'gmake') { const C = words.indexOf('-C'); const body = [C > 0 ? path.resolve(at, strip(words[C + 1] ?? '')) : at, repo].flatMap((d) => ['GNUmakefile', 'makefile', 'Makefile'].map((n) => text(path.join(d, n)))).find(Boolean); if (body && targetUses(body, words.slice(i + 1).map(strip).filter((w, n, l) => !w.startsWith('-') && l[n - 1] !== '-C' && !w.includes('=')))) add(' '); continue; }
+    if (first === 'curl' && APPIUM.test(seg)) { add(' ', false, true); continue; }
+    if (first === 'make' || first === 'gmake') { const C = words.indexOf('-C'); const body = [C > 0 ? path.resolve(at, strip(words[C + 1] ?? '')) : at, repo].flatMap((d) => ['GNUmakefile', 'makefile', 'Makefile'].map((n) => text(path.join(d, n)))).find(Boolean); if (body && targetUses(body, words.slice(i + 1).map(strip).filter((w, n, l) => !w.startsWith('-') && l[n - 1] !== '-C' && !w.includes('=')))) add(' ', false, sureText(body)); continue; }
     if (!first || READS.test(first) || (first === 'command' && /^-/.test(words[i + 1] ?? ''))) continue;
     words[words.length - 1] = words.at(-1).replace(/(?<=[\w.])\)+$/, ''); // the end of ( … )
     const s = ` ${words.slice(i).join(' ')}`;
     if (ADB.test(s)) {
       const after = s.slice(s.search(ADB)).replace(ADB, ' ').trim().split(/\s+/); while (after.length && /^-/.test(after[0])) after.splice(0, /^-(s|t|H|P|L)$/.test(after[0]) ? 2 : 1); const sub = strip(after[0] ?? '');
-      if (/^(devices|version|help|start-server|connect|mdns|)$/.test(sub)) continue; add(s, /^(wait-for-|reconnect)/.test(sub)); if (set.ANDROID_SERIAL && !/\s-s\s/.test(s)) name(set.ANDROID_SERIAL); continue;
+      if (/^(devices|version|help|start-server|connect|mdns|)$/.test(sub)) continue; add(s, /^(wait-for-|reconnect)/.test(sub), first === 'adb' || first === 'adb.exe' || /^["']?\$/.test(words[i]) || ADB_CALL.test(s)); if (set.ANDROID_SERIAL && !/\s-s\s/.test(s)) name(set.ANDROID_SERIAL); continue;
     }
-    if (OTHER.test(s)) { add(s); continue; }
-    if (/\bplaywright\s+test\b/.test(s) && !/\s--(list|help)\b/.test(s) && (/^(android|ios)$/i.test(set.E2E_PLATFORM ?? '') || /playwright\.platform\.config|tests\/platform(\/|\s|$)/.test(s))) { out.platform ??= /^(android|ios)$/i.test(set.E2E_PLATFORM ?? '') ? set.E2E_PLATFORM.toLowerCase() : null; add(s); continue; }
+    if (/\bwdio\s+run\b/.test(s) && webRun(s, at, cwd ?? repo, repo)) continue;
+    if (OTHER.test(s)) { add(s, false, SURE.test(s)); continue; }
+    if (/\bplaywright\s+test\b/.test(s) && !/\s--(list|help)\b/.test(s) && (/^(android|ios)$/i.test(set.E2E_PLATFORM ?? '') || /playwright\.platform\.config|tests\/platform(\/|\s|$)/.test(s))) { out.platform ??= /^(android|ios)$/i.test(set.E2E_PLATFORM ?? '') ? set.E2E_PLATFORM.toLowerCase() : null; add(s, false, !!out.platform); continue; }
     const rest = words.slice(i + 1).map(strip); const args = rest.filter((w) => !w.startsWith('-'));
     if (/^(npm|pnpm|yarn|bun)$/.test(first)) { const k = args.findIndex((w) => /^(run|run-script)$/.test(w)); const script = k >= 0 ? args[k + 1] : args[0] === 't' ? 'test' : args[0]; const line = [at, cwd, repo].map((d) => json(path.join(d ?? '', 'package.json'))?.scripts?.[script]).find((x) => typeof x === 'string'); if (line) { const extra = rest.includes('--') ? ` ${rest.slice(rest.indexOf('--') + 1).join(' ')}` : ''; inner(deviceUse(line + extra, { cwd: at, repo, env: set }, depth + 1)); } continue; }
     if (SCRIPT.test(strip(words[i])) || /^\.{0,2}\//.test(words[i])) file(strip(words[i])); else if (/^(bash|sh|zsh|node|bun|deno|tsx|ts-node|npx|python3?|ruby|perl|source|\.)$/.test(first)) { const f = args.find((w) => SCRIPT.test(w)); if (f) file(f); }
   }
   return found ? { ...out, udids: uniq(out.udids) } : null;
 }
+// the settings file a "wdio run" names (or the usual one) is a website's
+function webRun(s, ...dirs) { const said = /\bwdio\s+run\s+(?:-\S+\s+)*("[^"]*"|'[^']*'|[^\s-]\S*)/.exec(s)?.[1]; const names = said ? [strip(said)] : ['ts', 'js', 'mjs', 'cjs'].map((e) => `wdio.conf.${e}`); const body = dirs.flatMap((d) => names.map((n) => text(path.resolve(d, n)))).find((x) => x != null); return body != null && WEB_ONLY(body); }
 // whether a make target, or one it asks for first, uses a phone
 function targetUses(body, goals) {
   const rules = new Map(); let now = []; for (const l of body.split('\n')) { const m = /^([^\s#:=][^:=#]*):(?!=)([^#]*)/.exec(l); if (m) { now = m[1].trim().split(/\s+/); for (const t of now) { const r = rules.get(t) ?? { needs: [], text: '' }; r.needs.push(...m[2].trim().split(/\s+/).filter(Boolean)); rules.set(t, r); } } else if (/^\t/.test(l)) for (const t of now) rules.get(t).text += `${l}\n`; else if (l.trim()) now = []; }
   const seen = new Set(); const look = (t) => { if (seen.has(t)) return false; seen.add(t); const r = rules.get(t); return !!r && (IN_FILE.test(r.text) || r.needs.some(look)); };
   return (goals.length ? goals : [[...rules.keys()].find((k) => !k.startsWith('.'))]).some((t) => t && look(t));
 }
-// a script and what it pulls in from beside it, comments left out
+// a script and what it pulls in from beside it, comments left out: null, or { sure }
 function usesInFile(file, seen = new Set()) {
-  if (seen.size > 40 || seen.has(file)) return false; seen.add(file); const body = text(file); if (body == null) return false;
-  const code = body.split('\n').filter((l) => !/^\s*(#|\/\/|\*|\/\*)/.test(l)).join('\n'); if (IN_FILE.test(code)) return true;
-  for (const m of code.matchAll(/(?:from|import|require\()\s*["'](\.[^"']+)["']|(?:^|\n)\s*(?:source|\.|bash|sh)\s+["']?([^\s"';]+)/g)) { const base = path.resolve(path.dirname(file), m[1] ?? m[2]); const f = [base, ...['.ts', '.js', '.mjs', '.cjs', '/index.ts', '/index.js'].map((e) => base + e), base.replace(/\.js$/, '.ts')].find((x) => { try { return fs.statSync(x).isFile(); } catch { return false; } }); if (f && usesInFile(f, seen)) return true; }
-  return false;
+  if (seen.size > 40 || seen.has(file)) return null; seen.add(file); const body = text(file); if (body == null) return null; let use = null;
+  const code = body.split('\n').filter((l) => !/^\s*(#|\/\/|\*|\/\*)/.test(l)).join('\n'); if (IN_FILE.test(code) && !(WEB_ONLY(code) && !/\badb\b/.test(code))) { use = { sure: sureText(code) }; if (use.sure) return use; }
+  for (const m of code.matchAll(/(?:from|import|require\()\s*["'](\.[^"']+)["']|(?:^|\n)\s*(?:source|\.|bash|sh)\s+["']?([^\s"';]+)/g)) { const base = path.resolve(path.dirname(file), m[1] ?? m[2]); const f = [base, ...['.ts', '.js', '.mjs', '.cjs', '/index.ts', '/index.js'].map((e) => base + e), base.replace(/\.js$/, '.ts')].find((x) => { try { return fs.statSync(x).isFile(); } catch { return false; } }); const u = f && usesInFile(f, seen); if (u) { use = u; if (u.sure) return u; } }
+  return use;
 }
 // The phones a command means: those it names, else the one the run holds, else the only one there is. { udids } | { unknown }
 function which(use, { held = [], phones = [], states = null }) {
@@ -121,4 +141,4 @@ function createAdb(bin, { timeout = 8000 } = {}) {
 }
 const offAdb = (states, udid) => !!states && !/^emulator-\d+$/.test(udid) && !/^[0-9A-F]{8}-[0-9A-F]{16}$|^[0-9a-f]{40}$/i.test(udid) && states.get(udid) !== 'device';
 
-module.exports = { capabilities, needOf, deviceUse, which, findAdb, createAdb, offAdb };
+module.exports = { capabilities, phonesIn, askedForPhone, needOf, deviceUse, which, findAdb, createAdb, offAdb };
