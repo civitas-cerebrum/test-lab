@@ -684,9 +684,12 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const autoIsOn = (pid) => { const p = projects.get(pid); const co = autoOf(p); return !!p && (co ? !!co.on : peek(pid).on); };
   const lessRun = (slot) => !!peek(slot.pid).tickets[slot.key]?.runs?.find((r) => r.id === slot.runId)?.less; // its brief asked for what was not tested (autoBrief)
   const ownAuto = (pid) => { const p = projects.get(pid); return !!p && !autoOf(p) && peek(pid).on; };
-  let full = null; // Claude's usage limit, for every project here: { until, n, api }
-  eachProject((p) => { for (const t of Object.values(peek(p.id).tickets)) if (t.state === 'queued' && t.deferred?.cause === 'limit') { const until = Date.parse(t.deferred.until); if (!(full?.until >= until)) full = { until, n: t.deferred.n ?? 0, api: !!t.deferred.api }; } });
+  let full = null; // Claude's usage limit, for every project here: { until, n, api, blind, held }
+  eachProject((p) => { for (const t of Object.values(peek(p.id).tickets)) if (t.state === 'queued' && t.deferred?.cause === 'limit') { const until = Date.parse(t.deferred.until); if (!(full?.until >= until)) full = { until, n: t.deferred.n ?? 0, api: !!t.deferred.api, blind: !!t.deferred.blind, held: !!t.deferred.held }; } });
   const fullNow = () => (full && full.until > Date.now() ? full : null);
+  // The person starts something themselves, or turns auto pick-up on: what waited for their word about the limit goes on.
+  const NEVER = 366 * 86400e3; // (a time is kept for every wait; this one is ended by the person)
+  function limitAgain() { if (!full?.held) return; full = null; eachProject((p) => { if (Object.values(peek(p.id).tickets).some((t) => t.deferred?.held)) update(p.id, (st) => { for (const t of Object.values(st.tickets)) if (t.deferred?.held) { t.deferred = { ...t.deferred, until: now() }; delete t.deferred.held; } }); }); }
   const woken = { device: 0, network: 0 }; const wake = (cause) => { woken[cause] = Date.now(); setTimeout(() => tick(), 20).unref?.(); };
   // The run stops here and goes on later; one that had its verdict already is over as usual.
   async function cutRun(slot, why) {
@@ -694,10 +697,13 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (!ownAuto(slot.pid)) { await limit(slot, `Stopped: ${why.reason} ▶ continues it.`, 'its phone was lost'); return; }
     await sessions.stop(slot.job); const t = peek(slot.pid).tickets[slot.key]; const had = t?.tried ?? {};
     const n = why.cause === 'network' ? (Date.now() - slot.at < T.steadyMs ? had.n ?? 0 : 0) + 1 : had.n ?? 0;
-    const tried = { n, at: now(), spent: Math.round(((slot.before ?? 0) + spentOf(slot)) * 100) / 100, worked: Math.round(slot.worked ?? 0) };
+    // a phone that went from under the run (not one somebody else has): so often in a row, it is no use trying
+    const drops = why.cause === 'adb' || why.lost ? (Date.now() - slot.at < T.steadyMs ? had.drops ?? 0 : 0) + 1 : had.drops ?? 0;
+    if (drops >= T.dropsMax && drops !== (had.drops ?? 0)) { const said = `The phone ${why.udid ?? ''} was lost ${T.dropsMax} times in a row before the run got on (${why.reason.replace(/[.\s]+$/, '')}). Look at its cable or its emulator; ▶ continues the run where it stopped.`; end(slot, { failure: said, paused: true, cut: 'its phone was lost again and again' }); notify({ kind: 'unfinished', id: `${slot.runId}:phone`, target: { screen: 'ticket', pid: slot.pid, key: slot.key }, title: `${slot.key}: stopped, its phone keeps dropping`, body: said }); return; }
+    const tried = { n, ...(drops ? { drops } : {}), at: now(), spent: Math.round(((slot.before ?? 0) + spentOf(slot)) * 100) / 100, worked: Math.round(slot.worked ?? 0) };
     if (n > T.giveUp) { const said = `Claude could not be reached ${T.giveUp} times in a row (${why.said}). ▶ continues the run where it stopped.`; end(slot, { failure: said, paused: true, cut: 'it lost its connection' }); notify({ kind: 'unfinished', id: `${slot.runId}:network`, target: { screen: 'ticket', pid: slot.pid, key: slot.key }, title: `${slot.key}: stopped, no connection`, body: said }); return; }
     const until = why.until ?? Date.now() + (why.cause === 'network' ? T.backoff[Math.min(n, T.backoff.length) - 1] : T.againMs);
-    const deferred = { cause: why.cause, reason: why.reason, until: new Date(until).toISOString(), at: now(), since: now(), resume: true, cut: why.reason, ...(why.udid ? { udid: why.udid } : {}), ...(why.cause === 'limit' ? { n: why.n, api: why.api } : {}) };
+    const deferred = { cause: why.cause, reason: why.reason, until: new Date(until).toISOString(), at: now(), since: now(), resume: true, cut: why.reason, ...(why.udid ? { udid: why.udid } : {}), ...(why.cause === 'limit' ? { n: why.n, api: why.api, ...(why.blind ? { blind: true } : {}), ...(why.held ? { held: true } : {}) } : {}) };
     emit(slot, { at: now(), kind: 'note', text: `${why.reason} The run stops here and continues by itself.` });
     end(slot, { failure: why.reason, paused: true, cut: 'it was cut off', wait: { deferred, tried } });
   }
@@ -706,10 +712,11 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     let turn = null; try { turn = slot.reader?.turn() ?? null; } catch { turn = null; } if (turn?.state !== 'broke' || slot.cutting || !ownAuto(slot.pid)) return !!slot.cutting;
     const lim = limitTurn(turn.why);
     if (lim) {
-      const again = !!full && Date.now() <= full.until + T.limitCalm; const n = fullNow() ? full.n : again ? full.n + 1 : lim.short ? 1 : 0; // (one that comes back soon after its reset is the same one)
-      const until = Math.max(lim.until, Date.now() + T.limitFloor[Math.min(n, T.limitFloor.length - 1)]); const told = again; full = { until: Math.max(until, full?.until ?? 0), n, api: !!lim.api };
-      if (!told) notify({ kind: 'deferred', id: `limit:${until}`, target: { screen: 'studio', pid: slot.pid }, title: lim.api ? 'Claude takes no more requests for now' : "Claude's usage limit is reached", body: `${limitText(full)} Nothing is lost: ${slot.key} continues where it stopped.` });
-      cutRun(slot, { cause: 'limit', reason: limitText(full), until: full.until, n, api: !!lim.api }).catch(() => {}); return true;
+      const again = !!full && Date.now() <= full.until + T.limitCalm; const n = fullNow() ? full.n : again ? full.n + 1 : lim.short || lim.blind ? 1 : 0; // (one that comes back soon after its reset is the same one)
+      const was = fullNow(); const held = !!was?.held || (!!lim.blind && n > T.limitBlind.length); const wait_ = lim.blind ? T.limitBlind[Math.min(n, T.limitBlind.length) - 1] ?? T.limitBlind[0] : T.limitFloor[Math.min(n, T.limitFloor.length - 1)];
+      const until = held ? Date.now() + NEVER : was && lim.blind ? was.until : Math.max(lim.until, Date.now() + wait_); full = { until: Math.max(until, was?.until ?? 0), n, api: !!lim.api, blind: !!lim.blind && !(was && !was.blind), held };
+      if (held ? !was?.held : !again) notify({ kind: held ? 'needs-you' : 'deferred', id: `limit:${held ? 'held:' : ''}${until}`, target: { screen: 'studio', pid: slot.pid }, title: lim.api ? 'Claude takes no more requests for now' : held ? "Claude's usage limit: the queue waits for you" : "Claude's usage limit is reached", body: `${limitText(full)} Nothing is lost: ${slot.key} continues where it stopped.` });
+      cutRun(slot, { cause: 'limit', reason: limitText(full), until: full.until, n, api: !!lim.api, blind: full.blind, held }).catch(() => {}); return true;
     }
     const net = netTurn(turn.why); if (!net) return false;
     cutRun(slot, { cause: 'network', reason: `The run lost its connection to Claude (${net.replace(/[.\s]+$/, '')}).`, said: net.replace(/[.\s]+$/, '') }).catch(() => {}); return true;
@@ -1285,6 +1292,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   async function run(pid, key, opts = {}) {
     const mine = !opts.alone && !opts.by && !opts.resume; const known = peek(pid).tickets[key]; // nothing but the window calls it like that
     const by = known?.pressed || mine ? 'person' : opts.by ?? (known?.asked || known?.rerunAsked ? 'coordinator' : 'queue');
+    if (mine || (by === 'person' && !opts.alone)) limitAgain();
     if (mine && known?.runs?.length && !known.pressed && !IN_HAND.includes(known.state)) try { update(pid, (st) => press(st.tickets[key])); } catch { /* the start says that nothing can be saved */ }
     const busy = live.get(pid)?.key ?? starting.get(pid);
     if (busy) return busy === key ? { ok: true, already: true } : { ok: false, error: `${busy} is running; one ticket runs at a time` };
@@ -2348,7 +2356,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     // the person has read what happened to a damaged file, and lets the project go on; a file about every project is said yes to once
     damaged: (e) => damaged(e),
     confirmDamage(pid) { const was = inDoubt(pid); if (!was) return { ok: true }; for (const p of projects.all().projects) { const x = inDoubt(p.id); if (x && (p.id === pid || x.text === was.text)) { doubtful.delete(p.id); update(p.id, (st) => { delete st.doubtful; }); } } tick(); return { ok: true }; },
-    setOn(pid, on) { update(pid, (st) => { st.on = !!on; }); if (on) tick(); return { ok: true }; },
+    setOn(pid, on) { update(pid, (st) => { st.on = !!on; }); if (on) limitAgain(); if (on) tick(); return { ok: true }; },
     events(pid, runId) { if (!/^[A-Z][A-Z0-9]+-\d+-[a-z0-9]+$/.test(String(runId))) return []; try { return fs.readFileSync(eventsFile(pid, runId), 'utf8').split('\n').filter(Boolean).slice(-1500).map((l) => JSON.parse(l)); } catch { return []; } },
 
     // stop: the running ticket's run, or (with a key) a paused ticket, which then can no longer be continued
