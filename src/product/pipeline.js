@@ -737,7 +737,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (!swept) { swept = true; const ours = new Set(); eachProject((p) => { for (const t of Object.values(peek(p.id).tickets)) for (const r of t.runs ?? []) ours.add(r.id); }); for (const h of phones.holders()) if (ours.has(h) && !mine().some((x) => x.runId === h) && ![...desks.values()].some((d) => d.holder === h)) await phones.desk(h, {}).endFound('Test Lab was closed before its run was cleared up'); }
     for (const [slot, desk] of [...desks]) {
       if (slot.done || slot.wrapped || !mine().includes(slot)) { await slot.leaving; desks.delete(slot); await desk.end(slot.talk ? 'the conversation ended' : 'the run ended'); wake('device'); continue; }
-      desk.auto(!slot.talk && ownAuto(slot.pid)); const { got, lost } = await desk.look(); for (const udid of got) { usesPhone(slot, udid); phoneNote(slot, `Uses the phone ${udid}.`); }
+      desk.auto(!slot.talk && ownAuto(slot.pid)); const { got, lost } = await desk.look(); if (got.length) slot.restsSince = null; for (const udid of got) { usesPhone(slot, udid); phoneNote(slot, `Uses the phone ${udid}.`); }
       const no = lost ?? desk.blocked(); if (no) usesPhone(slot, no.udid);
       if (no && !slot.talk && (no.lost || ownAuto(slot.pid))) { await cutRun(slot, no); continue; } if (no) phoneNote(slot, no.reason);
       // It waits for an answer, or for nothing it says: after a while others may have the phone, and its next command takes it
