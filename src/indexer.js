@@ -13,6 +13,7 @@ const legacy = require('./legacy');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { recordRoots } = require('./checkout');
 
 const KEY_RE = /\b[A-Z][A-Z0-9]+-\d+\b/g;
 const isKey = (v) => typeof v === 'string' && /^[A-Z][A-Z0-9]+-\d+$/.test(v);
@@ -90,7 +91,7 @@ function discoverRoots(settings) {
   const add = (p) => { const r = p && real(p); if (r && !seen.has(r) && stat(r)?.isDirectory()) { seen.add(r); out.push(r); } };
   const holds = (p) => exists(path.join(p, '.achilles')) || exists(path.join(p, 'docs', 'evidence'));
   if (settings.workspace) {
-    add(settings.workspace);
+    add(settings.workspace); for (const r of recordRoots(settings.workspace).slice(1)) if (exists(path.join(r, '.achilles'))) add(r); // a worktree's records are in the main checkout
     const parent = path.dirname(real(settings.workspace) ?? settings.workspace);
     if (exists(path.join(parent, '.achilles'))) add(parent);
     for (const name of list(parent)) {
@@ -313,9 +314,10 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
   const env = String(settings.testEnv ?? '').trim() || 'test env';
   const onTestEnv = (e) => !!e && (e === 'trunk' || String(e).toLowerCase() === env.toLowerCase());
   const jiraBase = cfg?.jira?.site ? `https://${cfg.jira.site}/browse/` : null;
-  const pipe = ws ? path.join(ws, '.achilles', 'pipeline') : null;
-  const base = { lanes: lanesFor(env), testEnv: env, roots, workspace: ws, jiraSite: cfg?.jira?.site ?? null, settings: { configPath: settings.configPath }, generatedAt: new Date().toISOString() };
-  if (!ws || !exists(path.join(ws, '.achilles'))) {
+  const holds = ws ? recordRoots(ws).filter((r) => exists(path.join(r, '.achilles'))) : []; const pipe = ws ? path.join(holds.find((r) => exists(path.join(r, '.achilles', 'pipeline'))) ?? ws, '.achilles', 'pipeline') : null;
+  // pipeline: a team's own QA pipeline works in one of these folders (without one there is no loop to show)
+  const base = { lanes: lanesFor(env), testEnv: env, roots, pipeline: [...roots, ...holds].some((r) => exists(path.join(r, '.achilles', 'pipeline'))), workspace: ws, jiraSite: cfg?.jira?.site ?? null, settings: { configPath: settings.configPath }, generatedAt: new Date().toISOString() };
+  if (!ws || !holds.length) {
     return { ...base, error: ws ? `No .achilles directory under ${ws}` : 'No workspace configured', items: [], tickets: {}, loop: {}, activity: [] };
   }
 
@@ -696,6 +698,7 @@ function specScenarios(roots, keys) {
 }
 
 function ticketDetail(model, key) {
+  if (!model?._internal) return null; // no loop workspace (a new project): there is nothing of this ticket on disk
   const { runs, defects, ticketFiles, parentOf, reworks, moves, pipe } = model._internal;
   const tk = model.tickets[key];
   if (!tk) return null;

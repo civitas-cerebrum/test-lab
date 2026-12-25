@@ -24,55 +24,25 @@ function adfText(node, depth = 0) {
     case 'paragraph': return `${kids()}\n\n`;
     case 'heading': return `${'#'.repeat(node.attrs?.level ?? 2)} ${kids()}\n\n`;
     case 'bulletList': return `${(node.content ?? []).map((li) => `${'  '.repeat(depth)}- ${adfText(li.content ?? [], depth + 1).trim()}`).join('\n')}\n\n`;
-    case 'orderedList': return `${(node.content ?? []).map((li, i) => `${'  '.repeat(depth)}${i + 1}. ${adfText(li.content ?? [], depth + 1).trim()}`).join('\n')}\n\n`;
+    case 'orderedList': return `${(node.content ?? []).map((li, i) => `${'  '.repeat(depth)}${(node.attrs?.order ?? 1) + i}. ${adfText(li.content ?? [], depth + 1).trim()}`).join('\n')}\n\n`;
     case 'codeBlock': return `\`\`\`\n${kids()}\n\`\`\`\n\n`;
     case 'rule': return '---\n\n';
+    case 'table': return `${kids()}\n`;
     case 'tableRow': return `${(node.content ?? []).map((c) => adfText(c.content ?? [], depth).trim()).join(' | ')}\n`;
     default: return kids();
   }
 }
 
-// Markdown the agent wrote -> ADF: headings, bullets, bold, inline code, paragraphs. Anything else stays text.
-function inline(text) {
-  const out = [];
-  const re = /\*\*([^*]+)\*\*|`([^`]+)`/g;
-  let last = 0; let m;
-  while ((m = re.exec(text))) {
-    if (m.index > last) out.push({ type: 'text', text: text.slice(last, m.index) });
-    out.push(m[1] != null ? { type: 'text', text: m[1], marks: [{ type: 'strong' }] } : { type: 'text', text: m[2], marks: [{ type: 'code' }] });
-    last = re.lastIndex;
-  }
-  if (last < text.length) out.push({ type: 'text', text: text.slice(last) });
-  return out.length ? out : [{ type: 'text', text: ' ' }];
-}
-function markdownToAdf(md) {
-  const content = [];
-  let list = null;
-  for (const block of String(md ?? '').replace(/\r/g, '').split(/\n{2,}/)) {
-    for (const line of block.split('\n')) {
-      const t = line.trimEnd();
-      if (!t.trim()) continue;
-      const bullet = t.match(/^\s*[-*]\s+(.*)$/);
-      const head = t.match(/^(#{1,6})\s+(.*)$/);
-      if (bullet) {
-        if (!list) { list = { type: 'bulletList', content: [] }; content.push(list); }
-        list.content.push({ type: 'listItem', content: [{ type: 'paragraph', content: inline(bullet[1]) }] });
-        continue;
-      }
-      list = null;
-      if (head) content.push({ type: 'heading', attrs: { level: Math.min(6, head[1].length) }, content: inline(head[2]) });
-      else content.push({ type: 'paragraph', content: inline(t) });
-    }
-    list = null;
-  }
-  return { type: 'doc', version: 1, content: content.length ? content : [{ type: 'paragraph', content: [{ type: 'text', text: ' ' }] }] };
-}
+// Markdown the agent wrote -> ADF: the same conversion the window shows before anything goes.
+const { markdownToAdf } = require('../../renderer/jira-text.js');
 
 // A write whose answer never came may still have been done: the error says so (unsure), and nobody sends it again
 // without looking first. A connection that was never made cannot have done anything.
 const NEVER_LEFT = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'];
 const lostAnswer = (err) => !NEVER_LEFT.includes(err?.cause?.code ?? err?.code);
-const unsureError = (message, unsure) => Object.assign(new Error(message), unsure ? { unsure: true } : {});
+// kind: what the header says and where it leads ('signin': the token; 'site': the address; 'unreachable': Jira did not answer, or only with a server error)
+const refusedSignIn = () => Object.assign(new Error('Jira refused the sign-in: check the e-mail and the API token'), { kind: 'signin' });
+const unsureError = (message, unsure, kind = null) => Object.assign(new Error(message), unsure ? { unsure: true } : {}, kind ? { kind } : {});
 // A server error (any 5xx) may come after the work was done, and so may a "yes" that does not say what was made.
 const unreadable = (who = 'Jira') => unsureError(`${who}'s answer does not say whether it was done`, true);
 
@@ -84,6 +54,7 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
   const auth = `Basic ${Buffer.from(`${email}:${token}`).toString('base64')}`;
   // A kept-alive connection can be closed by Jira (or a proxy) just as the next call goes out on it: the call fails
   // before it reaches Jira. A read is sent again once, on a new connection; a write never (it may have been done).
+  let ahead = 0; // how far Jira's clock is ahead of this computer's, by its last answer (0: it did not say)
   async function call(method, path, body, again = method === 'GET' ? 6 : 0) {
     let res;
     try {
@@ -92,12 +63,17 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       // a kept-alive connection the server had closed: there can be several, so a read goes on until it gets a new one. The
       // pause lets the closes that already arrived be noticed. A server that is not there is asked once more only.
       if (again && err.name !== 'TimeoutError' && err.name !== 'AbortError') { await new Promise((r) => { setTimeout(r, 25); }); return call(method, path, body, lostAnswer(err) ? again - 1 : 0); }
-      throw unsureError(err.name === 'TimeoutError' ? 'Jira did not answer in time' : 'Jira could not be reached', method !== 'GET' && lostAnswer(err)); }
-    if (res.status === 401 || res.status === 403) throw new Error(res.status === 401 ? 'Jira refused the sign-in: check the e-mail and the API token' : 'Jira says this account may not do that');
-    if (res.status === 404) throw new Error('Jira does not know that address: check the site name');
-    if (!res.ok) { let msg = ''; try { const j = await res.json(); msg = (j.errorMessages ?? []).concat(Object.values(j.errors ?? {})).join('; '); } catch { /* no body */ } throw Object.assign(unsureError(`Jira answered ${res.status}${msg ? `: ${clip(msg, 200)}` : ''}`, method !== 'GET' && res.status >= 500), { retryAfterMs: retryAfter(res) }); }
+      throw unsureError(err.name === 'TimeoutError' ? 'Jira did not answer in time' : 'Jira could not be reached', method !== 'GET' && lostAnswer(err), 'unreachable'); }
+    { const at = Date.parse(res.headers?.get?.('date') ?? ''); if (Number.isFinite(at)) ahead = at - Date.now(); }
+    // Jira Cloud may take a token it does not accept as nobody signed in, and answer 200 with an empty list or a 400/404:
+    // this header then says so. (A write it answered with yes was done, so that stays a yes.)
+    if ((method === 'GET' || !res.ok) && /AUTHENTICATED_FAILED|AUTHENTICATION_DENIED/.test(res.headers?.get?.('x-seraph-loginreason') ?? '')) throw refusedSignIn();
+    if (res.status === 401 || res.status === 403) throw res.status === 401 ? refusedSignIn() : Object.assign(new Error('Jira says this account may not do that'), { status: 403 });
+    if (res.status === 404) throw Object.assign(new Error('Jira does not know that address: check the site name'), { status: 404, kind: 'site' });
+    if (!res.ok) { let msg = ''; try { const j = await res.json(); msg = (j.errorMessages ?? []).concat(Object.values(j.errors ?? {})).join('; '); } catch { /* no body */ } throw Object.assign(unsureError(`Jira answered ${res.status}${msg ? `: ${clip(msg, 200)}` : ''}`, method !== 'GET' && res.status >= 500, res.status >= 500 ? 'unreachable' : null), { retryAfterMs: retryAfter(res) }); }
     if (res.status === 204) return null;
-    if (method === 'GET') { try { return await res.json(); } catch { return null; } }
+    // (a zero byte in a ticket's text can be in no program argument and no file name: it is left out, as Jira shows nothing for it)
+    if (method === 'GET') { try { return JSON.parse(await res.text(), (_k, v) => (typeof v === 'string' && v.includes('\0') ? v.replaceAll('\0', '') : v)); } catch { return null; } }
     // an empty answer is how Jira says yes to a link or a move; one that breaks off or is no JSON (a proxy's page) says nothing
     try { const t = await res.text(); return t.trim() ? JSON.parse(t) : null; } catch { throw unreadable(); }
   }
@@ -123,6 +99,9 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       }
       return all.map((p) => ({ key: p.key, name: p.name }));
     },
+    // the projects worked in lately, most recent first, to put at the top of a long list; a Jira that does not sort this
+    // way costs the hint, never the sign-in
+    recentProjects: async () => { try { return ((await call('GET', `/rest/api/3/project/search?${q({ maxResults: 5, orderBy: '-lastIssueUpdatedTime' })}`))?.values ?? []).map((p) => p.key); } catch { return []; } },
     statuses: async (project) => (await call('GET', `/rest/api/3/project/${encodeURIComponent(project)}/statuses`) ?? []).map((t) => ({ type: t.name, subtask: !!t.subtask, statuses: (t.statuses ?? []).map((s) => ({ name: s.name, category: s.statusCategory?.key ?? null })) })),
     // assignable search returns a plain list, one page at a time: keep asking until a short page
     team: async (project) => {
@@ -135,7 +114,27 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
     },
     // Custom fields that hold a person (a "Tester" or "QA" picker), which some teams use instead of the assignee.
     userFields: async () => ((await call('GET', '/rest/api/3/field')) ?? []).filter((f) => f.custom && f.schema?.type === 'user' && /^customfield_\d+$/.test(f.id ?? '')).map((f) => ({ id: f.id, name: clip(f.name, 60) })),
-    search: async (jql, max = 50) => ((await call('GET', `/rest/api/3/search/jql?${q({ jql, maxResults: max, fields: 'summary,status,issuetype,assignee,parent,updated,labels' })}`))?.issues ?? []).map(shape),
+    // nothing found, or a query Jira does not take, can also mean that it took nobody as signed in: /myself answers that
+    // fresh: ids of issues Jira answers about as they are now (its search otherwise runs a little behind a change)
+    search: async (jql, max = 50, { fresh = [] } = {}) => {
+      const who = () => call('GET', '/rest/api/3/myself'); let r;
+      try { r = await call('GET', `/rest/api/3/search/jql?${q({ jql, maxResults: max, fields: 'summary,status,issuetype,assignee,parent,updated,labels', ...(/^\d+$/.test(fresh[0] ?? '') ? { reconcileIssues: fresh[0] } : {}) })}`); } catch (err) { if (/^Jira answered 400/.test(err.message)) await who(); throw err; }
+      const found = (r?.issues ?? []).map(shape); if (!found.length) await who(); return found;
+    },
+    // What a query finds, page by page, up to max: { issues, more }. more: Jira has others beyond these, so a ticket that is
+    // not among them may still match. An issue that moved to a later page while they were read is there once.
+    upTo: async (jql, max = 500) => {
+      const who = () => call('GET', '/rest/api/3/myself'); const all = new Map(); let next = null; let more = false;
+      do {
+        let r; try { r = await call('GET', `/rest/api/3/search/jql?${q({ jql, maxResults: 100, fields: 'summary,status,issuetype,assignee,parent,updated,labels', ...(next ? { nextPageToken: next } : {}) })}`); } catch (err) { if (/^Jira answered 400/.test(err.message)) await who(); throw err; }
+        const had = all.size; for (const i of (r?.issues ?? []).map(shape)) all.set(i.key, i);
+        next = r?.isLast === true ? null : r?.nextPageToken ?? null; more = !!next;
+        if (all.size === had) break; // a page with nothing new: asking on would not end
+      } while (next && all.size < max);
+      if (!all.size) await who(); return { issues: [...all.values()].slice(0, max), more: more || all.size > max };
+    },
+    // who a ticket names in one of its people fields: [{ id, name }] (none: nobody)
+    issueUsers: async (key, field) => { const i = await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: field })}`); return [i.fields?.[field] ?? []].flat().filter((u) => u?.accountId).map((u) => ({ id: u.accountId, name: clip(u.displayName ?? '', 80) })); },
     // every issue a query finds; more than max is an error, so nobody takes a part for the whole
     searchAll: async (jql, max = 500) => {
       const all = []; let next = null;
@@ -149,13 +148,24 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
     },
     issue: async (key) => {
       // without its status nobody can say that the team's never-touch rules allow a write
-      const i = sure(await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'summary,status,issuetype,assignee,parent,updated,labels,description' })}`), (r) => r?.key && r.fields?.status?.name);
+      let i; try { i = sure(await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'summary,status,issuetype,assignee,parent,updated,labels,description' })}`), (r) => r?.key && r.fields?.status?.name); }
+      catch (err) { if (err.status !== 404) throw err; throw Object.assign(new Error(`Jira has no ticket ${key}, or this account may not see it`), { status: 404 }); } // (the site is known to answer by now: it is the ticket that is not there)
       return { ...shape(i), id: i.id ?? null, description: clip(adfText(i.fields?.description).trim(), 20000) };
     },
-    // The latest comments, oldest first, as plain text: read for the ticket assistant, never written from it.
+    // The latest comments, oldest first, as plain text: read to find out whether a comment had arrived.
     comments: async (key, max = 20) => sure(await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/comment?${q({ orderBy: '-created', maxResults: max })}`), (r) => Array.isArray(r?.comments)).comments
       .map((c) => ({ author: c.author?.displayName ?? null, created: c.created ?? null, text: clip(adfText(c.body).trim(), 4000) })).reverse(),
-    transitions: async (key) => ((await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`))?.transitions ?? []).map((t) => ({ id: t.id, name: t.name, to: t.to?.name ?? null })),
+    transitions: async (key) => ((await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`))?.transitions ?? []).map((t) => ({ id: t.id, name: t.name, to: t.to?.name ?? null, toId: t.to?.id ?? null })),
+    // Where a ticket is now, and its last changes of status, oldest first, each with Jira's own time: read from the ticket
+    // itself, not from the search, which can run a minute behind a move. (Jira lists a ticket's changes from the oldest on, so the last page is what is read.)
+    clockAhead: () => (Math.abs(ahead) > 5000 ? ahead : 0), // (its answers name whole seconds, and take some time to arrive)
+    statusHistory: async (key) => {
+      const at = `/rest/api/3/issue/${encodeURIComponent(key)}`; const f = sure(await call('GET', `${at}?${q({ fields: 'status' })}`), (r) => r?.fields?.status?.name).fields.status;
+      const page = async (startAt) => sure(await call('GET', `${at}/changelog?${q({ startAt, maxResults: 100 })}`), (r) => Array.isArray(r?.values));
+      let r = await page(0); let had = r.values; for (let n = 0; n < 3 && r.total > (r.startAt ?? 0) + r.values.length && r.values.length; n += 1) { r = await page(Math.max((r.startAt ?? 0) + r.values.length, r.total - 100)); had = [...had, ...r.values]; }
+      const all = had.flatMap((h) => (h.items ?? []).filter((x) => (x.fieldId ?? x.field) === 'status').map((x) => ({ at: Date.parse(h.created), n: Number(h.id) || 0, to: x.toString, toId: x.to ?? null, app: h.author?.accountType === 'app', who: h.author?.accountId ?? null })));
+      return { status: f.name, statusId: f.id ?? null, changes: all.sort((x, y) => x.at - y.at || x.n - y.n) };
+    },
     transition: (key, id) => call('POST', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`, { transition: { id } }),
     // Defect reporting, after approval only: a sub-task under the ticket or an issue of its own, linked back.
     // a summary up to Jira's 255 characters goes whole (proposed and edited bugs are refused above it, never cut)

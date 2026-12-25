@@ -5,26 +5,71 @@
 const sheet = { mode: null, data: null, step: 0, values: {}, target: null, note: null, busy: false, jiraTest: null };
 let ONBOARD_STEPS = ['welcome', 'machine', 'atlassian', 'accounts', 'services', 'finish'];
 
-async function openSettings() { Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, permNote: null, leaves: false }); loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); }
+async function openSettings() { if (sheet.mode === 'settings') return; if (typeof panelGivesWay === 'function') panelGivesWay(); for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, permNote: null, leaves: false, access: null, held: null, said: null, undos: [], statuses: null, custom: null }); loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); loadCustom(); }
 // Settings is about the active project (the switcher picks it)
 const sheetProject = () => (sheet.projects ?? []).find((x) => x.id === (typeof studio !== 'undefined' ? studio.pid : null) ?? sheet.studio?.active) ?? (sheet.projects ?? []).find((x) => x.id === sheet.studio?.active) ?? sheet.projects?.[0] ?? null;
-function seedQueries() { sheet.qedit = {}; for (const p of sheet.projects ?? []) sheet.qedit[p.id] = { jql: p.workflow.jql ?? '', filters: (p.filters ?? []).map((f) => ({ ...f })), tests: {} }; }
-// the statuses a move after posting may go to, read from Jira (never-touch ones left out)
+const filterRow = (f) => ({ ...f, stored: { name: f.name, jql: f.jql } });
+const filterProblem = (f) => (!f.name.trim() ? 'Give it a name.' : !f.jql.trim() ? 'Give its query.' : null);
+// what is saved of them: the complete rows; one being emptied stays as it was stored (only "remove" takes a filter away)
+const fullFilters = (e) => e.filters.filter((f) => !filterProblem(f) || f.stored).map((f) => (filterProblem(f) ? f.stored : { name: f.name.trim(), jql: f.jql.trim() }));
+function seedQueries() { sheet.qedit = {}; for (const p of sheet.projects ?? []) sheet.qedit[p.id] = { jql: p.workflow.jql ?? '', filters: (p.filters ?? []).map(filterRow), tests: {} }; }
+// the project's statuses and issue types, read from Jira: what its moves, bugs and never-touch list choose from
 async function loadStatuses() {
   const p = sheetProject(); if (!p || sheet.statuses?.[p.id]) return;
   const r = await window.lab.studio.jiraDiscover({ site: p.jira.site, email: p.jira.email, projectKey: p.jira.projectKey }).catch(() => null);
-  (sheet.statuses ??= {})[p.id] = (r?.discovery?.statuses ?? r?.statuses ?? []).map((x) => x.name ?? x).filter((n) => n && !(p.practices?.moves?.never ?? []).includes(n));
+  (sheet.statuses ??= {})[p.id] = (r?.statuses ?? []).map((x) => x.name ?? x).filter(Boolean); (sheet.disc ??= {})[p.id] = r?.ok ? r : null;
   if (sheet.mode === 'settings') renderSheet();
 }
 async function loadAppInfo() { const st = await window.lab.studio.state(); sheet.projects = st.projects ?? []; sheet.studio = st; sheet.app = await window.lab.appInfo(); }
-async function openOnboarding() { Object.assign(sheet, { mode: 'onboarding', step: 0, values: {}, note: null, jiraTest: null }); await reloadSheet(); }
-function closeSheet() { sheet.mode = null; renderSheet(); }
+async function openOnboarding() { if (sheet.mode === 'settings' && !await leaveSheet()) return; Object.assign(sheet, { mode: 'onboarding', step: 0, values: {}, note: null, jiraTest: null }); await reloadSheet(); }
+function closeSheet() { const had = $('#sheet')?.contains(document.activeElement); sheet.mode = null; renderSheet(); if (had && !studio.builder) $('#gear')?.focus({ preventScroll: true }); }
+// saves on their way, so that closing right after typing waits for them instead of calling them unsaved
+const saves = new Set();
+const saving = (p) => { saves.add(p); Promise.resolve(p).catch(() => {}).finally(() => saves.delete(p)); return p; };
+// everything in Settings that was typed or chosen and is not saved: [what it is, its name, why]
+function unsavedIn(p) {
+  const x = sheet.access?.[p.id] ?? { env: [], acc: [] }; const e = sheet.qedit?.[p.id]; const any = (...v) => v.some((t) => String(t ?? '').trim()); const box = (sel) => document.querySelector(`#sheet ${sel}`)?.value ?? ''; const out = [];
+  const row = (what, name, problem, begun, same) => { if (problem ? begun : !same) out.push([what, name, problem ?? 'It could not be saved.']); };
+  if (e && e.jql.trim() !== (p.workflow.jql ?? '').trim()) out.push(['The pickup query', '', 'It is saved with "save the query".']);
+  for (const f of e?.filters ?? []) row('The filter', f.name.trim() || f.stored?.name, filterProblem(f), f.stored || any(f.name, f.jql), f.stored && f.stored.name === f.name.trim() && f.stored.jql === f.jql.trim());
+  const saved = (r) => r.stored && [r.sent, typedOf(r.stored)].includes(typedOf(r));
+  for (const r of x.env) row('The environment', r.name.trim() || r.stored?.name, envProblem(r, x.env), r.stored || any(r.name, r.url), saved(r));
+  x.acc.forEach((r, i) => { const pw = box(`[data-access="acc:${i}:password"]`); row('The account', r.label.trim() || r.stored?.label, accProblem(r, x.acc), r.stored || pw || any(r.label, r.username), saved(r) && !pw); });
+  out.push(...customUnsaved(p));
+  const h = sheet.held?.[p.id] ?? {}; if ('practices.defects.mode' in h) out.push(['How bugs are reported', '', 'Choose the issue type for bugs.']); if ('practices.testData.mode' in h) out.push(['The test data choice', '', 'Give the seed command.']);
+  if ((sheet.data?.groups ?? []).some((g) => g.fields.some((f) => { const v = String(sheet.values?.[f.id] ?? '').trim(); return v && v !== String(f.value ?? '').trim(); }))) out.push(['Something in the QA loop workspace\'s own files', '', 'It is saved with "save" there.']);
+  if (box('[data-sheet-jira-token]')) out.push(['The new Jira token', '', 'It is saved with "sign in again".']); if (box('[data-sheet-claude-key]')) out.push(['The Claude API key', '', 'It is saved with "check and save".']);
+  return out;
+}
+// Quitting asks main, and main asks here what Settings holds unsaved (a line each), to say it in its one question.
+// As on every way out, the box being typed in is done first, so what saves by itself is saved and not listed.
+async function unsavedAtQuit() {
+  if (sheet.mode !== 'settings') return [];
+  const el = $('#sheet'); const mark = focusMark(el); if (el.contains(document.activeElement)) document.activeElement.blur();
+  while (saves.size) await Promise.allSettled([...saves]);
+  const p = sheetProject(); const list = p ? unsavedIn(p) : []; refocus(el, mark);
+  return list.map(([what, name, why]) => `${what}${name ? ` "${name}"` : ''}: not saved. ${why}`);
+}
+// The one way out of Settings: what is not saved is said first, never dropped without a word. Answers whether it closed.
+async function leaveSheet() {
+  if (sheet.mode !== 'settings') { if (sheet.mode) closeSheet(); return true; }
+  if (sheet.leaving) return false; // already asking
+  sheet.leaving = true;
+  try {
+    // leaving with the keyboard: the box being typed in is done, and what it holds is saved like after a click elsewhere
+    const el = $('#sheet'); const mark = focusMark(el); if (el.contains(document.activeElement)) document.activeElement.blur();
+    while (saves.size) await Promise.allSettled([...saves]);
+    const p = sheetProject(); const list = p ? unsavedIn(p) : [];
+    if (list.length && await confirmDialog(`<h3>Close without saving?</h3>${list.map(([what, name, why]) => `<div>${what}${name ? ` "${esc(name)}"` : ''}: not saved. ${esc(why)}</div>`).join('')}`, [['close', 'Close, drop it', 'danger'], ['stay', 'Keep editing', 'primary']]) !== 'close') { refocus(el, mark); return false; }
+    closeSheet(); if (mark && !studio.builder && document.activeElement === document.body) $('#gear')?.focus({ preventScroll: true }); return true;
+  } finally { sheet.leaving = false; }
+}
 // Settings → App: the version, what runs use, and Achilles with its auto-update switch
 function appHtml() {
-  const a = sheet.studio?.achilles; const e = sheet.studio?.engine; const v = sheet.app?.version ?? '?';
+  const a = sheet.studio?.achilles; const v = sheet.app?.version ?? '?';
   return `<section class="sgroup" data-group="app"><h3>App</h3>
-    <div class="kvrow"><span class="dim">Version</span><span>Test Lab ${esc(v)}</span></div>
-    <div class="kvrow"><span class="dim">Runs use</span><span>${sheet.studio?.demo ? 'the demo engine' : e?.mode === 'api-key' ? 'an API key' : `Claude Code${e?.claude?.plan ? ` · ${esc(e.claude.plan)} plan` : ''}`}${sheet.studio?.canRun === false ? ' <span class="g warn">not ready</span>' : ''}</span></div>
+    <div class="kvrow"><span class="dim">Version</span><span>${esc(v)}</span></div>
+    ${engineHtml()}
     ${a ? `<div class="kvrow"><span class="dim">Achilles</span><span>${esc(a.version)}${a.needsApp ? ' <span class="g warn">a newer one needs a Test Lab update</span>' : ''}</span><button type="button" class="toggle ${a.auto ? 'on' : ''}" data-sheet="achilles-auto" aria-pressed="${a.auto ? 'true' : 'false'}" title="Achilles is checked for a newer release each time Test Lab starts"><span class="sw" aria-hidden="true"></span>auto-update</button></div>` : ''}${privacyHtml()}</section>`;
 }
 async function reloadSheet() { sheet.data = await window.lab.settings(sheet.target); sheet.target = sheet.data.target; ONBOARD_STEPS = ['welcome', ...sheet.data.groups.map((g) => g.id), 'finish']; renderSheet(); }
@@ -82,19 +127,19 @@ function sessionsHtml(h) {
   return `<div id="coord-sessions">${chat.sessions.length ? chat.sessions.map(row).join('') : '<div class="dim">No Claude Code background session works in your projects\' folders.</div>'}
     ${h.attached ? '<div class="frow2"><button type="button" class="btn" data-chat="own-session">let Test Lab start its own session</button></div>' : ''}</div>`;
 }
-// Settings → Coordinator: the QA Loop session, the ticket watcher and whether Test Lab keeps one running
+// Settings → Coordinator: the QA Loop session and whether Test Lab keeps one running
 function coordinatorHtml() {
   const h = typeof chat !== 'undefined' ? chat.health : null; if (!h) return '';
   const co = h.coordinator; const w = typeof coordWord === 'function' ? coordWord(h) : null;
   const tog = (act, on, label, tip) => `<button type="button" class="toggle ${on ? 'on' : ''}" data-chat="${act}" data-on="${on ? '0' : '1'}" aria-pressed="${on ? 'true' : 'false'}" aria-label="${esc(label)}" title="${esc(tip)}"><span class="sw"></span>${on ? 'on' : 'off'}</button>`;
   return `<section class="sgroup" data-group="coordinator"><h3>Coordinator</h3>
-    <div class="kvrow"><span class="dim">Session</span><span>${co ? `${esc(co.name ?? 'QA Loop')} · Claude Code session ${esc(co.job ?? '')} · ${esc(w?.[1].replace(/^\S+ coordinator /, '') ?? '')} <button type="button" class="link-btn" data-chat="open-console">open console</button>` : 'None yet <button type="button" class="btn" data-chat="start">start a QA Loop</button>'}
+    <div class="kvrow"><span class="dim">Session</span><span>${co ? `${esc(co.name ?? 'QA Loop')} · Claude Code session ${esc(co.job ?? '')} · ${esc(w?.[1].replace(/^\S+ coordinator /, '') ?? '')} <button type="button" class="link-btn" data-chat="open-console">open its panel</button>` : 'None yet <button type="button" class="btn" data-chat="start">start the coordinator</button>'}
       ${co ? `<div class="faint" id="coord-kind">${h.attached ? 'Attached: started outside Test Lab. It keeps its own instructions; Test Lab never restarts it or changes them.' : 'Started by Test Lab, with Test Lab\'s instructions.'}</div>` : ''}
       <button type="button" class="link-btn" data-chat="sessions" aria-expanded="${!!chat.sessions}">${chat.sessions ? 'close the list' : 'use another session…'}</button>${chat.sessions ? sessionsHtml(h) : ''}</span></div>
-    <div class="kvrow"><span class="dim">Ticket watcher</span>${tog('watcher', !!h.watcher, 'Ticket watcher', h.watcher ? 'Same switch as auto-run in the header. The coordinator watches Jira and claims tickets. Off: it waits for you in the console (ready mode).' : 'Same switch as auto-run in the header. Off: the coordinator picks up nothing by itself. On: it watches Jira and claims tickets.')}</div>
     <div class="kvrow"><span class="dim">Keep running</span>${tog('keep', h.keepRunning !== false, 'Keep a coordinator running', 'Test Lab starts the coordinator when it opens and keeps it running')}</div>
+    ${h.handbook ? `<div class="s-warn" id="coord-handbook-set">${esc(h.handbook)}</div>` : ''}
     ${typeof chat !== 'undefined' && chat.togNote ? `<div class="dim">${esc(chat.togNote)}</div>` : ''}
-    <p class="dim">The console is that session's own terminal (<code>claude attach</code>). Start, stop and restart are in its header.</p></section>`;
+    <p class="dim">Its panel shows that session's own terminal. Start, stop and restart are at the top of it.</p></section>`;
 }
 // The Settings page (the prototype's): Jira, Project, Permissions, Coordinator, App. The QA loop workspace's own files
 // (accounts, tokens, the pipeline's Jira) stay under an "advanced" fold when that workspace is set up the old way.
@@ -105,27 +150,30 @@ function jiraHtml() {
   const test = (k) => { const t = e.tests?.[k]; return !t ? '' : t.busy ? '<span class="dim">asking Jira…</span>' : t.ok ? `<span class="g pass" style="width:auto">${t.count}${t.capped ? '+' : ''} ticket${t.count === 1 ? ' matches' : 's match'}</span> <span class="dim">${t.sample.map((i) => esc(i.key)).join(', ')}</span>` : `<span class="g fail" style="width:auto">${esc(t.error)}</span>`; };
   return `<section class="sgroup" data-group="jira"><h3>Jira</h3>
     ${kv('Site', `<span>${esc(p.jira.site)} · ${esc(p.jira.email)}${j?.me ? ` <span class="g pass" style="width:auto">· signed in as ${esc(j.me.name)}</span>` : ''}</span>
-      <span class="frow2"><input type="password" data-sheet-jira-token aria-label="Jira API token" placeholder="new API token" autocomplete="off" style="width:200px"><button class="btn" data-sheet="jira-connect" data-pid="${esc(p.id)}" ${j?.busy ? 'disabled' : ''}>${j?.busy ? 'connecting…' : 'sign in again'}</button>${j?.error ? `<span class="g fail" style="width:auto">${esc(j.error)}</span>` : ''}</span>`)}
+      <span class="frow2"><input type="password" data-sheet-jira-token aria-label="Jira API token" placeholder="${p.jiraTokenSet ? 'new API token' : 'paste the API token'}" autocomplete="off" style="width:200px"><button class="btn" data-sheet="jira-connect" data-pid="${esc(p.id)}" ${j?.busy ? 'disabled' : ''}>${j?.busy ? 'connecting…' : 'sign in again'}</button>${j?.error ? `<span class="g fail" style="width:auto">${esc(j.error)}</span>` : ''}</span>${jiraTokenLine(p, j)}`)}
     <div class="s-q">${kv('Pickup query', `<textarea class="qjql" data-q="${esc(p.id)}:jql" rows="3" spellcheck="false" aria-label="Pickup query" placeholder="${esc(p.builtJql ?? 'empty: built from the setup')}">${esc(e.jql)}</textarea>
       ${e.jql.trim() && !/\bproject\s*(=|in\b)/i.test(e.jql) ? '<div class="g warn" style="width:auto">This query does not name a project. Every ticket it matches can be tested, commented on and moved.</div>' : ''}
       <div class="faint">Empty: the one built from the setup.</div>
-      <span class="frow2"><button class="btn" data-sheet="q-test" data-pid="${esc(p.id)}" data-k="jql">test the query</button>${test('jql')}</span>`)}
-    ${kv('Saved filters', `${e.filters.map((f, i) => `<span class="frow2"><input type="text" data-q="${esc(p.id)}:f${i}:name" value="${esc(f.name)}" placeholder="name" aria-label="Filter name" style="width:160px"><input type="text" data-q="${esc(p.id)}:f${i}:jql" value="${esc(f.jql)}" placeholder="JQL" aria-label="Filter query" spellcheck="false" style="flex:1"><button class="btn" data-sheet="q-test" data-pid="${esc(p.id)}" data-k="${i}">test</button><button class="btn" data-sheet="q-del" data-pid="${esc(p.id)}" data-i="${i}">remove</button>${test(i)}</span>`).join('')}
-      <div class="faint">Shown as chips beside "queue" and "sprint" above the ticket list.</div>
-      <span class="frow2"><button class="btn" data-sheet="q-add" data-pid="${esc(p.id)}">+ filter</button><span class="grow"></span>${e.error ? `<span class="g fail" style="width:auto">${esc(e.error)}</span>` : sheet.qnote ? `<span class="dim">${esc(sheet.qnote)}</span>` : ''}<button class="btn primary" data-sheet="q-save" data-pid="${esc(p.id)}">save the query and filters</button></span>`)}</div></section>`;
+      <span class="frow2"><button class="btn" data-sheet="q-test" data-pid="${esc(p.id)}" data-k="jql">test the query</button><button class="btn ${e.jql.trim() !== (p.workflow.jql ?? '').trim() ? 'primary' : ''}" data-sheet="q-save" data-pid="${esc(p.id)}" title="Saving checks Jira at once and changes which tickets are queued, so it waits for this button">save the query</button>${e.error ? `<span class="g fail" style="width:auto">${esc(e.error)}</span>` : sheet.qnote ? `<span class="dim" role="status">${esc(sheet.qnote)}</span>` : ''}${test('jql')}</span>`)}
+    ${kv('Saved filters', `${e.filters.map((f, i) => `<span class="frow2"><input type="text" data-q="${esc(p.id)}:f${i}:name" value="${esc(f.name)}" placeholder="name" aria-label="Filter name" style="width:160px"><input type="text" data-q="${esc(p.id)}:f${i}:jql" value="${esc(f.jql)}" placeholder="JQL" aria-label="Filter query" spellcheck="false" style="flex:1"><button class="btn" data-sheet="q-test" data-pid="${esc(p.id)}" data-k="${i}">test</button><button class="btn" data-sheet="q-del" data-pid="${esc(p.id)}" data-i="${i}">remove</button>${test(i)}</span>${f.touched && filterProblem(f) ? `<div class="g warn s-why" style="width:auto">Not saved yet: ${esc(filterProblem(f))}</div>` : ''}`).join('')}
+      <div class="faint">Shown as chips beside "queue" and "sprint" above the ticket list. A filter is saved once it has a name and a query.</div>
+      <span class="frow2"><button class="btn" data-sheet="q-add" data-pid="${esc(p.id)}">+ filter</button>${said('filters')}</span>`)}</div></section>`;
 }
 function projectHtml() {
   const p = sheetProject(); if (!p) return '';
   const first = (p.environments ?? []).find((e) => e?.name)?.name || 'test env';
   const v = sheet.envEdit ?? p.testEnv ?? '';
-  const sts = sheet.statuses?.[p.id]; const cur = p.workflow.onPass ?? '';
-  const opts = [...new Set([...(sts ?? []), ...(cur ? [cur] : [])])];
   return `<section class="sgroup" data-group="project"><h3>Project</h3>
     ${kv('Project folder', `<code>${esc(p.repo ?? '')}</code>`)}
-    ${kv('<label for="sheet-env">Test environment name</label>', `<span class="frow2"><input id="sheet-env" type="text" data-sheet-env="${esc(p.id)}" value="${esc(v)}" placeholder="${esc(first)}" maxlength="40" spellcheck="false" style="width:220px"><button class="btn" data-sheet="save-env" data-pid="${esc(p.id)}">save</button>${sheet.envNote ? `<span class="dim">${esc(sheet.envNote)}</span>` : ''}</span>
-      <div class="faint">Where merged work is confirmed. Names the Loop's lanes ("Rework on ${esc(v.trim() || first)}"); empty: the first environment's name.</div>`)}
-    ${kv('<label for="sheet-move">After posting, move to</label>', `<span class="frow2"><span class="sel"><select id="sheet-move" data-sheet-move="${esc(p.id)}"><option value="" ${cur ? '' : 'selected'}>leave it where it is</option>${opts.map((n) => `<option value="${esc(n)}" ${n === cur ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>${icon('chevron')}</span>${sts ? '' : '<span class="faint">reading the statuses…</span>'}${sheet.moveNote ? `<span class="dim">${esc(sheet.moveNote)}</span>` : ''}</span>`)}</section>`;
+    ${kv('<label for="sheet-env">Test environment name</label>', `<span class="frow2"><input id="sheet-env" type="text" data-sheet-env="${esc(p.id)}" value="${esc(v)}" placeholder="${esc(first)}" maxlength="40" spellcheck="false" style="width:220px">${sheet.envNote ? `<span class="dim">${esc(sheet.envNote)}</span>` : ''}</span>
+      <div class="faint">Where merged work is confirmed.${hasLoop() ? ` Names the Loop's lanes ("Rework on ${esc(v.trim() || first)}");` : ''} Empty: the first environment's name.</div>`)}
+    ${kv('Check Jira every', `<span class="frow2">${sheetSel('wf.pollMinutes', withStored(POLL_EVERY, p.workflow.pollMinutes, (n) => `${n} minutes`), p.workflow.pollMinutes)}${said('wf.pollMinutes')}</span>`)}
+    <h4>Every run</h4>${projectRunHtml(p)}${notesHtml(p)}
+    <h4>How results are reported</h4>${projectRulesHtml(p)}
+    ${accessHtml(p)}${customHtml(p)}${removeHtml(p)}</section>`;
 }
+// what every run of the project is told besides the ticket (the project's own notes; asked for in the long setup too)
+const notesHtml = (p) => `<div class="kvrow" id="sheet-notes-row"><label class="dim" for="sheet-notes">Tell every run</label><div class="kv"><textarea id="sheet-notes" data-part="notes" rows="3" maxlength="4000" placeholder="e.g. Feature flags are switched in the admin panel; staging resets every night">${esc(p.notes ?? '')}</textarea><span class="frow2"><span class="faint">Anything the agent should know. Each run gets it with its ticket.</span>${said('notes')}</span></div></div>`;
 // Settings → Permissions: what this project lets Test Lab do without asking, one switch each, saved at once
 function permissionsHtml() {
   const p = sheetProject(); if (!p) return '';
@@ -189,8 +237,12 @@ function onboardingBody() {
   return groupHtml(group(id), { withAsk: true });
 }
 
+// the row of links on top: where each part of the page is
+const SHEET_LINKS = [['[data-group=permissions]', 'Permissions'], ['[data-group=jira]', 'Jira'], ['[data-group=project]', 'Project'], ['#sheet-notes-row', 'Tell every run'], ['#sheet-access', 'Environments and accounts'], ['#sheet-custom', 'Advanced: plugins and checks'], ['[data-group=notifications]', 'Notifications'], ['[data-group=coordinator]', 'Coordinator'], ['[data-group=app]', 'App']];
 function renderSheet() {
-  const el = $('#sheet');
+  if (redrawLater('sheet', renderSheet)) return;
+  if (sheet.drawing) { setTimeout(renderSheet, 0); return; } // see renderStudio
+  const el = $('#sheet'); const mark = focusMark(el);
   $('#gear')?.setAttribute('aria-expanded', String(!!sheet.mode && sheet.mode === 'settings'));
   if (!sheet.mode || !sheet.data) { el.hidden = true; el.innerHTML = ''; el.classList.remove('page'); return; }
   el.hidden = false;
@@ -200,7 +252,7 @@ function renderSheet() {
   let head; let body; let foot;
   if (sheet.mode === 'settings') {
     head = '<h2>Settings</h2>';
-    body = jiraHtml() + projectHtml() + permissionsHtml() + notificationsHtml() + coordinatorHtml() + appHtml()
+    body = permissionsHtml() + jiraHtml() + projectHtml() + notificationsHtml() + coordinatorHtml() + appHtml()
       + (sheet.data.legacy ? `<details class="sgroup-adv"><summary class="dim">advanced: the QA loop workspace's own files</summary>${sheet.data.groups.map((g) => groupHtml(g, { withAsk: true })).join('')}${titlesHtml()}
         <div class="frow2">${targetPick}<span class="grow"></span><span class="note">${esc(sheet.note ?? '')}</span><button class="btn primary" data-sheet="save" ${sheet.busy ? 'disabled' : ''}>save</button></div></details>` : '');
     foot = '';
@@ -212,15 +264,18 @@ function renderSheet() {
       ${sheet.step ? '<button class="btn" data-sheet="back">← back</button>' : ''}
       ${last ? '<button class="btn primary" data-sheet="close">done</button>' : `<button class="btn primary" data-sheet="next" ${sheet.busy ? 'disabled' : ''}>${sheet.step === 0 ? 'start' : 'save and continue'} →</button>`}`;
   }
+  const links = sheet.mode === 'settings' && sheetProject() ? `<nav class="s-links" aria-label="Parts of Settings">${SHEET_LINKS.map(([to, name]) => `<button type="button" class="link-btn" data-sheet="goto" data-to="${to}">${name}</button>`).join('')}</nav>` : '';
   el.classList.toggle('page', sheet.mode === 'settings');
   // a redraw (Jira answering, a save) keeps what is being typed: unsaved field text, the focus and the caret
   const keyOf = (x) => x?.matches?.('input, textarea, select, button[id]') ? (x.id ? `#${x.id}` : [...x.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join('')) : null;
   const kept = sheet.jira?.me ? [] : [...el.querySelectorAll('[data-sheet-jira-token]')].map((x) => [keyOf(x), x.value]);
-  const act = el.contains(document.activeElement) ? document.activeElement : null; const actKey = keyOf(act);
-  const caret = act && typeof act.selectionStart === 'number' ? [act.selectionStart, act.selectionEnd] : null;
-  el.innerHTML = `<div class="s-card"><div class="s-head">${head}<button class="x" data-sheet="close" aria-label="Close Settings">esc ✕</button></div><div class="s-body">${body}</div>${foot ? `<div class="s-foot">${foot}</div>` : ''}</div>`;
+  kept.push(...[...el.querySelectorAll('[data-access$=":password"], [data-sheet-claude-key]')].map((x) => [keyOf(x), x.value]));
+  sheet.drawing = true; // a box taken away by the redraw loses the focus too, but nobody left it
+  try {
+  el.innerHTML = `<div class="s-card"><div class="s-head">${head}<button class="x" data-sheet="close" aria-label="Close Settings">esc ✕</button></div>${links}<div class="s-body">${body}</div>${foot ? `<div class="s-foot">${foot}</div>` : ''}</div>`;
   for (const [k, v] of kept) { const x = k && el.querySelector(k); if (x) x.value = v; }
-  if (actKey) { const x = el.querySelector(actKey); if (x) { x.focus({ preventScroll: true }); if (caret) try { x.setSelectionRange(...caret); } catch { /* not a text field */ } } }
+  } finally { sheet.drawing = false; }
+  refocus(el, mark);
   $('.s-body', el).scrollTop = keep;
 }
 
@@ -247,13 +302,7 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', async (e) => {
   if (e.target.matches?.('[data-sheet-target]')) { sheet.target = e.target.value; await reloadSheet(); }
-  if (e.target.dataset?.sheetMove) {
-    const p = sheetProject(); if (!p) return;
-    const r = await window.lab.studio.saveMove({ pid: p.id, onPass: e.target.value });
-    if (r.ok) sheet.projects = (await window.lab.studio.state()).projects ?? [];
-    sheet.moveNote = r.ok ? 'saved' : r.error;
-    renderSheet(); if (typeof loadStudio === 'function') { await loadStudio(); renderStudio(); }
-  }
+  if (e.target.matches?.('[data-sheet-env]')) return saving(saveEnvName(e.target));
 });
 document.addEventListener('click', async (e) => {
   const b = e.target.closest?.('#sheet [data-sheet-perm]'); if (!b) return;
@@ -281,24 +330,20 @@ document.addEventListener('click', async (e) => {
   if (!b) return;
   e.preventDefault();
   const act = b.dataset.sheet;
-  if (act === 'close') closeSheet();
+  if (act === 'close') leaveSheet();
+  else if (act === 'goto') { const to = document.querySelector(`#sheet ${b.dataset.to}`); const at = to?.matches('h4, .kvrow') ? to : to?.querySelector('h3') ?? to; if (at) { if (!at.matches('.kvrow')) at.tabIndex = -1; at.scrollIntoView({ block: 'start' }); (at.matches('.kvrow') ? at.querySelector('textarea') : at).focus({ preventScroll: true }); } }
   else if (act === 'jira-connect') {
     const p = (sheet.projects ?? []).find((x) => x.id === b.dataset.pid); if (!p) return;
     const token = $('#sheet [data-sheet-jira-token]')?.value ?? '';
     sheet.jira = { busy: true }; renderSheet();
     const r = await window.lab.studio.jiraConnect({ site: p.jira.site, email: p.jira.email, token });
     sheet.jira = r.ok ? { me: r.me } : { error: r.error }; renderSheet();
+    if (r.ok) await jiraSignedIn(p.id);
   }
+  else if (act === 'project-remove') await removeProject((sheet.projects ?? []).find((x) => x.id === b.dataset.pid));
   else if (act === 'run-setup') {
     const p = (sheet.projects ?? []).find((x) => x.id === b.dataset.pid); if (!p) return;
     await openSetup(p);
-  }
-  else if (act === 'save-env') {
-    const name = $('#sheet [data-sheet-env]')?.value ?? '';
-    const r = await window.lab.studio.saveTestEnv({ pid: b.dataset.pid, name });
-    sheet.envEdit = null; sheet.envNote = r.ok ? 'saved' : r.error;
-    if (r.ok) sheet.projects = (await window.lab.studio.state()).projects ?? [];
-    renderSheet();
   }
   else if (act === 'leaves') { sheet.leaves = !sheet.leaves; renderSheet(); }
   else if (act === 'achilles-auto') { const on = !sheet.studio?.achilles?.auto; await window.lab.studio.achillesAuto(on); if (on) await window.lab.studio.achillesCheck(); await loadAppInfo(); renderSheet(); }
@@ -321,22 +366,19 @@ document.addEventListener('click', async (e) => {
     const pid = b.dataset.pid; const p = sheet.projects.find((x) => x.id === pid); sheet.qedit ??= {};
     const e = sheet.qedit[pid];
     sheet.qnote = null;
-    if (act === 'q-edit') sheet.qedit[pid] = { jql: p.workflow.jql ?? '', filters: (p.filters ?? []).map((f) => ({ ...f })), tests: {} };
+    if (act === 'q-edit') sheet.qedit[pid] = { jql: p.workflow.jql ?? '', filters: (p.filters ?? []).map(filterRow), tests: {} };
     else if (act === 'q-cancel') delete sheet.qedit[pid];
-    else if (act === 'q-add') e.filters.push({ name: '', jql: '' });
-    else if (act === 'q-del') { e.filters.splice(Number(b.dataset.i), 1); e.tests = {}; }
+    else if (act === 'q-add') return addFilterRow(pid);
+    else if (act === 'q-del') { e.filters.splice(Number(b.dataset.i), 1); e.tests = {}; return saveFilters(pid); }
     else if (act === 'q-test') {
       const k = b.dataset.k; const jql = k === 'jql' ? (e.jql.trim() || p.builtJql) : e.filters[Number(k)]?.jql;
       e.tests[k] = { busy: true }; renderSheet();
       e.tests[k] = await window.lab.studio.jqlTest({ site: p.jira.site, email: p.jira.email, jql });
     } else if (act === 'q-save') {
-      const r = await window.lab.studio.saveQueries({ pid, jql: e.jql.trim(), filters: e.filters.filter((f) => f.name.trim() && f.jql.trim()) });
-      if (r.ok) { sheet.projects = (await window.lab.studio.state()).projects ?? []; seedQueries(); sheet.qnote = 'saved'; } else e.error = r.error;
+      const r = await window.lab.studio.saveQueries({ pid, jql: e.jql.trim(), filters: fullFilters(e) });
+      e.error = r.ok ? null : r.error; if (r.ok) { sheet.projects = (await window.lab.studio.state()).projects ?? []; sheet.qnote = 'saved'; }
     }
     renderSheet();
-  } else if (act === 'edit-queries') {
-    closeSheet();
-    await openQueries(b.dataset.pid || null);
   } else if (act === 'fetch-titles') {
     b.textContent = 'asking Jira…';
     await window.lab.refreshJira();
@@ -347,6 +389,36 @@ document.addEventListener('click', async (e) => {
   }
 });
 
+async function saveEnvName(el) {
+  const r = await window.lab.studio.saveTestEnv({ pid: el.dataset.sheetEnv, name: el.value });
+  sheet.envEdit = null; sheet.envNote = r.ok ? 'saved' : r.error;
+  if (r.ok) sheet.projects = (await window.lab.studio.state()).projects ?? [];
+  renderSheet();
+}
+// A saved filter: a new row with the cursor in it (also from the ticket list's "+ filter"), saved when it is complete
+function addFilterRow(pid) {
+  const e = sheet.qedit?.[pid]; if (!e) return;
+  let i = e.filters.findIndex((f) => !f.name.trim() && !f.jql.trim()); if (i < 0) i = e.filters.push({ name: '', jql: '' }) - 1;
+  sheet.said = null; renderSheet(); const box = document.querySelector(`#sheet [data-q="${CSS.escape(pid)}:f${i}:name"]`); box?.scrollIntoView({ block: 'center' }); box?.focus();
+}
+async function saveFilters(pid) {
+  const e = sheet.qedit[pid]; const p = sheet.projects.find((x) => x.id === pid); const full = fullFilters(e);
+  const same = JSON.stringify(full.map((f) => [f.name, f.jql])) === JSON.stringify((p.filters ?? []).map((f) => [f.name, f.jql]));
+  if (!same) {
+    const r = await window.lab.studio.saveQueries({ pid, jql: p.workflow.jql ?? '', filters: full });
+    if (r.ok) { sheet.projects = (await window.lab.studio.state()).projects ?? []; for (const f of e.filters) if (!filterProblem(f)) f.stored = { name: f.name.trim(), jql: f.jql.trim() }; }
+    sheet.said = { filters: { ok: r.ok, text: r.ok ? 'saved' : `Not saved: ${r.error}` } };
+    if (r.ok) { await loadStudio(); if (!studio.builder) renderStudio(); }
+  }
+  renderSheet();
+}
+document.addEventListener('change', (ev) => { const m = /^([^:]+):f\d+:/.exec(ev.target.dataset?.q ?? ''); if (m && sheet.qedit?.[m[1]]) saving(saveFilters(m[1])); });
+document.addEventListener('focusout', (ev) => {
+  if (sheet.drawing) return;
+  const m = /^([^:]+):f(\d+):/.exec(ev.target.closest?.('#sheet .frow2')?.querySelector('[data-q]')?.dataset.q ?? ''); const f = m && sheet.qedit?.[m[1]]?.filters[Number(m[2])];
+  if (!f || !filterProblem(f) || (!f.name.trim() && !f.jql.trim()) || ev.target.closest('.frow2')?.contains(ev.relatedTarget)) return;
+  f.touched = true; if (sheet.said?.filters?.ok) sheet.said = null; setTimeout(() => { if (sheet.mode === 'settings') renderSheet(); }, 0);
+});
 document.addEventListener('input', (ev) => {
   const k = ev.target.dataset?.q; if (!k || !sheet.qedit) return;
   const [pid, a, b] = k.split(':'); const e = sheet.qedit[pid]; if (!e) return;
@@ -363,12 +435,15 @@ document.addEventListener('change', async (e) => {
 // A notification's click brings what it is about to the front: whatever else is open (Settings, the console, the
 // studio, the coordinator's question unless the click is about the coordinator) is closed first.
 window.lab.onNotificationOpen(async (t) => {
-  const keep = t?.screen === 'ticket' || t?.screen === 'studio' ? 'studio' : t?.screen === 'settings' ? 'sheet' : 'chat';
-  if (keep !== 'sheet' && sheet.mode) closeSheet();
-  if (keep !== 'chat' && typeof chat !== 'undefined' && chat.open) closeChat();
+  const keep = t?.screen === 'ticket' || t?.screen === 'studio' || t?.screen === 'session' ? 'studio' : t?.screen === 'settings' ? 'sheet' : 'chat';
+  if (keep !== 'sheet' && sheet.mode && !await leaveSheet()) return;
+  // the panel beside the page stays; one laid over the page makes room (not remembered as closed by the person)
+  if (keep !== 'chat' && typeof chat !== 'undefined' && chat.open && !docks()) closeChat({ remember: false });
   if (keep !== 'studio' && typeof studio !== 'undefined' && studio.open) closeStudio();
   if (keep !== 'chat' && typeof chat !== 'undefined' && chat.allow && !chat.allow.busy) { chat.allow = null; renderAllow(); }
   if (t?.screen === 'ticket' && typeof openProjectTicket === 'function') openProjectTicket(t.pid, t.key);
+  // a session that waits: its own terminal, where the answer is given
+  else if (t?.screen === 'session' && typeof openSessionOf === 'function') openSessionOf(t.pid, t.key, t.runId ?? null);
   else if (t?.screen === 'settings') openSettings();
   else if (t?.screen === 'studio' && typeof openStudio === 'function') openStudio();
   else if ((t?.screen === 'console' || t?.screen === 'coordinator') && typeof openChat === 'function') { await refreshHealth(); openChat(); }

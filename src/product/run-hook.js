@@ -1,0 +1,253 @@
+#!/usr/bin/env node
+// The guard of a tester session, run by Claude Code itself as a command hook (the run's settings file names it). It is
+// one file without dependencies: Test Lab copies it into its own data folder, outside what a session may write, and
+// Claude Code starts it with Node for every tool call. The product loads the same file for `publishes` and NEVER, so
+// the rule a run is held to is written once.
+//   node run-hook.js pre <session folder>   PreToolUse: refuses publishing and a change to Test Lab's own files; asks before
+//                                           a read outside the run's folders that is not of its own making
+//   node run-hook.js env <session folder>   SessionStart: hands the run's secrets to the session's shell, then removes them
+// The session folder holds hook.json ({ roots: [folders a run reads without a question], protect: [see `own`], made: [see `its`],
+// not for a supervised run }) and, for a moment at each
+// start, secrets.json ({ NAME: value }), which only this script reads.
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+
+// Never available to a run, whatever the supervision: anything that publishes outside the machine. Posting is the
+// app's job, after the approval gate. These are the session's deny rules; `publishes` below is the second line.
+const NEVER = ['Bash(git push *)', 'Bash(gh pr create *)', 'Bash(gh pr comment *)', 'Bash(gh pr merge *)', 'Bash(gh pr review *)', 'Bash(gh pr edit *)', 'Bash(gh pr close *)', 'Bash(gh pr reopen *)', 'Bash(gh pr ready *)', 'Bash(gh issue *)', 'Bash(gh release *)', 'Bash(gh api *)', 'Bash(npm publish *)'];
+const PUBLISH_REFUSED = 'Publishing (push, pull requests, issues, releases, packages) is not available to a run. Test Lab posts results itself, as the person approved or allowed.';
+
+// A command line taken apart the way a shell does it: one list of words for each simple command, quotes and escapes
+// resolved, what stands in $( ) or ` ` or in brackets as commands of its own.
+function commandsIn(line, depth = 0) {
+  const out = []; let words = []; let w = null; const s = String(line ?? ''); if (depth > 4) return out;
+  const word = () => { if (w != null) words.push(w); w = null; }; const end = () => { word(); if (words.length) out.push(words); words = []; };
+  const inner = (from) => { let n = 1; let i = from; for (; i < s.length && n; i += 1) { if (s[i] === '(') n += 1; else if (s[i] === ')') n -= 1; } out.push(...commandsIn(s.slice(from, n ? i : i - 1), depth + 1)); return i; }; // the place after the closing bracket
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '\\') { i += 1; if (s[i] !== '\n' && i < s.length) w = (w ?? '') + (/[A-Za-z0-9_.]/.test(s[i]) && /[:\\/]|^[A-Za-z]:?/.test(w ?? '') && /^([A-Za-z]:|\.|.*[\\/])/.test(w ?? '') ? '/' : '') + s[i]; } // (C:\Git\git.exe keeps its folders)
+    else if (ch === "'") { const e = s.indexOf("'", i + 1); w = (w ?? '') + s.slice(i + 1, e < 0 ? s.length : e); i = e < 0 ? s.length : e; }
+    else if (ch === '"') {
+      w ??= ''; for (i += 1; i < s.length && s[i] !== '"'; i += 1) {
+        if (s[i] === '\\' && /["\\$`]/.test(s[i + 1] ?? '')) { i += 1; w += s[i]; } else if (s[i] === '$' && s[i + 1] === '(') { i = inner(i + 2) - 1; } else if (s[i] === '`') { const e = s.indexOf('`', i + 1); out.push(...commandsIn(s.slice(i + 1, e < 0 ? s.length : e), depth + 1)); i = e < 0 ? s.length : e; } else w += s[i];
+      }
+    } else if (/[;&|\n()`]/.test(ch)) end();
+    else if (/[\s<>]/.test(ch)) word();
+    else w = (w ?? '') + ch;
+  }
+  end(); return out;
+}
+const programOf = (w) => String(w).split(/[\\/]/).at(-1).toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
+// the words after a program's own options, some of which take the next word as their value
+function past(words, i, takes) { let k = i; while (k < words.length && words[k].startsWith('-')) k += takes.test(words[k]) ? 2 : 1; return k; }
+const GIT_SENDS = /^(push|send-pack|send-email|request-pull|http-push|remote-(https?|ftps?|ext|fd))$/; const PACKAGE_SENDS = /^(publish|unpublish|dist-tag|deprecate)$/;
+const LINE = new Set(['sh', 'bash', 'rbash', 'zsh', 'dash', 'ksh', 'fish', 'ash', 'csh', 'tcsh', 'cmd', 'powershell', 'pwsh', 'eval', 'ssh', 'su', 'watch', 'env', 'parallel', 'script']); // these read one of their words as a command line
+// Does one simple command publish? Looked for at every word, so also behind env, xargs, npx or find -exec.
+function sends(words) {
+  for (let i = 0; i < words.length; i += 1) {
+    const name = programOf(words[i]); const rest = words.slice(i + 1);
+    if (LINE.has(name) && (rest.some((w) => /\s/.test(w) && publishes(w)) || (name === 'eval' && publishes(rest.join(' '))))) return true;
+    if (name === 'git') {
+      const k = past(words, i + 1, /^(-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env|--super-prefix)$/); const sub = words[k] ?? ''; const more = words.slice(k + 1);
+      if (GIT_SENDS.test(sub) || (/^(subtree|lfs)$/.test(sub) && more.includes('push')) || (sub === 'svn' && more.includes('dcommit')) || (sub === 'p4' && more.includes('submit'))) return true;
+      // another name for one of these, given in the command itself (-c alias.x=push) or kept for later (git config alias.x push)
+      const alias = (v) => GIT_SENDS.test(v.split(/\s/)[0]) || (/^(subtree|lfs)\b/.test(v) && /\bpush\b/.test(v)) || (v.startsWith('!') && publishes(v.slice(1)));
+      if (words.slice(i + 1, k).some((w) => { const m = /^(?:-c)?alias\.[^=]+=([\s\S]*)$/i.exec(w); return m && alias(m[1]); })) return true;
+      if (sub === 'config' && more.some((w, j) => /^alias\./i.test(w) && alias(more[j + 1] ?? ''))) return true;
+      if (/^(submodule|bisect|rebase)$/.test(sub) && more.some((w) => /\s/.test(w) && publishes(w.replace(/^--exec=/, '')))) return true;
+    }
+    if (name === 'gh') {
+      const opts = /^(-R|--repo|--hostname)$/; const k = past(words, i + 1, opts); const sub = words[k] ?? '';
+      if (sub === 'pr' && !/^(view|diff|checks|list|status|checkout|--help|-h)$/.test(words[past(words, k + 1, opts)] ?? '')) return true;
+      if (/^(issue|release|api|repo|gist|secret|variable|workflow|label|alias|project)$/.test(sub)) return true;
+    }
+    if (/^(npm|pnpm|yarn|bun|lerna|cargo|poetry|changeset)$/.test(name)) {
+      const opts = /^(--prefix|-C|--dir|--cwd|-w|--workspace|--filter|-F|--registry|--userconfig|--otp|--tag|--manifest-path)$/; let k = past(words, i + 1, opts);
+      if (name === 'yarn' && words[k] === 'workspace') k = past(words, k + 2, opts); else if (name === 'yarn' && words[k] === 'npm') k = past(words, k + 1, opts); else if (/^(pnpm|yarn)$/.test(name) && /^(recursive|multi)$/.test(words[k] ?? '')) k = past(words, k + 1, opts);
+      if (PACKAGE_SENDS.test(words[k] ?? '')) return true;
+    }
+    if ((name === 'gem' && rest[0] === 'push') || (name === 'twine' && rest.includes('upload')) || (/^(docker|podman)$/.test(name) && (rest[0] === 'push' || (rest[0] === 'image' && rest[1] === 'push')))) return true;
+    if (name === 'curl' && rest.some((w) => /(^|[/.@])(atlassian\.net|api\.github\.com|uploads\.github\.com)([/:?]|$)/i.test(w)) && rest.some((w, j) => /^(-X|--request=?)(POST|PUT|PATCH|DELETE)$/i.test(w) || (/^(-X|--request)$/.test(w) && /^(POST|PUT|PATCH|DELETE)$/i.test(rest[j + 1] ?? '')) || /^(-[dFT]|--(data|form|json|upload-file))/.test(w))) return true;
+  }
+  return false;
+}
+
+// The patterns in NEVER miss `git -C dir push`, `/usr/bin/git push`, `cd x && git push`, an alias in a subshell and the
+// like. Anything that looks like publishing is refused here as well, on every Bash call, whoever approved it.
+function publishes(command) {
+  const c = String(command ?? '');
+  if (commandsIn(c).some((words) => sends(words))) return true;
+  // each simple command on its own: split on ; && || | newlines and command substitutions
+  for (const seg of c.split(/;|&&|\|\||\||\n|\$\(|\)|`/)) {
+    const words = seg.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+    for (let i = 0; i < words.length; i += 1) {
+      if (!/(^|[\\/])git(\.exe)?$/i.test(words[i])) continue;
+      let k = i + 1; // skip git's own options to reach the subcommand
+      while (k < words.length && words[k].startsWith('-')) k += /^(-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env)$/.test(words[k]) ? 2 : 1;
+      if (/^(push|send-email|request-pull)$/.test(words[k] ?? '')) return true;
+    }
+  }
+  // gh: reading a pull request (view, diff, checks, list, status, checkout) is how a pre-merge stage finds the change
+  return /\bgh\s+pr\s+(?!(view|diff|checks|list|status|checkout)\b)\S/.test(c) || /\bgh\s+pr\s*$/.test(c) || /\bgh\s+(issue|release|api|repo|gist|secret|workflow)\b/.test(c) || /\b(npm|pnpm|yarn)\s+publish\b/.test(c)
+    || /\bcurl\b[^|;&]*-X\s*(POST|PUT|PATCH|DELETE)\b[^|;&]*atlassian\.net/i.test(c);
+}
+
+// A path's real form when only part of it exists (its nearest existing folder, real, and the rest as written), so a
+// symlink inside a root that leads out of it counts as outside, and macOS /var is /private/var on both sides.
+function realish(p, cwd = process.cwd(), real = fs.realpathSync) {
+  let at = path.resolve(cwd, String(p)); const rest = [];
+  for (;;) { try { return path.join(real(at), ...rest); } catch { const up = path.dirname(at); if (up === at) return path.resolve(cwd, String(p)); rest.unshift(path.basename(at)); at = up; } }
+}
+// Windows compares folders without regard to case
+const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+function outside(file, roots, cwd) {
+  const f = fold(realish(file, cwd));
+  return !roots.some((r) => { const root = fold(realish(r, cwd)); return f === root || f.startsWith(root + path.sep); });
+}
+
+// What an unattended run reads outside its folders without a question, because it is its own or a program's public files.
+// Asking would stop it until somebody looks, for a screenshot its own test has just made. made, as Test Lab wrote it when
+// the session started (never taken from the session's environment, which the project can set):
+//   since, temp   the system's temp folders, and when the session began: what was made or written there since, by this user
+//   session       where Claude Code keeps the sessions of this folder: only the folder of this one (its saved tool output)
+//   libraries     node_modules folders above the project and around Achilles: installed packages; and the copy of Achilles
+//                 that Claude Code keeps when the person installed it too (its experts find that one when they search)
+//   browsers      Playwright's browsers; not what else is kept beside them (a browser profile has sign-ins in it)
+// Every path is judged where it really is, so a link that leads out of these is a question like before.
+const BROWSER = /^(chromium|firefox|webkit|ffmpeg|winldd|android)[a-z0-9_.]*-\d+$/i; // (chromium_headless_shell-1260, webkit_mac14_special-2370)
+const BROWSERS = /^(chromium|firefox|webkit|ffmpeg|winldd|android)/i; // (as a pattern begins that finds nothing else there; the names alone may always be listed)
+const SESSION = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+// something in this folder was there before (its folder was moved in). Looked at as far as 3000 entries: a folder with more
+// than that is one the run unpacked
+function olderIn(dir, since) {
+  const todo = [dir]; let left = 3000;
+  while (todo.length) { const d = todo.pop(); let l; try { l = fs.readdirSync(d, { withFileTypes: true }); } catch { continue; } for (const e of l) { if (--left < 0) return false; const f = path.join(d, e.name); try { if (fs.lstatSync(f).ctimeMs < since) return true; } catch { continue; } if (e.isDirectory()) todo.push(f); } }
+  return false;
+}
+function its(file, made, { cwd, tool = 'Read', rest = [], sessionId = null, protect = null, uid = process.getuid?.() ?? null } = {}) {
+  if (!made || own(file, protect, cwd)) return false;
+  const real = (p) => realish(p, cwd, fs.realpathSync.native); const f = real(file); // (native: Windows' short names, TEMP is often one, as long ones)
+  const under = (root) => { const r = real(root); const at = r.endsWith(path.sep) ? r : r + path.sep; return fold(f).startsWith(fold(at)) ? f.slice(at.length).split(path.sep) : null; };
+  const id = SESSION.test(String(sessionId ?? '')) ? fold(sessionId) : null;
+  if (made.session && id && fold(under(made.session)?.[0] ?? '') === id) return true;
+  if ((made.libraries ?? []).some((d) => path.basename(real(d)) === path.basename(d) && (under(d) || fold(real(d)) === fold(f)))) return true;
+  if (made.browsers && (BROWSER.test(under(made.browsers)?.[0] ?? '') || (tool === 'Glob' && fold(real(made.browsers)) === fold(f) && ((rest.length < 2 && !rest[0]?.includes('**')) || BROWSERS.test(rest[0]))))) return true;
+  if (process.platform === 'win32' && /^[\\/]tmp([\\/]|$)/.test(String(file)) && !fs.existsSync(f)) return true; // (Git Bash's /tmp is another folder than the one a file tool finds under that name: not there, so Claude Code says so)
+  return Number.isFinite(made.since) && (made.temp ?? []).some((dir) => {
+    const parts = under(dir); if (!parts) return false;
+    const mine = (st) => uid == null || st.uid === uid; // (Windows names no owner here; its temp folder is the user's own)
+    // Claude Code's own temp folder holds every session's output: this session's only
+    if (/^claude(-\d+)?$/i.test(parts[0]) && (!id || fold(parts[2] ?? '') !== id)) return false;
+    let at = real(dir); let since = false; let st = null;
+    for (const name of parts) {
+      at = path.join(at, name);
+      try { st = fs.lstatSync(at); } catch (err) { return err.code === 'ENOENT'; } // nothing there: nothing to read, and Claude Code says so
+      if (st.isSymbolicLink()) return false; // (it leads nowhere now)
+      if ((st.birthtimeMs >= made.since || (st.isFile() && st.mtimeMs >= made.since)) && mine(st)) since = true; // (written anew over an earlier run's file of that name: it keeps the date it was first made)
+      if (since && st.ctimeMs < made.since) return false; // an older one, in a folder that was moved here: unpacked and copied files keep an old date too, but this one says when they came
+    }
+    if (since && st?.isDirectory() && tool !== 'Read' && olderIn(at, made.since)) return false;
+    return since && mine(st) && !(st.isFile() && st.nlink > 1 && st.birthtimeMs < made.since); // (a second name of an older file is a link too)
+  });
+}
+
+// Git Bash on Windows writes C:\work as /c/work; a path a run took from a command may look like that.
+const native = (p, platform = process.platform) => (platform === 'win32' && typeof p === 'string' ? p.replace(/^[\\/]([A-Za-z])(?=[\\/]|$)/, (_m, d) => `${d.toUpperCase()}:`).replace(/^[A-Z]:$/, '$&\\') : p);
+// a pattern with each choice of its braces written out: "{a,b}/*" is "a/*" and "b/*". null: more than anybody means
+function spread(p, max = 200) {
+  const done = []; const todo = [p];
+  while (todo.length) {
+    if (done.length + todo.length > max) return null; const s = todo.pop(); let cut = null;
+    for (let i = s.indexOf('{'); i >= 0 && !cut; i = s.indexOf('{', i + 1)) {
+      const commas = []; let deep = 0; let k = i;
+      for (; k < s.length; k += 1) { if (s[k] === '{') deep += 1; else if (s[k] === '}') { deep -= 1; if (!deep) break; } else if (s[k] === ',' && deep === 1) commas.push(k); }
+      if (k < s.length && commas.length) cut = [i, ...commas, k];
+    }
+    if (!cut) { done.push(s); continue; }
+    for (let n = 0; n + 1 < cut.length; n += 1) todo.push(s.slice(0, cut[0]) + s.slice(cut[n] + 1, cut[n + 1]) + s.slice(cut.at(-1) + 1));
+  }
+  return done;
+}
+// The places a Read, Glob or Grep looks in: [{ at, rest }], rest: what a Glob's pattern goes on with from there. A Glob can
+// name its folder in the pattern itself. null: it cannot be told.
+function placesOf(tool, t) {
+  const at = native(String(t.file_path ?? t.path ?? '')) || null; const home = (p) => (p && /^~(?=[\\/]|$)/.test(p) ? path.join(require('node:os').homedir(), p.slice(1)) : p); // (Claude Code reads ~ as the home folder)
+  const split = (p) => p.split(process.platform === 'win32' ? /[\\/]/ : '/'); const own = at ? [{ at: home(at), rest: [] }] : [];
+  if (tool === 'Grep' && t.glob) { const all = spread(String(t.glob)); if (!all) return null; return [...own, ...all.map((g) => split(g).filter((x) => x === '..')).filter((x) => x.length).map((up) => ({ at: path.join(home(at) ?? '.', ...up), rest: [] }))]; }
+  if (tool !== 'Glob') return own;
+  const all = spread(String(t.pattern ?? '')); if (!all) return null;
+  return [...own, ...all.map((p) => {
+    // the pattern up to its first wildcard, and as far up as it goes after that
+    const parts = split(home(native(p))); const wild = parts.findIndex((x) => /[*?[{]/.test(x)); const cut = wild < 0 ? parts.length : wild;
+    const fixed = parts.slice(0, cut).join('/') + (cut === 1 && parts.length > 1 ? '/' : ''); const from = path.isAbsolute(fixed) ? fixed : path.join(home(at) ?? '.', cut === 1 && !parts[0] ? '' : fixed);
+    return { at: path.join(from, ...parts.slice(cut).filter((x) => x === '..')), rest: parts.slice(cut) };
+  })];
+}
+
+// protect: Test Lab's own files (its projects with their permissions, its vault, the tickets' records, the first verdicts,
+// this guard and the sessions' settings). No session edits them; the permissions are sealed in the vault as well, for a
+// write that goes another way (a command). An entry is a file, { tree: folder } for all that is in it, or
+// { under: folder, name } for that file (or folder, with all that is in it) of each project's folder in it. A file's
+// copies beside it ("….bak", "….broken-…", the one being written) are as much Test Lab's own.
+const PROTECTED = 'That file is Test Lab\'s own. What Test Lab may do on its own is set by the owner in Settings → Permissions.';
+function own(file, protect, cwd) {
+  const low = (p) => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p); // both compare names without regard to case
+  const f = low(realish(file, cwd));
+  const is = (a, b) => a === b || a.startsWith(`${b}.`);
+  return (protect ?? []).some((x) => {
+    if (typeof x === 'string') return is(f, low(realish(x, cwd)));
+    const at = low(realish(x.tree ?? x.under, cwd)); if (!f.startsWith(at + path.sep)) return x.tree != null && f === at;
+    return x.tree != null || is(f.slice(at.length + 1).split(path.sep)[1] ?? '', low(x.name));
+  });
+}
+
+// What the hook answers for one tool call: {} lets Claude Code decide as it would; a decision overrides it.
+function decide(input, { roots = null, protect = null, made = null } = {}) {
+  const tool = input?.tool_name; const t = input?.tool_input ?? {};
+  const say = (permissionDecision, permissionDecisionReason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
+  if (tool === 'Bash' && publishes(t.command)) return say('deny', PUBLISH_REFUSED);
+  if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool ?? '')) { const where = native(t.file_path ?? t.notebook_path ?? null); if (where && own(where, protect, native(input?.cwd) || process.cwd())) return say('deny', PROTECTED); }
+  if (roots && /^(Read|Glob|Grep)$/.test(tool ?? '')) {
+    const cwd = native(input?.cwd) || process.cwd();
+    const places = placesOf(tool, t);
+    if (!places || places.some(({ at, rest }) => outside(at, roots, cwd) && !its(at, made, { cwd, tool, rest, sessionId: input?.session_id, protect }))) return say('ask', 'Outside the ticket\'s folders');
+  }
+  return {};
+}
+
+// One line of a shell's env file. Single quotes keep every character as it is; a quote inside is closed, escaped and
+// reopened. A name that is not a plain variable name or a value with a line break is left out (never half-written).
+function exportLine(name, value) {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(name)) || typeof value !== 'string' || /[\r\n\0]/.test(value)) return null;
+  return `export ${name}='${value.replace(/'/g, `'\\''`)}'`;
+}
+// SessionStart: Claude Code names a file (CLAUDE_ENV_FILE) whose lines its later Bash commands start with. The run's
+// secrets go there and nowhere else; the file Test Lab left them in is removed here, the moment it was read.
+function handEnv(dir, envFile) {
+  const file = path.join(dir, 'secrets.json');
+  let j = null; try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return { ok: false, why: 'none' }; }
+  try { fs.rmSync(file, { force: true }); } catch { /* Test Lab removes it too */ }
+  if (!envFile) return { ok: false, why: 'no env file' };
+  const lines = Object.entries(j ?? {}).map(([k, v]) => exportLine(k, v)).filter(Boolean);
+  if (lines.length) fs.appendFileSync(envFile, `${lines.join('\n')}\n`);
+  return { ok: true, count: lines.length };
+}
+
+function readStdin() { try { return fs.readFileSync(0, 'utf8'); } catch { return ''; } }
+
+if (require.main === module) {
+  const [mode, dir] = process.argv.slice(2);
+  if (mode === 'env') { try { handEnv(String(dir ?? ''), process.env.CLAUDE_ENV_FILE); } catch { /* the run goes on without them and says so */ } process.exit(0); }
+  if (mode === 'pre') {
+    let input = null; try { input = JSON.parse(readStdin()); } catch { input = null; }
+    let held = {}; try { held = JSON.parse(fs.readFileSync(path.join(String(dir ?? ''), 'hook.json'), 'utf8')) ?? {}; } catch { held = {}; }
+    // a call the guard cannot read is not let through unseen: Bash is refused, anything else is left to Claude Code
+    if (!input) { process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'Test Lab could not read this tool call' } })); process.exit(0); }
+    process.stdout.write(JSON.stringify(decide(input, { roots: held.roots ?? null, protect: held.protect ?? null, made: held.made ?? null })));
+    process.exit(0);
+  }
+  process.exit(2);
+}
+
+module.exports = { NEVER, PUBLISH_REFUSED, publishes, decide, own, its, native, outside, realish, exportLine, handEnv };

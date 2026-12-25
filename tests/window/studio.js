@@ -10,6 +10,24 @@ module.exports = (win, app, getProduct = () => null) => {
   const fill = (sel, v, ev = 'input') => js(`(() => { const i = document.querySelector(${JSON.stringify(sel)}); if (!i) return false; i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event(${JSON.stringify(ev)}, { bubbles: true })); return true; })()`);
   const until = async (code, ms = 30_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 80)}`); };
   const stepName = () => js(`document.querySelector('.s-steps .on')?.textContent`);
+  // a bug proposed for a ticket, as a proposal file of the coordinator reaches the pipeline, answered in its words
+  const bugTool = ({ pipeline, pid, key }) => ({ handler: async (args) => { const r = await pipeline.propose(pid, key, args ?? {}); return { isError: !r.ok, text: require(path.join(__dirname, '..', '..', 'src', 'coordinator.js')).proposalAnswer(key, r) }; } });
+  // what the open session's terminal shows
+  const termText = () => js(`(() => { if (!sterm.term) return ''; const b = sterm.term.buffer.active; let o = ''; for (let i = 0; i < b.length; i++) o += (b.getLine(i)?.translateToString(true) ?? '') + '\\n'; return o; })()`);
+  // A run that waits is answered in its own session: the ticket's card opens the session's terminal (the Sessions
+  // page), and a key typed there, as a person types it, reaches the session. Returns what the page showed.
+  const answerInSession = async (name, typed = '1') => {
+    await js(`(async () => { studio.view = 'tickets'; studio.sel = 'SHOP-101'; studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`);
+    const card = await js(`document.querySelector('#studio #pin .s-req')?.innerText.replace(/\\s+/g, ' ') ?? null`);
+    if (!(await click('#studio #pin [data-s=open-session]'))) throw new Error(`the waiting card has no "Open its session": ${card}`);
+    await until(`studio.view === 'sessions' && !!ss.open && sterm.attached && sterm.key === ss.open && !document.querySelector('#session-console').hidden`, 15000);
+    let screen = ''; for (let i = 0; i < 60 && !/1\. Yes/.test(screen); i++) { await wait(150); screen = await termText(); }
+    const view = JSON.parse(await js(`JSON.stringify((() => { const slot = document.querySelector('#studio .ss-slot').getBoundingClientRect(); const host = document.querySelector('#session-console').getBoundingClientRect(); return { tab: document.querySelector('#top .navtab.on')?.dataset.act, badge: document.querySelector('#top .navtab[data-act=sessions]').dataset.n, state: document.querySelector('#studio [data-ss-state]')?.dataset.ssState, meta: document.querySelector('#studio .ss-meta')?.innerText.replace(/\\s+/g, ' '), hints: [...document.querySelectorAll('#studio .ss-hint')].map((x) => x.innerText), buttons: [...document.querySelectorAll('#studio .ss-bar button')].map((b) => b.textContent.trim()), over: Math.abs(slot.left - host.left) < 2 && Math.abs(slot.top - host.top) < 2 && Math.abs(slot.width - host.width) < 2 && host.height > 150 && !!document.elementFromPoint(host.left + host.width / 2, host.top + host.height / 2)?.closest('#session-console'), cols: sterm.term.cols }; })())`));
+    await shot(name);
+    await js(`sterm.term.focus()`); await wait(150);
+    for (const k of typed) { win.webContents.sendInputEvent({ type: 'keyDown', keyCode: k }); win.webContents.sendInputEvent({ type: 'char', keyCode: k }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: k }); }
+    return { card, screen: screen.replace(/\s+/g, ' ').trim(), ...view };
+  };
   // 1v one vocabulary on the ticket list and the ticket's own cards: bug, post, needs you, didn't finish. The comment
   // and the bugs' own text (what the run wrote, in text boxes), logs and chats are not Test Lab's words and are skipped.
   const vocab = async (where, must = []) => {
@@ -18,7 +36,7 @@ module.exports = (win, app, getProduct = () => null) => {
     if (r.bad.length || r.missing.length) throw new Error(`old words, or missing words, at ${where}: ${JSON.stringify(r)}`);
   };
   // 4 the ticket page: its tablist, the panel shown and the one state card
-  const TAB_ORDER = 'overview,activity,assistant,scenarios,evidence,bugs,docs';
+  const TAB_ORDER = 'overview,activity,scenarios,evidence,bugs,docs';
   const page = async () => JSON.parse(await js(`(() => { const list = document.querySelector('#studio .s-pane [role=tablist]'); const tabs = [...(list?.querySelectorAll('[role=tab]') ?? [])]; const sel = tabs.filter((t) => t.getAttribute('aria-selected') === 'true'); const panel = document.querySelector('#studio .s-pane [role=tabpanel]'); const pins = panel ? panel.querySelectorAll('#pin').length : -1; const head = document.querySelector('#studio .s-pane .s-thead'); return JSON.stringify({ order: tabs.map((t) => t.dataset.tab).join(), selected: sel.map((t) => t.dataset.tab), roving: tabs.every((t) => t.tabIndex === (t.getAttribute('aria-selected') === 'true' ? 0 : -1)), labelled: panel?.getAttribute('aria-labelledby') === sel[0]?.id, afterHead: !!head && head.nextElementSibling?.contains(list), names: Object.fromEntries(tabs.map((t) => [t.dataset.tab, t.getAttribute('aria-label')])), focused: document.activeElement?.dataset?.tab ?? null, pins, pin: panel?.querySelector('#pin')?.innerText.replace(/\\s+/g, ' ').slice(0, 160) ?? null, pinKind: panel?.querySelector('#pin')?.dataset.pin ?? null, runrow: !!panel?.querySelector('[data-runrow]') }); })()`));
   const tabsOk = (pg, sel, where) => { if (pg.order !== TAB_ORDER || pg.selected.join() !== sel || !pg.roving || !pg.labelled || !pg.afterHead) throw new Error(`the ticket's tablist is not as designed ${where}: ${JSON.stringify(pg)}`); };
   // every control a pointer aims at in the header, Projects and dialogs is at least 28px tall (a link inside running
@@ -39,9 +57,9 @@ module.exports = (win, app, getProduct = () => null) => {
   // 2 run controls: icons only, chosen by the ticket's state; each has its name as aria-label and tooltip, an svg and no
   // visible text, a hit target of at least 28px, and a visible focus ring when reached from the keyboard
   const controls = async (want, where, at = '#studio [data-runrow] .runctl') => {
-    const c = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('${at} button')].map((b) => { const r = b.getBoundingClientRect(); return { label: b.getAttribute('aria-label'), title: b.title, text: b.innerText.trim(), svg: !!b.querySelector('svg[aria-hidden="true"]'), w: Math.round(r.width), h: Math.round(r.height) }; }))`));
+    const c = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('${at} button')].map((b) => { const r = b.getBoundingClientRect(); return { label: b.getAttribute('aria-label') ?? b.innerText.trim(), title: b.title, text: b.innerText.trim(), svg: !!b.querySelector('svg[aria-hidden="true"]'), w: Math.round(r.width), h: Math.round(r.height) }; }))`));
     log(`2 run controls ${where}:`, c.map((x) => `${x.label} ${x.w}x${x.h}`).join(', '));
-    if (c.map((x) => x.label).join() !== want.join() || c.some((x) => x.label !== x.title || x.text || !x.svg || x.w < 28 || x.h < 28)) throw new Error(`run controls ${where} should be ${want.join(', ')}, icon-only and at least 28px: ${JSON.stringify(c)}`);
+    if (c.map((x) => x.label).join() !== want.join() || c.some((x) => (['Run again', 'Continue', 'Start over'].includes(x.label) ? x.text !== x.label : x.label !== x.title || x.text) || !x.svg || x.w < 28 || x.h < 28)) throw new Error(`run controls ${where} should be ${want.join(', ')}, icon-only (Run again, Continue and Start over have their words) and at least 28px: ${JSON.stringify(c)}`);
     if (c.length) {
       const ring = await keyRing(`${at} button`);
       if (!ring.focused || !ring.visible || !ring.ring) throw new Error(`no visible focus ring on the run controls ${where}: ${JSON.stringify(ring)}`);
@@ -114,13 +132,14 @@ module.exports = (win, app, getProduct = () => null) => {
       await click('.s-ticket[data-key="SHOP-101"]'); await wait(400); await shot('7-board');
       { const will = await js(`document.querySelector('#studio [data-runrow] .will')?.innerText.replace(/\\s+/g, ' ').trim()`); log('2 will test:', will);
         if (!/^Will test: latest build · staging/.test(will ?? '')) throw new Error(`the ticket does not say what it will test: ${will}`); }
-      await controls(['Run'], 'on a queued ticket');
-      // 3 the header: the wordmark, one status line, auto-run as the only global switch, ? and ⚙; no footer
+      { const first = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#studio [data-runrow] .runctl button')].map((b) => ({ text: b.innerText.trim(), h: Math.round(b.getBoundingClientRect().height) })))`)); // the first run's button has words, so a newcomer finds it
+        if (first.length !== 1 || first[0].text !== 'Run test' || first[0].h < 28) throw new Error(`a queued ticket should have one button, "Run test": ${JSON.stringify(first)}`); }
+      // 3 the header: the wordmark, one status line, auto pick-up as the only global switch, ? and ⚙; no footer
       {
         const h = JSON.parse(await js(`(() => { const b = document.querySelector('#top .brand'); const lab = b?.querySelector('.lab'); const probe = (v) => { const d = document.createElement('span'); d.style.color = v; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; }; return JSON.stringify({ role: b?.getAttribute('role'), label: b?.getAttribute('aria-label'), text: b?.textContent.trim(), lab: lab?.textContent, labAccent: lab && getComputedStyle(lab).color === probe('var(--accent)'), testText: b && getComputedStyle(b).color === probe('var(--text)'), status: document.querySelectorAll('#top #status').length, statusText: document.querySelector('#top #status')?.textContent.replace(/\\s+/g, ' ').trim(), switches: [...document.querySelectorAll('#top [aria-pressed]')].map((x) => x.id), keys: !!document.querySelector('#keys'), help: document.querySelector('#top [aria-label="Shortcuts"]')?.title, gear: document.querySelector('#top [aria-label="Settings"]')?.getAttribute('aria-expanded') }); })()`));
         log('3 header:', JSON.stringify(h));
         if (h.role !== 'img' || h.label !== 'Test Lab' || h.text !== 'TESTLAB' || h.lab !== 'LAB' || !h.labAccent || !h.testText) throw new Error(`the wordmark is not TEST + LAB in the accent: ${JSON.stringify(h)}`);
-        if (h.status !== 1 || !/^● ?Auto-run off\b/.test(h.statusText) || !/Jira (just now|\d|not checked|not reachable)/.test(h.statusText)) throw new Error(`the header has no single status line: ${JSON.stringify(h)}`);
+        if (h.status !== 1 || !/^● ?Auto pick-up off\b/.test(h.statusText) || !/Jira (just now|\d|not checked|not reachable)/.test(h.statusText)) throw new Error(`the header has no single status line: ${JSON.stringify(h)}`);
         if (h.switches.join() !== 'autorun' || h.keys || !h.help || h.gear !== 'false') throw new Error(`the header's switches, help or settings are not as designed: ${JSON.stringify(h)}`);
         await selects('in the header and the board');
         // nothing paints over the header: along its lower edge every point belongs to #top
@@ -141,9 +160,9 @@ module.exports = (win, app, getProduct = () => null) => {
         await click('#top [aria-label="Settings"]'); await wait(200);
         const back = await js(`JSON.stringify({ exp: document.querySelector('#top [aria-label="Settings"]').getAttribute('aria-expanded'), sheet: !!sheet.mode, studio: studio.open, sel: studio.sel })`);
         log('3 settings by ⚙:', open, '| ⚙ again:', back);
-        if (!/"exp":"true"/.test(open) || !/Test Lab \d+\.\d+\.\d+/.test(open) || !/Achilles/.test(open) || !/"update":"(true|false)"/.test(open) || back !== JSON.stringify({ exp: 'false', sheet: false, studio: true, sel: 'SHOP-101' })) throw new Error(`⚙ does not toggle Settings, or Settings lacks the version and auto-update: ${open} ${back}`);
+        if (!/"exp":"true"/.test(open) || !/Version \d+\.\d+\.\d+/.test(open) || !/Achilles/.test(open) || !/"update":"(true|false)"/.test(open) || back !== JSON.stringify({ exp: 'false', sheet: false, studio: true, sel: 'SHOP-101' })) throw new Error(`⚙ does not toggle Settings, or Settings lacks the version and auto-update: ${open} ${back}`);
       }
-      await click('[data-s=run]'); await until(`studio.status.active?.requests.some(r => r.kind === 'permission')`); await wait(300);
+      await click('[data-s=run]'); await until(`(async () => { await loadStatus(); return /^Approve /.test(studio.status.active?.waiting ?? ''); })()`, 15000); await js(`renderStudio()`); await wait(300);
       // 8g run controls: a running ticket shows pause and a red stop, icons only, and no play
       await controls(['Pause', 'Stop'], 'on a running ticket');
       { const red = await js(`(() => { const d = document.createElement('span'); d.style.color = 'var(--red)'; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; })()`); // the theme's red: light and dark differ
@@ -187,11 +206,11 @@ module.exports = (win, app, getProduct = () => null) => {
         await js(`(() => { studio.sel = 'SHOP-101'; renderStudio(); })()`); // 8i borrowed the selection
         const pg = await page(); log('4 ticket page asking permission:', JSON.stringify(pg));
         tabsOk(pg, 'overview', 'while the run asks');
-        if (pg.names.overview !== 'Overview, needs your answer' || pg.pins !== 1 || pg.pinKind !== 'question' || !/May it do this\?/.test(pg.pin) || !pg.runrow) throw new Error(`Overview does not hold the question as its one card: ${JSON.stringify(pg)}`);
+        if (pg.names.overview !== 'Overview, needs your answer' || pg.pins !== 1 || pg.pinKind !== 'question' || !/The run needs you/.test(pg.pin) || !/Approve Bash: /.test(pg.pin) || !/Open its session/.test(pg.pin) || !pg.runrow) throw new Error(`Overview does not hold the question as its one card: ${JSON.stringify(pg)}`);
         const row = await js(`document.querySelector('#studio .s-ticket[data-key="SHOP-101"]').innerText.replace(/\\s+/g, ' ')`);
         log('4 list row:', row);
-        if (!/needs you/.test(row) || /May it|allow/i.test(row)) throw new Error(`the list row repeats the question: ${row}`);
-        // keyboard: arrows, End, Home on the tablist; 1–7 anywhere on the page
+        if (!/needs you/.test(row) || /Approve Bash|Open its session/i.test(row)) throw new Error(`the list row repeats the question: ${row}`);
+        // keyboard: arrows, End, Home on the tablist; 1–6 anywhere on the page
         await js(`document.querySelector('#studio [role=tab][data-tab=overview]').focus()`);
         await key('ArrowRight'); await key('ArrowRight'); const a = await page();
         await key('End'); const b = await page(); await key('ArrowRight'); const wrap = await page();
@@ -199,7 +218,7 @@ module.exports = (win, app, getProduct = () => null) => {
         await js(`document.activeElement.blur()`); await key('5'); const five = await page(); await key('1'); const one = await page();
         const got = [a, b, wrap, c, back, five, one].map((x) => `${x.selected}/${x.focused}`).join(' ');
         log('4 keys (→→ End → Home ← 5 1):', got);
-        if (got !== 'assistant/assistant docs/docs overview/overview overview/overview docs/docs evidence/null overview/null') throw new Error(`the tablist does not follow the keys: ${got}`);
+        if (got !== 'scenarios/scenarios docs/docs overview/overview overview/overview docs/docs bugs/null overview/null') throw new Error(`the tablist does not follow the keys: ${got}`);
         tabsOk(one, 'overview', 'after the keys');
       }
       log('8 run asks permission:', await js(`document.querySelector('.s-req').innerText.replace(/\\n/g, ' ').slice(0, 130)`)); await shot('8-permission');
@@ -231,17 +250,17 @@ module.exports = (win, app, getProduct = () => null) => {
       if (!(JSON.parse(fit).w >= 200) || /rgba\(0, 0, 0, 0\)/.test(JSON.parse(fit).c)) throw new Error(`the search box is not open and readable in a narrow list: ${fit}`);
       log('8d sprint chip:', sprint, '| search "102":', found);
       if (!/SPRINT/.test(sprint) || found !== '["SHOP-102"]') throw new Error(`sprint or search did not list tickets: ${sprint} ${found}`);
-      // 8d no coordinator session: no console and no pill (step 10). The project's run is followed and told things in
-      // its ticket's Activity (the say box), so nothing here offers the old run console
+      // 8d no coordinator session: no console and no pill (step 10). The project's run is followed in its ticket's
+      // Activity and told things in its own session, so nothing here offers the old run console
       const conTab = await js(`(async () => { const opened = await openChat(); return JSON.stringify({ button: !!document.querySelector('#top [data-act=console]'), pill: !document.querySelector('#health')?.hidden, opened, open: chat.open, drawer: !document.querySelector('#chat').hidden, runLog: !!document.querySelector('#run-con-log') }); })()`);
       log('8d without a coordinator session:', conTab);
       if (conTab !== JSON.stringify({ button: false, pill: false, opened: false, open: false, drawer: false, runLog: false })) throw new Error(`a console or pill shows without a coordinator session: ${conTab}`);
       // 8h the ticket's own Activity tab shows that ticket's project run (the agent's messages and its Achilles delegation)
       const actTab = await js(`(async () => { await openTicket('SHOP-101'); document.querySelector('#detail .tabs [data-tab=activity]').click(); await new Promise((r) => setTimeout(r, 1500)); const el = document.querySelector('#t-actlog'); const txt = el?.innerText ?? ''; return JSON.stringify({ tabs: [...document.querySelectorAll('#detail .tabs [data-tab]')].map((b) => b.dataset.tab).join(','), head: document.querySelector('.t-act > .faint')?.innerText, runs: document.querySelectorAll('.t-act [data-tc=run]').length, delegated: /delegated/i.test(txt), waiting: /asked you/.test(txt) }); })()`);
       await js(`(() => { studio.open = false; renderStudio(); })()`); await wait(300); await shot('8h-ticket-activity');
-      await js(`(async () => { document.querySelector('#detail .tabs [data-tab=assistant]').click(); await askTicket('SHOP-101', 'Why is the run waiting?'); })()`); await wait(300); await shot('8h-board-assistant'); await js(`(() => { studio.open = true; renderStudio(); })()`);
+      await js(`(() => { studio.open = true; renderStudio(); })()`);
       log('8h ticket activity follows its run:', actTab);
-      if (!/assistant,activity"/.test(actTab) || !/SHOP · the runs of SHOP-101/.test(actTab) || !/"runs":1/.test(actTab) || !/"delegated":true/.test(actTab)) throw new Error(`the ticket's activity tab does not follow its run: ${actTab}`);
+      if (/assistant/.test(actTab) || !/activity"/.test(actTab) || !/SHOP · the runs of SHOP-101/.test(actTab) || !/"runs":1/.test(actTab) || !/"delegated":true/.test(actTab)) throw new Error(`the ticket's activity tab does not follow its run: ${actTab}`);
       // 8s the ticket's scenarios tab shows each scenario's steps in plain language: the steps recorded with the test, or
       // (for a test written before they were) the steps read from its captions, labelled as derived
       const scnTab = await js(`(async () => { await closeDetail(); studio.view = 'tickets'; studio.sel = 'SHOP-101'; await loadStatus(); renderStudio(); document.querySelector('#studio #s-tab-scenarios').click(); for (let i = 0; i < 40 && !document.querySelector('#studio #s-panel details.scn'); i++) await new Promise((r) => setTimeout(r, 200)); for (const sm of document.querySelectorAll('#studio #s-panel details.scn:not([open]) > summary')) sm.click(); await new Promise((r) => setTimeout(r, 800)); return JSON.stringify([...document.querySelectorAll('#studio #s-panel details.scn')].map((d) => { const kv = [...d.querySelectorAll('.kv dt')].map((dt) => [dt.innerText, dt.nextElementSibling?.innerText ?? '']); const get = (k) => (kv.find(([n]) => n === k) ?? [])[1] ?? ''; return { id: d.querySelector('summary b')?.innerText, steps: [...d.querySelectorAll('.scn-steps li')].map((li) => li.innerText), derived: /Derived from the step captions/.test(d.innerText), notRecorded: /Steps not recorded/.test(d.innerText), expected: get('expected'), spec: !!d.querySelector('[data-view-path]') }; })); })()`);
@@ -252,73 +271,40 @@ module.exports = (win, app, getProduct = () => null) => {
       if (JSON.stringify(by['TCSH-000102']?.steps) !== JSON.stringify(['Open the basket', 'Remove the code']) || !by['TCSH-000102'].derived || !/Expected result not recorded/.test(by['TCSH-000102'].expected)) throw new Error(`steps derived from captions are not shown and labelled: ${scnTab}`);
       if (!by['TCSH-000103']?.notRecorded || by['TCSH-000103'].steps.length) throw new Error(`a scenario with no steps does not say so: ${scnTab}`);
       await js(`closeDetail()`);
-      // 8j the ticket's assistant (Projects pane): it answers from the ticket's context (here, the fixture Achilles
-      // report, with the account password masked) through a claude without tools, and its message for the testing
-      // agent goes to the running run only after a yes
-      const asst = await js(`(async () => { document.querySelector('#studio [data-s=pane][data-pane=assistant]').click(); await new Promise((r) => setTimeout(r, 800)); const ctx = paneOf('SHOP-101')?.querySelector('.t-ctx')?.innerText.replace(/\\n/g, ' ') ?? ''; await askTicket('SHOP-101', 'What did the testing find?'); const box = paneOf('SHOP-101'); const text = box.querySelector('.t-log').innerText; const btn = box.querySelector('[data-tc=send-agent]'); return JSON.stringify({ ctx: ctx.slice(0, 220), report: /qa-fixture1\\/reports\\/repro-f1.md: The basket total drops the delivery fee/.test(text), masked: !text.includes('hunter2-fixture') && /signed in with ••••••/.test(text), tools: /Tools: none/.test(text), state: (/State: ([^.]*)/.exec(text) ?? [])[1], button: btn?.innerText }); })()`);
-      await shot('8j-ticket-assistant');
-      log('8j ticket assistant:', asst);
-      if (!/"report":true,"masked":true,"tools":true/.test(asst) || !/"button":"send to the running agent →"/.test(asst) || !/Achilles run folder/.test(asst)) throw new Error(`the ticket assistant does not answer from the ticket's context: ${asst}`);
-      const sent = await js(`(async () => { paneOf('SHOP-101').querySelector('[data-tc=send-agent]').click(); await new Promise((r) => setTimeout(r, 200)); const confirm = paneOf('SHOP-101').querySelector('.c-confirm')?.innerText.replace(/\\n/g, ' ').slice(0, 80); paneOf('SHOP-101').querySelector('[data-tc=yes]').click(); await new Promise((r) => setTimeout(r, 1200)); const ev = await window.lab.studio.events(studio.pid, studio.status.active.runId); return JSON.stringify({ confirm, note: chatOf('SHOP-101').msgs.at(-1).text, reached: ev.events.some((e) => e.kind === 'you' && /Re-test step 3/.test(e.text ?? '')) }); })()`);
-      log('8j message for the running agent:', sent);
-      if (!/"confirm":"Send this to the running agent\?/.test(sent) || !/"reached":true/.test(sent)) throw new Error(`the assistant's message does not reach the running agent after a yes: ${sent}`);
-      // 8l typing in the assistant while the Projects view re-renders (a live run updates it every few seconds) and
-      // while the assistant repaints: the cursor stays where it was, so the next letter lands there and not at the start
-      const caret = await js(`(async () => {
-        const box = () => document.querySelector('#studio .t-chat[data-key="SHOP-101"] #ticket-in');
-        const type = (ch) => { const t = box(); const at = t.selectionStart; t.value = t.value.slice(0, at) + ch + t.value.slice(t.selectionEnd); t.selectionStart = t.selectionEnd = at + ch.length; t.dispatchEvent(new Event('input', { bubbles: true })); };
-        const t = box(); t.focus(); t.value = ''; t.dispatchEvent(new Event('input', { bubbles: true }));
-        for (const ch of 'are you screen recording') type(ch);
-        renderStudio(); type('?');
-        const end = box().value;
-        box().setSelectionRange(4, 7); renderStudio(); type('they');
-        const mid = box().value;
-        box().setSelectionRange(3, 3); paintAssistant('SHOP-101'); type(',');
-        const paint = box().value;
-        const r = { end, mid, paint, focused: document.activeElement === box() };
-        box().value = ''; box().dispatchEvent(new Event('input', { bubbles: true }));
-        return JSON.stringify(r);
-      })()`);
-      log('8l typing through re-renders:', caret);
-      if (caret !== JSON.stringify({ end: 'are you screen recording?', mid: 'are they screen recording?', paint: 'are, they screen recording?', focused: true })) throw new Error(`re-renders move the cursor in the assistant box: ${caret}`);
-      await js(`(() => { studio.pane = 'overview'; renderStudio(); })()`);
-      await click('[data-s=allow]'); await until(`studio.status.active?.requests.some(r => r.kind === 'question')`); await wait(300);
-      log('  then a question:', await js(`document.querySelector('#studio .s-req').innerText.replace(/\\n/g, ' ').slice(0, 110)`));
-      { const pg = await page(); log('4 the question is the one card:', pg.pins, pg.pinKind, pg.pin?.slice(0, 60)); if (pg.pins !== 1 || pg.pinKind !== 'question' || !/Which environment/.test(pg.pin) || pg.names.overview !== 'Overview, needs your answer') throw new Error(`the question is not Overview's one card: ${JSON.stringify(pg)}`); }
-      // 8n several questions at once: a pick survives the redraw a run event causes, and the run gets nothing until all are answered
-      const multi = await js(`(async () => {
-        const fake = { id: 'fake-2q', kind: 'question', questions: [{ question: 'Q one?', options: [{ label: 'a', description: '' }, { label: 'b', description: '' }] }, { question: 'Q two?', options: [{ label: 'c', description: '' }] }] };
-        studio.status.active.requests.push(fake); renderStudio();
-        document.querySelector('#studio [data-s=choose][data-id="fake-2q"][data-label="a"]').click();
-        await new Promise((r) => setTimeout(r, 200));
-        await loadStatus(); studio.status.active.requests.push(fake); renderStudio();
-        const btn = document.querySelector('#studio [data-s=choose][data-id="fake-2q"][data-label="a"]');
-        const box = btn.closest('.s-req');
-        const r = { kept: btn.classList.contains('primary'), progress: /1 of 2 answered/.test(box.innerText), open: !!document.querySelector('#studio [data-s=choose][data-id="fake-2q"][data-label="c"]') };
-        delete studio.picks['fake-2q']; await loadStatus(); renderStudio();
-        return JSON.stringify(r);
-      })()`);
-      log('8n a pick survives a redraw:', multi);
-      if (multi !== JSON.stringify({ kept: true, progress: true, open: true })) throw new Error(`a partly answered question set is lost on redraw: ${multi}`);
-      // 8o one at a time: type an answer, press its "answer", then pick the next; the first is kept (✓, 1 of 2) and the
-      // second sends both. A fake request, so the send ends in "no longer open": proof it was attempted with both.
-      const oneByOne = await js(`(async () => {
-        const fake = { id: 'fake-1by1', kind: 'question', questions: [{ question: 'First?', options: [{ label: 'x', description: '' }] }, { question: 'Second?', options: [{ label: 'y', description: '' }] }] };
-        const push = () => { if (!studio.status.active.requests.some((r) => r.id === fake.id)) studio.status.active.requests.push(fake); renderStudio(); };
-        push();
-        const box = document.querySelector('#studio [data-answer="fake-1by1:0"]'); box.value = 'typed first'; box.dispatchEvent(new Event('input', { bubbles: true }));
-        document.querySelector('#studio [data-s=answer-text][data-id="fake-1by1"][data-q="0"]').click();
-        await new Promise((r) => setTimeout(r, 200)); await loadStatus(); push();
-        const blk = document.querySelector('#studio [data-answer="fake-1by1:0"]').closest('.s-req');
-        const after1 = { kept: document.querySelector('#studio [data-answer="fake-1by1:0"]').value === 'typed first', count: /1 of 2 answered/.test(blk.innerText), sent: !!studio.note };
-        document.querySelector('#studio [data-s=choose][data-id="fake-1by1"][data-label="y"]').click();
-        await new Promise((r) => setTimeout(r, 400));
-        const after2 = { sent: /no longer open/.test(studio.note ?? '') };
-        delete studio.picks['fake-1by1']; for (const k of Object.keys(studio.drafts)) if (k.startsWith('fake-1by1')) delete studio.drafts[k]; studio.note = null; await loadStatus(); renderStudio();
-        return JSON.stringify({ after1, after2 });
-      })()`);
-      log('8o answering one question at a time:', oneByOne);
-      if (oneByOne !== JSON.stringify({ after1: { kept: true, count: true, sent: false }, after2: { sent: true } })) throw new Error(`answering one question at a time does not work: ${oneByOne}`);
+      // 8j there is no assistant between the person and the run: Activity has no box of its own, it points at the run's
+      // session (successor of the assistant's "send to the running agent" and of the say box)
+      const actLink = await js(`(async () => { document.querySelector('#studio [data-s=pane][data-pane=activity]').click(); await new Promise((r) => setTimeout(r, 500)); const el = document.querySelector('#studio .s-say'); const r = { text: el?.innerText.replace(/\\s+/g, ' ').trim() ?? null, link: !!el?.querySelector('[data-s=open-session]'), box: !!document.querySelector('#studio #s-say, #studio #ticket-in, #studio .t-chat'), tab: !!document.querySelector('#studio [data-pane=assistant], #studio #s-tab-assistant') }; studio.pane = 'overview'; renderStudio(); return JSON.stringify(r); })()`);
+      log('8j Activity points at the session:', actLink);
+      if (actLink !== JSON.stringify({ text: 'To tell it something, or to answer it: open its session ›', link: true, box: false, tab: false })) throw new Error(`Activity does not point at the run's session, or an assistant is still there: ${actLink}`);
+      // 8n the permission is answered in the run's own session (successor of the allow / deny card and of answering
+      // several questions on a card): the card opens the session's terminal on the Sessions page, laid over its slot;
+      // the page says whose keyboard it is and that secrets may show; a key typed there reaches the session, which
+      // goes on to its question
+      {
+        const a = await answerInSession('8n-session-permission');
+        log('8n the waiting run, answered in its session:', JSON.stringify(a));
+        if (!/The run needs you/.test(a.card ?? '') || a.tab !== 'sessions' || a.badge !== '1' || a.state !== 'needs-you' || !/needs you · Approve Bash: /.test(a.meta ?? '') || !a.over || a.buttons.join('|') !== '← sessions|Stop|Open ticket') throw new Error(`the session page is not as designed: ${JSON.stringify(a)}`);
+        if (!/approve Bash: /.test(a.screen) || !/tester session/.test(a.screen)) throw new Error(`the terminal does not show the session's own screen: ${a.screen}`);
+        if (!a.hints.some((h) => /What you type goes to this session as you/.test(h)) || !a.hints.some((h) => /Terminal output is live; secrets a command prints may show here/.test(h))) throw new Error(`the page does not say whose keyboard it is, or that secrets may show: ${JSON.stringify(a.hints)}`);
+        await until(`(async () => { await loadStatus(); return /Which environment/.test(studio.status.active?.waiting ?? ''); })()`, 15000);
+        // the list: the session first, with what it waits for; j / k and Enter work; Esc leaves an open session only
+        // when the terminal does not have the keyboard
+        await click('#studio [data-s=sessions-back]'); await wait(400);
+        const list = JSON.parse(await js(`JSON.stringify({ rows: [...document.querySelectorAll('#studio .ss-row[data-s=session-open]')].map((r) => [r.dataset.state, r.querySelector('.k').textContent, r.querySelector('.w').innerText.replace(/\\s+/g, ' ')]), coordinator: document.querySelector('#studio .ss-co')?.innerText.replace(/\\s+/g, ' ') ?? null, term: !document.querySelector('#session-console').hidden, head: document.querySelector('#studio .ss-head')?.innerText.replace(/\\s+/g, ' ') })`));
+        await shot('8n-sessions-list');
+        log('8n the Sessions list:', JSON.stringify(list));
+        if (list.rows.length !== 1 || list.rows[0][0] !== 'needs-you' || list.rows[0][1] !== 'SHOP-101' || !/needs you.*Which environment/.test(list.rows[0][2]) || list.term || !/The coordinator is not running/.test(list.coordinator ?? '') || !/Each ticket is tested in a Claude Code session of its own/.test(list.head ?? '')) throw new Error(`the Sessions list is not as designed: ${JSON.stringify(list)}`);
+        { const tiny = await small('#studio'); if (tiny.length) throw new Error(`controls under 28px on the Sessions list: ${tiny.join(', ')}`); }
+        await js(`document.activeElement?.blur?.()`); await key('Enter'); await until(`!!ss.open && sterm.attached`, 10000);
+        await js(`document.activeElement?.blur?.(); document.body.focus()`); await key('Escape'); await wait(300);
+        const esc = await js(`JSON.stringify({ open: ss.open, view: studio.view, term: !document.querySelector('#session-console').hidden })`);
+        if (esc !== JSON.stringify({ open: null, view: 'sessions', term: false })) throw new Error(`Enter does not open the selected session, or Esc does not go back to the list: ${esc}`);
+        await js(`(async () => { studio.view = 'tickets'; studio.sel = 'SHOP-101'; studio.pane = 'overview'; await loadStatus(); renderStudio(); renderSwitcher(); })()`); await wait(300);
+        const gone = await js(`JSON.stringify({ term: !document.querySelector('#session-console').hidden, tab: document.querySelector('#top .navtab.on')?.dataset.act })`);
+        if (gone !== JSON.stringify({ term: false, tab: 'studio' })) throw new Error(`the terminal stays over another page: ${gone}`);
+      }
+      log('  then a question:', await js(`document.querySelector('#studio .s-req').innerText.replace(/\\n/g, ' ').slice(0, 130)`));
+      { const pg = await page(); log('4 the question is the one card:', pg.pins, pg.pinKind, pg.pin?.slice(0, 90)); if (pg.pins !== 1 || pg.pinKind !== 'question' || !/Which environment/.test(pg.pin) || pg.names.overview !== 'Overview, needs your answer') throw new Error(`the question is not Overview's one card: ${JSON.stringify(pg)}`); }
       // 8p an activity log keeps its place through a redraw: at the end it follows the newest line; scrolled up it stays put
       const scroll = await js(`(async () => {
         studio.pane = 'activity'; studio.showTools = true;
@@ -357,16 +343,27 @@ module.exports = (win, app, getProduct = () => null) => {
       log(`8r ${reps8r} run(s), ${bad8r.length} failed`);
       if (bad8r.length) throw new Error(`a small wheel scroll is undone by a redraw in ${bad8r.length} of ${reps8r} runs: ${bad8r.join(' | ')}`);
       await js(`(() => { studio.showTools = false; renderStudio(); })()`);
-      // 8m the same question on the board's ticket page, answerable there: a question is never reachable from one view only
-      const boardAsk = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = askHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ waiting: h.includes('The run needs you'), option: /data-act="ask-choose"[^>]*data-label="staging"/.test(h) }); })()`);
+      // 8m the same question on the board's ticket page, with the same way to its session: never reachable from one view only
+      const boardAsk = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = askHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ waiting: h.includes('The run needs you'), words: /Which environment/.test(h), button: /data-act="open-session"/.test(h) }); })()`);
       log('8m board shows the question:', boardAsk);
-      if (boardAsk !== JSON.stringify({ waiting: true, option: true })) throw new Error(`the board ticket page does not show the run's question: ${boardAsk}`);
+      if (boardAsk !== JSON.stringify({ waiting: true, words: true, button: true })) throw new Error(`the board ticket page does not show the run's question: ${boardAsk}`);
       await js(`(() => { studio.pane = 'overview'; renderStudio(); })()`);
-      await click('[data-s=choose][data-label=staging]'); await until(`!!document.querySelector('[data-draft]')`); await wait(300);
+      { const a = await answerInSession('8m-session-question'); if (!/answer: Which environment/.test(a.screen) || a.state !== 'needs-you') throw new Error(`the session does not show its question: ${JSON.stringify(a)}`); }
+      // the run writes its verdict; Test Lab reads it, stops the session and the terminal goes: what it did last shows
+      await until(`(async () => { await loadStatus(); return studio.status.tickets.find((t) => t.key === 'SHOP-101').state === 'awaiting-approval'; })()`, 20000);
+      {
+        const done = JSON.parse(await until(`(() => { const st = document.querySelector('#studio [data-ss-state]')?.dataset.ssState; return st === 'finished' && document.querySelector('#studio .ss-steps, #studio .ss-off .dim') ? JSON.stringify({ state: st, term: !document.querySelector('#session-console').hidden, off: document.querySelector('#studio .ss-off')?.innerText.replace(/\\s+/g, ' ').slice(0, 400), button: document.querySelector('#studio [data-s=session-continue]')?.textContent, title: document.querySelector('#studio [data-s=session-continue]')?.title, badge: document.querySelector('#top .navtab[data-act=sessions]').dataset.n }) : null; })()`, 15000));
+        await wait(600); await shot('8m-session-finished');
+        log('8m the session after its verdict:', JSON.stringify(done));
+        if (done.term || done.button !== 'Continue to talk to it' || !/Its verdict was read and Test Lab stopped it|its verdict was read and Test Lab stopped it/.test(done.off) || !/the ticket's draft stays as it is unless you ask it for a new verdict/.test(done.title) || !/uses your Claude plan or API key/.test(done.off) || done.badge !== '') throw new Error(`a finished session does not say what happened and what continuing does: ${JSON.stringify(done)}`);
+      }
+      await js(`(async () => { studio.view = 'tickets'; studio.sel = 'SHOP-101'; studio.pane = 'overview'; await loadStatus(); renderStudio(); renderSwitcher(); })()`);
+      await until(`!!document.querySelector('[data-draft]')`); await wait(300);
       { const pg = await page(); log('4 after answering, the draft is the one card:', pg.pins, pg.pinKind, JSON.stringify(pg.names)); tabsOk(pg, 'overview', 'with a draft'); if (pg.pins !== 1 || pg.pinKind !== 'draft' || pg.names.overview !== 'Overview, ready to post') throw new Error(`the draft did not replace the question as Overview's one card: ${JSON.stringify(pg)}`); }
       log('9 draft waits:', await js(`document.querySelector('.s-draft').innerText.replace(/\\n/g, ' ').slice(0, 170)`), '| Jira writes so far:', JSON.stringify(await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()));
       await shot('9-draft'); await vocab('a draft ready to post', [/ready to post/i, /\bpost/i]);
       // 9a the same for the draft: a re-render while editing in the middle keeps the cursor there
+      await js(`document.querySelector('.s-edit:not([open]) > summary')?.click()`); await wait(150);
       const draftCaret = await js(`(() => { const t = document.querySelector('[data-draft]'); t.focus(); const was = t.value; t.setSelectionRange(5, 5); renderStudio(); const n = document.querySelector('[data-draft]'); return JSON.stringify({ at: n.selectionStart, focused: document.activeElement === n, same: n.value === was }); })()`);
       log('9a draft cursor through a re-render:', draftCaret);
       if (draftCaret !== JSON.stringify({ at: 5, focused: true, same: true })) throw new Error(`a re-render moves the cursor in the draft: ${draftCaret}`);
@@ -374,12 +371,12 @@ module.exports = (win, app, getProduct = () => null) => {
       await controls(['Run again'], 'with a draft ready to post');
       { const sha0 = await js(`studio.status.tickets.find((t) => t.key === 'SHOP-101').draft.sha`);
         await click('#studio [data-runrow] [aria-label="Run again"]'); await until(`!!document.querySelector('#overlay [role=dialog]')`);
-        const dlg = await js(`JSON.stringify({ text: document.querySelector('#overlay [role=dialog]').innerText.replace(/\\s+/g, ' ').slice(0, 160), buttons: [...document.querySelectorAll('#overlay [role=dialog] button')].map((b) => b.textContent.trim()) })`);
+        const dlg = await js(`JSON.stringify({ text: document.querySelector('#overlay [role=dialog]').innerText.replace(/\\s+/g, ' ').slice(0, 600), buttons: [...document.querySelectorAll('#overlay [role=dialog] button')].map((b) => b.textContent.trim()) })`);
         await shot('2-run-again-confirm');
         await click('#overlay [data-dlg=keep]'); await wait(300);
         const after = await js(`(async () => { await loadStatus(); const t = studio.status.tickets.find((t) => t.key === 'SHOP-101'); return JSON.stringify({ state: t.state, same: t.draft.sha === ${JSON.stringify(sha0)}, open: !!document.querySelector('#overlay [role=dialog]') }); })()`);
         log('2 run again with a draft waiting:', dlg, '| keep the draft:', after);
-        if (!/Keep the draft/.test(dlg) || !/Discard and run again/.test(dlg) || after !== JSON.stringify({ state: 'awaiting-approval', same: true, open: false })) throw new Error(`run again does not confirm, or keeping the draft changed it: ${dlg} ${after}`); }
+        if (!/Keep the draft/.test(dlg) || !/Set aside and run again/.test(dlg) || !/kept with the ticket and can be brought back/.test(dlg) || /discard/i.test(dlg) || !/Nothing reaches Jira until you approve that draft/.test(dlg) || after !== JSON.stringify({ state: 'awaiting-approval', same: true, open: false })) throw new Error(`run again does not confirm, or keeping the draft changed it: ${dlg} ${after}`); }
       await js(`(() => { const t = document.querySelector('[data-draft]'); t.value = t.value + '\\n\\n- Checked by a person before posting.'; })()`);
       // 9b the same verdict on the board's ticket page, with the way to approve it
       const boardVerdict = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = verdictHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ verdict: /VERDICT/.test(h) && /Passed/.test(h), waits: /nothing is posted yet/.test(h), open: /data-act="open-project"/.test(h) }); })()`);
@@ -429,7 +426,7 @@ module.exports = (win, app, getProduct = () => null) => {
         await click('[data-s=approve]'); await until(`!!document.querySelector('#overlay [data-dlg=post]')`);
         const items = await js(`JSON.stringify([...document.querySelectorAll('#overlay li')].map((x) => x.textContent))`);
         log('5 post button:', lbl, '| confirm lists:', items);
-        if (lbl !== 'Post comment, move to Tested' || items !== JSON.stringify(['Comment on SHOP-101 with 1 file', 'Move SHOP-101 to Tested'])) throw new Error(`the post button or its confirm does not say what is sent: ${lbl} ${items}`); }
+        if (lbl !== 'Post comment + 1 file, move to Tested' || items !== JSON.stringify(['Comment on SHOP-101 with 1 file', 'Move SHOP-101 to Tested'])) throw new Error(`the post button or its confirm does not say what is sent: ${lbl} ${items}`); }
       await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__fail?attach=1`); // Jira refuses the attachment once
       await click('#overlay [data-dlg=post]'); await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`);
       // 8 posted with a ✗: the record shows each write, and Retry posting sends only the refused one, once
@@ -442,39 +439,61 @@ module.exports = (win, app, getProduct = () => null) => {
         log('8 posted with a refused write:', rec0.slice(0, 140), '| Retry posting sent:', ws.map((w) => `${w.kind} ${w.name ?? ''}`).join(', '));
         await shot('8-retry-posted');
         if (!/Retry posting/.test(rec0) || ws.length !== 1 || ws[0].kind !== 'attachment') throw new Error(`Retry posting did not send exactly the refused write once: ${JSON.stringify({ rec0, ws })}`);
+        // 8b a quit while something is being posted asks first, and "Stay" stays (that a retry counts as being sent: tests/holds.test.js q4)
+        { const pipe = getProduct().pipeline; const was = pipe.sending; pipe.sending = () => ['SHOP-101']; let asked = null; global.testLabAskQuit = (q) => { asked = q; return false; }; app.quit(); for (let i = 0; i < 60 && !asked; i += 1) await wait(50); await wait(200); delete global.testLabAskQuit; pipe.sending = was; log('8b quit while posting asked:', JSON.stringify(asked));
+          if (!/^SHOP-101 is being posted.*Quit Test Lab\?$/.test(asked?.message ?? '') || !/The rest is not sent; it waits for you/.test(asked.detail) || win.isDestroyed()) throw new Error(`quitting while something is being posted does not ask: ${JSON.stringify(asked)}`); }
       } await wait(300);
       const writes = await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json();
       log('10 after approval Jira got:', writes.map((w) => `${w.kind} ${w.key}${w.to ? ` -> ${w.to}` : ''}`).join(', '), '| edited line included:', JSON.stringify(writes[0].body).includes('Checked by a person'), '|', await js(`document.querySelector('#studio #pin').innerText.replace(/\\n/g, ' ')`));
       { const pg = await page(); const fpWant = await js(`(() => { const x = studio.status.tickets.find((t) => t.key === 'SHOP-101').posted.sha; return 'draft ' + x.slice(0, 4) + '·' + x.slice(4, 8); })()`); const fpShown = await js(`document.querySelector('#studio #pin .fp')?.textContent ?? null`); log('4 posted card:', pg.pins, pg.pinKind, pg.pin?.slice(0, 60), '| fingerprint:', fpShown); if (fpShown !== fpWant || pg.pins !== 1 || pg.pinKind !== 'posted' || !/^Posted/.test(pg.pin) || pg.names.overview !== 'Overview') throw new Error(`a posted ticket's Overview does not show the posted record: ${JSON.stringify(pg)}`); }
       await shot('10-posted'); await vocab('a posted ticket', [/posted/i]); await controls(['Run again'], 'on a posted ticket');
-      // 8k after the run, the same message offers to continue the finished run in its own session, behind a yes that
-      // says the new draft still waits for approval (cancelled here, so the steps below keep their state)
-      const follow = await js(`(async () => { document.querySelector('#studio [data-s=pane][data-pane=assistant]').click(); await new Promise((r) => setTimeout(r, 600)); await askTicket('SHOP-101', 'Have it re-test step 3.'); const box = paneOf('SHOP-101'); const btn = [...box.querySelectorAll('[data-tc=send-agent]')].at(-1); const label = btn?.innerText; btn?.click(); await new Promise((r) => setTimeout(r, 200)); const confirm = paneOf('SHOP-101').querySelector('.c-confirm')?.innerText.replace(/\\n/g, ' '); paneOf('SHOP-101').querySelector('[data-tc=no]').click(); studio.pane = 'activity'; renderStudio(); return JSON.stringify({ label, confirm: confirm?.slice(0, 400), state: studio.status.tickets.find((t) => t.key === 'SHOP-101').state }); })()`);
-      log('8k follow-up on a finished run:', follow);
-      if (!/"label":"continue the run with this →"/.test(follow) || !/Nothing reaches Jira until you approve that draft/.test(follow) || !/"state":"posted"/.test(follow)) throw new Error(`a finished run is not offered a follow-up behind approval: ${follow}`);
-      // 8q the ticket assistant proposes a bug (its propose_bug tool, as its session gets it): it waits in the ticket's
-      // approval queue in Projects, marked as the assistant's and editable, and nothing reaches Jira; "don't post" puts
+      // 8k a finished run can still be talked to (successor of the assistant's "continue the run with this"): its
+      // session is brought back from the Sessions page with one button that says what it does; the ticket keeps its
+      // state and nothing reaches Jira; Stop asks first and ends it
+      {
+        const jw0 = (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).length;
+        await js(`document.querySelector('#top .navtab[data-act=sessions]').click()`); await until(`studio.view === 'sessions' && document.querySelectorAll('#studio .ss-row[data-s=session-open]').length === 1`);
+        const row = await js(`document.querySelector('#studio .ss-row[data-s=session-open]').innerText.replace(/\\s+/g, ' ')`);
+        await click('#studio .ss-row[data-s=session-open]'); await until(`!!document.querySelector('#studio [data-s=session-continue]')`);
+        await click('#studio [data-s=session-continue]');
+        await until(`document.querySelector('#studio [data-ss-state]')?.dataset.ssState === 'open' && sterm.attached && !document.querySelector('#session-console').hidden`, 15000);
+        let screen = ''; for (let i = 0; i < 60 && !/ask about this ticket/.test(screen); i++) { await wait(150); screen = await termText(); }
+        const talk = JSON.parse(await js(`JSON.stringify({ meta: document.querySelector('#studio .ss-meta').innerText.replace(/\\s+/g, ' '), buttons: [...document.querySelectorAll('#studio .ss-bar button')].map((b) => b.textContent.trim()), ticket: studio.status.tickets.find((t) => t.key === 'SHOP-101').state, active: studio.status.active })`));
+        await shot('8k-session-reopened');
+        await click('#studio [data-s=session-stop]'); await until(`!!document.querySelector('#overlay .dialog')`);
+        const dlg = await js(`document.querySelector('#overlay .dialog').innerText.replace(/\\s+/g, ' ')`);
+        await js(`[...document.querySelectorAll('#overlay .dialog button')].find((b) => b.textContent.trim() === 'Stop').click()`);
+        await until(`document.querySelector('#studio [data-ss-state]')?.dataset.ssState === 'finished' && document.querySelector('#session-console').hidden`, 15000);
+        const jw1 = (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).length;
+        log('8k a finished session reopened to talk:', JSON.stringify({ row, talk, screen: screen.replace(/\s+/g, ' ').trim().slice(0, 160), dlg, jira: [jw0, jw1] }));
+        if (!/finished.*verdict: /.test(row) || !/open to talk to/.test(talk.meta) || talk.buttons.join('|') !== '← sessions|Stop|Open ticket' || talk.ticket !== 'posted' || talk.active || !/ask about this ticket/.test(screen)) throw new Error(`a finished session is not reopened to talk, or the ticket changed: ${JSON.stringify({ row, talk, screen })}`);
+        if (!/Stop the session of SHOP-101\?/.test(dlg) || !/the ticket's draft stays as it is/.test(dlg) || !/Keep it running/.test(dlg) || jw1 !== jw0) throw new Error(`Stop does not ask first in plain words, or Jira was written: ${dlg} ${jw0} ${jw1}`);
+        await js(`(async () => { studio.view = 'tickets'; studio.sel = 'SHOP-101'; studio.pane = 'activity'; await loadStatus(); renderStudio(); renderSwitcher(); })()`); await wait(300);
+        const link = await js(`document.querySelector('#studio .s-say')?.innerText.replace(/\\s+/g, ' ').trim()`);
+        if (link !== 'To ask it about this run: open its session ›') throw new Error(`a finished run's Activity does not offer its session: ${link}`);
+      }
+      // 8q the coordinator proposes a bug (a proposal file Test Lab takes): it waits in the ticket's
+      // approval queue in Projects, marked as the coordinator's and editable, and nothing reaches Jira; "don't post" puts
       // the posted ticket back as it was
       {
-        const { bugTool } = require(path.join(__dirname, '..', '..', 'src', 'product', 'ticket-agent.js'));
         const product = getProduct(); const pidW = product.projects.all().projects[0].id;
         const postedView = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = verdictHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ posted: /posted/.test(h), waits: /nothing is posted yet/.test(h) }); })()`);
         if (postedView !== JSON.stringify({ posted: true, waits: false })) throw new Error(`a posted ticket still reads as waiting for approval: ${postedView}`);
         const writes0 = (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).length;
         const tool = bugTool({ pipeline: product.pipeline, pid: pidW, key: 'SHOP-101' });
         const r = await tool.handler({ summary: 'Basket total drops the delivery fee after a coupon', steps: ['Add an item', 'Apply SAVE10', 'Open checkout'], expected: 'The delivery fee stays in the total.', actual: 'The total drops the delivery fee.', environment: 'staging, signed in as ADMIN_USERNAME', build: 'main 412', severity: 'medium', origin: 'pre-existing', evidence: [`${T}/prod1/repo/.achilles/runs/qa-fixture1/evidence/checkout.webm`, '/etc/hosts'] });
-        log('8q propose_bug answers:', r.text.slice(0, 220));
+        log('8q the proposal is answered:', r.text.slice(0, 220));
         if (r.isError || !/approval queue/.test(r.text) || !/Projects → /.test(r.text)) throw new Error(`the tool did not queue the bug: ${r.text}`);
         await js(`(async () => { studio.sel = 'SHOP-101'; studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`);
         await until(`!!document.querySelector('#studio .s-draft[data-by=assistant]')`);
         const q = await js(`JSON.stringify((() => { const d = document.querySelector('#studio .s-draft[data-by=assistant]'); return { head: d.querySelector('b').textContent, chip: d.querySelector('.s-defect .chip')?.textContent, summary: d.querySelector('[data-defect-summary="0"]').value, filed: d.querySelector('.s-defect .faint').textContent, evidence: /checkout\.webm/.test(d.innerText), notAttached: /hosts/.test(d.innerText), approve: d.querySelector('[data-s=approve]').textContent, body: /Origin: pre-existing/.test(d.querySelector('[data-defect-body="0"]').value) }; })())`);
-        log('8q the approval queue shows:', q); await shot('8q-assistant-bug'); await vocab('a bug proposed by the assistant', [/\bbug under SHOP-101/]);
-        if (q !== JSON.stringify({ head: 'Proposed by the ticket assistant.', chip: 'proposed by the assistant', summary: 'Basket total drops the delivery fee after a coupon', filed: 'bug under SHOP-101 · pre-existing', evidence: true, notAttached: true, approve: 'File 1 bug', body: true })) throw new Error(`the proposed bug does not show as a draft to review: ${q}`);
+        log('8q the approval queue shows:', q); await shot('8q-assistant-bug'); await vocab('a bug proposed by the coordinator', [/\bbug under SHOP-101/]);
+        if (q !== JSON.stringify({ head: 'Proposed by the coordinator.', chip: 'proposed by the coordinator', summary: 'Basket total drops the delivery fee after a coupon', filed: 'bug under SHOP-101 · pre-existing', evidence: true, notAttached: true, approve: 'File 1 bug', body: true })) throw new Error(`the proposed bug does not show as a draft to review: ${q}`);
         // editable, and the edit survives a redraw
         await fill('[data-defect-summary="0"]', 'Delivery fee dropped from the total after a coupon'); await js(`renderStudio()`);
         const kept = await js(`document.querySelector('[data-defect-summary="0"]').value`);
         if (kept !== 'Delivery fee dropped from the total after a coupon') throw new Error(`an edit to the proposed bug is lost on redraw: ${kept}`);
-        const page = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = verdictHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ proposed: /BUGS PROPOSED BY THE ASSISTANT/.test(h), waits: /nothing is posted yet/.test(h), open: /review, edit and post/.test(h) }); })()`);
+        const page = await js(`(async () => { const was = state.ticket; state.ticket = 'SHOP-101'; await refreshRunCtl('SHOP-101'); const h = verdictHtml(); state.ticket = was; state.runCtl = null; return JSON.stringify({ proposed: /BUGS PROPOSED BY THE COORDINATOR/.test(h), waits: /nothing is posted yet/.test(h), open: /review, edit and post/.test(h) }); })()`);
         log('8q the ticket page:', page);
         if (page !== JSON.stringify({ proposed: true, waits: true, open: true })) throw new Error(`the ticket page does not point at the proposed bug: ${page}`);
         const writes1 = (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).length;
@@ -482,31 +501,9 @@ module.exports = (win, app, getProduct = () => null) => {
         await click('#studio [data-s=reject]'); await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted' && !document.querySelector('#studio .s-draft[data-by=assistant]')`);
         log('8q nothing reached Jira (writes', writes0, '->', writes1, '); "don\'t post" put SHOP-101 back to posted');
       }
-      // 8s the assistant's chat: one propose_bug call is one step line that names the tool once, and a small wheel
-      // scroll up in the chat survives a repaint while it is still answering
+      // 8t a long approval draft (four proposed bugs with evidence) and the posted block below it: the Projects pane
+      // scrolls up and down under the wheel
       {
-        await js(`(async () => { studio.pane = 'assistant'; renderStudio(); await new Promise((r) => setTimeout(r, 400)); const c = chatOf('SHOP-101'); c.busy = true; for (let i = 0; i < 60; i++) c.msgs.push({ role: 'note', text: 'earlier line ' + i }); c.msgs.push({ role: 'bot', key: 'SHOP-101', text: '', streaming: true }); paintAssistant('SHOP-101'); })()`);
-        win.webContents.send('ticket-chat-event', { key: 'SHOP-101', kind: 'tool', agent: null, tool: 'mcp__testlab__propose_bug', text: 'Remove icons have no accessible name', id: 'tu1' });
-        await wait(300);
-        const steps = await js(`JSON.stringify([...paneOf('SHOP-101').querySelectorAll('.msg.bot:last-of-type .t-steps div')].map((d) => d.textContent))`);
-        log('8s one tool call in the chat:', steps);
-        if (steps !== JSON.stringify(['› propose_bug: Remove icons have no accessible name'])) throw new Error(`a propose_bug call does not read as one step: ${steps}`);
-        const at = JSON.parse(await js(`(() => { const l = document.querySelector('#studio .t-log'); l.scrollTop = l.scrollHeight; const r = l.getBoundingClientRect(); return JSON.stringify({ x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), top: l.scrollTop, scrollable: l.scrollHeight > l.clientHeight + 100 }); })()`));
-        for (let i = 0; i < 3; i++) { win.webContents.sendInputEvent({ type: 'mouseWheel', x: at.x, y: at.y, deltaX: 0, deltaY: 10, canScroll: true }); await wait(80); }
-        await wait(300); const moved = await js(`document.querySelector('#studio .t-log').scrollTop`);
-        win.webContents.send('ticket-chat-event', { key: 'SHOP-101', kind: 'say', agent: null, text: 'Still answering.' }); await wait(200);
-        await js(`paintAssistant('SHOP-101')`); await wait(150);
-        const kept = await js(`document.querySelector('#studio .t-log').scrollTop`);
-        await js(`(() => { const c = chatOf('SHOP-101'); c.busy = false; c.msgs = []; studio.pane = 'overview'; renderStudio(); })()`);
-        const res = { scrollable: at.scrollable, wheelMoved: moved < at.top, kept: Math.abs(kept - moved) < 2 };
-        log('8s wheel in the assistant chat, then a new line and a repaint:', JSON.stringify(res), `(top ${at.top} -> ${moved} -> ${kept})`);
-        if (JSON.stringify(res) !== JSON.stringify({ scrollable: true, wheelMoved: true, kept: true })) throw new Error(`a small scroll in the assistant chat is undone: ${JSON.stringify(res)}`);
-      }
-      // 8t a long approval draft (four proposed bugs with evidence), the posted block and the assistant's chat below
-      // it: the Projects pane scrolls up and down under the wheel, also after the chat's box took focus (which scrolls
-      // the pane down to it), and the chat scrolls on its own
-      {
-        const { bugTool } = require(path.join(__dirname, '..', '..', 'src', 'product', 'ticket-agent.js'));
         const product = getProduct(); const pidW = product.projects.all().projects[0].id;
         const evd = path.join(T, 'prod1', 'repo', '.achilles', 'runs', 'qa-fixture1', 'evidence');
         const files = ['repro-a.txt', 'repro-b.json', 'shot-c.png'].map((n) => { fs.writeFileSync(path.join(evd, n), 'x'); return path.join(evd, n); });
@@ -521,69 +518,36 @@ module.exports = (win, app, getProduct = () => null) => {
         await wheel(pane.x, pane.y, -40); const down = await geo('#studio .s-pane');
         await shot('8t-long-draft');
         await wheel(pane.x, pane.y, 40); const up = await geo('#studio .s-pane');
-        // the chat is on Assistant: it scrolls on its own, and its box taking focus keeps the tab row in view
-        await js(`(async () => { studio.pane = 'assistant'; renderStudio(); await new Promise((r) => setTimeout(r, 500)); const c = chatOf('SHOP-101'); for (let i = 0; i < 40; i++) c.msgs.push({ role: 'note', text: 'chat line ' + i }); paintAssistant('SHOP-101'); })()`);
-        await wait(300);
-        await js(`document.querySelector('#studio #ticket-in').focus()`); await wait(200);
-        const tabsInView = await js(`(() => { const p = document.querySelector('#studio .s-pane').getBoundingClientRect(); const t = document.querySelector('#studio .tabrow').getBoundingClientRect(); return t.top >= p.top - 1 && t.bottom <= p.bottom; })()`);
-        // the wheel goes where the chat is on screen: on a display shorter than the window's 940 px the chat's middle
-        // would lie below the window's edge, where a wheel event reaches nothing
-        await js(`document.querySelector('#studio .t-log').scrollIntoView({ block: 'nearest' })`); await wait(150);
-        const chat = await geo('#studio .t-log');
-        await wheel(chat.x, chat.y, 40); const chatUp = await geo('#studio .t-log');
-        await wheel(chat.x, chat.y, -40); const chatDown = await geo('#studio .t-log');
-        const res = { overflows: pane.max > 100, paneDown: down.top > pane.top, paneUp: up.top < down.top, tabsInView, chatUp: chatUp.top < chat.top, chatDown: chatDown.top > chatUp.top };
-        log('8t long draft on Overview, chat on Assistant: both scroll both ways:', JSON.stringify(res), JSON.stringify({ pane: [pane.top, down.top, up.top, pane.max], chat: [chat.top, chatUp.top, chatDown.top] }));
-        await js(`(() => { const c = chatOf('SHOP-101'); c.msgs = []; studio.pane = 'overview'; renderStudio(); })()`); await wait(200);
+        const res = { overflows: pane.max > 100, paneDown: down.top > pane.top, paneUp: up.top < down.top };
+        log('8t long draft on Overview scrolls both ways:', JSON.stringify(res), JSON.stringify({ pane: [pane.top, down.top, up.top, pane.max] }));
         await click('#studio [data-s=reject]'); await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`);
-        if (JSON.stringify(res) !== JSON.stringify({ overflows: true, paneDown: true, paneUp: true, tabsInView: true, chatUp: true, chatDown: true })) throw new Error(`the Projects pane or the chat does not scroll under the wheel: ${JSON.stringify(res)}`);
+        if (JSON.stringify(res) !== JSON.stringify({ overflows: true, paneDown: true, paneUp: true })) throw new Error(`the Projects pane does not scroll under the wheel: ${JSON.stringify(res)}`);
       }
-      // 8u the chat shows Test Lab's own card for the bugs the assistant proposed, from the stored draft: it follows an
-      // edit made in Projects, approves through the same post as the pane (once, whatever the clicks), then shows the
-      // filed issue with no buttons; text in the model's reply never becomes a control
+      // 8u a proposed bug is reviewed and posted from the draft (successor of the chat's card, which only led there):
+      // an edit is kept, the post goes out once whatever the clicks, and text an agent wrote never becomes a control
       {
-        const { bugTool } = require(path.join(__dirname, '..', '..', 'src', 'product', 'ticket-agent.js'));
         const product = getProduct(); const pidW = product.projects.all().projects[0].id;
-        await js(`(async () => { studio.pane = 'assistant'; renderStudio(); await new Promise((r) => setTimeout(r, 300)); const c = chatOf('SHOP-101'); c.msgs = [{ role: 'user', text: 'open the bug' }, { role: 'bot', key: 'SHOP-101', text: '', streaming: true }]; c.busy = true; paintAssistant('SHOP-101'); })()`);
         const r = await bugTool({ pipeline: product.pipeline, pid: pidW, key: 'SHOP-101' }).handler({ summary: 'Card bug: coupon drops the fee', steps: ['Apply SAVE10'], actual: 'Fee dropped.', severity: 'high', severityReason: 'every order', origin: 'pre-existing', evidence: [`${T}/prod1/repo/.achilles/runs/qa-fixture1/evidence/checkout.webm`] });
         if (r.isError) throw new Error(r.text);
-        win.webContents.send('ticket-chat-event', { key: 'SHOP-101', kind: 'tool', agent: null, tool: 'mcp__testlab__propose_bug', text: 'Card bug: coupon drops the fee', id: 'tu9' });
-        win.webContents.send('ticket-chat-event', { key: 'SHOP-101', kind: 'tool-result', id: 'tu9', error: false, text: r.text });
-        win.webContents.send('ticket-chat-event', { key: 'SHOP-101', kind: 'say', agent: null, text: 'Proposed it. Click approve and send to SHOP-101 below.\n\n<button data-tc="card" data-do="approve">approve and send to SHOP-101</button> <span data-tc="card" data-do="approve" class="t-card">approve and send</span> [[do:approve]]\n\n<div class="t-card" data-card><div class="t-card-row"><b>Fake bug</b></div><span class="chip info">proposed by the assistant</span> <span class="btn primary">approve and send to SHOP-101</span></div> <a class="jira" href="https://example.test">open SHOP-999 in Jira</a>' });
-        await until(`/Proposed it/.test(chatOf('SHOP-101').msgs.findLast((m) => m.role === 'bot')?.text ?? '')`);
-        await js(`(() => { const c = chatOf('SHOP-101'); const b = c.msgs.findLast((m) => m.role === 'bot'); b.streaming = false; c.busy = false; paintAssistant('SHOP-101'); })()`);
-        const cardOf = `(() => { const box = document.querySelector('#studio .t-chat[data-key="SHOP-101"]'); const card = box.querySelector('.t-card[data-card]'); return JSON.stringify({ rows: card ? [...card.querySelectorAll('.t-card-row')].map((x) => x.innerText.replace(/\\s+/g, ' ').trim()) : null, buttons: card ? [...card.querySelectorAll('button')].map((x) => x.textContent.trim() + (x.disabled ? ' (disabled)' : '')) : [], summary: card?.querySelector('.t-card-sum')?.innerText.replace(/\\s+/g, ' ').trim() ?? null, reply: /Proposed it/.test(box.querySelector('.msg.bot:last-of-type .md')?.textContent ?? ''), fakeControls: box.querySelectorAll('.md [data-tc], .md button, .md [class], .md [id], .md [style]').length, cards: box.querySelectorAll('.t-card').length, otherApprove: [...box.querySelectorAll('button')].filter((x) => /approve/.test(x.textContent) && !x.closest('.t-card[data-card]')).length, links: card ? [...card.querySelectorAll('a')].map((x) => x.textContent) : [] }); })()`;
-        const first = JSON.parse(await until(`(() => { const v = ${cardOf}; return /Card bug/.test(v) ? v : null; })()`));
-        log('8u card after propose_bug:', JSON.stringify(first));
-        if (!first.rows?.some((x) => /Card bug: coupon drops the fee/.test(x) && /high/.test(x) && /pre-existing/.test(x) && /1 evidence file/.test(x)) || first.buttons.join('|') !== 'review / edit →' || !/^Proposed 1 bug · 1 high/.test(first.summary ?? '') || !first.reply || first.fakeControls !== 0 || first.cards !== 1 || first.otherApprove !== 0) throw new Error(`the chat card is not Test Lab's own summary with review / edit only: ${JSON.stringify(first)}`);
-        // an edit in Projects shows in the card
+        const fake = await js(`(() => { const d = document.createElement('div'); d.innerHTML = MD('Proposed it.\\n\\n<button data-s="approve">approve and send</button> <span data-s="approve" class="btn primary">approve</span> <a class="jira" data-href="https://example.test">open</a>'); return JSON.stringify({ buttons: d.querySelectorAll('button').length, acts: d.querySelectorAll('[data-s], [data-act], [data-href], [class]').length }); })()`);
+        if (fake !== JSON.stringify({ buttons: 0, acts: 0 })) throw new Error(`text an agent wrote can become a control: ${fake}`);
         const t1 = product.pipeline.status(pidW).tickets.find((x) => x.key === 'SHOP-101'); const i = t1.draft.defects.findIndex((x) => /Card bug/.test(x.summary));
         if (!product.pipeline.editDefect(pidW, 'SHOP-101', i, { summary: 'Card bug, edited in Projects', body: t1.draft.defects[i].body }).ok) throw new Error('edit refused');
-        const edited = JSON.parse(await until(`(() => { const v = ${cardOf}; return /edited in Projects/.test(v) ? v : null; })()`));
-        log('8u after an edit in Projects:', edited.rows.join(' / '));
-        // review / edit opens the draft in Projects
-        await click('#studio .t-card[data-card] [data-do=review]'); await wait(500);
-        const inView = await js(`(() => { const d = document.querySelector('#studio .s-draft'); const p = document.querySelector('#studio .s-pane'); if (!d || !p) return false; const a = d.getBoundingClientRect(), b = p.getBoundingClientRect(); return a.top < b.bottom && a.bottom > b.top && studio.sel === 'SHOP-101'; })()`);
-        if (!inView) throw new Error('review / edit does not bring the draft into view');
+        await js(`(async () => { studio.view = 'tickets'; studio.sel = 'SHOP-101'; studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`); await until(`document.querySelector('#studio [data-defect-summary="0"]')?.value === 'Card bug, edited in Projects'`);
         // the post goes from the draft: the counted button, a confirm that lists the writes; pressed twice, it posts once
         const w0 = (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).length;
         await js(`(() => { const b = document.querySelector('#studio [data-s=approve]'); b.click(); b.click(); })()`); await until(`!!document.querySelector('#overlay [data-dlg=post]')`);
         await js(`(() => { const b = document.querySelector('#overlay [data-dlg=post]'); b.click(); b.click(); })()`);
         await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`);
-        await js(`(() => { studio.pane = 'assistant'; renderStudio(); paintAssistant('SHOP-101'); })()`);
-        const after = JSON.parse(await until(`(() => { const v = ${cardOf}; return /SHOP-5\\d\\d/.test(v) ? v : null; })()`));
         const ws = (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).slice(w0);
-        log('8u posted from the draft after review / edit; Jira got:', ws.map((w) => `${w.kind} ${w.key}${w.parent ? ` under ${w.parent}` : ''}${w.summary ? ` "${w.summary}"` : ''}`).join(', '), '| card now:', JSON.stringify(after));
-        if (ws.filter((w) => w.kind === 'issue').length !== 1 || ws[0].summary !== 'Card bug, edited in Projects' || ws[0].parent !== 'SHOP-101' || ws.some((w) => w.kind === 'comment' || w.kind === 'move')) throw new Error(`the card did not post exactly the reviewed bug once: ${JSON.stringify(ws)}`);
-        if (after.buttons.length !== 0 || !after.links.some((x) => /SHOP-5\d\d/.test(x))) throw new Error(`a handled card still offers buttons or lacks the filed issue: ${JSON.stringify(after)}`);
-        await shot('8u-chat-card');
-        await js(`(() => { const c = chatOf('SHOP-101'); c.msgs = []; studio.pane = 'overview'; renderStudio(); })()`);
+        log('8u posted from the draft after review / edit; Jira got:', ws.map((w) => `${w.kind} ${w.key}${w.parent ? ` under ${w.parent}` : ''}${w.summary ? ` "${w.summary}"` : ''}`).join(', '));
+        if (ws.filter((w) => w.kind === 'issue').length !== 1 || ws[0].summary !== 'Card bug, edited in Projects' || ws[0].parent !== 'SHOP-101' || ws.some((w) => w.kind === 'comment' || w.kind === 'move')) throw new Error(`the draft did not post exactly the reviewed bug once: ${JSON.stringify(ws)}`);
+        await shot('8u-proposed-posted');
       }
       // 8v everything is filed together, with the post: no bug can be filed on its own; "don't file" ↔ "restore" send
       // nothing and recount the button; the confirm lists every write; the post files the bugs left, each once, under
       // the ticket, and never the dropped one. The note on evidence left off shows project paths or names with a reason.
       {
-        const { bugTool } = require(path.join(__dirname, '..', '..', 'src', 'product', 'ticket-agent.js'));
         const product = getProduct(); const pidW = product.projects.all().projects[0].id;
         const evd = path.join(T, 'prod1', 'repo', '.achilles', 'runs', 'qa-fixture1', 'evidence'); fs.writeFileSync(path.join(evd, 'trace.xml'), '<x/>');
         const tool = bugTool({ pipeline: product.pipeline, pid: pidW, key: 'SHOP-101' });
@@ -631,31 +595,23 @@ module.exports = (win, app, getProduct = () => null) => {
         await shot('8v-one-post');
         if (issues.map((w) => w.summary).sort().join() !== 'P1 first,P2 second,P4 fourth' || issues.some((w) => w.parent !== 'SHOP-101') || (await jw()).some((w) => w.summary === 'P3 dropped')) throw new Error(`the post did not file exactly the bugs left, once each: ${JSON.stringify(issues)}`);
       }
-      // 8w the chat card has no filing of its own: one post files both of its bugs unless one is dropped; the dropped
-      // one reads "Not filed" in the card and "Not filed · restore" in the draft, and never reaches Jira
+      // 8w one post files the proposed bugs unless one is dropped; the dropped one reads "Not filed · restore" in the
+      // draft and never reaches Jira
       {
-        const { bugTool } = require(path.join(__dirname, '..', '..', 'src', 'product', 'ticket-agent.js'));
         const product = getProduct(); const pidW = product.projects.all().projects[0].id;
-        await js(`(async () => { studio.pane = 'assistant'; renderStudio(); await new Promise((r) => setTimeout(r, 300)); const c = chatOf('SHOP-101'); c.msgs = [{ role: 'user', text: 'open the bugs' }, { role: 'bot', key: 'SHOP-101', text: 'Proposed two.', proposes: true }]; paintAssistant('SHOP-101'); })()`);
         const tool = bugTool({ pipeline: product.pipeline, pid: pidW, key: 'SHOP-101' });
         for (const n of ['C1 from the card', 'C2 dropped']) { const r = await tool.handler({ summary: n, steps: ['Open checkout'], actual: 'Wrong.', severity: n === 'C1 from the card' ? 'low' : 'high', origin: 'pre-existing' }); if (r.isError) throw new Error(r.text); }
-        await until(`(() => { const c = document.querySelector('#studio .t-card[data-card]'); return !!c && /C1 from the card/.test(c.innerText) && /C2 dropped/.test(c.innerText) && /Proposed 2 bugs/.test(c.innerText); })()`);
-        const card0 = await js(`document.querySelector('#studio .t-card[data-card]').innerText.replace(/\\s+/g, ' ')`);
         const t2 = product.pipeline.status(pidW).tickets.find((x) => x.key === 'SHOP-101');
         if (!product.pipeline.dropDefect(pidW, 'SHOP-101', t2.draft.defects.findIndex((x) => x.summary === 'C2 dropped')).ok) throw new Error('drop refused');
-        const card1 = await until(`(() => { const c = document.querySelector('#studio .t-card[data-card]'); return c && /C2 dropped.*Not filed/.test(c.innerText.replace(/\\s+/g, ' ')) ? c.innerText.replace(/\\s+/g, ' ') : null; })()`);
         await js(`(async () => { studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`); await until(`!!document.querySelector('#studio .s-dropped')`);
         const draftRow = await js(`document.querySelector('#studio .s-dropped').innerText.replace(/\\s+/g, ' ').trim()`);
         const w0 = (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).length;
         await click('#studio [data-s=approve]'); await until(`!!document.querySelector('#overlay [data-dlg=post]')`); await click('#overlay [data-dlg=post]');
         await until(`studio.status.tickets.find(t => t.key === 'SHOP-101').state === 'posted'`);
         const ws = (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).slice(w0);
-        await js(`(() => { studio.pane = 'assistant'; renderStudio(); paintAssistant('SHOP-101'); })()`);
-        const card2 = await until(`(() => { const c = document.querySelector('#studio .t-card[data-card]'); return c && /filed · open SHOP-5\\d\\d in Jira C1 from the card/.test(c.innerText.replace(/\\s+/g, ' ')) ? JSON.stringify({ text: c.innerText.replace(/\\s+/g, ' '), buttons: c.querySelectorAll('button').length }) : null; })()`);
-        log('8w card:', card0, '| after a drop:', card1, '| draft row:', draftRow, '| Jira got:', ws.map((w) => `${w.kind} ${w.key}${w.summary ? ` "${w.summary}"` : ''}`).join(', '), '| card after:', card2);
-        await shot('8w-card-after-post');
-        if (!/Proposed 2 bugs · 1 low · 1 high/.test(card0) || !/^C2 dropped Not filed · restore$/.test(draftRow) || ws.filter((w) => w.kind === 'issue').map((w) => w.summary).join() !== 'C1 from the card' || JSON.parse(card2).buttons !== 0) throw new Error(`the card's bugs did not go with the one post, or the dropped one was filed: ${JSON.stringify({ card0, card1, draftRow, ws, card2 })}`);
-        await js(`(() => { const c = chatOf('SHOP-101'); c.msgs = []; studio.pane = 'overview'; renderStudio(); })()`);
+        log('8w draft row:', draftRow, '| Jira got:', ws.map((w) => `${w.kind} ${w.key}${w.summary ? ` "${w.summary}"` : ''}`).join(', '));
+        await shot('8w-after-post');
+        if (!/^C2 dropped Not filed · restore$/.test(draftRow) || ws.filter((w) => w.kind === 'issue').map((w) => w.summary).join() !== 'C1 from the card') throw new Error(`the proposed bugs did not go with the one post, or the dropped one was filed: ${JSON.stringify({ draftRow, ws })}`);
       }
       // 8x the evidence viewer: a click on the empty dark space around the picture closes it, as esc does; a click on
       // the picture itself or on the toolbar does not
@@ -717,8 +673,7 @@ module.exports = (win, app, getProduct = () => null) => {
         if (await js(`!!document.querySelector('.preview:not([hidden])') || !studio.open`)) throw new Error('Esc did not close the preview');
         // attach / remove on a draft: the attachment list and the fingerprint change, nothing reaches Jira
         {
-          const { bugTool } = require(path.join(__dirname, '..', '..', 'src', 'product', 'ticket-agent.js'));
-          const product = getProduct(); const pidE = product.projects.all().projects[0].id;
+            const product = getProduct(); const pidE = product.projects.all().projects[0].id;
           const r = await bugTool({ pipeline: product.pipeline, pid: pidE, key: 'SHOP-101' }).handler({ summary: 'E1 for attaching', steps: ['Open checkout'], actual: 'Wrong.', severity: 'low', origin: 'pre-existing' }); if (r.isError) throw new Error(r.text);
           await js(`(async () => { await loadStatus(); studio.pane = 'evidence'; renderStudio(); })()`);
           const jw = async () => (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).length; const w0 = await jw();
@@ -778,7 +733,7 @@ module.exports = (win, app, getProduct = () => null) => {
         const queued = JSON.parse(await js(`(async () => { await loadStatus(); return JSON.stringify(studio.status.tickets.filter((t) => t.state === 'queued').map((t) => t.key)); })()`));
         if (queued.length < 2) throw new Error(`two queued tickets are needed: ${queued}`);
         const [a, b] = queued;
-        await click(`.s-ticket[data-key="${a}"]`); await until(`studio.sel === '${a}'`); await click('#studio [data-runrow] [aria-label="Run"]');
+        await click(`.s-ticket[data-key="${a}"]`); await until(`studio.sel === '${a}'`); await click('#studio [data-runrow] [data-s=run]');
         await until(`studio.status.active?.key === '${a}' && studio.status.tickets.find((t) => t.key === '${a}').runs.at(-1)?.sessionId`);
         await click('#studio [data-runrow] [aria-label="Pause"]'); await until(`studio.status.tickets.find((t) => t.key === '${a}').state === 'paused' && !studio.status.active`);
         await wait(300);
@@ -787,7 +742,7 @@ module.exports = (win, app, getProduct = () => null) => {
         { const pg = await page(); log('4 paused card:', pg.pinKind, '|', pg.names.overview); if (pg.pins !== 1 || pg.pinKind !== 'paused' || !/Nothing runs on this ticket until you resume/.test(pg.pin) || pg.names.overview !== 'Overview, paused') throw new Error(`a paused ticket's Overview does not say where it is held: ${JSON.stringify(pg)}`); }
         if (!/"group":"PAUSED/.test(paused) || !/paused at a safe point/.test(paused) || !/"count":true/.test(paused)) throw new Error(`a paused ticket is not grouped and counted: ${paused}`);
         await controls(['Resume', 'Stop'], 'on a paused ticket');
-        await click(`.s-ticket[data-key="${b}"]`); await until(`studio.sel === '${b}'`); await click('#studio [data-runrow] [aria-label="Run"]');
+        await click(`.s-ticket[data-key="${b}"]`); await until(`studio.sel === '${b}'`); await click('#studio [data-runrow] [data-s=run]');
         await until(`studio.status.active?.key === '${b}'`);
         const still = await js(`studio.status.tickets.find((t) => t.key === '${a}').state`);
         log('2 another ticket started while', a, 'is', still);
@@ -804,25 +759,31 @@ module.exports = (win, app, getProduct = () => null) => {
         await click(`.s-ticket[data-key="${a}"]`); await until(`studio.sel === '${a}'`); await click('#studio [data-runrow] [aria-label="Stop"]');
         await until(`!!document.querySelector('#overlay [data-dlg=stop]')`); await click('#overlay [data-dlg=stop]');
         await until(`studio.status.tickets.find((t) => t.key === '${a}').state === 'stopped'`); await wait(200);
-        // the header at 1480 and 1100px with a busy status line (needs you, ready, running, paused) and the coordinator pill:
-        // nothing clipped, nothing under the auto-run switch, the switcher names the project once and stays compact
+        // the header from 1480 down to 900px with a busy status line (needs you, ready, running, paused) and the coordinator pill:
+        // nothing clipped, nothing under the auto pick-up switch, the switcher names the project once and stays compact
         { const fit = {};
           await js(`(() => { window.__st = studio.status; window.__hh = chat.health; window.__rh = refreshHealth; refreshHealth = async () => {}; const states = ['needs-you', 'awaiting-approval', 'running', 'paused']; studio.status = { ...studio.status, lastPoll: new Date().toISOString(), tickets: studio.status.tickets.map((t, i) => ({ ...t, state: states[i % 4] })) }; chat.health = { ...(chat.health ?? {}), coordinator: { name: 'QA Loop', job: 'abc12345' }, status: 'ready', own: { status: 'ready', mode: 'ready', label: 'ready' }, problem: null }; renderStatus(); renderPill(); })()`);
           const [w0, h0] = win.getContentSize();
-          for (const w of [1480, 1100]) {
-            for (const pill of [true, false]) {
-              await js(`(() => { chat.health = ${pill} ? { ...chat.health, coordinator: { name: 'QA Loop', job: 'abc12345' } } : { ...chat.health, coordinator: null }; renderPill(); })()`);
+          for (const w of [1480, 1280, 1100, 900]) {
+            for (const pill of ['+pill', '', '+question', '+problem']) { // (+problem: the longest the header gets, a coordinator that needs an OK, in its pill and on the line)
+              await js(`(() => { chat.health = { ...chat.health, coordinator: ${!!pill} ? { name: 'QA Loop', job: 'abc12345' } : null, ...(${pill === '+problem'} ? { status: 'down', label: 'needs your OK', coordinatorLabel: 'needs your OK', own: null, problem: { kind: 'trust', why: 'Claude Code asks before it works in a folder.' } } : { status: 'ready', own: { status: 'ready', mode: 'ready', label: 'ready' }, problem: null, ...(${pill === '+question'} ? { status: 'needs-you', own: { status: 'needs-you', label: 'needs your answer', questions: [{ question: 'Which market?' }] } } : {}) }) }; renderPill(); })()`);
               win.setContentSize(w, 900); await wait(500); await js(`(() => { document.querySelector('#status').dataset.html = ''; renderStatus(); })()`); await wait(100);
-              fit[`${w}${pill ? '+pill' : ''}`] = JSON.parse(await js(`(() => { const st = document.querySelector('#status'); const r = (e) => e.getBoundingClientRect(); const sw = document.querySelector('#switcher select'); const ar = document.querySelector('#autorun');
+              fit[`${w}${pill}`] = JSON.parse(await js(`(() => { const st = document.querySelector('#status'); const r = (e) => e.getBoundingClientRect(); const sw = document.querySelector('#switcher select'); const ar = document.querySelector('#autorun');
                 const clipped = [...st.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().width && (r(e).right > r(st).right + 0.5)).map((e) => e.textContent.trim().slice(0, 20));
-                return JSON.stringify({ text: st.innerText.replace(/\\s+/g, ' '), over: st.scrollWidth > st.clientWidth + 1, clipped, under: (() => { const a = r(st), b = r(ar); return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; })(), rows: document.querySelector('#top').classList.contains('two-row'), seen: (() => { const a = r(st); const e = document.elementFromPoint(a.left + 12, (a.top + a.bottom) / 2); return !!e && st.contains(e); })(), sw: sw ? Math.round(r(sw).width) : 0, label: sw?.selectedOptions[0]?.textContent ?? '' }); })()`));
-              await shot(`4c-header-${w}${pill ? '-pill' : ''}`);
+                return JSON.stringify({ text: st.innerText.replace(/\\s+/g, ' '), over: st.scrollWidth > st.clientWidth + 1, clipped, under: (() => { const a = r(st), b = r(ar); return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; })(), h: document.querySelector('#top').offsetHeight, gear: Math.round(r(document.querySelector('#gear')).right), tip: st.title, needSeen: (() => { const n = [...st.querySelectorAll('.need')]; return n.length > 0 && n.every((x) => r(x).right <= r(st).right + 0.5); })(), pillCut: (() => { const p = document.querySelector('#health'); return !p.hidden && [p, ...p.children].some((x) => x.scrollWidth > x.clientWidth + 1); })(), seen: (() => { const a = r(st); const e = document.elementFromPoint(a.left + 12, (a.top + a.bottom) / 2); return !!e && st.contains(e); })(), sw: sw ? Math.round(r(sw).width) : 0, label: sw?.selectedOptions[0]?.textContent ?? '' }); })()`));
+              await shot(`4c-header-${w}${pill.replace('+', '-')}`);
             }
           }
+          // the pill's words change (running → 1 question) with the window as it is: the line beside it fits again by itself
+          win.setContentSize(1280, 900); await wait(400); const refit = {};
+          for (const s of ['ready', 'needs-you']) { await js(`(() => { chat.health = { ...chat.health, status: '${s}', problem: null, own: { status: '${s}', label: 'x', mode: 'ready', questions: ${s === 'needs-you'} ? [{ question: 'Which market?' }] : null } }; renderPill(); })()`); await wait(100);
+            refit[s] = await js(`(() => { const st = document.querySelector('#status'); return { pill: document.querySelector('#health').textContent, over: st.scrollWidth > st.clientWidth + 1 }; })()`); }
+          log('4c after the pill changed its words:', JSON.stringify(refit)); if (refit['needs-you'].over || !/1 question/.test(refit['needs-you'].pill)) throw new Error(`the status line is cut after the pill's words changed: ${JSON.stringify(refit)}`);
           win.setContentSize(w0, h0); await wait(300);
           await js(`(() => { refreshHealth = window.__rh; studio.status = window.__st; chat.health = window.__hh; renderStatus(); renderPill(); })()`);
           log('4c header fit:', JSON.stringify(fit));
-          const bad = Object.entries(fit).filter(([, f]) => !f.seen || f.over || f.clipped.length || f.under || f.sw > 200 || /·/.test(f.label) || !/Auto-run/.test(f.text) || !/need/.test(f.text));
+          // the header keeps its height at every width (a second row moved the page under the pointer); below 1100 the line may end in "…", with what needs you still on it
+          const bad = Object.entries(fit).filter(([w, f]) => f.h !== 44 || !f.needSeen || (/ready|running|paused/.test(f.text) ? false : !/ready to post.*running.*paused/.test(f.tip)) || !f.seen || f.over || f.clipped.length || f.under || f.sw > 200 || /·/.test(f.label) || (w === '1480' && !/Auto pick-up/.test(f.text)) || (parseInt(w, 10) >= 1280 && !/problem|question/.test(w) && !/paused/.test(f.text)) || (/problem/.test(w) && !(parseInt(w, 10) >= 1280 ? /Coordinator needs your OK/ : parseInt(w, 10) >= 1100 ? /Coordinator/ : /needs you/).test(f.text)) || (f.pillCut && !/question/.test(w)) || !/need/.test(f.text) || f.gear > parseInt(w, 10));
           if (bad.length) throw new Error(`the header does not fit: ${JSON.stringify(bad)}`); }
         // a11y: real Tab presses from the top of the page: every stop is on screen (nothing hidden behind Projects), the
         // header is reached first and left to right, and each stop shows a ring (the search box too)
@@ -839,19 +800,19 @@ module.exports = (win, app, getProduct = () => null) => {
           // 2 (live: the search box showed only its 1px border) "/" focuses it with the 2px accent ring, not clipped
           await js(`document.activeElement?.blur()`);
           for (const type of ['keyDown', 'char', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: '/' }); await wait(150);
-          const ring = JSON.parse(await js(`JSON.stringify((() => { const i = document.querySelector('#s-find'); const q = i; const cs = getComputedStyle(i); const acc = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+          const ring = JSON.parse(await js(`JSON.stringify((() => { const i = document.querySelector('#s-find'); const q = i.closest('.qbox'); const cs = getComputedStyle(q); const own = getComputedStyle(i).outlineStyle; const acc = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
             const tmp = document.createElement('i'); tmp.style.color = acc; document.body.append(tmp); const accRgb = getComputedStyle(tmp).color; tmp.remove();
             const w = parseFloat(cs.outlineWidth); const off = parseFloat(cs.outlineOffset) || 0; const r = q.getBoundingClientRect(); const out = Math.max(0, w + off);
             const ring = { l: r.left - out, r: r.right + out, t: r.top - out, b: r.bottom + out };
             const clips = []; for (let a = q.parentElement; a && a !== document.body; a = a.parentElement) { const s = getComputedStyle(a); if (s.overflow !== 'visible' || s.overflowX !== 'visible') { const ar = a.getBoundingClientRect(); if (ring.l < ar.left || ring.r > ar.right || ring.t < ar.top || ring.b > ar.bottom) clips.push(a.className || a.id || a.tagName); } }
-            return { focused: document.activeElement === i, style: cs.outlineStyle, width: w, color: cs.outlineColor === accRgb, clips }; })())`));
+            return { focused: document.activeElement === i, style: cs.outlineStyle, width: w, color: cs.outlineColor === accRgb, own, clips }; })())`));
           log('2 "/" → search ring:', JSON.stringify(ring));
-          if (!ring.focused || ring.style !== 'solid' || ring.width < 2 || !ring.color || ring.clips.length) throw new Error(`the search box has no full 2px accent ring: ${JSON.stringify(ring)}`);
+          if (!ring.focused || ring.style !== 'solid' || ring.width < 2 || !ring.color || ring.own !== 'none' || ring.clips.length) throw new Error(`the search box has no full 2px accent ring: ${JSON.stringify(ring)}`);
           { const at = JSON.parse(await js(`(() => { document.activeElement?.blur(); const r = document.querySelector('#s-find').getBoundingClientRect(); return JSON.stringify({ x: Math.round(r.left + 20), y: Math.round(r.top + r.height / 2) }); })()`));
             win.webContents.sendInputEvent({ type: 'mouseDown', x: at.x, y: at.y, button: 'left', clickCount: 1 }); win.webContents.sendInputEvent({ type: 'mouseUp', x: at.x, y: at.y, button: 'left', clickCount: 1 }); await wait(150);
-            const m = JSON.parse(await js(`(() => { const i = document.querySelector('#s-find'); const cs = getComputedStyle(i); return JSON.stringify({ focused: document.activeElement === i, style: cs.outlineStyle, width: parseFloat(cs.outlineWidth) }); })()`));
+            const m = JSON.parse(await js(`(() => { const i = document.querySelector('#s-find'); const cs = getComputedStyle(i.closest('.qbox')); return JSON.stringify({ focused: document.activeElement === i, style: cs.outlineStyle, width: parseFloat(cs.outlineWidth), own: getComputedStyle(i).outlineStyle }); })()`));
             log('2 a click → search ring:', JSON.stringify(m));
-            if (!m.focused || m.style !== 'solid' || m.width < 2) throw new Error(`a click into the search box shows no 2px ring: ${JSON.stringify(m)}`); }
+            if (!m.focused || m.style !== 'solid' || m.width < 2 || m.own !== 'none') throw new Error(`a click into the search box shows no 2px ring: ${JSON.stringify(m)}`); }
           await js(`document.activeElement?.blur()`);
           await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false });
           log('4d Tab order:', stops.map((x) => `${x.id}${x.seen ? '' : '(hidden!)'}${x.ring ? '' : '(no ring)'}`).join(' → '));
@@ -873,12 +834,12 @@ module.exports = (win, app, getProduct = () => null) => {
           log('4b a stopped ticket, one vocabulary: group', groupOf, '| head:', voc.head.slice(0, 60));
           if (!/^DIDN'T FINISH/i.test(groupOf ?? '') || voc.group.some((g) => /^STOPPED/i.test(g)) || /\bstopped\b/i.test(voc.head.split('·')[0])) throw new Error(`a stopped ticket is not under "Didn't finish" everywhere: ${JSON.stringify({ groupOf, ...voc })}`); }
         { const pg = await page(); log('4 stopped card:', pg.pinKind, '|', pg.pin?.slice(0, 80), '|', pg.names.overview); if (pg.pins !== 1 || pg.pinKind !== 'recovery' || !/^Didn't finish/.test(pg.pin) || pg.names.overview !== "Overview, didn't finish") throw new Error(`a stopped ticket's Overview does not show the recovery card: ${JSON.stringify(pg)}`); }
-        // 8 the recovery card: ▶ Continue where it stopped (primary) and ↻ Start over, on the card only (the Will-test row
+        // 8 the recovery card: Continue (primary) and Start over, on the card only (the Will-test row
         // has none); it names the step it reached; Start over asks first and "Keep it" starts nothing
         {
-          await controls(['Continue where it stopped', 'Start over'], 'on the recovery card', '#studio #pin .runctl');
-          const rec = JSON.parse(await js(`JSON.stringify({ row: document.querySelectorAll('#studio [data-runrow] .runctl button').length, primary: document.querySelector('#studio #pin .runctl [aria-label="Continue where it stopped"]')?.classList.contains('primary'), step: document.querySelector('#studio #pin .laststep')?.innerText ?? null })`));
-          await click('#studio #pin [aria-label="Start over"]'); await until(`!!document.querySelector('#overlay [data-dlg]')`);
+          await controls(['Continue', 'Start over'], 'on the recovery card', '#studio #pin .runctl');
+          const rec = JSON.parse(await js(`JSON.stringify({ row: document.querySelectorAll('#studio [data-runrow] .runctl button').length, primary: document.querySelector('#studio #pin .runctl [data-s=resume]')?.classList.contains('primary'), step: document.querySelector('#studio #pin .laststep')?.innerText ?? null })`));
+          await click('#studio #pin [data-s=start-over]'); await until(`!!document.querySelector('#overlay [data-dlg]')`);
           const dlg = await js(`JSON.stringify({ text: document.querySelector('#overlay .dialog h3')?.textContent, buttons: [...document.querySelectorAll('#overlay button')].map((x) => x.textContent.trim()) })`);
           await click('#overlay [data-dlg=keep]'); await wait(300);
           const still = await js(`studio.status.tickets.find((t) => t.key === '${a}').state === 'stopped' && !studio.status.active`);
@@ -889,9 +850,63 @@ module.exports = (win, app, getProduct = () => null) => {
         await js(`(async () => { for (const k of ${JSON.stringify([a, b])}) await window.lab.studio.requeue(studio.pid, k); await loadStatus(); renderStudio(); })()`);
         log('2 stopped the running one and the paused one; both queued again for the loop');
       }
-      await click('[data-s=toggle]'); await until(`studio.status.on && !!studio.status.active`);
+      // 13a auto pick-up, switched on for the first time in a project: Test Lab says what it will do and what it uses,
+      // and asks how results are posted, preselected from the project's permissions. "Not now" switches nothing on
+      // and saves nothing, whatever was picked; the setting changes only with "Switch on"; the second time nothing is asked
+      {
+        const posting = () => js(`window.lab.studio.state().then((d) => d.projects.find((x) => x.id === studio.pid)).then((p) => Object.entries(p.workflow.permissions).filter(([, v]) => v === true).map(([a]) => a).join('+') || 'none')`);
+        const dialog = () => js(`JSON.stringify((() => { const d = document.querySelector('#overlay .dialog'); return d ? { h: d.querySelector('h3').textContent, text: d.innerText.replace(/\\s+/g, ' '), radios: [...d.querySelectorAll('input[name=ap-post]')].map((i) => [i.value, i.closest('label').innerText.trim(), i.checked]), switches: [...d.querySelectorAll('[data-ap]')].map((b) => b.dataset.ap + ':' + b.getAttribute('aria-pressed')).join(' '), says: d.querySelector('#ap-says').innerText, buttons: [...d.querySelectorAll('[data-dlg]')].map((b) => b.textContent) } : null; })())`).then(JSON.parse);
+        const sw = await js(`JSON.stringify({ label: document.querySelector('#autorun').innerText.trim(), title: document.querySelector('#autorun').title, line: document.querySelector('#status b').textContent })`);
+        if (sw !== JSON.stringify({ label: 'auto pick-up', title: "Auto pick-up: Test Lab tests every ticket that matches the project's filter, one at a time, each in a Claude Code session of its own.", line: 'Auto pick-up off' })) throw new Error(`the switch is not named and explained as auto pick-up: ${sw}`);
+        const before = await posting(); const queued = await js(`studio.status.tickets.filter((t) => t.state === 'queued').length`);
+        await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
+        const d1 = await dialog(); await shot('13a-auto-pickup-confirm');
+        // in the smallest window its buttons are in view and every switch can be scrolled to
+        { const size = win.getSize(); win.setSize(900, 560); await wait(400); const fit = await js(`JSON.stringify((() => { const d = document.querySelector('#overlay .dialog'); const seen = (e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth; }; return { h: innerHeight, dialog: seen(d), yes: seen(d.querySelector('[data-dlg=yes]')), last: (d.querySelector('[data-ap=pr]').scrollIntoView({ block: 'center' }), seen(d.querySelector('[data-ap=pr]'))) }; })())`); await shot('13a-auto-pickup-small'); win.setSize(...size); await wait(400); await js(`document.querySelector('#overlay .dialog').scrollTop = 0`);
+          log('13a in the smallest window:', fit); if (!/"dialog":true,"yes":true,"last":true/.test(fit)) throw new Error(`the auto pick-up confirm does not fit the smallest window: ${fit}`); }
+        { const tiny = await small('#overlay'); if (tiny.length) throw new Error(`controls under 28px in the auto pick-up confirm: ${tiny.join(', ')}`); }
+        // the full flow is ticked at first; each part goes by itself; "hold" is every switch off, and going back brings the choice back
+        await click('#overlay [data-ap=comment]'); await click('#overlay [data-ap=pr]'); const p1 = await dialog(); const focus = await js(`document.activeElement?.id`);
+        await click('#overlay input[value=hold]'); const p2 = await dialog(); await click('#overlay input[value=auto]'); const p3 = await dialog();
+        await click('#overlay [data-ap=defects]'); await click('#overlay [data-ap=move]'); const p4 = await dialog(); await click('#overlay [data-ap=defects]'); const p5 = await dialog(); await shot('13a-auto-pickup-switches');
+        log('13a the switches in the dialog:', JSON.stringify([p1, p2, p3, p4, p5].map((x) => [x.radios.map((r) => r[2]), x.switches, x.says])));
+        const sw4 = (on) => ['defects', 'comment', 'move', 'pr'].map((a) => `${a}:${on.includes(a)}`).join(' '); const as = (x, auto, on) => x.radios[0][2] === auto && x.radios[1][2] === !auto && x.switches === sw4(on);
+        if (!as(p1, true, ['defects', 'move']) || !as(p2, false, []) || !as(p3, true, ['defects', 'move']) || !as(p4, false, []) || !as(p5, true, ['defects']) || focus !== 'perm-ap-pr') throw new Error(`the choice and the switches do not follow each other: ${JSON.stringify([p1, p2, p3, p4, p5, focus])}`);
+        if (!/^Without asking you: create bug tickets and move tickets; .*Only after you approve: post comments on tickets and comment on pull requests\.$/.test(p1.says) || p2.says !== 'Every draft waits for your approval.') throw new Error(`the dialog does not say what goes by itself: ${JSON.stringify([p1.says, p2.says])}`);
+        // a project that reports bugs in the comment: the switch says that runs file none, and offers nothing this dialog cannot do
+        { await js(`(() => { const p = project(); window.__mode = p.practices.defects.mode; p.practices.defects.mode = 'comment'; })()`); await click('#overlay [data-ap=defects]'); await click('#overlay [data-ap=defects]'); const row = await js(`JSON.stringify({ on: document.querySelector('#overlay [data-ap=defects]').getAttribute('aria-pressed'), says: document.querySelector('#overlay [data-perm-row=defects]').innerText.replace(/\\s+/g, ' '), dead: !!document.querySelector('#overlay [data-perm-tickets]'), sum: document.querySelector('#ap-says').innerText })`); await js(`project().practices.defects.mode = window.__mode`); log('13a bugs in the comment:', row);
+          if (!/"on":"true"/.test(row) || !/not filed as tickets/.test(row) || !/"dead":false/.test(row) || !/create tickets for bugs the coordinator proposes/.test(row)) throw new Error(`the dialog and a project with its bugs in the comment: ${row}`); }
+        await click('#overlay [data-dlg=no]'); await wait(400);
+        const afterNo = { on: await js(`studio.status.on`), posting: await posting(), asked: await js(`localStorage.getItem('autoPickupAsked:' + studio.pid)`) };
+        await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
+        const d2 = await dialog(); await click('#overlay input[value=hold]');
+        await click('#overlay [data-dlg=yes]'); await until(`studio.status.on && !!studio.status.active`);
+        const afterYes = { posting: await posting(), asked: await js(`localStorage.getItem('autoPickupAsked:' + studio.pid)`) };
+        log('13a auto pick-up, first time:', JSON.stringify({ d1, afterNo, afterYes }));
+        if (before !== 'none' || d1.h !== 'Switch auto pick-up on for SHOP?' || !new RegExp(`${queued === 1 ? '1 ticket is' : `${queued} tickets are`} queued now`).test(d1.text) || !/Jira is checked every \d+ minutes? for more/.test(d1.text) || !/Every run uses your Claude plan or API key/.test(d1.text) || !/each in a Claude Code session of its own/.test(d1.text)) throw new Error(`the confirm does not say what will happen: ${JSON.stringify(d1)}`);
+        if (JSON.stringify(d1.radios) !== JSON.stringify([['auto', 'Post automatically', true], ['hold', 'Hold each draft for my approval', false]]) || d1.switches !== sw4(['defects', 'comment', 'move', 'pr']) || !/also in Settings → Permissions/.test(d1.text) || d1.buttons.join('|') !== 'Not now|Switch on') throw new Error(`the posting choice is not offered as designed, preselected from the setting: ${JSON.stringify(d1)}`);
+        if (JSON.stringify(afterNo) !== JSON.stringify({ on: false, posting: 'none', asked: null })) throw new Error(`"Not now" switched something on or saved the choice: ${JSON.stringify(afterNo)}`);
+        if (JSON.stringify(d2.radios.map((x) => x[2])) !== '[true,false]' || JSON.stringify(afterYes) !== JSON.stringify({ posting: 'none', asked: '1' })) throw new Error(`a choice from a cancelled dialog was kept, or "Switch on" changed a setting that was not chosen: ${JSON.stringify({ d2, afterYes })}`);
+      }
       log('13 loop on picks up by itself:', await js(`studio.status.active.key + ' | ' + document.querySelector('#status').innerText.replace(/\\n/g, ' ').slice(0, 70)`));
       await click('[data-s=toggle]'); await wait(300);
+      {
+        // the second time nothing is asked; and a choice made in the dialog is saved by "Switch on" (asked again here by
+        // forgetting that it was asked), then put back
+        await click('[data-s=toggle]'); await wait(400);
+        const second = await js(`JSON.stringify({ dialog: !!document.querySelector('#overlay .dialog'), on: studio.status.on })`);
+        await click('[data-s=toggle]'); await wait(300);
+        await js(`localStorage.removeItem('autoPickupAsked:' + studio.pid)`);
+        await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
+        for (const x of ['defects', 'comment', 'pr']) await click(`#overlay [data-ap=${x}]`); await click('#overlay [data-dlg=yes]'); await until(`studio.status.on`);
+        const perms = () => js(`window.lab.studio.state().then((d) => d.projects.find((x) => x.id === studio.pid)).then((p) => Object.entries(p.workflow.permissions).filter(([, v]) => v === true).map(([a]) => a).join('+') || 'none')`); const saved = await perms();
+        // asked again with a switch on: it starts from that, and "hold" turns it off for the project
+        await click('[data-s=toggle]'); await wait(300); await js(`localStorage.removeItem('autoPickupAsked:' + studio.pid)`); await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
+        const again = await js(`document.querySelector('#overlay input[value=auto]').checked + ' ' + document.querySelector('#overlay [data-ap=move]').getAttribute('aria-pressed')`); await click('#overlay input[value=hold]'); await click('#overlay [data-dlg=yes]'); await until(`studio.status.on`); const held = await perms();
+        await js(`(async () => { await window.lab.studio.on(studio.pid, false); await loadStudio(); await loadStatus(); renderStudio(); })()`); await wait(300);
+        log('13a second time:', second, '| "move" switched on in it → permissions:', saved, '| asked again:', again, '| held →', held);
+        if (second !== JSON.stringify({ dialog: false, on: true }) || saved !== 'move' || again !== 'true true' || held !== 'none') throw new Error(`the second switch-on asks again, or the switches were not saved with "Switch on" as shown: ${second} ${saved} ${again} ${held}`);
+      }
       // 13 the Loop's lanes are named after the project's test environment (staging here); "trunk" shows nowhere
       {
         const lanes = await js(`(async () => { await window.lab.refresh(); await new Promise((r) => setTimeout(r, 800)); state.model = await window.lab.model(); return JSON.stringify(state.model.lanes.filter((l) => ['2', '3-trunk'].includes(l.id)).map((l) => [l.name, l.hint])); })()`);
@@ -914,7 +929,7 @@ module.exports = (win, app, getProduct = () => null) => {
         await until(`state.model.items.some((i) => i.ticket === 'SHOP-102' && i.lane === '2')`, 8000);
         await js(`openSettings()`); await until(`!!document.querySelector('#sheet [data-sheet-env]')`, 8000);
         const field = await js(`(() => { const i = document.querySelector('#sheet [data-sheet-env]'); return JSON.stringify({ label: i.labels?.[0]?.innerText ?? i.getAttribute('aria-label'), placeholder: i.placeholder, value: i.value }); })()`);
-        await js(`(() => { const i = document.querySelector('#sheet [data-sheet-env]'); i.value = 'acceptance'; i.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#sheet [data-sheet=save-env]').click(); })()`);
+        await js(`(() => { const i = document.querySelector('#sheet [data-sheet-env]'); i.value = 'acceptance'; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); })()`);
         await until(`state.model.lanes.some((l) => l.name === 'acceptance')`, 8000);
         // editing the setup keeps the name (the builder carries it into the save)
         { const kept = await js(`(async () => { await loadStudio(); const b = newBuilder(studio.data.projects.find((p) => p.id === studio.pid)); return b.testEnv; })()`); log('13 edit setup keeps the name:', kept); if (kept !== 'acceptance') throw new Error(`editing the setup would drop the test env name: ${kept}`); }
@@ -964,19 +979,19 @@ module.exports = (win, app, getProduct = () => null) => {
         const rows = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#studio .s-ticket')].map((b) => b.dataset.key))`));
         await js(`(() => { document.querySelector('#studio .s-ticket').click(); document.activeElement?.blur(); })()`); await until(`studio.sel === ${JSON.stringify(rows[0])}`);
         await key('j'); const j1 = await js(`studio.sel`); await key('ArrowDown'); const j2 = await js(`studio.sel`); await key('k'); const k1 = await js(`studio.sel`);
-        // r presses the ticket's first run control (play, pause or resume); caught before it acts, so no run starts
+        // r goes to the ticket's first run control (play, pause or resume) and presses nothing: that takes Enter
         await js(`(() => { window.__rk = null; window.__rkStop = (e) => { const b = e.target.closest('[data-s]'); if (b?.closest('#studio .runctl')) { window.__rk = b.dataset.s; e.stopImmediatePropagation(); e.preventDefault(); } }; window.addEventListener('click', window.__rkStop, true); })()`);
         const ctl = () => js(`document.querySelector('#studio [data-runrow] .runctl button:not([data-s=stop])')?.dataset.s ?? null`);
         for (let i = 0; i < rows.length && !(await ctl()); i++) { await js(`document.querySelector('#studio .s-ticket[data-key="${rows[i]}"]').click()`); await wait(250); }
         await js(`document.activeElement?.blur()`);
-        const want = await ctl(); await key('r'); const r = await js(`window.__rk`);
+        const want = await ctl(); await key('r'); const r = await js(`document.activeElement?.closest('.runctl') ? document.activeElement.dataset.s : null`); const pressed = await js(`window.__rk`); if (pressed) throw new Error(`r alone pressed the run control: ${pressed}`);
         await js(`window.removeEventListener('click', window.__rkStop, true)`);
         // c with no coordinator session opens nothing (no session, no console); the console harness presses c with one
         await key('c'); await wait(600); const c = await js(`!chat.open && document.querySelector('#chat').hidden`); const cEsc = true;
         await key(','); const comma = await until(`!document.querySelector('#sheet').hidden`); await js(`closeSheet()`); await wait(150);
         { const tiny = await small(); log('5h controls under 28px on Projects:', tiny.length ? tiny.join(', ') : 'none'); if (tiny.length) throw new Error(`controls under 28px: ${tiny.join(', ')}`); }
         { const fit = JSON.parse(await js(`JSON.stringify((() => { const e = document.querySelector('#status'); return { sw: e.scrollWidth, cw: e.clientWidth, text: e.innerText.replace(/\\s+/g, ' ') }; })())`)); log('5s the status line fits:', fit.sw <= fit.cw, fit.text); if (fit.sw > fit.cw) throw new Error(`the status line is cut off: ${JSON.stringify(fit)}`); }
-        log('3k shortcuts listed:', listed.join(' | '), '| j:', j1, 'ArrowDown:', j2, 'k:', k1, '| r pressed:', r, '(the first control is', want + ') | c without a session opens nothing:', c, '| , opens Settings:', comma);
+        log('3k shortcuts listed:', listed.join(' | '), '| j:', j1, 'ArrowDown:', j2, 'k:', k1, '| r goes to:', r, '(the first control is', want + ') | c without a session opens nothing:', c, '| , opens Settings:', comma);
         const keysShown = listed.join(' ');
         if (!/j k/.test(keysShown) || !/\br\b/.test(keysShown) || !/\bc\b/.test(keysShown) || !keysShown.includes(',') || /\bp\b|↵/.test(keysShown)) throw new Error(`the shortcuts list does not match what works in Projects: ${keysShown}`);
         if (j1 !== rows[1] || j2 !== rows[2] || k1 !== rows[1] || !want || r !== want || !c || !cEsc || !comma) throw new Error(`a listed shortcut does nothing in Projects: ${JSON.stringify({ rows, j1, j2, k1, r, want, c, cEsc, comma })}`);

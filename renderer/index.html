@@ -11,10 +11,10 @@
   <header id="top">
     <span class="brand" role="img" aria-label="Test Lab"><i aria-hidden="true"></i><span aria-hidden="true">TEST<span class="lab">LAB</span></span></span>
     <span id="switcher"></span>
-    <span class="navtabs"><button class="navtab" data-act="studio">Projects</button><button class="navtab" data-act="loop">Loop</button></span>
+    <span class="navtabs"><button class="navtab" data-act="studio">Projects</button><button class="navtab" data-act="sessions">Sessions</button><button class="navtab" data-act="loop" hidden>Loop</button></span>
     <div id="status" aria-live="polite"></div>
     <div class="grow"></div>
-    <button id="autorun" class="toggle" data-s="toggle" aria-pressed="false" title="Auto-run: test tickets from the pickup query one at a time, by itself"><span class="sw" aria-hidden="true"></span>auto-run</button>
+    <button id="autorun" class="toggle" data-s="toggle" aria-pressed="false" title="Auto pick-up: test tickets from the pickup query one at a time, by itself"><span class="sw" aria-hidden="true"></span><span>auto<span class="xtra"> pick-up</span></span></button>
     <button id="health" class="pill" data-act="health" hidden></button>
     <button class="icon-btn" id="help" data-act="help" title="Shortcuts (?)" aria-label="Shortcuts" aria-expanded="false" aria-controls="help-pop"></button>
     <button class="icon-btn" id="gear" data-act="settings" title="Settings" aria-label="Settings" aria-expanded="false" aria-controls="sheet"></button>
@@ -26,6 +26,7 @@
   <div id="viewer" hidden></div>
   <aside id="chat" hidden></aside>
   <div id="chat-console" hidden><div class="bar"></div><div class="term"><div class="term-in"></div></div></div>
+  <div id="session-console" hidden><div class="term"><div class="term-in"></div></div></div>
   <section id="studio" hidden></section>
   <div id="preview" class="preview" role="dialog" aria-label="Preview" hidden></div>
   <div id="sheet" hidden></div>
@@ -36,13 +37,19 @@
   <script src="vendor/xterm-fit.js"></script>
   <script src="scroll.js"></script>
   <script src="icons.js"></script>
+  <script src="steady.js"></script>
   <script src="activity.js"></script>
   <script src="build-text.js"></script>
   <script src="bug-rows.js"></script>
+  <script src="jira-text.js"></script>
   <script src="header.js"></script>
   <script src="permissions.js"></script>
   <script src="settings.js"></script>
   <script src="studio.js"></script>
+  <script src="attention.js"></script>
+  <script src="setup-fields.js"></script>
+  <script src="custom.js"></script>
+  <script src="sessions.js"></script>
   <script src="app.js"></script>
   <script src="chat.js"></script>
   <script src="ticket.js"></script>

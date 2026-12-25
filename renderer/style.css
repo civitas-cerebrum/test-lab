@@ -1,14 +1,14 @@
 :root {
   --bg: #0b0d10; --panel: #10141a; --raise: #161b22; --line: #232a33; --line-soft: #1a2028;
-  --text: #cdd5de; --dim: #7d8793; --faint: #4d5661;
+  --text: #cdd5de; --dim: #8b95a1; --faint: var(--dim); /* help text has one value: 4.5:1 or more on every background */
   --accent: #e08a5b; --green: #4cc38a; --red: #f2685f; --yellow: #d9a441; --blue: #6cb0f5; --purple: #b693f5; --cyan: #56c8d8;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, "DejaVu Sans Mono", monospace;
 }
 @media (prefers-color-scheme: light) {
   :root {
     --bg: #f6f4ef; --panel: #fbfaf7; --raise: #ffffff; --line: #d9d4c8; --line-soft: #e8e4da;
-    --text: #23272e; --dim: #666d78; --faint: #9aa0a8;
-    --accent: #c2622d; --green: #1f8a55; --red: #c93a32; --yellow: #a17512; --blue: #2468b8; --purple: #7446c4; --cyan: #1b7f8f;
+    --text: #23272e; --dim: #5a616c; --faint: var(--dim);
+    --accent: #c2622d; --green: #1f8a55; --red: #c93a32; --yellow: #8a6310; --blue: #2468b8; --purple: #7446c4; --cyan: #1b7f8f;
   }
 }
 * { box-sizing: border-box; }
@@ -118,7 +118,7 @@ kbd { font: inherit; border: 1px solid var(--line); border-bottom-width: 2px; bo
 .row .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .title.none { color: var(--faint); }
 .row .meta { display: flex; gap: 8px; align-items: center; color: var(--dim); white-space: nowrap; }
-.row.unlikely { opacity: .6; }
+.row.unlikely .t { color: var(--dim); }
 .bar { display: inline-flex; gap: 2px; vertical-align: middle; }
 .bar i { width: 9px; height: 6px; background: var(--line); border-radius: 1px; }
 .bar i.on { background: var(--accent); }
@@ -349,6 +349,18 @@ pre.req { background: var(--bg); border: 1px solid var(--line); border-radius: 5
 .pill.down { color: var(--red); border-color: var(--red); }
 .pill.stale { color: var(--yellow, #d9a441); border-color: currentColor; }
 #chat.wide { width: min(1100px, 96vw); }
+/* the coordinator's panel as a column beside the page (wide windows): the page ends where the panel starts */
+body.docked #studio { right: var(--dock, 0px); }
+body.docked #body { margin-right: var(--dock, 0px); }
+body.docked #chat { box-shadow: none; }
+/* in a narrow (docked) panel the session's name gives way; the state and the buttons stay whole */
+.c-head { flex-direction: column; align-items: stretch; gap: 4px; }
+.c-head .c-row { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.c-head .icon-btn, .c-head .c-row > b { flex-shrink: 0; white-space: nowrap; }
+.c-head .pill { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-head .c-row > .grow { flex: 1 1 0; }
+/* the session's name has a line of its own under the title: neither is cut for the other in a narrow panel */
+.c-head .c-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: 0; }
 .c-head .seg { letter-spacing: 0; }
 .c-head .tog { letter-spacing: 0; font-size: 11px; padding: 2px 8px; }
 .c-head .tog.on { border-color: var(--green); color: var(--green); }
@@ -374,7 +386,7 @@ pre.req { background: var(--bg); border: 1px solid var(--line); border-radius: 5
 .run-con .rl { white-space: pre-wrap; word-break: break-word; } .run-con .who { color: var(--dim); }
 .run-con .k-say .who { color: var(--pass, #6cc070); } .run-con .k-permission, .run-con .k-question { color: var(--warn, #e0b45b); } .run-con .k-error { color: var(--fail, #e06c5b); }
 #chat-console { position: fixed; z-index: 28; display: flex; flex-direction: column; background: #0b0d10; }
-#chat-console .bar { display: flex; gap: 10px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--panel); min-height: 34px; }
+#chat-console .bar { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 12px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--panel); min-height: 34px; }
 #chat-console .term { flex: 1; min-height: 0; padding: 6px 0 0 8px; }
 
 /* projects: workflow builder and board */
@@ -385,11 +397,11 @@ pre.req { background: var(--bg); border: 1px solid var(--line); border-radius: 5
 #studio input:focus, #studio select:focus, #studio textarea:focus { border-color: var(--accent); outline: none; }
 .s-head { display: flex; gap: 10px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); letter-spacing: .08em; }
 .s-head select { letter-spacing: 0; }
-.s-build { flex: 1; min-height: 0; display: flex; flex-direction: column; width: min(860px, 94vw); margin: 0 auto; }
+.s-build { flex: 1; min-height: 0; display: flex; flex-direction: column; width: min(860px, 94%); margin: 0 auto; }
 .s-steps { display: flex; gap: 6px; padding: 16px 0 8px; flex-wrap: wrap; }
 .s-steps span { padding: 2px 10px; border: 1px solid var(--line); border-radius: 12px; color: var(--faint); }
 .s-steps span.on { color: var(--text); border-color: var(--accent); } .s-steps span.done { color: var(--green); }
-.s-step { flex: 1; min-height: 0; overflow: auto; padding: 4px 2px 16px; font-family: -apple-system, "Segoe UI", system-ui, sans-serif; font-size: 13.5px; line-height: 1.5; }
+.s-step { flex: 1; min-height: 0; overflow: auto; padding: 4px 6px 16px; font-family: -apple-system, "Segoe UI", system-ui, sans-serif; font-size: 13.5px; line-height: 1.5; }
 .s-step h2 { font-size: 19px; margin: 8px 0; } .s-step h3 { font-size: 13px; margin: 18px 0 6px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
 .s-step .field .fi { display: flex; gap: 6px; } .s-step .field .fi > input, .s-step .field .fi > select { flex: 1; }
 .s-nav { display: flex; gap: 10px; padding: 12px 0 18px; border-top: 1px solid var(--line); }
@@ -453,7 +465,8 @@ body.plain-titlebar #studio .s-head { padding-left: 16px; }
 @media (prefers-reduced-motion: reduce) { .need-sign { animation: none; } }
 
 /* resizing the QA loop panel and its sections */
-#chat .c-edge { position: absolute; left: -3px; top: 0; bottom: 0; width: 7px; cursor: ew-resize; z-index: 2; }
+/* the grab strip lies left of the panel: the console's terminal covers the panel itself from its first pixel */
+#chat .c-edge { position: absolute; left: -6px; top: 0; bottom: 0; width: 7px; cursor: ew-resize; z-index: 2; }
 #chat .c-edge:hover, body.resizing-x #chat .c-edge { background: color-mix(in srgb, var(--accent) 45%, transparent); }
 #chat .c-split { flex: none; height: 7px; margin: -4px 0 -3px; position: relative; z-index: 2; cursor: ns-resize; }
 #chat .c-split::after { content: ''; position: absolute; left: 50%; top: 2px; width: 36px; height: 3px; margin-left: -18px; border-radius: 2px; background: var(--line); }
@@ -473,7 +486,7 @@ body.resizing-x #chat-console, body.resizing-y #chat-console { pointer-events: n
   background-size: 250% 100%; -webkit-background-clip: text; background-clip: text;
   animation: c-think-shimmer 1.8s linear infinite;
 }
-.c-think.tail { display: flex; margin-top: 2px; font-size: 11px; opacity: .85; }
+.c-think.tail { display: flex; margin-top: 2px; font-size: 11px; }
 @keyframes c-think-shimmer { from { background-position: 100% 0; } to { background-position: -150% 0; } }
 @media (prefers-reduced-motion: reduce) {
   .c-think .lbl { animation: none; color: var(--dim); background: none; }
@@ -483,6 +496,7 @@ body.resizing-x #chat-console, body.resizing-y #chat-console { pointer-events: n
 .s-stage { border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; margin: 8px 0; }
 .s-stage .s-row { gap: 12px; flex-wrap: wrap; }
 .s-warn { margin: 6px 0; padding: 5px 9px; border-left: 3px solid var(--yellow); background: color-mix(in srgb, var(--yellow) 12%, transparent); color: var(--yellow); }
+.s-gate { margin: 6px 0; padding: 6px 9px; border-left: 3px solid var(--line, var(--yellow)); } .s-gate.bad { border-left-color: var(--red); } .s-gate ul { margin: 4px 0 4px 18px; }
 .s-part { margin-top: 12px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
 .s-item { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; padding: 5px 0; border-bottom: 1px solid var(--line); }
 .s-item pre, .s-draft .s-pre { white-space: pre-wrap; margin: 4px 0; padding: 6px 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; max-height: 200px; overflow: auto; }
@@ -543,7 +557,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 /* a confirmation over the window */
 #overlay:empty { display: none; }
 .scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, .55); display: flex; align-items: center; justify-content: center; z-index: 60; }
-.dialog { width: 560px; max-width: calc(100vw - 40px); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; box-shadow: 0 20px 60px rgba(0, 0, 0, .5); }
+.dialog { width: 560px; max-width: calc(100vw - 40px); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; box-shadow: 0 20px 60px rgba(0, 0, 0, .5); max-height: calc(100vh - 40px); overflow: auto; }
+.dialog:has(.ap-post) { width: 720px; } .dialog:has(.ap-post) .row { position: sticky; bottom: -18px; margin: 0 -20px -18px; padding: 12px 20px 18px; background: var(--panel); } /* long: its buttons stay in view in a small window */
 .dialog h3 { margin: 0 0 8px; font-size: 14px; }
 .dialog ul { padding-left: 18px; margin: 8px 0; }
 .dialog .row { display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px; }
@@ -586,7 +601,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 /* the ticket search: always at the top of the list; chips under it */
 #s-findbar { padding: 10px 12px 8px; border-bottom: 1px solid var(--line); }
 .qbox { display: flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); padding: 0 8px; min-height: 30px; }
-.qbox:focus-within { border-color: var(--accent); }
+.qbox:focus-within { border-color: transparent; outline: 2px solid var(--accent); outline-offset: -1px; } /* one ring, around the whole box, whatever moved the focus there */
 .qbox > svg { width: 14px; height: 14px; flex: none; color: var(--dim); }
 #studio .qbox input { flex: 1; min-width: 0; background: none; border: 0; outline: none; color: var(--text); font: inherit; padding: 6px 0; }
 #studio .qbox input::placeholder { color: var(--faint); }
@@ -616,8 +631,10 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .s-dacts { display: flex; gap: 8px; align-items: center; }
 .s-dropped { display: flex; gap: 6px; align-items: center; }
 .t-card-sum { margin-bottom: 4px; }
-#coord-ask { margin: 10px 16px 0; flex: none; border-color: color-mix(in srgb, var(--warn, #d9a441) 60%, var(--line)); }
+#coord-ask, #runs-ask, #jira-ask { margin: 10px 16px 0; flex: none; border-color: color-mix(in srgb, var(--yellow) 60%, var(--line)); }
 #coord-ask .frow2 { display: flex; gap: 8px; margin-top: 8px; }
+.dialog .cd-path { display: block; overflow-wrap: anywhere; padding: 6px 0; }
+.s-gnote { letter-spacing: 0; color: var(--faint); margin-left: 6px; }
 
 /* the preview in place, over the ticket's panel */
 .preview { position: fixed; z-index: 26; display: flex; flex-direction: column; background: #05070a; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
@@ -662,6 +679,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 #chat .c-start .c-start-t { min-width: 0; }
 #chat .c-start code { display: block; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #chat-console .bar[hidden] { display: none; }
+/* each thing the bar says has its own line (a long one beside a short one was squeezed into a column of words) */
+#chat-console .bar > span { flex: 1 1 100%; min-width: 0; }
 /* the Loop (step 12): read-only lanes; the board, its list and the lane sidebar are gone */
 #side { display: none; }
 .lanes-v { padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; }
@@ -674,9 +693,14 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .lane-v.on { border-color: var(--accent); }
 .coord-ask.top .narrow { display: none; }
 @media (max-width: 1300px) { .coord-ask.top .wide { display: none; } .coord-ask.top .narrow { display: inline; } }
-/* the status line takes its own row when it does not fit beside the header's controls */
-#top.two-row { flex-wrap: wrap; height: auto; min-height: 44px; row-gap: 4px; padding-top: 6px; padding-bottom: 4px; }
-#top.two-row > #status { order: 10; flex: 1 0 100%; height: 26px; }
+/* a status line that does not fit even in its shortest words ends in "…" (the header keeps its height) */
+#status.cut { display: block; text-overflow: ellipsis; }
+/* a narrow window: the header's own words shorten before the status line loses its place (each keeps its tooltip) */
+#health { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#health > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#health:not(.need) { flex-shrink: 0; } /* (the status line has shorter words; a cut "running" has not) */
+@media (max-width: 1300px) { #health:not(.need) .xtra { display: none; } } /* (a count of questions stays; why it is stopped or stale is in the tooltip and on the status line) */
+@media (max-width: 1020px) { #health.need { flex-shrink: 1000; min-width: 130px; } /* (its count gives way, not who needs you; the question is its tooltip) */ #autorun .xtra, #top .brand > span { display: none; } #top { gap: 10px; } }
 #switcher .sel select { max-width: 220px; text-overflow: ellipsis; }
 /* the Projects ask: one paragraph (title inline, the folder may break anywhere), its buttons beside it */
 .coord-ask .ca-text { flex: 1 1 auto; min-width: 0; line-height: 1.5; }
@@ -741,8 +765,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 /* the setup's step pills: a clear gap under the header (the activity list's .s-steps rule sets no padding) */
 #studio .s-build > .s-steps { padding: 20px 0 8px; margin: 0; }
 #studio .s-ticket .g.ready { color: var(--accent); } /* ready to post: the accent dot (the prototype); ⚠ is only "needs you" */
-/* the search box: the prototype's ring on the input itself (2px accent, 2px out), whatever moved the focus there */
-#studio .qbox input:focus { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+#studio .qbox input:focus { outline: none; } /* its box has the ring */
 
 /* activity stages: a row opens to its phases */
 .s-timeline .s-stage { flex: 1; min-width: 0; } .s-timeline .s-stage > summary, .s-timeline div.s-stage { display: flex; gap: 10px; align-items: baseline; cursor: pointer; min-height: 24px; }
@@ -755,7 +778,87 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .s-bug > summary .bt { flex: 1 1 auto; }
 .s-timeline .s-stage { border: 0; border-radius: 0; padding: 0; margin: 0; background: none; }
 
-/* Permissions (Settings and the setup): a switch, its name and what it means in one line */
+/* ---------- Sessions: every session Test Lab started, and each one's own terminal ---------- */
+#session-console { position: fixed; z-index: 26; display: flex; flex-direction: column; background: #0b0d10; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+#session-console[hidden] { display: none; }
+#session-console .term { flex: 1; min-height: 0; padding: 6px 0 0 8px; position: relative; overflow: hidden; }
+#session-console .term-in { width: 100%; height: 100%; }
+body.resizing-x #session-console, body.resizing-y #session-console { pointer-events: none; }
+.ss-page { display: flex; flex-direction: column; gap: 6px; height: 100%; min-height: 0; padding: 16px 22px; box-sizing: border-box; overflow: auto; }
+.ss-page.open { overflow: hidden; }
+.ss-head h2 { margin: 0 0 4px; font-size: 17px; }
+.ss-head { margin-bottom: 8px; }
+.ss-row { display: grid; grid-template-columns: 18px 96px minmax(120px, 2fr) minmax(70px, 130px) minmax(160px, 3fr); gap: 10px; align-items: baseline; width: 100%; text-align: left; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: inherit; font: inherit; cursor: pointer; }
+.ss-row:hover, .ss-row.sel { border-color: var(--accent); }
+.ss-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ss-row.ro { cursor: default; opacity: 0.8; }
+.ss-row.ro:hover { border-color: var(--line); }
+.ss-row .k { font-weight: 600; white-space: nowrap; }
+.ss-row .t, .ss-row .w { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-row .st { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ss-row .w { color: var(--dim); }
+.ss-row .w b { color: var(--text); font-weight: 600; }
+.ss-row[data-state="needs-you"] { border-left: 3px solid var(--yellow); }
+/* a ticket's earlier sessions, under its latest one */
+.ss-row.older { margin-left: 28px; width: calc(100% - 28px); }
+.ss-fold { display: block; margin: -2px 0 6px 28px; font-size: 12px; color: var(--dim); text-align: left; }
+.ss-co { padding: 8px 10px; }
+.ss-none { padding: 14px 10px; }
+.ss-bar { display: flex; gap: 10px; align-items: center; min-height: 34px; }
+.ss-bar .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ss-meta { color: var(--dim); }
+.ss-meta b { color: var(--text); }
+.ss-hint { font-size: 12px; }
+.ss-note { padding: 4px 0; }
+.ss-closed { display: flex; gap: 14px; align-items: center; justify-content: space-between; margin-top: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.ss-closed code { color: var(--text); }
+.pin-earlier { display: flex; flex-direction: column; gap: 6px; margin: 0 0 8px; padding: 8px 12px; border: 1px dashed var(--line); border-radius: 6px; color: var(--dim, inherit); font-size: 12px; }
+.pin-earlier .pe-row { display: flex; gap: 14px; align-items: center; }
+.pin-earlier .pe-row .btn { flex: none; }
+.ss-slot { flex: 1; min-height: 160px; border-radius: 6px; background: #0b0d10; }
+.ss-off { max-width: 760px; padding: 6px 0; }
+.ss-off h4 { margin: 14px 0 6px; }
+.ss-steps { margin: 0 0 10px; padding-left: 22px; }
+.navtab[data-n]:not([data-n=""])::after { content: attr(data-n); margin-left: 6px; padding: 0 6px; border-radius: 9px; background: var(--yellow); color: #111; font-size: 11px; font-weight: 700; }
+
+.ask-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow: auto; margin: 4px 0 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 12px; }
+/* The setup's first line (is this computer ready), the project finder, and the parts of Settings → Project */
+.s-ready { display: flex; align-items: baseline; gap: 8px; margin: 10px 0 14px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--dim); }
+.s-ready > span:nth-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; } .s-ready .g { flex: none; }
+.s-ready.bad { color: var(--text); border-color: color-mix(in srgb, var(--red) 55%, transparent); } .s-ready .btn { flex: none; align-self: center; }
+.s-ready a, .field .fh a, .s-ready .link-btn { color: var(--blue); }
+.s-step .field .fi > input.s-pfind { flex: 0 1 190px; }
+.s-step .field .fi > .s-flow, .kv .s-flow { margin: 0; flex-wrap: wrap; }
+#sheet h4 { margin: 18px 0 2px; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
+#sheet .kv .sel { flex: 0 1 auto; max-width: 100%; } #sheet .kv .s-row input { width: 170px; } #sheet .kv .s-row input.wide { width: auto; min-width: 0; } #sheet .s-why { margin: 2px 0 6px; }
+/* the first run's button has words; the ticket's own text; what to do when nothing is chosen */
+.run-first { min-height: 30px; gap: 6px; } .run-first svg { width: 15px; height: 15px; } .run-first:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.s-text { margin: 10px 0; } .s-text > summary { cursor: pointer; color: var(--dim); min-height: 28px; display: list-item; line-height: 28px; } .s-text .pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.s-empty .s-next { color: var(--text); } .s-move { color: var(--text); min-height: 28px; } .s-shelved { margin: 8px 0; }
+.s-text > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.s-loops, .s-why { text-align: left; }
+#sheet.page .kvrow > .kv > code:first-child { display: block; padding-top: 6px; }
+#studio .s-cleared[hidden] { display: none; } .s-cleared .link-btn { color: var(--blue); text-decoration: underline; text-underline-offset: 3px; }
+
+/* Settings → Project → Advanced: plugins and checks */
+#sheet .c-all > summary { cursor: pointer; min-height: 28px; display: flex; align-items: center; color: var(--dim); }
+#sheet .c-part { display: flex; flex-direction: column; gap: 6px; align-items: stretch; width: 100%; }
+#sheet .c-part > * { max-width: 100%; } #sheet .c-part .c-safe, #sheet .c-part code { color: var(--text); }
+#sheet .c-part .g.warn { color: var(--text); border-left: 3px solid var(--yellow); padding-left: 8px; } #sheet .c-part .s-status.on { color: var(--text); background: transparent; box-shadow: inset 0 0 0 1px var(--accent); }
+#sheet .c-part textarea { width: 100%; box-sizing: border-box; font-family: var(--mono); resize: vertical; }
+#sheet .c-row { flex-wrap: wrap; align-items: center; margin: 0; }
+#sheet .c-row .s-flow { display: inline-flex; gap: 4px; }
+#sheet .c-three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; } #sheet .c-three label { display: flex; flex-direction: column; gap: 4px; color: var(--dim); }
+#sheet .c-part input[type=checkbox] { flex: none; }
+.c-argv { margin: 4px 0 10px; padding-left: 26px; } .c-argv code { overflow-wrap: anywhere; white-space: pre-wrap; }
+#sheet .c-part textarea { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; font-size: 12px; line-height: 1.5; }
+#sheet .c-part textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#sheet .c-row input, #sheet .c-part > .frow2 input { flex: 0 1 auto; }
+.c-diff { max-height: 46vh; overflow: auto; margin: 8px 0; } .c-diff > div { margin: 0 0 12px; } .c-diff .c-audit { max-height: none; margin: 2px 0 6px; }
+.c-audit { max-height: 46vh; overflow: auto; margin: 8px 0; padding-left: 0; list-style: none; } .c-audit li { margin: 5px 0; overflow-wrap: anywhere; }
+
+/* Permissions (Settings, the setup and the first auto pick-up): a switch, its name and what it means in one line */
+.ap-post { display: flex; flex-direction: column; } .ap-post .radio { display: flex; gap: 8px; align-items: center; min-height: 28px; cursor: pointer; } .ap-post .radio input { flex: none; width: 16px; height: 16px; margin: 0; }
 .perm { display: flex; gap: 12px; align-items: flex-start; padding: 6px 0; max-width: 860px; }
 .perm > .toggle { flex: none; width: 74px; }
 .s-done { margin: 8px 0; padding: 6px 10px; border-left: 3px solid var(--green); background: color-mix(in srgb, var(--green) 8%, transparent); }
@@ -764,3 +867,21 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .s-bug > summary:has(.s-bug-hold) .bt { flex: 1 1 0; }
 .s-bug > summary:has(.s-bug-hold) .grow { display: none; }
 .s-bug-hold { flex-basis: 100%; width: auto; white-space: normal; text-align: left; }
+
+/* a page of the header that is not there now */
+.navtab[hidden] { display: none; }
+/* zoomed in, or a very narrow window: help and Settings stay in reach, what is beside them gives way */
+#top > .icon-btn { flex-shrink: 0; }
+@media (max-width: 800px) { #top { gap: 6px; padding-left: 78px; padding-right: 8px; } body.plain-titlebar #top { padding-left: 8px; } #top .brand { display: none; } #top .grow { flex: 0; } #status { flex: 1 1 0; } .navtab { padding: 5px 6px; } #switcher .sel select { max-width: 110px; } #autorun > span:not(.sw) { display: none; } #health.need { min-width: 60px; } #health:not(.need) { max-width: 31px; padding-left: 11px; text-overflow: clip; } #health:not(.need) > span { text-overflow: clip; } }
+/* Settings: the row of links under the title */
+.s-links { display: flex; flex-wrap: wrap; gap: 0 16px; padding: 4px 24px; border-bottom: 1px solid var(--line); color: var(--dim); }
+#sheet-notes { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 6px 10px; font: inherit; resize: vertical; }
+/* nothing chosen: needs you, running, done */
+.s-now { padding: 20px 24px; max-width: 760px; } .s-now h3 { margin: 18px 0 4px; font-size: 13px; } .s-now section:first-child h3 { margin-top: 0; } .s-now h3 .n { color: var(--dim); font-weight: 400; margin-left: 4px; }
+.s-nowrow { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; width: 100%; min-height: 28px; align-items: center; text-align: left; padding: 0 8px; margin: 0 -8px; border-radius: 4px; }
+.s-nowrow:hover { background: var(--raise); } .s-nowrow .sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the draft's comment as Jira shows it, its text under "Edit the comment" */
+.s-preview { border: 1px solid var(--line); border-radius: 5px; padding: 8px 12px; background: var(--bg); overflow-wrap: anywhere; } .s-preview > :first-child { margin-top: 0; } .s-preview > :last-child { margin-bottom: 0; }
+.s-edit > summary { cursor: pointer; padding: 6px 0; color: var(--dim); }
+.btn > svg { width: 14px; height: 14px; }
+#studio .g.s-not { display: block; width: auto; text-align: left; margin: 4px 0; }

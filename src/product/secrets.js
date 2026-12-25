@@ -4,6 +4,7 @@
 // in pieces and given up when its time is over, which is said as a find: what was not looked through waits.
 const fs = require('node:fs');
 const path = require('node:path');
+const { shownText } = require('../../renderer/jira-text.js');
 
 const TEXT_FILE = /\.(?:log|json|har|txt|md|csv|tsv|xml|html?|ya?ml)$/i;
 const SHAPES = [
@@ -149,15 +150,15 @@ const INVISIBLE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g;
 const alnum = (c) => c !== undefined && /[A-Za-z0-9]/.test(c);
 const forms = new WeakMap();
 function formsOf(k) {
-  let f = forms.get(k); if (f) return f; const low = k.value.toLowerCase(); const strong = k.value.length >= 8 && !/^[A-Za-z]+(?:[ -][A-Za-z]+)*$/.test(k.value) && !/^[\d\W]+$/.test(k.value);
-  const json = JSON.stringify(k.value).slice(1, -1); const parts = [];
-  for (const o of [0, 1, 2]) { const b = Buffer.concat([Buffer.alloc(o), Buffer.from(k.value)]); const c = b.toString('base64').slice([0, 2, 3][o], Math.floor((b.length * 8) / 6)); if (c.length >= 10) { parts.push(c); const u = c.replace(/\+/g, '-').replace(/\//g, '_'); if (u !== c) parts.push(u); } }
-  f = { low, strong, json: json === k.value ? null : json.toLowerCase(), b64: parts }; forms.set(k, f); return f;
+  let f = forms.get(k); if (f) return f; const value = k.value.normalize('NFC'); const low = value.toLowerCase(); const strong = k.value.length >= 8 && !/^[A-Za-z]+(?:[ -][A-Za-z]+)*$/.test(k.value) && !/^[\d\W]+$/.test(k.value);
+  const json = JSON.stringify(value).slice(1, -1); const parts = [];
+  for (const w of new Set([k.value, value, value.normalize('NFD')])) for (const o of [0, 1, 2]) { const b = Buffer.concat([Buffer.alloc(o), Buffer.from(w)]); const c = b.toString('base64').slice([0, 2, 3][o], Math.floor((b.length * 8) / 6)); if (c.length >= 10) { parts.push(c); const u = c.replace(/\+/g, '-').replace(/\//g, '_'); if (u !== c) parts.push(u); } }
+  f = { low, strong, json: json === value ? null : json.toLowerCase(), b64: parts }; forms.set(k, f); return f;
 }
 const decode = (t) => t.replace(/(?:%[0-9a-f]{2}){1,2000}/gi, (x) => { try { return decodeURIComponent(x); } catch { return x; } });
 function knownFinds(raw, known, hit, tick) {
   if (!known.length) return; const low = raw.toLowerCase(); const views = [[low, raw]];
-  if (raw.includes('%')) { const one = decode(raw); if (one !== raw) { const two = decode(one); for (const v of new Set([one, two, two.replace(/\+/g, ' ')])) views.push([v.toLowerCase(), null]); } } else if (raw.includes('+')) views.push([low.replace(/\+/g, ' '), null]);
+  if (raw.includes('%')) { const one = decode(raw); if (one !== raw) { const two = decode(one); for (const v of new Set([one, two, two.replace(/\+/g, ' ')])) views.push([v.normalize('NFC').toLowerCase(), null]); } } else if (raw.includes('+')) views.push([low.replace(/\+/g, ' '), null]);
   if (/\*\*|`/.test(raw)) views.push([low.replace(/\*\*|`/g, ''), null]);
   for (const k of known) {
     tick(); const f = formsOf(k); let done = false;
@@ -184,12 +185,21 @@ function finds(raw, known, hit, from, to, tick = () => {}) {
 }
 const PIECE = 32_000; const BEFORE = 200; const AFTER = 4200; const LATE = 'it could not be checked for secrets in time';
 const OVER = new Error('the time is over'); const clock = (until, now) => () => { if (now() > until) throw OVER; };
+// A text in Markdown is looked at as it was written and as its reader sees it: Sh0p\_pass, Sh0p&amp;pass and Sh0p**pass**
+// are a password again on the ticket. GitHub also reads &#95; and shows no HTML tags or comments.
+const MARKED = /[\\&*_~`[<]/; const POINT = (n) => { try { return String.fromCodePoint(n); } catch { return ''; } };
+const HUB = (t) => t.replace(/<!--[\s\S]*?(?:-->|$)|<\/?[a-z][^<>]*>/gi, '').replace(/&#(?:x([0-9a-f]{1,6})|(\d{1,7}));/gi, (_, x, d) => POINT(x ? parseInt(x, 16) : Number(d))).replace(/&(quot|apos|lt|gt|nbsp|amp|lowbar|ast|hyphen|period|colon|excl|num|dollar|percnt|commat|sol|bsol|plus|equals|quest);/g, (_, n) => ({ quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ', amp: '&', lowbar: '_', ast: '*', hyphen: '-', period: '.', colon: ':', excl: '!', num: '#', dollar: '$', percnt: '%', commat: '@', sol: '/', bsol: '\\', plus: '+', equals: '=', quest: '?' })[n]);
+function seenAs(raw, as) {
+  if (!as || !MARKED.test(raw)) return []; const jira = shownText(raw); const out = new Set([jira]); if (as === 'github') { const t = HUB(raw); out.add(HUB(jira)).add(shownText(t)); for (const re of [/\\([!-/:-@[-`{-~])|\*+|`+|~~|\[\]\([^()\s]*\)/g, /\\([!-/:-@[-`{-~])|\*\*+|`+|~~/g]) out.add(t.replace(re, (_, sign) => sign ?? '')); } // (GitHub has no limit on signs, as jira-text.js has: without them too)
+  out.delete(raw); return [...out].filter((x) => x.trim());
+}
 // known: the values that are secret in this project, [{ name, value }]. until: when to give up, said as a find (now: the clock).
-function secretsIn(text, known = [], { until = Infinity, now = Date.now } = {}) {
-  const raw = String(text ?? '').replace(INVISIBLE, ''); if (!raw) return [];
+// as: who shows it, 'jira' or 'github' (a pull-request comment), or null for a text that is no Markdown (a file).
+function secretsIn(text, known = [], { until = Infinity, now = Date.now, as = 'jira' } = {}) {
+  const whole = String(text ?? '').replace(INVISIBLE, '').normalize('NFC'); if (!whole) return []; // (an é is one character or two: the same one here, in the values too)
   const out = new Set(); const hit = (what) => { out.add(what); }; const tick = clock(until, now);
   try {
-    if (raw.length <= PIECE + AFTER) finds(raw, known, hit, 0, Infinity, tick);
+    for (const raw of [whole, ...seenAs(whole, as).map((x) => x.normalize('NFC'))]) if (raw.length <= PIECE + AFTER) finds(raw, known, hit, 0, Infinity, tick);
     else for (let i = 0; i < raw.length && out.size < 10; i += PIECE) {
       const at = Math.max(0, i - BEFORE);
       finds(raw.slice(at, i + PIECE + AFTER), known, hit, i - at, i - at + PIECE, tick);
@@ -206,7 +216,7 @@ function hideSecrets(text, known = [], { now = Date.now, until = now() + 500 } =
   try { return covered(text, known, { until, now }); } catch (err) { if (err !== OVER) throw err; return '•••••• (not shown: it could not be checked for secrets in time)'; }
 }
 function covered(text, known, time) {
-  let t = text.replace(INVISIBLE, ''); for (let n = 0; n < 5; n += 1) { const values = new Set(); finds(t, known, (_, v) => { if (v) values.add(v); }, 0, Infinity, clock(time.until, time.now)); if (!values.size) break; for (const v of [...values].sort((a, b) => b.length - a.length)) t = t.split(v).join('••••••'); }
+  let t = text.replace(INVISIBLE, '').normalize('NFC'); for (let n = 0; n < 5; n += 1) { const values = new Set(); finds(t, known, (_, v) => { if (v) values.add(v); }, 0, Infinity, clock(time.until, time.now)); if (!values.size) break; for (const v of [...values].sort((a, b) => b.length - a.length)) t = t.split(v).join('••••••'); }
   return secretsIn(t, known, time).length ? '•••••• (not shown: it has a secret)' : t;
 }
 
@@ -219,7 +229,7 @@ function secretsInFile(file, known = [], { now = Date.now, until = now() + IN_TI
   if (b[0] === 0xfe && b[1] === 0xff) b = Buffer.from(b.subarray(0, b.length & ~1)).swap16();
   let t = b[0] === 0xff && b[1] === 0xfe ? b.toString('utf16le') : b.toString('utf8'); if (t.includes('\0')) t = t.replace(/\0/g, '');
   if (/\.(?:html?|xml)$/i.test(file)) t = t.replace(/&(quot|#34|#x22|#39|#x27|apos|lt|gt|nbsp|amp);/gi, (x, n) => (/^(?:lt|gt)$/i.test(n) ? x : HTML[n.toLowerCase()])); // < and > stay as they are: the page's own tags are told by them
-  const out = secretsIn(t, known, { until, now });
+  const out = secretsIn(t, known, { until, now, as: null });
   if (/\.(?:csv|tsv)$/i.test(file)) { // a column of secrets: the key is the heading
     const rows = t.split(/\r?\n/).filter(Boolean); const by = ['\t', ';', ','].find((x) => rows[0]?.includes(x)) ?? ','; const cells = (r) => r.split(by).map((x) => x.trim().replace(/^"|"$/g, ''));
     cells(rows[0] ?? '').forEach((h, i) => { const k = kindOf(h); if (k && rows.slice(1).some((r) => counts(k, cells(r)[i] ?? '', { exact: true }))) out.push(`a value for ${h}`); });

@@ -23,15 +23,24 @@ const icon = (name) => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColo
 const ibtn = (name, label, attrs = '', cls = '') => `<button type="button" class="icon-btn ${cls}" ${attrs} title="${esc(label)}" aria-label="${esc(label)}">${icon(name)}</button>`;
 
 // A confirmation over the window: a question, what it does, and the buttons (each with data-dlg). Resolves with the
-// data-dlg of the button pressed, or null on Esc or a click outside.
+// data-dlg of the button pressed, or null on Esc or a click outside. The second half of a double click does
+// nothing: it neither closes the dialog nor presses what happens to be under it. One click on a button works at once.
+const DIALOG_SETTLES = 500;
 function confirmDialog(html, buttons) {
-  const el = document.getElementById('overlay');
+  const el = document.getElementById('overlay'); const opener = document.activeElement; const from = [document.getElementById('sheet'), document.getElementById('studio')].map((root) => [root, focusMark(root)]).find(([, m]) => m);
   return new Promise((resolve) => {
-    const done = (v) => { el.innerHTML = ''; el.onclick = null; document.removeEventListener('keydown', key, true); resolve(v); };
-    const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(null); } };
+    const opened = performance.now(); let press = null;
+    const done = (v) => { el.innerHTML = ''; el.onclick = null; el.onpointerdown = null; document.removeEventListener('keydown', key, true); if (from) refocus(from[0], from[1]); else if (opener?.isConnected && opener !== document.body) opener.focus({ preventScroll: true }); resolve(v); };
+    const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(null); } else if (e.repeat && e.key === 'Enter') e.preventDefault(); };
     el.innerHTML = `<div class="scrim"><div class="dialog" role="dialog" aria-modal="true">${html}<div class="row">${buttons.map(([v, label, cls = '']) => `<button type="button" class="btn ${cls}" data-dlg="${esc(v)}">${esc(label)}</button>`).join('')}</div></div></div>`;
-    el.onclick = (e) => { const b = e.target.closest('[data-dlg]'); if (b) done(b.dataset.dlg); else if (e.target.classList.contains('scrim')) done(null); };
+    // the keyboard starts on the safe choice (the first button), so Enter or Space never stops or discards by accident
+    el.querySelector('[data-dlg]:not(.danger)')?.focus();
+    el.onpointerdown = (e) => { press = { at: performance.now(), on: e.target }; };
+    el.onclick = (e) => {
+      if (e.detail > 1 || (e.detail > 0 && !press)) return; // the rest of a double click, or a press from before the dialog (detail 0: the keyboard)
+      const b = e.target.closest('[data-dlg]'); if (b) return done(b.dataset.dlg);
+      if (e.target.classList.contains('scrim') && (!press || (press.on === e.target && press.at - opened > DIALOG_SETTLES))) done(null);
+    };
     document.addEventListener('keydown', key, true);
-    el.querySelector('[data-dlg]:last-child')?.focus();
   });
 }

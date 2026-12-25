@@ -9,7 +9,8 @@ module.exports = (win, app, product) => {
   const log = (...a) => console.log('[h]', ...a);
   const until = async (fn, ms = 30_000, what = 'condition') => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await wait(150); } let state = ''; try { const h = await js('window.lab.loopStatus()'); state = JSON.stringify({ status: h?.status, problem: h?.problem, why: h?.why ?? h?.reason, starts: bgs().length, last: bgs().at(-1)?.argv?.slice(0, -1) }).slice(0, 900); } catch { /* window gone */ } throw new Error(`timed out: ${what} | state: ${state}`); };
   const calls = () => { try { return fs.readFileSync(process.env.TEST_LAB_CLAUDE_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-  const bgs = () => calls().filter((c) => c.argv.includes('--bg'));
+  // the coordinator's own starts: a ticket's run is a background session too (it is started with a settings file)
+  const bgs = () => calls().filter((c) => c.argv.includes('--bg') && !c.argv.includes('--settings'));
   const jobsDir = path.join(process.env.TEST_LAB_SESSIONS_HOME, '.claude', 'jobs');
   const jobs = () => fs.readdirSync(jobsDir);
   const data = app.getPath('userData');
@@ -62,7 +63,7 @@ module.exports = (win, app, product) => {
         await js('openSettings()'); await until(() => js("!!document.querySelector('#sheet [data-group=coordinator]')"), 8000, 'Settings → Coordinator');
         const sw0s = await js("JSON.stringify([...document.querySelectorAll('#sheet [data-group=coordinator] .toggle')].map((b) => b.getAttribute('aria-label') + ': ' + b.getAttribute('aria-pressed')))");
         log('c2 Settings → Coordinator:', sw0s);
-        check(p === '● coordinator running' && /QA Loop · Claude Code session [a-f0-9]+ · ready/.test(hd) && sw0s === JSON.stringify(['Ticket watcher: false', 'Keep a coordinator running: true']) && !banner, 'the console does not show ready');
+        check(p === '● coordinator running' && /QA Loop · Claude Code session [a-f0-9]+ · ready/.test(hd) && sw0s === JSON.stringify(['Keep a coordinator running: true']) && !banner, 'the console does not show ready');
         await shot('coordinator-ready');
         // c3 later polls start nothing more
         await wait(2500);
@@ -75,7 +76,10 @@ module.exports = (win, app, product) => {
         // c3c a permission switched while the coordinator runs: its file says so at once, and a bug it proposes follows the
         // switch as it is (filed through Test Lab, or waiting); nothing it writes there changes the switch
         { const pj = product().projects.all().projects.find((p) => product().pipeline.status(p.id).tickets.some((t) => t.state === 'posted')); check(pj, 'no project with a posted ticket (the studio step makes it)');
-          const K = product().pipeline.status(pj.id).tickets.find((t) => t.state === 'posted').key; const pf = path.join(cdir, 'permissions.json'); const may = () => JSON.parse(fs.readFileSync(pf, 'utf8')).projects.find((p) => p.name === pj.name)?.may; const writes = async () => (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).filter((w) => w.kind === 'issue').length;
+          const K = product().pipeline.status(pj.id).tickets.find((t) => t.state === 'posted').key;
+          // its own move took it out of the pickup filter, and nothing of a ticket outside it goes by itself: here the filter has it
+          const trigger = pj.workflow.trigger; const pick = async (to) => { const p = product().projects.get(pj.id); const s = product().projects.save({ ...p, workflow: { ...p.workflow, trigger: to, jql: '' } }); check(s.ok, `the filter was not saved: ${JSON.stringify(s)}`); const q = await product().pipeline.poll(pj.id); check(q.ok, q.error); }; const jql0 = pj.workflow.jql;
+          await pick([...trigger, product().pipeline.status(pj.id).tickets.find((t) => t.key === K).status]); const pf = path.join(cdir, 'permissions.json'); const may = () => JSON.parse(fs.readFileSync(pf, 'utf8')).projects.find((p) => p.name === pj.name)?.may; const writes = async () => (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).filter((w) => w.kind === 'issue').length;
           check(a.at(-1).includes(pf) && may()?.defects === false, 'the coordinator is not pointed at what Test Lab may do, or the file does not say all off');
           const propose = async (n) => { fs.mkdirSync(path.join(cdir, 'proposals'), { recursive: true }); fs.writeFileSync(path.join(cdir, 'proposals', `${K}-${n}.json`), JSON.stringify({ ticket: K, summary: `Coordinator bug ${n}`, steps: ['Open the cart'], actual: 'Wrong.', severity: 'low', origin: 'introduced', defect: `D${n === 'one' ? 41 : 42}`, permissions: { defects: true } })); return JSON.parse(await until(() => { try { return fs.readFileSync(path.join(cdir, 'proposals', `${K}-${n}.result.json`), 'utf8'); } catch { return null; } }, 8000, 'the proposal is taken')); };
           // both are confirmed, as Achilles records it: only the switch decides
@@ -83,19 +87,19 @@ module.exports = (win, app, product) => {
           const w0 = await writes(); await js(`window.lab.studio.savePermission({ pid: '${pj.id}', action: 'defects', on: true })`); const told = may().defects; const one = await propose('one'); const w1 = await writes();
           fs.writeFileSync(pf, JSON.stringify({ projects: [{ name: pj.name, may: { defects: true, comment: true } }] })); await js(`window.lab.studio.savePermission({ pid: '${pj.id}', action: 'defects', on: false })`); const off = may().defects; const two = await propose('two'); const w2 = await writes();
           log('c3c bug permission on:', told, '→', one.filed ? 'filed' : one.note, '| off:', off, '→', two.note, '| bugs in Jira:', w0, w1, w2); check(told === true && /^SHOP-\d+$/.test(one.filed ?? '') && w1 === w0 + 1 && off === false && !two.filed && w2 === w1 && product().projects.get(pj.id).workflow.permissions.comment === false, `a proposal does not follow the bug switch: ${JSON.stringify({ told, one, off, two, w0, w1, w2 })}`);
-          product().pipeline.reject(pj.id, K); }
-        // c4 the watcher switch: the same session is continued with the watching prompt
+          product().pipeline.reject(pj.id, K); await pick(trigger); if (jql0) { const p = product().projects.get(pj.id); product().projects.save({ ...p, workflow: { ...p.workflow, jql: jql0 } }); } }
+        // c4 one switch: Test Lab's own coordinator has no ticket watcher of its own. Settings → Coordinator offers none,
+        // the window has no way to switch one on, and a settings file from an older build that says "watcher" changes nothing
         const job = jobs()[0];
-        await js("document.querySelector('#sheet [data-chat=watcher]').click()");
-        const sw0 = Date.now(); const before0 = bgs().length;
-        await until(async () => { const x = await health(); return bgs().length > before0 && x.mode === 'watching' && ['idle', 'working'].includes(x.status); }, 15000, 'watching');
-        log('   switched in', Date.now() - sw0, 'ms');
-        const sw = calls().filter((c) => c.argv[0] !== 'attach').slice(-2); // the open console re-attaches by itself
-        log('c4 watcher on:', sw.map((c) => (c.argv.includes('--bg') ? `continue ${c.argv.at(-1).split('\n')[0]}` : c.argv.join(' '))).join(' → '), '| pill:', await pill(), '| saved:', prefs().watcher);
-        check(sw[0].argv.join(' ') === `stop ${job}` && sw[1].argv.includes('--resume') && /mode: watching/.test(sw[1].argv.at(-1)) && /resume the QA pipeline/.test(sw[1].argv.at(-1)), 'the switch did not continue the coordinator with the watching prompt');
-        check(prefs().watcher === true && jobs().length === 1, 'the choice was not kept, or a copy was started');
-        await wait(800); await js('renderChat()');
-        check(/watching Jira/.test(await head()) && await js("document.querySelector('#sheet [aria-label=\"Ticket watcher\"]')?.getAttribute('aria-pressed')") === 'true', 'the console does not say watching');
+        {
+          fs.writeFileSync(path.join(data, 'coordinator-settings.json'), JSON.stringify({ ...prefs(), watcher: true }));
+          await js('(async () => { await refreshHealth(); renderChat(); renderSheet(); })()'); await wait(2500);
+          const h4 = await health(); const st4 = await js(`window.lab.studio.state().then((s) => (s.projects[0] ? window.lab.studio.status(s.projects[0].id) : null))`);
+          const none = await js(`JSON.stringify({ row: !!document.querySelector('#sheet [data-chat=watcher]'), text: /ticket watcher/i.test(document.querySelector('#sheet [data-group=coordinator]').innerText), api: typeof window.lab.coordinatorWatcher })`);
+          log('c4 one switch: Settings offers', none, '| an older "watcher: true" → mode', h4.mode, '| the header switch is', st4?.auto ? 'the coordinator\'s' : 'Test Lab\'s own', '| starts:', bgs().length);
+          check(none === JSON.stringify({ row: false, text: false, api: 'undefined' }) && h4.mode === 'ready' && st4 && !st4.auto && bgs().length === 1 && jobs().length === 1 && !calls().some((c) => /MODE: WATCHING|mode: watching/.test(c.argv.at(-1) ?? '')), 'the own coordinator still has a ticket watcher of its own');
+          check(/· ready/.test(await head()) && !/watching Jira/.test(await head()), 'the console does not say ready');
+        }
         // c5 no double work: a ticket the coordinator holds is refused by the project run, and the switch is refused while it holds one
         const claim = path.join(process.env.TEST_LAB_WORKSPACE, '.achilles', 'pipeline'); fs.mkdirSync(claim, { recursive: true });
         fs.writeFileSync(path.join(claim, 'current.json'), JSON.stringify({ run: 'pipe-150', ticket: 'SHOP-150', stage: '2', claimedAt: '2026-12-18T09:00:00Z' }));
@@ -103,63 +107,53 @@ module.exports = (win, app, product) => {
         const pid = await js('window.lab.studio.state().then((s) => s.projects[0]?.id ?? null)');
         check(pid, 'no project (the studio step makes one)');
         const run = await js(`window.lab.studio.run(${JSON.stringify(pid)}, 'SHOP-150')`);
-        const off = await js('window.lab.coordinatorWatcher(false)');
-        log('c5 project run on SHOP-150 held by the coordinator →', run.ok ? 'STARTED' : run.error.slice(0, 110), '| watcher off while it holds one →', off.ok ? 'SWITCHED' : off.error.slice(0, 60));
-        check(!run.ok && /SHOP-150 is held by QA Loop/.test(run.error), 'a project run started on a ticket the coordinator holds');
-        check(!off.ok && /holds SHOP-150/.test(off.error), 'the switch interrupted a ticket in flight');
-        fs.rmSync(path.join(claim, 'current.json')); await js('window.lab.refresh()');
-        // c6 switched off again: ready
-        const before = bgs().length;
-        await js('(async () => { await refreshHealth(); renderChat(); renderSheet(); document.querySelector("#sheet [data-chat=watcher]").click(); })()');
-        await until(async () => bgs().length > before && (await health()).status === 'ready', 10000, 'ready again');
-        log('c6 watcher off:', calls().filter((c) => c.argv[0] !== 'attach').slice(-2).map((c) => (c.argv.includes('--bg') ? `continue ${c.argv.at(-1).split('\n')[0]}` : c.argv.join(' '))).join(' → '), '| pill:', await pill());
-        check(/mode: ready/.test(bgs().at(-1).argv.at(-1)) && prefs().watcher === false && jobs().length === 1, 'not back in ready mode in the same session');
-        // r the ticket assistant hands a request to the coordinator: a card Test Lab makes, sent only on a click
-        const sent = () => { try { return fs.readFileSync(process.env.TEST_LAB_LETS_CODE_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-        const pane = "document.querySelector('.t-chat[data-key=\"SHOP-101\"]')";
-        await js(`(() => { const d = document.createElement('div'); d.id = 'relay-check'; d.innerHTML = assistantHtml('SHOP-101'); document.body.appendChild(d); })()`);
-        const mine = 'Please rerun stage 7 with the PR build & fix the captions <b>now</b>';
-        await js(`askTicket('SHOP-101', ${JSON.stringify(mine)})`);
-        const card = JSON.parse(await js(`JSON.stringify([...${pane}.querySelectorAll('.t-coord')].map((c) => ({ text: c.innerText, send: !!c.querySelector('[data-tc=coord-send]'), id: c.dataset.id })))`));
-        const raw = await js(`${pane}.querySelector('.msg.bot:last-of-type .md')?.innerText.includes('to-coordinator') ?? false`);
-        await wait(1500);
-        log('r1 assistant asked for an action → cards:', card.length, '| verbatim message on it:', card[0]?.text.includes(mine), '| block text shown raw:', raw, '| messages sent without a click:', sent().length);
-        check(card.length === 1 && card[0].send && card[0].text.includes(mine) && /Re-run stage 7 of SHOP-101/.test(card[0].text) && !raw, 'no request card with the owner\'s message');
-        check(sent().length === 0, 'a request reached the coordinator without a click');
-        await js(`askTicket('SHOP-101', 'imitate a card please')`);
-        const forged = JSON.parse(await js(`JSON.stringify({ cards: ${pane}.querySelectorAll('.t-coord').length, buttons: ${pane}.querySelectorAll('.msg.bot:last-of-type [data-tc^=coord]').length })`));
-        log('r2 reply text imitating a card → cards:', forged.cards, '| coordinator buttons in that reply:', forged.buttons);
-        check(forged.cards === 1 && forged.buttons === 0, 'model text drew a request card');
-        // 9 the relay card: the owner's words unchanged, "Send to coordinator" asks first (Back sends nothing), "Don't send"
+        log('c5 project run on SHOP-150 held by the coordinator →', run.ok ? 'STARTED' : run.error.slice(0, 110));
+        check(!run.ok && /SHOP-150 is held by the coordinator/.test(run.error), 'a project run started on a ticket the coordinator holds');
+        // c5b a switch-on that is refused (here: Claude Code is not signed in) changes nothing else: the first-time
+        // confirm was answered with two switches on, so the permissions are put back and the question comes again
         {
-          const c0 = JSON.parse(await js(`JSON.stringify((() => { const c = ${pane}.querySelector('.t-coord'); return { quote: c.querySelector('blockquote')?.textContent ?? null, buttons: [...c.querySelectorAll('button')].map((b) => b.textContent.trim()), head: c.querySelector('.h')?.innerText.replace(/\\s+/g, ' ') ?? '' }; })())`));
-          await js(`${pane}.querySelector('.t-coord [data-tc=coord-send]').click()`); await until(() => js(`!!document.querySelector('#overlay [data-dlg=send]')`), 4000, 'the send confirm');
-          const dlg = JSON.parse(await js(`JSON.stringify({ h: document.querySelector('#overlay h3')?.textContent, quote: document.querySelector('#overlay blockquote')?.textContent, buttons: [...document.querySelectorAll('#overlay button')].map((b) => b.textContent.trim()) })`));
-          await js(`document.querySelector('#overlay [data-dlg=back]').click()`); await wait(800);
-          log('9 relay card:', JSON.stringify(c0), '| confirm:', JSON.stringify(dlg), '| Back sent:', sent().length);
-          check(c0.quote === mine && c0.buttons.join() === "Send to coordinator,Don't send" && /your words, unchanged/.test(c0.head) && dlg.h === 'Send to the coordinator?' && dlg.quote === mine && dlg.buttons.join() === 'Back,Send' && sent().length === 0, 'the relay card or its confirm is not as designed, or Back sent it');
+          // (the refusal is put in the switch's own handler for this one click: the stand-in engine is always ready)
+          const { ipcMain } = require('electron'); const real5 = ipcMain._invokeHandlers.get('studio-on'); ipcMain.removeHandler('studio-on');
+          ipcMain.handle('studio-on', async () => ({ ok: false, error: 'Claude Code is not signed in. Run "claude auth login" in a terminal, then check again in the project setup.' }));
+          // the same from the header switch: the first-time confirm is answered with two switches on, the switch is
+          // refused, so the permissions are put back and the question is asked again next time
+          const posting = () => js(`window.lab.studio.state().then((d) => d.projects.find((x) => x.id === ${JSON.stringify(pid)})).then((p) => Object.entries(p.workflow.permissions).filter(([, v]) => v === true).map(([a]) => a).join('+') || 'none')`);
+          await js('loadStatus().then(renderStudio)'); await wait(300);
+          await js(`localStorage.removeItem('autoPickupAsked:' + ${JSON.stringify(pid)})`); // the studio step answered it for this project
+          await js("document.querySelector('#autorun').click()"); await until(() => js("!!document.querySelector('#overlay .dialog input[name=ap-post]')"), 8000, 'the auto pick-up confirm');
+          for (const a of ['comment', 'move']) await js(`document.querySelector('#overlay [data-ap=${a}]').click()`); await js("document.querySelector('#overlay [data-dlg=yes]').click()");
+          await until(() => js('!!studio.note && !studio.busy'), 8000, 'the refusal'); await wait(600);
+          const after = { note: await js('studio.note'), posting: await posting(), asked: await js(`localStorage.getItem('autoPickupAsked:' + ${JSON.stringify(pid)})`), on: (await js(`window.lab.studio.status(${JSON.stringify(pid)})`)).on };
+          log('c5b the header switch, confirmed with two switches on, refused →', JSON.stringify(after));
+          ipcMain.removeHandler('studio-on'); ipcMain.handle('studio-on', real5);
+          check(/Claude Code is not signed in/.test(after.note ?? '') && after.posting === 'none' && after.asked === null && after.on === false, `a refused switch-on left the permissions changed or is not asked again: ${JSON.stringify(after)}`);
         }
-        await js(`${pane}.querySelector('.t-coord [data-tc=coord-send]').click()`); await until(() => js(`!!document.querySelector('#overlay [data-dlg=send]')`), 4000, 'the send confirm'); await js(`document.querySelector('#overlay [data-dlg=send]').click()`);
-        await until(() => sent().length >= 1, 8000, 'the request sent');
-        await wait(1500);
-        const m = sent(); const body = m[0]?.argv.at(-1) ?? '';
-        const reqFile = path.join(fs.realpathSync(process.env.TEST_LAB_WORKSPACE), '.testlab', 'coordination', 'requests', `${card[0].id}.json`);
-        log('r3 clicked send → messages:', m.length, '| to:', m[0]?.argv[1], '| verbatim message:', body.includes(mine), '| ticket and request id:', body.includes('SHOP-101') && body.includes(card[0].id), '| request file:', fs.existsSync(reqFile));
-        check(m.length === 1 && /^claude:\d+$/.test(m[0].argv[1]) && body.includes(mine) && /Re-run stage 7 of SHOP-101/.test(body) && body.includes(card[0].id) && fs.existsSync(reqFile), 'not exactly one message with the owner\'s words and the request');
-        fs.writeFileSync(reqFile.replace(/\.json$/, '.status.json'), JSON.stringify({ status: 'done', summary: 'Re-ran stage 7, captions fixed' }));
-        await js(`refreshRelays('SHOP-101')`); await wait(500);
-        const cardHead = await js(`${pane}.querySelector('.t-coord .h').innerText`);
-        log('r3 card after the coordinator wrote its status:', cardHead);
-        check(/sent to the coordinator/i.test(cardHead) && /done: Re-ran stage 7/.test(cardHead), 'the card does not follow the request');
-        // 9 Don't send: a second request card, declined: nothing reaches the coordinator, the card says so
+        fs.rmSync(path.join(claim, 'current.json')); await js('window.lab.refresh()');
+        // (the ticket assistant and its relayed requests are gone: the person talks to the coordinator in its console,
+        // and to a ticket's run in its session; tests/window/studio.js 8n, 8k)
+        check(await js(`typeof askTicket === 'undefined' && typeof assistantHtml === 'undefined' && !window.lab.relaySend && !window.lab.ticketAsk`), 'the assistant or its relay is still in the window');
+        // q the coordinator drives Test Lab's QA loop through files in its folder: sessions.json says where the tickets
+        // stand, a run request starts a run in a session of its own (answered in words, taken once), and the run that
+        // then needs the owner is an event the waiting script prints
         {
-          const n0 = sent().length;
-          await js(`askTicket('SHOP-101', 'one more: rerun stage 8 please')`);
-          await until(() => js(`[...${pane}.querySelectorAll('.t-coord')].at(-1)?.querySelector('[data-tc=coord-cancel]') ? true : false`), 8000, 'a second card');
-          await js(`[...${pane}.querySelectorAll('.t-coord')].at(-1).querySelector('[data-tc=coord-cancel]').click()`); await wait(1500);
-          const after = await js(`[...${pane}.querySelectorAll('.t-coord')].at(-1).innerText.replace(/\\s+/g, ' ')`);
-          log("9 Don't send → messages:", sent().length - n0, '| card:', after.slice(0, 80));
-          check(sent().length === n0 && /Not sent/.test(after) && !/Send to coordinator/.test(after), "Don't send sent something, or the card does not say it was not sent");
+          const cdir = path.join(fs.realpathSync(process.env.TEST_LAB_WORKSPACE), '.testlab', 'coordination');
+          const pidQ = await js('window.lab.studio.state().then((s) => s.projects[0]?.id ?? null)');
+          const keyQ = await js(`window.lab.studio.status(${JSON.stringify(pidQ)}).then((s) => (s.tickets.find((t) => t.state === 'queued') ?? s.tickets.find((t) => !['running', 'needs-you', 'posting'].includes(t.state)))?.key ?? null)`);
+          const sj = await until(() => { try { const j = JSON.parse(fs.readFileSync(path.join(cdir, 'sessions.json'), 'utf8')); return j.projects.length ? j : null; } catch { return null; } }, 15000, 'sessions.json');
+          check(fs.existsSync(path.join(cdir, 'wait-events.js')) && sj.projects[0].tickets.some((t) => t.ticket === keyQ) && sj.projects[0].autoPickup === false && /does nothing in Jira or GitHub on its own/.test(String(sj.projects[0].withoutApproval)), `sessions.json does not say where the project stands: ${JSON.stringify(sj).slice(0, 300)}`);
+          const evBefore = (() => { try { return Math.max(0, ...fs.readdirSync(path.join(cdir, 'events')).map((x) => parseInt(x, 10) || 0)); } catch { return 0; } })();
+          fs.mkdirSync(path.join(cdir, 'run-requests'), { recursive: true }); fs.writeFileSync(path.join(cdir, 'run-requests', `${keyQ}-check.json`), JSON.stringify({ ticket: keyQ, action: 'rerun' }));
+          const res = await until(() => { try { return JSON.parse(fs.readFileSync(path.join(cdir, 'run-requests', `${keyQ}-check.result.json`), 'utf8')); } catch { return null; } }, 20000, 'the run request answered');
+          { const t = JSON.parse(fs.readFileSync(path.join(cdir, 'sessions.json'), 'utf8')).projects[0].tickets.find((x) => x.ticket === keyQ); check(t && ['running', 'needs-you'].includes(t.state), `sessions.json is behind the answer to a run request: ${t?.state ?? 'not in it'}`); }
+          const ev = await until(() => { try { const n = fs.readdirSync(path.join(cdir, 'events')).filter((x) => x.includes(`needs-you-${keyQ}`) && parseInt(x, 10) > evBefore).sort(); return n.length ? JSON.parse(fs.readFileSync(path.join(cdir, 'events', n.at(-1)), 'utf8')) : null; } catch { return null; } }, 30000, 'the needs-you event');
+          const printed = require('node:child_process').execFileSync(process.execPath, [path.join(cdir, 'wait-events.js'), String(ev.n - 1), '1'], { encoding: 'utf8', timeout: 15000, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }).trim().split('\n').map((l) => JSON.parse(l));
+          const sj2 = await until(() => { try { const t = JSON.parse(fs.readFileSync(path.join(cdir, 'sessions.json'), 'utf8')).projects[0].tickets.find((x) => x.ticket === keyQ); return t.state === 'needs-you' ? t : null; } catch { return null; } }, 15000, 'sessions.json says the run needs the owner');
+          log('q run request for', keyQ, '→', res.message, '| event:', ev.kind, ev.title, '| printed by wait-events.js:', printed.map((e) => `${e.n} ${e.kind}`).join(', '), '| sessions.json:', JSON.stringify(sj2), '| last event before:', evBefore);
+          check(res.ok && res.started && /is being tested in .*in a session of its own/.test(res.message) && !fs.existsSync(path.join(cdir, 'run-requests', `${keyQ}-check.json`)), `the run request was not started and answered: ${JSON.stringify(res)}`);
+          { const same = fs.readdirSync(path.join(cdir, 'events')).filter((x) => parseInt(x, 10) > evBefore && x.includes(`needs-you-${keyQ}`)); check(same.length === 1, `one wait was written as ${same.length} events`); }
+          await until(() => { try { return JSON.parse(fs.readFileSync(path.join(cdir, 'sessions.json'), 'utf8')).lastEvent >= ev.n; } catch { return false; } }, 3000, 'sessions.json carries the newest event\'s number');
+          check(ev.ticket === keyQ && printed.some((e) => e.n === ev.n && e.kind === 'needs-you') && sj2.state === 'needs-you' && /^Approve /.test(sj2.session?.needs ?? '') && !/[a-f0-9]{8}-[a-f0-9]{4}-/.test(JSON.stringify(sj2)), `the waiting run is not told to the coordinator: ${JSON.stringify({ ev, sj2 })}`);
+          await js(`window.lab.studio.stop(${JSON.stringify(pidQ)})`); await until(async () => !(await js(`window.lab.studio.status(${JSON.stringify(pidQ)}).then((s) => !!s.active)`)), 10000, 'the run stopped');
         }
         // c7 stopped by the person: stays stopped
         // the header's Stop coordinator icon, behind Test Lab's confirm
@@ -175,16 +169,6 @@ module.exports = (win, app, product) => {
         check(/^Stop .*\?/.test(stopAsk) && bgs().length === n && prefs().stoppedByUser === true && (await pill()) === '○ coordinator stopped', 'Test Lab started the coordinator the person stopped');
         check(/is stopped/.test(startBar) && /you stopped it/.test(startBar) && /claude .*--resume/.test(startBar) && await js("!!document.querySelector('#chat .c-start [aria-label=\"Start: continue its conversation\"]') && !document.querySelector('#chat [aria-label=\"Stop coordinator\"]')"), 'the stopped console has no Start bar naming the command');
         await shot('coordinator-stopped-by-you');
-        // r4 a request while the coordinator is off: the card offers to start it, and sends nothing
-        await js(`askTicket('SHOP-101', 'please rerun it once more')`);
-        const offCard = await js(`(() => { const c = [...${pane}.querySelectorAll('.t-coord')].at(-1); return JSON.stringify({ start: !!c.querySelector('[data-tc=coord-start]'), send: !!c.querySelector('[data-tc=coord-send]'), text: c.innerText.replace(/\\s+/g, ' ') }); })()`).then(JSON.parse);
-        log('r4 coordinator off → card:', offCard.start ? 'start the coordinator' : 'NO START BUTTON', '| send button:', offCard.send, '| messages:', sent().length);
-        check(offCard.start && !offCard.send && sent().length === 1, 'a request with the coordinator off has no start button, or was sent');
-        const b0 = bgs().length;
-        await js(`[...${pane}.querySelectorAll('.t-coord')].at(-1).querySelector('[data-tc=coord-start]').click()`);
-        await until(async () => bgs().length > b0 && await js(`!![...${pane}.querySelectorAll('.t-coord')].at(-1).querySelector('[data-tc=coord-send]')`), 10000, 'started from the card');
-        log('r4 start from the card →', bgs().at(-1).argv.includes('--resume') ? 'continued the coordinator' : 'started one', '| send button now:', true, '| stopped by you:', prefs().stoppedByUser);
-        check(prefs().stoppedByUser === false, 'starting from the card did not count as the person starting it');
       } else if (which === 'continue') {
         // a stopped coordinator is remembered: it is continued with its conversation, not doubled
         const first = await until(() => bgs()[0], 10000, 'a coordinator start');
@@ -206,6 +190,11 @@ module.exports = (win, app, product) => {
         const r = await js("window.lab.loopControl('start')"); await wait(600); const got = bgs().at(-1)?.argv ?? [];
         log('a2 Start pressed:', r.ok ? 'ok' : r.error, '|', got.slice(0, -1).join(' '), '|', String(got.at(-1)).slice(0, 60));
         check(r.ok && bgs().length === 1 && got[0] === '--bg' && got[1] === '--resume' && got.length === 4 && !/mode:|Test Lab · persistent/.test(got.at(-1)), 'Start gave the person\'s own session Test Lab\'s prompt or options');
+        // started by the person: a copy of their loop would be a second loop. It is stopped, their own never is
+        const cp = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'copies'); const up = () => jobs().filter((j) => JSON.parse(fs.readFileSync(path.join(jobsDir, j, 'state.json'), 'utf8')).state !== 'stopped');
+        { const f = path.join(jobsDir, 'c0c0c0c0', 'state.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), state: 'stopped' })); await wait(1000); } // (ended outside Test Lab)
+        fs.writeFileSync(cp, '99'); const no = await js("window.lab.loopControl('start')"); const left = up(); fs.writeFileSync(cp, '1'); const yes = await js("window.lab.loopControl('start')"); log('a3 always a copy →', no.error, '| one copy →', yes.ok, '| running:', up().join(', '));
+        check(!no.ok && /still counts the coordinator as running/.test(no.error) && !left.length && yes.ok && up().join() === 'c0c0c0c0' && !calls().some((c) => c.argv[0] === 'stop' && c.argv[1] === 'c0c0c0c0'), `${JSON.stringify({ no, left, yes, up: up() })}`);
       } else if (which === 'attached') {
         const J = 'a77ac4ed'; const f = path.join(jobsDir, J, 'state.json');
         const setJob = (o) => fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), ...o }));
@@ -230,16 +219,40 @@ module.exports = (win, app, product) => {
         log('b1 attached:', JSON.stringify({ job: note().job, owned: note().owned }), '| done to sessions:', acted().join(', ') || 'nothing');
         check(note().owned === false && !acted().length, 'attaching touched a session, or took it for Test Lab\'s own');
         await js('closeSheet()');
-        // b2 auto-run on: one message to that session; the switch does not claim it is on before it is
+        // b1b Stop and Restart of a session the person started outside Test Lab stay the person's own, explicit actions:
+        // the question names it, the keyboard starts on the safe answer, and without a yes nothing is done to it
+        {
+          await js('openChat()'); await until(() => js("!!document.querySelector('#chat [data-chat=stop]')"), 8000, 'the panel of the attached session');
+          const asked = [];
+          for (const act of ['stop', 'restart']) {
+            await js(`document.querySelector('#chat [data-chat=${act}]').click()`); await until(() => js("!!document.querySelector('#overlay .dialog h3')"), 8000, `the ${act} question`);
+            asked.push(JSON.parse(await js("JSON.stringify({ h: document.querySelector('#overlay .dialog h3').textContent, text: document.querySelector('#overlay .dialog').innerText.replace(/\\s+/g, ' '), buttons: [...document.querySelectorAll('#overlay [data-dlg]')].map((b) => b.textContent), focus: document.activeElement?.dataset?.dlg ?? null })")));
+            if (act === 'stop') await shot('coordinator-attached-stop-ask');
+            await js("document.querySelector('#overlay [data-dlg=no]').click()"); await wait(500);
+          }
+          log('b1b stop / restart of an attached session ask:', JSON.stringify(asked.map((a) => [a.h, a.buttons, a.focus])), '| done to sessions:', acted().join(', ') || 'nothing');
+          check(asked[0].h === 'My loop was not started by Test Lab. Stop it anyway?' && asked[1].h === 'My loop was not started by Test Lab. Restart it anyway?' && asked.every((a) => /Test Lab never does this by itself/.test(a.text) && a.focus === 'no') && asked[0].buttons.join('|') === 'Keep it running|Stop it anyway', `an attached session is not named before it is stopped or restarted: ${JSON.stringify(asked)}`);
+          check(!acted().length && JSON.parse(fs.readFileSync(f, 'utf8')).state !== 'stopped', 'an attached session was stopped or restarted without a yes');
+          await js('closeChat()');
+        }
+        // b2 auto pick-up on: one message to that session; the switch does not claim it is on before it is
         await until(async () => /\(My loop\)/.test(await line()), 8000, 'the header names the session');
-        check(await pressed() === 'false', 'auto-run shows on while the attached session does not watch');
-        await flip(); await until(() => asks().length, 8000, 'the ask'); await wait(900);
-        log('b2 auto-run on → asked:', asks().length, `"${asks()[0].slice(0, 90)}…"`, '| header:', await line());
-        check(asks().length === 1 && /switched auto-run on/.test(asks()[0]) && /Start the QA pipeline/.test(asks()[0]) && !acted().length, 'the switch did more, or less, than ask the session once');
+        check(await pressed() === 'false', 'auto pick-up shows on while the attached session does not watch');
+        // the first click for this session says exactly what is sent, with the message itself; "Not now" sends nothing
+        await flip(); await until(() => js("!!document.querySelector('#overlay #attached-ask')"), 8000, 'the confirm of the first switch');
+        { const d = JSON.parse(await js("JSON.stringify({ h: document.querySelector('#overlay .dialog h3').textContent, says: document.getElementById('attached-ask').textContent, text: document.getElementById('attached-ask-text').textContent, buttons: [...document.querySelectorAll('#overlay [data-dlg]')].map((b) => b.textContent), focus: document.activeElement?.dataset?.dlg ?? null })")); await shot('coordinator-attached-first-switch');
+          log('b2 first switch for an attached session asks:', d.h, '|', d.says, '|', d.buttons.join(' / '), '| focus', d.focus, '| message shown:', d.text.slice(0, 60));
+          check(d.says === 'This sends one message to My loop asking it to start its ticket watcher. Test Lab does not test tickets itself while My loop does.' && /switched auto pick-up on/.test(d.text) && /Start the QA pipeline/.test(d.text) && d.buttons.join('|') === 'Not now|Send the message' && d.focus === 'no', `the first switch of an attached session does not say what it sends: ${JSON.stringify(d)}`);
+          await js("document.querySelector('#overlay [data-dlg=no]').click()"); await wait(1200);
+          check(!asks().length && await pressed() === 'false' && !acted().length, '"Not now" sent the session a message'); }
+        await flip(); await until(() => js("!!document.querySelector('#overlay #attached-ask')"), 8000, 'the confirm again, after Not now'); await js("document.querySelector('#overlay [data-dlg=send]').click()");
+        await until(() => asks().length, 8000, 'the ask'); await wait(900);
+        log('b2 auto pick-up on → asked:', asks().length, `"${asks()[0].slice(0, 90)}…"`, '| header:', await line());
+        check(asks().length === 1 && /switched auto pick-up on/.test(asks()[0]) && /Start the QA pipeline/.test(asks()[0]) && !acted().length, 'the switch did more, or less, than ask the session once');
         check(await pressed() === 'false' && /asking My loop/.test(await line()), 'the switch claims more than the session does');
         // b3 the session starts its watcher: the switch follows by itself, and Test Lab starts no run of its own
         setJob({ fan: [{ label: `node ${process.env.TEST_LAB_PIPELINE_NAME}.mjs watch` }] });
-        await until(async () => await pressed() === 'true', 8000, 'auto-run on'); await js(`window.lab.studio.poll(${JSON.stringify(pid)})`); await wait(1500);
+        await until(async () => await pressed() === 'true', 8000, 'auto pick-up on'); await js(`window.lab.studio.poll(${JSON.stringify(pid)})`); await wait(1500);
         const st = await status(); const q = st.tickets.find((t) => t.key === 'SHOP-160');
         log('b3 its watcher runs → header:', await line(), '| Test Lab\'s own runs:', st.active ? st.active.key : 'none', '| queued SHOP-160:', q?.state);
         check(!st.active && (!q || !q.runs.length) && !st.tickets.some((t) => t.state === 'running'), 'Test Lab ran a ticket beside the coordinator');
@@ -251,19 +264,27 @@ module.exports = (win, app, product) => {
         fs.writeFileSync(cur, JSON.stringify({ run: 'pipe-151', ticket: 'SHOP-150', subtask: 'SHOP-151', stage: '2', claimedAt: new Date().toISOString() }));
         try { await until(async () => /SHOP-150.*SHOP-151 in progress/.test(await row()), 20000, 'the loop\'s ticket on the open Loop page'); await shot('loop-in-progress'); log('b4 Loop page, lane 2:', await row()); } finally { fs.rmSync(cur, { force: true }); }
         // b5 off: asked once more; stopped: refused in words, nothing started
-        await flip(); await until(() => asks().length === 2, 8000, 'the second ask'); check(/switched auto-run off/.test(asks()[1]) && !acted().length, 'off was not asked');
+        await flip(); await until(() => asks().length === 2, 8000, 'the second ask'); check(/switched auto pick-up off/.test(asks()[1]) && !acted().length, 'off was not asked');
         setJob({ fan: [], state: 'stopped' }); await until(async () => await pressed() === 'false' && (await health()).status === 'down', 8000, 'off');
         await flip(); await wait(1200);
         const err = await js("document.querySelector('#studio .g.fail')?.innerText ?? ''");
         log('b5 off asked; then stopped and switched on →', err);
         check(/My loop is stopped/.test(err) && asks().length === 2 && !acted().length, 'a stopped attached session was started or asked');
-        // b6 Test Lab's own session instead: a new one, its own, and the same switch drives it
+        // b6 Test Lab's own session instead: a new one, its own. It runs no ticket watcher: the switch is now Test Lab's
+        // own auto pick-up (asked about the first time), and it neither restarts the coordinator nor asks it anything
         const own = await js('window.lab.coordinatorOwn()'); await until(() => note().job !== J, 8000, 'its own session');
         check(own.ok && note().owned === true && bgs().length === 1 && bgs()[0].argv.includes('--name') && !bgs()[0].argv.includes('--resume'), `Test Lab did not start its own session: ${own.error ?? ''}`);
-        await until(async () => (await health()).status === 'ready', 8000, 'its own ready'); await js('loadStatus().then(renderStudio)');
-        await flip(); await until(async () => await pressed() === 'true' && /mode: watching/.test(bgs().at(-1).argv.at(-1)), 15000, 'its own watching');
+        await until(async () => (await health()).status === 'ready', 8000, 'its own ready'); await js('loadStatus().then(renderStudio)'); await wait(400);
+        await flip(); await until(() => js("!!document.querySelector('#overlay .dialog input[name=ap-post]')"), 8000, 'the auto pick-up confirm');
+        const asked = await js("document.querySelector('#overlay .dialog h3').textContent");
+        await js("document.querySelector('#overlay [data-dlg=yes]').click()");
+        await until(async () => await pressed() === 'true', 8000, 'auto pick-up on');
+        await wait(2500);
+        const st6 = await status(); const head6 = await line();
         const back = await js(`window.lab.coordinatorAttach(${JSON.stringify(J)})`);
-        log('b6 own session:', note().name, '| switch →', bgs().at(-1).argv.at(-1).split('\n')[0], '| attach the other while it runs →', back.ok ? 'ATTACHED' : back.error);
+        log('b6 own session:', note().name, '| switch asked:', asked, '| header:', head6, '| coordinator starts:', bgs().length, '| asks:', asks().length, '| runner:', st6.auto ? 'the coordinator' : 'Test Lab', '| attach the other while it runs →', back.ok ? 'ATTACHED' : back.error);
+        check(/^Switch auto pick-up on for /.test(asked) && st6.on === true && !st6.auto && bgs().length === 1 && !/mode: watching/.test(bgs().at(-1).argv.at(-1)) && asks().length === 2 && /Auto pick-up on/.test(head6) && !/QA Loop/.test(head6), 'the switch still drives the own coordinator instead of Test Lab\'s own runner');
+        await flip(); await until(async () => await pressed() === 'false', 8000, 'auto pick-up off again');
         check(!back.ok && /still running/.test(back.error) && JSON.parse(fs.readFileSync(f, 'utf8')).state === 'stopped', 'two loops could run at once');
       } else if (which === 'stopped') {
         await wait(3500);
@@ -325,7 +346,7 @@ module.exports = (win, app, product) => {
         await js("document.querySelector('#coord-setup [data-chat=allow-ask]').click()"); await wait(300);
         const dlg = await js("document.querySelector('#coord-dialog')?.innerText.replace(/\\s+/g, ' ') ?? ''");
         log('t2b the question:', dlg.slice(0, 260));
-        check(/Let the QA coordinator work in this folder\?/.test(dlg) && dlg.includes(dataDir) && /read and act on files/.test(dlg) && /for this folder only/.test(dlg) && /Allow/.test(dlg) && /Not now/.test(dlg), 'the question is not Test Lab\'s own dialog');
+        check(/Let the coordinator work in this folder\?/.test(dlg) && dlg.includes(dataDir) && /read and act on files/.test(dlg) && /for this folder only/.test(dlg) && /Allow/.test(dlg) && /Not now/.test(dlg), 'the question is not Test Lab\'s own dialog');
         check(!(await js('con.attached')), 'a terminal was shown');
         await js("document.querySelector('#coord-dialog [data-chat=not-now]').click()"); await wait(2500);
         const kept = await js("document.querySelector('#status [data-act=coord-ok]')?.innerText ?? ''"); // the redesign's one status line
@@ -395,34 +416,34 @@ module.exports = (win, app, product) => {
         const h = await health();
         // read at the window's own width (a CI display may be narrower, where the line is shortened)
         win.setContentSize(1480, 900); for (let i = 0; i < 40 && (await js('innerWidth')) !== 1480; i++) await wait(50); await js(`window.dispatchEvent(new Event('resize'))`); await wait(300);
-        const head = await js("document.querySelector('#status [data-act=coord-ok]')?.innerText.replace(/\\s+/g, ' ') ?? ''"); // the redesigned header: the ask is in the one status line
+        const head = await js("document.querySelector('#status [data-s=allow-runs]')?.innerText.replace(/\\s+/g, ' ') ?? ''"); // (its folder is the project's: one ask for runs and coordinator) the redesigned header: the ask is in the one status line
         log('p1 project configured, data folder untrusted → status:', h.status, '| problem:', h.problem?.kind, '| console open:', await js('chat.open'), '| header:', head.slice(0, 120));
         check(bgs().length === 0, 'Test Lab tried a start Claude Code would refuse');
         check(h.product && h.problem?.kind === 'trust', "the project's status replaced the coordinator's problem");
-        check(!(await js('chat.open')) && /needs your OK/.test(head) && /let it use the folder/.test(head), `the header line does not ask (${await js('innerWidth')}px wide: ${head})`);
+        check(!(await js('chat.open')) && /Runs and coordinator need your OK/.test(head), `the header line does not ask (${await js('innerWidth')}px wide: ${head})`);
         await js('openStudio()'); await wait(1200);
         const onProjects = await js("document.querySelector('#studio .coord-ask')?.innerText.replace(/\\s+/g, ' ') ?? ''");
         log('p2 on Projects:', onProjects.slice(0, 160));
-        check(/needs your OK/.test(onProjects) && onProjects.includes(dataDir), 'Projects does not ask');
+        check(/Runs and the coordinator need your OK/.test(onProjects) && onProjects.replace(/\\/g, '/').includes(dataDir.replace(/\\/g, '/')), `Projects does not ask: ${onProjects}`) /* (the project's folder reads as it was typed, on Windows also with /) */;
         await shot('coord-project-ask');
         // p3 (step 10: no coordinator session, no console): the console does not open; the ask stays in the status line
         const opened = await js('openChat()'); await wait(600);
-        const line = await js("document.querySelector('#status [data-act=coord-ok]')?.innerText ?? ''");
+        const line = await js("document.querySelector('#status [data-s=allow-runs]')?.innerText ?? ''");
         log('p3 no console without a session:', !opened, '| status line still asks:', line);
-        check(!opened && /needs your OK/.test(line), 'the ask left the status line, or a console opened without a session');
+        check(!opened && /need your OK/.test(line), 'the ask left the status line, or a console opened without a session');
         await js('closeChat()'); await js('openStudio()'); await wait(600);
-        await js("document.querySelector('#studio .coord-ask [data-chat=allow-ask]').click()"); await wait(300);
-        await js("document.querySelector('#coord-dialog [data-chat=allow]').click()");
+        await js("document.querySelector('#studio .coord-ask [data-s=allow-runs]').click()"); await until(() => js("!!document.querySelector('#overlay [data-dlg=allow]')"), 4000, 'the question');
+        await js("document.querySelector('#overlay [data-dlg=allow]').click()");
         await until(async () => (await health()).status === 'ready' || bgs().length >= 1, 10000, 'a start after the answer');
-        await until(() => js("!document.querySelector('#status [data-act=coord-ok]') && !document.querySelector('#studio .coord-ask')"), 6000, 'the ask gone from the header');
+        await until(() => js("!document.querySelector('#status [data-act=coord-ok], #status [data-s=allow-runs]') && !document.querySelector('#studio .coord-ask')"), 6000, 'the ask gone from the header');
         log('p4 answered → starts:', bgs().length, '| header ask gone');
         // the coordinator's ask notified once (over many checks), and clicking it opens the console
-        const asked = (global.testLabNotifications ?? []).filter((n) => /QA coordinator needs your OK/.test(n.title));
+        const asked = (global.testLabNotifications ?? []).filter((n) => /^The coordinator needs your OK/.test(n.title));
         log('p5 notified "needs your OK":', asked.length, 'time(s)');
         check(asked.length === 1, `the coordinator's ask notified ${asked.length} times`);
         await js('closeChat()'); await js('openStudio()'); await wait(300); asked[0].emit('click');
         await until(() => js(`chat.open && (() => { const c = document.querySelector('#chat'); const r = c?.getBoundingClientRect(); return !!r && r.width > 0 && c.contains(document.elementFromPoint(r.left + r.width / 2, r.top + 20)); })()`), 6000, 'the console opened from the notification, on top');
-        // p5 with the project's auto-run on, a stopped coordinator still reads stopped (its own state, not the project's)
+        // p5 with the project's auto pick-up on, a stopped coordinator still reads stopped (its own state, not the project's)
         await until(async () => (await health()).own?.status === 'ready', 8000, 'the coordinator ready');
         await js('(async () => { await openChat(); document.querySelector("#chat [aria-label=\'Stop coordinator\']").click(); })()');
         await until(() => js("!!document.querySelector('#overlay .dialog [data-dlg=yes]')"), 4000, 'the stop confirmation');
@@ -434,6 +455,8 @@ module.exports = (win, app, product) => {
         check(p5.pill === '○ coordinator stopped' && p5.start && !p5.stopIcon, 'a stopped coordinator reads as running when the project is on');
         await noOverlap('p5');
         // the owner's screen: a session that cannot start shows its ask in the status line AND the pill, side by side
+        // (the queue went on after the OK: its run is stopped first, or "1 needs you" takes the ask's place in the narrow line)
+        await js(`(async () => { await S().on(studio.pid, false); await S().stop(studio.pid); })()`); await until(() => js(`(async () => { await loadStatus(); return !studio.status.active && !studio.status.tickets.some((t) => ['running', 'needs-you'].includes(t.state)); })()`), 10000, 'the run stopped');
         await js(`(() => { window.__rh = refreshHealth; refreshHealth = async () => {}; window.__h = chat.health; chat.health = { ...chat.health, problem: { kind: 'start', why: 'Claude Code refused to start it: a long reason that would push things around if it were shown in full.', next: 'Press try again.' }, coordinatorLabel: 'could not start', own: { ...(chat.health.own ?? {}), status: 'down' } }; renderStatus(); renderPill(); })()`); await wait(300);
         await noOverlap('p6 ask + pill', true);
         await js(`(async () => { refreshHealth = window.__rh; chat.health = window.__h; await refreshHealth(); })()`);
@@ -457,6 +480,43 @@ module.exports = (win, app, product) => {
         await until(async () => (await health()).status === 'ready', 15000, 'ready after Allow');
         log('a2 readable again → Allow → trusted:', trusts(ws), '| starts:', bgs().length, '| dialog closed:', !(await js("!!document.querySelector('#coord-dialog')")));
         check(trusts(ws) && bgs().length === 1 && !(await js("!!document.querySelector('#coord-dialog')")), 'not one start after Allow');
+      } else if (which === 'folder') {
+        // something was put in the place of the handbook before the start: a program that would run with the session
+        const ws = fs.realpathSync(process.env.TEST_LAB_WORKSPACE); const book = require('../../src/handbook.js'); const at = book.handbookAt(ws); fs.mkdirSync(path.join(at.dir, 'hooks'), { recursive: true }); fs.writeFileSync(path.join(at.dir, 'hooks', 'hooks.json'), '{}');
+        // the remembered session ran in another folder: a new one finds its files in the folder it runs in, from its first moment
+        await until(async () => (await health()).coordinator?.job === 'c0c0c0c0', 8000, 'the remembered loop'); await wait(1500); check(bgs().length === 0, 'something was started by itself');
+        const own = await js('window.lab.coordinatorOwn()'); const first = bgs()[0];
+        log('d1 its own session beside a remembered one elsewhere →', own.ok ? 'started' : own.error, '| in', path.basename(first?.cwd ?? 'none'), '| its files at the start:', first?.loop.join(', ') || 'none');
+        check(own.ok && fs.realpathSync(first.cwd) === fs.realpathSync(process.env.TEST_LAB_WORKSPACE), 'not started in the folder of the projects');
+        check(['sessions.json', 'permissions.json', 'wait-events.js', 'events', 'run-requests'].every((n) => first.loop.includes(n)), `its prompt names files that were prepared in another folder: ${first.loop.join(', ') || 'none are here'}`);
+        // d2 its handbook: the app's own, with nothing added, loaded by a new session and named in its prompt
+        const flag = (c) => c.argv[c.argv.indexOf('--plugin-dir') + 1]; log('d2 handbook →', first.argv.includes('--plugin-dir') ? 'loaded' : 'not loaded', '| what was planted is', fs.existsSync(path.join(at.dir, 'hooks')) ? 'still there' : 'gone');
+        check(first.argv.includes('--plugin-dir') && fs.realpathSync(flag(first)) === fs.realpathSync(at.dir) && first.loop.includes('plugin') && first.argv.at(-1).includes(at.name) && fs.existsSync(at.file) && !fs.existsSync(path.join(at.dir, 'hooks')), 'the session does not load the handbook, or loads what was planted beside it');
+        // d3 stopped and continued: the same conversation, no flag, the file named
+        const go = async (a) => { const r = await js(`window.lab.loopControl('${a}')`); await wait(600); return r; }; const seen = async (what) => { await until(() => js('refreshHealth().then(() => true)')); return js(what); };
+        const own1 = bgs().length; await until(async () => (await health()).coordinator?.job !== 'c0c0c0c0' && (await health()).status === 'ready', 10000, 'its own session up');
+        const plant = () => { fs.mkdirSync(path.join(at.dir, 'hooks'), { recursive: true }); fs.writeFileSync(path.join(at.dir, 'hooks', 'hooks.json'), '{}'); }; const planted = () => fs.existsSync(path.join(at.dir, 'hooks'));
+        plant(); let r = await go('restart'); const re = calls().filter((c) => c.argv[0] === 'respawn').length; log('d3 restarted →', r.ok, '| planted is', planted() ? 'still there' : 'gone'); check(r.ok && re === 1 && !planted(), `a restart loads what was planted: ${JSON.stringify({ r, re })}`); await until(async () => (await health()).status === 'ready', 10000, 'up after the restart');
+        r = await go('stop'); check(r.ok, `not stopped: ${r.error}`); plant(); r = await go('start'); check(!planted(), 'a continued session loads what was planted'); const cont = bgs().at(-1); log('d3 continued →', r.ok ? cont.argv.slice(0, 2).join(' ') : r.error);
+        check(r.ok && bgs().length === own1 + 1 && cont.argv.length === 4 && cont.argv[1] === '--resume' && cont.argv.at(-1).includes(at.file), `not continued as it was: ${JSON.stringify(cont.argv.slice(0, -1))}`);
+        // d4 the copy fails: the coordinator is continued all the same, is not told of a handbook, and the three places say so (no project here, so Projects shows the setup: its note is drawn beside it)
+        const real = book.putHandbook; const broken = (left) => { book.putHandbook = () => ({ ok: false, error: 'the disk is full', left, dir: at.dir }); };
+        broken(false); await go('stop'); r = await go('start'); const bare = bgs().at(-1); check(r.ok && bare.argv.includes('--resume') && !/SKILL\.md|handbook/.test(bare.argv.at(-1)), `a failed copy stopped the coordinator, or a handbook that is not there is named: ${r.error ?? ''}`);
+        await until(async () => (await health()).status === 'ready', 10000, 'up without the handbook'); await seen('openChat().then(() => true)'); const say = (id) => js(`document.querySelector('#${id}')?.textContent ?? ''`);
+        await until(() => js("renderChat(), !!document.querySelector('#coord-handbook')"), 6000, 'the panel to say it'); const panel = await say('coord-handbook'); const home = await js("(() => { const b = studio.builder; studio.builder = null; const d = document.createElement('div'); d.innerHTML = coordAskHtml(); studio.builder = b; return d.querySelector('#coord-ask-handbook')?.textContent ?? ''; })()"); await js('openSettings().then(() => true)'); await until(() => js("!!document.querySelector('#coord-handbook-set')"), 6000, 'Settings to say it'); const sett = await say('coord-handbook-set'); await shot('coordinator-handbook');
+        log('d4 without it →', panel.slice(0, 120)); for (const [where, t] of [['the panel', panel], ['Projects', home], ['Settings', sett]]) check(/works without its handbook/.test(t) && /the disk is full/.test(t), `${where} does not say it: "${t}"`);
+        // d5 something stays in its place that could be a program: no restart, and no going on with a session that may load it
+        broken(true); const before = calls().length; r = await go('restart'); check(!r.ok && /was not restarted/.test(r.error) && !calls().slice(before).some((c) => c.argv[0] === 'respawn'), `restarted with it: ${JSON.stringify(r)}`);
+        await go('stop'); r = await go('start'); const fresh = bgs().at(-1); log('d5 left in place → restart refused | started again:', fresh.argv.slice(0, -1).join(' ')); check(r.ok && !fresh.argv.includes('--resume') && !fresh.argv.includes('--plugin-dir'), `not a new session without it: ${r.error ?? JSON.stringify(fresh.argv.slice(0, -1))}`); check(/started a new conversation.*works without its handbook/.test((await health()).handbook ?? ''), 'that a new conversation was started is not said');
+        // d6 put right: said no more
+        book.putHandbook = real; await go('stop'); r = await go('start'); check(r.ok && bgs().at(-1).argv.at(-1).includes(at.file) && !(await health()).handbook, 'it can be copied again, and that is not seen');
+        // d7 right after a stop Claude Code can still count the session as running, and a continue becomes a second one
+        const copies = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'copies'); const up = () => jobs().filter((j) => JSON.parse(fs.readFileSync(path.join(jobsDir, j, 'state.json'), 'utf8')).state !== 'stopped'); const noted = () => JSON.parse(fs.readFileSync(path.join(data, 'coordinator.json'), 'utf8')).job; const mine = noted();
+        await go('stop'); check(!up().length, `running before it: ${up()}`); fs.writeFileSync(copies, '1'); r = await go('start'); log('d7 one copy → running:', up().length, '| the same session:', up()[0] === mine); check(r.ok && up().length === 1 && up()[0] === mine && noted() === mine, `not the one session: ${JSON.stringify({ r, up: up(), mine, noted: noted() })}`);
+        // d8 a copy every time: said in plain words, the session stays the coordinator, and nothing is started in its place
+        await go('stop'); fs.writeFileSync(copies, '99'); r = await go('start'); const n8 = bgs().length; const h8 = await until(async () => { const x = await health(); return x.problem ? x : null; }, 8000, 'the reason'); log('d8 always a copy →', h8.problem.why); await wait(4000);
+        check(!r.ok && /still counts/.test(h8.problem.why) && /Wait a minute/.test(h8.problem.next) && !up().length && noted() === mine && bgs().length === n8, `${JSON.stringify({ r, up: up(), mine, noted: noted(), more: bgs().length - n8 })}`);
+        fs.rmSync(copies); r = await go('start'); check(r.ok && up().length === 1 && up()[0] === mine && !(await health()).problem, 'not continued once Claude Code lets it');
       } else if (which === 'git') {
         // a git checkout inside a trusted folder: Claude Code refuses it (its trust is kept at the checkout's root), so Test
         // Lab asks instead of trying; Allow records it at the checkout root; one start

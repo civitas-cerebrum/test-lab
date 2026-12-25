@@ -30,7 +30,7 @@ module.exports = (win, app) => {
         // 3 a posted ticket says what was tested, from its run, never "Will test" or "latest build"
         const row = await text('#s-panel [data-runrow]');
         log(`3 (${w}) the run line:`, row);
-        check(row === `Tested: PR #${PR} · build ${BUILD} (${HEAD}) · Android · UK staging`, `the run line does not say what was tested (PR, build number, commit, platform, market and environment; no path): ${row}`);
+        check(row === `Tested: PR #${PR} · build ${BUILD} (${HEAD}) · Android · UK staging Run again`, `the run line does not say what was tested (PR, build number, commit, platform, market and environment; no path): ${row}`);
         // 4 Outcome: always shown, not folded, the verdict line first
         const out = JSON.parse(await js(`JSON.stringify((() => { const s = document.querySelector('#s-outcome'); return s && { folded: !!s.closest('details') || !!document.querySelector('#s-panel details.s-old'), head: s.querySelector('h3')?.innerText.trim(), first: s.querySelector('.md')?.innerText.trim().split('\\n')[0] ?? '' }; })())`));
         log(`4 (${w}) Outcome:`, JSON.stringify(out));

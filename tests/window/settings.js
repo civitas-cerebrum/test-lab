@@ -18,7 +18,7 @@ module.exports = (win, app) => {
           wraps: [...s.querySelectorAll('.kvrow > :first-child')].filter((l) => l.offsetParent && l.getBoundingClientRect().height > parseFloat(getComputedStyle(l).lineHeight) * 1.5).map((l) => l.textContent) }); })()`));
       log('1 Settings page:', JSON.stringify({ ...page, text: undefined })); await shot('1-settings');
       check(page.left === 0 && page.width >= 1000 && page.under >= -1 && page.title === 'Settings', `Settings is not a page under the header: ${JSON.stringify({ ...page, text: undefined })}`);
-      check(JSON.stringify(page.groups) === JSON.stringify(['Jira', 'Project', 'Permissions', 'Notifications', 'Coordinator', 'App']), `Settings sections: ${page.groups}`);
+      check(JSON.stringify(page.groups) === JSON.stringify(['Permissions', 'Jira', 'Project', 'Notifications', 'Coordinator', 'App']), `Settings sections: ${page.groups}`);
       check(!/run onboarding|tabs on (its|the) board|This machine/.test(page.text) && page.setupEntries === 1, `old Settings text, or more than one setup entry: ${page.setupEntries} ${page.text.match(/run onboarding|tabs on (its|the) board|This machine/)?.[0]}`);
       check(!page.wraps.length, `labels wrap: ${page.wraps}`);
       // 2 Jira: the site and account, the pickup query in place (no "edit" first), saved filters and "+ filter"
@@ -42,17 +42,17 @@ module.exports = (win, app) => {
       await js(`document.querySelector('[data-sheet=q-save]').click()`); await until(`/saved/i.test(document.querySelector('#sheet [data-group=jira]').innerText)`);
       const saved = await js(`(sheet.projects.find((p) => p.id === studio.pid) ?? {}).pickupJql ?? ''`); log('4 saved; the pickup query is:', saved); check(/issuetype = "Story"/.test(saved), `the query was not saved: ${saved}`);
       // 5 Project: the folder, the test environment name, and the move after posting (saved)
-      const proj = JSON.parse(await js(`JSON.stringify({ text: document.querySelector('#sheet [data-group=project]').innerText.replace(/\\s+/g, ' '), env: !!document.querySelector('#sheet [data-sheet-env]'), move: [...(document.querySelector('#sheet [data-sheet-move]')?.options ?? [])].map((o) => o.value) })`));
+      const proj = JSON.parse(await js(`JSON.stringify({ text: document.querySelector('#sheet [data-group=project]').innerText.replace(/\\s+/g, ' '), env: !!document.querySelector('#sheet [data-sheet-env]'), move: [...(document.querySelector('#sheet [data-part="wf.onPass"]')?.options ?? [])].map((o) => o.value) })`));
       log('5 Project:', JSON.stringify(proj));
       check(/Project folder/.test(proj.text) && /repo/.test(proj.text) && proj.env && proj.move.includes(''), `the Project section: ${JSON.stringify(proj)}`);
-      await until(`(document.querySelector('#sheet [data-sheet-move]')?.options.length ?? 0) > 2`);
-      const to = await js(`[...document.querySelector('#sheet [data-sheet-move]').options].map((o) => o.value).find((v) => v && v !== 'Done' && v !== document.querySelector('#sheet [data-sheet-move]').value)`);
-      await js(`(() => { const s = document.querySelector('#sheet [data-sheet-move]'); s.value = ${JSON.stringify(to)}; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      await until(`(document.querySelector('#sheet [data-part="wf.onPass"]')?.options.length ?? 0) > 2`);
+      const to = await js(`[...document.querySelector('#sheet [data-part="wf.onPass"]').options].map((o) => o.value).find((v) => v && v !== 'Done' && v !== document.querySelector('#sheet [data-part="wf.onPass"]').value)`);
+      await js(`(() => { const s = document.querySelector('#sheet [data-part="wf.onPass"]'); s.value = ${JSON.stringify(to)}; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
       await until(`(sheet.projects.find((p) => p.id === studio.pid)?.workflow.onPass ?? '') === ${JSON.stringify(to)}`);
-      const never = JSON.parse(await js(`JSON.stringify([...document.querySelector('#sheet [data-sheet-move]').options].map((o) => o.value))`)); log('5b move after posting saved:', to, '| offered:', never.join(', '));
+      const never = JSON.parse(await js(`JSON.stringify([...document.querySelector('#sheet [data-part="wf.onPass"]').options].map((o) => o.value))`)); log('5b move after posting saved:', to, '| offered:', never.join(', '));
       check(!never.includes('Done'), 'a never-touch status is offered as the move after posting');
       const back = await js(`studio.status?.project?.workflow?.onPass ?? 'Tested'`);
-      await js(`(() => { const s = document.querySelector('#sheet [data-sheet-move]'); s.value = 'Tested'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      await js(`(() => { const s = document.querySelector('#sheet [data-part="wf.onPass"]'); s.value = 'Tested'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
       await until(`(sheet.projects.find((p) => p.id === studio.pid)?.workflow.onPass ?? '') === 'Tested'`); void back;
       // 6 Permissions: four switches, all off, each with its line (tests/window/permissions.js covers what they do)
       const perms = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#sheet [data-group=permissions] .perm')].map((r) => [r.dataset.permRow, r.querySelector('button').getAttribute('aria-pressed'), r.querySelector('.dim').innerText.length > 20]))`)); log('6 permissions:', JSON.stringify(perms));

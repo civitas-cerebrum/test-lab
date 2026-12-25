@@ -74,7 +74,7 @@ function sessions(home = jobsHome ?? os.homedir()) {
     if (!s?.sessionId || !s.cwd) continue;
     out.push({
       job: n, name: s.name ?? null, sessionId: s.sessionId, cwd: s.cwd, state: s.state ?? null, detail: s.detail ?? null,
-      updatedAt: s.updatedAt ?? null, needs: typeof s.needs === 'string' ? s.needs : null,
+      updatedAt: s.updatedAt ?? null, needs: typeof s.needs === 'string' ? s.needs : null, tempo: s.tempo ?? null,
       watching: (s.fan ?? []).some((f) => legacy.scriptPattern.test(f.label ?? '')),
       subagents: path.join(home, '.claude', 'projects', s.cwd.replace(/[^A-Za-z0-9]/g, '-'), s.sessionId, 'subagents'),
     });
@@ -191,7 +191,7 @@ function coordination(model, { home = jobsHome ?? os.homedir() } = {}) {
     run: i.runId ? describeRun(model.roots, i.runId, c) : null,
   }));
   return {
-    coordinator: c ? { owned: !!forcedJob || ownedJob(c.job), name: c.name, job: c.job, state: c.state, detail: c.detail, updatedAt: c.updatedAt, needs: c.needs, sessionId: c.sessionId, cwd: c.cwd, watching: c.watching } : null,
+    coordinator: c ? { owned: !!forcedJob || ownedJob(c.job), name: c.name, job: c.job, state: c.state, detail: c.detail, updatedAt: c.updatedAt, needs: c.needs, tempo: c.tempo, sessionId: c.sessionId, cwd: c.cwd, watching: c.watching } : null,
     tickets, workflowSteps: VERIFY_CHANGE,
   };
 }

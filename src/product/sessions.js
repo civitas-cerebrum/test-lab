@@ -1,0 +1,420 @@
+// A run is a Claude Code background session. This file is the only place that starts, continues, stops and reads one:
+// the command lines (`claude --bg …`, `claude stop`, `claude agents --json`), the settings file that carries the run's
+// guards into the session, the session's transcript read as the run's events, and the estimate of what it has spent.
+// Test Lab acts only on sessions it started: the job ids it recorded on its own run records.
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { launcher, onPath } = require('../winbin');
+const { NEVER } = require('./run-hook');
+
+const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
+
+// ── what a session costs, estimated ──
+// Dollars per million tokens: input, output, cache write, cache read. One table, used for every estimate Test Lab
+// shows ("estimated"): Claude Code gives a background session no spending limit of its own, so Test Lab adds up the
+// usage the session's transcript records and prices it here. A model that is not listed is priced as the dearest row.
+const PRICES = [
+  [/(fable|mythos)-5-2/, { in: 8, out: 40, write: 10, read: 0.2 }],
+  [/fable|mythos/, { in: 10, out: 50, write: 12.5, read: 1 }],
+  [/opus-5-[56]/, { in: 4, out: 20, write: 5, read: 0.2 }],
+  [/opus/, { in: 5, out: 25, write: 6.25, read: 0.5 }],
+  [/sonnet-5/, { in: 2, out: 10, write: 2.5, read: 0.1 }],
+  [/sonnet/, { in: 3, out: 15, write: 3.75, read: 0.3 }],
+  [/haiku-5/, { in: 0.1, out: 0.5, write: 0.125, read: 0.01 }],
+  [/haiku/, { in: 1, out: 5, write: 1.25, read: 0.1 }],
+];
+const DEAREST = PRICES[1][1];
+const priceOf = (model) => PRICES.find(([re]) => re.test(String(model ?? '').toLowerCase()))?.[1] ?? DEAREST;
+// usage: [{ model, input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens }]
+function estimateUsd(usages) {
+  let usd = 0;
+  for (const u of usages ?? []) {
+    const p = priceOf(u.model);
+    usd += ((u.input_tokens ?? 0) * p.in + (u.output_tokens ?? 0) * p.out + (u.cache_creation_input_tokens ?? 0) * p.write + (u.cache_read_input_tokens ?? 0) * p.read) / 1e6;
+  }
+  return Math.round(usd * 100) / 100;
+}
+
+// ── the session's options ──
+// The project's supervision choice as Claude Code's permission mode. "Without asking" is acceptEdits plus allow rules
+// (see settingsFor), never bypassPermissions: the deny rules and the guard hook must keep deciding.
+const permissionModeOf = (autonomy) => (autonomy === 'supervised' ? 'manual' : autonomy === 'autonomous' ? 'acceptEdits' : 'auto');
+
+// The guard as a hook command. Claude Code runs it through a shell, and the session's environment is not the one Test
+// Lab started `claude` with, so the command names Node and the script by full path. Forward slashes and double quotes
+// read the same in sh, Git Bash and cmd.
+const q = (p) => `"${String(p).replace(/\\/g, '/').replace(/(["$`])/g, '\\$1')}"`;
+const hookCommand = (node, script, mode, dir) => `${q(node)} ${q(script)} ${mode} ${q(dir)}`;
+
+// What the guard lets an unattended run read outside its folders (run-hook.js, its): where it may be, for this computer.
+// (/tmp is where Achilles and most tools put things on macOS and Linux, whatever TMPDIR says.) A temp folder that has the
+// home folder in it is none.
+function madeBy({ cwd, roots, home, env = process.env, platform = process.platform, tmp = os.tmpdir(), user = os.homedir(), P = path }) {
+  const holdsHome = (d) => { const r = P.relative(d, user); return r === '' || (!r.startsWith('..') && !P.isAbsolute(r)); };
+  const temp = [...new Set([tmp, ...(platform === 'win32' ? [] : ['/tmp'])])].filter((d) => P.isAbsolute(d) && !holdsHome(d));
+  const above = (d) => { const out = []; for (let at = P.resolve(d); ; at = P.dirname(at)) { out.push(P.basename(at) === 'node_modules' ? at : P.join(at, 'node_modules')); if (P.dirname(at) === at) return out; } };
+  const cache = platform === 'win32' ? env.LOCALAPPDATA || P.join(home, 'AppData', 'Local') : platform === 'darwin' ? P.join(home, 'Library', 'Caches') : env.XDG_CACHE_HOME || P.join(home, '.cache');
+  const set = env.PLAYWRIGHT_BROWSERS_PATH;
+  return { temp, ...(cwd ? { session: projectDir(cwd, home) } : {}), libraries: [...new Set(roots.filter(Boolean).flatMap(above)), ...['marketplaces', 'cache'].map((d) => P.join(home, '.claude', 'plugins', d, 'achilles'))], browsers: set && P.isAbsolute(set) ? set : P.join(cache, 'ms-playwright') };
+}
+
+// The run's settings file (--settings). It holds no secret and no value of the project: rules and the hook only.
+//   deny   publishing, in every mode (deny rules hold whatever the permission mode)
+//   allow  the run's own folder (the verdict and its evidence), the tools every run starts with; "without asking"
+//          adds commands and the experts
+//   hooks  PreToolUse: the guard (publishing in any spelling, a change to Test Lab's own files, reads outside the run's
+//          folders);
+//          SessionStart: the run's secrets handed to the session's shell
+//   team     a project with a never-use list, call budgets or allow rules of its own: a second guard beside the first
+//            (run-custom.js), for the tools those can name. Without one, nothing of it is in the file.
+function settingsFor({ node, script, dir, autonomy = 'auto', team = null }) {
+  const deny = NEVER.map((r) => r.replace(/ \*\)$/, ':*)'));
+  const allow = ['Write(.testlab/runs/**)', 'Edit(.testlab/runs/**)', 'Read', 'Glob', 'Grep', 'mcp__achilles__delegate_qa',
+    ...(autonomy === 'autonomous' ? ['Bash', 'Agent', 'Task', 'Skill', 'mcp__achilles'] : []), ...(team?.allow ?? [])];
+  return {
+    permissions: { deny, allow },
+    hooks: {
+      PreToolUse: [{ matcher: 'Bash|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: hookCommand(node, script, 'pre', dir) }] }, ...(team ? [{ matcher: 'Bash|WebFetch|Read|Edit|Write|mcp__.*', hooks: [{ type: 'command', command: hookCommand(node, team.script, 'pre', dir) }] }] : [])],
+      SessionStart: [{ hooks: [{ type: 'command', command: hookCommand(node, script, 'env', dir) }] }],
+    },
+  };
+}
+
+// The command line of a new tester session. One line per option, so each can be checked (or dropped) on its own:
+// --add-dir takes several folders, so it comes first and the brief comes last, after an option that takes one value.
+//   isolated  the session reads the project's own Claude Code settings, not the person's user settings and plugins
+//             (what a run had before it was a session); Achilles comes from Test Lab's copy either way
+//   plugins   the team's own plugin folders, each with an option of its own after Achilles
+function testerArgs({ name, model, autonomy, settingsFile, pluginDir = null, plugins = [], addDirs = [], isolated = true, prompt }) {
+  return ['--bg',
+    ...(addDirs.length ? ['--add-dir', ...addDirs] : []), // each must be a folder Claude Code trusts, or it refuses the start
+    ...(isolated ? ['--setting-sources', 'project,local'] : []), // unverified against real Claude Code together with --bg
+    ...(pluginDir ? ['--plugin-dir', pluginDir] : []), ...plugins.flatMap((d) => ['--plugin-dir', d]), // unverified beside an Achilles the person installed themselves
+    '--model', model,
+    '--permission-mode', permissionModeOf(autonomy),
+    '--settings', settingsFile,
+    '--name', name,
+    prompt];
+}
+// Continuing a stopped session: no option but the session and what to tell it. Claude Code keeps the options the
+// session was started with; any other option here makes it start a copy under a new id instead.
+const resumeArgs = ({ sessionId, prompt }) => ['--bg', '--resume', sessionId, prompt];
+
+// The environment `claude` itself starts with. Claude Code mode signs in the way the person's own Claude Code does,
+// so any API key or token in the app's environment is removed (it would be billed instead of the plan), and so are the
+// variables of a Claude Code session the app may itself have been started from. The run's own secrets are NOT here:
+// a background session does not get this environment (they go through the SessionStart hook).
+function runEnv({ claudePath, apiKey }) {
+  const base = { ...process.env };
+  for (const k of Object.keys(base)) if (/^(CLAUDE_?CODE|CLAUDECODE|CLAUDE_AGENT|CLAUDE_JOB|CLAUDE_SESSION|CLAUDE_PROJECT|CLAUDE_ENV|CLAUDE_CONFIG_DIR_OVERRIDE)/.test(k)) delete base[k];
+  if (claudePath || !apiKey) { delete base.ANTHROPIC_API_KEY; delete base.ANTHROPIC_AUTH_TOKEN; }
+  return { ...base, ACHILLES_SKIP_CLAUDE_REGISTRATION: '1', ...(!claudePath && apiKey ? { ANTHROPIC_API_KEY: apiKey } : {}) };
+}
+
+// ── what a session says about itself ──
+// Claude Code's word on a live session, as a ticket state: working, waiting for the person, or its turn is over.
+function phaseOf(s) {
+  if (!s) return 'gone';
+  if (/^(failed|stopped|exited|dead)$/.test(s.state ?? '')) return 'gone';
+  if (s.state === 'blocked' || s.status === 'waiting' || s.waitingFor) return 'waiting';
+  if (s.state === 'working' || s.status === 'busy') return 'working';
+  return 'idle'; // done: the turn finished and it waits for the next message
+}
+// What it waits for, in plain words: the session's own line when it has one ("approve Write: …"), else Claude Code's kind.
+const WAITS = { 'permission prompt': 'It asks permission for an action.', 'input needed': 'It asked a question.', 'sandbox request': 'It asks to run something outside its sandbox.', 'worker request': 'One of its experts asks for something.', 'dialog open': 'A dialog is open in its terminal.' };
+function waitText(s, needs = null) {
+  const own = String(needs ?? '').replace(/\s+/g, ' ').trim();
+  if (own) return clip(own.charAt(0).toUpperCase() + own.slice(1), 300);
+  return WAITS[s?.waitingFor] ?? (s?.waitingFor ? `It needs you: ${clip(s.waitingFor, 120)}.` : 'It needs your answer.');
+}
+
+// ── the transcript as events ──
+function toolBrief(name, input = {}) {
+  if (name === 'Bash') return clip(input.description ? `${input.description} · ${input.command ?? ''}` : input.command, 400);
+  if (name === 'mcp__achilles__delegate_qa') return clip(input.task, 500);
+  if (name === 'AskUserQuestion') return clip((input.questions ?? []).map((x) => x.question).join(' / '), 600);
+  if (name === 'Agent' || name === 'Task') return clip(`${input.subagent_type ?? 'agent'}: ${input.description ?? ''}`, 300);
+  if (/^(Read|Edit|Write|NotebookEdit)$/.test(name)) return clip(input.file_path, 300);
+  if (name === 'Skill') return clip(`${input.skill ?? ''} ${input.args ?? ''}`, 200);
+  const s = JSON.stringify(input); return clip(s === '{}' ? '' : s, 300);
+}
+const resultText = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((x) => x.type === 'text').map((x) => x.text).join('\n') : '');
+const roleOf = (t) => String(t ?? 'expert').replace(/^achilles:achilles-/, '').replace(/^achilles[:-]/, '');
+
+// Transcript lines -> the run's events, in the kinds the Activity tab has always shown (you, say, tool, tool-result,
+// task, note). carry keeps what must be remembered between reads: whether the brief was seen, the experts started, and
+// how the last turn stands (turn: { state, at, why }), which decides whether a run came to its own end:
+//   ended        the model finished its turn (stop_reason end_turn) and nothing was said to it since
+//   open         it is in a turn: a message, a result or a call to a tool came last
+//   broke        the turn ended on an error (Claude Code writes those as an answer too), a cut answer or a refusal
+//   interrupted  the person pressed Esc
+// A line that does not say how it stopped leaves the turn open: what nobody can tell is not called a good end.
+const CUT_OFF = { max_tokens: 'its answer was cut off at the length limit', model_context_window_exceeded: 'its conversation had become too long', refusal: 'Claude declined to go on' };
+const INTERRUPTED = /^\s*\[Request interrupted by user/;
+function turnAfter(j, content) {
+  const at = j.timestamp ?? null;
+  if (j.type === 'user') {
+    const said = typeof content === 'string' ? content : Array.isArray(content) ? content.find((c) => c.type === 'text')?.text ?? '' : '';
+    return { state: INTERRUPTED.test(said) ? 'interrupted' : 'open', at, why: null };
+  }
+  if (j.isApiErrorMessage) return { state: 'broke', at, why: clip(resultText(content).replace(/\s+/g, ' ').trim(), 200) || 'an error' };
+  const stop = j.message?.stop_reason;
+  if (CUT_OFF[stop]) return { state: 'broke', at, why: CUT_OFF[stop] };
+  return { state: (stop === 'end_turn' || stop === 'stop_sequence') && !(Array.isArray(content) && content.some((c) => c.type === 'tool_use')) ? 'ended' : 'open', at, why: null };
+}
+function transcriptEvents(lines, carry = { first: true, tasks: new Map() }) {
+  const out = [];
+  for (const line of lines) {
+    if (!line || line[0] !== '{' || line.length > 2_000_000) continue;
+    let j; try { j = JSON.parse(line); } catch { continue; }
+    if ((j.type !== 'user' && j.type !== 'assistant') || j.isSidechain) continue;
+    const at = j.timestamp ?? new Date().toISOString(); const content = j.message?.content;
+    carry.turn = turnAfter(j, content);
+    if (j.type === 'assistant') {
+      for (const c of Array.isArray(content) ? content : []) {
+        if (c.type === 'text' && c.text?.trim()) out.push({ at, kind: 'say', agent: null, text: clip(c.text, 8000) });
+        else if (c.type === 'tool_use') {
+          out.push({ at, kind: 'tool', agent: null, tool: c.name, text: toolBrief(c.name, c.input), id: c.id });
+          const agent = c.name === 'mcp__achilles__delegate_qa' ? 'orchestrator' : c.name === 'Agent' || c.name === 'Task' ? roleOf(c.input?.subagent_type) : null;
+          if (agent) { carry.tasks.set(c.id, agent); out.push({ at, kind: 'task', state: 'started', task: c.id, agent, text: clip(c.input?.description ?? c.input?.task ?? '', 300) }); }
+        }
+      }
+    } else if (typeof content === 'string') {
+      const kind = j.origin?.kind ?? 'human';
+      if (kind === 'human') { out.push({ at, kind: 'you', text: clip(content, 4000), ...(carry.first ? { system: true } : {}) }); carry.first = false; }
+      else out.push({ at, kind: 'note', agent: null, text: clip(content.match(/<summary>([\s\S]*?)<\/summary>/)?.[1] ?? content, 3000) });
+    } else if (Array.isArray(content)) {
+      for (const c of content) {
+        if (c.type === 'tool_result') {
+          out.push({ at, kind: 'tool-result', id: c.tool_use_id, error: !!c.is_error, text: clip(resultText(c.content), 1500) });
+          // delegate_qa returns at once (the orchestrator works on); an expert's own call returns when it is done
+          const agent = carry.tasks.get(c.tool_use_id);
+          if (agent && agent !== 'orchestrator') { carry.tasks.delete(c.tool_use_id); out.push({ at, kind: 'task', state: c.is_error ? 'failed' : 'completed', task: c.tool_use_id, agent, text: '' }); }
+        } else if (c.type === 'text' && c.text?.trim()) { out.push({ at, kind: 'you', text: clip(c.text, 4000), ...(carry.first ? { system: true } : {}) }); carry.first = false; }
+      }
+    }
+  }
+  return out;
+}
+// The usage a transcript records, once per message (a message written in parts repeats its id; the last part counts).
+function usageInto(lines, seen) {
+  for (const line of lines) {
+    if (!line || line[0] !== '{' || !line.includes('"usage"')) continue;
+    let j; try { j = JSON.parse(line); } catch { continue; }
+    const u = j.message?.usage; if (j.type !== 'assistant' || !u) continue;
+    seen.set(j.message.id ?? `${j.uuid ?? seen.size}`, { model: j.message.model ?? null, input_tokens: u.input_tokens ?? 0, output_tokens: u.output_tokens ?? 0, cache_creation_input_tokens: u.cache_creation_input_tokens ?? 0, cache_read_input_tokens: u.cache_read_input_tokens ?? 0 });
+  }
+  return seen;
+}
+
+// What was added to a file since the last read, whole lines only.
+function tail(file, st, upTo = Infinity) {
+  let size; try { size = Math.min(fs.statSync(file).size, upTo); } catch { return []; }
+  if (size < st.pos) { st.pos = 0; st.rest = ''; } // replaced by a shorter file: from the start
+  if (size === st.pos) return [];
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(Math.min(size - st.pos, 8_000_000)); fs.readSync(fd, buf, 0, buf.length, st.pos); st.pos += buf.length;
+    const text = st.rest + buf.toString('utf8'); const cut = text.lastIndexOf('\n');
+    st.rest = text.slice(cut + 1);
+    return cut < 0 ? [] : text.slice(0, cut).split('\n');
+  } finally { fs.closeSync(fd); }
+}
+
+// Test Lab's folder inside a project (.testlab: the runs' verdicts and evidence, the coordinator's exchange files) is
+// kept out of git locally (.git/info/exclude), never through a tracked .gitignore.
+function excludeLocally(repo) {
+  try {
+    const git = path.join(repo, '.git'); if (!fs.statSync(git).isDirectory()) return;
+    const ex = path.join(git, 'info', 'exclude'); fs.mkdirSync(path.dirname(ex), { recursive: true });
+    const had = fs.existsSync(ex) ? fs.readFileSync(ex, 'utf8') : '';
+    if (!had.split('\n').some((l) => ['/.testlab/', '.testlab/', '/.testlab', '.testlab'].includes(l.trim()))) fs.appendFileSync(ex, `${had && !had.endsWith('\n') ? '\n' : ''}# Test Lab's own files\n/.testlab/\n`);
+  } catch { /* not a git checkout */ }
+}
+
+// Claude Code names a session's folder after the real path of the folder it runs in: a project reached through a link
+// (/var for /private/var on macOS, a junction, a short or differently cased name on Windows) must give the same folder,
+// or the transcript is looked for where it is not and the run shows no activity, no cost and never meets its limit.
+const realFolder = (p) => { try { return fs.realpathSync.native(String(p)); } catch { return path.resolve(String(p)); } };
+const sameFolder = (a, b) => { const k = (p) => (process.platform === 'win32' ? realFolder(p).toLowerCase() : realFolder(p)); return !!a && !!b && k(a) === k(b); };
+// (the real path first; when no such folder is there and one named after the path as it was given is, that one: a
+// Claude Code that names the folder after its working directory as started, a Windows short name say, is still found)
+const projectDir = (cwd, home) => {
+  const at = (p) => path.join(home, '.claude', 'projects', String(p).replace(/[^A-Za-z0-9]/g, '-'));
+  const real = at(realFolder(cwd)); if (fs.existsSync(real)) return real;
+  const given = at(path.resolve(String(cwd))); return given !== real && fs.existsSync(given) ? given : real;
+};
+
+function exec(bin, args, { cwd, env, timeoutMs = 30000 } = {}) {
+  return new Promise((resolve) => {
+    let out = ''; let child;
+    try { const l = launcher(bin); child = spawn(l.file, [...l.pre, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); } catch (e) { return resolve({ code: -1, out: e.message }); }
+    // (answered here too: a program it started can keep its output open after it is killed, and `close` then never comes)
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } resolve({ code: -1, out: 'Claude Code did not answer in time' }); }, timeoutMs);
+    child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out: e.code === 'ENOENT' ? 'Claude Code is not installed on this computer' : String(e.message) }); });
+    child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, out: out.trim() }); });
+  });
+}
+// The id `claude --bg` prints: "backgrounded · <job> · <name>" (older builds: any line with the id and `claude attach <id>`).
+const jobOf = (out) => /backgrounded\s*·\s*([a-f0-9]{8})\b/.exec(String(out ?? ''))?.[1] ?? [...String(out ?? '').matchAll(/(?<![\w-])([a-f0-9]{8})(?![\w-])/g)].map((m) => m[1]).at(-1) ?? null;
+const copyOf = (out) => (/started a copy/i.test(String(out ?? '')) ? /copy as ([a-f0-9]{8})\b/i.exec(String(out))?.[1] ?? 'unknown' : null);
+const JOB = /^[a-f0-9]{6,12}$/;
+
+// bin(): the `claude` to run (the person's own, or the one bundled with Test Lab in API-key mode)
+// home(): where Claude Code keeps its sessions (~, or a throwaway folder in the checks)
+// dataDir: Test Lab's own folder; the guard script and each session's settings live there, outside what a run may write
+function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = () => (process.versions.electron ? onPath('node', process.platform === 'win32' ? ['.exe'] : ['']) : process.execPath) }) {
+  const guard = path.join(dataDir, 'guard', 'run-hook.js');
+  // the guard is copied out of the app (a packaged app's files are inside an archive Node cannot run from)
+  const putGuard = () => { const src = fs.readFileSync(path.join(__dirname, 'run-hook.js')); fs.mkdirSync(path.dirname(guard), { recursive: true }); let had = null; try { had = fs.readFileSync(guard); } catch { /* first time */ } if (!had || !had.equals(src)) fs.writeFileSync(guard, src); return guard; };
+  const putTeamGuard = () => { const file = path.join(dataDir, 'guard', 'run-custom.js'); const src = fs.readFileSync(path.join(__dirname, 'run-custom.js')); let had = null; try { had = fs.readFileSync(file); } catch { /* first time */ } if (!had || !had.equals(src)) fs.writeFileSync(file, src); return file; };
+  const secretsFile = (dir) => path.join(dir, 'secrets.json');
+  // true when the file was still there (the session's start hook had not taken it)
+  const dropSecrets = (dir) => { try { const was = fs.existsSync(secretsFile(dir)); fs.rmSync(secretsFile(dir), { force: true }); return was; } catch { return false; } };
+  // Before every start and every continue: the secrets, for the SessionStart hook to pick up, in a file only this user reads
+  function putSecrets(dir, secrets) {
+    dropSecrets(dir);
+    const safe = Object.fromEntries(Object.entries(secrets ?? {}).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && typeof v === 'string' && v && !/[\r\n\0]/.test(v)));
+    const left = Object.keys(secrets ?? {}).filter((k) => !(k in safe));
+    if (Object.keys(safe).length) fs.writeFileSync(secretsFile(dir), JSON.stringify(safe), { mode: 0o600 });
+    return left; // names that could not be handed over (a value with a line break)
+  }
+  // the folders a run reads without a question; the guard reads this file at every call, so it can be widened later
+  // protect: Test Lab's own files, which no session edits (run-hook.js, own)
+  // made: what else it reads without a question, unless it is supervised (run-hook.js, its); decided at a start, kept after it
+  const heldOf = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'hook.json'), 'utf8')) ?? {}; } catch { return {}; } };
+  const setRoots = (dir, roots, protect = [], made = heldOf(dir).made) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'hook.json'), JSON.stringify({ roots: [...new Set(roots.filter(Boolean))], protect: [...protect, { tree: path.join(dataDir, 'guard') }], ...(made ? { made } : {}) }, null, 1)); };
+  // where Claude Code keeps a session's own files (large tool results it spills to disk and reads back)
+  const ownFiles = ({ cwd, sessionId }) => path.join(projectDir(cwd, home()), sessionId);
+  // Written once per session and kept at the same path: a continued session reads the path it was started with.
+  // team: what the second guard goes by (never-use, budgets, allow rules), or null
+  function setTeam({ dir, autonomy, team = null }) {
+    const n = node(); const script = putGuard();
+    if (team) { const f = path.join(dir, 'team.json'); fs.writeFileSync(`${f}.tmp`, JSON.stringify(team, null, 1)); fs.renameSync(`${f}.tmp`, f); }
+    const settingsFile = path.join(dir, 'settings.json');
+    fs.writeFileSync(settingsFile, JSON.stringify(settingsFor({ node: n, script, dir, autonomy, team: team ? { script: putTeamGuard(), allow: (team.allow ?? []).map((r) => r.rule) } : null }), null, 1));
+    return settingsFile;
+  }
+  // a session that is continued keeps the moment it began: what it made before that is still its own
+  function prepare({ dir, cwd = null, roots, protect = [], autonomy, team = null }) {
+    const n = node(); if (!n) return { ok: false, error: 'Node.js was not found on this computer. A run needs it (for the project\'s tests and for Test Lab\'s own guard): install Node.js, then run again.' };
+    fs.mkdirSync(dir, { recursive: true });
+    setRoots(dir, roots, protect, autonomy === 'supervised' ? null : { since: heldOf(dir).made?.since ?? Date.now(), ...madeBy({ cwd, roots, home: home() }) });
+    const settingsFile = setTeam({ dir, autonomy, team });
+    return { ok: true, settingsFile };
+  }
+
+  async function list() {
+    const r = await exec(bin(), ['agents', '--json'], { timeoutMs: 15000 });
+    try { const all = JSON.parse(r.out); if (r.code !== 0 || !Array.isArray(all)) return null; return all.map((a) => ({ id: String(a.id ?? ''), pid: a.pid ?? null, name: a.name ?? null, state: a.state ?? null, status: a.status ?? null, waitingFor: a.waitingFor ?? null, cwd: a.cwd ?? null, sessionId: a.sessionId ?? null, startedAt: a.startedAt ?? null })); } catch { return null; }
+  }
+  const fail = (r) => { const e = clip(r.out, 400) || `claude stopped with code ${r.code}`; return { ok: false, error: e, trust: /not trusted|trust prompt/i.test(e) }; };
+  // secrets: { NAME: value } for the session's shell; never part of args, env or the settings file
+  async function start({ cwd, args, auth = {}, dir, secrets = {} }) {
+    const left = putSecrets(dir, secrets);
+    try {
+      const r = await exec(bin(), args, { cwd, env: runEnv(auth), timeoutMs: 60000 });
+      const job = r.code === 0 ? jobOf(r.out) : null;
+      if (!job) { dropSecrets(dir); return r.code === 0 ? { ok: false, error: `Claude Code did not say which session it started: ${clip(r.out, 200)}` } : fail(r); }
+      return { ok: true, job, left };
+    } catch (err) { dropSecrets(dir); return { ok: false, error: String(err.message ?? err) }; }
+  }
+  async function resume({ cwd, sessionId, prompt, auth = {}, dir, secrets = {} }) {
+    if (!/^[a-f0-9-]{36}$/.test(String(sessionId ?? ''))) return { ok: false, error: 'This run has no session to continue.' };
+    const left = putSecrets(dir, secrets);
+    const r = await exec(bin(), resumeArgs({ sessionId, prompt }), { cwd, env: runEnv(auth), timeoutMs: 60000 });
+    const copy = copyOf(r.out);
+    if (copy) {
+      // Claude Code started a second session instead of continuing this one: that copy is Test Lab's own doing, so it is stopped
+      dropSecrets(dir);
+      if (JOB.test(copy)) await exec(bin(), ['stop', copy]);
+      return { ok: false, copy, error: 'Claude Code started a copy of the session instead of continuing it (the session was still running, or its options changed). The copy was stopped; try again in a moment.' };
+    }
+    const job = r.code === 0 ? jobOf(r.out) : null;
+    if (!job) { dropSecrets(dir); return r.code === 0 ? { ok: false, error: `Claude Code did not say which session it continued: ${clip(r.out, 200)}` } : fail(r); }
+    return { ok: true, job, left };
+  }
+  async function stop(job) {
+    if (!JOB.test(String(job ?? ''))) return { ok: false, error: 'No session to stop' };
+    const r = await exec(bin(), ['stop', job]);
+    return r.code === 0 ? { ok: true } : { ok: false, error: clip(r.out, 300) || `claude stopped with code ${r.code}` };
+  }
+  // gone from Claude Code's list (a continue of a session still listed would start a copy)
+  async function gone(job, { tries = 40, everyMs = 500 } = {}) {
+    for (let i = 0; i < tries; i += 1) { const l = await list(); if (l && !l.some((x) => x.id === job)) return true; await new Promise((r) => setTimeout(r, everyMs)); }
+    return false;
+  }
+  // the session's own line about what it needs ("approve Write: …"), from its job file
+  function needsOf(job) {
+    if (!JOB.test(String(job ?? ''))) return null;
+    try { const s = JSON.parse(fs.readFileSync(path.join(home(), '.claude', 'jobs', job, 'state.json'), 'utf8')); return typeof s.needs === 'string' && s.needs.trim() ? s.needs : null; } catch { return null; }
+  }
+  const transcript = ({ cwd, sessionId }) => path.join(projectDir(cwd, home()), `${sessionId}.jsonl`);
+  // how much of a session's transcript is written: where a continued run's own part starts
+  const size = (at) => { try { return fs.statSync(transcript(at)).size; } catch { return 0; } };
+  // Reads one session's transcript as it grows: its events, and the usage of it and of its experts. from: where this
+  // run's part of the transcript starts (a continued session carries its earlier runs); what is before it is read for
+  // the usage and for what the later lines refer to, and gives no events.
+  function reader({ cwd, sessionId, from = 0 }) {
+    const file = transcript({ cwd, sessionId });
+    const main = { pos: 0, rest: '' }; const carry = { first: true, tasks: new Map() };
+    const usage = new Map(); const subs = new Map();
+    while (main.pos < from) { const lines = tail(file, main, from); if (!lines.length && main.pos < from) break; usageInto(lines, usage); transcriptEvents(lines, carry); }
+    if (from > 0) { main.pos = Math.max(main.pos, Math.min(from, size({ cwd, sessionId }))); main.rest = ''; carry.first = true; carry.turn = null; }
+    return {
+      events() {
+        const lines = tail(file, main);
+        usageInto(lines, usage);
+        return transcriptEvents(lines, carry);
+      },
+      // how the last turn stands (see transcriptEvents); null when this run's part of the transcript has none yet
+      turn: () => carry.turn ?? null,
+      // the session is about to be told something more: only what comes after this counts as its end
+      newTurn() { carry.turn = null; },
+      // estimated: this session's messages and its experts' (their transcripts sit beside it)
+      spent() {
+        let names = []; const sub = path.join(path.dirname(file), sessionId, 'subagents');
+        try { names = fs.readdirSync(sub).filter((n) => n.endsWith('.jsonl')); } catch { names = []; }
+        for (const n of names) { if (!subs.has(n)) subs.set(n, { pos: 0, rest: '' }); usageInto(tail(path.join(sub, n), subs.get(n)), usage); }
+        return estimateUsd([...usage.values()]);
+      },
+    };
+  }
+  return { list, start, resume, stop, gone, needsOf, reader, size, prepare, setTeam, setRoots, ownFiles, dropSecrets, guard: () => guard };
+}
+
+// A terminal's output is masked piece by piece, as it comes. A secret cut in two by the pty would pass, so the end of a
+// piece that could be the start of a secret is held back until the next piece arrives. It is held a moment only (a
+// prompt that ends in such letters must not freeze; one that matches four characters or more is held longer), then
+// shown as it is and remembered: when what follows makes it a secret after all, the rest of it is masked, so a secret
+// is never on the screen whole, however slowly it is written. The terminal's own codes are not part of the text: one
+// that only erases what follows or shows the cursor goes out at once, ahead of what is held (Windows' console draws a
+// line again and erases its rest in the middle of a write); any other (a colour, a cursor move) lets go of what is
+// held first, so the start of a secret may show, and its rest is masked. The limit, said in the line above the
+// terminal: a secret drawn out of order, or over several lines, still shows.
+const HOLD_MS = 150; const HOLD_LONG_MS = 1000;
+const CODE = /(\x1b\[[0-9;?]*[ -/]*[@-~])/; const QUIET_CODE = /^\x1b\[(?:0?[KJ]|\?25[hl])$/; const CUT_CODE = /\x1b(?:\[[0-9;?]*)?$/;
+function streamMask(mask, tailOf, out, holdMs = HOLD_MS, longMs = HOLD_LONG_MS) {
+  let shown = ''; let held = ''; let cut = ''; let timer = null; // shown: let go of, still the start of a possible secret; cut: a code whose end has not come
+  // (what was shown and what is let go of may together be a shorter secret that starts a longer one)
+  const letGo = () => { if (!held) return ''; const all = shown + held; const m = mask(all); const now = m.startsWith(shown) ? m.slice(shown.length) : m; shown = all; held = ''; return now; };
+  const text = (d) => {
+    const buf = shown + held + d; let n = 0; try { n = tailOf(buf); } catch { n = 0; }
+    const ready = n ? buf.slice(0, -n) : buf;
+    if (ready.length < shown.length || (shown && !ready.length)) { held = buf.slice(shown.length); shown = shown.slice(ready.length); return ''; } // still only the start of one
+    const m = mask(ready); const now = m.startsWith(shown) ? m.slice(shown.length) : m; // (not: a secret began in what was shown)
+    shown = ''; held = n ? buf.slice(-n) : ''; return now;
+  };
+  return (d) => {
+    clearTimeout(timer); timer = null;
+    let all = cut + d; cut = ''; const c = CUT_CODE.exec(all); if (c) { cut = c[0]; all = all.slice(0, c.index); }
+    let now = ''; all.split(CODE).forEach((x, i) => { if (x) now += i % 2 ? (QUIET_CODE.test(x) ? x : letGo() + x) : text(x); });
+    if (now) out(now);
+    if (held || cut) timer = setTimeout(() => { timer = null; const last = letGo() + cut; cut = ''; if (last) out(last); }, held && shown.length + held.length >= 4 ? longMs : holdMs);
+  };
+}
+
+module.exports = { exec, streamMask, createSessionDriver, testerArgs, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally, madeBy };

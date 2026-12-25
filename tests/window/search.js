@@ -24,7 +24,7 @@ module.exports = (win, app) => {
       // 1 always there, and at least 200px wide also in a narrow list
       const box = JSON.parse(await js(`(async () => { const i = document.querySelector('#s-find'); const wide = Math.round(i.getBoundingClientRect().width); const l = document.querySelector('.s-list'); l.style.flex = '0 0 300px'; l.style.width = '300px'; await new Promise((r) => setTimeout(r, 60)); const narrow = Math.round(i.getBoundingClientRect().width); l.style.flex = ''; l.style.width = ''; return JSON.stringify({ placeholder: i.placeholder, label: i.getAttribute('aria-label'), wide, narrow, visible: !!i.getClientRects().length, color: getComputedStyle(i).color }); })()`));
       log('1 search box:', JSON.stringify(box));
-      check(box.visible && box.narrow >= 200 && box.placeholder === 'Find a ticket: key, number or words' && /Enter searches Jira/.test(box.label) && !/rgba\(0, 0, 0, 0\)/.test(box.color), `the search box is not always there and readable: ${JSON.stringify(box)}`);
+      check(box.visible && box.narrow >= 200 && box.placeholder === 'Key, number or words' && /Enter searches Jira/.test(box.label) && !/rgba\(0, 0, 0, 0\)/.test(box.color), `the search box is not always there and readable: ${JSON.stringify(box)}`);
       // 2 "/" focuses it
       await js(`document.activeElement?.blur()`); await key('/', 'document.body');
       const focused = await js(`document.activeElement?.id`); log('2 "/" focuses:', focused); check(focused === 's-find', `"/" does not focus the search box: ${focused}`);

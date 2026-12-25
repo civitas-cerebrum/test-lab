@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Test Lab: autonomous, agentic QA for Jira teams</title>
-  <meta name="description" content="Test Lab is a desktop app that picks up the Jira tickets your team marks ready for QA, has Claude drive the Achilles testing method against your application, and hands you a verdict with evidence. Nothing is posted until you approve it.">
+  <meta name="description" content="Test Lab is a desktop app that picks up the Jira tickets your team marks ready for QA, has Claude drive the Achilles testing method against your application, and hands you a verdict with evidence. You approve what is posted, or say what it may post on its own.">
   <link rel="canonical" href="https://civitas-cerebrum.github.io/test-lab/">
   <meta name="theme-color" content="#0b0d10">
   <meta name="color-scheme" content="dark">
@@ -309,7 +309,7 @@
   <div class="wrap">
     <div class="badge-anchor"><div class="badge-glow" aria-hidden="true"></div><span class="badge"><span class="dot" aria-hidden="true"></span>Autonomous, agentic QA · desktop app</span></div>
     <h1>Jira in. <span class="hl">Tested tickets</span> out.<span class="cur" aria-hidden="true"></span></h1>
-    <p class="lede">Test Lab picks up the tickets your team marks ready for testing, has Claude drive the <b>Achilles</b> testing method against your application, and hands you a verdict with <b>videos, screenshots and a drafted comment</b>. Nothing reaches Jira until you approve it.</p>
+    <p class="lede">Test Lab picks up the tickets your team marks ready for testing, has Claude drive the <b>Achilles</b> testing method against your application, and hands you a verdict with <b>videos, screenshots and a drafted comment</b>. Nothing reaches Jira until you approve it, unless you turn on a permission for it.</p>
     <div class="cta">
       <a class="btn primary" href="https://github.com/civitas-cerebrum/test-lab/releases" rel="noopener">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
@@ -324,12 +324,12 @@
         Watch the intro
       </a>
     </div>
-    <p class="facts"><span>macOS (Apple silicon): drag to Applications</span><span>Windows and Linux: build from source</span><span>Jira Cloud</span><span>Powered by Claude and Achilles</span></p>
+    <p class="facts"><span>Free to use; runs use your Claude Code plan or API key</span><span>macOS (Apple silicon): drag to Applications</span><span>Windows and Linux: npx, not run there yet</span><span>Jira Cloud</span><span>Powered by Claude and Achilles</span></p>
 
     <figure class="hero-shot reveal">
       <div class="win">
         <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>TEST LAB · PROJECTS</span></div>
-        <img src="img/board-draft.webp" width="1600" height="969" alt="The projects board. SHOP-101, Checkout with a saved card, passed; its drafted Jira comment, one screenshot attachment and the move to Tested wait behind an approve button, with the agent's activity log below." fetchpriority="high">
+        <img src="img/board-draft.webp" width="1600" height="969" alt="The projects board. SHOP-104, Cart badge shows wrong count, passed; its drafted Jira comment, one attachment and the move to Tested wait behind the button Post comment + 1 file, move to Tested, next to Don't post." fetchpriority="high">
       </div>
       <figcaption class="caption">A run finished: the comment, the evidence to attach and the status move wait for one approval. Demo project, fictional data.</figcaption>
     </figure>
@@ -345,26 +345,25 @@
       <p class="sub">Each ticket gets read, exercised against the running application, checked by a reviewer that did not write the tests, and written up for the developer and the product owner. You read the result and decide what goes out.</p>
     </div>
     <div class="cards">
-      <article class="card reveal" style="--c: var(--accent)"><span class="ic">01 PICKUP</span><h3>Watches Jira for you</h3><p>Test Lab polls the query your workflow builds (or your own JQL) every few minutes and queues what is ready. Turn the loop on and it works through tickets one at a time; leave it off and nothing runs until you press run.</p></article>
+      <article class="card reveal" style="--c: var(--accent)"><span class="ic">01 PICKUP</span><h3>Watches Jira for you</h3><p>Switch auto pick-up on and Test Lab checks Jira every few minutes with the query your workflow builds (or your own JQL) and tests every ticket that matches, one at a time, each in a Claude Code session of its own. Leave it off and Jira is checked when you ask, and nothing runs until you press Run test.</p></article>
       <article class="card reveal" style="--c: var(--cyan)"><span class="ic">02 ACHILLES</span><h3>Tests like a QA team</h3><p>Claude hands each ticket to the Achilles orchestrator, which dispatches an inspector, an author, a reviewer and, for every suspected defect, an independent reproducer. What it writes is plain Playwright in your repository.</p></article>
       <article class="card reveal" style="--c: var(--green)"><span class="ic">03 EVIDENCE</span><h3>Proof, not a thumbs-up</h3><p>Every verdict comes with what backs it: test scenarios, step-by-step results, screenshots, videos and reports, browsable per ticket and attachable to the Jira comment.</p></article>
       <article class="card reveal" style="--c: var(--yellow)"><span class="ic">04 APPROVAL</span><h3>You approve what is posted</h3><p>The comment, the defects, the attachments, the status move and an optional pull-request comment wait in one draft. Edit it; what you approve is exactly what is sent.</p></article>
-      <article class="card reveal" style="--c: var(--purple)"><span class="ic">05 WORKFLOW</span><h3>Learns how your team works</h3><p>The setup reads your Jira project and repository and proposes statuses, issue types, stages, defect style and test data rules. You correct what is wrong instead of filling in forms.</p></article>
-      <article class="card reveal" style="--c: var(--blue)"><span class="ic">06 STAGES</span><h3>Testing wherever it happens</h3><p>Test planning before development, a pre-merge check on a pull-request preview or locally, the main test, confirming fixes, sign-off. Each stage has its own pickup, moves and permissions, and carries what earlier stages found.</p></article>
+      <article class="card reveal" style="--c: var(--purple)"><span class="ic">05 WORKFLOW</span><h3>Learns how your team works</h3><p>The setup reads your Jira project and repository and proposes the status to test, ticket moves, bug style and never-touch statuses. You correct what is wrong instead of filling in forms.</p></article>
+      <article class="card reveal" style="--c: var(--blue)"><span class="ic">06 STAGES</span><h3>Testing wherever it happens</h3><p>Test planning before development, a pre-merge check on a pull-request preview or locally, the main test, confirming fixes, sign-off. Each stage has its own pickup, moves and permissions, and carries what earlier stages found. A new project starts with the main test; the others cannot be added in the setup at the moment.</p></article>
       <article class="card reveal" style="--c: var(--red)"><span class="ic">07 SECRETS</span><h3>Secrets in the keychain, masked everywhere</h3><p>Passwords, tokens and secret properties live in the operating system's keychain, reach a run only as environment variables, and are masked as <code>••••••</code> in everything Test Lab stores, shows or posts.</p></article>
       <article class="card reveal" style="--c: var(--accent)"><span class="ic">08 CURRENT</span><h3>Achilles keeps itself current</h3><p>At launch Test Lab checks the npm registry for a newer Achilles, verifies the download against the registry's checksum and uses it for the next run. If anything fails, the copy that shipped with the app is used.</p></article>
     </div>
     <div class="chips reveal" aria-label="Conveniences">
-      <span class="chip"><b>⚠</b>ACTION NEEDED badges when a run waits for you</span>
+      <span class="chip"><b>⚠</b>“needs you” badges when a run waits for you</span>
       <span class="chip"><b>⌕</b>JQL pickup query, tested in place</span>
-      <span class="chip"><b>☰</b>Saved filters as board tabs, “+ queue” any ticket</span>
-      <span class="chip"><b>≡</b>Custom properties for integrations</span>
+      <span class="chip"><b>☰</b>Saved filters as chips, “Add to queue” on any ticket</span>
+      <span class="chip"><b>≡</b>Test accounts and environments, passwords in the keychain</span>
       <span class="chip"><b>✎</b>Edit the draft before it goes</span>
-      <span class="chip"><b>↻</b>Run again, stop, or message the agent mid-run</span>
+      <span class="chip"><b>↻</b>Pause, continue or stop a run, or answer it in its own terminal</span>
       <span class="chip"><b>⏵</b>Videos and screenshots in a built-in viewer</span>
       <span class="chip"><b>⌘</b>Keyboard first: j/k, /, Enter, Esc</span>
-      <span class="chip"><b>◔</b>Spending limit per ticket</span>
-      <span class="chip"><b>⇢</b>Pull-request comments for pre-merge stages</span>
+      <span class="chip"><b>◔</b>Spending limit for each run</span>
     </div>
   </div>
 </section>
@@ -375,12 +374,12 @@
     <div class="reveal">
       <div class="tag">How it works</div>
       <h2>From a ticket to a <span class="hl">decision you sign</span></h2>
-      <p class="sub">One ticket at a time, at one stage of your workflow. Test Lab owns the loop and every write to Jira; Claude does the testing through the Achilles orchestrator.</p>
+      <p class="sub">One ticket at a time, at one stage of your workflow. Test Lab owns the queue and every write to Jira. Each ticket is tested in a Claude Code session of its own, through the Achilles orchestrator, and a coordinator session beside the page tells you how it is going.</p>
     </div>
     <div class="flow reveal" role="list">
       <div class="step" role="listitem"><div class="node" style="--c: var(--blue)">01</div><span class="pk" style="--d:0s" aria-hidden="true"></span><div><span class="k">JIRA</span><h3>A ticket is ready</h3><p>Its status matches a stage's query. Never-touch statuses and the skip label are excluded from every query.</p></div></div>
       <div class="step" role="listitem"><div class="node" style="--c: var(--purple)">02</div><span class="pk" style="--d:.9s" aria-hidden="true"></span><div><span class="k">STAGE</span><h3>The stage sets the brief</h3><p>Plan, pre-merge, test, confirm fixes or sign off, with your environments, accounts, test data rules and earlier findings.</p></div></div>
-      <div class="step" role="listitem"><div class="node" style="--c: var(--accent)">03</div><span class="pk" style="--d:1.8s" aria-hidden="true"></span><div><span class="k">CLAUDE + ACHILLES</span><h3>The agent tests</h3><p>Claude Code calls the Achilles orchestrator, which inspects, writes and runs tests, reviews them and reproduces each defect.</p></div></div>
+      <div class="step" role="listitem"><div class="node" style="--c: var(--accent)">03</div><span class="pk" style="--d:1.8s" aria-hidden="true"></span><div><span class="k">CLAUDE CODE + ACHILLES</span><h3>A session tests it</h3><p>Test Lab starts a Claude Code session for the ticket. It calls the Achilles orchestrator, which inspects, writes and runs tests, reviews them and reproduces each defect. It keeps working when Test Lab is closed.</p></div></div>
       <div class="step" role="listitem"><div class="node" style="--c: var(--green)">04</div><span class="pk" style="--d:2.7s" aria-hidden="true"></span><div><span class="k">EVIDENCE</span><h3>A verdict with proof</h3><p>Pass, fail or blocked, a comment for the team, defects in your format, and the screenshots and videos worth attaching.</p></div></div>
       <div class="step" role="listitem"><div class="node" style="--c: var(--yellow)">05</div><div><span class="k">YOU</span><h3>Approve and post</h3><p>Test Lab posts the comment, files the defects, attaches evidence and moves the ticket, exactly as approved.</p></div></div>
     </div>
@@ -388,79 +387,58 @@
     <div class="term">
       <div class="reveal">
         <div class="log" role="img" aria-label="An illustration of a run's activity log">
-<span class="w"><span class="a">TEST LAB</span>      Started the run with the ticket, environments and accounts.</span>
+<span class="w"><span class="a">TEST LAB</span>      Started a session with the ticket, environments and accounts.</span>
 <span class="w"><span class="g">AGENT</span>         Handing <span class="t">SHOP-101</span> to the Achilles orchestrator.</span>
 <span class="w"><span class="c">DELEGATED</span>     Verify SHOP-101 · stage <span class="t">Test</span> · env <span class="t">staging</span></span>
 <span class="w"><span class="b">INSPECTOR</span>     Reading the change and the running app</span>
-<span class="w"><span class="y">ASKS YOU</span>      May it run: <span class="t">npx playwright test checkout</span>?  <span class="a">[allow]</span></span>
+<span class="w"><span class="y">NEEDS YOU</span>     Approve Bash: <span class="t">npm run seed:staging</span>  <span class="a">[open its session]</span></span>
 <span class="w"><span class="g">AUTHOR</span>        Running the tests.</span>
 <span class="w"><span class="p">REVIEWER</span>      Re-ran 3 scenarios independently: green</span>
 <span class="w"><span class="b">HAND-BACK</span>     Achilles hand-back: DONE</span>
 <span class="w"><span class="g">VERDICT</span>       pass · 1 attachment · move to <span class="t">Tested</span></span>
-<span class="w"><span class="y">WAITING</span>       approve and send to SHOP-101</span>
+<span class="w"><span class="y">WAITING</span>       [Post comment + 1 file, move to Tested]</span>
         </div>
         <p class="note">An illustration of the activity a run shows; real runs vary.</p>
       </div>
       <div class="reveal">
         <figure class="win" style="margin:0">
-          <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>A RUN ASKS</span></div>
-          <img src="img/board-question.webp" width="1600" height="969" loading="lazy" decoding="async" alt="A running ticket asks which environment to verify on, with staging and production as answers and a text box, above the live activity log.">
+          <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>SESSIONS · A RUN NEEDS YOU</span></div>
+          <img src="img/session-terminal.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The session of SHOP-104 open as a terminal: it asks to approve a command, with Yes and No, under a line that says what it needs, its stage and its estimated cost. The coordinator's panel is beside it.">
         </figure>
-        <p class="note">When the agent needs something, it asks you in the window: answer, allow or refuse a command, or send it a message.</p>
+        <p class="note">When a run needs something, its ticket says so and opens its session: you answer in the session's own terminal, as you would in Claude Code. The terminals in these pictures show a stand-in with example text; a real one shows Claude Code.</p>
       </div>
     </div>
   </div>
 </section>
 
-<!-- SETUP / WORKFLOW BUILDER -->
+<!-- SETUP -->
 <section id="setup">
   <div class="wrap">
     <div class="reveal">
       <div class="tag">Onboarding</div>
-      <h2>A workflow builder that <span class="hl">reads before it asks</span></h2>
-      <p class="sub">Seven short steps, about five minutes. Test Lab looks at your Jira project and your repository, proposes a testing workflow, and you correct what is wrong. On a computer with no project yet, it opens by itself.</p>
+      <h2>Three steps that <span class="hl">read before they ask</span></h2>
+      <p class="sub">Test Lab looks at your Jira project and your repository and proposes how to test; you correct what is wrong. On a computer with no project yet, the setup opens by itself.</p>
     </div>
     <div class="wizard reveal">
       <div role="tablist" aria-label="Setup steps" class="wsteps" id="wsteps">
-        <button role="tab" aria-selected="true" aria-controls="wpanel" data-img="img/wizard-welcome.webp" data-alt="The Welcome step, listing what leaves the computer: ticket text and what the agent reads go to Claude; reads and, after approval, a comment and a status move go to Jira; secrets stay in the keychain."><span class="n">1</span><span class="l">Welcome</span><small>What leaves the computer, said up front.</small></button>
-        <button role="tab" aria-selected="false" aria-controls="wpanel" data-img="img/wizard-claude.webp" data-alt="The Claude step: Claude Code on this computer is selected and detected as signed in; an API key is the alternative."><span class="n">2</span><span class="l">Claude</span><small>Your installed Claude Code and its sign-in, or an Anthropic API key.</small></button>
-        <button role="tab" aria-selected="false" aria-controls="wpanel" data-img="img/wizard-jira.webp" data-alt="The Jira step: site, e-mail and API token, signed in as Tess Tester, project SHOP chosen."><span class="n">3</span><span class="l">Jira</span><small>Site, e-mail, API token; it signs in and lists your projects.</small></button>
-        <button role="tab" aria-selected="false" aria-controls="wpanel" data-img="img/wizard-workflow.webp" data-alt="The Workflow step: SHOP's statuses grouped by Jira category with Ready for QA chosen, Story and Bug selected, and the generated pickup query."><span class="n">4</span><span class="l">Workflow</span><small>Where tickets wait, which types, where a pass and a fail go, who is who.</small></button>
-        <button role="tab" aria-selected="false" aria-controls="wpanel" data-img="img/wizard-properties.webp" data-alt="The Application step: a staging environment, an admin test account with a masked password, two custom properties (one secret), and the model, supervision and spending limit."><span class="n">5</span><span class="l">Application</span><small>Folder, environments, test accounts, custom properties, model, supervision.</small></button>
-        <button role="tab" aria-selected="false" aria-controls="wpanel" data-img="img/wizard-practices.webp" data-alt="The How you work step: a Test stage and a suggested Before merge stage picking up In Review, each with what it may send."><span class="n">6</span><span class="l">How you work <span class="new">NEW</span></span><small>Stages, defects, never-touch statuses, test data, credentials, comment rules.</small></button>
-        <button role="tab" aria-selected="false" aria-controls="wpanel" data-img="img/wizard-review.webp" data-alt="The Review step stating in a few lines what will happen: which project is watched, where tests run, what each stage may send and what is never touched."><span class="n">7</span><span class="l">Review</span><small>What will happen, in plain sentences, before anything runs.</small></button>
+        <button role="tab" aria-selected="true" aria-controls="wpanel" data-img="img/setup-jira.webp" data-alt="The Connect Jira step: a line saying this computer is ready, with Claude Code signed in, then site, e-mail and API token, signed in as Tess Tester with project SHOP chosen."><span class="n">1</span><span class="l">Connect Jira</span><small>Says whether this computer is ready, signs in to Jira, lists your projects.</small></button>
+        <button role="tab" aria-selected="false" aria-controls="wpanel" data-img="img/setup-pick.webp" data-alt="The Pick status and project folder step: Ready for QA chosen, the project folder, the staging address and Admin account name found in it, and four switches, all off, for what Test Lab may do on its own."><span class="n">2</span><span class="l">Pick status &amp; project folder</span><small>Where tickets wait for a tester, where your application or its tests live, and what may be posted without asking.</small></button>
+        <button role="tab" aria-selected="false" aria-controls="wpanel" data-img="img/setup-review.webp" data-alt="The Review step: what leaves the computer, the spending limit, supervision and model, and the team rules read from Jira, each one changeable."><span class="n">3</span><span class="l">Review</span><small>What leaves the computer, a spending limit, and your team's rules to correct.</small></button>
       </div>
       <div id="wpanel" role="tabpanel" aria-live="polite">
         <figure class="win" style="margin:0">
-          <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span id="wlabel">SETUP · WELCOME</span></div>
-          <img id="wimg" src="img/wizard-welcome.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The Welcome step, listing what leaves the computer: ticket text and what the agent reads go to Claude; reads and, after approval, a comment and a status move go to Jira; secrets stay in the keychain.">
+          <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span id="wlabel">SETUP · CONNECT JIRA</span></div>
+          <img id="wimg" src="img/setup-jira.webp" width="1600" height="1017" loading="lazy" decoding="async" alt="The Connect Jira step: a line saying this computer is ready, with Claude Code signed in, then site, e-mail and API token, signed in as Tess Tester with project SHOP chosen.">
         </figure>
       </div>
     </div>
-
-    <div class="row flip" style="padding-top:72px">
-      <div class="txt reveal">
-        <span class="kicker" style="--c: var(--purple)">How you work</span>
-        <h3 style="font-size:24px">Your team's conventions, enforced by the app</h3>
-        <p>Every team tests a little differently. The “How you work” step proposes answers from what it read in Jira and the repository, the run is told all of it, and Test Lab itself enforces what it posts and moves.</p>
-        <ul>
-          <li><b>Stages</b> for test planning, pre-merge testing, the main test, confirming fixes and sign-off, each with the statuses it picks up and what it may send.</li>
-          <li><b>Pre-merge</b> on a preview per pull request (an address pattern with the number or branch) or on this computer, in a fresh git worktree that never touches your own checkouts.</li>
-          <li><b>Defects</b> in the ticket comment, as a sub-task such as “Rework”, or as a linked Bug issue, with your labels, your format and evidence attached.</li>
-        </ul>
-      </div>
-      <figure class="win reveal" style="margin:0">
-        <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>HOW YOU WORK · DEFECTS</span></div>
-        <img src="img/wizard-practices-2.webp" width="1600" height="969" loading="lazy" decoding="async" alt="Defect reporting options: in the ticket comment, as a sub-task of the ticket (selected, type Rework, proposed because Rework sub-tasks were used recently), or as a linked issue; labels, a format template and attach evidence.">
-      </figure>
-    </div>
     <div class="prac">
+      <div class="reveal"><b>Spending limit</b><p>$15 for a new project, for each start or continuation of a run. A run stops when its cost reaches the limit you set, and after 3 hours of work. The cost is an estimate worked out from the session's transcript, watched while Test Lab is open.</p></div>
+      <div class="reveal"><b>Supervision</b><p>A run asks only about commands it is unsure of, before every command, or runs commands without asking. Pushing and publishing are refused in every mode.</p></div>
+      <div class="reveal"><b>Ticket moves</b><p>Where a ticket goes after a pass and after a fail, or that it stays where it is.</p></div>
+      <div class="reveal"><b>Bugs</b><p>In the ticket comment, as a sub-task such as “Rework”, or as its own issue linked to the ticket.</p></div>
       <div class="reveal"><b>Never-touch statuses</b><p>Statuses Test Lab never picks up, comments on or moves into, checked again at the moment of posting.</p></div>
-      <div class="reveal"><b>Skip label</b><p>A label that keeps any ticket out, whatever its status.</p></div>
-      <div class="reveal"><b>Test data</b><p>Use what exists, create and clean up, create with a prefix and keep, or seed with the team's command.</p></div>
-      <div class="reveal"><b>Credentials</b><p>Accounts from the keychain, the repository's own env files per environment, or somewhere you describe.</p></div>
-      <div class="reveal"><b>Comment rules</b><p>A word limit, a house style, an optional closing line. Drafts with local paths or tool and AI mentions are flagged before you approve.</p></div>
-      <div class="reveal"><b>Pull-request comments</b><p>Pre-merge stages may comment on the GitHub pull request Jira links to the ticket, after your approval.</p></div>
+      <div class="reveal"><b>Environments and accounts</b><p>Added in Settings, with what was found in your folder offered. Passwords go to the keychain.</p></div>
     </div>
   </div>
 </section>
@@ -478,32 +456,34 @@
       <div class="txt reveal">
         <span class="kicker">Projects board</span>
         <h3 style="font-size:22px">Approvals, questions and the queue at a glance</h3>
-        <p>Tickets are grouped by what they need: needs you, ready for approval, running, queued, did not finish, posted. Anything waiting for you carries a blinking sign and an <b>ACTION NEEDED</b> badge.</p>
+        <p>Tickets are grouped by where they stand: needs you, ready to post, running, paused, queued, didn't finish, posted, not posted, removed from queue, out of scope. A run that needs your answer carries a blinking sign and a <b>needs you</b> badge.</p>
         <ul>
           <li>Watch the agent's activity live; show every command and its output on demand.</li>
-          <li>Allow or refuse a command, answer a question, message the agent, stop the run.</li>
-          <li>“Turn the loop on” and Test Lab checks Jira by itself, every 2 to 120 minutes.</li>
+          <li>A run that needs you opens as its own terminal under <b>Sessions</b>: answer it, tell it something, stop it.</li>
+          <li>Switch <b>auto pick-up</b> on and Test Lab tests every ticket that matches the filter, checking Jira every 5, 10 or 30 minutes or every hour. It first says how many tickets are queued and asks what may be posted without your approval: nothing, unless you switch it on.</li>
+          <li>A draft you don't post is kept and can be reopened; a draft a new run sets aside can be brought back.</li>
         </ul>
       </div>
       <figure class="win reveal" style="margin:0">
         <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>PROJECTS · NEEDS YOU</span></div>
-        <img src="img/board-states.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The board with SHOP-104 under Needs you with an ACTION NEEDED badge and a permission request to run the checkout tests, SHOP-102 queued, and SHOP-101 posted with a pass.">
+        <img src="img/board-states.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The board with SHOP-104 under Needs you with a needs you badge; its page says The run needs you, with the command it asks to run and the button Open its session. SHOP-102 is queued, SHOP-105 did not finish, and SHOP-101 is posted with a pass.">
       </figure>
     </div>
 
     <div class="row flip">
       <div class="txt reveal">
-        <span class="kicker" style="--c: var(--cyan)">Ticket list and lanes</span>
-        <h3 style="font-size:22px">For a QA loop: in progress, queued and done</h3>
-        <p>When you follow a QA loop that runs in Claude Code, the list groups its work into in progress, upcoming and done, and the board view lays it out in lanes, one per pipeline stage. Search, filter by status or lane, and move with <kbd>j</kbd>/<kbd>k</kbd>.</p>
+        <span class="kicker" style="--c: var(--cyan)">Sessions</span>
+        <h3 style="font-size:22px">Every run is a session you can open</h3>
+        <p>Each ticket is tested in a Claude Code background session of its own. <b>Sessions</b> (<kbd>s</kbd>) lists them with what each is doing; one opens as a terminal, where you see where it is and talk to it.</p>
         <ul>
-          <li>Stage history, subtasks and runs per ticket.</li>
-          <li>Upcoming lanes marked <code>?</code> are predictions from local files.</li>
+          <li>Sessions keep testing when Test Lab is closed; the next start reads their results and goes on watching their limits.</li>
+          <li>A finished session can be continued, to ask it something or for a new verdict.</li>
+          <li>Known secrets are masked as the terminal's output arrives.</li>
         </ul>
       </div>
       <figure class="win reveal" style="margin:0">
-        <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>TEST LAB · BOARD</span></div>
-        <img src="img/legacy-lanes.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The board view with lanes Pre-work, Draft PR, Fix on PR and Trunk, each holding ticket cards with pass or fail results.">
+        <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>SESSIONS</span></div>
+        <img src="img/sessions-list.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The Sessions page: the coordinator, then one row per ticket with its stage and state: SHOP-104 needs you, with one earlier session folded under it, SHOP-105 didn't finish, SHOP-102 stopped, and SHOP-101 finished, posted, verdict pass. The coordinator's panel is beside it.">
       </figure>
     </div>
 
@@ -511,38 +491,38 @@
       <div class="txt reveal">
         <span class="kicker" style="--c: var(--green)">Evidence viewer</span>
         <h3 style="font-size:22px">Videos, screenshots and steps, per ticket</h3>
-        <p>Open a ticket to see its test scenarios, evidence, confirmed bugs, documents and what was posted. Evidence is filtered by kind and by subtask; videos and screenshots open in a viewer you can page through with the arrow keys.</p>
+        <p>Open a ticket to see its test scenarios, evidence, bugs, documents and what was posted. Screenshots and videos open in a viewer in place, which you can page through; the Loop page shows where each ticket stands by stage.</p>
         <ul>
           <li>Scenario steps from the Playwright trace: all green, or the step it failed at with the error.</li>
-          <li>Each defect followed from confirmed to filed to fixed.</li>
+          <li>Each bug with its steps, severity and whether it was filed.</li>
         </ul>
       </div>
       <figure class="win reveal" style="margin:0">
         <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>SHOP-101 · EVIDENCE</span></div>
-        <img src="img/legacy-screenshots.webp" width="1600" height="969" loading="lazy" decoding="async" alt="SHOP-101's evidence tab: filters for videos, screenshots, documents and traces, a video tile, and the evidence folder with three screenshots, a video and two documents.">
+        <img src="img/ticket-evidence.webp" width="1600" height="969" loading="lazy" decoding="async" alt="SHOP-101's evidence tab showing every file its runs left: three screenshots of a fictional shop's checkout and a video, then the report and the run's logs.">
       </figure>
     </div>
     <div class="cards" style="grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); margin-top: 6px">
-      <figure class="win reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>VIEWER · VIDEO</span></div><img src="img/legacy-video.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The viewer playing a recorded checkout run on a fictional example shop."></figure>
-      <figure class="win reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>VIEWER · SCREENSHOT</span></div><img src="img/legacy-viewer-image.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The viewer showing a screenshot of the payment step with a saved card, image 2 of 6."></figure>
-      <figure class="win reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>SHOP-101 · BUGS</span></div><img src="img/legacy-bugs.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The bugs tab: defect SHOP-101-D1 confirmed, filed as SHOP-121 and fixed."></figure>
+      <figure class="win reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>LOOP</span></div><img src="img/loop-lanes.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The Loop page: lanes by stage from Pre-work to Sign-off, then Ad hoc, with SHOP-104 in progress there, and Unrouted, and this week's totals."></figure>
+      <figure class="win reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>VIEWER · VIDEO</span></div><img src="img/viewer-video.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The viewer with a recorded checkout run on a fictional example shop, in the ticket's page."></figure>
+      <figure class="win reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>VIEWER · SCREENSHOT</span></div><img src="img/viewer-image.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The viewer showing a screenshot of the payment step with a saved card, with previous and next."></figure>
+      <figure class="win reveal" style="margin:0"><div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>SHOP-102 · BUGS</span></div><img src="img/ticket-bugs.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The bugs tab of a failed ticket: Discount code applies twice, high, with steps, expected and actual, and Total not rounded, low; both are filed with the post once it is approved."></figure>
     </div>
 
     <div class="row flip">
       <div class="txt reveal">
-        <span class="kicker" style="--c: var(--purple)">QA loop panel</span>
-        <h3 style="font-size:22px">For a QA loop that runs in Claude Code</h3>
-        <p>Teams that already run a QA loop in a Claude Code terminal can follow it here. The panel shows the tickets in flight with their workflow, stage and plan, and has three tabs.</p>
+        <span class="kicker" style="--c: var(--purple)">The coordinator</span>
+        <h3 style="font-size:22px">One place to ask how the testing is going</h3>
+        <p>Beside the page sits the coordinator: one more Claude Code session, open as a terminal. It knows where every ticket stands and tells you when a run needs you, a draft is ready, a run stopped or Test Lab posted something by itself.</p>
         <ul>
-          <li><b>Assistant</b>: questions about the loop, answered from what the window shows. It has no tools and cannot change anything.</li>
-          <li><b>Activity</b>: the coordinator's conversation and each expert's, kept up to date.</li>
-          <li><b>Console</b>: the loop's own terminal inside the window, to answer it or tell it what to do.</li>
-          <li>A status pill, a banner and a desktop notification when the loop stops or waits for you.</li>
+          <li>Ask it anything, or have it ask Test Lab to run a ticket. It never writes to Jira or GitHub itself, and it cannot answer a run for you or change a setting.</li>
+          <li>When it asks you something, the panel, the header and a desktop notification say so; a run's question stays on its ticket.</li>
+          <li>Already run a QA loop in a Claude Code terminal? Attach that session as the coordinator in Settings and follow it here.</li>
         </ul>
       </div>
       <figure class="win reveal" style="margin:0">
-        <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>QA LOOP · ASSISTANT</span></div>
-        <img src="img/legacy-chat.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The QA loop panel beside the ticket list: the ticket in flight at stage 5 evidence run, a banner saying the loop is not running with a start button, and the assistant's suggested questions.">
+        <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>COORDINATOR</span></div>
+        <img src="img/coordinator-panel.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The coordinator's panel beside the board: asked how the testing is going, it lists SHOP-104 as needing you, SHOP-102 queued, SHOP-105 not finished and SHOP-101 posted with a pass. Example text in a stand-in terminal.">
       </figure>
     </div>
 
@@ -550,18 +530,18 @@
       <div class="txt reveal">
         <span class="kicker" style="--c: var(--blue)">Queries and filters</span>
         <h3 style="font-size:22px">JQL where you need it</h3>
-        <p>The pickup query is built from your choices and shown as JQL. “Write my own” turns it into a text box for labels, sprints or components; “test the query” shows how many tickets match. Saved filters become tabs on the board; their tickets are never picked up by themselves, you add them with “+ queue”. Both can be edited later under Settings → Jira queries.</p>
+        <p>The pickup query is built from your choices and shown as JQL under Settings → Jira. Write your own there for labels, sprints or components; “test the query” shows how many tickets match. Saved filters become chips above the ticket list; their tickets are never picked up by themselves, you add them with “Add to queue”.</p>
       </div>
       <figure class="win reveal" style="margin:0">
-        <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>WORKFLOW · PICKUP QUERY</span></div>
-        <img src="img/wizard-jql.webp" width="1600" height="969" loading="lazy" decoding="async" alt="The pickup query with 3 tickets matching, a saved filter called Epics with 1 match, the pass and fail moves, posting set to approve every comment, and the team's roles.">
+        <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>SETTINGS · PICKUP QUERY</span></div>
+        <img src="img/settings-jql.webp" width="1600" height="1017" loading="lazy" decoding="async" alt="Settings with the Jira sign-in, the pickup query with 3 tickets matching, saved filters, and the project's folder, spending limit and supervision.">
       </figure>
     </div>
 
     <div class="cards" style="margin-top: 24px">
-      <article class="card reveal" style="--c: var(--cyan)"><span class="ic">PROPERTIES</span><h3>Custom properties for integrations</h3><p>Platform API keys, hosts, tenant ids or flags. Each becomes an environment variable for every run and everything it starts; the agent is told only the name and your description. Secret values go to the keychain.</p></article>
-      <article class="card reveal" style="--c: var(--accent)"><span class="ic">AUTO-UPDATE</span><h3>Achilles, always current</h3><p>The header shows the Achilles version in use and an auto-update switch. A release that needs other libraries than this Test Lab carries is not adopted; the header says a Test Lab update is needed.</p></article>
-      <article class="card reveal" style="--c: var(--green)"><span class="ic">SUPERVISION</span><h3>Supervised or autonomous</h3><p>Supervised (the default) asks before every command that changes something; read-only commands run without asking. Publishing commands are refused in both modes.</p></article>
+      <article class="card reveal" style="--c: var(--cyan)"><span class="ic">PROPERTIES</span><h3>Custom properties for integrations</h3><p>Platform API keys, hosts, tenant ids or flags. Each becomes an environment variable for every run and everything it starts; the agent is told only the name and your description. Secret values go to the keychain. Projects that have them keep them; the setup cannot add new ones at the moment.</p></article>
+      <article class="card reveal" style="--c: var(--accent)"><span class="ic">AUTO-UPDATE</span><h3>Achilles, always current</h3><p>Settings → App shows the Achilles version in use and an auto-update switch. A release that needs other libraries than this Test Lab carries is not adopted; Settings → App says a Test Lab update is needed.</p></article>
+      <article class="card reveal" style="--c: var(--green)"><span class="ic">SUPERVISION</span><h3>You choose when it asks</h3><p>By default a run asks only about commands it is unsure of. You can have it ask before every command, or not at all. Publishing commands are refused in every mode.</p></article>
     </div>
   </div>
 </section>
@@ -572,7 +552,7 @@
     <div class="reveal">
       <div class="tag">Safety</div>
       <h2>Autonomous testing, <span class="hl">supervised posting</span></h2>
-      <p class="sub">The agent is not allowed to write to Jira or GitHub. Test Lab does, after you approve, and only what the team said it may.</p>
+      <p class="sub">The agent is not allowed to write to Jira or GitHub. Test Lab does, after you approve or where you turned on a permission, and only what the team said it may.</p>
     </div>
     <div class="safety">
       <article class="card reveal" style="--c: var(--yellow)"><span class="ic">GATE</span><h3>An approval with a fingerprint</h3><p>Everything one approval sends (the comment, the defects, the attachments, the status move and a pull-request comment) is fingerprinted together. If the draft changes after you read it, the approval no longer fits and nothing is posted. A second approval finds the draft already taken.</p></article>
@@ -589,7 +569,7 @@
           <tr><td>Claude</td><td>Runs go through Claude Code on your computer (your Claude Code sign-in) or an Anthropic API key. Sent: the ticket text, what the agent reads while testing (files, pages, command output) and its own notes. If a command prints a secret, that output is sent too: the agent is told not to print them, and Test Lab masks known secrets in what it stores, shows and posts, but cannot recall what was already sent.</td></tr>
           <tr><td>Your Jira site</td><td>Reads of the project and tickets. After approval (or at once, for each action you turned on under Permissions): the comment, defects filed the team's way, evidence attachments and one status move per ticket.</td></tr>
           <tr><td>GitHub</td><td>Only when a stage may comment on pull requests and a GitHub token is saved: one comment per draft, approved by you or sent under the pull-request permission, on the pull request Jira links to the ticket.</td></tr>
-          <tr><td>registry.npmjs.org</td><td>At launch, one request for the latest Achilles version, and its download when newer. No project data. Switch off with “auto-update” in the projects header.</td></tr>
+          <tr><td>registry.npmjs.org</td><td>At launch, one request for the latest Achilles version, and its download when newer. No project data. Switch off with “auto-update” under Settings → App.</td></tr>
         </tbody>
       </table>
     </div>
@@ -602,14 +582,14 @@
   <div class="wrap">
     <div class="center reveal">
       <div class="tag">Get started</div>
-      <h2>Install, then <span class="hl">set up in minutes</span></h2>
-      <p class="sub">Download the app or build it from source, then let the workflow builder read your project.</p>
+      <h2>Install, then <span class="hl">three steps</span></h2>
+      <p class="sub">Test Lab is free to use. Its runs use your own Claude Code plan or Anthropic API key.</p>
     </div>
     <div class="start">
       <div class="box reveal">
         <h3>Requirements</h3>
         <ul class="list">
-          <li>macOS on Apple silicon for the published build; Windows and Linux from source.</li>
+          <li>macOS on Apple silicon for the published build; on Windows and Linux npx should work, but only macOS has been run so far.</li>
           <li>A Jira Cloud site, your e-mail and an API token from id.atlassian.com.</li>
           <li>Claude Code 2.1.326 or newer, signed in, or an Anthropic API key.</li>
           <li>Node.js, npm and git; the project folder with your application or its tests.</li>
@@ -619,10 +599,11 @@
       <div class="box reveal">
         <h3>Install and set up</h3>
         <ol class="steps">
+          <li><b>Which download?</b> <code>Test-Lab-&lt;version&gt;-arm64.dmg</code> is the full app. <code>Test-Lab-Launcher-&lt;version&gt;.dmg</code> is a small macOS app that installs and opens the newest version each time you start it, and needs Node.js 20 or newer.</li>
           <li><b>Download</b> the <code>.dmg</code> from the <a href="https://github.com/civitas-cerebrum/test-lab/releases" rel="noopener">Releases page</a>, open it and drag <b>Test Lab</b> onto <b>Applications</b>. The app is not signed with an Apple Developer ID, so the first time, right-click it in Applications and choose <b>Open</b> (or allow it under System Settings → Privacy &amp; Security).</li>
           <li><b>Or run it with npx</b> on macOS, Windows or Linux: <code>npx @civitas-cerebrum/test-lab</code> (Node.js 20 or newer; the first run downloads Electron).</li>
-          <li><b>Set up a project.</b> The workflow builder opens by itself: Claude, Jira, workflow, application, how you work, review.</li>
-          <li><b>Run one ticket</b> from the board, read the draft, approve it. Then turn the loop on.</li>
+          <li><b>Set up a project.</b> The setup opens by itself: connect Jira, pick the status and project folder, review.</li>
+          <li><b>Run one ticket</b>: choose it and press Run test, answer it in its session if it asks, read the draft, approve it. Then switch auto pick-up on in the header.</li>
         </ol>
       </div>
       <div class="box reveal" style="grid-column: 1 / -1">
@@ -649,14 +630,15 @@ npm run pack</pre>
       <h2>Questions teams ask</h2>
     </div>
     <div class="faq reveal">
-      <details class="q"><summary>Does Test Lab post to Jira on its own?</summary><p>Not by default. Every comment, defect, attachment and status move waits for your approval, and what you approve is exactly what is sent. You can turn on four permissions per project (create bug tickets, post comments, move tickets, comment on pull requests); what is on goes out when a run ends, the rest waits, and a draft its checks flag always waits. The rules about never-touch statuses, the skip label and allowed moves still apply.</p></details>
-      <details class="q"><summary>How does it reach Claude?</summary><p>Runs go through Claude Code on your computer, using your Claude Code sign-in, or through an Anthropic API key with the Claude Code runtime Test Lab ships with. Test Lab never shows a sign-in of its own and never sees the account's e-mail. Each project has a spending limit per ticket that stops a run when its estimated cost reaches it.</p></details>
-      <details class="q"><summary>Do I need Achilles installed?</summary><p>No. Test Lab brings its own copy of the Achilles testing method and its own agent runtime, checks the npm registry for a newer Achilles at launch, and falls back to the bundled copy if anything goes wrong.</p></details>
+      <details class="q"><summary>Does Test Lab post to Jira on its own?</summary><p>Not by default. Every comment, defect, attachment and status move waits for your approval, and what you approve is exactly what is sent. You can turn on four permissions per project (create bug tickets, post comments, move tickets, comment on pull requests), in Settings or when you switch auto pick-up on; what is on goes out when a run ends, the rest waits, and a draft its checks flag, or of a run that was stopped or cut off, always waits. The rules about never-touch statuses, the skip label and allowed moves still apply, and a ticket the pickup filter did not bring is never posted automatically.</p></details>
+      <details class="q"><summary>How does it reach Claude?</summary><p>Runs go through Claude Code on your computer, using your Claude Code sign-in, or through an Anthropic API key with the Claude Code runtime Test Lab ships with. Test Lab never shows a sign-in of its own and never sees the account's e-mail. Each ticket is tested in a Claude Code background session, which needs Claude Code 2.1.326 or newer. Each project can have a spending limit that stops a run when its cost reaches it (an estimate, watched while Test Lab is open).</p></details>
+      <details class="q"><summary>What does it cost?</summary><p>Test Lab is free to use. Its runs and its coordinator use your own Claude Code plan, shared with your other Claude Code sessions, or your Anthropic API key. The coordinator has no spending limit: it works when you ask it something or an event arrives, and about every 25 minutes takes one short turn to go on waiting; you can stop it. The spending limit is for each start or continuation of a run and works on an estimate from the session's transcript, watched while Test Lab is open, so it can be off. With “No limit”, a run on an API key still stops at $100. Every run also stops after 3 hours of work done while Test Lab is open, counted across restarts. A session that goes on while Test Lab is closed is not stopped meanwhile; the next start checks what it has used so far.</p></details>
+      <details class="q"><summary>Do I need Achilles installed?</summary><p>No. Test Lab brings its own copy of the Achilles testing method, checks the npm registry for a newer Achilles at launch, and falls back to the bundled copy if anything goes wrong.</p></details>
       <details class="q"><summary>What happens to the tests it writes?</summary><p>Achilles writes ordinary Playwright specs into your project folder, with selectors kept in one page repository. They run with <code>npx playwright test</code>, no agent required. Pushing is refused during runs.</p></details>
-      <details class="q"><summary>Can it test before a change is merged?</summary><p>Yes. Add a pre-merge stage in “How you work”: Test Lab finds the pull request Jira links to the ticket and tests it on a preview environment per pull request, or on this computer in a new git worktree that leaves your own checkouts alone.</p></details>
-      <details class="q"><summary>How are bugs reported?</summary><p>The way your team does it: in the ticket comment, as a sub-task of the ticket (for example “Rework”), or as its own issue linked to the ticket, with your labels and your format. Each suspected defect is reproduced independently before it is reported, and filed after you approve, or at once if you allowed that.</p></details>
-      <details class="q"><summary>We already run a QA loop in a terminal. Is this for us?</summary><p>Yes. The ticket list, lanes, evidence viewer and QA loop panel read an existing loop's files and its Claude Code session, so you can follow, answer and restart it without a terminal. The projects board is the part that needs nothing else installed.</p></details>
-      <details class="q"><summary>Windows or Linux?</summary><p>Both are configured in the build but have not been built or run yet. You can build from source; on Linux the terminal library compiles at install and needs build tools.</p></details>
+      <details class="q"><summary>Can it test before a change is merged?</summary><p>Only in a project that already has a pre-merge stage; the three-step setup cannot add one at the moment. With that stage, Test Lab finds the pull request Jira links to the ticket and tests it on a preview environment per pull request, or on this computer in a new git worktree that leaves your own checkouts alone.</p></details>
+      <details class="q"><summary>How are bugs reported?</summary><p>The way your team does it: in the ticket comment, as a sub-task of the ticket (for example “Rework”), or as its own issue linked to the ticket, chosen in the setup. Each suspected defect is reproduced independently before it is reported, and filed after you approve, or at once if you allowed that.</p></details>
+      <details class="q"><summary>We already run a QA loop in a terminal. Is this for us?</summary><p>Yes. Attach your loop's Claude Code session as the coordinator (Settings → Coordinator): its terminal is then in the panel, where you follow, answer and restart it, and the Loop page and ticket pages read the files it leaves. Test Lab never stops or restarts an attached session without asking, and the first time the auto pick-up switch would send it a message, it shows the message first. The projects board is the part that needs nothing else installed.</p></details>
+      <details class="q"><summary>Windows or Linux?</summary><p>Not run there yet: only macOS has been. <code>npx @civitas-cerebrum/test-lab</code> or a build from source should work; on Linux the terminal library compiles at install and needs build tools.</p></details>
     </div>
   </div>
 </section>

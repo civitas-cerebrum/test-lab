@@ -3,6 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { createSafeFile, plain } = require('./safe-file');
+const { cleanCustom, customProblems } = require('./custom');
 
 const str = (v, max = 300) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const list = (v, max = 50) => (Array.isArray(v) ? v.slice(0, max) : []);
@@ -12,7 +14,7 @@ const names = (v, n = 20) => list(v, n).map((x) => str(x, 80)).filter(Boolean);
 const PREVIEW_URL = /^https?:\/\/\S+$/;
 const previewUrlProblem = (url) => (!url ? 'Give the address pattern of the preview environments (How you work → Before merge → Preview address)'
   : PREVIEW_URL.test(url) ? null
-  : `The preview address must be one web address starting with http:// or https://, with no spaces, such as https://pr-{number}.preview.example.com. It is now "${url}". Put notes about other environments in "Anything the agent should know" on the Application step`);
+  : `The preview address must be one web address starting with http:// or https://, with no spaces, such as https://pr-{number}.preview.example.com. It is now "${url}". Put notes about other environments in "Tell every run" on the Application step`);
 
 // What a stage is for. The run brief for each lives in pipeline.js.
 const PURPOSES = ['prepare', 'pre-merge', 'test', 'confirm', 'signoff', 'custom'];
@@ -48,7 +50,7 @@ function mayAlone(p, action, madeAt) {
 const ACTION_WORDS = { defects: 'create bug tickets (each one independently confirmed)', comment: 'post comments on tickets (with their evidence)', move: 'move tickets', pr: 'comment on pull requests' };
 function permissionText(p) {
   const x = p?.workflow?.permissions ?? {}; const on = ACTIONS.filter((a) => x[a] === true); const off = ACTIONS.filter((a) => x[a] !== true);
-  const inComment = p?.practices?.defects?.mode === 'comment'; const say = (l) => l.map((a) => (a === 'defects' && inComment ? 'create tickets for bugs the ticket assistant or the coordinator proposes (each one independently confirmed)' : ACTION_WORDS[a])).join(', ');
+  const inComment = p?.practices?.defects?.mode === 'comment'; const say = (l) => l.map((a) => (a === 'defects' && inComment ? 'create tickets for bugs the coordinator proposes (each one independently confirmed)' : ACTION_WORDS[a])).join(', ');
   return `${on.length ? `Test Lab may do these on its own, without asking the owner: ${say(on)}.` : 'Test Lab does nothing in Jira or GitHub on its own.'}${off.length ? ` It waits for the owner's approval to: ${say(off)}.` : ''}${inComment ? ' The bugs a run finds go in the comment here; no tickets are made for them.' : ''} A draft or bug its checks flag always waits.`;
 }
 
@@ -56,7 +58,7 @@ function permissionText(p) {
 // of Jira's own bug type. types: the project's issue types, [{ type, subtask }].
 function asTickets(p, types) {
   const d = p.practices.defects; const at = types.find((t) => t.type === d.issueType) ?? (d.issueType ? null : types.find((t) => !t.subtask && /^(bug|defect)s?$/i.test(t.type)));
-  if (!at) return { ok: false, error: `${d.issueType ? `Jira has no issue type "${d.issueType}" in this project` : 'Jira has no "Bug" issue type in this project'}. Choose the type under "run setup again" → How you work.` };
+  if (!at) return { ok: false, error: `${d.issueType ? `Jira has no issue type "${d.issueType}" in this project` : 'Jira has no "Bug" issue type in this project'}. Choose the type under Settings → Project.` };
   const some = [p.workflow, ...(p.stages ?? [])].some((s) => s.posts?.defects); // no stage sends bugs: the main one does from now on
   return { ok: true, project: { ...p, workflow: some ? p.workflow : { ...p.workflow, posts: { ...p.workflow.posts, defects: true } }, practices: { ...p.practices, defects: { ...d, mode: at.subtask ? 'subtask' : 'issue', issueType: at.type } } } };
 }
@@ -88,6 +90,15 @@ function cleanPractices(x = {}) {
   };
 }
 
+// A Jira site and an e-mail as a person pastes them: the host of a whole link, without the spaces around it
+// (the port a browser leaves out, and the dot a full host name may end in, name the same site)
+const siteOf = (x) => { const s = String(x ?? '').trim().slice(0, 2000); return s.replace(/^https?:\/\//i, '').replace(/[/?#].*$/, '').trim().toLowerCase().replace(/^http:/i.test(s) ? /:(?:443|80)$/ : /:443$/, '').replace(/\.+(?=$|:\d+$)/, '').slice(0, 200); };
+const emailOf = (x) => String(x ?? '').trim().slice(0, 200);
+
+// The models a project can choose; the first is a new project's. One from before a choice was stored, or whose stored
+// model is not known here, goes on with the one it has been running on.
+const MODELS = ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5'];
+
 // permissions come only from the store below (what the person set), never from the project that is handed in
 function clean(p, old = {}, permissions = null) {
   const wf = p.workflow ?? {};
@@ -96,7 +107,7 @@ function clean(p, old = {}, permissions = null) {
     createdAt: old.createdAt ?? new Date().toISOString(),
     name: str(p.name, 80) || str(p.jira?.projectKey, 20) || 'Project',
     repo: str(p.repo, 1000),
-    jira: { site: str(p.jira?.site, 200).replace(/^https?:\/\//, '').replace(/\/.*$/, ''), email: str(p.jira?.email, 200), projectKey: str(p.jira?.projectKey, 30).toUpperCase() },
+    jira: { site: siteOf(p.jira?.site), email: emailOf(p.jira?.email), projectKey: str(p.jira?.projectKey, 30).toUpperCase() },
     workflow: {
       trigger: list(wf.trigger, 10).map((s) => str(s, 80)).filter(Boolean),
       types: list(wf.types, 20).map((s) => str(s, 80)).filter(Boolean),
@@ -116,13 +127,15 @@ function clean(p, old = {}, permissions = null) {
     environments: list(p.environments, 10).map((e) => ({ name: str(e?.name, 40), url: str(e?.url, 300), envFile: /^\.env[\w.-]*$/.test(str(e?.envFile, 80)) ? str(e.envFile, 80) : '' })).filter((e) => e.name && /^https?:\/\/\S+$/.test(e.url)),
     accounts: list(p.accounts, 20).map((a) => ({ label: str(a?.label, 60), username: str(a?.username, 200), env: str(a?.env, 40).toUpperCase().replace(/[^A-Z0-9_]/g, '_') })).filter((a) => a.label && a.username),
     team: list(p.team, 2000).map((t) => ({ accountId: str(t?.accountId, 100), name: str(t?.name, 120), role: ['tester', 'developer', 'other'].includes(t?.role) ? t.role : 'other' })).filter((t) => t.accountId),
-    agent: { model: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2'].includes(p.agent?.model) ? p.agent.model : 'claude-opus-5-5', budgetUsd: Number(p.agent?.budgetUsd) > 0 ? Math.max(1, Math.min(200, Number(p.agent.budgetUsd))) : 0, autonomy: pick(p.agent?.autonomy, ['supervised', 'auto', 'autonomous'], 'auto') },
+    agent: { model: MODELS.includes(p.agent?.model) ? p.agent.model : old.id ? 'claude-opus-5-5' : MODELS[0], budgetUsd: Number(p.agent?.budgetUsd) > 0 ? Math.max(1, Math.min(200, Number(p.agent.budgetUsd))) : 0, autonomy: pick(p.agent?.autonomy, ['supervised', 'auto', 'autonomous'], 'auto') },
     notes: str(p.notes, 4000),
     // the name the team uses for its test environment (Settings → Project); empty: the first environment's name
     testEnv: str(p.testEnv, 40),
     // Custom properties for integrations (platform API keys, hosts, flags). Secret values are kept in the vault, never here.
     properties: list(p.properties, 40).map((x) => { const secret = !!x?.secret; return { name: str(x?.name, 60).toUpperCase().replace(/[^A-Z0-9_]/g, '_').replace(/^[^A-Z_]+/, ''), description: str(x?.description, 300), secret, value: secret ? '' : str(x?.value, 2000) }; }).filter((x) => x.name),
   };
+  // "Advanced: plugins and checks" (custom.js): a project without any has no such key, and its file stays as it was
+  const custom = cleanCustom(p.custom); if (custom) out.custom = custom;
   out.accounts.forEach((a, i) => { if (!a.env) a.env = `TEST_ACCOUNT_${i + 1}`; });
   return out;
 }
@@ -154,17 +167,36 @@ function problems(p) {
   const d = p.practices.defects;
   if (d.mode !== 'comment' && !d.issueType) out.push('Choose the issue type defects are filed as');
   if (p.practices.preMerge.where === 'preview') { const bad = previewUrlProblem(p.practices.preMerge.previewUrl); if (bad) out.push(bad); }
+  for (const x of customProblems(p.custom ?? null)) out.push(`Advanced: plugins and checks: ${x.text}`);
   if (!p.repo) out.push('Choose the folder with the application or its tests');
   else { try { if (!fs.statSync(p.repo).isDirectory()) out.push('The project folder is not a folder'); } catch { out.push('The project folder does not exist'); } }
+  return out;
+}
+
+// A project as it is read from the file: every field there, each with a value this Test Lab knows. A file written by
+// hand, or by another version, may lack a block (no "agent": every run failed on it) or name something unknown (a model
+// that is gone). clean() is the one place that knows the fields and their defaults, so a read fills them the way a
+// save would; nothing is written until the person saves. What was replaced is named in `defaulted`, for Settings to say.
+// permissions: what the seal and the file say together (below); a file that says more gives nothing.
+// open: the team's rules in the file are not the ones the person confirmed (below); null when they are.
+const idOf = (p, i) => p.id ?? `p${i + 1}`;
+function filled(p, i, permissions, open = null) {
+  let out; try { out = clean(p, { id: idOf(p, i), createdAt: p.createdAt ?? '' }, permissions); } catch { const { posting, ...workflow } = p.workflow ?? {}; return { ...p, workflow: { ...workflow, permissions }, ...(open ? { customOpen: open } : {}) }; }
+  if (open) out.customOpen = open;
+  const had = p.agent?.model; if (had != null && had !== out.agent.model) out.defaulted = { model: String(had).slice(0, 80) };
   return out;
 }
 
 // seal: where the person's permissions are kept out of reach of anything that can write a file ({ get(id), set(id, text),
 // delete(id) }; the app uses the keychain-backed vault). projects.json shows them too, but a switch counts as on only
 // when both say so: editing the file gives Test Lab no permission. Without a seal the file is taken.
-function createProjects({ file, seal = null }) {
-  const raw = () => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return { active: j.active ?? null, projects: (Array.isArray(j.projects) ? j.projects : []).filter((p) => p && typeof p === 'object') }; } catch { return { active: null, projects: [] }; } };
-  const write = (all) => { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(all, null, 2)); fs.renameSync(tmp, file); };
+// rulesSeal: the same for the team's rules and tools ("custom"), which can start programs and loosen what a run may do:
+// what the person saved in Settings is kept there as it was. Rules that are not the same any more, in any direction (one
+// taken away loosens too), are "open": nothing starts and nothing is posted by them until the person has looked.
+function createProjects({ file, seal = null, rulesSeal = null }) {
+  const store = createSafeFile({ file, what: 'the list of projects', ok: (j) => plain(j) && Array.isArray(j.projects), space: 2 });
+  const raw = () => { const j = store.read(); return { active: j?.active ?? null, projects: (j?.projects ?? []).filter((p) => p && typeof p === 'object') }; };
+  const write = (all) => { for (const p of all.projects) { delete p.defaulted; delete p.customOpen; } store.write(all); };
   const sealed = new Map(); // id -> permissions, read from the seal once
   const sealOf = (id) => {
     if (!sealed.has(id)) { let x = null; try { x = JSON.parse(seal.get(id)); } catch { x = null; } sealed.set(id, x?.project === id ? cleanPermissions(x) : null); } // another project's seal counts for nothing
@@ -172,33 +204,57 @@ function createProjects({ file, seal = null }) {
   };
   const setSeal = (id, perms) => { if (!seal) return; seal.set(id, JSON.stringify({ ...perms, project: id })); sealed.set(id, cleanPermissions(perms)); };
   const both = (a, b) => cleanPermissions({ ...b, ...Object.fromEntries(ACTIONS.map((k) => [k, a[k] && b[k]])) });
-  function permissionsOf(p) {
+  function permissionsOf(p, id) {
     const said = cleanPermissions(p.workflow?.permissions);
     if (!seal || !ACTIONS.some((a) => said[a])) return said; // all off: nothing to confirm (and no keychain read)
-    return both(said, sealOf(p.id) ?? cleanPermissions(null));
+    return both(said, sealOf(id) ?? cleanPermissions(null));
   }
-  const read = () => { const all = raw(); return { ...all, projects: all.projects.map((p) => { const { posting, ...workflow } = p.workflow ?? {}; return { ...p, workflow: { ...workflow, permissions: permissionsOf(p) } }; }) }; };
+  const rulesText = (custom) => { const c = cleanCustom(custom); return c ? JSON.stringify(c) : ''; };
+  const rulesHash = (text) => crypto.createHash('sha256').update(text).digest('hex');
+  const confirmed = new Map(); // id -> { text, custom } as the person confirmed them, null: nothing was; read from the seal once
+  function rulesOf(id) {
+    if (!confirmed.has(id)) {
+      let x = null; // (whether there is a seal is seen without the keychain: a project without rules never asks for it)
+      if (rulesSeal.has(id)) { try { const j = JSON.parse(rulesSeal.get(id)); x = j?.project === id ? { text: rulesText(j.custom), custom: cleanCustom(j.custom) } : null; } catch { /* below */ } x ??= { text: null, custom: null }; } // one that cannot be read, or is another project's, confirms nothing
+      confirmed.set(id, x);
+    }
+    return confirmed.get(id);
+  }
+  // null, or { why: 'before' (never confirmed: from an earlier Test Lab, or written by hand) | 'changed' | 'removed', was, hash }
+  function openOf(p, id) {
+    if (!rulesSeal) return null;
+    const text = rulesText(p.custom); const was = rulesOf(id); if (was ? was.text === text : !text) return null;
+    return { why: !text ? 'removed' : was?.custom ? 'changed' : 'before', was: was?.custom ?? null, hash: rulesHash(text) };
+  }
+  function sealRules(id, custom) {
+    if (!rulesSeal) return; const c = cleanCustom(custom);
+    if (c) rulesSeal.set(id, JSON.stringify({ project: id, custom: c })); else if (rulesOf(id)) rulesSeal.delete(id);
+    confirmed.set(id, c ? { text: rulesText(c), custom: c } : null);
+  }
+  const read = () => { const all = raw(); return { ...all, projects: all.projects.map((p, i) => filled(p, i, permissionsOf(p, idOf(p, i)), openOf(p, idOf(p, i)))) }; };
   const askAgain = []; // projects that posted automatically before there were permissions: the person is told once
   // Projects saved before there were permissions, once, when Test Lab starts: all off. A file made to look like one gains
   // nothing by it, with or without its seal.
   (function migrate() {
     const all = raw(); let changed = false;
-    for (const p of all.projects) {
+    for (const [i, p] of all.projects.entries()) {
       if (p.workflow?.permissions && typeof p.workflow.permissions === 'object') continue;
       const { posting, ...workflow } = p.workflow ?? {}; const perms = cleanPermissions(null);
-      p.workflow = { ...workflow, permissions: perms }; changed = true; if (posting === 'auto') askAgain.push({ id: p.id, name: p.name });
-      try { setSeal(p.id, perms); } catch { /* no keychain now: the file alone holds them off */ }
+      p.workflow = { ...workflow, permissions: perms }; changed = true; if (posting === 'auto') askAgain.push({ id: idOf(p, i), name: p.name ?? 'A project' });
+      try { setSeal(idOf(p, i), perms); } catch { /* no keychain now: the file alone holds them off */ }
     }
-    if (changed) write(all);
+    if (changed) try { write(all); } catch (err) { console.error('projects', err.message); }
   }());
   return {
-    askAgain,
+    askAgain, heard: store.heard,
     all: () => read(),
     get: (id) => read().projects.find((p) => p.id === id) ?? null,
     active() { const a = read(); return a.projects.find((p) => p.id === a.active) ?? a.projects[0] ?? null; },
     // permissions: the switches the person changed with this save ({ defects: true }); anything the project itself says
     // about permissions is ignored, so no other save can give one
-    save(input, { permissions = null } = {}) {
+    // rules: the person changed the team's rules with this save. Only then are they sealed, and never over a change they
+    // have not looked at yet: any other save leaves an open question open
+    save(input, { permissions = null, rules = false } = {}) {
       const all = read();
       const old = input.id ? all.projects.find((p) => p.id === input.id) : null;
       const perms = changePermissions(old?.workflow.permissions, permissions);
@@ -206,9 +262,11 @@ function createProjects({ file, seal = null }) {
       const bad = problems(p);
       if (bad.length) return { ok: false, problems: bad };
       if (!old || permissions) { try { setSeal(p.id, perms); } catch (err) { if (ACTIONS.some((a) => perms[a])) return { ok: false, problems: [`The permissions could not be kept safely, so nothing was saved: ${err.message}`] }; } }
+      if (rules && !old?.customOpen) { try { sealRules(p.id, p.custom); } catch (err) { return { ok: false, problems: [`The team's rules could not be kept safely, so nothing was saved: ${err.message}`] }; } }
       if (old) all.projects[all.projects.indexOf(old)] = p; else all.projects.push(p);
-      all.active = p.id; write(all);
-      return { ok: true, project: p };
+      all.active = p.id; write(all); const open = openOf(p, p.id); if (open) p.customOpen = open;
+      const same = all.projects.filter((q) => q.id !== p.id && q.jira?.projectKey === p.jira.projectKey && siteOf(q.jira?.site) === siteOf(p.jira.site));
+      return { ok: true, project: p, ...(same.length ? { warnings: [`${same.map((q) => `"${q.name}"`).join(' and ')} here ${same.length === 1 ? 'uses' : 'use'} the Jira project ${p.jira.projectKey} too. A ticket that both filters find is tested and posted by one project only; the other waits and says so. Give each its own filter to avoid that.`] } : {}) };
     },
     // one switch, set by the person: nothing else of the project is read or checked again. Turning one off always works,
     // even when the seal cannot be written (the file alone holds it off).
@@ -219,9 +277,45 @@ function createProjects({ file, seal = null }) {
       p.workflow.permissions = perms; write(all);
       return { ok: true, project: p };
     },
+    // The person looked at rules that were open. hash: of what they were shown; keep: those in the file are theirs from
+    // now on; otherwise the ones they had confirmed are put back.
+    settleRules(id, hash, keep) {
+      const all = read(); const p = all.projects.find((x) => x.id === id); const o = p?.customOpen; if (!o) return { ok: true };
+      if (o.hash !== hash) return { ok: false, error: 'The rules changed since they were shown. Look at them again.' };
+      if (!keep && !o.was) return { ok: false, error: 'There are no confirmed rules to go back to.' };
+      if (keep) { try { sealRules(id, p.custom); } catch (err) { return { ok: false, error: `Your yes could not be kept safely, so nothing changed: ${err.message}` }; } } else { p.custom = o.was; write(all); }
+      return { ok: true };
+    },
     setActive(id) { const all = read(); if (all.projects.some((p) => p.id === id)) { all.active = id; write(all); } },
-    remove(id) { const all = read(); all.projects = all.projects.filter((p) => p.id !== id); if (all.active === id) all.active = all.projects[0]?.id ?? null; write(all); try { seal?.delete(id); } catch { /* no keychain */ } sealed.delete(id); },
+    remove(id) { const all = read(); all.projects = all.projects.filter((p) => p.id !== id); if (all.active === id) all.active = all.projects[0]?.id ?? null; write(all); for (const s of [seal, rulesSeal]) { try { s?.delete(id); } catch { /* no keychain */ } } sealed.delete(id); confirmed.delete(id); },
   };
+}
+
+// Settings changes one part of a project at a time: the fields it may set, laid over the stored project. Everything else
+// stays as stored. An account keeps its environment-variable name (its password is stored under it); a new one is named
+// after its label, never with a name in use, so it cannot pick up another account's password.
+function patched(p, x = {}) {
+  const pr = cleanPractices(p.practices); const wf = { ...p.workflow };
+  for (const k of ['onPass', 'onFail', 'pollMinutes']) if (x[k] !== undefined) wf[k] = x[k];
+  const out = { ...p, workflow: wf, practices: { ...pr, defects: { ...pr.defects }, moves: { ...pr.moves }, testData: { ...pr.testData } } };
+  if (x.agent) { const a = x.agent; out.agent = { ...p.agent, ...(a.model !== undefined ? { model: a.model } : {}), ...(a.budgetUsd !== undefined ? { budgetUsd: a.budgetUsd } : {}), ...(a.autonomy !== undefined ? { autonomy: a.autonomy } : {}) }; }
+  if (x.defects) for (const k of ['mode', 'issueType', 'linkType']) if (x.defects[k] !== undefined) out.practices.defects[k] = x.defects[k];
+  if (x.testData) for (const k of ['mode', 'seed']) if (x.testData[k] !== undefined) out.practices.testData[k] = x.testData[k];
+  if (x.notes !== undefined) out.notes = x.notes;
+  if (Array.isArray(x.never)) out.practices.moves.never = x.never;
+  if (Array.isArray(x.environments)) out.environments = x.environments;
+  if (Array.isArray(x.accounts)) out.accounts = nameAccounts(x.accounts);
+  return out;
+}
+const envName = (v) => String(v ?? '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').replace(/^(?=\d)/, 'ACCOUNT_').slice(0, 36);
+function nameAccounts(list) {
+  const used = new Set(list.map((a) => envName(a?.env)).filter(Boolean)); const seen = new Set();
+  return list.map((a) => {
+    let env = envName(a?.env);
+    if (!env || seen.has(env)) { const base = envName(a?.label) || 'TEST_ACCOUNT'; env = base; for (let n = 2; used.has(env); n += 1) env = `${base}_${n}`; }
+    used.add(env); seen.add(env);
+    return { label: a?.label, username: a?.username, env };
+  });
 }
 
 // The JQL the pipeline polls with, from the workflow the person confirmed.
@@ -234,8 +328,18 @@ function generatedJql(p) {
   return `${parts.join(' AND ')} ORDER BY updated ASC`;
 }
 
-// The vault name of a Jira token for one site and e-mail.
-const tokenName = (site, email) => `jira:${String(site).toLowerCase()}:${String(email).toLowerCase()}`.replace(/[^a-z0-9:_.-]/g, '_').slice(0, 120);
+// The vault name of a Jira token for one site and e-mail, however the two were typed.
+const vaultText = (s) => s.toLowerCase().replace(/[^a-z0-9:_.-]/g, '_');
+const tokenName = (site, email) => vaultText(`jira:${siteOf(site)}:${emailOf(email)}`).slice(0, 120);
+// An earlier Test Lab stored the token under the text as it was typed (a whole link, a space around the e-mail), where
+// its project never found it. That name among the stored ones, or null. A name is cut at 120 characters: one of that
+// length may have lost the e-mail, or its end, and a _ before the e-mail may have been a space or be part of it: nobody can
+// tell whose token that is. It is left, and the person signs in again.
+function strayToken(names, site, email) {
+  const re = (s) => vaultText(s).replace(/[.\\]/g, '\\$&');
+  const whole = new RegExp(`^jira:_*(?:https?:__)?${re(siteOf(site))}\\.*(?::443)?(?:_.*)?:${re(emailOf(email))}_*$`);
+  return names.find((n) => n.length < 120 && n !== tokenName(site, email) && whole.test(n)) ?? null;
+}
 
 const triggerJql = (p) => p.workflow.jql || generatedJql(p);
 
@@ -267,4 +371,4 @@ function stageJql(p, st) {
 // what the lanes, hints and messages call the project's test environment
 const testEnvName = (p) => String(p?.testEnv ?? '').trim() || p?.environments?.find((e) => e?.name)?.name || 'test env';
 
-module.exports = { asTickets, testEnvName, createProjects, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, allStages, stageJql, cleanPractices, PURPOSES, ACTIONS, cleanPermissions, changePermissions, mayAlone, permissionText };
+module.exports = { asTickets, testEnvName, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, strayToken, siteOf, emailOf, allStages, stageJql, cleanPractices, PURPOSES, ACTIONS, cleanPermissions, changePermissions, mayAlone, permissionText };

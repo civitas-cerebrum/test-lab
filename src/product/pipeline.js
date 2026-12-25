@@ -1,15 +1,21 @@
 // The loop the product owns. It polls Jira for every stage the team set up (the main test stage and any others: test
-// planning, pre-merge, confirming fixes, sign-off), runs one ticket at a time through the engine, and holds what the
+// planning, pre-merge, confirming fixes, sign-off), runs one ticket at a time, each in a Claude Code background session of its own, and holds what the
 // run wants to send behind one approval: the comment, the defects filed the team's way, the attachments, the status
 // move and a pull-request comment are fingerprinted together, so what is posted is exactly what the person saw. Only
 // this file writes to Jira or GitHub, and it checks every write against what the team said it may do.
+'use strict'; // (a write to what peek() gives has to fail, not to be lost)
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { NEED_DELAY_MS } = require('../notify');
-const { tokenName, allStages, stageJql, mayAlone, permissionText, ACTIONS } = require('./projects');
+const { NEED_DELAY_MS } = require('../notify'); const { recordRoots } = require('../checkout');
+// a git worktree, or a folder inside a repository: Achilles records at the checkout's root, which is named first
+const besideRepo = (repo, key) => (repo ? recordRoots(repo).slice(1).map((r) => `${path.join(r, '.achilles', 'defect-confirmations', key)} or in `).join('') : ''); const { createSafeFile, plain, patient } = require('./safe-file');
+const S = require('./sessions');
+const { customOf } = require('./custom'); const hasRules = (p) => !!(p?.custom || p?.customOpen); /* rules, or ones that were there and are not confirmed gone */ const { carryYes, holdsOf, openText } = require('./gate');
+const { pending: pendingRequests, answer: answerRequest, readRequest, what, MAX_REQUESTS } = require('./publish');
+const { tokenName, siteOf, allStages, stageJql, mayAlone, permissionText, ACTIONS } = require('./projects');
 const { adfText, markdownToAdf } = require('./jira');
-const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, saysOtherwise, duplicateDoubt, recordOf, tellsOf } = require('./doubts');
+const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, saysOtherwise, contradicts, duplicateDoubt, recordOf, tellsOf } = require('./doubts');
 const { secretsIn, secretsInFile, envSecrets, hideSecrets, IN_TIME } = require('./secrets');
 const { plainSteps } = require('../../renderer/activity.js');
 const { buildOf } = require('../../renderer/build-text.js');
@@ -18,6 +24,10 @@ const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex').s
 const now = () => new Date().toISOString();
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
 const VERDICTS = ['pass', 'fail', 'blocked'];
+const API_KEY_CAP_USD = 100;
+const AGAIN_MS = 24 * 3600e3; // a ticket's stage is run again by itself once, and once more only this long after the start before
+const BOUNCE_MS = 10 * 60e3; // an automation that undoes Test Lab's own move within this time did not hand the ticket back
+const PICKUP_MAX = 500; // tickets read from Jira for one stage
 const IN_HAND = ['running', 'needs-you', 'posting', 'awaiting-approval'];
 
 // What each kind of stage asks of the run.
@@ -52,7 +62,8 @@ function practicesBrief(project) {
   return out.map((l) => `- ${l}`).join('\n');
 }
 
-function runPrompt({ project, issue, outFile, stage = allStages(project)[0], history = [], prs = [] }) {
+// given: the code folders this session was actually given (null: all of the project's); notGiven: [{ dir, why }]
+function runPrompt({ project, issue, outFile, stage = allStages(project)[0], history = [], prs = [], given = null, notGiven = [], team = '' }) {
   const pr = project.practices;
   const envList = stage.environment ? project.environments.filter((e) => e.name === stage.environment) : project.environments;
   const envs = (envList.length ? envList : project.environments).map((e) => `- ${e.name}: ${e.url}${e.envFile ? ` (settings and accounts in ${e.envFile} in the repository)` : ''}`).join('\n') || '- none given: ask which environment to use';
@@ -62,7 +73,7 @@ function runPrompt({ project, issue, outFile, stage = allStages(project)[0], his
   const pm = pr.preMerge;
   const preMerge = stage.purpose !== 'pre-merge' ? '' : `\nThe change:\n${prs.length ? prs.map((x) => `- ${x.url}${x.branch ? ` (branch ${x.branch})` : ''}${x.status ? `, ${x.status}` : ''}`).join('\n') : '- Jira shows no pull request for this ticket; find the branch from the ticket or ask.'}\n${
     pm.where === 'preview' ? `Test it on its preview environment: ${pm.previewUrl} (put the pull request's number in place of {number} and its branch in place of {branch}).`
-      : pm.where === 'local' ? `Run it on this computer from the code repositories ${pm.codeRepos.join(', ') || '(none given: ask)'}${pm.start ? ` with: ${pm.start}` : ''}. Check the branch out in a new git worktree under ${path.dirname(outFile)}; never switch, reset or change the person's own checkouts.`
+      : pm.where === 'local' ? `Run it on this computer from the code repositories ${(given ?? pm.codeRepos).join(', ') || '(none you can read: say so in the verdict, or ask)'}${pm.start ? ` with: ${pm.start}` : ''}.${notGiven.length ? ` ${notGiven.length === 1 ? 'One more code folder of this project was' : `${notGiven.length} more code folders of this project were`} not given to this session (${[...new Set(notGiven.map((x) => x.why))].join('; ')}): if the test needed ${notGiven.length === 1 ? 'it' : 'them'}, say so in the verdict.` : ''} Check the branch out in a new git worktree under ${path.dirname(outFile)}; never switch, reset or change the person's own checkouts.`
         : 'Ask the person where this change can be tested before it merges.'}\n`;
   return `Verify Jira ticket ${issue.key} for the project "${project.name}". Stage: ${stage.name}.
 
@@ -81,12 +92,12 @@ ${accts}
 ${props ? `\nIntegration settings, set as environment variables for this run and for anything it starts (tests, scripts, tools). Use them for the platforms they name; pass them on to the orchestrator in the context of delegate_qa by name only:\n${props}\n` : ''}
 How this team works:
 ${practicesBrief(project)}
-${project.notes ? `\nWhat the team said about how they work:\n${project.notes}\n` : ''}
+${project.notes ? `\nWhat the team said about how they work:\n${project.notes}\n` : ''}${team ? `\n${team}\n` : ''}
 Do this:
 1. Call the delegate_qa tool once, with a task that names ${issue.key}, the stage and what to verify, and asks for the Achilles verify-change workflow run in full (every step, none trimmed; a step that cannot run is reported blocked with its reason), and a context holding the description, the earlier stages, environments, accounts and the team's practices above. The orchestrator works in the background and its hand-back arrives later as a message of its own; wait for it.
 2. If the hand-back asks for context you can answer from this message, answer by calling delegate_qa again with the run id it names. Otherwise ask the person with AskUserQuestion.
 3. When the hand-back is final, write the verdict file at: ${outFile}
-   It is JSON with exactly these keys: "verdict" ("pass", "fail" or "blocked"), "summary" (one sentence), "comment" (what to post on the ticket, in Markdown, written for the developer and the product owner. Its first line is the verdict line, alone, then a blank line: "✓ Passed: …", "✓ Passed with notes: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …", the verdict and one sentence saying why and what happens next. Then the rest: what was checked, on which build and environment, and what was found. Nothing, not even a title, comes before the verdict line), "bugs" (a list of {"title", "severity", "body", "id"}, empty when none; every bug needs its "id": the defect id its independent confirmation is recorded under in .achilles/defect-confirmations/${issue.key}/, e.g. "D3". One without a recorded confirmation is listed without "id" and waits for the person; never make one up; "body" holds the steps, what was expected and what happened), "attachments" (absolute paths of the evidence worth attaching: screenshots, videos, reports; at most ten, empty when none), "build" (the build that was tested, as the run identified it: its version code and commit, e.g. "build 1720033441 (b7c41d2e)"; empty when unknown)${stage.posts?.pr ? ', "prComment" (a short note for the pull request, in Markdown)' : ''}.
+   It is JSON with exactly these keys: "verdict" ("pass", "fail" or "blocked"), "summary" (one sentence), "comment" (what to post on the ticket, in Markdown, written for the developer and the product owner. Its first line is the verdict line, alone, then a blank line: "✓ Passed: …", "✓ Passed with notes: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …", the verdict and one sentence saying why and what happens next. Then the rest: what was checked, on which build and environment, and what was found. Nothing, not even a title, comes before the verdict line), "bugs" (a list of {"title", "severity", "body", "id"}, empty when none; every bug needs its "id": the defect id its independent confirmation is recorded under in ${besideRepo(project.repo, issue.key)}.achilles/defect-confirmations/${issue.key}/, e.g. "D3". One without a recorded confirmation is listed without "id" and waits for the person; never make one up; "body" holds the steps, what was expected and what happened), "attachments" (absolute paths of the evidence worth attaching: screenshots, videos, reports; at most ten, empty when none; they are attached to ${issue.key}, not to the bugs, and a bug that names one gets a line that says where to look), "build" (the build that was tested, as the run identified it: its version code and commit, e.g. "build 1720033441 (b7c41d2e)"; empty when unknown)${stage.posts?.pr ? ', "prComment" (a short note for the pull request, in Markdown)' : ''}.
 4. End with one line: VERDICT: pass, VERDICT: fail or VERDICT: blocked.
 
 Post nothing anywhere: no Jira comment, no issue, no pull request comment, no push. Only Test Lab posts, from the verdict file. As the person had it set when this run started: ${permissionText(project)}`;
@@ -146,6 +157,22 @@ function outFiles(t) {
   return seen.size ? [...seen.values()].map((f) => ({ ...f, gone: !there(f.path) })) : null;
 }
 
+// A run's files go on the ticket it tested, after its bugs are filed and only when they may: a bug whose text names one says
+// where it is in words that are true whatever becomes of it. Said anew when a file is taken off the draft or put on it, never
+// at another edit. x.placed: the sentence as written here, the only one that is ever taken out again: what a person wrote
+// stays, and one they took out does not come back. (A bug the coordinator proposed has its files with it.)
+function placeFiles(d, key) {
+  for (const x of d.defects ?? []) {
+    if (x.by === 'assistant' || typeof x.body !== 'string') continue; const end = `Found while testing ${key}.`; let at = x.body.lastIndexOf(end) + end.length; if (at < end.length) continue;
+    if (x.placed) { const i = x.body.lastIndexOf(x.placed); if (i < 0) continue; at = i; x.body = x.body.slice(0, i) + x.body.slice(i + x.placed.length); }
+    // the longest name first, each taken out once found: "a.png" is not named by "data.png", nor by "a.png.zip"
+    let said = `${x.summary}\n${x.body}`; const all = [...new Set((d.attachments ?? []).map((a) => a.name))]; const named = new Set();
+    for (const n of [...all].sort((a, b) => b.length - a.length)) { const re = new RegExp(`(?<![\\p{L}\\p{N}_.-])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}])`, 'giu'); if (re.test(said)) { named.add(n); said = said.replace(re, ' '); } }
+    const names = all.filter((n) => named.has(n)); delete x.placed;
+    if (names.length) { x.placed = ` ${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} kept in Test Lab, and on ${key} once posted there.`; x.body = x.body.slice(0, at) + x.placed + x.body.slice(at); }
+  }
+}
+
 // The verdict line every ticket comment opens with, alone on its first line (the same rule as Achilles' reporting §9c):
 // "✓ Passed: …", "✓ Passed with notes: …", "✗ Failed: …", "⊘ Blocked: …" or "⊘ Needs context: …". Bold around the
 // verdict and a missing glyph are tolerated; a title or heading first is not a verdict line.
@@ -186,7 +213,9 @@ const draftSha = (d) => sha(outbound(d));
 // evidence left off, said without anybody's folders: a path inside the project or the run's folder, else the file name
 const refusedText = (list) => list.map((x) => `${x.name} (${x.why})`).join(', ');
 
-// Where a ticket can be after its run is done with it: a bug the assistant proposes then opens a draft of its own.
+const sameJira = (a, b) => !!a.jira?.projectKey && a.jira.projectKey === b.jira?.projectKey && siteOf(a.jira.site) === siteOf(b.jira?.site);
+
+// Where a ticket can be after its run is done with it: a bug the coordinator proposes then opens a draft of its own.
 // Jira takes a summary of 255 characters and a description of about 32k; the rest are generous for a real defect
 // write-up (an audit's steps, root cause and severity reason run to a few hundred characters each).
 const BODY_MAX = 30000;
@@ -217,15 +246,20 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 // Why a part that Test Lab may send on its own still waits, in words for the approval box.
 function holdOf(project, t) {
   const d = t?.draft; if (t?.state !== 'awaiting-approval' || !d || !project) return [];
-  const may = (a) => mayAlone(project, a, d.at); const bugs = d.defects?.length ?? 0; 
+  const may = (a) => mayAlone(project, a, d.at); const bugs = d.defects?.length ?? 0;
   const out = [...(d.changed ?? []), ...(d.secrets ?? []).map((x) => `${x} It waits for you.`), ...(d.defects ?? []).filter((x) => x.secret).map((x) => `"${x.summary}" waits for you: ${x.hold}`)]; // said whatever is switched on
   if (d.warnings?.length) return ACTIONS.some(may) ? [...out, 'The checks flagged this draft, so it waits for you although Test Lab may send some of it on its own.'] : out;
+  if (t.doubtful && ACTIONS.some(may)) return [...out, 'A data file of Test Lab was damaged, so nothing goes out by itself in this project until you confirm it: this waits for you.'];
+  if (d.left) out.push(`${d.left} when this was to go out by itself, so it waits for you.`);
+  if (t.outside === undefined && ACTIONS.some(may)) return [...out, 'Jira has not been asked yet whether this ticket is in the pickup filter, so nothing of it goes out by itself: it waits for you.'];
+  if (t.outside && ACTIONS.some(may)) return [...out, 'This ticket is outside the pickup filter, so nothing of it goes out by itself: it waits for you.'];
   if (d.pull?.hold && ACTIONS.some(may)) out.push(`This draft waits for you: ${d.pull.hold}`);
   if (may('defects')) for (const x of d.defects ?? []) if (x.hold && !x.secret) out.push(`"${x.summary}" waits for you: ${x.hold}`);
   if (d.doubts?.verdict?.length && ((d.text != null && may('comment')) || (d.move && may('move')) || (d.pr && may('pr')))) out.push(`${d.doubts.verdict.join(' ')} So ${d.move ? 'the texts and the move wait' : 'it waits'} for you.`);
   for (const [part, name] of [['comment', 'comment'], ['pr', 'pull-request comment']]) if (d.doubts?.[part]?.length && (part === 'pr' ? d.pr : d.text != null) && may(part)) out.push(`The ${name} waits for you: ${d.doubts[part].join('; ')}.`);
   if (d.text != null && may('comment') && bugs) out.push(`The comment waits for your decision on ${plural(bugs, 'bug')}: it names their keys.`);
-  if (d.move && may('move') && (d.text != null || bugs)) out.push(`The move waits for the ${d.text != null ? 'comment' : plural(bugs, 'bug')}.`);
+  if (d.move && may('move') && d.doubts?.move?.length) out.push(`The move waits for you: ${d.doubts.move.join('; ')}.`);
+  else if (d.move && may('move') && (d.text != null || bugs)) out.push(`The move waits for the ${d.text != null ? 'comment' : plural(bugs, 'bug')}.`);
   if (d.pr && may('pr') && bugs) out.push(`The pull-request comment waits for your decision on ${plural(bugs, 'bug')}.`);
   return out;
 }
@@ -246,19 +280,31 @@ function verdictChanges(a, b, hide = (x) => x) {
 const inside = (child, parent) => { const r = path.relative(parent, child); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
 
 // heldElsewhere(key): why another worker (the QA coordinator) holds the ticket, or null. A held ticket is not started.
-function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () => null, pullState = null, onChange, notify: tell = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null, protect = [] }) {
+// A turn that ended with no usable verdict (none, a broken file, a session that just stopped talking) is flagged to the
+// owner after this long idle, and a run is stopped after MAX_WORK_MS of work; both can be set for a check (timing).
+const CODE_FOLDER_FIX = 'Put the folder back at that path: Test Lab has no screen that changes it at the moment.';
+const STALL_MS = 60e3; const MAX_WORK_MS = 3 * 3600e3;
+function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir, projects, vault, sessions: driver, pluginDir = () => null, pluginVersion = () => null, timing = {}, jiraFor, githubFor = () => null, pullState = null, onChange, notify: tell = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, autoRunner = () => null, protect = [], team = null }) {
   const startedAt = Date.now(); // what was proposed before this start is never filed on its own
+  // what happened in a project with rules of its own is also noted for its daily report (src/product/report.js)
+  const journal = (pid, entry) => { const p = team && projects.get(pid); if (p?.custom) team.journal.append(pid, maskDeep(masker(secretsOf(p)), entry)); };
+  const JOURNAL = { deferred: 'waits', 'gate-blocked': 'blocked' };
+  const heard = (ev) => { if (JOURNAL[ev.kind]) journal(ev.target.pid, { what: JOURNAL[ev.kind], key: ev.target.key, why: ev.body }); tell(ev); };
   // Every secret a run of this project can see. Anything the agent prints is masked with these before it is stored,
   // shown or drafted; what it already sent to Claude cannot be taken back, which is why the brief asks it not to print them.
   const secretsOf = (project) => [vault.get('claude:api-key'), vault.get(tokenName(project.jira.site, project.jira.email)), vault.get('github:token'),
     ...(project.properties ?? []).filter((x) => x.secret).map((x) => vault.get(`prop:${project.id}:${x.name}`)),
-    ...project.accounts.map((a) => vault.get(`account:${project.id}:${a.env}`))].filter((v) => typeof v === 'string' && v.length >= 4)
+    ...project.accounts.map((a) => vault.get(`account:${project.id}:${a.env}`))].filter((v) => typeof v === 'string' && v.length >= 4).flatMap((v) => [...new Set([v, v.normalize('NFC'), v.normalize('NFD')])]) // (an é can be written as one character or as two)
     .sort((a, b) => b.length - a.length);
   const masker = (secrets) => (text) => (typeof text !== 'string' || !secrets.length ? text : secrets.reduce((t, s) => t.split(s).join('••••••'), text));
   // Secrets in what would go out (secrets.js): said by the key's name. The project's env files are read for it each time,
   // and nothing of them is kept. x.secret: the bug's hold is this one; it keeps the reason it had before.
   // unread: the env files that are there and cannot be read; what would go out waits, since it was not held against them.
-  const knownIn = (project) => { const unread = []; const known = [...envSecrets(project.repo, unread), ...[['the Claude key', 'claude:api-key'], ['the Jira token', tokenName(project.jira.site, project.jira.email)], ['the GitHub token', 'github:token'], ...(project.properties ?? []).filter((x) => x.secret).map((x) => [x.name, `prop:${project.id}:${x.name}`]), ...project.accounts.map((a) => [`${a.env}_PASSWORD`, `account:${project.id}:${a.env}`])].map(([name, id]) => ({ name, value: vault.get(id) })).filter((x) => typeof x.value === 'string' && x.value.length >= 6)]; known.unread = unread; return known; };
+  // shown: only to cover what is shown, again and again: the env files as they were at most half a minute ago (finding them
+  // takes a walk through the whole folder), and one project's walk at a time. What would go out is always held against them as they are now.
+  const envKept = new Map(); let walked = 0;
+  const envNow = (project, unread, shown) => { const k = envKept.get(project.id); if (shown && k?.repo === project.repo && (Date.now() - k.at < 30e3 || Date.now() - walked < 1000)) return k.list; const list = envSecrets(project.repo, unread); walked = Date.now(); envKept.set(project.id, { repo: project.repo, at: walked, list }); return list; };
+  const knownIn = (project, { shown = false } = {}) => { const unread = []; const known = [...envNow(project, unread, shown), ...[['the Claude key', 'claude:api-key'], ['the Jira token', tokenName(project.jira.site, project.jira.email)], ['the GitHub token', 'github:token'], ...(project.properties ?? []).filter((x) => x.secret).map((x) => [x.name, `prop:${project.id}:${x.name}`]), ...project.accounts.map((a) => [`${a.env}_PASSWORD`, `account:${project.id}:${a.env}`])].map(([name, id]) => ({ name, value: vault.get(id) })).filter((x) => typeof x.value === 'string' && x.value.length >= 6)]; known.unread = unread; return known; };
   const looksSecret = (what, found) => { const not = found.filter((x) => x.startsWith('it could not')); const has = found.filter((x) => !not.includes(x)); return [has.length ? `${what} has what looks like a secret: ${has.join(', ')}.` : null, ...not.map((x) => `${what} ${x.slice(3)}.`)].filter(Boolean).join(' ') || null; };
   const unreadEnv = (known) => [unreadFiles(known), known.unread?.more ? 'This project has more than 4,000 folders. Env files in the rest were not looked for, so this was not checked for the secrets in them.' : null].filter(Boolean).join(' ') || null;
   const unreadFiles = (known) => (known.unread?.length ? `${known.unread.slice(0, 3).join(', ')}${known.unread.length > 3 ? ` and ${known.unread.length - 3} more` : ''} could not be read, so this was not checked for the secrets in ${known.unread.length > 1 ? 'them' : 'it'}.` : null);
@@ -271,36 +317,453 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   };
   function markBug(x, known, until = Date.now() + IN_TIME) {
     if (x.secret) { if (x.secret.was) x.hold = x.secret.was; else delete x.hold; delete x.secret; }
-    const why = looksSecret('Its text', secretsIn(`${x.summary}\n${x.body}`, known, { until })) ?? (x.attachments ?? []).map((a) => fileSecret(a, known, until)).find(Boolean) ?? unreadEnv(known); if (why) { x.secret = { was: x.hold ?? null }; x.hold = why; }
+    const why = looksSecret('Its text', [...new Set([`${x.summary}\n${x.body}`, x.body].flatMap((s) => secretsIn(s, known, { until })))]) /* (the text on its own too: a sign in the title does not begin anything there) */ ?? (x.attachments ?? []).map((a) => fileSecret(a, known, until)).find(Boolean) ?? unreadEnv(known); if (why) { x.secret = { was: x.hold ?? null }; x.hold = why; }
     return !!why;
   }
   function markSecrets(project, d, known = knownIn(project)) {
     const until = Date.now() + IN_TIME; for (const x of d.defects ?? []) markBug(x, known, until);
-    d.secrets = [looksSecret('The comment', secretsIn(d.text, known, { until })), looksSecret('The pull-request comment', secretsIn(d.pr?.text, known, { until })), ...(d.attachments ?? []).map((a) => fileSecret(a, known, until)), d.text != null || d.pr || d.attachments?.length ? unreadEnv(known) : null].filter(Boolean);
+    d.secrets = [looksSecret('The comment', secretsIn(d.text, known, { until })), looksSecret('The pull-request comment', secretsIn(d.pr?.text, known, { until, as: 'github' })), ...(d.attachments ?? []).map((a) => fileSecret(a, known, until)), d.text != null || d.pr || d.attachments?.length ? unreadEnv(known) : null].filter(Boolean);
   }
-  const against = (d, known) => [['comment', saysOtherwise(d.text, d.verdict, { lead: !!verdictLineOf(d.text) })], ['pull-request comment', saysOtherwise(d.pr?.text, d.verdict)]].filter(([, x]) => x).map(([name, x]) => `The verdict is ${d.verdict}, but the ${name} says "${hideSecrets(clip(x, 200), known)}".`);
+  // v: the run's own words, where they are at hand (the comment before a verdict line was put in front of it, and the summary)
+  const against = (d, known, v = null) => [['comment', saysOtherwise(d.text, d.verdict, { lead: !!verdictLineOf(d.text) }), v ? contradicts(v.comment, d.verdict, { own: !!verdictLineOf(v.comment), raw: true }) : contradicts(d.text, d.verdict)], ['pull-request comment', saysOtherwise(d.pr?.text, d.verdict), d.verdict === 'pass' ? contradicts(d.pr?.text, d.verdict) : null], ['summary', null, v ? contradicts(v.summary, d.verdict) : null]]
+    .map(([name, x, y]) => [name, x ? { says: x } : y]).filter(([, x]) => x).map(([name, x]) => `The verdict is ${d.verdict}, but the ${name} ${x.silent ?? `says "${hideSecrets(clip(x.says, 200), known)}"`}.`);
   // the lines that say why a draft waits, without a secret that stands in a bug's title or a file's name
   const saidOf = (d) => [...(d.secrets ?? []), ...(d.defects ?? []).filter((x) => x.secret).map((x) => `"${x.summary}": ${x.hold}`)]; // what the draft says about secrets
   // known: asked for only when there is something to cover, since it reads the project's env files
-  const holdSaid = (project, t, knownOf = () => knownIn(project)) => { const l = holdOf(project, t); if (!l.length || !(t.draft.secrets?.length || t.draft.changed?.length || t.draft.defects?.some((x) => x.secret))) return l; const known = knownOf(); return l.map((x) => hideSecrets(x, known)); };
-  const notify = (n) => { const p = n.target?.pid ? projects.get(n.target.pid) : null; let known = []; try { known = p ? knownIn(p) : []; } catch { known = []; } const id = hideSecrets(n.id, known); tell({ ...n, id: id === n.id ? id : crypto.createHash('sha256').update(String(n.id)).digest('hex'), title: hideSecrets(n.title, known), body: hideSecrets(n.body, known) }); };
+  // doubt: the project's (inDoubt), worked out once by whoever asks for all its tickets
+  const holdSaid = (project, t, knownOf = () => knownIn(project), doubt = project && inDoubt(project.id)) => { const l = holdOf(project, doubt ? { ...t, doubtful: true } : t); if (!l.length || !(t.draft.secrets?.length || t.draft.changed?.length || t.draft.defects?.some((x) => x.secret))) return l; const known = knownOf(); return l.map((x) => hideSecrets(x, known)); };
+  // Why a draft waits, in full, for the coordinator's file (the window shows its parts where they belong): what the checks
+  // flagged, what holdOf says, and the plainest reason of all, which holdOf leaves out: no permission covers it.
+  function waitsSaid(project, t, knownOf, doubt) {
+    const d = t.draft; if (t.state !== 'awaiting-approval' || !d || !project) return [];
+    const flagged = d.warnings ?? []; const known = flagged.length ? knownOf() : []; const out = [...flagged.map((x) => hideSecrets(x, known)), ...holdSaid(project, t, knownOf, doubt)];
+    // the team's own rules hold it whatever the permissions say: nobody confirmed them, or their check has not said yes
+    if (project.customOpen) out.push(`Nothing is posted in this project: ${openText(project.customOpen)}.`);
+    else if (d.gate?.checking) out.push("The team's check before posting is being asked.");
+    else if (isGated(project) && !d.gate) out.push("The team's check before posting has not looked at it yet.");
+    else if (isGated(project)) { const said = gateSaid(d); if (said) out.push(`${said[0].toUpperCase()}${said.slice(1).replace(/\.$/, '')}.`); }
+    if (d.moveBarred) out.push(`It is not moved: ${String(d.moveBarred).replace(/\.$/, '')}.`);
+    const on = ACTIONS.filter((a) => project.workflow.permissions?.[a] === true);
+    if (!on.length) out.push('No permission is on for this project, so every draft waits for the owner.');
+    else if (!on.some((a) => mayAlone(project, a, d.at))) out.push('It was drafted before the permissions that are on were switched on; they cover only what is drafted after that.');
+    else if (!out.length) out.push('What is left in it is not covered by a permission that is on.');
+    return out;
+  }
+  const notify = (n) => { const p = n.target?.pid ? projects.get(n.target.pid) : null; let known = []; try { known = p ? knownIn(p) : []; } catch { known = []; } const id = hideSecrets(n.id, known); heard({ ...n, id: id === n.id ? id : crypto.createHash('sha256').update(String(n.id)).digest('hex'), title: hideSecrets(n.title, known), body: hideSecrets(n.body, known) }); };
   const maskDeep = (mask, v) => (typeof v === 'string' ? mask(v) : Array.isArray(v) ? v.map((x) => maskDeep(mask, x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, maskDeep(mask, x)])) : v);
-  const live = new Map(); // project id -> { key, runId, handle, requests: Map }
-  let closed = false; // Test Lab is closing: a run that is cut off by it did not end by itself
+  // a run's mask is read when it is used: an account saved while the run is under way is masked too
+  const maskFor = (pid, fallback = null) => (text) => { const p = projects.get(pid) ?? fallback; return p ? masker(secretsOf(p))(text) : text; };
+  // The one place where anything Claude Code says about a session enters Test Lab: its list entry (name, what it is
+  // doing, what it waits for), the line about what it needs, its errors and its transcript. All of it is masked here,
+  // with every project's secrets, so no screen, notification or file further on can forget to. Ids, the folder and
+  // the state words are kept as they are (they are matched on, and a short secret could sit inside a path).
+  const everySecret = () => { let all = []; try { all = projects.all().projects.flatMap((p) => { try { return secretsOf(p); } catch { return []; } }); } catch { /* no project yet */ } return [...new Set(all)].sort((x, y) => y.length - x.length); };
+  const maskAll = (v) => maskDeep(masker(everySecret()), v);
+  const AS_IS = new Set(['id', 'sessionId', 'cwd', 'state', 'status', 'kind', 'pid', 'startedAt', 'updatedAt', 'ok', 'job', 'left', 'copy', 'trust']);
+  const maskFields = (o) => (o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, AS_IS.has(k) ? v : maskAll(v)])) : maskAll(o));
+  const sessions = { ...driver,
+    list: async () => { const l = await driver.list(); return Array.isArray(l) ? l.map(maskFields) : l; },
+    needsOf: (job) => maskAll(driver.needsOf(job)),
+    start: async (o) => maskFields(await driver.start(o)), resume: async (o) => maskFields(await driver.resume(o)), stop: async (job) => maskFields(await driver.stop(job)),
+    reader: (o) => { const r = driver.reader(o); return { events: () => maskAll(r.events()), spent: () => r.spent(), turn: () => { const t = r.turn(); return t ? { ...t, why: maskAll(t.why) } : null; }, newTurn: () => r.newTurn() }; } };
+  const live = new Map(); // project id -> the slot of its one run: { pid, key, runId, job, sessionId, sdir, outFile, reader, waiting, … }
+  const talks = new Map(); // `${pid}:${sessionId}` -> the slot of a finished session reopened to talk to
+  const CLOSING = 'Test Lab was closing'; // said of what a team's command was still being asked about then: its answer sends nothing any more
+  let closed = false; // Test Lab is closing: nothing is concluded any more; the next start finds the sessions again
   const file = (pid) => path.join(dir, pid, 'state.json');
-  const load = (pid) => { try { const j = JSON.parse(fs.readFileSync(file(pid), 'utf8')); return { on: !!j.on, lastPoll: j.lastPoll ?? null, lastError: j.lastError ?? null, tickets: j.tickets ?? {} }; } catch { return { on: false, lastPoll: null, lastError: null, tickets: {} }; } };
-  const save = (pid, st) => { fs.mkdirSync(path.dirname(file(pid)), { recursive: true }); const tmp = `${file(pid)}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(st, null, 1)); fs.renameSync(tmp, file(pid)); onChange(pid); };
+  // What cannot be read is never taken for an empty list, and never written over (safe-file.js).
+  const files = new Map(); // project id -> its state file
+  const stateFile = (pid) => { if (!files.has(pid)) { const f = createSafeFile({ file: file(pid), what: 'the list of tickets', ok: (j) => plain(j) && (j.tickets === undefined || plain(j.tickets)), space: 1 }); files.set(pid, f); f.heard((e) => damaged(e, pid)); } return files.get(pid); };
+  // A data file was damaged and restored, or lost: what Test Lab knows may be old or gone. Until the person confirms,
+  // nothing is started or sent by itself in the project (in every project, when the file is about all of them).
+  const doubtful = new Map(); // project id -> { at, text }, kept in the project's state too
+  function damaged(e, pid = null) {
+    const list = pid ? [projects.get(pid)].filter(Boolean) : e.hold === false ? [] : projects.all().projects; const name = pid ? `${list[0]?.name ?? 'A project'}: ` : '';
+    const text = e.stuck ? `Test Lab cannot read ${e.what} (${e.stuck}): ${e.file}. Nothing is changed in it. Make the file readable, or close the program that holds it.`
+      : e.restored ? `${e.what[0].toUpperCase()}${e.what.slice(1)} could not be read, so Test Lab put back its last good copy${e.copyAt ? ` (from ${new Date(e.copyAt).toLocaleString()})` : ''}. What happened after that copy may be missing.`
+        : `${e.what[0].toUpperCase()}${e.what.slice(1)} could not be read, and there was no good copy. ${pid ? 'Test Lab no longer knows which of its tickets were tested or posted, so they can be tested and commented on again.' : 'What it held has to be entered again.'}`;
+    const kept = e.aside ? ` The damaged file is kept as ${e.aside}.` : ''; const at = now();
+    if (!e.stuck) for (const p of list) doubtful.set(p.id, { at, text: `${text}${kept}` });
+    notify({ kind: 'needs-you', always: true, id: `damaged:${path.basename(e.file)}:${pid ?? ''}:${at}`, target: { screen: 'studio', ...(pid ? { pid } : {}) }, title: `${name}${e.stuck ? `${e.what} cannot be read` : e.restored ? `${e.what} was damaged and restored` : `${e.what} was damaged and is lost`}`, body: `${text}${kept}${e.stuck || e.hold === false ? '' : ' Nothing starts or is posted by itself until you confirm in Test Lab.'}` });
+    if (!e.stuck) setImmediate(() => { for (const p of list) try { if (doubtful.has(p.id)) update(p.id, () => {}); } catch { /* it stays in memory, and the next save has it */ } });
+  }
+  const inDoubt = (pid, st = null) => doubtful.get(pid) ?? (st ?? peek(pid)).doubtful ?? null;
+  // load: read anew, the caller's own to change. peek: for looking only (frozen), and not read again while the file is the
+  // same one. The file grows with every ticket the project ever had (megabytes), so nothing reads it once per ticket.
+  const load = (pid) => shaped(pid, (f) => f.read()); const peek = (pid) => shaped(pid, (f) => f.view());
+  const shaped = (pid, from) => { let j = null; try { j = from(stateFile(pid)); } catch { j = null; } j ??= {}; return { on: !!j.on, lastPoll: j.lastPoll ?? null, lastError: j.lastError ?? null, lastErrorKind: j.lastErrorKind ?? null, ...(j.more ? { more: true } : {}), ...(j.doubtful ? { doubtful: j.doubtful } : {}), tickets: j.tickets ?? {} }; };
+  const removed = new Set(); // projects taken out of Test Lab: what was still on its way for one is not written any more
+  const save = (pid, st) => { if (removed.has(pid)) return; if (doubtful.has(pid)) st.doubtful = doubtful.get(pid); stateFile(pid).write(st); onChange(pid); };
   const update = (pid, fn) => { const st = load(pid); fn(st); save(pid, st); return st; };
+  // what is put right for each project when Test Lab starts: one whose file cannot be written does not stop the others, or the window
+  const eachProject = (fn) => { for (const p of projects.all().projects) try { fn(p); } catch (err) { console.error('project', p.id, err.message); } };
   const eventsFile = (pid, runId) => path.join(dir, pid, 'runs', `${runId}.jsonl`);
   const stageOf = (project, id) => allStages(project).find((s) => s.id === id) ?? allStages(project)[0];
 
-  // a run that was in flight when the app closed did not finish; this start says so, once per run (it is marked now,
-  // so the next start does not tell again)
-  for (const p of projects.all().projects) {
-    const cut = [];
-    update(p.id, (st) => { for (const t of Object.values(st.tickets)) if (t.state === 'running' || t.state === 'needs-you') { t.state = 'interrupted'; t.error = 'Test Lab was closed while this ran.'; cut.push(t); } });
-    for (const t of cut) notify({ kind: 'unfinished', id: `${p.id}:${t.key}:${t.runs?.at(-1)?.id ?? 'run'}:interrupted`, target: { screen: 'ticket', pid: p.id, key: t.key }, title: `${t.key}: the run did not finish`, body: `${t.error} Open it to run it again.` });
+  // ── a run is a Claude Code background session (src/product/sessions.js) ──
+  // Test Lab starts it, looks at it every few seconds (Claude Code's own list of sessions, the verdict file, the
+  // session's transcript) and stops it when its verdict is read. The person talks to it in its terminal; nothing here
+  // answers for them. Only sessions recorded on this project's own runs are ever stopped or continued.
+  const T = { pollMs: 5000, stallMs: STALL_MS, maxWorkMs: MAX_WORK_MS, workSaveMs: 30e3, talkIdleMs: 30 * 60e3, needDelayMs: NEED_DELAY_MS, goneTries: 40, goneEveryMs: 500, secretsGraceMs: 20e3, endLooks: 12, ...timing };
+  const money = (n) => `$${Number(n).toFixed(2)}`;
+  const span = (ms) => (ms >= 3600e3 ? `${Math.round(ms / 360e3) / 10} hours` : ms >= 60e3 ? `${Math.round(ms / 60e3)} minutes` : `${Math.round(ms / 1000)} seconds`);
+  const validVerdict = (f) => { try { const v = JSON.parse(patient(() => fs.readFileSync(f, 'utf8'))); return v && VERDICTS.includes(v.verdict) && typeof v.comment === 'string' && v.comment.trim() ? v : null; } catch { return null; } };
+  // a run's first verdict, kept outside the folder the run writes in: when it is asked for something afterwards, or
+  // continued after a restart, this one stands
+  const firstFile = (pid, runId) => path.join(dir, pid, 'runs', `${runId}.first.json`);
+  const keepFirst = (pid, runId, v) => { try { fs.writeFileSync(firstFile(pid, runId), JSON.stringify(v)); } catch { /* it is in memory; a restart then reads the run's own file */ } };
+  const runDir = (project, runId) => path.join(project.repo, '.testlab', 'runs', runId);
+  const sessionDir = (pid, runId) => path.join(dir, pid, 'sessions', runId);
+  // what the session's shell gets: the project's properties and its accounts. They reach it through the session's
+  // start hook only (never a command line, never the settings file).
+  const shellEnv = (project) => {
+    const env = {};
+    for (const x of project.properties ?? []) { const v = x.secret ? vault.get(`prop:${project.id}:${x.name}`) : x.value; if (v) env[x.name] = v; }
+    for (const a of project.accounts) { env[`${a.env}_USERNAME`] = a.username; const pw = vault.get(`account:${project.id}:${a.env}`); if (pw) env[`${a.env}_PASSWORD`] = pw; }
+    return env;
+  };
+  // The spending limit, in estimated dollars. A background session has no limit of its own, so Test Lab adds up what
+  // the transcript records and stops the session at the project's limit. An API key is billed per token: there "no
+  // limit" still stops at API_KEY_CAP_USD, so a run that loops cannot run up a bill unseen.
+  // What a run reads without a question: the project, the code it tests before a merge, Achilles' own files, and
+  // (once the session is known) the folder where Claude Code keeps that session's spilled tool results. Anything
+  // else asks the person first, which stops an unattended run until someone looks: so this list is not shorter than
+  // what a run needs.
+  // (own: the team's plugin folders this session was started with)
+  const ownDirs = (slot) => [...(slot.plugins ?? []), ...(slot.achillesDir ? [slot.achillesDir] : [])];
+  const rootsFor = (project, readDirs, sessionId, own = []) => [project.repo, ...recordRoots(project.repo).slice(1).map((r) => path.join(r, '.achilles')), ...readDirs, pluginDir(), ...own, sessionId ? sessions.ownFiles({ cwd: project.repo, sessionId }) : null].filter(Boolean);
+  const isDir = (d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } };
+  const codeDirsOf = (project, stage) => { const pm = project.practices.preMerge; return stage?.purpose === 'pre-merge' && pm.where === 'local' ? pm.codeRepos : []; };
+  const readDirsOf = (project, stage) => codeDirsOf(project, stage).filter(isDir);
+  // Claude Code starts a session only in a folder the person said it may work in, and with --add-dir folders likewise.
+  // Which folders of this run still need that OK: the project's own, and the code folders it is given to read. A run
+  // that needs one waits (nothing starts, nothing fails); the OK is the person's click (index.js, studio-allow-runs).
+  const refused = new Map(); // project id -> the folders Claude Code itself refused, whatever its record says: they wait for the click too
+  function untrustedOf(project, { stage = stageOf(project, 'main'), resume = false, withoutUntrusted = false } = {}) {
+    const no = refused.get(project.id); const ask = (f) => { try { return !f(); } catch { return false; } }; // (a record that cannot be read here is Claude Code's to judge)
+    const out = isDir(project.repo) && (no?.has(project.repo) || ask(() => trustedRepo(project.repo))) ? [project.repo] : [];
+    // a continued session keeps the folders it was started with: only what Claude Code refused counts there
+    for (const d of resume ? no ?? [] : withoutUntrusted ? [] : readDirsOf(project, stage)) if (!out.includes(d) && (no?.has(d) || ask(() => trustedDir(d, project.repo)))) out.push(d);
+    return out;
   }
+  // the same for a ticket as it waits; the person's "run without that folder" is kept on it while the team's check says later
+  const needOf = (project, t, how = {}) => untrustedOf(project, { stage: stageOf(project, t?.stage ?? 'main'), withoutUntrusted: !!t?.withoutUntrusted, ...how });
+  const trustSaid = (project, dirs) => `Waits for your OK: Claude Code has not been told that it may work in ${dirs.join(' and ')}${dirs.includes(project.repo) ? '' : `, a code folder this project's runs read`}. Nothing was started. Give the OK in Test Lab with "let runs use the folder…"${dirs.includes(project.repo) ? '' : ', or run without that folder'}.`;
+  const heldByTrust = (project, dirs) => ({ ok: false, held: true, trust: dirs, error: trustSaid(project, dirs) });
+  // What a run did and could not put on record (the disk is full, the file is held) is kept and written again, in the same
+  // order, at every look and before the run is closed. must: without it the run cannot be closed either.
+  const adrift = new Set(); // runs that are closed and still have such a record: it is written when it can be
+  const keepOn = (slot, write, { must = true } = {}) => { try { write(); } catch (err) { (slot.owed ??= []).push({ write, must }); if (slot.done) adrift.add(slot); console.error(`${slot.key}: something of its run could not be saved yet (${err.code ?? err.message}); trying again`); } };
+  function settle(slot) {
+    if (!slot.owed?.length) return; let bad = null;
+    slot.owed = slot.owed.filter(({ write, must }) => { try { write(); return false; } catch (err) { if (must) bad ??= err; return true; } });
+    if (bad) throw bad;
+  }
+  // the session is known (now, or a while after the start on a slow machine): its transcript is read from here on,
+  // its files join what the run may read, and the run records it
+  function knowSession(slot, sessionId, { from = 0, resumed = false, job = null } = {}) {
+    const project = projects.get(slot.pid); if (!project || !sessionId) return;
+    slot.sessionId = sessionId;
+    slot.reader = sessions.reader({ cwd: project.repo, sessionId, from }); slot.base = resumed ? slot.reader.spent() : 0;
+    const lim = limitOf(project); slot.allow = lim > 0 ? slot.base + lim : 0;
+    try { sessions.setRoots(slot.sdir, rootsFor(project, slot.readDirs ?? [], sessionId, ownDirs(slot)), protect); } catch { /* the guard keeps the list it has */ }
+    if (!slot.talk) keepOn(slot, () => update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((x) => x.id === slot.runId); if (r) Object.assign(r, { sessionId, from, base: slot.base, ...(job ? { job } : {}) }); }));
+  }
+  const limitOf = (project) => { const a = authFor() ?? {}; return project.agent.budgetUsd > 0 ? project.agent.budgetUsd : !a.claudePath && a.apiKey ? API_KEY_CAP_USD : 0; };
+  const spentOf = (slot) => { try { return slot.reader ? Math.max(0, Math.round((slot.reader.spent() - slot.base) * 100) / 100) : 0; } catch { return 0; } };
+  // What a run cost with every start before it. A run that was continued has one record per start, and each start counts
+  // from zero (its limit does too). A talk that is open adds to the run it was opened from.
+  const totalOf = (t, r, slot) => {
+    const parts = slot ? [spentOf(slot), slot.runId === r.id ? null : r.cost] : [r.cost]; const seen = new Set([r.id]);
+    for (let x = r; x?.resumedFrom && !seen.has(x.resumedFrom);) { seen.add(x.resumedFrom); x = t.runs.find((y) => y.id === x.resumedFrom); parts.push(x?.cost); }
+    const known = parts.filter((c) => Number.isFinite(c)); return known.length ? Math.round(known.reduce((a, c) => a + c, 0) * 100) / 100 : null;
+  };
+  const activeOf = (slot) => (slot ? { key: slot.key, runId: slot.runId, waiting: slot.waiting?.text ?? null, cost: spentOf(slot) } : null);
+  const slotOf = (pid, sessionId) => (live.get(pid)?.sessionId === sessionId ? live.get(pid) : talks.get(`${pid}:${sessionId}`) ?? null);
+  // the same for a run, also while what Claude Code named it could not be saved yet: it can be answered and stopped all along
+  const slotFor = (pid, r) => (!r ? null : live.get(pid)?.runId === r.id ? live.get(pid) : r.sessionId ? slotOf(pid, r.sessionId) : null);
+  const runOf = (pid, runId) => { for (const t of Object.values(peek(pid).tickets)) { const r = (t.runs ?? []).find((x) => x.id === runId); if (r) return { ...r, key: t.key }; } return null; };
+  function emit(slot, raw) {
+    if (slot.talk) return; // a reopened session is read in its terminal; the run's record stays as the run left it
+    const ev = maskDeep(slot.mask, raw);
+    try { fs.mkdirSync(path.dirname(eventsFile(slot.pid, slot.runId)), { recursive: true }); fs.appendFileSync(eventsFile(slot.pid, slot.runId), `${JSON.stringify(ev)}\n`); } catch { /* the disk is full or gone: the run goes on */ }
+    onChange(slot.pid, { runId: slot.runId, event: ev });
+  }
+  const drain = (slot) => { try { for (const ev of slot.reader?.events() ?? []) emit(slot, ev); } catch { /* an unreadable transcript: no events */ } };
+  const collect = (slot) => { if (team && slot.sdir && projects.get(slot.pid)?.custom) try { team.collect(slot.sdir, { pid: slot.pid, key: slot.key, run: slot.runId, mask: slot.mask }); } catch { /* it is read at the next look */ } };
+  function setWaiting(slot, text, delayMs = T.needDelayMs) {
+    const id = `${slot.runId}:${sha(text)}`;
+    slot.waiting = { id, text, since: now() };
+    if (!slot.talk) update(slot.pid, (st) => { const t = st.tickets[slot.key]; if (t && (t.state === 'running' || t.state === 'needs-you')) { t.state = 'needs-you'; t.waiting = { text, since: slot.waiting.since, runId: slot.runId }; } });
+    emit(slot, { at: now(), kind: 'note', agent: null, text: `Needs you: ${text}` });
+    notify({ kind: 'needs-you', id, target: { screen: 'session', pid: slot.pid, key: slot.key, runId: slot.runId }, delayMs, still: () => slot.waiting?.id === id && !slot.done, title: `${slot.key} needs you`, body: `${text} Open its session to answer.` });
+    if (slot.talk) onChange(slot.pid);
+  }
+  function clearWaiting(slot) {
+    slot.waiting = null;
+    if (!slot.talk) update(slot.pid, (st) => { const t = st.tickets[slot.key]; if (t) { if (t.state === 'needs-you') t.state = 'running'; delete t.waiting; } }); else onChange(slot.pid);
+  }
+  // Whether a run came to its own end: null when its last turn ended well with its verdict written, else why not, in
+  // words. Only the session's transcript says so. That Claude Code lists it as done does not (a turn that ran into an
+  // error or a limit, or was interrupted, is done too), nor that the verdict file is there. Told something more, the
+  // session has to end that turn as well. A run that did not come to its own end never posts by itself (finishRun).
+  function brokeOff(slot, phase = 'gone') {
+    if (slot.whileClosed) return 'Test Lab was closed';
+    let t = null; try { t = slot.reader?.turn() ?? null; } catch { t = null; }
+    if (t?.state === 'broke') return `it broke off (${clip(String(t.why ?? 'no reason given').replace(/[\s.]+$/, ''), 200)})`;
+    if (t?.state === 'interrupted') return 'it was interrupted';
+    if (t?.state === 'ended') { let wrote = 0; try { wrote = fs.statSync(slot.outFile).mtimeMs; } catch { /* its first verdict stands */ } if (!(wrote > Date.parse(t.at) + 1000)) return null; }
+    return phase === 'waiting' ? 'it still waited for an answer' : 'it broke off';
+  }
+  // The run is over: what it wrote is read, its record closed. stop: the session is stopped too (a finished run's
+  // session is not left idling; "continue" on it brings it back to talk to). cut: why it did not come to its own end.
+  // Its result has to be on record before the run counts as over: when that cannot be written (the disk is full, the file is
+  // held), the next look tries again with the same reason. Else the ticket would stay "running" and hold up its project.
+  // finish: what closes a start that came to nothing (startRun), instead of a run that ended.
+  function end(slot, how = {}) {
+    if (slot.done || (closed && !slot.stopped && !slot.finish)) return;
+    slot.ending ??= how; slot.done = true;
+    try { if (!slot.finish) wrapUp(slot, slot.ending); settle(slot); if (slot.finish) slot.finish(); else close(slot, slot.ending); if (slot.owed?.length) adrift.add(slot); } catch (err) { if (live.get(slot.pid) !== slot) throw err; slot.done = false; if (!slot.endFailed) { slot.endFailed = true; console.error(`${slot.key}: the end of its run could not be saved yet (${err.code ?? err.message}); trying again`); try { onChange(slot.pid); } catch { /* the next look says it */ } } }
+  }
+  // such a run is over, though its ticket still reads "running": said on the ticket, to the coordinator and to who asks for a run
+  const TRIED = ': the disk may be full, or another program holds the file. Test Lab tries again by itself.'; const UNSAVED = `The run has ended, but its result could not be saved yet${TRIED}`; const unsavedSaid = (slot) => slot.unsavedSays ?? UNSAVED;
+  const SENT_UNSAVED = `What went out is not on record yet${TRIED} Nothing more is sent for this ticket until then.`;
+  const unsaved = (slot) => !!slot?.endFailed && !slot.done;
+  // What the end of a run does once, however often its result has to be saved again, and before anything can refuse that:
+  // its session is stopped, its last events are read, and the record gets its last line.
+  function wrapUp(slot, { failure = null, paused = false, stop = false }) {
+    if (slot.wrapped) return; slot.wrapped = true;
+    if (stop && slot.job) sessions.stop(slot.job).catch(() => {});
+    drain(slot); const cost = spentOf(slot); const v = validVerdict(slot.outFile) ?? slot.first;
+    emit(slot, v ? { at: now(), kind: 'turn', ok: true, subtype: 'success', cost, text: `VERDICT: ${v.verdict}` } : failure === 'Stopped by you.' || paused ? { at: now(), kind: 'status', text: failure ?? 'Paused by you.', live: true } : { at: now(), kind: 'error', text: failure ?? 'The run ended without a verdict.' });
+  }
+  function close(slot, { failure = null, paused = false, cut = null }) {
+    collect(slot); finishRun(slot.pid, slot.key, slot.runId, slot.outFile, spentOf(slot), failure, paused, slot.first, cut);
+  }
+  const STOPPED = (how) => ({ failure: how === 'pause' ? null : 'Stopped by you.', paused: how === 'pause', cut: how === 'pause' ? 'you paused it' : 'you stopped it' });
+  // the person's stop or pause: the session is stopped first, then the run closed (a verdict already written still counts)
+  // (one stop at a time for a run: a second ask while Claude Code is still stopping it gets the first one's answer)
+  function halt(slot, how) { if (!slot.halting) slot.halting = haltNow(slot, how).finally(() => { slot.halting = null; }); return slot.halting; }
+  async function haltNow(slot, how) {
+    slot.stopped = how;
+    if (!slot.job) return { ok: true }; // still starting: startRun stops it the moment Claude Code names it
+    const out = await sessions.stop(slot.job);
+    // Claude Code refused and still lists it: the session runs on, so the run is not closed under it
+    if (!out.ok && (await sessions.list())?.some((x) => x.id === slot.job)) { slot.stopped = null; return { ok: false, error: `Claude Code did not stop the session: ${out.error}` }; }
+    end(slot, STOPPED(how));
+    return { ok: true };
+  }
+  // a limit was reached: the session is stopped and the ticket waits, continuable, with the reason
+  async function limit(slot, why, cut) {
+    await sessions.stop(slot.job);
+    if (slot.talk) { slot.done = true; talks.delete(slot.id); onChange(slot.pid); } else end(slot, { failure: why, paused: true, cut });
+    notify({ kind: 'unfinished', id: `${slot.runId}:limit:${Date.now()}`, target: { screen: 'ticket', pid: slot.pid, key: slot.key }, title: `${slot.key}: stopped at a limit`, body: why });
+  }
+  // What the run asks Test Lab to publish (src/product/publish.js): only for a live run of a project that allows some, one
+  // request after another. It is noted on the run before anything is started, so a request is never done twice, also not
+  // when its answer was lost or Test Lab was closed in between; what could not be noted, and so would not be seen on the
+  // ticket, is not done. Past the limit only the numbers are kept (over): all are refused, and the ticket says how many.
+  const taken = (r) => [...(r?.published ?? []).map((x) => x.n), ...(r?.over ?? [])];
+  const wants = (slot) => { const project = projects.get(slot.pid); return !!(team && !slot.talk && project?.custom && team.publishes(project)) && pendingRequests(runDir(project, slot.runId), taken(runOf(slot.pid, slot.runId))).length > 0; };
+  const publishing = new Set(); // runs something is being published for now, also when they were stopped meanwhile
+  function serve(slot) {
+    if (slot.serving || !wants(slot)) return slot.serving ?? null;
+    const project = projects.get(slot.pid); const { pid, key, runId } = slot; const folder = runDir(project, runId);
+    const note = (n, o) => update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (!r) return; const x = (r.published ??= []).find((y) => y.n === n); if (x) Object.assign(x, o); else r.published.push({ n, ...o }); });
+    const run = () => runOf(pid, runId);
+    publishing.add(slot); slot.serving = (async () => {
+      for (const { n, file } of pendingRequests(folder, taken(run()))) {
+        if (slot.done || slot.ending || slot.stopped || closed || removed.has(pid)) return; // (a run that is over asks for nothing more, also while its end cannot be saved)
+        if ((run()?.published ?? []).length >= MAX_REQUESTS) { // all that wait, in one step: there may be thousands
+          const reason = `a run may ask ${MAX_REQUESTS} times`; const rest = pendingRequests(folder, taken(run())).map((x) => x.n); const first = !run()?.over?.length;
+          update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (r) (r.over ??= []).push(...rest); }); if (!run()?.over?.length) return;
+          for (const m of rest) answerRequest(folder, m, { state: 'refused', reason });
+          if (first) { const e = { what: 'publish', key, asked: `request ${n} and any after it`, ok: false, reason }; team.audit.append(pid, { ...e, run: runId }); journal(pid, e); }
+          onChange(pid); return;
+        }
+        const q = readRequest(file); if (q.wait) continue;
+        const asked = q.ok ? slot.mask(what(q.r)) : `request ${n}`; note(n, { asked, state: 'working', at: now() });
+        if (!run()?.published?.some((x) => x.n === n && x.state === 'working')) return; // not on the ticket: not done
+        const done = !q.ok ? q : await team.publisher.run(q.r, { allow: team.publishes(projects.get(pid)) ?? { push: [], pr: [] }, repo: project.repo, folder, mask: slot.mask, stopped: () => (closed ? CLOSING : removed.has(pid) ? 'the project was removed from Test Lab' : inDoubt(pid) ? 'a data file of Test Lab was damaged, and nothing is published until the owner confirms it in Test Lab' : slot.done || !!slot.ending || !!slot.stopped), check: (text) => publicDoubt(projects.get(pid) ?? project, text),
+          gate: isGated(project) ? async (title, text) => { const g = await askGate(project, load(pid).tickets[key], { text: null, defects: [], attachments: [], move: null, pr: { url: null, title, text }, runId }, {}); return closed ? { ok: false, reason: CLOSING } : !g.ok ? { ok: false, reason: g.error } : g.gate.hold ? { ok: false, reason: `the team's check wants a person to look first: ${g.gate.hold}` } : { ok: true, title: g.draft.pr.title, text: g.draft.pr.text }; } : null });
+        const reason = done.ok ? null : slot.mask(done.reason); const at = now();
+        // (it is done: only its record is tried again, never the publishing, and the run gets its answer either way)
+        keepOn(slot, () => note(n, { state: done.ok ? 'done' : 'refused', at, ...(done.ok ? { text: done.text, url: done.url ?? null } : { reason }) }));
+        journal(pid, { what: 'publish', key, asked, ok: done.ok, ...(done.ok ? { text: done.text } : { reason }) });
+        keepOn(slot, () => team.audit.append(pid, { at, what: 'publish', key, run: runId, asked, ok: done.ok, ...(done.ok ? { text: done.text, repo: done.repo, url: done.url ?? null, ...(done.commit ? { commit: done.commit } : {}) } : { reason }) }), { must: false });
+        answerRequest(folder, n, done.ok ? { state: 'done', text: done.text, url: done.url ?? null } : { state: 'refused', reason });
+        emit(slot, { at, kind: 'note', text: done.ok ? done.text : `Not published (${asked}): ${reason}` });
+        notify({ kind: done.ok ? 'published' : 'publish-refused', id: `${pid}:${runId}:publish:${n}`, target: { screen: 'ticket', pid, key }, title: `${key}: ${done.ok ? done.text : `not published: ${asked}`}`, body: reason ?? done.url ?? '' });
+        onChange(pid);
+      }
+    })().catch(() => {}).finally(() => { slot.serving = null; publishing.delete(slot); });
+    return slot.serving;
+  }
+  // The time a run has worked is kept on the run (every half minute of work, and when Test Lab closes), so the stop
+  // after MAX_WORK_MS counts the run's work across restarts of Test Lab, not from each launch. (Work done while Test
+  // Lab is closed is not seen and not counted.)
+  function keepWorked(slot) {
+    if (slot.talk || slot.done || !(slot.worked > (slot.workedSaved ?? 0))) return; slot.workedSaved = slot.worked;
+    try { update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((x) => x.id === slot.runId); if (r) r.worked = Math.round(slot.worked); }); } catch { /* next half minute */ }
+  }
+  // One look at one session. s: Claude Code's entry for it (null when it is no longer listed).
+  async function look(slot, s) {
+    if (slot.ending && !slot.done) return; // its end is being saved (watcher)
+    if (slot.done || slot.stopped || slot.asking || closed) return;
+    const project = projects.get(slot.pid); if (!project) return;
+    const phase = S.phaseOf(s); const t0 = slot.seenAt ?? Date.now(); slot.seenAt = Date.now();
+    if (!slot.reader && s?.sessionId) knowSession(slot, s.sessionId);
+    // The session's start hook takes the secrets file and removes it. One still there a while after the start was not
+    // taken: it is removed now, and the run's record says its commands are without those values.
+    if (!slot.secretsSeen && Date.now() - slot.at >= T.secretsGraceMs) { slot.secretsSeen = true; if (sessions.dropSecrets(slot.sdir)) emit(slot, { at: now(), kind: 'error', text: 'The session did not pick up the project\'s accounts and settings (its start hook did not run), so its commands run without them. Stop the run and start it again; if it happens again, check that Node.js is installed.' }); }
+    if (slot.allow == null) { const l0 = limitOf(project); slot.allow = l0 > 0 ? slot.base + l0 : 0; }
+    drain(slot); collect(slot);
+    const v = slot.outFile ? validVerdict(slot.outFile) ?? slot.first ?? null : null;
+    // found again at the start of Test Lab with its verdict there and no work under way: it ended while Test Lab was closed
+    if (slot.adopted && !slot.lookedAt) slot.whileClosed = !!v && (phase === 'gone' || phase === 'idle'); else if (phase === 'working' || phase === 'waiting') slot.whileClosed = false;
+    slot.lookedAt = true;
+    // the verdict counts when it reads whole on two looks in a row and the session is no longer working (a file
+    // caught half-written does not parse; one still being improved is not taken from under the session)
+    slot.verdictLooks = v && phase !== 'working' ? (slot.verdictLooks ?? 0) + 1 : 0;
+    if (v && !slot.talk && (slot.serving || wants(slot)) && (slot.waitedFor ??= Date.now()) > Date.now() - 10 * 60e3) { serve(slot); return; } // what it asked to publish is answered before the run is closed
+    if (v && (slot.verdictLooks >= 2 || phase === 'gone')) {
+      const cut = brokeOff(slot, phase);
+      // its turn is over by Claude Code's list, and its transcript does not say so (yet): it is looked at a while longer
+      const unsure = cut && phase === 'idle' && !slot.whileClosed && slot.reader?.turn()?.state !== 'broke';
+      if (unsure && slot.verdictLooks < T.endLooks) return;
+      if (!slot.talk && !cut && phase !== 'gone' && !slot.askedIds) { const bare = bareBugs(validVerdict(slot.outFile)); if (bare.length) { askIds(slot, v, bare).catch(() => {}); return; } }
+      return slot.talk ? talkVerdict(slot, cut) : end(slot, { stop: phase !== 'gone', cut });
+    }
+    if (phase === 'gone') {
+      slot.goneLooks = (slot.goneLooks ?? 0) + 1; if (slot.goneLooks < 2) return;
+      if (slot.talk) { slot.done = true; talks.delete(slot.id); onChange(slot.pid); return; }
+      return end(slot, { failure: 'The session ended before it wrote a verdict. ▶ continues it where it stopped.' });
+    }
+    slot.goneLooks = 0;
+    if (phase === 'working') { slot.worked = (slot.worked ?? 0) + (slot.seenAt - t0); if (slot.worked - (slot.workedSaved ?? 0) >= T.workSaveMs) keepWorked(slot); }
+    const lim = slot.allow > 0 ? slot.allow - slot.base : 0;
+    if (lim > 0 && spentOf(slot) >= lim) return limit(slot, `Stopped at about ${money(spentOf(slot))} (estimated), over the ${money(lim)} limit. ▶ continues it with another ${money(lim)}.`, 'it reached its spending limit');
+    if ((slot.worked ?? 0) >= T.maxWorkMs) return limit(slot, `Stopped after ${span(T.maxWorkMs)} of work without a verdict. ▶ continues it for another ${span(T.maxWorkMs)}.`, 'it reached its time limit');
+    if (phase === 'waiting') { slot.idleSince = null; const text = S.waitText(s, sessions.needsOf(slot.job)); if (slot.waiting?.text !== text) setWaiting(slot, text); return; }
+    if (phase === 'working') { slot.idleSince = null; if (slot.waiting) clearWaiting(slot); return; }
+    // its turn is over and no verdict is there. Nothing is typed into it for the person: after a while the ticket says so.
+    slot.idleSince ??= Date.now();
+    if (slot.waiting && !slot.waiting.stall) clearWaiting(slot);
+    if (slot.talk) { if (Date.now() - slot.idleSince >= T.talkIdleMs) { slot.done = true; talks.delete(slot.id); await sessions.stop(slot.job); onChange(slot.pid); } return; }
+    if (!slot.waiting && Date.now() - slot.idleSince >= T.stallMs) { setWaiting(slot, 'Its turn ended without a result: open its session to see why and tell it what to do, or stop it.', 0); slot.waiting.stall = true; }
+  }
+  // A bug without its defect id can never be matched to its confirmation: the run is asked for the ids once, in its own
+  // session, and only ids are taken from the answer (finishRun). The first verdict is kept and stands, whatever comes of
+  // it. Its turn is over, so it is asked the way a session is continued: stopped, and told once it is no longer listed.
+  const bareBugs = (v) => (Array.isArray(v?.bugs) ? v.bugs : []).filter((b) => b?.title && !defectNo(b.id)).map((b) => `"${clip(b.title, 200)}"`);
+  async function askIds(slot, v, bare) {
+    slot.askedIds = true; slot.asking = true; slot.first ??= v; keepFirst(slot.pid, slot.runId, maskDeep(slot.mask, slot.first)); // the copy is without the project's secrets
+    let asked = false; let job = null;
+    try {
+      const project = projects.get(slot.pid);
+      if (project && await unlisted(slot.job) && !slot.stopped && !closed) {
+        drain(slot); slot.reader.newTurn();
+        const out = await sessions.resume({ cwd: project.repo, sessionId: slot.sessionId, auth: authFor(), dir: slot.sdir, secrets: shellEnv(project),
+          prompt: slot.mask(`The verdict file lists ${bare.length === 1 ? 'a bug' : 'bugs'} without the defect id: ${bare.join(', ')}. For each one, look up the id its independent confirmation is recorded under in ${besideRepo(project.repo, slot.key)}.achilles/defect-confirmations/${slot.key}/ and write the verdict file at ${slot.outFile} again with those ids added and nothing else changed: the verdict, the bugs and every text stay as they are, and any other change is not used. If a bug has no recorded confirmation, leave the id out and it waits for the person: never make one up, and record nothing yourself. Then end with the VERDICT line.`) });
+        asked = out.ok; job = out.job ?? null;
+        if (asked) update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((x) => x.id === slot.runId); if (r) r.job = job; });
+      }
+    } catch { /* it could not be asked: its first verdict is drafted as it is */ }
+    slot.asking = false;
+    if (job && (slot.done || slot.stopped)) { sessions.stop(job).catch(() => {}); return; } // stopped by the person meanwhile
+    if (asked) { slot.job = job; slot.verdictLooks = 0; slot.goneLooks = 0; slot.idleSince = null; return; }
+    if (!slot.stopped) end(slot); // the run had come to its own end before it was asked
+  }
+  let looking = false;
+  async function watch() {
+    const slots = [...live.values(), ...talks.values()].filter((x) => x.job && !x.done);
+    if (looking || !slots.length) return; looking = true;
+    try {
+      const listed = await sessions.list(); if (!listed) return; // Claude Code did not answer: nothing is concluded from that
+      for (const slot of slots) { try { await look(slot, listed.find((x) => x.id === slot.job) ?? null); } catch { /* one session's trouble does not stop the others */ } }
+    } finally { looking = false; }
+  }
+  const watcher = setInterval(() => {
+    // first what could not be saved: it needs no answer from Claude Code, and may be of a start that has no session
+    for (const slot of [...live.values(), ...talks.values()]) if (!slot.done) { if (slot.ending) end(slot); else try { settle(slot); } catch { /* the next time */ } }
+    for (const slot of [...adrift]) { try { settle(slot); } catch { /* the next time */ } if (!slot.owed?.length) adrift.delete(slot); }
+    for (const [pid, key] of [...ungated.values()]) if (!gating.has(`${pid}:${key}`)) ungate(pid, key);
+    watch().catch(() => {}); for (const slot of live.values()) if (slot.job && !slot.done && !slot.stopped) serve(slot);
+  }, T.pollMs);
+  // a session is continued only once Claude Code no longer lists it (continuing a listed one starts a copy)
+  async function unlisted(job) {
+    const listed = await sessions.list();
+    if (!job || !listed?.some((x) => x.id === job)) return true;
+    await sessions.stop(job);
+    return sessions.gone(job, { tries: T.goneTries, everyMs: T.goneEveryMs });
+  }
+  // A finished session, reopened to talk to. The ticket's draft stays as it is; only a new verdict the person asks
+  // for (written to a new file) becomes a new run and a new draft.
+  async function talk(pid, key, runId) {
+    const project = projects.get(pid); const r = runOf(pid, runId);
+    if (!project || !r?.sessionId || !r.sdir) return { ok: false, error: 'This run has no session to continue.' };
+    const id = `${pid}:${r.sessionId}`; if (talks.has(id)) return { ok: true, already: true };
+    { const need = untrustedOf(project, { resume: true }); if (need.length) return heldByTrust(project, need); }
+    const newRun = `${key}-${Date.now().toString(36)}`; const outFile = path.join(runDir(project, newRun), 'verdict.json');
+    const slot = { id, talk: true, pid, key, runId: newRun, of: runId, job: null, sessionId: r.sessionId, sdir: r.sdir, outFile, mask: maskFor(pid, project), waiting: null, startedAt: now(), base: 0, allow: 0, at: Date.now() };
+    talks.set(id, slot);
+    const fail = (error) => { talks.delete(id); return { ok: false, error }; };
+    try {
+      if (!(await unlisted(r.job))) return fail('The session is still closing. Try again in a moment.');
+      const from = sessions.size({ cwd: project.repo, sessionId: r.sessionId });
+      // the team's never-use list, budgets and allow rules as they are today, not as they were when the run started
+      if (team && (hasRules(project) || fs.existsSync(path.join(r.sdir, 'team.json')))) sessions.setTeam({ dir: r.sdir, autonomy: project.agent.autonomy, team: team.guardNow(project) });
+      const out = await sessions.resume({ cwd: project.repo, sessionId: r.sessionId, auth: authFor(), dir: r.sdir, secrets: shellEnv(project),
+        prompt: `The QA owner reopened this session to talk with you about ${key}. Your earlier verdict stands; this conversation does not change it. Wait for their message and answer it. The rules of the brief at the start of this conversation still hold: post nothing anywhere and push nothing. Only if they ask you to test again or to change the verdict, write a new verdict file at ${outFile} (the same format as before) and end with the VERDICT line; Test Lab then drafts it like any other. As they have it set now: ${permissionText(project)}` });
+      if (!out.ok && out.trust) { talks.delete(id); refused.set(pid, new Set([...(refused.get(pid) ?? []), project.repo])); return heldByTrust(project, [project.repo]); }
+      if (!out.ok) return fail(out.error);
+      slot.reader = sessions.reader({ cwd: project.repo, sessionId: r.sessionId, from }); slot.base = slot.reader.spent(); const lim = limitOf(project); slot.allow = lim > 0 ? slot.base + lim : 0;
+      slot.job = out.job; onChange(pid);
+      return { ok: true, talk: true };
+    } catch (err) { return fail(String(err.message ?? err)); }
+  }
+  // the reopened session wrote a new verdict: a new run of the ticket, drafted like any other. Not while the ticket
+  // has a run of its own or is being posted; one verdict per reopening.
+  function talkVerdict(slot, cut = null) {
+    const { pid, key, outFile } = slot; const taken = () => { slot.outFile = null; slot.verdictLooks = 0; slot.verdictUnsaved = false; };
+    const project = projects.get(pid); const t0 = load(pid).tickets[key];
+    if (!project || !t0 || live.get(pid)?.key === key || starting.get(pid) === key || ['running', 'needs-you', 'posting', 'queued'].includes(t0.state)) return taken();
+    // The run and its draft are saved in one step. When that fails, the verdict file stays the slot's, and the next look
+    // tries again, with the same reason: the session is not let go before.
+    slot.cutBy ??= { cut }; const saved = () => (peek(pid).tickets[key]?.runs ?? []).some((r) => r.id === slot.runId);
+    const begin = (t) => { const stage = stageOf(project, t.stage ?? 'main'); delete t.ownMove; t.movedOut = null; t.runs.push({ id: slot.runId, startedAt: slot.startedAt, by: 'person', stage: stage.id, target: runTarget(project, t, stage), job: slot.job, sessionId: slot.sessionId, sdir: slot.sdir, resumedFrom: slot.of, talk: true, ...(({ achilles, achillesDir, plugins }) => ({ ...(achilles ? { achilles } : {}), ...(achillesDir ? { achillesDir } : {}), ...(plugins ? { plugins } : {}) }))(t.runs.find((r) => r.id === slot.of) ?? {}) }); };
+    try { finishRun(pid, key, slot.runId, outFile, spentOf(slot), null, false, null, slot.cutBy.cut, begin); taken(); }
+    catch (err) {
+      if (saved()) { taken(); throw err; }
+      if (!slot.verdictUnsaved) { slot.verdictUnsaved = true; console.error(`${key}: the new verdict of its reopened session could not be saved yet (${err.code ?? err.message}); trying again`); onChange(pid); }
+    }
+  }
+
+  // At start: a run whose session Test Lab started is found again and watched on (the session went on while Test Lab
+  // was closed; its events are read again from where the run began). A run from an earlier build, which ran inside
+  // Test Lab itself, did not survive the close; this start says so, once per run.
+  eachProject((p) => {
+    const cut = [];
+    update(p.id, (st) => {
+      for (const t of Object.values(st.tickets)) if (t.state === 'running' || t.state === 'needs-you') {
+        const r = t.runs?.at(-1);
+        if (r?.job && r.sessionId && r.sdir && !live.has(p.id)) {
+          try { fs.rmSync(eventsFile(p.id, r.id), { force: true }); } catch { /* read again below */ }
+          const slot = { pid: p.id, key: t.key, runId: r.id, job: r.job, sessionId: r.sessionId, sdir: r.sdir, outFile: path.join(runDir(p, r.id), 'verdict.json'), mask: maskFor(p.id, p), waiting: null, adopted: true, plugins: r.plugins ?? [], achillesDir: r.achillesDir ?? null, first: validVerdict(firstFile(p.id, r.id)), at: Date.parse(r.startedAt) || Date.now() };
+          slot.askedIds = !!slot.first; slot.reader = sessions.reader({ cwd: p.repo, sessionId: r.sessionId, from: r.from ?? 0 }); slot.base = r.base ?? 0; slot.worked = slot.workedSaved = Number(r.worked) || 0; slot.allow = null; // the limit is read at the first look (the sign-in mode is not known this early)
+          live.set(p.id, slot); t.state = 'running'; delete t.waiting;
+          continue;
+        }
+        t.state = 'interrupted'; t.error = 'Test Lab was closed while this ran.'; delete t.waiting; cut.push(t);
+      }
+    });
+    // a request to publish that was being done when Test Lab closed: not done again, as it may have gone through
+    if (Object.values(peek(p.id).tickets).some((t) => t.runs?.some((r) => r.published?.some((x) => x.state === 'working')))) update(p.id, (st) => { for (const t of Object.values(st.tickets)) for (const r of t.runs ?? []) for (const x of r.published ?? []) if (x.state === 'working') { x.state = 'refused'; x.reason = 'Test Lab was closed while it did this, so it may or may not have gone through: look before asking again'; try { fs.writeFileSync(path.join(runDir(p, r.id), 'publish-requests', `${x.n}.result.json`), `${JSON.stringify({ state: 'refused', reason: x.reason }, null, 2)}\n`, { flag: 'wx' }); } catch { /* answered, or gone */ } } });
+    if (Object.values(peek(p.id).tickets).some((t) => t.draft?.gate?.checking)) update(p.id, (st) => { for (const t of Object.values(st.tickets)) if (t.draft?.gate?.checking) { delete t.draft.gate.checking; t.draft.gate.stale = true; } }); // the team's check was cut off: it is asked again at the post
+    for (const t of cut) { const rid = t.runs?.at(-1)?.id; if (rid) maskVerdict(path.join(runDir(p, rid), 'verdict.json'), p.id); } // what a cut-off run left behind
+    for (const t of cut) notify({ kind: 'unfinished', id: `${p.id}:${t.key}:${t.runs?.at(-1)?.id ?? 'run'}:interrupted`, target: { screen: 'ticket', pid: p.id, key: t.key }, title: `${t.key}: the run did not finish`, body: `${t.error} Open it to run it again.` });
+  });
+  setTimeout(() => { watch().catch(() => {}); }, 50);
 
   // the queries a poll asks with: when they change while Jira answers (a query saved in Settings), the answer is
   // stale and the poll asks again, so an old query's late answer never re-queues what the new one leaves
@@ -309,44 +772,111 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // its way. A minute later, or when Jira said (its quotas start anew every hour, so never longer than that). The
   // person's own check asks at once.
   const notBefore = new Map(); const RETRY_MS = 60e3; const RETRY_MAX_MS = 60 * 60e3;
+  // A ticket that waits for the person's decision, kept for the stage it is in: { why, text }. again: it came back too often
+  // (AGAIN_MS); app: an automation undid Test Lab's move (move: which one); before: an earlier version tested it; unsure: Jira did not say whether it
+  // was handed back (that one stays posted). It ends with a start, Run test, Add to queue or Remove from queue, never with time.
+  const RUN_OR_REMOVE = 'Run test, or remove it from the queue.'; const noAnswer = new Set(); // tickets whose history did not come at the last check
+  const turnOf = (t) => t.yourTurn?.[t.stage ?? 'main'] ?? null;
+  const setTurn = (t, why, text) => { const id = t.stage ?? 'main'; if (why) (t.yourTurn ??= {})[id] = { why, text, at: now() }; else if (t.yourTurn) { delete t.yourTurn[id]; if (!Object.keys(t.yourTurn).length) delete t.yourTurn; } };
+  const tellTurn = (pid, t) => notify({ kind: 'needs-you', id: `${pid}:${t.key}:turn:${turnOf(t).why}:${t.runs?.at(-1)?.id}`, target: { screen: 'ticket', pid, key: t.key }, title: `${t.key} waits for you`, body: turnOf(t).text });
+  const press = (t) => { delete t.yourTurn; t.pressed = true; }; // pressed: the next start of it is the person's, whoever's turn it comes in
+  const staysPut = (t) => !!turnOf(t) && !t.asked && !t.pressed;
+  // The limit on runs nobody pressed for: a stage of a ticket is run again by itself once, and once more only when AGAIN_MS
+  // have passed since the start before. Whatever brings the ticket back (a rule in Jira, two stages that feed each other),
+  // it costs no more than that. Counted from the runs on record: a person's run starts the count anew, a continued run is
+  // no run again, one that does not say who started it (an earlier version) counts. ahead: Jira's clock against this
+  // computer's now, and off the same at a start, so that a clock set back or ahead changes nothing.
+  function countOf(t, ahead = 0) {
+    let n = 0; let at = null; const id = t.stage ?? 'main';
+    for (const r of t.runs ?? []) {
+      if (r.resumedFrom) continue; const own = (r.stage ?? 'main') === id; const s = Date.parse(r.startedAt) + (r.off ?? 0);
+      if (r.by === 'person') { n = 0; at = own ? s : null; } else if (own) { n = at === null || s - at >= AGAIN_MS ? 0 : n + 1; at = s; }
+    }
+    const since = at === null ? null : Date.now() + ahead - at; return { over: at !== null && n >= 1 && !(since >= AGAIN_MS), since };
+  }
+  // marks a ticket that may not start by itself; true: it is marked now, so it is told
+  function tooOften(t, ahead) {
+    if (turnOf(t)) return false; const { over, since } = countOf(t, ahead); if (!over) return false; const h = Math.floor(since / 3600e3);
+    setTurn(t, 'again', `${t.key} came back again ${since >= 0 ? `${h < 1 ? 'less than an hour' : h === 1 ? '1 hour' : `${h} hours`} after` : 'soon after'} its last test. A rule in Jira may be sending it back. ${RUN_OR_REMOVE}`); return true;
+  }
+  // posted by a version that did not keep who started a run, and not checked since
+  const fromBefore = (t) => t.state === 'posted' && !t.looked && (t.movedOut === undefined || !t.runs?.at(-1)?.by);
   async function poll(pid, again = 3) {
     const project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
     const asked = pollQueries(project);
-    const jira = jiraFor(project);
     // each stage this computer runs, in order; the first stage whose query finds a ticket takes it
-    const found = new Map();
+    const found = new Map(); let more = false; // more: Jira has others beyond what was read
+    let ahead = 0; const turns = []; // turns: the tickets that wait for the person from this check on
+    const told = new Map(); // what the tickets themselves said, for those that would be tested again: the search alone can be a minute old
     try {
+      const jira = jiraFor(project); // (no token stored is an answer the header shows too, like a refused one)
       for (const stage of allStages(project).filter((x) => x.here)) {
-        for (const i of await jira.search(stageJql(project, stage), 50)) if (!found.has(i.key)) found.set(i.key, { i, stage });
+        const r = jira.upTo ? await jira.upTo(stageJql(project, stage), PICKUP_MAX) : { issues: await jira.search(stageJql(project, stage), 50) };
+        more ||= !!r.more; for (const i of r.issues) if (!found.has(i.key)) found.set(i.key, { i, stage });
       }
-    } catch (err) { notBefore.set(pid, Date.now() + Math.min(RETRY_MAX_MS, Math.max(RETRY_MS, err.retryAfterMs ?? 0))); update(pid, (st) => { st.lastError = err.message; }); return { ok: false, error: err.message }; }
+      const st = peek(pid);
+      for (const { i, stage } of found.values()) {
+        const t = st.tickets[i.key]; if (!t || IN_HAND.includes(t.state) || beingSent(pid, i.key)) continue; const other = (t.stage ?? 'main') !== stage.id; const run = t.runs?.at(-1)?.id;
+        if (other ? !t.posted : t.state !== 'posted' && turnOf(t)?.why !== 'app') continue;
+        const say = (r) => told.set(i.key, { run, at: t.posted?.at, ...r }); const mute = `${pid}:${i.key}:${run}`;
+        try {
+          if (other || t.away) { const stale = (await jira.issue(i.key)).status !== i.status; say({ stale, ...(stale || other ? {} : { app: await byApp(jira, t, i) }) }); }
+          else if (t.state === 'posted') { say(await handedBack(jira, project, stage, t, i)); noAnswer.delete(mute); }
+        } catch (err) {
+          // The history was refused, or did not come twice in a row: that is said on the ticket, which goes on being asked about
+          const sure = err.status >= 400 && err.status < 500 && err.status !== 429; const twice = noAnswer.has(mute); noAnswer.add(mute); let there = false;
+          if (!other && !t.away && (sure || twice)) try { there = (await jira.issue(i.key)).status === i.status; } catch { /* no answer to that either */ }
+          say(there ? { unsure: `Jira did not give its history (${clip(String(err.message ?? err), 160)})` } : { stale: true });
+        }
+      }
+      ahead = jira.clockAhead?.() ?? 0;
+    } catch (err) { notBefore.set(pid, Date.now() + Math.min(RETRY_MAX_MS, Math.max(RETRY_MS, err.retryAfterMs ?? 0))); update(pid, (st) => { st.lastError = err.message; st.lastErrorKind = err.kind ?? null; }); return { ok: false, error: err.message }; }
     const current = projects.get(pid); if (!current) return { ok: false, error: 'No such project' };
     if (pollQueries(current) !== asked) return again > 0 ? poll(pid, again - 1) : { ok: false, error: 'The pickup query kept changing; not polled.' };
     update(pid, (st) => {
-      notBefore.delete(pid); st.lastPoll = now(); st.lastError = null;
+      notBefore.delete(pid); st.lastPoll = now(); st.lastError = null; st.lastErrorKind = null; if (more) st.more = true; else delete st.more;
       for (const { i, stage } of found.values()) {
         const t = st.tickets[i.key];
-        if (!t) { st.tickets[i.key] = { key: i.key, summary: i.summary, status: i.status, type: i.type, assignee: i.assignee, stage: stage.id, stageName: stage.name, state: 'queued', queuedAt: now(), runs: [], history: [] }; continue; }
-        Object.assign(t, { summary: i.summary, status: i.status, type: i.type, assignee: i.assignee });
+        if (!t) { st.tickets[i.key] = { key: i.key, summary: i.summary, status: i.status, type: i.type, assignee: i.assignee, stage: stage.id, stageName: stage.name, state: 'queued', queuedAt: now(), runs: [], history: [], outside: false }; continue; }
+        const said = told.get(i.key); const holds = said && said.run === t.runs?.at(-1)?.id && said.at === t.posted?.at; // (nothing of it changed while Jira answered)
+        if (holds && said.stale) continue; // the ticket is somewhere else than the search says, or could not be asked: looked at again at the next check
+        Object.assign(t, { summary: i.summary, type: i.type, assignee: i.assignee }); seenIn(t, i.status);
+        t.outside = false; // the pickup filter brings it
         t.history ??= [];
         if ((t.stage ?? 'main') !== stage.id) {
           // the ticket moved on to another stage: what the last stage found travels with it
-          if (IN_HAND.includes(t.state)) continue;
+          if (IN_HAND.includes(t.state) || beingSent(pid, t.key)) continue;
+          const waited = t.state === 'queued';
           if (t.draft || t.posted) t.history.push({ stage: t.stage ?? 'main', name: t.stageName ?? 'Test', verdict: t.draft?.verdict ?? null, summary: t.draft?.summary ?? '', bugs: (t.draft?.bugs ?? []).map((b, k) => ({ title: b.title, key: t.posted?.writes?.find((w) => w.kind === 'defect' && w.ok && !w.by && w.title === b.title)?.key ?? t.posted?.writes?.filter((w) => w.kind === 'defect' && !w.by)[k]?.key ?? null, ...(b.id ? { defect: b.id } : {}) })), at: t.posted?.at ?? t.draft?.at ?? now() });
           t.history = t.history.slice(-10);
-          Object.assign(t, { stage: stage.id, stageName: stage.name, state: 'queued', queuedAt: now(), draft: null, error: null, away: false, posted: null });
+          Object.assign(t, { stage: stage.id, stageName: stage.name, state: 'queued', queuedAt: now(), draft: null, error: null, away: false, posted: null, movedOut: null }); delete t.ownMove; if (!waited) { delete t.asked; delete t.pressed; }
+          if (tooOften(t, ahead)) turns.push(t);
           continue;
         }
         t.stageName = stage.name;
-        // it left the stage's status and came back: it is work again
+        // it left the stage's status and came back: it is work again. One the person said no to, stopped, or that failed keeps its
+        // state and its draft: they run it again when they want to (and a search of Jira's can miss a ticket once)
         // a posted ticket counts as back only when Jira moved it since the post, not when a query edit brings it into view
         const moved = t.state !== 'posted' || !t.posted?.status || t.posted.status !== i.status;
-        if (t.away && moved && ['posted', 'rejected', 'failed', 'skipped', 'interrupted', 'paused', 'stopped'].includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.draft = null; t.error = null; }
+        if (beingSent(pid, t.key)) continue; // looked at again when that is done
+        if ((t.away && moved && ['posted', 'skipped'].includes(t.state)) || (holds && said.back && t.state === 'posted')) { 
+          const old = fromBefore(t); const move = turnOf(t)?.move ?? movedOut(t); t.movedOut = null; t.state = 'queued'; t.queuedAt = now(); if (t.draft) keepDraft(t, 'the ticket was handed back'); t.draft = null; t.error = null; delete t.asked; delete t.pressed;
+          if (turnOf(t)?.why !== 'again') { setTurn(t, null); if (holds && said.app) { setTurn(t, 'app', `An automation in Jira moved ${t.key} back to "${i.status}" right after Test Lab had moved it. ${RUN_OR_REMOVE}`); turnOf(t).move = move; turns.push(t); } else if (old) { setTurn(t, 'before', `${t.key} was tested by an earlier version of Test Lab and is back in "${i.status}". ${RUN_OR_REMOVE}`); turns.push(t); } else if (tooOften(t, ahead)) turns.push(t); }
+        } else if (t.state === 'posted') {
+          const was = turnOf(t)?.why; setTurn(t, null);
+          if (holds && said.unsure) { setTurn(t, 'unsure', `${t.key} is in "${i.status}" again. It could not be told whether it was handed back: ${said.unsure}. Run test, or leave it as it is.`); if (was !== 'unsure') turns.push(t); }
+        }
         t.away = false;
       }
-      for (const t of Object.values(st.tickets)) if (!found.has(t.key)) { t.away = true; if (t.state === 'queued' && !t.manual) t.state = 'skipped'; }
+      // (not among the first ones of a longer list: that says nothing about it)
+      if (!more) for (const t of Object.values(st.tickets)) if (!found.has(t.key)) { t.away = true; t.outside = true; if (t.state === 'queued' && !t.manual) t.state = 'skipped'; if (turnOf(t)?.why === 'unsure') setTurn(t, null); }
+      // what an earlier version posted has had its first check now: from here on a hand-back of it is one like any other
+      if (!more) for (const t of Object.values(st.tickets)) if (t.state === 'posted' && fromBefore(t) && !told.get(t.key)?.stale && !told.get(t.key)?.unsure) { t.movedOut = movedOut(t); t.looked = true; }
     });
+    const old = turns.filter((t) => turnOf(t).why === 'before'); for (const t of turns) if (!old.includes(t)) tellTurn(pid, t);
+    if (old.length === 1) tellTurn(pid, old[0]);
+    else if (old.length) notify({ kind: 'needs-you', id: `${pid}:before:${old[0].key}:${old[0].runs?.at(-1)?.id}`, target: { screen: 'studio', pid }, title: `${old.length} tickets wait for you`, body: `They were tested by an earlier version of Test Lab and are back in the pickup filter: ${old.slice(0, 10).map((t) => t.key).join(', ')}${old.length > 10 ? ` and ${old.length - 10} more` : ''}. None starts by itself: run each, or remove it from the queue.` });
     return { ok: true, found: found.size };
   }
 
@@ -381,23 +911,174 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     return jira.attach(on, out[0].path);
   }
 
-  // the verdict file, when it holds a verdict (null otherwise)
-  const readVerdict = (f) => { try { const v = JSON.parse(fs.readFileSync(f, 'utf8')); return v && VERDICTS.includes(v.verdict) && typeof v.comment === 'string' && v.comment.trim() ? v : null; } catch { return null; } };
-  // a run's first verdict, kept outside the folder the run writes in: when it is asked for something afterwards, or
-  // continued after a restart, this one stands
-  const firstFile = (pid, runId) => path.join(dir, pid, 'runs', `${runId}.first.json`);
-  const keepFirst = (pid, runId, v) => { try { fs.writeFileSync(firstFile(pid, runId), JSON.stringify(v)); } catch { /* it is in memory; a restart then reads the run's own file */ } };
+  // What a session wrote into its run's folder stays there, so it is kept without the secrets it quoted: the verdict,
+  // logs, notes, whatever it is called. Every file is judged by what is in it, not by its name: one with a NUL byte
+  // in its first 8,000 bytes is binary (a picture, a video, an archive) and is left alone; any other is read through in
+  // pieces, however large, and rewritten only when a secret was in it. Not looked into: .git and node_modules (a
+  // checkout the session made there is the project's own code), links, and anything past the first MASK_FILES files.
+  function bytes(s) { return Buffer.from(s, 'utf8').toString('latin1'); } // a string of the bytes: a cut between pieces can never split a character
+  function maskFile(f, secrets) {
+    // (each secret also as JSON writes it: a quote or a backslash in a password is written differently inside a .json file)
+    const DOTS = bytes('••••••'); const keys = [...new Set(secrets.flatMap((x) => [x, JSON.stringify(x).slice(1, -1)]))].map(bytes).filter(Boolean).sort((a, b) => b.length - a.length); const keep = Math.max(...keys.map((k) => k.length)) - 1;
+    const swap = (text) => keys.reduce((t, k) => t.split(k).join(DOTS), text);
+    const MASK_PIECE = 1 << 20; let fd; let out = null; const tmp = `${f}.masking-${process.pid}`;
+    try {
+      fd = fs.openSync(f, 'r'); const buf = Buffer.alloc(MASK_PIECE);
+      let n = fs.readSync(fd, buf, 0, MASK_PIECE, null); if (!n || buf.subarray(0, Math.min(n, 8000)).includes(0)) return false;
+      let carry = ''; let changed = false; const pieces = [];
+      const put = (text) => { if (out == null && pieces.length < 4) { pieces.push(text); return; } if (out == null) { out = fs.openSync(tmp, 'w'); for (const x of pieces) fs.writeSync(out, x, null, 'latin1'); pieces.length = 0; } fs.writeSync(out, text, null, 'latin1'); };
+      while (n > 0) {
+        const had = carry + buf.toString('latin1', 0, n); const done = swap(had); if (done !== had) changed = true;
+        n = fs.readSync(fd, buf, 0, MASK_PIECE, null);
+        // the end of a piece could hold the start of a secret: it is kept for the next piece (never part of a mask)
+        let hold = 0; if (n > 0) for (const k of keys) for (let j = Math.min(k.length - 1, keep, done.length); j > hold; j--) if (done.endsWith(k.slice(0, j))) { hold = j; break; }
+        put(hold ? done.slice(0, -hold) : done); carry = hold ? done.slice(-hold) : '';
+      }
+      fs.closeSync(fd); fd = null;
+      if (!changed) { if (out != null) { fs.closeSync(out); out = null; fs.rmSync(tmp, { force: true }); } return false; }
+      if (out == null) fs.writeFileSync(tmp, pieces.join(''), 'latin1'); else { fs.closeSync(out); out = null; }
+      fs.renameSync(tmp, f); return true;
+    } catch { try { if (out != null) fs.closeSync(out); fs.rmSync(tmp, { force: true }); } catch { /* nothing to clean */ } return false; } finally { if (fd != null) { try { fs.closeSync(fd); } catch { /* closed */ } } }
+  }
+  function maskRunFolder(dir, secrets) {
+    if (!secrets?.length) return 0;
+    const MASK_FILES = 5000; let seen = 0; let changed = 0; const todo = [dir];
+    while (todo.length && seen < MASK_FILES) {
+      const d = todo.pop(); let list = []; try { list = fs.readdirSync(d, { withFileTypes: true }); } catch { continue; }
+      for (const e of list) {
+        if (e.isSymbolicLink()) continue;
+        if (e.isDirectory()) { if (e.name !== '.git' && e.name !== 'node_modules') todo.push(path.join(d, e.name)); continue; }
+        if (!e.isFile() || ++seen > MASK_FILES) continue;
+        if (maskFile(path.join(d, e.name), secrets)) changed++;
+      }
+    }
+    return changed;
+  }
+  function maskVerdict(outFile, pid) { try { const p = projects.get(pid); return p ? maskRunFolder(path.dirname(outFile), secretsOf(p)) : 0; } catch { return 0; } }
+  // Every draft that a new run, a new verdict or a brought-back draft set aside is kept with the ticket, newest first
+  // (the last EARLIER_MAX of them), with the edits typed into it.
+  const EARLIER_MAX = 6;
+  const earlierOf = (t) => t.earlier ?? (t.draftBefore ? [{ ...t.draftBefore, setAsideAt: t.draftBefore.replacedAt, why: t.draftBefore.replacedBy }] : []);
+  // (what had gone out from it already is the ticket's record, not something to send again with the draft)
+  const keepDraft = (t, why) => { keepEarly(t); const { filed: _f, done: _d, lost: _l, due: _u, ...left } = t.draft; for (const y of left.defects ?? []) delete y.due; /* set aside by the person or a new run: closing is no longer why it waits */ t.earlier = [{ ...left, setAsideAt: now(), why }, ...earlierOf(t)].slice(0, EARLIER_MAX); delete t.draftBefore; };
   // when a run's work began: a resumed one continues the runs before it
   const beganAt = (t, run) => { let first = run; while (first?.resumedFrom) { const b = t.runs.find((r) => r.id === first.resumedFrom); if (!b) break; first = b; } return first?.startedAt ?? null; };
+  // The team's own check of what a draft would send (src/product/gate.js). It runs once when the draft is made, so the
+  // person reads what will really go, and again at the post for whatever has no yes yet. While it runs the draft is not
+  // changed by anyone: an edit is refused with that reason, so a yes always belongs to the text it was given for.
+  const gating = new Map(); // `${pid}:${key}` -> the check going on
+  const isGated = (project) => !!(team && hasRules(project) && team.gated(project));
+  const moveWhyNot = (project, stage) => (to) => (project.practices.moves.never.includes(to) ? `the team said Test Lab never touches "${to}"` : !stage.posts.move ? 'this stage moves no ticket' : ![stage.onPass, stage.onFail].includes(to) ? `a check may only choose between this stage's own statuses (${[stage.onPass, stage.onFail].filter(Boolean).join(', ') || 'it has none'})` : null);
+  const draftRun = (t, d) => (d.runId ? t.runs?.find((r) => r.id === d.runId) ?? { id: d.runId } : null);
+  function askGate(project, t, d, { from, only = null }) {
+    const stage = stageOf(project, d.stage ?? t.stage ?? 'main'); const out = path.join(dir, project.id, 'out'); const run = draftRun(t, d);
+    return team.check(project, { draft: d, key: t.key, type: t.type ?? '', from: from ?? t.status ?? '', run: run?.id ?? '', only, folder: path.join(out, 'checked', `${t.key}-${Date.now().toString(36)}`), runFolders: run ? [runDir(project, run.id)] : [],
+      env: shellEnv(project), mask: masker(secretsOf(project)), move: (to) => (d.by === 'assistant' || (d.moveOffered && !d.move && (!d.moveBarred || to === stage.onPass)) ? false : moveWhyNot(project, stage)(to)),
+      vet: (f) => { const { out: ok, refused } = vetAttachments([f], project, out); return ok.length ? { file: ok[0] } : { error: refused[0]?.why ?? 'not evidence' }; } });
+  }
+  // What the check left goes into the draft: its fingerprint follows. The check can stop, hold or replace, never let
+  // something go: what it wrote is looked through like the run's own words (doubts, warnings, secrets), and what made the
+  // draft wait before still does, also when the check took the cause away.
+  function takeGate(project, t, r) {
+    const d = t.draft; const was = structuredClone(d); for (const k of ['text', 'defects', 'attachments', 'move', 'pr']) d[k] = r.draft[k]; if (JSON.stringify(d.attachments) !== JSON.stringify(was.attachments)) placeFiles(d, t.key); d.gate = r.gate;
+    d.warnings = d.text ? commentWarnings(d.text, project.practices, d.verdict) : []; const { disclose } = project.practices.comments; const known = knownIn(project);
+    const same = (a, b, keys) => keys.every((k) => JSON.stringify(a?.[k]) === JSON.stringify(b?.[k])); const files = !same(was, d, ['attachments']); const out = [];
+    if (was.warnings?.length && !d.warnings.length) out.push("The checks flagged the comment as the run wrote it. The team's check changed it since, so it waits for you.");
+    if (!same(was, d, ['text']) || was.pr?.text !== d.pr?.text) { const other = against(d, known); if (other.length || was.doubts?.verdict?.length) (d.doubts ??= {}).verdict = other.length ? other : ["A text said another verdict than the run's before the team's check changed it."]; }
+    const say = (part, whys) => { d.doubts ??= {}; d.doubts[part] = [...new Set([...(d.doubts[part] ?? []), ...whys.filter(Boolean).map((x) => hideSecrets(x, known))])]; };
+    if (d.text != null && (files || d.text !== was.text)) say('comment', [textDoubt(d.text, d.attachments ?? [], [])]);
+    if (d.pr && (files || d.pr.text !== was.pr?.text)) say('pr', [textDoubt(d.pr.text, d.attachments ?? [], []), LOCAL_PATH.test(d.pr.text) ? 'it has a local file path, which nobody else can open' : null, !disclose && TOOL.test(d.pr.text) ? 'it mentions a tool or AI; the team did not ask for that' : null]);
+    // a move the run did not ask for, or a run that did not pass moved as if it had: a person decides that
+    const { onPass } = stageOf(project, d.stage ?? t.stage ?? 'main'); if (d.move && d.move !== was.move && (!was.move || (d.move === onPass && d.verdict !== 'pass'))) say('move', [`the team's check chose "${d.move}"${was.move ? `, not "${was.move}"` : ', and the run asked for no move'}`]);
+    const run = draftRun(t, d) ?? t.runs?.at(-1) ?? null; const list = d.defects ?? [];
+    const changed = list.map((x, i) => !same(x, was.defects?.[i], ['summary', 'body', 'attachments']) || (files && x.by !== 'assistant'));
+    list.forEach((x, i) => {
+      if (!changed[i]) return; const before = filedBefore(t, x.summary);
+      const doubt = bugDoubts({ repo: project.repo, key: t.key, run: run ? { since: beganAt(t, run) ?? now(), ...(x.by === 'assistant' ? { until: run.endedAt ?? null } : {}) } : null, attached: x.by === 'assistant' ? x.attachments ?? [] : d.attachments ?? [], disclose });
+      const why = before ? `A bug with this title was already filed from this ticket${before.key ? ` as ${before.key}` : ''}.` : list.some((y, k) => k !== i && sameTitle(y.summary, x.summary)) ? 'Another bug of this draft has the same title.' : doubt({ id: x.defect, title: x.summary, body: x.body });
+      if (why) { const w = hideSecrets(clip(why, 900), known); if (x.secret) x.secret.was ??= w; else x.hold ??= w; }
+    });
+    markSecrets(project, d, known);
+    list.forEach((x, i) => { if (changed[i] && was.defects?.[i]?.secret && !x.secret) x.hold ??= "It had what looks like a secret before the team's check changed it."; });
+    if ((files || !same(was, d, ['text', 'pr'])) && (was.secrets ?? []).some((x) => !d.secrets.includes(x))) out.push("It had what looks like a secret before the team's check changed it, so it waits for you.");
+    if (out.length) d.changed = [...new Set([...(d.changed ?? []), ...out])];
+    d.sha = draftSha(d);
+  }
+  // why a text a run wants to publish may not go out, or null: nobody reads it first
+  const publicDoubt = (project, text) => { const known = knownIn(project); return looksSecret('its text', secretsIn(text, known, { as: 'github' })) ?? unreadEnv(known) ?? (LOCAL_PATH.test(text) ? 'its text has a local file path, which nobody else can open' : null); };
+  // what the check's own answer says while the draft waits, or null
+  const gateSaid = (d) => { const b = d?.gate?.blocked; return b ? `the team's check stopped ${b.what}: ${b.why}${b.lines?.length ? ` (${b.lines.slice(0, 3).join(' / ')})` : ''}` : d?.gate?.hold ?? null; };
+  // A check that gave no answer, or whose answer could not be saved: the draft says it is asked again at the post, never
+  // that a check is still going on. When that cannot be saved either, it is tried again (watcher).
+  const ungated = new Map(); // `${pid}:${key}` -> [pid, key]
+  function ungate(pid, key) {
+    const id = `${pid}:${key}`;
+    try { if (peek(pid).tickets[key]?.draft?.gate?.checking) update(pid, (st) => { const g = st.tickets[key]?.draft?.gate; if (g?.checking) { delete g.checking; g.stale = true; } }); ungated.delete(id); } catch { ungated.set(id, [pid, key]); }
+  }
+  // after a draft was made or got another bug; answers the check's result, or null when the draft went meanwhile
+  function gateDraft(pid, key) {
+    const id = `${pid}:${key}`; if (gating.has(id)) return gating.get(id);
+    const project = projects.get(pid);
+    const go = (async () => {
+      for (let i = 0; i < 4; i += 1) {
+        const t = load(pid).tickets[key]; if (t?.state !== 'awaiting-approval' || !t.draft) return null;
+        update(pid, (st) => { const d = st.tickets[key].draft; d.gate = { ...d.gate, checking: true }; delete d.gate.stale; });
+        const r = await askGate(project, t, t.draft, {}); let took = false; if (closed) throw new Error(CLOSING); // stopped with Test Lab: no answer, not a no
+        update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft?.sha === t.draft.sha) { takeGate(project, x, r); took = true; } else if (x?.draft?.gate) { delete x.draft.gate.checking; x.draft.gate.stale = true; } });
+        if (took) { if (!r.ok) notify({ kind: 'gate-blocked', id: `${id}:gate:${Date.now()}`, target: { screen: 'ticket', pid, key }, title: `${key}: the team's check stopped the draft`, body: r.error }); return r; }
+      }
+      return null;
+    })().catch(() => { ungate(pid, key); return null; }).finally(() => { gating.delete(id); onChange(pid); });
+    gating.set(id, go); return go;
+  }
+  // "Sign off only tickets where I am the …": null when this person may move the passed ticket, else why not. `unsure`:
+  // Jira did not say who it is; the draft keeps its move then, and the move itself is refused until Jira answers.
+  async function signoff(project, key, stage, to) {
+    const field = customOf(project)?.signoff.onlyWhenIAm; if (!field || to !== stage.onPass) return null;
+    const jira = jiraFor(project); let me; let who; try { [me, who] = await Promise.all([jira.myself(), jira.issueUsers(key, field)]); } catch (err) { return { unsure: true, why: `Jira did not say who may sign off ${key} (${err.message})` }; }
+    if (who.some((u) => u.id === me.accountId)) return null;
+    const all = /^customfield/.test(field) ? await jira.userFields().catch(() => null) : null; const name = all?.find((f) => f.id === field)?.name ?? field;
+    if (all && name === field) return { why: `the sign-off rule names a field that is not one of the person fields Jira lists (${field}): choose another one in Settings → Project → Advanced: plugins and checks` };
+    return { why: `the ${name} is ${who.length ? who.map((u) => u.name).join(', ') : 'nobody'}, and this project signs off only tickets where you are the ${name}` };
+  }
+  const bar = (d, why) => { d.moveOffered = d.move ?? d.moveOffered; d.move = null; d.moveBarred = why; d.sha = draftSha(d); };
+  // what a new draft waits for before anyone is told of it: who may sign it off, then the team's check
+  const looksFirst = (project) => isGated(project) || !!(team && customOf(project)?.signoff.onlyWhenIAm);
+  // answers the draft's fingerprint after it, or null when it could not be looked at
+  async function lookFirst(pid, key, sha) {
+    const project = projects.get(pid); const t = load(pid).tickets[key]; const stage = stageOf(project, t.draft.stage ?? t.stage ?? 'main'); const no = t.draft.move ? await signoff(project, key, stage, t.draft.move) : null;
+    if (no && !no.unsure) update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft?.sha === sha && x.draft.move) { bar(x.draft, no.why); sha = x.draft.sha; } });
+    if (peek(pid).tickets[key]?.draft?.sha !== sha) return sha; // edited meanwhile: whoever did that has it in hand
+    if (!isGated(project)) return sha;
+    return (await gateDraft(pid, key)) ? peek(pid).tickets[key]?.draft?.sha ?? null : null;
+  }
+  // The proof the team asks for before a passed ticket moves: null when it may, else the refused write
+  async function noProof(project, t, d, stage, from, to) {
+    project = projects.get(project.id) ?? project; if (!team || !hasRules(project) || to !== stage.onPass) return null; // (as the rules are now: the check before may have taken minutes)
+    const no = await signoff(project, t.key, stage, to); if (no) return { kind: 'move', ok: false, to, retry: true, error: `not moved: ${no.why}` };
+    const shut = () => (closed ? { kind: 'move', ok: false, to, retry: true, error: `not moved: ${CLOSING}` } : null); if (closed) return shut();
+    const run = draftRun(t, d); const r = await team.proof(project, { values: { key: t.key, type: t.type ?? '', from: from ?? '', to, run: run?.id ?? '', file: run ? path.join(runDir(project, run.id), 'verdict.json') : '' }, env: shellEnv(project), mask: masker(secretsOf(project)) });
+    return shut() ?? (r && !r.ok ? { kind: 'move', ok: false, to, retry: true, error: r.error } : null);
+  }
   // first: the verdict it had given before it was asked for ids or continued; only ids are taken from what came after
   // cut: why the run did not come to its own end, in words; what it wrote then never goes out by itself
-  function finishRun(pid, key, runId, outFile, cost, failure, paused = false, first = null, cut = null) {
-    const last = readVerdict(outFile); let v = first ?? last; const valid = !!v;
+  // begin(ticket): what is recorded first, in the same step (the run itself, for a reopened session's new verdict)
+  function finishRun(pid, key, runId, outFile, cost, failure, paused = false, first = null, cut = null, begin = null) {
+    const last = validVerdict(outFile); let v = first ?? last; const valid = !!v;
+    maskVerdict(outFile, pid); // however the run ended: a verdict, a stop, a failure, a limit (read first: what differs from the first verdict is looked for in what it wrote)
     const project = projects.get(pid);
+    maskVerdict(outFile, pid); // however the run ended: a verdict, a stop, a failure, a limit
     update(pid, (st) => {
-      const t = st.tickets[key]; if (!t || (closed && !valid)) return; // closed without a verdict: the next start says the run did not finish
+      const t = st.tickets[key]; if (!t) return; begin?.(t);
       const run = t.runs.find((r) => r.id === runId); if (run) { run.endedAt = now(); run.cost = cost; run.verdict = valid ? v.verdict : null; if (valid && typeof v.build === 'string' && v.build.trim()) run.build = clip(v.build.trim(), 200); if (valid) run.pull = pullNamed(v); }
-      if (!valid || !project) { const stopped = failure === 'Stopped by you.'; t.state = paused && run?.sessionId ? 'paused' : stopped || paused ? 'stopped' : 'failed'; t.error = paused ? (run?.sessionId ? 'Paused by you. ▶ continues the run where it stopped.' : 'Paused before the run had a session to continue; ↻ starts it again.') : stopped ? 'Stopped by you. ↻ starts a fresh run.' : failure || 'The run ended without a verdict.'; return; }
+      if (!valid || !project) {
+        const stopped = failure === 'Stopped by you.'; const can = !!(run?.sessionId && run?.job);
+        t.state = paused && can ? 'paused' : stopped || paused ? 'stopped' : 'failed'; delete t.waiting;
+        // paused by the person, or stopped by a limit (the reason is the failure text): either way ▶ continues it
+        if (paused && can && failure && !stopped) t.limit = true; else delete t.limit; // stopped by a limit, not by the person: said as such
+        t.error = paused ? (can ? (failure && !stopped ? failure : 'Paused by you. ▶ continues the run where it stopped.') : 'Paused before the run had a session to continue; ↻ starts it again.') : stopped ? 'Stopped by you. ↻ starts a fresh run; to go on where it stopped instead, continue its session (Sessions).' : failure || 'The run ended without a verdict.';
+        return;
+      }
       const mask = masker(secretsOf(project)); const known = knownIn(project);
       const changed = cut ? [`The run had already written its verdict, but ${cut} before it had ended. So nothing went out by itself: it waits for you.`] : [];
       if (first && last) {
@@ -417,7 +1098,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const prUrl = (t.prs ?? []).find((x) => /github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(x.url ?? ''))?.url ?? null;
       const prDraft = stage.posts.pr && pr.github.prComments && prUrl && typeof v.prComment === 'string' && v.prComment.trim() ? { url: prUrl, text: clip(v.prComment.trim(), 10000) } : null;
       const warnings = text ? commentWarnings(text, pr, v.verdict) : [];
-      const notes = refused.length ? [`Not attached: ${refusedText(refused)}`] : [];
+      const notes = refused.length ? [`Not attached: ${refusedText(refused)}`] : []; placeFiles({ defects, attachments }, key);
+      if (t.draft && t.draft.runId !== runId) keepDraft(t, 'its session wrote a new verdict');
       t.draft = { text, defects, attachments, move, pr: prDraft, warnings, notes, ...(changed.length ? { changed } : {}), verdict: v.verdict, summary: clip(v.summary ?? '', 400), bugs, at: now(), runId, stage: stage.id, stageName: stage.name };
       // the same title was filed from this ticket before (an earlier run of it): a person looks before it is filed again
       for (const x of defects) { const was = filedBefore(t, x.summary); if (was) x.hold = `A bug with this title was already filed from this ticket${was.key ? ` as ${was.key}` : ''}.`; }
@@ -430,21 +1112,25 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       if (v.verdict === 'fail' && !bugs.length && stage.purpose !== 'confirm') unsure.push('it reports a failure, but the run lists no bug');
       t.draft.doubts = { comment: [...unsure, textDoubt(text, attachments, refused)].filter(Boolean).map((x) => hideSecrets(x, known)), pr: [...unsure, textDoubt(prDraft?.text, attachments, refused), prDraft && LOCAL_PATH.test(prDraft.text) ? 'it has a local file path, which nobody else can open' : null, prDraft && !pr.comments.disclose && TOOL.test(prDraft.text) ? 'it mentions a tool or AI; the team did not ask for that' : null].filter(Boolean).map((x) => hideSecrets(x, known)) };
       // a text that says another verdict than the run's: which one is right is for a person, so only confirmed bugs go
-      const other = against(t.draft, known); if (other.length) t.draft.doubts.verdict = other;
+      const other = against(t.draft, known, { comment: v.comment, summary: v.summary }); if (other.length) t.draft.doubts.verdict = other;
       markSecrets(project, t.draft, known); t.draft.sha = draftSha(t.draft);
       t.draft.due = true; // not looked at yet for what may go by itself: still there at the next start, Test Lab was closed first
       t.state = 'awaiting-approval'; t.error = null;
     });
-    live.delete(pid);
+    if (live.get(pid)?.runId === runId) live.delete(pid);
+    { const x = load(pid).tickets[key]; const r = x?.runs?.find((y) => y.id === runId); if (r) journal(pid, { what: 'run', key, run: runId, verdict: r.verdict ?? null, cost, state: x.state, ...(valid ? { summary: x.draft?.summary ?? '' } : { why: x.error ?? '' }), ...(!valid && x.limit ? { limit: true } : {}), ...(r.build ? { build: r.build } : {}), ...(r.achilles ? { achilles: r.achilles } : {}) }); }
     const t = load(pid).tickets[key];
     if (t?.state === 'awaiting-approval') {
-      // what the person allowed goes out now, once, from the draft just made; the rest waits in the approval box
-      const sha = t.draft.sha;
+      // The one place that posts by itself. What the person allowed goes out now, once, from the draft just made; the rest
+      // waits in the approval box. (A ticket the pickup filter does not bring, however its verdict came: aloneNow gives nothing.)
+      let sha = t.draft.sha;
       inLine(`${pid}:${key}`, async () => {
+        // who may sign off, and the team's check, come first: only then is it known what would be sent, and whether it may
+        if (!closed && looksFirst(project)) sha = await lookFirst(pid, key, sha).catch(() => null) ?? sha;
         if (!closed) await checkPull(pid, key);
         const x = load(pid).tickets[key]; const same = x?.state === 'awaiting-approval' && x.draft?.sha === sha; // not edited, posted or started again meanwhile
-        const go = same && !x.draft.warnings.length && aloneNow(pid, x.draft).length > 0;
-        if (go && closed) return; // it stays due, and the next start says why it waits
+        const go = same && !x.draft.warnings.length && aloneNow(pid, closed ? unanswered(x.draft) : x.draft, { outside: x.outside !== false }).length > 0;
+        if (closed && (go || (same && looksFirst(project)))) return; // it stays due, and the next start says why it waits (or that it does: the check was cut off with Test Lab)
         if (go) await sendAlone(pid, key); else if (same) tellWaiting(pid, key);
         if (!closed || !go) update(pid, (st) => { const d = st.tickets[key]?.draft; if (d?.runId === runId) delete d.due; });
       });
@@ -456,116 +1142,308 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // tick and a "run now" click) would otherwise both pass the check and start the same ticket twice, the first of
   // them no longer tracked or stoppable.
   const starting = new Map(); // pid -> key being started
-  const holder = (key) => { try { return heldElsewhere(key) || null; } catch { return null; } };
+  const asking = new Map(); // pid -> key whose start waits for the team's check (it may take minutes, and the ticket says so)
+  // alone: a start nobody pressed; a person may test a ticket that another project here has posted already
+  const holder = (key, pid = null, alone = false, near = nearOf(pid)) => { try { const h = heldElsewhere(key); if (h) return h; } catch { /* nobody holds it */ } const o = pid ? elsewhere(pid, key, near) : null; return o && (o.now || alone) ? `${o.text}, so it waits here.${o.now ? '' : ' To test it here all the same, run it yourself.'}` : null; };
+  // Another project of this Test Lab with the same Jira project (their filters can find the same ticket): what it does or
+  // did with this one. now: it is at it at this moment. posting: it is sending. { now, posting, text } or null
+  // near: the other projects and their tickets, looked up once for a whole list (nearOf), and only when a ticket needs it
+  const nearOf = (pid) => { let l = null; return () => { if (!l) { const all = projects.all().projects; const me = all.find((p) => p.id === pid); l = me ? all.filter((p) => p.id !== pid && sameJira(p, me)).map((p) => ({ p, tickets: peek(p.id).tickets })) : []; } return l; }; };
+  function elsewhere(pid, key, near = nearOf(pid)) {
+    let done = null;
+    for (const { p, tickets } of near()) {
+      const t = tickets[key]; const name = `the project "${p.name}"`;
+      if (beingSent(p.id, key) || t?.state === 'posting') return { now: true, posting: true, text: `${key} is being posted from ${name}` };
+      if (live.get(p.id)?.key === key || starting.get(p.id) === key || ['running', 'needs-you', 'paused'].includes(t?.state)) return { now: true, text: `${key} is being tested in ${name}` };
+      if (t?.state === 'posted' && (t.posted?.writes ?? []).some((w) => w.ok)) done ??= { text: `${key} was already tested and posted from ${name}` };
+    }
+    return done;
+  }
+  // A queued ticket that another project here has posted already never starts by itself: the person runs it or takes it
+  // out (read, never stored). One that is only being tested there is looked at again when that is done.
+  const postedElsewhere = (pid, t, on, near) => { const o = t.state === 'queued' && (on || t.asked) ? elsewhere(pid, t.key, near) : null; return o && !o.now ? { decide: o.text } : {}; };
   // a ticket the coordinator holds waits in the queue with the reason; it is not failed
-  const noteHeld = (pid, key, why) => { const t = load(pid).tickets[key]; if (t && !IN_HAND.includes(t.state) && t.error !== why) update(pid, (st) => { st.tickets[key].error = why; }); };
+  const noteHeld = (pid, key, why) => { const t = peek(pid).tickets[key]; if (t && !IN_HAND.includes(t.state) && t.error !== why) update(pid, (st) => { st.tickets[key].error = why; }); };
   async function run(pid, key, opts = {}) {
+    const mine = !opts.alone && !opts.by && !opts.resume; const known = peek(pid).tickets[key]; // nothing but the window calls it like that
+    const by = known?.pressed || mine ? 'person' : opts.by ?? (known?.asked || known?.rerunAsked ? 'coordinator' : 'queue');
+    if (mine && known?.runs?.length && !known.pressed && !IN_HAND.includes(known.state)) try { update(pid, (st) => press(st.tickets[key])); } catch { /* the start says that nothing can be saved */ }
     const busy = live.get(pid)?.key ?? starting.get(pid);
     if (busy) return busy === key ? { ok: true, already: true } : { ok: false, error: `${busy} is running; one ticket runs at a time` };
-    const held = holder(key);
+    if (beingSent(pid, key)) return { ok: false, error: SENDING(key) };
+    const held = holder(key, pid, !!opts.alone);
     if (held) { noteHeld(pid, key, held); return { ok: false, held: true, error: held }; }
+    const p = projects.get(pid); const need = p ? needOf(p, peek(pid).tickets[key], { resume: !!opts.resume, withoutUntrusted: !!opts.withoutUntrusted }) : [];
+    if (need.length) return heldByTrust(p, need);
     starting.set(pid, key);
-    try { return await startRun(pid, key, opts); } finally { starting.delete(pid); }
+    try { return await startRun(pid, key, { ...opts, by }); }
+    catch (err) { const s = live.get(pid); if (s?.key === key && !s.job && !s.ending && s.fail) return s.fail(String(err.message ?? err)); throw err; } // a start that broke off never leaves the ticket "running"
+    finally { starting.delete(pid); }
   }
-  async function startRun(pid, key, { resume = false, note = null, again = false } = {}) {
+  // A run that may not start now, for a reason of the team's. Later: a ticket in the queue keeps its place, with the reason
+  // and when it is tried again. No: it is taken out of the queue and says why (it would be asked about again at every tick).
+  // A ticket that is not queued keeps its state either way, and the click gets the answer.
+  // (quiet hours are looked at by themselves at every tick: when they were shortened or removed, what waited for them goes on)
+  const forQuiet = (t) => t.deferred?.quiet || /^quiet hours until /.test(t.deferred?.reason ?? '');
+  const toldFix = new Set(); const later = (t) => !!t.deferred && !forQuiet(t) && Date.parse(t.deferred.until) > Date.now();
+  function notStarted(pid, key, why, continuing, { byQueue = false, withoutUntrusted = false } = {}) {
+    const t0 = load(pid).tickets[key]; const target = { screen: 'ticket', pid, key }; const waits = t0?.state === 'queued' || (t0?.state === 'awaiting-approval' && t0.rerunAsked);
+    if (why.later) {
+      if (waits) {
+        update(pid, (st) => { const t = st.tickets[key]; t.deferred = { ...why.later, at: now() }; if (withoutUntrusted) t.withoutUntrusted = true; else delete t.withoutUntrusted; if (!byQueue && t.state === 'queued') { t.asked = true; t.askedAt ??= now(); } }); // (asked for by someone: it is tried again with auto pick-up off too)
+        // said once for a reason, not at every try; what has to be put right is also shown on the desktop, once for the project
+        const said = why.later.fix ? `${pid}:${why.later.reason}` : null;
+        if (t0.deferred?.reason !== why.later.reason) notify({ kind: 'deferred', id: `${pid}:${key}:deferred:${Date.now()}`, target, title: `${key} waits in the queue`, body: why.later.reason });
+        if (said && !toldFix.has(said)) { toldFix.add(said); notify({ kind: 'unfinished', id: `${said}:${Date.now()}`, target, title: 'Runs cannot start', body: why.error }); }
+        onChange(pid); setTimeout(() => tick(), 50).unref?.(); // the next ticket's turn
+      }
+      return { ok: false, deferred: waits, error: why.error };
+    }
+    if (t0?.state === 'queued') update(pid, (st) => { const t = st.tickets[key]; t.state = 'failed'; t.error = why.error; t.notStarted = continuing ? 'continued' : 'started'; delete t.asked; delete t.deferred; });
+    else if (waits) update(pid, (st) => { delete st.tickets[key].rerunAsked; delete st.tickets[key].deferred; });
+    if (waits) { notify({ kind: 'unfinished', id: `${pid}:${key}:not-started:${Date.now()}`, target, title: `${key}: the run did not start`, body: why.error }); journal(pid, { what: 'refused', key, why: why.error }); setTimeout(() => tick(), 500); }
+    return { ok: false, error: why.error };
+  }
+  async function startRun(pid, key, { resume = false, again = false, withoutUntrusted = false, byQueue = false, by = 'queue', tries = 0 } = {}) {
     const project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
-    const jira = jiraFor(project);
-    let issue;
-    try { issue = await jira.issue(key); } catch (err) { return { ok: false, error: err.message }; }
+    let jira; let issue;
+    try { jira = jiraFor(project); issue = await jira.issue(key); } catch (err) {
+      if (['signin', 'keychain', 'unreachable'].includes(err.kind)) poll(pid).catch(() => {}); // the header says it now, not at the next check
+      return { ok: false, error: err.message };
+    }
     const known = load(pid).tickets[key];
-    const stage = stageOf(project, known?.stage ?? 'main');
+    const stage = stageOf(project, known?.stage ?? 'main'); const off = jira.clockAhead?.() ?? 0;
+    // the one place a run starts in: what no person pressed and nobody asked for goes no further than the limit
+    if (by === 'queue' && !resume && known && (turnOf(known) || countOf(known, off).over)) {
+      let told = null; update(pid, (st) => { const t = st.tickets[key]; if (tooOften(t, off)) told = t; }); if (told) tellTurn(pid, told); setTimeout(() => tick(), 50).unref?.();
+      return { ok: false, held: true, error: turnOf(peek(pid).tickets[key])?.text ?? `${key} waits for you` };
+    }
     let prs = [];
     if (stage.purpose === 'pre-merge' || stage.posts.pr) prs = await jira.pullRequests?.(issue.id).catch(() => []) ?? [];
     // resuming: the last run that recorded its Claude Code session continues in that session, with a new verdict file
-    const before = resume ? [...(known?.runs ?? [])].reverse().find((r) => r.sessionId) : null;
+    // (a run from before runs were sessions has a session id and no job: it ran without this guard and is not continued)
+    const before = resume ? [...(known?.runs ?? [])].reverse().find((r) => r.sessionId && r.job && r.sdir) : null;
     if (resume && !before) return { ok: false, error: 'This ticket has no run to resume; start it again instead.' };
-    const runId = `${key}-${Date.now().toString(36)}`;
-    const outDir = path.join(dir, pid, 'out', runId);
-    fs.mkdirSync(outDir, { recursive: true }); fs.mkdirSync(path.dirname(eventsFile(pid, runId)), { recursive: true });
-    const outFile = path.join(outDir, 'verdict.json');
-    const env = {};
-    for (const x of project.properties ?? []) { const v = x.secret ? vault.get(`prop:${project.id}:${x.name}`) : x.value; if (v) env[x.name] = v; }
-    for (const a of project.accounts) { env[`${a.env}_USERNAME`] = a.username; const pw = vault.get(`account:${project.id}:${a.env}`); if (pw) env[`${a.env}_PASSWORD`] = pw; }
-    const mask = masker(secretsOf(project)); const keep = (v) => keepFirst(pid, runId, maskDeep(mask, v)); // the copy is without the project's secrets
-    const slot = { key, runId, handle: null, requests: new Map(), nudged: false, cost: 0, first: null };
-    // continued after it had given its verdict (Test Lab closed in between): that verdict stands. A follow-up is the
-    // person's own new question, and gets a verdict of its own.
-    if (before && !note && before.verdict == null) { const asked = readVerdict(firstFile(pid, before.id)); slot.first = asked ?? readVerdict(path.join(dir, pid, 'out', before.id, 'verdict.json')); slot.askedIds = false; if (slot.first) keep(slot.first); }
-    live.set(pid, slot); let posting = false; // its draft is going out right now (it may have been approved while Jira was read): a run would replace it
-    update(pid, (st) => { if (st.tickets[key]?.state === 'posting') { posting = true; return; } const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); keepEarly(t); t.state = 'running'; t.error = null; t.draft = null; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), stage: stage.id, target: runTarget(project, t, stage), ...(before ? { resumedFrom: before.id } : {}) }); });
-    if (posting) { live.delete(pid); fs.rmSync(outDir, { recursive: true, force: true }); return { ok: false, error: `${key} is being posted right now. Start it again when that is done.` }; }
-    const history = load(pid).tickets[key]?.history ?? [];
-    const log = fs.createWriteStream(eventsFile(pid, runId), { flags: 'a' });
-    const onEvent = (raw) => {
-      if (raw.kind === 'you') slot.ended = false; // it was told to go on: only its next good turn ends it
-      const ev = maskDeep(mask, raw);
-      log.write(`${JSON.stringify(ev)}\n`);
-      if (ev.kind === 'status' && ev.sessionId) update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (r) r.sessionId = String(ev.sessionId).slice(0, 100); });
-      if (ev.kind === 'question' || ev.kind === 'permission') { slot.requests.set(ev.id, ev); update(pid, (st) => { if (st.tickets[key]) st.tickets[key].state = 'needs-you'; }); notify({ kind: 'needs-you', id: `${runId}:${ev.id}`, target: { screen: 'ticket', pid, key }, delayMs: NEED_DELAY_MS, still: () => slot.requests.has(ev.id), title: `${key} is waiting for you`, body: ev.kind === 'question' ? ev.questions?.[0]?.question ?? '' : `Allow: ${ev.text}` }); }
-      if (ev.kind === 'request-closed') { slot.requests.delete(ev.id); if (!slot.requests.size) update(pid, (st) => { if (st.tickets[key]?.state === 'needs-you') st.tickets[key].state = 'running'; }); }
-      onChange(pid, { runId, event: ev });
-    };
-    // a run has ended by itself when a turn went well with the verdict written; the engine's own "ok" does not say so (it is
-    // given after a turn that hit a limit too)
-    const onTurnEnd = async (turn) => {
-      const next = await afterTurn(turn); slot.ended = !!turn.ok && fs.existsSync(outFile);
-      if (!turn.ok) slot.broke = /budget/.test(turn.subtype) ? 'it reached its spending limit' : /max_turns/.test(turn.subtype) ? 'it reached its limit of steps' : 'it broke off with an error';
-      return next;
-    };
-    const afterTurn = async (turn) => {
-      slot.cost = turn.cost ?? slot.cost;
-      if (slot.askedIds) return turn.ok && turn.background > 0 ? null : { finish: true };
-      if (fs.existsSync(outFile)) {
-        if (!turn.ok) return { finish: true };
-        // a bug without its defect id can never be matched to its confirmation: asked for once, and only ids are taken from
-        // the answer (finishRun)
-        const v = readVerdict(outFile); const bare = (Array.isArray(v?.bugs) ? v.bugs : []).filter((b) => b?.title && !defectNo(b.id)).map((b) => `"${clip(b.title, 200)}"`);
-        if (!bare.length) return { finish: true };
-        slot.askedIds = true; if (!slot.first) { slot.first = v; keep(v); }
-        return { say: `The verdict file lists ${bare.length === 1 ? 'a bug' : 'bugs'} without the defect id: ${bare.join(', ')}. For each one, look up the id its independent confirmation is recorded under in .achilles/defect-confirmations/${key}/ and write the verdict file at ${outFile} again with those ids added and nothing else changed: the verdict, the bugs and every text stay as they are, and any other change is not used. If a bug has no recorded confirmation, leave the id out and it waits for the person: never make one up, and record nothing yourself. Then end with the VERDICT line.` };
+    // the team's rules and tools: everything that can stop the run is asked before anything of the ticket changes
+    let x = null;
+    if (team && hasRules(project)) {
+      if (project.custom?.admission?.command?.argv?.length) { asking.set(pid, key); onChange(pid); }
+      try { x = await team.prepare({ project, key, issue, resume: !!before, env: shellEnv(project), mask: maskFor(pid, project) }); } finally { if (asking.delete(pid) && !closed) onChange(pid); }
+    }
+    if (closed) return { ok: false, error: `The run did not start: ${CLOSING}` };
+    if (x && !x.ok) return notStarted(pid, key, x, !!before, { byQueue, withoutUntrusted });
+    if (x) {
+      // the team's check may have taken minutes: the project, the ticket and the switch are looked at again, and when
+      // something changed the start begins anew with it (three times at most; then the ticket waits for its next turn)
+      const p2 = projects.get(pid); let i2; try { i2 = await jira.issue(key); } catch (err) { return { ok: false, error: err.message }; }
+      if (closed || !p2) return { ok: false, error: `The run did not start: ${closed ? CLOSING : 'the project is gone'}` };
+      if (byQueue) { const co = autoOf(p2); const st = load(pid); if (co || !st.on || st.tickets[key]?.state !== 'queued') return { ok: false, error: `${key} did not start: auto pick-up was switched off, or the ticket left the queue, while the team's check was asked` }; }
+      const same = JSON.stringify([project, issue.status, issue.type, issue.labels ?? []]) === JSON.stringify([p2, i2.status, i2.type, i2.labels ?? []]);
+      if (!same) {
+        if (byQueue && i2.status !== issue.status) { await poll(pid); if (peek(pid).tickets[key]?.state !== 'queued') return { ok: false, error: `${key} did not start: it is "${i2.status}" now` }; } // the pickup filter decides whether it still is one
+        if (tries < 2) return startRun(pid, key, { resume, again, withoutUntrusted, byQueue, by, tries: tries + 1 });
+        return notStarted(pid, key, { error: `${key} waits: it or the project kept changing while the team's check was asked`, later: { until: new Date(Date.now() + 60e3).toISOString(), reason: "it or the project kept changing while the team's check was asked" } }, !!before, { byQueue, withoutUntrusted });
       }
-      if (!turn.ok) return { finish: true };
-      if (turn.background > 0) return null; // the orchestrator is still working; its hand-back starts the next turn
-      if (!slot.nudged) { slot.nudged = true; return { say: `Write the verdict file now at ${outFile}, then end with the VERDICT line. If you cannot reach a verdict, write "blocked" and say why in the comment.` }; }
-      return { finish: true };
+    }
+    { const need = untrustedOf(project, { stage, resume: !!before, withoutUntrusted }); if (need.length) return heldByTrust(project, need); } // (a folder can have been added, or its OK taken back, while Jira or the team's check answered)
+    if (x && peek(pid).tickets[key]?.state === 'posting') return { ok: false, error: `${key} is being posted; run it when that is done.` };
+    const runId = `${key}-${Date.now().toString(36)}`;
+    // the run's own folder (its verdict and evidence) is inside the project, where the session may write without a
+    // question; the session's settings and the guard stay in Test Lab's data folder, where it may not
+    const outDir = runDir(project, runId);
+    fs.mkdirSync(outDir, { recursive: true }); S.excludeLocally(project.repo); fs.mkdirSync(path.dirname(eventsFile(pid, runId)), { recursive: true });
+    const outFile = path.join(outDir, 'verdict.json');
+    const sdir = before?.sdir ?? sessionDir(pid, runId);
+    const slot = { pid, key, runId, job: null, sessionId: before?.sessionId ?? null, sdir, outFile, mask: maskFor(pid, project), waiting: null, base: 0, allow: 0, reader: null, first: null, at: Date.now(), plugins: before ? before.plugins ?? [] : x?.plugins?.map((p) => p.dir) ?? [], achillesDir: before ? before.achillesDir ?? null : x?.achilles?.dir ?? null };
+    // continued after it had given its verdict (it was cut off in between): that verdict stands, and only missing ids are
+    // taken from what comes now
+    if (before && before.verdict == null) { slot.first = validVerdict(firstFile(pid, before.id)) ?? validVerdict(path.join(runDir(project, before.id), 'verdict.json')); if (slot.first) keepFirst(pid, runId, maskDeep(slot.mask, slot.first)); }
+    // the Achilles a run used is on its record; a continued one goes on with the copy its session was started with
+    const achilles = before ? before.achilles : x?.achilles?.version ?? pluginVersion(); const which = { ...(achilles ? { achilles } : {}), ...(slot.achillesDir ? { achillesDir: slot.achillesDir } : {}) };
+    live.set(pid, slot); let was = null; let posting = false; // its draft is going out right now (it may have been approved while Jira was read): a run would replace it
+    try { update(pid, (st) => { if (st.tickets[key]?.state === 'posting') { posting = true; return; } was = st.tickets[key] ? structuredClone(st.tickets[key]) : null; const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); t.state = 'running'; t.status = issue.status; delete t.ownMove; t.movedOut = null; t.error = null; if (t.draft) keepDraft(t, 'a new run started'); t.draft = null; delete t.waiting; delete t.limit; delete t.asked; delete t.askedAgain; delete t.rerunAsked; delete t.notStarted; delete t.deferred; delete t.withoutUntrusted; if (by === 'person') delete t.yourTurn; else setTurn(t, null); delete t.pressed; t.prs = prs; t.runs.push({ id: runId, startedAt: now(), by, ...(off ? { off } : {}), stage: stage.id, target: runTarget(project, t, stage), sdir, ...which, ...(x?.custom ? team.record(x) : {}), ...(before?.plugins ? { plugins: before.plugins } : {}), ...(before ? { resumedFrom: before.id, sessionId: before.sessionId } : {}) }); });
+    } catch (err) { live.delete(pid); try { fs.rmSync(outDir, { recursive: true, force: true }); } catch { /* a leftover folder harms nothing */ } return { ok: false, error: `${key} did not start: that could not be saved (${err.code ?? err.message}). The disk may be full, or another program holds the file.` }; }
+    if (posting) { live.delete(pid); fs.rmSync(outDir, { recursive: true, force: true }); return { ok: false, error: `${key} is being posted right now. Start it again when that is done.` }; }
+    const history = peek(pid).tickets[key]?.history ?? [];
+    const fail = (error) => {
+      emit(slot, { at: now(), kind: 'error', text: error });
+      // no session was started (or continued): the ticket says so, not that a run ended early. Saved first, let go after
+      // that: a run that is let go and still reads "running" would hold up its project with nothing behind it
+      slot.unsavedSays = `The run did not start: ${error.replace(/[.\s]+$/, '')}. That could not be saved yet${TRIED}`;
+      slot.finish = () => { update(pid, (st) => { const t = st.tickets[key]; t.state = 'failed'; t.error = error; if (!slot.job) t.notStarted = before ? 'continued' : 'started'; const r = t.runs.find((x) => x.id === runId); if (r) { r.endedAt = now(); if (!slot.job) r.notStarted = true; } }); if (live.get(pid) === slot) live.delete(pid); setTimeout(() => tick(), 500); };
+      end(slot); return { ok: false, error };
     };
-    const pm = project.practices.preMerge;
-    const readDirs = stage.purpose === 'pre-merge' && pm.where === 'local' ? pm.codeRepos.filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }) : [];
+    slot.fail = fail;
+    // Claude Code refused a folder although its record says it may work there (or cannot be read): the start is undone,
+    // the ticket is as it was (in the queue, paused, with its draft) and waits for the person's OK
+    const waitForOk = (dirs) => {
+      refused.set(pid, new Set([...(refused.get(pid) ?? []), ...dirs]));
+      slot.unsavedSays = `${trustSaid(project, dirs)} That could not be saved yet${TRIED}`;
+      slot.finish = () => {
+        update(pid, (st) => { const t = st.tickets[key]; if (was) st.tickets[key] = was; else if (t) { t.state = 'queued'; t.runs = []; } }); if (live.get(pid) === slot) live.delete(pid);
+        for (const f of [outDir, eventsFile(pid, runId), ...(before ? [] : [sdir])]) { try { fs.rmSync(f, { recursive: true, force: true }); } catch { /* a leftover folder harms nothing */ } }
+      };
+      end(slot); return heldByTrust(project, dirs);
+    };
+    let readDirs = readDirsOf(project, stage);
+    // a code folder of the project that is not there is said, in the run's notes and in the brief, not skipped silently
+    const notGiven = codeDirsOf(project, stage).filter((d) => !readDirs.includes(d)).map((dir) => ({ dir, why: 'the folder does not exist' }));
+    if (notGiven.length && !before) emit(slot, { at: now(), kind: 'note', text: `${notGiven.map((x) => x.dir).join(', ')}: this code folder of the project does not exist, so the session is not given it. ${CODE_FOLDER_FIX}` });
+    if (!before) { // (what is not trusted is left out only when the person chose to run without it; else the run waited above)
+      const no = untrustedOf(project, { stage }).filter((d) => readDirs.includes(d));
+      if (no.length) { readDirs = readDirs.filter((d) => !no.includes(d)); notGiven.push(...no.map((dir) => ({ dir, why: 'Claude Code does not trust it' }))); emit(slot, { at: now(), kind: 'note', text: `Run without ${no.join(', ')}: Claude Code does not trust it, so this session cannot read it.` }); }
+    }
+    slot.readDirs = readDirs;
+    // what this run's session was not given is on the ticket too, by name (not only in the run's notes)
+    if (!before && (notGiven.length || peek(pid).tickets[key]?.notGiven)) update(pid, (st) => { const t = st.tickets[key]; if (t) { if (notGiven.length) t.notGiven = notGiven; else delete t.notGiven; } });
+    const rulesFile = path.join(outDir, 'team-rules.md');
+    if (x?.rules) fs.writeFileSync(rulesFile, `${slot.mask(x.rules.text)}\n`);
+    const fresh = (teamPart) => `${SYSTEM}\n\n${runPrompt({ project, issue, outFile, stage, history, prs, given: readDirs, notGiven, team: teamPart })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
+    const prompt = before
+      ? `${known?.state === 'paused' ? `This session was paused while you were verifying ${key} (by the QA owner, or by Test Lab at the run's spending or time limit) and has now been continued` : `This session stopped while you were verifying ${key} and has now been continued`}. Go on from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation says.${x?.custom ? team.resumeNote(x, before, rulesFile, outDir) : ''}`
+      : fresh(x?.custom ? team.brief(x, { rulesFile, folder: outDir, size: fresh('').length }) : '');
+    let started; let from = 0;
     try {
-      const prompt = before && note
-        ? `The QA owner has a follow-up about ${key}, after your earlier work in this conversation:\n\n<follow-up>\n${clip(String(note), 6000)}\n</follow-up>\n\nDo what it asks, within the rules of the brief at the start of this conversation. A follow-up adds to the verify-change workflow and never replaces it: pass its instructions on to the orchestrator as additions to the steps they belong to (a build to use, extra checks, videos, limits), and say that every step of the workflow still runs. Anything for Jira or the pull request (a comment, a defect, a status move) still goes only into the verdict file, from which Test Lab sends what the owner approved or allowed it to send on its own; never post it yourself. If the follow-up needs the Achilles orchestrator, resume its run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line. If the follow-up changes nothing in the verdict, write the same verdict again, with a comment that says what you checked.`
-        : before
-        ? `${known?.state === 'paused' ? `The QA owner paused you while you were verifying ${key} and has now pressed play` : `Test Lab was closed while you were verifying ${key}`}, so this conversation stopped part-way. Continue from where you left off; do not start over. If you handed the ticket to the Achilles orchestrator, resume that run through delegate_qa with its run id (the qa-… id it gave you) instead of starting a new one, and wait for its hand-back. Then write the verdict file at ${outFile} (this is the new location for it; the earlier one is not used) and end with the VERDICT line, exactly as the brief at the start of this conversation describes.`
-        : `${runPrompt({ project, issue, outFile, stage, history, prs })}${again ? `\n\nRun again: an earlier run of ${key} already planned and wrote its scenarios. Re-run the same scenarios on the latest build of the change; do not plan new ones or rewrite them. Say in the comment which build this run tested and what changed since the earlier run.` : ''}`;
-      slot.handle = engine.start({ cwd: project.repo, prompt, resume: before?.sessionId ?? null, systemAppend: SYSTEM, model: project.agent.model, budgetUsd: project.agent.budgetUsd, ...authFor(), env, autonomy: project.agent.autonomy, extraDirs: [outDir], readDirs, protect, onEvent, onTurnEnd });
-    } catch (err) { live.delete(pid); log.end(); update(pid, (st) => { st.tickets[key].state = 'failed'; st.tickets[key].error = err.message; }); return { ok: false, error: err.message }; }
-    slot.handle.done.then((r) => { log.end(); if (live.get(pid) === slot) finishRun(pid, key, runId, outFile, slot.cost, r?.ok === false && !slot.stopped ? r.error : slot.stopped ? 'Stopped by you.' : null, slot.stopped === 'pause', slot.first,
-      slot.stopped === 'pause' ? 'you paused it' : slot.stopped ? 'you stopped it' : closed ? 'Test Lab was closed' : r?.ok === false ? `it broke off (${clip(String(r.error ?? 'no reason given').replace(/[\s.]+$/, ''), 200)})` : slot.broke ?? (slot.ended ? null : 'it broke off')); });
+      const prep = sessions.prepare({ dir: sdir, cwd: project.repo, roots: rootsFor(project, readDirs, before?.sessionId ?? null, ownDirs(slot)), protect, autonomy: project.agent.autonomy, team: x?.custom ? team.guard(x, { pid, autonomy: project.agent.autonomy }) : null });
+      if (!prep.ok) return fail(prep.error);
+      if (before) {
+        if (!(await unlisted(before.job))) return fail('The session is still closing. Try again in a moment.');
+        from = sessions.size({ cwd: project.repo, sessionId: before.sessionId });
+        started = await sessions.resume({ cwd: project.repo, sessionId: before.sessionId, prompt: slot.mask(prompt), auth: authFor(), dir: sdir, secrets: shellEnv(project) });
+      } else {
+        started = await sessions.start({ cwd: project.repo, dir: sdir, secrets: shellEnv(project), auth: authFor(),
+          args: S.testerArgs({ name: `${key} · ${stage.name}`, model: project.agent.model, autonomy: project.agent.autonomy, settingsFile: prep.settingsFile, pluginDir: slot.achillesDir ?? pluginDir(), plugins: slot.plugins, isolated: !x?.ownSettings, addDirs: readDirs, prompt: slot.mask(prompt) }) }); // (masked: Jira's own words, a ticket's title, are in it, and a program's arguments are readable by every program of this user)
+      }
+    } catch (err) { return fail(String(err.message ?? err)); }
+    { const m = /Added folder not trusted: (.+?)\. /.exec(started.error ?? ''); if (!started.ok && m) return waitForOk([readDirs.find((d) => S.sameFolder(d, m[1])) ?? m[1]]); }
+    if (!started.ok) return started.trust ? waitForOk([project.repo]) : fail(started.error);
+    // which session it is (its transcript is named by it): Claude Code lists it a moment after it names the job
+    // (when it takes longer than this, the first look that sees it listed picks it up)
+    let sid = before?.sessionId ?? null;
+    for (let i = 0; i < 12 && !sid; i += 1) { sid = (await sessions.list())?.find((x) => x.id === started.job)?.sessionId ?? null; if (!sid) await new Promise((r) => setTimeout(r, 250)); }
+    if (!sid) keepOn(slot, () => update(pid, (st) => { const r = st.tickets[key]?.runs?.find((x) => x.id === runId); if (r) r.job = started.job; })); // (the session works: it is watched, and can be stopped, whether or not this could be saved yet)
+    if (sid) knowSession(slot, sid, { from, resumed: !!before, job: started.job });
+    emit(slot, { at: now(), kind: 'status', sessionId: slot.sessionId, text: `${before ? 'Session resumed' : 'Session started'} · ${project.agent.model} · Claude Code session ${started.job}`, plugin: true });
+    if (started.left?.length) emit(slot, { at: now(), kind: 'error', text: `Not handed to the run (a value with a line break cannot be passed to it): ${started.left.join(', ')}` });
+    slot.job = started.job;
+    // stopped or paused by the person while Claude Code was still starting it
+    if (slot.stopped) { await sessions.stop(started.job); end(slot, STOPPED(slot.stopped)); return { ok: true, runId }; }
+    watch().catch(() => {});
     return { ok: true, runId };
+  }
+
+  // The one set of stops for whatever writes to Jira or GitHub: the post, by itself or approved, and Retry posting. Both
+  // send only through a client made here, which asks before every single write: Test Lab is closing, the project was
+  // removed, or the ticket is no longer what this sender began with (mine: a run of it started, say). A write under way
+  // may end; the next one does not start. pass: such a stop, and a mark that could not be saved, is no answer of Jira's.
+  const retrying = new Set(); // `${pid}:${key}` -> Retry posting sends for it
+  const WRITES = ['comment', 'transition', 'createIssue', 'link', 'attach'];
+  const stopOf = (pid, key, mine) => () => (closed ? CLOSED_FIRST : removed.has(pid) || !projects.get(pid) ? 'The project was removed from Test Lab before it was sent' : mine(load(pid).tickets[key]) ? null : 'The ticket was taken up again before it was sent');
+  const stopping = (client, stop) => client && { ...client, ...Object.fromEntries(WRITES.filter((k) => client[k]).map((k) => [k, async (...a) => { const why = stop(); if (why) throw Object.assign(new Error(why), { stopped: true }); return client[k](...a); }])) };
+  const pass = (err) => { if (err.stopped || err.unsaved) throw err; };
+  const mark = (fn) => { try { fn(); } catch (err) { throw Object.assign(new Error(`that could not be saved (${err.code ?? err.message}), so nothing more was sent`), { unsaved: true }); } };
+  // What went out and could not be put on record is tried again at every look, like the end of a run; nothing more is sent
+  // for the ticket until it is. true: it is on record.
+  function record(pid, key, write) {
+    const slot = { pid, key, done: true, sent: true }; keepOn(slot, write); if (!slot.owed) return true;
+    notify({ kind: 'post-failed', id: `${pid}:${key}:unsaved:${Date.now()}`, target: { screen: 'ticket', pid, key }, title: `${key}: what was posted is not saved yet`, body: SENT_UNSAVED }); onChange(pid); return false;
+  }
+  const beingSent = (pid, key) => retrying.has(`${pid}:${key}`) || [...adrift].some((x) => x.sent && x.pid === pid && x.key === key);
+  const SENDING = (key) => `${key} is being posted. Try again when that is done.`;
+  // Whether Jira still brings this ticket with the query of its stage, asked right before something of it goes out by
+  // itself: what was seen at the last look may be minutes old. null: it does. unsure: Jira could not say.
+  async function leftFilter(jira, project, key, stage) {
+    try {
+      const i = await jira.issue(key); const hit = (await jira.search(`(${stageJql(project, stage).replace(/\s+ORDER BY[\s\S]*$/i, '')}) AND key = "${key}"`, 5, { fresh: [i.id] })).find((x) => x.key === key);
+      if (hit && hit.status === i.status) return null;
+      return hit ? { unsure: true, status: i.status, why: `Jira gave two answers about the status of ${key} ("${hit.status}" and "${i.status}")` } : { status: i.status, why: `${key} had left the pickup filter${i.status ? ` (it was in "${i.status}")` : ''}` };
+    } catch (err) { return { unsure: true, why: `Jira could not say whether ${key} is still in the pickup filter (${err?.message ?? err})` }; }
+  }
+  // ownMove: the status Test Lab's own move put the ticket in. It counts until a new run begins or Jira shows the ticket
+  // anywhere else: whoever brings it to that status after that did it themselves. A draft or post (at) from before the last
+  // run has no part in it.
+  const ownStatus = (t, at) => (t?.ownMove && ofLastRun(t, at) ? t.ownMove : null);
+  const ofLastRun = (t, at) => !(Date.parse(at) < Date.parse(t.runs?.at(-1)?.startedAt));
+  const seenIn = (x, status) => { x.status = status; if (x.ownMove && x.ownMove !== status) delete x.ownMove; };
+  const movedBy = (x, writes) => { const m = writes.filter((w) => w.kind === 'move' && w.ok && !w.before).at(-1); if (m) { x.ownMove = m.to; x.status = m.to; x.movedOut = { to: m.to, ...(m.toId ? { toId: m.toId } : {}), ...(m.since ? { since: m.since } : {}), ...(m.inside ? { inside: true } : {}) }; } return m ?? null; };
+  // movedOut: the same move, kept for one question: was the ticket handed back since? A check of Jira may see nothing of it
+  // in between. It is gone (null) once the ticket is work again, so that one hand-back is one run, over a restart too. since:
+  // when the ticket had last changed right before the move, on Jira's clock. A post from before this was kept says it itself.
+  const movedOut = (t) => {
+    if (t.movedOut !== undefined) return t.movedOut; const p = t.posted; const m = p?.movedTo && ofLastRun(t, p.at) ? (p.writes ?? []).findLast((w) => w.kind === 'move' && w.ok && !w.before && w.to === p.movedTo) : null;
+    return m && !(p.early ?? []).some((w) => w.kind === 'move') ? { to: m.to } : null;
+  };
+  // The search brought a posted ticket (i) that Test Lab had moved out: { back } when the ticket's own history has that move,
+  // a later change of its status, and the status the search gave (app: an automation made it). { unsure } when it does not
+  // say so although the ticket is not where Test Lab put it. Never when the stage's filter brings the status it was
+  // moved to as well: it never left, and a run for each move would go on for ever. An error is no answer: asked again at the next check.
+  // Asked right after a move, where the stage has a query of its own (what it brings cannot be read from it): does it still
+  // bring this ticket, in the status it has now? No answer: the query is asked for that status when the ticket comes back.
+  async function stillInside(jira, project, stage, key, id, to) {
+    if (!stage.jql) return {}; try { const hit = (await jira.search(`(${stageJql(project, stage).replace(/\s+ORDER BY[\s\S]*$/i, '')}) AND key = "${key}"`, 5, { fresh: [id] })).find((x) => x.key === key); return hit?.status === to ? { inside: true } : {}; } catch { return {}; }
+  }
+  async function handedBack(jira, project, stage, t, i) {
+    const m = movedOut(t); const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase(); if (!m || m.inside || !jira.statusHistory || same(i.status, m.to) || (!stage.jql && (stage.statuses ?? []).some((s) => same(s, m.to)))) return {};
+    const h = await jira.statusHistory(t.key); if (!same(h.status, i.status)) return { stale: true }; 
+    const went = moveIn(h, t, m); const last = h.changes.at(-1);
+    const leads = !!last && (last.toId && h.statusId ? last.toId === h.statusId : same(last.to, h.status)); if (went >= 0 && last === h.changes[went] && leads) return {}; // (that status has another name now)
+    if (stage.jql && (await jira.search(`(${stageJql(project, stage).replace(/\s+ORDER BY[\s\S]*$/i, '')}) AND status = "${m.to.replace(/["\\]/g, '')}"`, 1)).length) return {};
+    return went < 0 || last === h.changes[went] || !leads ? { unsure: h.changes.length ? 'its history in Jira does not show the move Test Lab made and one after it' : 'Jira gave an empty history' } : { back: true, app: await bounced(jira, h, went) };
+  }
+  // where a ticket's history has the move Test Lab made (m), or -1
+  const moveIn = (h, t, m) => { const from = Date.parse(m.since ?? t.runs?.at(-1)?.startedAt); return h.changes.findIndex((c) => c.at >= from && (m.toId && c.toId ? c.toId === m.toId : String(c.to).toLowerCase() === String(m.to).toLowerCase())); };
+  // Whether an automation (Jira calls such an account an app) undid that move: the very next change, within BOUNCE_MS by
+  // Jira's times. Anything else an automation does is a hand-back like a person's (a fix was merged or deployed), and the
+  // limit on runs by themselves holds for it. The account of the token is a person's, of whatever kind it is.
+  async function bounced(jira, h, went) {
+    const last = h.changes.at(-1); if (went < 0 || went !== h.changes.length - 2 || !last.app || last.at - h.changes[went].at > BOUNCE_MS) return false;
+    try { return (await jira.myself()).accountId !== last.who; } catch { return true; }
+  }
+  // the same for a ticket that a check saw away before it came back; no answer is no
+  async function byApp(jira, t, i) { const m = turnOf(t)?.move ?? movedOut(t); if (!m) return false; try { const h = await jira.statusHistory(i.key); return h.status === i.status && await bounced(jira, h, moveIn(h, t, m)); } catch { return false; } }
+  // A ticket that is not among the ones read of a longer list (PICKUP_MAX): Jira is asked for that one.
+  // { stage } whose filter brings it, { not: true }, or { unsure: why }
+  async function inFilter(project, key) {
+    let unsure = null; const jira = jiraFor(project);
+    for (const stage of allStages(project).filter((x) => x.here)) { const l = await leftFilter(jira, project, key, stage); if (!l) return { stage }; if (l.unsure) unsure ??= l.why; }
+    return unsure ? { unsure } : { not: true };
+  }
+  // what that answer makes of a ticket's mark; it holds only for the stage the ticket is in
+  const markBy = (t, at) => { if (!at) return; if (at.stage?.id === (t.stage ?? 'main')) { t.outside = false; t.manual = false; } else if (at.unsure) delete t.outside; };
+  // The person approves what they read. That the ticket has meanwhile left the filter, or changed its status, is said once;
+  // the next press sends. own: the statuses Test Lab's own move may have brought it to.
+  async function movedSince(pid, key, stage, own = []) {
+    const project = projects.get(pid); const t = load(pid).tickets[key]; if (!project || !t) return null; const jira = jiraFor(project);
+    let i; try { i = await jira.issue(key); } catch { return null; } // (the post reads it again, and says what is wrong)
+    if (own.includes(i.status) || untouchable(project.practices, key, i)) return null; // (never touched: the post refuses it itself)
+    const other = !!t.status && i.status !== t.status; const left = t.outside === false ? await leftFilter(jira, project, key, stage) : null; const gone = !!left && !left.unsure;
+    if (!other && !gone) return null;
+    update(pid, (st) => { const x = st.tickets[key]; if (!x) return; seenIn(x, i.status); if (gone) x.outside = true; });
+    return `${other ? `${key} is in "${i.status}" now; it was in "${t.status}" when Test Lab last looked.` : `${key} is no longer in the pickup filter.`}${other && gone ? ' It is no longer in the pickup filter.' : ''}`;
   }
 
   // One defect to Jira: the issue, its link to the ticket and its own evidence. The writes are recorded; false when Jira
   // refused the issue. doing(w): what is about to be sent, kept on disk before it is.
   async function fileOne(jira, project, key, x, writes, doing = () => {}, auto = false) {
-    const late = () => auto && closed; const unsent = { ok: false, retry: true, error: CLOSED_FIRST }; // Test Lab is closing: what has not started yet is left for Retry posting
+    const late = () => closed; const unsent = { ok: false, retry: true, error: CLOSED_FIRST }; // Test Lab is closing: what has not started yet is left for Retry posting
     // what it was (who proposed it, the run's defect it is, its severity) stays with the filed write
     const by = { ...(x.by ? { by: x.by } : {}), ...(x.defect ? { defect: x.defect } : {}), ...(x.severity ? { severity: x.severity } : {}) };
     try {
       doing({ kind: 'defect', title: x.summary });
       const made = await jira.createIssue({ project: project.jira.projectKey, type: x.type, summary: x.summary, markdown: x.body, parent: x.parent, labels: x.labels ?? [] });
-      writes.push({ kind: 'defect', ok: true, key: made.key, url: made.url, title: x.summary, ...by, ...(auto ? { auto: ALONE.defects } : {}) });
+      const filed = { kind: 'defect', ok: true, key: made.key, url: made.url, title: x.summary, ...by, ...(auto ? { auto: ALONE.defects } : {}), ...(x.link ? { unlinked: true } : {}) }; writes.push(filed); // (unlinked: until its link was made or refused, for a post that breaks off in between)
       const l = { kind: 'link', key: made.key, title: x.summary, type: x.link }; const tried = now(); doing(x.link && made.key && !late() ? l : null);
       if (x.link && made.key && late()) writes.push({ ...l, ...unsent });
-      else if (x.link && made.key) await jira.link(x.link, made.key, key).catch((err) => writes.push({ ...l, ok: false, retry: true, ...(err.unsure ? { unsure: true, tried } : {}), error: saidError(err) }));
+      else if (x.link && made.key) await jira.link(x.link, made.key, key).then(() => { delete filed.unlinked; }).catch((err) => err.stopped ? writes.push({ ...l, ...unsent, error: err.message }) : writes.push({ ...l, ok: false, retry: true, ...(err.unsure ? { unsure: true, tried } : {}), error: saidError(err) }));
       // a proposed bug carries its own evidence: it goes on the new issue, not on the ticket
       for (const a of made.key ? x.attachments ?? [] : []) {
         const w = { kind: 'attachment', key: made.key, name: a.name, path: a.path, ...(auto ? { auto: ALONE.bugEvidence } : {}) }; if (late()) { writes.push({ ...w, ...unsent }); continue; } const tried = now(); doing({ ...w });
-        try { await attachChecked(jira, project, made.key, a.path); writes.push({ ...w, ok: true }); } catch (err) { writes.push({ ...w, ok: false, retry: true, ...(err.unsure ? { unsure: true, tried } : {}), error: saidError(err) }); }
+        try { await attachChecked(jira, project, made.key, a.path); writes.push({ ...w, ok: true }); } catch (err) { if (err.stopped) { writes.push({ ...w, ...unsent, error: err.message }); continue; } writes.push({ ...w, ok: false, retry: true, ...(err.unsure ? { unsure: true, tried } : {}), error: saidError(err) }); }
       }
-      doing(null);
+      delete filed.unlinked; doing(null);
       return true;
-    } catch (err) { writes.push({ kind: 'defect', ok: false, title: x.summary, ...(err.unsure ? { unsure: true } : {}), error: saidError(err), ...by }); doing(null); return false; }
+    } catch (err) { pass(err); writes.push({ kind: 'defect', ok: false, title: x.summary, ...(err.unsure ? { unsure: true } : {}), error: saidError(err), ...by }); doing(null); return false; }
   }
   // the comment as approved, with the keys of the bugs filed with it (said in the draft before it is approved); bugs filed
   // ahead of the comment are in its last line already, and later ones join them there
@@ -585,7 +1463,25 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const all = [...(t.filedBugs ?? []), ...sent(t.posted?.writes), ...(t.history ?? []).flatMap((h) => h.bugs ?? []), ...sent((t.draft?.filed ?? []).flatMap((f) => f.writes ?? []))].filter((b) => b.key);
     return all.find((b) => defectNo(b.defect) === n) ?? all.filter((b) => !defectNo(b.defect)).find((b) => tellsOf(record(), b.title)) ?? null;
   };
-  const remember = (x, writes) => { for (const w of writes) if (w.kind === 'defect' && w.ok && !(x.filedBugs ?? []).some((b) => b.key === w.key)) (x.filedBugs ??= []).push({ title: w.title, key: w.key, ...(w.defect ? { defect: w.defect } : {}) }); };
+  const remember = (x, writes) => { for (const w of writes) if (w.kind === 'defect' && w.ok && !(x.filedBugs ?? []).some((b) => b.key === w.key)) (x.filedBugs ??= []).push({ title: w.title, key: w.key, ...(w.defect ? { defect: w.defect } : {}) }); sentNow(x, writes); };
+  // What went to the ticket itself, and when; it outlives the draft and later posts. The comment is kept as the draft had
+  // it (without the bugs' keys that joined it on the way).
+  const SENT_MAX = 80; const sentId = (w) => [w.kind, w.path, w.to, w.kind === 'comment' || w.kind === 'pr-comment' ? w.url : ''].join('|');
+  const sentNow = (x, writes) => { const d = x.draft ?? {}; const text = (k) => (k === 'comment' ? d.kept?.text ?? d.text : k === 'pr-comment' ? (d.kept?.pr ?? d.pr)?.text : null);
+    for (const w of writes) if (w.ok && !w.key && w.kind !== 'defect') { const { kind, name, path: file, to, url } = w; const was = (x.sent ?? []).find((y) => sentId(y) === sentId({ ...w, path: file })); const next = { kind, at: now(), name, path: file, to, url, text: was?.text ?? text(kind) ?? undefined }; x.sent = [...(x.sent ?? []).filter((y) => y !== was), next].slice(-SENT_MAX); } };
+  // The parts of a waiting draft that the ticket has already: its bugs by their title, the rest when the same was sent
+  // after this draft was written (so a new run's draft is new, and one that was posted and brought back is not). A person
+  // sends them again only by ticking them. [{ id, w: the write that did it }]
+  function hasAlready(t, d) {
+    if (!d || d.by === 'assistant' && !d.defects?.length) return [];
+    const sent = (t.sent ?? (t.posted?.writes ?? []).filter((w) => w.ok && !w.key && w.kind !== 'defect').map((w) => ({ ...w, at: t.posted.at }))).filter((w) => Date.parse(w.at) > Date.parse(d.at));
+    const last = (kind, same) => sent.filter((w) => w.kind === kind && same(w)).at(-1); const out = []; const add = (id, w) => { if (w) out.push({ id, w: { ...w, ok: true, before: true } }); };
+    for (const x of d.defects ?? []) { const b = filedBefore(t, x.summary); if (b?.key) add(`bug:${x.summary}`, { kind: 'defect', key: b.key, title: x.summary, ...(b.url ? { url: b.url } : {}) }); }
+    if (d.text != null) add('comment', last('comment', (w) => w.text == null || w.text.trim() === d.text.trim()));
+    for (const a of d.attachments ?? []) add(`file:${a.path}`, last('attachment', (w) => w.path === a.path));
+    if (d.move) add('move', last('move', (w) => w.to === d.move)); if (d.pr) add('pr', last('pr-comment', (w) => w.text == null || w.text === d.pr.text));
+    return out;
+  }
   const earlyWrites = (d) => [...(d?.filed ?? []).flatMap((f) => f.writes ?? []), ...(d?.done ?? []), ...(d?.lost ?? [])]; // lost: a pull-request comment that may have arrived
 
   // The parts that went out leave the draft (it holds only what still waits) and are listed on it as done: bugs in
@@ -607,7 +1503,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       }
     }
     for (const w of writes.filter((y) => !y.ok && y.unsure)) maybeSent(d, w);
-    if (d.text != null) d.text = withBugKeys(d.text, writes);
+    if (d.text != null) { const before = d.text; d.text = withBugKeys(before, writes); if (d.gate && d.text !== before) carryYes(d.gate, { key: x.key, type: x.type ?? '' }, before, d.text); }
     d.sha = draftSha(d);
   }
   // A write that may have arrived although no answer came. A bug or a pull-request comment is set aside: only the person
@@ -630,9 +1526,10 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       const writes = s.writes ?? []; const was = s.doing;
       if (was?.kind === 'attachment' && was.key) writes.push({ ...was, ok: false, retry: true, unsure: true, tried: was.at, error: `${why} ${MAYBE}` });
       if (was?.kind === 'link') writes.push({ ...was, ok: false, retry: true, unsure: true, tried: was.at, error: `${why} ${MAYBE}` });
-      // a filed bug's evidence that was not reached can still go, with Retry posting
+      // a filed bug's link and evidence that were not reached can still go, with Retry posting
+      for (const w of writes.filter((y) => y.kind === 'defect' && y.ok)) { const l = (d.defects ?? []).find((y) => y.summary === w.title)?.link; if (l && w.unlinked && !writes.some((y) => y.kind === 'link' && y.key === w.key) && was?.kind !== 'link') writes.push({ kind: 'link', ok: false, retry: true, key: w.key, title: w.title, type: l, error: why }); delete w.unlinked; }
       for (const w of writes.filter((y) => y.kind === 'defect' && y.ok)) for (const a of (d.defects ?? []).find((y) => y.summary === w.title)?.attachments ?? []) if (!writes.some((y) => y.kind === 'attachment' && y.key === w.key && y.path === a.path)) writes.push({ kind: 'attachment', ok: false, retry: true, key: w.key, name: a.name, path: a.path, error: why });
-      fold(x, writes);
+      fold(x, writes); movedBy(x, writes);
       if (was && !was.key && was.kind !== 'link') maybeSent(d, was);
     } else { // an earlier Test Lab kept no record of how far it got: any of it may have arrived
       for (const y of [...(d.defects ?? [])]) maybeSent(d, { kind: 'defect', title: y.summary });
@@ -650,7 +1547,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   const flat = (v) => String(v ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '').slice(0, 2000); // letters and digits only: Jira may lay a comment out its own way
   async function arrived(jira, on, w) {
     const since = Date.parse(w.tried) - 10 * 60e3; const late = (x) => Number.isNaN(since) || !x.created || Date.parse(x.created) >= since;
-    if (w.kind === 'comment') { const want = flat(adfText(markdownToAdf(w.text))); return (await jira.comments(on, 50)).some((c) => late(c) && flat(c.text) === want); }
+    if (w.kind === 'comment') { const want = [flat(adfText(markdownToAdf(w.text))), flat(w.text)]; return (await jira.comments(on, 50)).some((c) => late(c) && want.includes(flat(c.text))); } // (or as Markdown, which an earlier Test Lab sent as it was)
     if (w.kind === 'attachment') { // by name and size; another file of this draft that is the same in both (w.others: the paths tried there) may be the one that is there
       const name = nameOf(w.path); const size = sizeOf(w.path); const like = (await jira.attachments(on)).filter((a) => a.name === name && late(a) && (a.size == null || size == null || a.size === size)); if (!like.length) return false;
       const same = new Set((w.others ?? []).filter((p) => p !== w.path && nameOf(p) === name && (size == null || like.some((a) => a.size == null) || [null, size].includes(sizeOf(p))))).size;
@@ -671,6 +1568,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   // The draft is done with (sent, said no to, or every part of it filed alone): the bugs already filed from it stay in
   // the ticket's record, and an assistant's draft gives the ticket back its earlier state.
   function closeDraft(x, { state, writes = [], sha: approved = null, url = null, moved = null, auto = false, status = null, note = null }) {
+    delete x.rerunAsked; // a rerun asked for over this draft: the owner has now decided about the draft itself
     const early = earlyWrites(x.draft); const all = [...early, ...writes]; remember(x, all);
     const link = url ?? early.find((w) => w.kind === 'comment')?.url ?? null; const to = moved ?? early.find((w) => w.kind === 'move')?.to ?? null;
     if (x.draft?.by === 'assistant' && x.draft.prior) {
@@ -681,11 +1579,16 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     }
     // the record shows the whole draft again: what went ahead of the rest is put back where it was
     if (x.draft?.kept) { const k = x.draft.kept; Object.assign(x.draft, { text: x.draft.text ?? k.text ?? null, attachments: [...(k.attachments ?? []), ...(x.draft.attachments ?? [])], move: x.draft.move ?? k.move ?? null, pr: x.draft.pr ?? k.pr ?? null }); delete x.draft.kept; }
+    if (early.some((w) => w.before)) { // what was left out because the ticket has it: as after a post in one go
+      const back = (x.draft.filed ?? []).filter((f) => f.writes?.some((w) => w.before)); x.draft.defects = [...back.map(({ key: _k, url: _u, writes: _w, ...y }) => y), ...(x.draft.defects ?? [])];
+      x.draft.filed = (x.draft.filed ?? []).filter((f) => !back.includes(f)); x.draft.done = (x.draft.done ?? []).filter((w) => !w.before);
+    }
     x.state = state; x.error = note;
-    if (to) x.status = to; // what Jira now says, from the post result (the ticket may have left the pickup query)
+    const there = moved ?? (to && x.ownMove === to ? to : null); // (a move of this draft that somebody has undone since says nothing about where it is)
+    if (there) x.status = there; else if (status) x.status = status; // what Jira now says, from the post result (the ticket may have left the pickup query)
     // what an earlier run's draft had sent before this run replaced it belongs to the same record
     const whole = [...(x.posted?.early ?? []), ...all];
-    if (state === 'posted' || early.length) x.posted = { url: link, at: now(), sha: approved, movedTo: to, auto: auto || (whole.some((w) => w.ok) && whole.every((w) => !w.ok || w.auto)), status: to || status || x.status, writes: whole };
+    if (state === 'posted' || early.length) x.posted = { url: link, at: now(), sha: approved, movedTo: to, auto: auto || (whole.some((w) => w.ok) && whole.every((w) => !w.ok || w.auto)), status: there || status || x.status, writes: whole };
   }
   // a new run replaces the draft: what had gone out from it stays in the ticket's record
   function keepEarly(x) {
@@ -702,18 +1605,21 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const last = t.runs?.at(-1);
     if (!DIDNT_STATES.includes(t.state)) return { resumable: false };
     // read once per run (a run that did not finish writes no more events)
-    if (last && lastSteps.has(last.id)) return { resumable: !!last.sessionId, lastStep: lastSteps.get(last.id) };
+    if (last && lastSteps.has(last.id)) return { resumable: !!(last.sessionId && last.job), lastStep: lastSteps.get(last.id) };
     let lastStep = null;
     try { const ev = fs.readFileSync(eventsFile(pid, last.id), 'utf8').split('\n').filter(Boolean).slice(-1500).map((l) => JSON.parse(l)); lastStep = plainSteps(ev, { state: 'running' }).at(-1)?.label ?? null; } catch { lastStep = null; }
     // no events on disk (Test Lab closed before they were written): the run had at least started
     if (!lastStep && last) lastStep = 'Started the run';
     if (last && lastStep) lastSteps.set(last.id, lastStep);
-    return { resumable: !!last?.sessionId, lastStep };
+    return { resumable: !!(last?.sessionId && last?.job), lastStep };
   }
+
+  // why the team's never-touch rules keep Test Lab from this ticket as it is now, or null
+  const untouchable = (pr, key, issue) => (pr.moves.never.includes(issue.status) ? `${key} is now in "${issue.status}", which the team said Test Lab never touches.` : pr.moves.skipLabel && (issue.labels ?? []).includes(pr.moves.skipLabel) ? `${key} has the label "${pr.moves.skipLabel}".` : null);
 
   // Retry posting: only the writes Jira refused, each once, from the posted draft; the comment and the filed bugs that
   // went through are never sent again. One retry at a time per ticket.
-  const retrying = new Set();
+  const MOVE_WAITS = 'it waits for the comment, which is not known to be in Jira';
   async function retryPost(pid, key) {
     const project = projects.get(pid); const t = load(pid).tickets[key];
     if (!project || !t?.posted) return { ok: false, error: 'Nothing was posted for this ticket' };
@@ -722,51 +1628,81 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const failed = (t.posted.writes ?? []).map((w, i) => [w, i]).filter(([w]) => !w.ok && w.retry && !(w.kind === 'pr-comment' && w.unsure));
     if (!failed.length && (t.posted.writes ?? []).some((w) => !w.ok && w.kind === 'pr-comment' && w.unsure)) return { ok: false, error: `Nothing to retry. The pull-request comment: ${PR_MAYBE}` };
     if (!failed.length) return { ok: false, error: 'Nothing to retry: every write went through' };
+    if (live.get(pid)?.key === key || starting.get(pid) === key) return { ok: false, error: `Not sent: a run of ${key} is starting.` };
     const slot = `${pid}:${key}`; if (retrying.has(slot)) return { ok: false, error: 'A retry is already sending' };
     retrying.add(slot);
     try {
-      const jira = jiraFor(project); const pr = project.practices; const d = t.draft ?? {}; const stage = stageOf(project, d.stage ?? t.stage ?? 'main');
+      const began = t.posted.at; const stop = stopOf(pid, key, (x) => ['posted', 'rejected'].includes(x?.state) && x.posted?.at === began && live.get(pid)?.key !== key && starting.get(pid) !== key);
+      const jira = stopping(jiraFor(project), stop); const pr = project.practices; const d = t.draft ?? {}; const stage = stageOf(project, d.stage ?? t.stage ?? 'main');
       let now_; try { now_ = await jira.issue(key); } catch (err) { return { ok: false, error: `Could not re-read ${key}: ${err.message}` }; }
-      if (pr.moves.never.includes(now_.status)) return { ok: false, error: `Not sent: ${key} is now in "${now_.status}", which the team said Test Lab never touches.` };
-      if (pr.moves.skipLabel && (now_.labels ?? []).includes(pr.moves.skipLabel)) return { ok: false, error: `Not sent: ${key} has the label "${pr.moves.skipLabel}".` };
-      let sent = 0; const known = failed.some(([w]) => w.kind === 'attachment') ? knownIn(project) : [];
+      { const no = untouchable(pr, key, now_); if (no) return { ok: false, error: `Not sent: ${no}` }; }
+      { const said = await movedSince(pid, key, stage, [ownStatus(t, t.posted.at), ...failed.map(([w]) => (w.kind === 'move' && w.unsure && ofLastRun(t, t.posted.at) ? w.to : null))].filter(Boolean)); if (said) return { ok: false, error: `Not sent yet: ${said} Retry again if it may go.` }; }
+      // the team's check and proof hold for a retry too: what has its yes from the post is not asked about again
+      if (isGated(project)) {
+        const type = t.type ?? ''; const only = failed.filter(([w]) => w.kind !== 'link').map(([w], i) => (w.kind === 'comment' ? { id: 'comment', kind: 'jira-comment', name: 'the comment', text: d.text != null && String(w.text).startsWith(d.text) ? d.text : w.text, file: 'comment.md' } : w.kind === 'attachment' ? { id: `file:${i}`, kind: 'attachment', name: `the file ${w.name}`, path: w.path } : w.kind === 'pr-comment' ? { id: 'pr', kind: 'pr-body', name: 'the pull request comment', text: d.pr?.text ?? '', file: 'pull-request.md' } : { id: 'move', kind: 'transition', name: `the move to "${w.to}"`, from: now_.status, to: w.to })).map((x) => ({ key, type, ...x }));
+        const g = await askGate(project, t, d, { from: now_.status, only }); if (closed) return { ok: false, error: `Not sent: ${CLOSING}` };
+        if (!g.ok) return { ok: false, error: `Not sent: ${g.error}` };
+        const fresh = holdsOf(g.gate).filter((h) => ![...holdsOf(d.gate), ...(t.posted.held ?? [])].includes(h));
+        if (fresh.length) { update(pid, (st) => { const p = st.tickets[key].posted; p.held = [...(p.held ?? []), ...fresh]; }); return { ok: false, error: `Not sent yet: the team's check asks you to look first: ${fresh.join('; ')}. Retry again if it may go.` }; }
+        // the check took its time: the ticket may have been closed, or started again, meanwhile
+        try { now_ = await jira.issue(key); } catch (err) { return { ok: false, error: `Could not re-read ${key}: ${err.message}` }; }
+        const no = untouchable(pr, key, now_); if (no) return { ok: false, error: `Not sent: ${no}` };
+        if (!['posted', 'rejected'].includes(peek(pid).tickets[key]?.state)) return { ok: false, error: 'Not sent: the ticket was taken up again meanwhile' };
+        if (closed) return { ok: false, error: `Not sent: ${CLOSING}` };
+      }
+      let sent = 0; const outs = []; const done = []; const known = failed.some(([w]) => ['comment', 'attachment', 'pr-comment'].includes(w.kind)) ? knownIn(project) : [];
       // each write is marked on disk before it goes ("unsure") and settled after, so a retry cut off half-way is looked up
       // in Jira the next time instead of sent again
-      const put = (i, w) => update(pid, (st) => { const x = st.tickets[key]; if (x?.posted?.writes?.[i]?.kind === w.kind) { x.posted.writes[i] = w; x.error = failNote(x.posted.writes); } });
+      const put = (i, w) => update(pid, (st) => { const x = st.tickets[key]; if (x?.posted?.writes?.[i]?.kind === w.kind) { x.posted.writes[i] = w; if (w.ok) remember(x, [w]); x.error = failNote(x.posted.writes); } });
+      let shut = null; // why the rest is not sent now: it waits for another retry
       for (const [w, i] of failed) {
-        const gh = w.kind === 'pr-comment' ? githubFor() : null;
+        if (shut) break;
+        const gh = w.kind === 'pr-comment' ? stopping(githubFor(), stop) : null;
         if (w.kind === 'comment' ? !w.text : w.kind === 'attachment' ? !w.path : w.kind === 'move' ? ![stage.onPass, stage.onFail].includes(w.to) || pr.moves.never.includes(w.to) : w.kind === 'pr-comment' ? !gh || !d.pr?.text : w.kind === 'link' ? !w.type || !w.key : true) continue;
         const on = w.key ?? key; const { error: was, unsure, tried, auto, was: before, ...clean } = w; let out;
         const good = (more = {}) => { sent += 1; return { ...clean, ok: true, ...more, retried: now() }; };
-        if (w.kind === 'attachment' && w.path) { const why = fileSecret({ name: w.name ?? nameOf(w.path), path: w.path }, known) ?? unreadEnv(known); if (why && ![...(d.secrets ?? []), w.said].includes(why)) { put(i, { ...w, said: why, error: `Not sent yet: ${why} Retry again if it may go.` }); continue; } } // as at the approval
+        if (['comment', 'attachment', 'pr-comment'].includes(w.kind)) { const why = (w.kind === 'attachment' ? fileSecret({ name: w.name ?? nameOf(w.path), path: w.path }, known) : w.kind === 'comment' ? looksSecret('The comment', secretsIn(w.text, known)) : looksSecret('The pull-request comment', secretsIn(d.pr.text, known, { as: 'github' }))) ?? unreadEnv(known); if (why && ![...(d.secrets ?? []), w.said].includes(why)) { put(i, { ...w, said: why, error: `Not sent yet: ${why} Retry again if it may go.` }); continue; } } // as at the approval
         try {
-          if (unsure && await lookedFor(jira, on, w.kind === 'link' ? { ...w, to: key } : w.was ? { ...w, text: w.was } : w.kind === 'attachment' ? { ...w, others: triedFiles((load(pid).tickets[key]?.posted?.writes ?? []).filter((_, k) => k !== i), on, key) } : w)) out = good(w.kind === 'comment' ? { url: `${jira.base ?? ''}/browse/${key}` } : {});
+          if (unsure && await lookedFor(jira, on, w.kind === 'link' ? { ...w, to: key } : w.was ? { ...w, text: w.was } : w.kind === 'attachment' ? { ...w, others: triedFiles((peek(pid).tickets[key]?.posted?.writes ?? []).filter((_, k) => k !== i), on, key) } : w)) out = good(w.kind === 'comment' ? { url: `${jira.base ?? ''}/browse/${key}` } : {});
           else {
-            const go = () => put(i, { ...clean, error: was, unsure: true, tried: now() });
+            const go = () => mark(() => put(i, { ...clean, error: was, unsure: true, tried: now() }));
             if (w.kind === 'comment') { go(); const c = await jira.comment(key, w.text); out = good({ url: c.url }); }
             else if (w.kind === 'attachment') { go(); await attachChecked(jira, project, on, w.path); out = good(); }
             else if (w.kind === 'link') { go(); await jira.link(w.type, w.key, key); out = good(); }
-            else if (w.kind === 'move') { const tr = (await jira.transitions(key)).find((x) => x.to === w.to); if (tr) { go(); await jira.transition(key, tr.id); out = good(); } else out = { ...clean, error: `Jira offers no move to "${w.to}" from where the ticket is` }; }
-            else { put(i, { ...clean, retry: false, unsure: true, tried: now(), error: `Test Lab was closed before GitHub had answered. ${PR_MAYBE}` }); const c = await gh.comment(d.pr.url, d.pr.text); out = good({ url: c.url }); }
+            else if (w.kind === 'move' && (peek(pid).tickets[key]?.posted?.writes ?? []).some((x) => x.kind === 'comment' && !x.ok)) out = { ...clean, error: MOVE_WAITS };
+            else if (w.kind === 'move') { const tr = (await jira.transitions(key)).find((x) => x.to === w.to); const no = tr ? await noProof(project, t, d, stage, now_.status, w.to) : null; if (no) { out = { ...clean, error: no.error }; if (closed) shut = CLOSED_FIRST; } else if (tr) { go(); await jira.transition(key, tr.id); out = good({ since: now_.updated, toId: tr.toId, ...(await stillInside(jira, project, stage, key, now_.id, w.to)) }); } else out = { ...clean, error: `Jira offers no move to "${w.to}" from where the ticket is` }; }
+            else { mark(() => put(i, { ...clean, retry: false, unsure: true, tried: now(), error: `Test Lab was closed before GitHub had answered. ${PR_MAYBE}` })); const c = await gh.comment(d.pr.url, d.pr.text); out = good({ url: c.url }); }
           }
-        } catch (err) { out = { ...clean, error: saidError(err, w.kind === 'pr-comment' ? PR_MAYBE : MAYBE), ...(err.unsure ? (w.kind === 'pr-comment' ? { retry: false, unsure: true } : { unsure: true, tried: err.tried ?? now(), ...(err.tried && before ? { was: before } : {}) }) : {}) }; }
-        put(i, out);
+        } catch (err) { if (err.stopped || err.unsaved) { shut = err.message; out = w; } else out = { ...clean, error: saidError(err, w.kind === 'pr-comment' ? PR_MAYBE : MAYBE), ...(err.unsure ? (w.kind === 'pr-comment' ? { retry: false, unsure: true } : { unsure: true, tried: err.tried ?? now(), ...(err.tried && before ? { was: before } : {}) }) : {}) }; }
+        if (removed.has(pid) || !projects.get(pid)) break;
+        done.push([i, out]); if (!shut) outs.push(out); if (!record(pid, key, () => { for (const [n, o] of done) put(n, o); })) { shut ??= SENT_UNSAVED; break; }
       }
-      update(pid, (st) => { const x = st.tickets[key]; if (!x?.posted) return; const m = x.posted.writes.find((w) => w.kind === 'move' && w.ok); if (sent && m) { x.posted.movedTo = m.to; x.status = m.to; } x.error = failNote(x.posted.writes); });
-      const left = load(pid).tickets[key].posted.writes.filter((w) => !w.ok).length;
-      return { ok: true, sent, left };
+      if (removed.has(pid) || !projects.get(pid)) return { ok: false, sent, error: `Not sent: ${stop()}.` };
+      const all = () => update(pid, (st) => { const x = st.tickets[key]; if (!x?.posted) return; const m = movedBy(x, outs); if (m) x.posted.movedTo = x.posted.status = m.to; x.error = failNote(x.posted.writes); });
+      if (shut !== SENT_UNSAVED) record(pid, key, all);
+      if (sent) noteposted(pid, key, outs, { retry: true });
+      const left = (peek(pid).tickets[key]?.posted?.writes ?? []).filter((w) => !w.ok).length;
+      return shut ? { ok: false, sent, left, error: `${sent ? `${sent} sent, the rest not` : 'Not sent'}: ${shut.replace(/\.$/, '')}.` } : { ok: true, sent, left };
     } finally { retrying.delete(slot); }
   }
 
+  // (a comment sent by Retry posting is the draft's own)
+  const noteposted = (pid, key, writes, more) => journal(pid, { what: 'posted', key, comment: writes.some((w) => w.kind === 'comment' && w.ok), files: writes.filter((w) => w.kind === 'attachment' && w.ok).length, bugs: writes.filter((w) => w.kind === 'defect' && w.ok).map((w) => ({ key: w.key, title: w.title })), moved: writes.find((w) => w.kind === 'move' && w.ok)?.to ?? null, failed: failNote(writes), ...more });
   // a post that reached Jira or GitHub and failed, all or in part: the draft waits again
   let postFails = 0;
   const postFailed = (pid, key, error) => notify({ kind: 'post-failed', id: `${pid}:${key}:${Date.now()}:${(postFails += 1)}`, target: { screen: 'ticket', pid, key }, title: `${key}: posting failed`, body: String(error ?? '') });
   // The parts of a draft Test Lab may send on its own right now, in the order they go: its bugs, the comment (with the
   // ticket's evidence), the move, the pull-request comment. Everything after a bug that waits, waits; the move also waits
-  // for the comment. only: one proposed bug, alone.
+  // for the comment. only: one proposed bug, alone. outside: the pickup filter does not bring this ticket (it was queued by
+  // hand, asked for by the coordinator, or moved out of the filter meanwhile): then nothing of it goes by itself, by
+  // whatever route its verdict or its bug came (a run, a run again, a reopened session, a proposal).
   const bugMayGo = (p, d, x, only) => !x.hold && (only ? x.summary === only : x.by !== 'assistant') && mayAlone(p, 'defects', x.at ?? d.at);
-  function aloneNow(pid, d, { only = null, sent = [] } = {}) {
-    const p = projects.get(pid); const did = (k) => sent.some((w) => w.kind === k && w.ok);
+  // a draft Test Lab was closed on before the team's check had answered: what might have gone, had it said yes (only to say why it waits)
+  const unanswered = (d) => (d.gate?.blocked || d.gate?.hold ? d : { ...d, gate: {} });
+  function aloneNow(pid, d, { only = null, sent = [], outside = false } = {}) {
+    if (outside || inDoubt(pid)) return [];
+    const p = projects.get(pid); if (p.customOpen || (isGated(p) && (!d.gate || d.gate.checking || d.gate.blocked || d.gate.hold))) return []; // the team's check has not said yes to it
+    const did = (k) => sent.some((w) => w.kind === k && w.ok);
     const mine = (x) => bugMayGo(p, d, x, only);
     const open = (d.defects ?? []).filter((x) => !sent.some((w) => w.kind === 'defect' && w.title === x.summary && w.ok));
     const refused = open.some((x) => sent.some((w) => w.kind === 'defect' && w.title === x.summary));
@@ -776,7 +1712,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const comment = d.text != null && !did('comment'); const tried = sent.some((w) => w.kind === 'comment');
     if (comment && !tried && may('comment') && !d.doubts?.comment?.length) out.push('comment');
     if ((d.attachments ?? []).length && (d.text != null ? did('comment') && may('comment') : may('defects'))) out.push('evidence');
-    if (d.move && !did('move') && may('move') && (!comment || out.includes('comment'))) out.push('move');
+    if (d.move && !did('move') && may('move') && !d.doubts?.move?.length && (!comment || out.includes('comment'))) out.push('move');
     if (d.pr && !did('pr-comment') && may('pr') && !d.doubts?.pr?.length) out.push('pr');
     return out;
   }
@@ -806,8 +1742,8 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
 
   function tellWaiting(pid, key) {
     const t = load(pid).tickets[key]; const d = t?.draft; if (t?.state !== 'awaiting-approval' || !d) return;
-    const some = d.done?.length || d.filed?.length;
-    notify({ kind: 'approval', id: `${pid}:${key}:${d.sha}`, target: { screen: 'ticket', pid, key }, title: `${key}: ${d.verdict ? `${d.verdict}, ` : ''}${d.warnings.length ? 'the draft needs a look' : some ? 'the rest waits for your approval' : 'ready for your approval'}`, body: d.warnings[0] ?? (holdSaid(projects.get(pid), t).join(' ') || d.summary) });
+    const some = d.done?.length || d.filed?.length; const said = gateSaid(d);
+    notify({ kind: 'approval', id: `${pid}:${key}:${d.sha}`, target: { screen: 'ticket', pid, key }, title: `${key}: ${d.verdict ? `${d.verdict}, ` : ''}${d.gate?.blocked ? 'stopped by the check before posting' : d.warnings.length || said ? 'the draft needs a look' : some ? 'the rest waits for your approval' : 'ready for your approval'}`, body: said ?? d.warnings[0] ?? (holdSaid(projects.get(pid), t).join(' ') || d.summary) });
   }
   // what Test Lab did on its own, told once
   function tellAlone(pid, key, writes) {
@@ -817,55 +1753,94 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   }
   async function sendAlone(pid, key, { only = null } = {}) {
     let r;
-    try { r = await post(pid, key, load(pid).tickets[key]?.draft?.sha, { auto: true, only }); } catch (err) { r = { ok: false, error: String(err?.message ?? err) }; update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval') x.error = `Not sent on its own: ${r.error}`; }); }
+    try { r = await post(pid, key, peek(pid).tickets[key]?.draft?.sha, { auto: true, only }); } catch (err) { r = { ok: false, error: String(err?.message ?? err) }; update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval') x.error = `Not sent on its own: ${r.error}`; }); }
     tellAlone(pid, key, r.writes ?? []);
     if (!r.told && !closed) tellWaiting(pid, key); // closing: the next start tells
     return r;
   }
 
+  // The person approves what the draft says of itself; what its texts and files have by now that it did not say (a file
+  // changed since, a draft of an earlier Test Lab) is shown first, and the next press sends it. The error, or null.
+  function unseen(pid, key, project, d) {
+    const checked = structuredClone(d); markSecrets(project, checked); const seen = saidOf(d); const fresh = saidOf(checked).filter((x) => !seen.includes(x));
+    if (!fresh.length) return null;
+    update(pid, (st) => { const x = st.tickets[key]; if (!['awaiting-approval', 'posting'].includes(x?.state) || x.draft?.sha !== d.sha) return; x.draft.secrets = checked.secrets; x.draft.defects?.forEach((y, i) => { const z = checked.defects[i]; if (z?.summary !== y.summary) return; for (const k of ['secret', 'hold']) if (z[k] === undefined) delete y[k]; else y[k] = z[k]; }); }); // the draft's own lines say it from now on
+    return hideSecrets(`Not posted yet, there is something you have not seen: ${fresh.join(' ')} Post it again if it may go.`, knownIn(project));
+  }
   // auto: without the person, only the parts aloneNow gives, asked again before every write (a switch turned off holds
   // whatever has not gone, and so does closing Test Lab: a write under way may end, the next one does not start).
   // Otherwise the person approved exactly this draft and all of it goes.
-  async function post(pid, key, approvedSha, { auto = false, only = null } = {}) {
+  // again: parts the ticket has already that the person ticked to send once more (hasAlready); the others are left out
+  async function post(pid, key, approvedSha, { auto = false, only = null, again = [] } = {}) {
     const project = projects.get(pid);
-    const t = load(pid).tickets[key];
+    if (gating.has(`${pid}:${key}`)) { await gating.get(`${pid}:${key}`); if (closed) return { ok: false, error: `Not posted: ${CLOSING}` }; } // the team's check may still change what would be sent
+    let t = load(pid).tickets[key];
     if (!project || !t?.draft) return { ok: false, error: 'There is no draft to post' };
     if (t.state !== 'awaiting-approval') return { ok: false, error: 'This draft is not waiting for approval' };
-    const d = t.draft;
+    let d = t.draft;
     if (d.sha !== approvedSha || draftSha(d) !== approvedSha) return { ok: false, error: 'The draft changed after you read it. Read it again, then post.' };
-    // the person approves what the draft says of itself; what its texts and files have by now that it did not say (a file
-    // changed since, a draft of an earlier Test Lab) is shown first, and the next press sends it
     if (!auto) {
-      const checked = structuredClone(d); markSecrets(project, checked); const seen = saidOf(d); const fresh = saidOf(checked).filter((x) => !seen.includes(x));
-      if (fresh.length) {
-        const error = hideSecrets(`Not posted yet, there is something you have not seen: ${fresh.join(' ')} Post it again if it may go.`, knownIn(project));
-        update(pid, (st) => { const x = st.tickets[key]; if (x?.state !== 'awaiting-approval' || x.draft?.sha !== approvedSha) return; x.draft.secrets = checked.secrets; x.draft.defects?.forEach((y, i) => { const z = checked.defects[i]; if (z?.summary !== y.summary) return; for (const k of ['secret', 'hold']) if (z[k] === undefined) delete y[k]; else y[k] = z[k]; }); }); // the draft's own lines say it from now on
-        return { ok: false, error };
-      }
+      const error = unseen(pid, key, project, d); if (error) return { ok: false, error };
+      const said = await movedSince(pid, key, stageOf(project, d.stage ?? t.stage ?? 'main'), [ownStatus(t, d.at), d.tried?.move && ofLastRun(t, d.at) ? d.move : null].filter(Boolean)); if (said) return { ok: false, error: `Not posted yet: ${said} Post it again if it may go.` };
     }
-    const jira = jiraFor(project);
+    if (!auto) {
+      const o = elsewhere(pid, key); if (o?.posting) return { ok: false, error: `Not posted: ${o.text}. Try again in a moment.` };
+      if (o && !o.now && d.elsewhere !== o.text) { update(pid, (st) => { const x = st.tickets[key]?.draft; if (x) x.elsewhere = o.text; }); return { ok: false, error: `Not posted yet: ${o.text}. Post it again if this may go too.` }; }
+    }
+    const jira = stopping(jiraFor(project), stopOf(pid, key, (x) => x?.state === 'posting' && x.sending?.sha === approvedSha));
     // claim the draft first, in one step: a second approval finds it taken and posts nothing
-    let claimed = false;
-    update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft?.sha === approvedSha) { x.state = 'posting'; x.sending = { at: now(), auto, sha: approvedSha, writes: [], doing: null }; claimed = true; } });
+    let claimed = false; let other = auto ? elsewhere(pid, key) : null; if (other?.now && !other.posting) other = null; // (looked at in the same step as the claim: two projects never both send)
+    if (other) { update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft) x.draft.left = other.text; }); return { ok: false, error: `${other.text}, so it waits for you` }; }
+    update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft?.sha === approvedSha) { x.state = 'posting'; x.sending = { at: now(), auto, sha: approvedSha, writes: [], doing: null }; claimed = true; const has = auto ? [] : hasAlready(x, x.draft).filter((h) => !again.includes(h.id)); if (has.length) fold(x, has.map((h) => h.w)); } });
     if (!claimed) return { ok: false, error: 'This draft is already being posted' };
-    try { return await sendDraft({ pid, key, project, d, t, jira, approvedSha, auto, only }); }
-    catch (err) { // nobody expected it: nothing is lost track of
-      update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'posting') cutOff(x, `Posting stopped: ${err?.message ?? err}.`); });
-      postFailed(pid, key, err?.message ?? err); return { ok: false, told: true, error: String(err?.message ?? err) };
+    if (!auto) { t = structuredClone(load(pid).tickets[key]); d = t.draft; } // without what the ticket has already
+    const track = { writes: [], doing: null }; // how far it got, also when the disk does not take it
+    try { return await sendDraft({ pid, key, project, d, t, jira, approvedSha, auto, only, track }); }
+    catch (err) { // stopped, or nobody expected it: nothing is lost track of
+      const why = `Posting stopped: ${String(err?.message ?? err).replace(/\.$/, '')}.`; if (err?.stopped) track.doing = null;
+      const kept = record(pid, key, () => update(pid, (st) => { const x = st.tickets[key]; if (x?.state !== 'posting') return; Object.assign(x.sending ??= {}, { writes: structuredClone(track.writes), doing: track.doing }); cutOff(x, why); }));
+      if (kept && !closed) postFailed(pid, key, err?.message ?? err); return { ok: false, told: true, error: kept ? String(err?.message ?? err) : SENT_UNSAVED, writes: track.writes };
     }
   }
-  async function sendDraft({ pid, key, project, d, t, jira, approvedSha, auto, only }) {
+  async function sendDraft({ pid, key, project, d, t, jira, approvedSha, auto, only, track }) {
     const pr = project.practices; const stage = stageOf(project, d.stage ?? t.stage ?? 'main');
-    const writes = []; let url = null;
-    const doing = (w) => update(pid, (st) => { const s = st.tickets[key]?.sending; if (s) { s.writes = writes; s.doing = w ? { ...w, at: now() } : null; } });
-    const goes = (part) => !auto || (!closed && aloneNow(pid, d, { only, sent: writes }).includes(part));
-    const mark = (part) => (auto ? { auto: ALONE[part] } : {});
-    const giveBack = (error) => { update(pid, (st) => { const x = st.tickets[key]; delete x.sending; x.state = 'awaiting-approval'; x.error = error; }); postFailed(pid, key, error); return { ok: false, told: true, error }; };
+    const { writes } = track; let url = null; let left = null; // left: why Test Lab no longer sends any of it by itself
+    const doing = (w) => { track.doing = null; const at = w ? { ...w, at: now() } : null; mark(() => update(pid, (st) => { const s = st.tickets[key]?.sending; if (s) { s.writes = writes; s.doing = at; } })); track.doing = at; };
+    // Asked of Jira right before each part that goes by itself. Test Lab's own move takes the ticket out of the filter: while
+    // it still is where that move put it, nobody else has taken it up.
+    const still = async () => {
+      if (!auto || moved) return true; const p = projects.get(pid) ?? project; const as = allStages(p).find((s) => s.id === stage.id); // (the stage as it is now: its filter may have been edited, or the stage taken out)
+      const l = left ?? (as?.here ? await leftFilter(jira, p, key, as) : { why: as ? `the stage "${stage.name}" was no longer picked up on this computer` : `the stage "${stage.name}" was no longer in the project` });
+      if (l && !l.unsure && l.status && ownStatus(load(pid).tickets[key], d.at) === l.status) return true;
+      left = l; if (left) outside = true; return !left;
+    };
+    let moved = null; let outside = t.outside !== false; const goes = (part) => !auto || (!closed && aloneNow(pid, d, { only, sent: writes, outside }).includes(part));
+    const alone = (part) => (auto ? { auto: ALONE[part] } : {});
+    const giveBack = (error) => { update(pid, (st) => { const x = st.tickets[key]; if (!x) return; delete x.sending; x.state = 'awaiting-approval'; x.error = error; }); postFailed(pid, key, error); return { ok: false, told: true, error }; };
     // the team's never-touch rules hold at the moment of posting, not only when the ticket was picked up
     let now_;
     try { now_ = await jira.issue(key); } catch (err) { return giveBack(`Could not re-read ${key}: ${err.message}`); }
-    if (pr.moves.never.includes(now_.status)) return giveBack(`Not posted: ${key} is now in "${now_.status}", which the team said Test Lab never touches.`);
-    if (pr.moves.skipLabel && (now_.labels ?? []).includes(pr.moves.skipLabel)) return giveBack(`Not posted: ${key} has the label "${pr.moves.skipLabel}".`);
+    { const no = untouchable(pr, key, now_); if (no) return giveBack(`Not posted: ${no}`); }
+    // who may sign off is asked again: someone else may have become the tester since the draft was read
+    if (d.move && team && project.custom && goes('move')) { const no = await signoff(project, key, stage, d.move); if (no && !no.unsure) { update(pid, (st) => bar(st.tickets[key].draft, no.why)); return giveBack(`Not posted yet: ${key} would no longer be moved, because ${no.why}. Read the draft again, then post it.`); } if (closed && !auto) return giveBack(`Not posted: ${CLOSING}`); }
+    // The team's check, once more for whatever has no yes yet: everything is asked about before the first thing is sent.
+    // What it changes now was not read by anyone, so the draft waits again instead of going out.
+    if (isGated(project)) {
+      const g = await askGate(project, t, d, { from: now_.status }); if (closed && !auto) return giveBack(`Not posted: ${CLOSING}`);
+      if (!closed) {
+      update(pid, (st) => { const x = st.tickets[key]; if (g.changed) takeGate(project, x, g); else x.draft.gate = g.gate; });
+      if (!g.ok) { notify({ kind: 'gate-blocked', id: `${pid}:${key}:gate:${Date.now()}`, target: { screen: 'ticket', pid, key }, title: `${key}: the team's check stopped the draft`, body: g.error }); return giveBack(`Not posted: ${g.error}`); }
+      if (g.changed) return giveBack("Not posted yet: the team's check changed what would be sent. Read the draft again, then post it.");
+      // a reason to look first that was not on the page yet: said now, and the next press sends it
+      const fresh = auto ? [] : holdsOf(g.gate).filter((h) => !holdsOf(d.gate).includes(h)); if (fresh.length) return giveBack(`Not posted yet: the team's check asks you to look first: ${fresh.join('; ')}. Post it again if it may go.`);
+      d.gate = g.gate; outside = peek(pid).tickets[key]?.outside !== false;
+      // the check took its time: the ticket is read again, and what goes is looked through for secrets as it is now
+      try { now_ = await jira.issue(key); } catch (err) { return giveBack(`Could not re-read ${key}: ${err.message}`); }
+      const no = untouchable(pr, key, now_); if (no) return giveBack(`Not posted: ${no}`);
+      if (closed && !auto) return giveBack(`Not posted: ${CLOSING}`); // by itself: nothing goes any more, and the next start says so
+      if (auto) markSecrets(project, d); else { const error = unseen(pid, key, project, d); if (error) return giveBack(error); }
+      }
+    }
     // one write that an earlier try may have done already is looked for first: found, it counts as sent
     const once = async (w, tried, send) => { if (tried && await lookedFor(jira, key, { ...w, tried })) return { url: `${jira.base ?? ''}/browse/${key}`, found: true }; if (auto && closed) throw new Error(CLOSED_FIRST); doing({ ...w, others: undefined }); return send(); };
     // the bugs first, then the one comment, which names the new bugs' keys (it is never edited afterwards)
@@ -874,19 +1849,22 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     for (const x of d.defects ?? []) {
       if (auto) {
         if (closed) break;
-        if (!bugMayGo(projects.get(pid), d, x, only)) continue;
+        if (!goes('defects') || !bugMayGo(projects.get(pid), d, x, only)) continue;
         const why = await duplicateDoubt(jira, { project: project.jira.projectKey, key, title: x.summary, record: recordOf({ repo: project.repo, key }, defectNo(x.defect)), not: [...writes, ...(d.filed ?? [])].map((w) => w.key).filter(Boolean) });
         if (closed) break; // before what the search said is used: it may have been cut off
         if (why) { x.hold = why; continue; }
         if (markBug(x, known)) continue;
-        if (!bugMayGo(projects.get(pid), d, x, only)) continue; // turned off while Jira was searched
+        if (!(await still())) break;
+        if (!goes('defects') || !bugMayGo(projects.get(pid), d, x, only)) continue; // turned off while Jira was searched
       }
       if (!(await fileOne(jira, project, key, x, writes, doing, auto))) unfiled.push(x.summary);
     }
-    if (d.text && goes('comment')) {
+    if (d.text && goes('comment')) { const why = auto && isGated(project) ? looksSecret('The comment', secretsIn(withBugKeys(d.text, writes), known)) : null; if (why) d.secrets = [...(d.secrets ?? []), why]; } // with the bugs' keys and titles in it
+    if (d.text && goes('comment') && await still() && goes('comment')) {
       const text = withBugKeys(d.text, writes); const was = d.tried?.comment;
-      try { const c = await once({ kind: 'comment', text: was?.text ?? text }, was?.at, () => { doing({ kind: 'comment', text }); return jira.comment(key, text); }); url = c.url; writes.unshift({ kind: 'comment', ok: true, url: c.url, ...(c.found && was.text !== text ? { note: 'an earlier try had arrived, with the text from before your last edit' } : {}), ...mark('comment') }); }
+      try { const c = await once({ kind: 'comment', text: was?.text ?? text }, was?.at, () => { doing({ kind: 'comment', text }); return jira.comment(key, text); }); url = c.url; writes.unshift({ kind: 'comment', ok: true, url: c.url, ...(c.found && was.text !== text ? { note: 'an earlier try had arrived, with the text from before your last edit' } : {}), ...alone('comment') }); }
       catch (err) {
+        pass(err);
         const lost = err.unsure ? { unsure: true, tried: err.tried ?? now() } : {}; const before = err.tried && was.text !== text ? { was: was.text } : {}; // a look that failed: what may be there is that earlier try's text
         // nothing went yet: the draft goes back as it was; bugs already filed: the comment waits for Retry posting
         if (!auto && !writes.some((w) => w.ok)) { update(pid, (st) => { const x = st.tickets[key]; delete x.sending; if (err.unsure) maybeSent(x.draft, { kind: 'comment', text, ...before, at: err.tried ?? now() }); x.state = 'awaiting-approval'; x.error = `Not posted: ${saidError(err)}`; }); postFailed(pid, key, `Not posted: ${saidError(err)}`); return { ok: false, told: true, error: err.message }; }
@@ -894,39 +1872,44 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       }
       doing(null);
     }
-    for (const a of d.attachments ?? []) {
+    for (const a of d.attachments?.length && goes('evidence') && await still() ? d.attachments : []) {
       if (!goes('evidence')) break;
       if (auto) { const why = fileSecret(a, known) ?? unreadEnv(known); if (why) { d.secrets = [...(d.secrets ?? []), why]; break; } }
       const w = { kind: 'attachment', name: a.name, path: a.path };
-      try { await once({ ...w, others: [...triedFiles([...(d.done ?? []), ...writes, ...(Date.now() - Date.parse(t.posted?.at) < 3600e3 ? t.posted.writes ?? [] : [])], key, key), ...Object.keys(d.tried?.files ?? {})] }, d.tried?.files?.[a.path], () => attachChecked(jira, project, key, a.path)); writes.push({ ...w, ok: true, ...mark(d.text != null ? 'evidence' : 'bugEvidence') }); } catch (err) { writes.push({ ...w, ok: false, retry: true, ...(err.unsure ? { unsure: true, tried: err.tried ?? now() } : {}), error: saidError(err) }); }
+      try { await once({ ...w, others: [...triedFiles([...(d.done ?? []), ...writes, ...(Date.now() - Date.parse(t.posted?.at) < 3600e3 ? t.posted.writes ?? [] : [])], key, key), ...Object.keys(d.tried?.files ?? {})] }, d.tried?.files?.[a.path], () => attachChecked(jira, project, key, a.path)); writes.push({ ...w, ok: true, ...alone(d.text != null ? 'evidence' : 'bugEvidence') }); } catch (err) { pass(err); writes.push({ ...w, ok: false, retry: true, ...(err.unsure ? { unsure: true, tried: err.tried ?? now() } : {}), error: saidError(err) }); }
       doing(null);
     }
-    let moved = null;
-    if (d.move && goes('move')) {
+    let shut = false; // closed while the proof was asked for: what is left stays here
+    const noComment = writes.some((w) => w.kind === 'comment' && !w.ok);
+    if (d.move && noComment && !auto) writes.push({ kind: 'move', ok: false, to: d.move, retry: true, error: MOVE_WAITS }); // by hand as by itself: nobody finds the ticket moved with nothing on it that says why
+    else if (d.move && goes('move')) {
       if (![stage.onPass, stage.onFail].includes(d.move) || pr.moves.never.includes(d.move)) writes.push({ kind: 'move', ok: false, to: d.move, retry: false, error: 'not a move this stage may make' });
       else {
         try {
-          const there = d.tried?.move && now_.status === d.move; const tr = there ? null : (await jira.transitions(key)).find((x) => x.to === d.move);
-          if (tr) { if (goes('move')) { doing({ kind: 'move', to: d.move }); await jira.transition(key, tr.id); moved = d.move; } } else if (there) moved = d.move;
+          let went = {}; const there = d.tried?.move && now_.status === d.move; const tr = there ? null : (await jira.transitions(key)).find((x) => x.to === d.move);
+          const no = tr && goes('move') ? await noProof(project, t, d, stage, now_.status, d.move) : null; shut = !!no && closed; // the last thing before the move
+          if (no) { if (!auto || !closed) writes.push(no); } else if (tr) { if (goes('move') && await still() && goes('move')) { doing({ kind: 'move', to: d.move }); await jira.transition(key, tr.id); moved = d.move; went = { since: now_.updated, toId: tr.toId, ...(await stillInside(jira, project, stage, key, now_.id, d.move)) }; } } else if (there) moved = d.move;
           else writes.push({ kind: 'move', ok: false, to: d.move, retry: true, error: `Jira offers no move to "${d.move}" from where the ticket is` });
-          if (moved) writes.push({ kind: 'move', ok: true, to: d.move, ...mark('move') });
-        } catch (err) { writes.push({ kind: 'move', ok: false, to: d.move, retry: true, ...(err.unsure ? { unsure: true, tried: now() } : {}), error: saidError(err) }); }
+          if (moved) writes.push({ kind: 'move', ok: true, to: d.move, ...went, ...alone('move') });
+        } catch (err) { pass(err); writes.push({ kind: 'move', ok: false, to: d.move, retry: true, ...(err.unsure ? { unsure: true, tried: now() } : {}), error: saidError(err) }); }
       }
       doing(null);
     }
-    if (d.pr && goes('pr')) {
-      const gh = githubFor();
-      if (!gh) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: false, error: 'No GitHub token is saved' });
-      else { doing({ kind: 'pr-comment' }); try { const c = await gh.comment(d.pr.url, d.pr.text); writes.push({ kind: 'pr-comment', ok: true, url: c.url, ...mark('pr') }); } catch (err) { writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: !err.unsure, ...(err.unsure ? { unsure: true } : {}), error: saidError(err, PR_MAYBE) }); } }
+    if (d.pr && shut) { if (!auto) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: true, error: CLOSING }); }
+    else if (d.pr && goes('pr') && await still() && goes('pr')) {
+      const gh = stopping(githubFor(), stopOf(pid, key, (x) => x?.state === 'posting' && x.sending?.sha === approvedSha));
+      if (!gh) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, ...(vault.locked?.('github:token') ? { retry: true, error: "The saved GitHub token cannot be read now: this computer's keychain is locked, or refused Test Lab" } : { retry: false, error: 'No GitHub token is saved' }) });
+      else { doing({ kind: 'pr-comment' }); try { const c = await gh.comment(d.pr.url, d.pr.text); writes.push({ kind: 'pr-comment', ok: true, url: c.url, ...alone('pr') }); } catch (err) { pass(err); writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: !err.unsure, ...(err.unsure ? { unsure: true } : {}), error: saidError(err, PR_MAYBE) }); } }
     }
-    const note = failNote(writes);
-    update(pid, (st) => {
-      const x = st.tickets[key]; delete x.sending;
+    const note = failNote(writes); track.doing = null; // the last write is settled: only its record is left
+    const kept = record(pid, key, () => update(pid, (st) => {
+      const x = st.tickets[key]; if (x?.state !== 'posting') return; delete x.sending; movedBy(x, writes);
+      if (left && x.draft) { if (!left.unsure) { x.outside = true; if (left.status) seenIn(x, left.status); } x.draft.left = left.why; }
       if (auto) {
         // what went is done; what was refused, what is not allowed and what depends on either waits for the person
         for (const y of x.draft.defects ?? []) { const z = d.defects.find((q) => q.summary === y.summary); if (z?.hold) y.hold = z.hold; if (z?.secret) y.secret = z.secret; }
         if (d.secrets?.length) x.draft.secrets = d.secrets;
-        fold(x, writes); if (moved) x.status = moved;
+        fold(x, writes);
         if (allGone(x.draft)) closeDraft(x, { state: 'posted', sha: approvedSha, status: now_.status, note: failNote(earlyWrites(x.draft)) });
         else { x.state = 'awaiting-approval'; x.error = note; }
         return;
@@ -944,53 +1927,92 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
         return;
       }
       closeDraft(x, { state: 'posted', writes, sha: approvedSha, url, moved, status: now_.status, note: failNote([...earlyWrites(x.draft), ...writes]) });
-    });
-    if (note) postFailed(pid, key, note);
-    return { ok: true, told: !!note, url, movedTo: moved, note, writes };
+    }));
+    if (!auto || writes.length) noteposted(pid, key, writes, { auto });
+    if (note && kept) postFailed(pid, key, note);
+    return { ok: true, told: !!note || !kept, ...(kept ? {} : { unsaved: SENT_UNSAVED }), url, movedTo: moved, note, writes };
   }
 
-  // autoRunner(project): the coordinator session auto-run stands for in this project, or null (this runner does it)
+  // a queued ticket that waits for the OK says so while it does (read, never stored: with the OK it is gone)
+  const waitsForOk = (project, t) => { const no = project && t.state === 'queued' ? needOf(project, t) : []; return no.length ? { error: trustSaid(project, no), needsOk: no, untrusted: no.includes(project.repo) ? undefined : no } : {}; };
+  // autoRunner(project): the coordinator session auto pick-up stands for in this project, or null (this runner does it)
   const autoOf = (project) => { try { return project ? autoRunner(project) || null : null; } catch { return null; } };
+  const trustSeen = new Map(); // project id -> what needed the OK at the last look: the window is told when that changed by itself
+  // The folders that need the person's OK before this project's runs start: its own, and those its queued tickets read.
+  function trustOf(project, st) {
+    const dirs = [...new Set([...untrustedOf(project), ...Object.values(st.tickets).filter((t) => t.state === 'queued').flatMap((t) => needOf(project, t))])];
+    return dirs.length ? { dirs, refused: dirs.some((d) => refused.get(project.id)?.has(d)) } : null;
+  }
   function tick() {
     if (closed) return;
     for (const p of projects.all().projects) {
-      const st = load(p.id);
+      const st = peek(p.id); const free = (t) => !needOf(p, t).length; const near = nearOf(p.id);
+      { const need = trustOf(p, st)?.dirs.join('\n') ?? ''; if (trustSeen.has(p.id) && trustSeen.get(p.id) !== need) onChange(p.id); trustSeen.set(p.id, need); }
       const co = autoOf(p);
-      if (co ? !co.on : !st.on) continue;
+      const off = co ? !co.on : !st.on;
+      // a run someone asked for (the coordinator's run request) starts when the project is free, switch on or off
+      // (a rerun asked for over a draft that waits: the draft stays approvable until this start)
+      const askedNext = () => Object.values(st.tickets).filter((t) => (t.state === 'queued' && t.asked) || (t.state === 'awaiting-approval' && t.rerunAsked)).sort((a, b) => String(a.askedAt ?? a.queuedAt).localeCompare(String(b.askedAt ?? b.queuedAt))).find((t) => !later(t) && !holder(t.key, p.id, true, near) && free(t));
+      const quiet = quietOf(p); // no run starts in the team's quiet hours: no ticket is even asked about
+      if (off) { if (!inDoubt(p.id, st) && !quiet && !live.has(p.id) && !starting.has(p.id)) { const asked = askedNext(); if (asked) run(p.id, asked.key, { alone: true, again: !!asked.askedAgain || !!asked.rerunAsked, withoutUntrusted: !!asked.withoutUntrusted }).catch(() => {}); } continue; }
       if (!st.lastPoll || Date.now() - Date.parse(st.lastPoll) >= p.workflow.pollMinutes * 60e3) { if (Date.now() >= (notBefore.get(p.id) ?? 0)) { notBefore.set(p.id, Date.now() + RETRY_MS); poll(p.id).then((r) => { if (r.ok) tick(); }).catch(() => {}); } continue; }
+      if (inDoubt(p.id, st)) continue; // nothing starts by itself on a record that may be old or gone
       if (co) continue; // the coordinator picks the tickets; the list is only kept fresh
-      if (live.has(p.id) || starting.has(p.id)) continue;
-      const queued = Object.values(st.tickets).filter((t) => t.state === 'queued').sort((a, b) => String(a.queuedAt).localeCompare(String(b.queuedAt)));
-      const next = queued.find((t) => { const why = holder(t.key); if (why) noteHeld(p.id, t.key, why); return !why; });
-      if (next) run(p.id, next.key).catch(() => {});
+      if (quiet || live.has(p.id) || starting.has(p.id)) continue;
+      const queued = Object.values(st.tickets).filter((t) => t.state === 'queued' && !later(t) && !staysPut(t)).sort((a, b) => String(a.queuedAt).localeCompare(String(b.queuedAt)));
+      // a ticket whose run needs the person's OK for a folder waits, and says so (status); the others go on
+      const next = queued.find((t) => { const why = holder(t.key, p.id, true, near); if (why) noteHeld(p.id, t.key, why); return !why && free(t); });
+      if (!next && queued.some((t) => !free(t))) { const w = trustOf(p, st); notify({ kind: 'needs-you', id: `trust:${p.id}:${w.dirs.join()}`, target: { screen: 'studio' }, title: `${p.name}: runs need your OK`, body: `Claude Code has not been told that it may work in ${w.dirs.join(' and ')}. ${queued.length === 1 ? 'One ticket waits' : `${queued.length} tickets wait`} in the queue until you give the OK in Test Lab.` }); }
+      if (next) run(p.id, next.key, { alone: true, byQueue: true, again: !!next.asked && !!next.askedAgain, withoutUntrusted: !!next.withoutUntrusted }).catch(() => {});
+      else { const asked = askedNext(); if (asked) run(p.id, asked.key, { alone: true, again: true, withoutUntrusted: !!asked.withoutUntrusted }).catch(() => {}); }
     }
+  }
+  // the team's quiet hours in a project that has some now, or null
+  const quietOf = (project) => (team && project?.custom ? team.quiet(project) : null);
+  // When a ticket that was asked for and cannot start now will start, in words, by the rule tick() goes by: with auto
+  // pick-up on everything already queued goes first (and a rerun over a waiting draft goes last), with it off only what
+  // was asked for. Quiet hours are waited for like a ticket that runs, and both are said.
+  function startsWhen(pid, key, { busy = null, quiet = null, overDraft = false } = {}) {
+    const st = peek(pid); const p = projects.get(pid); const co = autoOf(p); const on = co ? co.on : st.on; const near = nearOf(pid);
+    if (co?.on) return `${co.name} picks up this project's tickets, so Test Lab does not start it by itself: it waits until the owner starts it in Test Lab or switches auto pick-up off`;
+    if (!busy && !quiet) return 'it starts by itself';
+    const till = quiet ? quiet.text.replace(/^quiet hours until /, '') : '';
+    const after = !busy ? `after the quiet hours (until ${till})` : quiet ? `after ${busy} (running) and the quiet hours (until ${till})` : `after ${busy} (running)`;
+    const alone = !busy ? `after the quiet hours, ${/^\d/.test(till) ? 'at' : 'on'} ${till}` : quiet ? `when ${busy} has finished and the quiet hours are over (${till})` : `when ${busy} has finished`;
+    const ahead = Object.values(st.tickets).filter((t) => t.key !== key && !later(t) && !staysPut(t) && !holder(t.key, pid, true, near) && !needOf(p, t).length && (on ? t.state === 'queued' : (t.state === 'queued' && t.asked) || (t.state === 'awaiting-approval' && t.rerunAsked))).length;
+    const others = `${ahead} other ${on ? 'queued ' : ''}ticket${ahead === 1 ? '' : 's'}`;
+    if (on && overDraft) return `it starts ${after}, when no other ticket is queued${ahead ? ` (${ahead} now)` : ''}: with auto pick-up on, queued tickets go first`;
+    if (on) return ahead ? `it starts ${after} and ${others}: with auto pick-up on, the ticket queued longest goes first` : `it starts ${alone}`;
+    return `it starts ${ahead ? `${after} and ${others} that ${ahead === 1 ? 'was' : 'were'} asked for before it` : alone}, also with auto pick-up off`;
   }
   // Posting that was cut off: what had gone out is recorded as sent, the write under way may have arrived, and all the
   // rest waits for the person. Nothing is sent from here, whatever the permissions say.
-  for (const p of projects.all().projects) {
+  eachProject((p) => {
     const cut = []; const lost = [];
-    if (Object.values(load(p.id).tickets).some((t) => t.state === 'posting')) update(p.id, (st) => { for (const t of Object.values(st.tickets)) if (t.state === 'posting') { const note = cutOff(t, 'Test Lab was closed while it was posting.'); if (note) lost.push([t, note]); else if (t.state === 'awaiting-approval') cut.push(t); } });
+    if (Object.values(peek(p.id).tickets).some((t) => t.state === 'posting')) update(p.id, (st) => { for (const t of Object.values(st.tickets)) if (t.state === 'posting') { const note = cutOff(t, 'Test Lab was closed while it was posting.'); if (note) lost.push([t, note]); else if (t.state === 'awaiting-approval') cut.push(t); } });
     for (const [t, note] of lost) notify({ kind: 'post-failed', id: `${p.id}:${t.key}:${t.draft?.sha ?? t.runs?.at(-1)?.id}:cut`, target: { screen: 'ticket', pid: p.id, key: t.key }, title: `${t.key}: posting was cut off, please check`, body: note });
     for (const t of cut) notify({ kind: 'approval', id: `${p.id}:${t.key}:${t.draft.sha}:cut`, target: { screen: 'ticket', pid: p.id, key: t.key }, title: `${t.key}: posting was cut off, the rest waits for you`, body: t.error });
-  }
+  });
 
   // A draft or a proposed bug that Test Lab was closed on before it could go by itself: it waits, and says so once.
-  for (const p of projects.all().projects) {
+  eachProject((p) => {
     const late = (t) => t.state === 'awaiting-approval' && t.draft && (t.draft.due || t.draft.defects?.some((y) => y.due)); const told = [];
-    if (Object.values(load(p.id).tickets).some(late)) update(p.id, (st) => { for (const t of Object.values(st.tickets).filter(late)) {
+    if (Object.values(peek(p.id).tickets).some(late)) update(p.id, (st) => { for (const t of Object.values(st.tickets).filter(late)) {
       const d = t.draft; const some = d.done?.length || d.filed?.length; told.push(t.key);
-      if (d.due && !d.warnings?.length && aloneNow(p.id, d).length) (d.changed ??= []).push(some ? 'Test Lab was closed while this was going out by itself. What had gone out is listed as done; the rest waits for you.' : 'Test Lab was closed before this could go out by itself, so nothing was sent. It waits for you.');
-      for (const y of d.defects ?? []) { if (y.due && bugMayGo(projects.get(p.id), d, y, y.summary)) y.hold = 'Test Lab was closed before it could be filed by itself.'; delete y.due; }
+      if (d.due && !d.warnings?.length && aloneNow(p.id, unanswered(d), { outside: t.outside !== false }).length) (d.changed ??= []).push(some ? 'Test Lab was closed while this was going out by itself. What had gone out is listed as done; the rest waits for you.' : 'Test Lab was closed before this could go out by itself, so nothing was sent. It waits for you.');
+      for (const y of d.defects ?? []) { if (y.due && t.outside === false && bugMayGo(projects.get(p.id), d, y, y.summary)) y.hold = 'Test Lab was closed before it could be filed by itself.'; delete y.due; }
       delete d.due;
     } });
     for (const key of told) tellWaiting(p.id, key);
-  }
+  });
 
-  const timer = setInterval(tick, 30_000);
+  for (const x of [projects, vault]) x?.heard?.((e) => damaged(e));
+  const timer = setInterval(() => { try { tick(); } catch (err) { console.error('tick', err.message); } }, 30_000);
 
   // A change to a waiting draft: the warnings and the fingerprint follow it, so an earlier approval no longer fits.
   function changeDraft(pid, key, fn) {
     let out = null; const project = projects.get(pid);
+    if (gating.has(`${pid}:${key}`)) return { ok: false, error: "The team's check is reading this draft. Try again in a moment." };
     update(pid, (st) => {
       const t = st.tickets[key];
       if (!t?.draft || t.state !== 'awaiting-approval' || !project) return;
@@ -998,12 +2020,12 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       delete t.draft.due; // the person has it in hand: it goes when they post it
       t.draft.warnings = t.draft.text ? commentWarnings(t.draft.text, project.practices, t.draft.verdict) : [];
       if (t.draft.doubts?.verdict) t.draft.doubts.verdict = against(t.draft, knownIn(project)); // the line quotes the text as it is now
-      markSecrets(project, t.draft); t.draft.sha = draftSha(t.draft); out = t.draft.sha;
+      markSecrets(project, t.draft); t.draft.sha = draftSha(t.draft); out = t.draft.sha; if (t.draft.gate) t.draft.gate.stale = true;
     });
     return out ? { ok: true, sha: out } : { ok: false, error: 'This draft is not waiting for approval' };
   }
 
-  // A bug the ticket assistant or the coordinator proposes, one at a time per ticket. It joins the ticket's approval
+  // A bug the coordinator proposes, one at a time per ticket. It joins the ticket's approval
   // queue, filed the team's way. With the bug permission on it is then filed from there at once, through the same post
   // and the same checks; otherwise nothing reaches Jira until the owner approves. madeAt: when it was written down, for
   // one that comes from a file: written before this start, or before the permission, it waits for the owner.
@@ -1011,17 +2033,20 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     return inLine(`${pid}:${key}`, async () => {
       const r = queueBug(pid, key, input, madeAt);
       if (!r.ok || r.already) return r;
-      const fresh = !madeAt || Date.parse(madeAt) >= startedAt; let d = load(pid).tickets[key]?.draft;
+      const fresh = !madeAt || Date.parse(madeAt) >= startedAt; let d = load(pid).tickets[key]?.draft; let outside = peek(pid).tickets[key]?.outside !== false; let name = r.summary;
       // due: as for a run's draft, kept on disk until it was filed or found to wait, so closing Test Lab in between is told
-      const due = (on) => update(pid, (st) => { const y = st.tickets[key]?.draft?.defects?.find((q) => q.summary === r.summary); if (y && on) y.due = true; else if (y) delete y.due; });
+      const due = (on) => update(pid, (st) => { const y = st.tickets[key]?.draft?.defects?.find((q) => q.summary === name); if (y && on) y.due = true; else if (y) delete y.due; });
       const late = { ...r, note: 'Not filed on its own, because Test Lab is closing; it waits for the owner in Test Lab.' };
-      if (fresh && d?.defects?.some((y) => y.summary === r.summary && bugMayGo(projects.get(pid), d, y, r.summary))) { due(true); if (!closed) await checkPull(pid, key); if (closed) return late; d = load(pid).tickets[key]?.draft; }
-      if (fresh && d && aloneNow(pid, d, { only: r.summary }).length) {
-        const s = await sendAlone(pid, key, { only: r.summary }); if (closed && !s.writes?.length) return late; due(false); const w = (s.writes ?? []).find((x) => x.kind === 'defect' && x.ok);
-        if (w) return { ...r, alone: true, filed: w.key, url: w.url ?? null, note: `Filed as ${w.key}, ${ALONE.defects.replace(/^filed /, '')}.${(s.writes ?? []).some((x) => !x.ok) ? ` ${failNote(s.writes)}` : ''}`, waiting: load(pid).tickets[key]?.state === 'awaiting-approval' ? load(pid).tickets[key].draft?.defects?.length ?? 0 : 0 };
-        return { ...r, note: `Not filed on its own (${s.note ?? s.error ?? (load(pid).tickets[key]?.draft?.defects ?? []).find((y) => y.summary === r.summary)?.hold?.replace(/\.$/, '') ?? 'the permission was turned off'}); it waits for the owner in Test Lab.` };
+      const may = fresh && !outside && d?.defects?.some((y) => y.summary === name && bugMayGo(projects.get(pid), d, y, name)); if (may) due(true);
+      // the team's check reads it first; it is waited for only when the bug may then go, and may have given it another title
+      if (isGated(projects.get(pid))) { const g = gateDraft(pid, key); if (may) { await g; d = load(pid).tickets[key]?.draft; name = (d?.defects ?? []).find((y) => y.summary === name || y.before?.summary === name)?.summary ?? name; } }
+      if (may) { if (!closed) await checkPull(pid, key); if (closed) return late; d = load(pid).tickets[key]?.draft; outside = peek(pid).tickets[key]?.outside !== false; }
+      if (fresh && d && aloneNow(pid, d, { only: name, outside }).length) {
+        const s = await sendAlone(pid, key, { only: name }); if (closed && !s.writes?.length) return late; due(false); const w = (s.writes ?? []).find((x) => x.kind === 'defect' && x.ok);
+        if (w) return { ...r, alone: true, filed: w.key, url: w.url ?? null, note: `Filed as ${w.key}, ${ALONE.defects.replace(/^filed /, '')}.${(s.writes ?? []).some((x) => !x.ok) ? ` ${failNote(s.writes)}` : ''}`, waiting: peek(pid).tickets[key]?.state === 'awaiting-approval' ? load(pid).tickets[key].draft?.defects?.length ?? 0 : 0 };
+        return { ...r, note: `Not filed on its own (${s.note ?? s.error ?? (peek(pid).tickets[key]?.draft?.defects ?? []).find((y) => y.summary === name)?.hold?.replace(/\.$/, '') ?? peek(pid).tickets[key]?.draft?.left ?? 'the permission was turned off'}); it waits for the owner in Test Lab.` };
       }
-      due(false); const x = d?.defects?.find((y) => y.summary === r.summary); const hold = x?.hold ?? d?.pull?.hold;
+      due(false); const x = d?.defects?.find((y) => y.summary === name); const hold = x?.hold ?? (may ? gateSaid(d) : null) ?? (outside && mayAlone(projects.get(pid), 'defects', x?.at) ? 'This ticket is outside the pickup filter, so nothing of it goes out by itself.' : d?.pull?.hold);
       notify({ kind: 'approval', id: `${pid}:${key}:bug:${r.summary}`, target: { screen: 'ticket', pid, key }, title: `${key}: a bug waits for your approval`, body: hold && mayAlone(projects.get(pid), 'defects', x?.at) ? `"${r.summary}" waits for you: ${hold}` : r.summary });
       return { ...r, note: `It waits for the owner's approval in Test Lab.${hold ? ` ${hold}` : ''}` };
     });
@@ -1034,12 +2059,12 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     const pr = project.practices; const dp = pr.defects;
     const stage = stageOf(project, t0.stage ?? 'main');
     if (!stage.posts.defects) return { ok: false, error: `The "${stage.name}" stage does not file bugs (project setup, "May send"). Give the owner the bug as text instead.` };
-    if (!dp.issueType) return { ok: false, error: `${project.name} has no issue type for bugs. The owner sets it in the project setup ("How you work"); until then give the bug as text.` };
+    if (!dp.issueType) return { ok: false, error: `${project.name} has no issue type for bugs. The owner sets it under Settings → Project; until then give the bug as text.` };
     if (live.get(pid)?.key === key || starting.get(pid) === key || ['running', 'needs-you', 'posting', 'queued', 'paused'].includes(t0.state)) return { ok: false, error: `A run has ${key} (${t0.state}); its draft would replace a proposal. Propose the bug when the run has finished.` };
     if (t0.state !== 'awaiting-approval' && !SETTLED.includes(t0.state)) return { ok: false, error: `${key} is ${t0.state}; a bug cannot be proposed for it now.` };
     const mask = masker(secretsOf(project));
     const filedAs = (sm) => (t0.state === 'awaiting-approval' ? (t0.draft?.filed ?? []).flatMap((f) => f.writes) : []).find((w) => w.kind === 'defect' && w.ok && sameTitle(w.title, sm)) ?? filedBefore(t0, sm);
-    // Nothing is cut: a field over its limit is refused, naming the field, so the assistant can shorten it itself.
+    // Nothing is cut: a field over its limit is refused, naming the field, so the one who proposed it can shorten it itself.
     const over = [];
     const s = (name, v, n) => { const t = typeof v === 'string' ? v.trim() : ''; if (t.length > n) over.push(`${name} has ${t.length} characters; the limit is ${n}`); return mask(t); };
     const summary = s('summary', input.summary, LIMITS.summary).replace(/\s+/g, ' ');
@@ -1089,7 +2114,7 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
       t.draft.sha = draftSha(t.draft);
       out = { ok: true };
     });
-    if (out?.already) return { ok: true, already: true, key, project: project.name, summary, waiting: load(pid).tickets[key]?.draft?.defects?.length ?? 0, attached: [], refused: [] };
+    if (out?.already) return { ok: true, already: true, key, project: project.name, summary, waiting: peek(pid).tickets[key]?.draft?.defects?.length ?? 0, attached: [], refused: [] };
     if (!out?.ok) return out ?? { ok: false, error: 'Not proposed' };
     return { ok: true, key, project: project.name, summary, type: dp.issueType, parent: defect.parent, link: defect.link, attached: attachments.map((a) => a.name), refused: refused.map((x) => `${x.name} (${x.why})`), waiting: load(pid).tickets[key].draft.defects.length };
   }
@@ -1097,36 +2122,125 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
   return {
     poll, run, tick, propose,
     // the person's approval; it takes its turn with what is being filed on its own for the same ticket
-    post: (pid, key, approvedSha) => inLine(`${pid}:${key}`, () => post(pid, key, approvedSha)),
+    post: (pid, key, approvedSha, { again = [] } = {}) => inLine(`${pid}:${key}`, () => post(pid, key, approvedSha, { again })),
     resume: (pid, key) => run(pid, key, { resume: true }),
-    // a message from the owner for a finished run: the run's own session continues with it and ends with a new draft
-    followUp: (pid, key, note) => { const body = String(note ?? '').trim(); if (!body) return Promise.resolve({ ok: false, error: 'The message is empty' }); return run(pid, key, { resume: true, note: body }); },
-    // masks the project's secrets in text Test Lab passes on (the ticket assistant's context)
+
+    // masks the project's secrets in text Test Lab passes on
     maskFor: (pid) => { const p = projects.get(pid); return p ? masker(secretsOf(p)) : (x) => x; },
-    status(pid) {
-      const st = load(pid); const slot = live.get(pid); const project = projects.get(pid);
-      const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, removed: 7, skipped: 8 };
-      const co = autoOf(project); let known = null; const knownOnce = () => (known ??= knownIn(project)); // read once for all tickets
-      return { on: co ? co.on : !!st.on, auto: co, lastPoll: st.lastPoll, lastError: st.lastError, active: slot ? { key: slot.key, runId: slot.runId, requests: [...slot.requests.values()] } : null,
-        stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
-        tickets: Object.values(st.tickets).map((t) => ({ ...t, target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t), hold: holdSaid(project, t, knownOnce), ...recovery(pid, t) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
+    // text that leaves for the coordinator's files is masked like everything a run prints
+    mask(pid, v) { const p = projects.get(pid); return p ? maskDeep(masker(secretsOf(p)), v) : v; },
+    // with every project's secrets: for what belongs to no one project (the coordinator's own words)
+    maskAny(v) { return maskAll(v); },
+    // For text that arrives in pieces (a terminal): how many characters at the end of `text` could be the start of
+    // one of the secrets (of one project, or of every project), so they can be held until the next piece.
+    // The secrets are looked up once for a piece, with look(): it reads the project and the vault from disk, and a
+    // piece can hold thousands of the terminal's own codes with a bit of text between each. Looked up for every bit,
+    // a session that printed much held the app for seconds, or for good. When it fails, the last ones known count.
+    terminalMask(pid = null) {
+      let secrets = []; const look = () => { try { secrets = pid ? secretsOf(projects.get(pid)) : everySecret(); } catch { /* the last ones */ } }; look();
+      return { look, mask: (text) => masker(secrets)(text), tail: (text) => {
+        let n = 0;
+        for (const s of secrets) for (let k = Math.min(s.length - 1, text.length); k > n; k--) if (text.endsWith(s.slice(0, k))) { n = k; break; }
+        return n;
+      } };
     },
+    hasSecrets() { return everySecret().length > 0; },
+    // what the coordinator's file says of the team's rules, or null (an untouched project: nothing)
+    teamRules(pid) { const p = projects.get(pid); return team && hasRules(p) ? team.forCoordinator(p) : null; },
+    // for whoever asks often and needs no more: whether it is on, what runs, and the tickets as they are on record (to look at only)
+    glance(pid) { const st = peek(pid); const slot = live.get(pid); const co = autoOf(projects.get(pid)); return { on: co ? co.on : !!st.on, auto: co, active: activeOf(slot), tickets: Object.values(st.tickets) }; },
+    // brief: for the coordinator's file, which does not say what a ticket was tested on, which files went out or how far a
+    // run came (read from each ticket's texts and from the disk)
+    status(pid, { brief = false } = {}) {
+      const st = peek(pid); const slot = live.get(pid); const project = projects.get(pid);
+      const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, removed: 7, skipped: 8 };
+      const co = autoOf(project); let known = null; const knownOnce = () => (known ??= knownIn(project, { shown: true })); const doubt = inDoubt(pid, st); const near = nearOf(pid); // each worked out once for all tickets
+      return { on: co ? co.on : !!st.on, auto: co, ...(team && hasRules(project) ? { ...(project.customOpen ? { notConfirmed: openText(project.customOpen) } : {}), quiet: team.quiet(project), gated: isGated(project), asking: asking.get(pid) ?? null } : {}), lastPoll: st.lastPoll, lastError: st.lastError, lastErrorKind: st.lastErrorKind, ...(doubt ? { doubtful: doubt.text } : {}), ...(stateFile(pid).stuck() ? { unreadable: file(pid) } : {}), ...(st.more ? { more: PICKUP_MAX } : {}), trust: project ? trustOf(project, st) : null, active: activeOf(slot),
+        stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
+        tickets: Object.values(st.tickets).map((t) => ({ ...t, ...(t.deferred && forQuiet(t) && !quietOf(project) ? { deferred: undefined } : {}), earlier: earlierOf(t), draftBefore: undefined, sent: undefined, ...(brief ? {} : { ...((l) => (l.length ? { has: l.map(({ id, w }) => ({ id, kind: w.kind, key: w.key, url: w.url, at: w.at })) } : {}))(t.state === 'awaiting-approval' ? hasAlready(t, t.draft) : []), target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && FINISHED_STATES.includes(t.state) ? testedOf(project, t) : null, out: outFiles(t) }), hold: holdSaid(project, t, knownOnce, doubt), waits: waitsSaid(project, t, knownOnce, doubt), ...(brief ? {} : recovery(pid, t)), ...waitsForOk(project, t), ...postedElsewhere(pid, t, co ? co.on : !!st.on, near), ...((x) => (x && (x.why === 'unsure' ? t.state === 'posted' : t.state === 'queued') && staysPut(t) ? { decide: x.text, decideWhy: x.why } : {}))(turnOf(t)), ...(unsaved(slot) && slot.key === t.key ? { notSaved: true, error: unsavedSaid(slot) } : {}), ...([...adrift].some((x) => x.sent && x.pid === pid && x.key === t.key) ? { notSaved: true, error: SENT_UNSAVED } : {}), ...([...talks.values()].some((x) => x.verdictUnsaved && x.pid === pid && x.key === t.key) ? { notSaved: true, error: `The new verdict of its reopened session could not be saved yet${TRIED}` } : {}) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
+    },
+    // Why this project cannot be removed now, everything at once: its sessions that work, and what of it is being posted.
+    inUse(pid) {
+      const out = []; const live_ = live.get(pid); const { tickets } = peek(pid); if (unsaved(live_)) out.push(`${live_.key}: ${unsavedSaid(live_)}`);
+      const busy = new Set([...(unsaved(live_) ? [] : [live_?.key]), starting.get(pid), ...Object.values(tickets).filter((t) => ['running', 'needs-you', 'posting'].includes(t.state) && t.key !== live_?.key).map((t) => t.key)].filter(Boolean));
+      for (const key of busy) out.push(tickets[key]?.state === 'posting' ? `${key} is being posted. Try again when that is done.` : `${key} is running. Stop it first, or wait until it is done.`);
+      for (const x of talks.values()) if (x.pid === pid) out.push(`The session of ${x.key} is open. Stop it under Sessions first.`);
+      for (const x of retrying) if (x.startsWith(`${pid}:`)) out.push(SENDING(x.slice(pid.length + 1)));
+      // (what was published has to be on record first, and its record would bring the project's folder back)
+      for (const x of publishing) if (x.pid === pid) out.push(`Something for ${x.key} is still being published. Try again when that is done.`);
+      for (const x of adrift) if (x.pid === pid && x.owed?.some((y) => y.must)) out.push(`What was done for ${x.key} is not on record yet${TRIED}`);
+      for (const x of gating.keys()) if (x.startsWith(`${pid}:`)) out.push(`The team's check is looking at the draft of ${x.slice(pid.length + 1)}. Try again when it has answered.`);
+      return [...new Set(out)];
+    },
+    // the tickets something is being sent for right now: quitting leaves the rest of it unsent
+    sending(pid) { return [...new Set([...Object.values(peek(pid).tickets).filter((t) => t.state === 'posting').map((t) => t.key), ...[...retrying].filter((x) => x.startsWith(`${pid}:`)).map((x) => x.slice(pid.length + 1))])]; },
+    // Its list, drafts and run records are deleted: the project's own folder in Test Lab's data, and nothing outside it.
+    forget(pid) {
+      const at = path.join(dir, String(pid)); if (!/^[A-Za-z0-9_-]+$/.test(String(pid)) || path.dirname(at) !== path.resolve(dir)) return { ok: false, error: 'Not a project of Test Lab' };
+      removed.add(pid); refused.delete(pid); envKept.delete(pid); for (const slot of [...adrift]) if (slot.pid === pid) adrift.delete(slot); for (const id of [...ungated.keys()]) if (id.startsWith(`${pid}:`)) ungated.delete(id); for (const x of [...toldFix]) if (x.startsWith(`${pid}:`)) toldFix.delete(x);
+      team?.forget(pid);
+      try { fs.rmSync(at, { recursive: true, force: true, maxRetries: 5 }); return { ok: true }; } catch (err) { return { ok: false, error: `Its run records could not be deleted (${err.code ?? err.message}): ${at}` }; }
+    },
+    // the folders a run of this ticket needs the person's OK for; and the OK was given (whoever recorded it): what waited goes on
+    needsOk(pid, key, opts = {}) { const p = projects.get(pid); return p ? needOf(p, peek(pid).tickets[key], { resume: !!opts.resume, withoutUntrusted: !!opts.withoutUntrusted }) : []; },
+    trustOf: (pid) => { const p = projects.get(pid); return p ? trustOf(p, peek(pid)) : null; },
+    // (soon: the person is starting one ticket with this same click; the queue goes on after it)
+    trustGiven({ soon = false } = {}) { refused.clear(); for (const p of projects.all().projects) onChange(p.id); if (soon) setTimeout(tick, 1500); else tick(); },
     auto: (pid) => autoOf(projects.get(pid)),
+    // the person has read what happened to a damaged file, and lets the project go on; a file about every project is said yes to once
+    damaged: (e) => damaged(e),
+    confirmDamage(pid) { const was = inDoubt(pid); if (!was) return { ok: true }; for (const p of projects.all().projects) { const x = inDoubt(p.id); if (x && (p.id === pid || x.text === was.text)) { doubtful.delete(p.id); update(p.id, (st) => { delete st.doubtful; }); } } tick(); return { ok: true }; },
     setOn(pid, on) { update(pid, (st) => { st.on = !!on; }); if (on) tick(); return { ok: true }; },
     events(pid, runId) { if (!/^[A-Z][A-Z0-9]+-\d+-[a-z0-9]+$/.test(String(runId))) return []; try { return fs.readFileSync(eventsFile(pid, runId), 'utf8').split('\n').filter(Boolean).slice(-1500).map((l) => JSON.parse(l)); } catch { return []; } },
-    send(pid, text) { const slot = live.get(pid); return slot?.handle?.send(String(text).slice(0, 8000)) ? { ok: true } : { ok: false, error: 'No run is in progress' }; },
-    answer(pid, id, payload) { const slot = live.get(pid); return slot?.handle?.answer(id, payload) ? { ok: true } : { ok: false, error: 'That request is no longer open' }; },
+
     // stop: the running ticket's run, or (with a key) a paused ticket, which then can no longer be continued
     async stop(pid, key = null) {
       const slot = live.get(pid);
       if (key && slot?.key !== key) {
-        if (load(pid).tickets[key]?.state !== 'paused') return { ok: false, error: `${key} is not running or paused` };
+        if (peek(pid).tickets[key]?.state !== 'paused') return { ok: false, error: `${key} is not running or paused` };
         update(pid, (st) => { st.tickets[key].state = 'stopped'; st.tickets[key].error = 'Stopped by you.'; }); return { ok: true };
       }
-      if (!slot) return { ok: false, error: 'No run is in progress' }; slot.stopped = 'stop'; await slot.handle.stop(); return { ok: true };
+      if (!slot) return { ok: false, error: 'No run is in progress' };
+      return halt(slot, 'stop');
     },
-    // pause: the same as stop for the engine, but the ticket stays resumable in the run's session
-    async pause(pid) { const slot = live.get(pid); if (!slot) return { ok: false, error: 'No run is in progress' }; slot.stopped = 'pause'; await slot.handle.stop(); return { ok: true }; },
+    // pause: the session is stopped the same way, and the ticket stays resumable in it
+    async pause(pid) { const slot = live.get(pid); if (!slot) return { ok: false, error: 'No run is in progress' }; return halt(slot, 'pause'); },
+    // Every session Test Lab started for this project's tickets, one entry per session (its latest run), newest first.
+    sessions(pid) {
+      const st = peek(pid); const project = projects.get(pid); const out = []; const seen = new Set();
+      for (const t of Object.values(st.tickets)) for (const r of [...(t.runs ?? [])].reverse()) {
+        const slot = slotFor(pid, r); const sid = r.sessionId ?? slot?.sessionId; if (!sid || !(r.job || slot?.job) || seen.has(sid)) continue; seen.add(sid);
+        const last = t.runs.at(-1).id === r.id;
+        const state = slot ? (slot.waiting ? 'needs-you' : slot.talk ? 'open' : 'working') : r.verdict ? 'finished' : last && t.state === 'failed' ? 'failed' : 'stopped';
+        // a session reopened to talk keeps the entry it was opened as, also once it has written a new verdict (a new run)
+        const shown = slot?.talk && slot.of && t.runs.some((x) => x.id === slot.of) ? slot.of : r.id;
+        out.push({ id: `run:${pid}:${shown}`, unsaved: unsaved(slot), newVerdict: !!slot?.talk && t.runs.some((x) => x.id === slot.runId) ? (t.runs.find((x) => x.id === slot.runId).verdict ?? null) : null, pid, project: project?.name ?? '', key: t.key, summary: t.summary ?? '', stage: (project ? stageOf(project, r.stage ?? t.stage ?? 'main') : null)?.name ?? t.stageName ?? '', runId: r.id, latest: last, state, live: !!slot, talk: !!slot?.talk, starting: !!slot && !slot.job, // (starting: reopened, Claude Code has not said yet which session it is: no terminal to open so far)
+          waiting: slot?.waiting?.text ?? null, waitingSince: slot?.waiting?.since ?? null, startedAt: r.startedAt, endedAt: slot ? null : r.endedAt ?? null, verdict: r.verdict ?? null, cost: slot ? spentOf(slot) : r.cost ?? null, total: totalOf(t, r, slot), limit: slot ? (slot.allow > 0 ? slot.allow - slot.base : 0) : null, ticketState: t.state, why: !slot && last && ['paused', 'failed', 'stopped', 'interrupted'].includes(t.state) ? t.error ?? null : null, limit_: !slot && last && !!t.limit,
+          // what "continue" would do: a run that did not finish goes on as the ticket's run; a finished one is only talked to
+          continues: slot ? null : last && ['paused', 'failed', 'interrupted', 'stopped'].includes(t.state) ? 'run' : 'talk' });
+      }
+      return out.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
+    },
+    // the live session behind a run, for the terminal: only a session Test Lab started and still watches
+    attachable(pid, runId) { const slot = slotFor(pid, runOf(pid, runId)); return slot?.job ? { job: slot.job, key: slot.key, cwd: projects.get(pid)?.repo ?? null, secrets: !!projects.get(pid) && secretsOf(projects.get(pid)).length > 0 } : null; },
+    // stop a session from the Sessions view: the ticket's run through the same path as the ticket page, a reopened one directly
+    async stopSession(pid, runId) {
+      const slot = slotFor(pid, runOf(pid, runId));
+      if (!slot) return { ok: false, error: 'That session is not running' };
+      if (!slot.talk) return halt(slot, 'stop');
+      if (slot.verdictUnsaved) { const out = await sessions.stop(slot.job); return out.ok ? { ok: true } : out; } // (let go once its new verdict is saved)
+      slot.done = true; talks.delete(slot.id); const out = await sessions.stop(slot.job); onChange(pid); return out.ok ? { ok: true } : out;
+    },
+    // continue a session that is not running: the ticket's unfinished run goes on (its verdict lands on the ticket);
+    // a finished one is reopened only to talk, and its draft stays as it is
+    continueSession(pid, runId) {
+      const r = runOf(pid, runId); if (!r) return Promise.resolve({ ok: false, error: 'No such run' });
+      const t = load(pid).tickets[r.key];
+      if (slotOf(pid, r.sessionId)) return Promise.resolve({ ok: true, already: true });
+      if (t.runs.at(-1).id === runId && ['paused', 'failed', 'interrupted', 'stopped'].includes(t.state)) return run(pid, r.key, { resume: true });
+      return talk(pid, r.key, runId);
+    },
+    watch,
     editDraft(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The comment is empty' }; return changeDraft(pid, key, (d) => { if (d.text == null) return false; d.text = clip(body, 30000); d.edited = true; return true; }); },
     // "don't file" sets a bug aside: it is not sent, and restore puts it back until the draft is sent or closed
     // "don't file" sets a bug aside; "restore" puts it back where it was in the list
@@ -1143,27 +2257,129 @@ function createPipeline({ dir, projects, vault, engine, jiraFor, githubFor = () 
     },
     // a file the owner adds from the Evidence tab: the same rules as a run's evidence (inside the project or the
     // run's folders, an evidence type, a sane size); it changes the fingerprint like any edit
-    retryPost,
+    retryPost: (pid, key) => (retrying.has(`${pid}:${key}`) ? { ok: false, error: 'A retry is already sending' } : inLine(`${pid}:${key}`, () => retryPost(pid, key))),
+    // the team's check once more, after its own script or rules were put right
+    async recheck(pid, key) { const project = projects.get(pid); if (!isGated(project)) return { ok: false, error: 'This project has no check before posting' }; const r = await gateDraft(pid, key); return r ? { ok: true, passed: r.ok } : { ok: false, error: 'This draft is not waiting for approval' }; },
     attachFile(pid, key, file) {
       const project = projects.get(pid); if (!project) return { ok: false, error: 'No such project' };
       const { out, refused } = vetAttachments([String(file ?? '')], project, path.join(dir, pid, 'out'));
       if (!out.length) return { ok: false, error: `Not attached: ${refused[0]?.name ?? 'the file'} (${refused[0]?.why ?? 'not a file'})` };
       let dup = false;
-      const r = changeDraft(pid, key, (d) => { if ((d.attachments ??= []).some((x) => x.path === out[0].path)) { dup = true; return false; } d.attachments.push(out[0]); return true; });
+      const r = changeDraft(pid, key, (d) => { if ((d.attachments ??= []).some((x) => x.path === out[0].path)) { dup = true; return false; } d.attachments.push(out[0]); placeFiles(d, key); return true; });
       return dup ? { ok: false, error: `${out[0].name} is already attached` } : r;
     },
-    dropAttachment(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.attachments?.[i]) return false; d.attachments.splice(i, 1); return true; }); },
+    // the status move of a draft, on or off; what the run offered is remembered, so it can be put back
+    setMove(pid, key, on) {
+      const project = projects.get(pid); const t = load(pid).tickets[key]; const d = t?.draft;
+      // a move the sign-off rule took away: Jira is asked again whether it may come back
+      if (on && d?.moveBarred && project) return signoff(project, key, stageOf(project, d.stage ?? t.stage ?? 'main'), d.moveOffered).then((no) => (no ? { ok: false, error: `${key} is not moved: ${no.why}.` } : this.setMoveNow(pid, key, on)));
+      return this.setMoveNow(pid, key, on);
+    },
+    setMoveNow(pid, key, on) {
+      return changeDraft(pid, key, (d) => { const to = d.move ?? d.moveOffered ?? null; if (!to) return false; d.moveOffered = to; d.move = on ? to : null; if (on) delete d.moveBarred; return true; }); },
+    dropAttachment(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.attachments?.[i]) return false; d.attachments.splice(i, 1); placeFiles(d, key); return true; }); },
     // "don't post": a draft of the assistant's own bugs puts the ticket back where it was, with its run's draft
     // "don't post": nothing more is sent; bugs already filed from the draft one at a time stay in the ticket's record
-    reject(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'awaiting-approval') return; ok = true; closeDraft(t, { state: 'rejected' }); }); return { ok }; },
+    reject(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'awaiting-approval') return; ok = true;
+      // the assistant's bugs give the ticket back its earlier state; set aside, they can still be reopened
+      if (t.draft?.by === 'assistant' && t.draft.prior && t.draft.defects?.length) { const { prior: _was, filed: _done, ...bugs } = t.draft; t.shelved = bugs; }
+      closeDraft(t, { state: 'rejected' }); }); return { ok }; },
+    // a draft that was not posted waits for approval again, as it was left ('draft'), or the assistant's bugs do ('bugs')
+    reopen(pid, key, what = 'draft') {
+      let ok = false; const project = projects.get(pid);
+      update(pid, (st) => {
+        const t = st.tickets[key]; if (!t || !project || beingSent(pid, key) || live.get(pid)?.key === key || starting.get(pid) === key) return;
+        if (what === 'bugs') { if (!t.shelved || !SETTLED.includes(t.state)) return; t.draft = { ...t.shelved, prior: { state: t.state, draft: t.draft ?? null, error: t.error ?? null } }; delete t.shelved; }
+        else if (t.state !== 'rejected' || !t.draft) return;
+        t.state = 'awaiting-approval'; t.error = null; ok = true;
+        t.draft.warnings = t.draft.text ? commentWarnings(t.draft.text, project.practices, t.draft.verdict) : []; t.draft.sha = draftSha(t.draft);
+      });
+      return ok ? { ok: true } : { ok: false, error: 'There is no draft to reopen' };
+    },
     // a ticket from a saved filter, put in the queue by hand, for the main stage
-    async enqueue(pid, key) { const project = projects.get(pid); let i; try { i = await jiraFor(project).issue(key); } catch (err) { return { ok: false, error: err.message }; } let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (!t) { st.tickets[key] = { key, summary: i.summary, status: i.status, type: i.type, assignee: i.assignee, stage: 'main', stageName: allStages(project)[0].name, state: 'queued', queuedAt: now(), runs: [], history: [], manual: true }; ok = true; } else if (!IN_HAND.includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.manual = true; t.error = null; ok = true; } }); if (ok) tick(); return ok ? { ok: true } : { ok: false, error: 'That ticket is already in hand' }; },
+    async enqueue(pid, key) { if (beingSent(pid, key)) return { ok: false, error: SENDING(key) }; const project = projects.get(pid); let i; try { i = await jiraFor(project).issue(key); } catch (err) { return { ok: false, error: err.message }; } const beyond = load(pid).more && peek(pid).tickets[key]?.outside !== false ? await inFilter(project, key) : null; const on = beyond?.stage ?? allStages(project)[0]; let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (!t) { st.tickets[key] = { key, summary: i.summary, status: i.status, type: i.type, assignee: i.assignee, stage: on.id, stageName: on.name, state: 'queued', queuedAt: now(), runs: [], history: [], manual: true, outside: true }; ok = true; } else if (!IN_HAND.includes(t.state)) { press(t); t.state = 'queued'; t.queuedAt = now(); t.manual = true; t.error = null; ok = true; } if (ok) markBy(st.tickets[key], beyond); }); if (ok) tick(); return ok ? { ok: true } : { ok: false, error: 'That ticket is already in hand' }; },
     // remove from the queue (the waiting slot only, never a run): a ticket queued by hand that never ran is forgotten; one
-    // with a past keeps its record and leaves the queue, as one that left the status does (a Jira check does not requeue it)
-    dequeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'queued' || live.get(pid)?.key === key || starting.get(pid) === key) return; if (!t.runs?.length && t.manual) delete st.tickets[key]; else { t.state = 'removed'; t.manual = false; } ok = true; }); return ok ? { ok: true } : { ok: false, error: 'That ticket is not waiting in the queue' }; },
-    requeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t && !['running', 'needs-you', 'posting'].includes(t.state)) { t.state = 'queued'; t.queuedAt = now(); t.error = null; ok = true; } }); if (ok) tick(); return { ok }; },
-    close() { closed = true; clearInterval(timer); for (const slot of live.values()) slot.handle?.stop().catch(() => {}); },
+    // with a past keeps its record (how often it ran by itself too) and leaves the queue, as one that left the status does (a Jira check does not requeue it)
+    dequeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state === 'posted' && turnOf(t)) { setTurn(t, null); t.movedOut = null; ok = true; return; } if (t?.state !== 'queued' || live.get(pid)?.key === key || starting.get(pid) === key) return; if (!t.runs?.length && t.manual) delete st.tickets[key]; else { t.state = 'removed'; t.manual = false; setTurn(t, null); delete t.asked; delete t.pressed; } ok = true; }); return ok ? { ok: true } : { ok: false, error: 'That ticket is not waiting in the queue' }; },
+    // A run the coordinator asks for, under the project's own rules. What a Run click in the window would not offer is
+    // refused in words: a ticket in a status the team said Test Lab never touches, one that is in hand, one already
+    // tested (unless "rerun"), one whose draft waits for approval (unless the request says to discard it; the draft is
+    // then kept as the earlier draft). A ticket the pickup filter did not bring may run, as it may by hand in the
+    // window, but its result is never posted automatically. It starts when the project is free, switch on or off.
+    async request(pid, key, { action = 'run', discardDraft = false } = {}) {
+      const project = projects.get(pid); if (!project) return { ok: false, error: 'No such project.' };
+      const name = project.name; const known = () => load(pid).tickets[key] ?? null; if (beingSent(pid, key)) return { ok: false, error: SENDING(key) };
+      if (['running', 'needs-you', 'posting'].includes(known()?.state)) return { ok: true, message: unsaved(live.get(pid)) && live.get(pid).key === key ? `${key} is not started again now. ${unsavedSaid(live.get(pid))}` : `${key} is already being tested in ${name} (${known().state}).` };
+      if (!known() || known().manual) { try { await poll(pid); } catch { /* decided from what is known */ } }
+      let issue; try { issue = await jiraFor(project).issue(key); } catch (err) { return { ok: false, error: err?.status === 404 ? `Jira has no ticket ${key}. (Asked for ${name}; nothing was started.)` : `${key} could not be read from Jira for ${name}: ${clip(String(err.message ?? err), 160)}` }; }
+      if (project.practices.moves.never.includes(issue.status)) return { ok: false, error: `${key} is in "${issue.status}", a status the team said Test Lab never touches. It is not tested.` };
+      if (beingSent(pid, key)) return { ok: false, error: SENDING(key) }; // (begun while Jira was read)
+      const beyond = load(pid).more && known()?.outside !== false ? await inFilter(project, key) : null; if (beingSent(pid, key)) return { ok: false, error: SENDING(key) };
+      const t0 = known(); const tested = !!t0 && !['queued', 'removed'].includes(t0.state);
+      if (tested && action !== 'rerun') return { ok: false, error: `${key} was already tested in ${name} (${t0.state}). Ask for "rerun" to test it again.` };
+      if (tested && t0.state === 'awaiting-approval' && t0.draft && !discardDraft) return { ok: false, error: `${key} has a draft that waits for the owner's approval. Ask the owner first; to replace it anyway send "discardDraft": true with the rerun (the draft is then kept on the ticket among its earlier drafts).` };
+      // (said before anything of the ticket changes: "not started" means it is as it was)
+      if (inDoubt(pid)) return { ok: false, held: true, error: `A data file of Test Lab was damaged, so nothing starts by itself in ${name} until the owner confirms it in Test Lab.` };
+      const held = holder(key, pid, true); if (held) { if (t0?.state === 'queued') noteHeld(pid, key, held); return { ok: false, held: true, error: held }; }
+      const inside = !!beyond?.stage && (!t0 || (t0.stage ?? 'main') === beyond.stage.id); const outside = !inside && (!t0 || (t0.outside ?? !!t0.manual)); // the pickup filter did not bring it
+      // What keeps it from starting now, each said in the answer: another ticket runs, the team's quiet hours, a folder the
+      // owner has not given their OK for, and rules nobody confirmed. What is asked for waits.
+      const busy = live.get(pid)?.key ?? starting.get(pid) ?? null; const quiet = quietOf(project);
+      const need = needOf(project, t0); // it waits for the owner's OK, like any run
+      const over = tested && t0.state === 'awaiting-approval' && !!t0.draft; const when = () => startsWhen(pid, key, { busy, quiet, overDraft: over });
+      const sealed = team && project.customOpen ? `No run starts in ${name}: ${openText(project.customOpen)}.` : '';
+      const waits = need.length ? `It does not start yet: Claude Code has not been told that it may work in ${need.join(' and ')}. The owner gives the OK in Test Lab ("let runs use the folder…").${sealed ? ` ${sealed}` : ''} After that ${when()}.` : sealed && (busy || quiet) ? `${sealed} After that ${when()}.` : '';
+      // a rerun over a draft that waits, while another ticket runs: the draft stays as it is, approvable, until the new
+      // run actually starts (the owner may still post or reject it; that ends the ask)
+      if ((busy || quiet || waits) && over) {
+        update(pid, (st) => { const t = st.tickets[key]; t.rerunAsked = true; t.askedAt = now(); });
+        if (waits) return { ok: true, queued: true, message: `${key} is asked for in ${name}. ${waits} Its draft stays as it is until then.` };
+        return { ok: true, queued: true, message: `${key} is queued in ${name}; ${when()}. Its draft stays as it is, and the owner can still approve it, until the new run starts; it is then kept among the ticket's earlier drafts.` };
+      }
+      update(pid, (st) => { const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: (beyond?.stage ?? allStages(project)[0]).id, stageName: (beyond?.stage ?? allStages(project)[0]).name, runs: [], history: [], manual: true, outside: true }); markBy(t, beyond);
+        setTurn(t, null); t.state = 'queued'; t.queuedAt = now(); t.error = null; t.asked = true; t.askedAgain = action === 'rerun' && (t.runs ?? []).length > 0; });
+      const note = beyond?.unsure ? ` It could not be told whether it is in ${name}'s pickup filter, so its result is not posted automatically: the draft waits for the owner's approval.` : outside ? ` It is outside ${name}'s pickup filter, so its result is not posted automatically: the draft waits for the owner's approval.` : '';
+      if (waits) return { ok: true, queued: true, message: `${key} is queued in ${name}. ${waits}${note}` };
+      if (busy || quiet) return { ok: true, queued: true, message: `${key} is queued in ${name}; ${when()}.${note}` };
+      const r = await run(pid, key, { by: 'coordinator', again: action === 'rerun' && tested }); // (it passes the limit on runs by themselves, and counts)
+      // Not now, for a reason of the team's: the ask is kept, and a draft that waited goes on waiting, approvable.
+      if (r.deferred) {
+        if (over) update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'queued' || !t.draft) return; t.state = 'awaiting-approval'; t.error = null; delete t.asked; t.rerunAsked = true; t.askedAt = now(); });
+        const co = autoOf(project); return { ok: true, queued: true, message: `${key} is queued in ${name} and waits: ${String(known()?.deferred?.reason ?? r.error).replace(/\.$/, '')}. ${co?.on ? `After that ${startsWhen(pid, key, {})}.` : 'It is tried again by itself.'}${note}` };
+      }
+      // Refused before a run began: the ticket goes back to what it was, a draft that waited waits again. (A no of the
+      // team's check to a ticket that was never tested stays on it, or the queue would ask about it again and again.)
+      if (!r.ok) {
+        update(pid, (st) => {
+          const t = st.tickets[key]; if (!t) return; const began = (t.runs?.length ?? 0) > (t0?.runs?.length ?? 0);
+          if (began || !(t.state === 'queued' || (t.state === 'failed' && tested))) return;
+          if (!t0) { if (!t.runs?.length) delete st.tickets[key]; else delete t.asked; return; }
+          for (const k of ['state', 'queuedAt', 'error', 'asked', 'askedAgain', 'notStarted', 'deferred', 'yourTurn']) { if (t0[k] === undefined) delete t[k]; else t[k] = t0[k]; }
+        });
+        return { ok: false, error: r.error ?? 'The run did not start.' };
+      }
+      return { ok: true, started: true, message: `${key} is being tested in ${name}, in a session of its own. Its events follow.${note}` };
+    },
+    // the draft a new run or a new verdict replaced, brought back (the one it replaces is kept in its place)
+    // and looked through once more: what counts as a secret may have changed since
+    restoreDraft(pid, key, i = 0) {
+      let ok = false;
+      update(pid, (st) => {
+        const t = st.tickets[key]; const list = t ? earlierOf(t) : []; const pick = list[Number(i) || 0];
+        if (!pick || beingSent(pid, key) || ['running', 'needs-you', 'posting', 'queued'].includes(t.state)) return;
+        const cur = t.draft; const { setAsideAt, why, replacedAt, replacedBy, ...old } = pick;
+        t.earlier = list.filter((x) => x !== pick); delete t.draftBefore;
+        if (cur) keepDraft(t, 'you brought an earlier draft back');
+        t.draft = old; const project = projects.get(pid); if (project) markSecrets(project, t.draft); t.draft.sha = draftSha(t.draft); t.state = 'awaiting-approval'; t.error = null; delete t.rerunAsked; ok = true;
+      });
+      return ok ? { ok: true } : { ok: false, error: 'There is no earlier draft to bring back right now.' };
+    },
+    requeue(pid, key) { if (beingSent(pid, key)) return { ok: false, error: SENDING(key) }; let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t && !['running', 'needs-you', 'posting'].includes(t.state)) { press(t); t.state = 'queued'; t.queuedAt = now(); t.error = null; delete t.deferred; delete t.withoutUntrusted; ok = true; } }); if (ok) tick(); return { ok }; },
+    // the team's settings changed: what waited for something to be put right is tried again now
+    retryWaiting(pid) { update(pid, (st) => { for (const t of Object.values(st.tickets)) if (t.deferred?.fix) delete t.deferred; }); toldFix.clear(); setTimeout(() => tick(), 100); },
+    // The sessions go on when Test Lab closes: a tester keeps working, and the next start finds it again.
+    close() { closed = true; for (const slot of [...live.values(), ...adrift]) { try { settle(slot); } catch { /* it could not be saved to the last */ } } for (const slot of talks.values()) if (slot.verdictUnsaved) talkVerdict(slot); team?.close(); clearInterval(timer); clearInterval(watcher); for (const slot of live.values()) keepWorked(slot); },
   };
 }
 
-module.exports = { createPipeline, runTarget, testedOf, outFiles, runPrompt, sha, draftSha, commentWarnings, leadWithVerdict, verdictLineOf };
+module.exports = { STALL_MS, MAX_WORK_MS, createPipeline, runTarget, testedOf, outFiles, runPrompt, sha, draftSha, commentWarnings, leadWithVerdict, verdictLineOf };
