@@ -24,7 +24,7 @@ const NAMED = /^([A-Z][A-Z0-9]+-\d+)(?:-.*)?\.json$/;
 
 // The mark a review leaves next to a file: <file>.reviewed.json, { "reviewed": true, "sha256": "<of the file>" }.
 function reviewDoubt(file, hash) {
-  let m = null; try { m = JSON.parse(fs.readFileSync(`${file}.reviewed.json`, 'utf8')); } catch { m = null; }
+  let m = null; try { m = require('../text-file').readJsonFile(`${file}.reviewed.json`); } catch { m = null; }
   if (m?.reviewed !== true && m?.masked !== true) return 'is not marked as reviewed or masked'; return m.sha256 === hash ? null : 'changed after it was reviewed';
 }
 // What one click approves: everything that is sent, and what of it already went.

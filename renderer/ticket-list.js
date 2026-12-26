@@ -7,7 +7,7 @@
   // A post of which something did not arrive and can be tried again: neither "ready to post" nor "posted". A draft that was
   // given back to be read once more, or a ticket the team's rules keep where it is, is no failure.
   const canRetry = (w) => !w.ok && w.retry && !(w.kind === 'pr-comment' && w.unsure) && !/^not moved: /.test(w.error ?? '');
-  const postFailed = (t) => !t?.notSaved && (t?.state === 'posted' ? (t.posted?.writes ?? []).some(canRetry) : t?.state === 'awaiting-approval' && !!t.error && !gateWaits(t) && !/^Not posted yet|^move to "[^"]*": not moved: /.test(t.error));
+  const postFailed = (t) => !t?.notSaved && (t?.state === 'posted' ? (t.posted?.writes ?? []).some(canRetry) : t?.state === 'awaiting-approval' && !!t.error && t.error !== t.checkSaid && !gateWaits(t) && !/^Not posted yet|^move to "[^"]*": not moved: /.test(t.error));
   // it goes no further without the person: a question, what could not be saved, a ticket another project has posted already or
   // that came back in a way Test Lab does not start a run for by itself (decideWhy)
   const needsMe = (t) => t?.state === 'needs-you' || !!t?.notSaved || !!t?.decide;
@@ -47,11 +47,12 @@
   const nextOf = (list, key) => (list.length ? list[(list.findIndex((t) => t.key === key) + 1) % list.length] : null);
   const more = (first, n) => (n > 1 ? `${first} (+${n - 1} more)` : first);
   const askingFirst = (tickets) => { const at = (t) => requestsWaiting(t).map((r) => r.takenAt).filter(Boolean).sort()[0] ?? '9'; return tickets.filter((t) => requestsWaiting(t).length).sort((a, b) => at(a).localeCompare(at(b))); };
-  const requestText = (r) => `The coordinator asks to ${r.action === 'move' ? 'move it' : r.action === 'both' ? 'comment and move it' : 'comment'}${r.action === 'comment' ? '' : ` to ${r.to}`}`;
+  // (a script's top-level functions are the whole window's, so what is used outside this file is in `api`, under a name of its own)
+  const wantsText = (r) => `The coordinator asks to ${r.action === 'move' ? 'move it' : r.action === 'both' ? 'comment and move it' : 'comment'}${r.action === 'comment' ? '' : ` to ${r.to}`}`;
   // Why a ticket waits for the person, in one line for its row; '' when there is nothing beyond its group
   function reasonOf(t) {
     const own = t.notSaved ? [t.error] : t.decide ? [t.decide] : t.state === 'needs-you' ? [t.waiting?.text ?? 'The run asks something.'] : t.state === 'awaiting-approval' ? draftReasons(t) : postFailed(t) ? [`Not sent: ${(t.posted.writes.find(canRetry).error ?? 'no reason given')}`] : [];
-    const l = [...own.filter(Boolean), ...requestsWaiting(t).map(requestText)]; return l.length ? more(l[0], l.length) : '';
+    const l = [...own.filter(Boolean), ...requestsWaiting(t).map(wantsText)]; return l.length ? more(l[0], l.length) : '';
   }
   function draftReasons(t) { const g = t.draft?.gate; const w = t.draft?.warnings ?? []; const gate = gateWaits(t) ? [g.blocked ? `${g.blocked.what}: ${g.blocked.why}` : g.hold] : []; const l = [...(postFailed(t) ? [t.error] : []), ...gate, ...w, ...(t.hold ?? []).filter((x) => !w.length || !/^The checks flagged/.test(x))]; return l.length ? l : t.error ? [t.error] : []; }
   const DOT = { 'needs-you': 'warn', 'awaiting-approval': 'warn', running: 'run', posting: 'run', failed: 'fail', interrupted: 'fail' };
@@ -60,7 +61,7 @@
   const nth = (n) => `${n}${[11, 12, 13].includes(n % 100) ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
   // ▶ on a ticket while another one runs
   const askedText = (after, resume, paused) => `${paused ? 'Resume' : resume ? 'Continue' : 'Run'} after ${after}`;
-  const api = { GROUPS, gateWaits, canRetry, postFailed, needsMe, groupOf, waitsForMe, sinceOf, shortAge, groupsOf, nextOf, requestsWaiting, askingFirst, reasonOf, dotOf, nth, askedText };
+  const api = { GROUPS, gateWaits, canRetry, postFailed, needsMe, groupOf, waitsForMe, sinceOf, shortAge, groupsOf, nextOf, requestsWaiting, askingFirst, wantsText, reasonOf, dotOf, nth, askedText };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else Object.assign(root, api);
 })(this);

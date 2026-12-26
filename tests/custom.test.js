@@ -61,7 +61,7 @@ let jira = null; const { world, BASE, plainStorage, sealFor } = require('./world
       assert.equal(settings.hooks.PreToolUse.length, 1); assert.equal(settings.hooks.PreToolUse[0].matcher, 'Bash|PowerShell|Monitor|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit'); assert.equal(settings.hooks.PreToolUse[0].hooks.length, 1);
       same(file('settings.json').replace(/^ "env": \{[^}]*\},\r?\n/m, ''), '1dbba42ad20ea09fc77aa1b912fc89e3fc89f50d84fc1ac75c4b735a2905f16e', 'the settings file as written');
       assert.deepEqual(JSON.parse(file('hook.json')).roots.slice(0, 2), ['<repo>', '/plugins/achilles']); assert.deepEqual(Object.keys(JSON.parse(file('hook.json'))), ['roots', 'protect', 'made'], 'the guard configuration holds nothing but the folders, Test Lab\'s own files and where a run finds what it made itself');
-      assert.deepEqual(fs.readdirSync(run.sdir).sort(), ['hook.json', 'settings.json'], 'nothing else beside the session');
+      assert.deepEqual(fs.readdirSync(run.sdir).filter((f) => f !== 'session.json').sort(), ['hook.json', 'settings.json'], 'nothing else beside the session');
       assert.deepEqual(fs.readdirSync(path.join(w.kit.data, 'guard')), ['run-hook.js'], 'one guard script');
       assert.deepEqual(fs.readdirSync(path.join(w.repo, '.testlab', 'runs', run.id)).sort(), ['step-1.png', 'verdict.json'], 'nothing else in the run\'s folder');
       assert.deepEqual(Object.keys(run).sort(), RUN_KEYS, 'what is recorded of the run');
@@ -302,7 +302,9 @@ let jira = null; const { world, BASE, plainStorage, sealFor } = require('./world
     jira.issues['SHOP-101'].fields.status.name = 'Ready for QA'; say({ code: 0, rules: [{ when: 'kind=transition', code: 1, out: { ok: false, problems: ['The release notes are missing', 'Ask the release manager'] } }] }); await go();
     assert(D().gate.blocked && /the move to "Tested"/.test(D().gate.blocked.what) && D().gate.blocked.lines.length === 2, JSON.stringify(D().gate)); assert(w.told.some((e) => e.kind === 'gate-blocked') && w.told.some((e) => e.kind === 'approval' && /stopped by the check before posting/.test(e.title)));
     let n = wrote(); r = await w.pipe.post(w.pid, 'SHOP-101', D().sha); assert(!r.ok && /Not posted: the team's check stopped the move to "Tested": it said no \(code 1\) \(The release notes are missing/.test(r.error) && wrote() === n && w.ticket('SHOP-101').state === 'awaiting-approval', `nothing of a stopped draft is sent: ${r.error}`);
-    say({ code: 0 }); r = await w.pipe.recheck(w.pid, 'SHOP-101'); assert(r.ok && r.passed && !D().gate.blocked, 'check again');
+    // asked again it wants a person to look first: what it said before is gone with its new answer
+    say({ out: { ok: true, hold: 'A person signs this one' } }); r = await w.pipe.recheck(w.pid, 'SHOP-101'); assert(r.ok && D().gate.hold && !w.ticket('SHOP-101').error, `the old no stands above the new answer: ${w.ticket('SHOP-101').error}`);
+    say({ code: 0 }); r = await w.pipe.recheck(w.pid, 'SHOP-101'); assert(r.ok && r.passed && !D().gate.blocked, 'check again'); assert(!w.ticket('SHOP-101').error && !require(`${APP}/renderer/ticket-list.js`).postFailed(w.ticket('SHOP-101')), `the check said yes, and the ticket still says it stopped the post: ${w.ticket('SHOP-101').error}`);
 
     // edited after the yes: asked again; the check's own text is shown first, and has its yes
     fs.rmSync(`${f}.log`, { force: true }); r = w.pipe.editDraft(w.pid, 'SHOP-101', 'My own words.'); assert(r.ok && D().gate.stale); say({ code: 0, rules: [{ when: 'kind=jira-comment', append: '\nChecked by the shop team.' }] });

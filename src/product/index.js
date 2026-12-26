@@ -3,12 +3,12 @@
 const path = require('node:path');
 const { pkgDir } = require('../pkgdir');
 const { createVault } = require('./vault');
-const { createProjects, patched, asTickets, SWITCHES, triggerJql, generatedJql, tokenName, strayToken, siteOf, emailOf } = require('./projects');
+const { createProjects, patched, asTickets, SWITCHES, triggerJql, generatedJql, tokenName, strayToken, siteOf, emailOf, jqlProblem } = require('./projects');
 const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover');
 const { createSearch } = require('./search.js');
 const { createPipeline } = require('./pipeline');
-const { createSessionDriver } = require('./sessions'); const { createPhones } = require('./phones'); const { createPlaces, placesOf } = require('./run-place'); const { createAdb, findAdb } = require('./device');
+const { createSessionDriver } = require('./sessions'); const { claudeConfigFile } = require('../claude-home'); const { createPhones } = require('./phones'); const { createPlaces, placesOf } = require('./run-place'); const { createAdb, findAdb } = require('./device');
 const { createGithub, createPullState, runGh } = require('./github');
 const { createAchilles } = require('./achilles');
 const { widenPath, claudeStatus, versionOf } = require('./claude');
@@ -79,7 +79,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const envMs = (name) => (dev && Number(process.env[name]) > 0 ? Number(process.env[name]) : null);
   const timing = { ...(envMs('TEST_LAB_AGAIN_MS') ? { againMs: envMs('TEST_LAB_AGAIN_MS'), backoff: [envMs('TEST_LAB_AGAIN_MS')] } : {}), ...(envMs('TEST_LAB_SESSION_POLL_MS') ? { pollMs: envMs('TEST_LAB_SESSION_POLL_MS'), goneEveryMs: 100, landedMs: 300 } : {}), ...(envMs('TEST_LAB_STALL_MS') ? { stallMs: envMs('TEST_LAB_STALL_MS') } : {}), ...(envMs('TEST_LAB_MAX_WORK_MS') ? { maxWorkMs: envMs('TEST_LAB_MAX_WORK_MS') } : {}), ...(envMs('TEST_LAB_NEED_DELAY_MS') ? { needDelayMs: envMs('TEST_LAB_NEED_DELAY_MS') } : {}) };
   // Claude Code's own settings, the file main.js reads and the person's Allow writes
-  const claudeConfig = () => (dev && process.env.TEST_LAB_CLAUDE_CONFIG) || path.join(process.env.CLAUDE_CONFIG_DIR || require('node:os').homedir(), '.claude.json');
+  const claudeConfig = () => (dev && process.env.TEST_LAB_CLAUDE_CONFIG) || claudeConfigFile();
   // asked at every look at a project: read again only when the file changed (or after two seconds: a folder can become a checkout)
   const trustMemo = new Map(); const trustedNow = (d) => {
     let mark = ''; try { const s = require('node:fs').statSync(claudeConfig()); mark = `${s.mtimeMs}:${s.size}:${s.ino}`; } catch { /* no file: nothing is trusted */ }
@@ -173,7 +173,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     const token = tokenFor(site, email);
     if (!token) return { ok: false, error: vault.locked(tokenName(site, email)) ? `${LOCKED}.` : 'Connect to Jira first.' };
     if (!String(jql ?? '').trim()) return { ok: false, error: 'The query is empty.' };
-    const found = await jiraWith({ site, email, token }).search(String(jql).slice(0, 2000), 50);
+    const long = jqlProblem(jql); if (long) return { ok: false, error: long }; // asked as a whole, as it is saved, or not at all
+    const found = await jiraWith({ site, email, token }).search(String(jql), 50);
     return { ok: true, count: found.length, capped: found.length >= 50, sample: found.slice(0, 5).map((i) => ({ key: i.key, summary: i.summary, status: i.status })) };
   }));
   // What a run needs on this computer besides the app: Node.js and npm for the project's tests, git for its history.
@@ -197,6 +198,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     }
   };
   ipcMain.handle('studio-save-project', safe(({ project, passwords = {}, secrets = {}, githubToken = '', permissions = null }) => {
+    if (String(githubToken ?? '').trim().length > 300) return { ok: false, problems: ['The GitHub token has more than 300 characters, so it is not one: paste the token only'] };
     const before = project.id ? projects.get(String(project.id)) : null;
     // the setup knows nothing of the team's rules and tools: they stay as stored, whatever it sends
     const r = projects.save({ ...project, custom: before?.custom }, { permissions });
@@ -206,7 +208,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     for (const x of r.project.properties) { const v = secrets[x.name]; if (x.secret && typeof v === 'string' && v) vault.set(`prop:${r.project.id}:${x.name}`, v); }
     dropPasswords(before, r.project);
     for (const a of r.project.accounts) { const pw = passwords[a.env]; if (typeof pw === 'string' && pw) vault.set(`account:${r.project.id}:${a.env}`, pw); }
-    if (typeof githubToken === 'string' && githubToken.trim()) vault.set('github:token', githubToken.trim().slice(0, 300));
+    if (typeof githubToken === 'string' && githubToken.trim()) vault.set('github:token', githubToken.trim());
     onProjectsChanged();
     // an edit can change what each stage picks up: check Jira now, so tickets the old queries queued are skipped
     if (before) Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {});
@@ -240,13 +242,17 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   }));
   // Settings → Project: one part of the project, saved as it changes (what may change is in projects.js, patched). A
   // password typed for a test account goes into the vault under the account's own name and is never sent back.
+  // Settings sends its whole list; what it never saw (known), such as an account the setup added since, stays, after the rest
+  const since = (list, known, now, id) => (Array.isArray(known) ? [...list, ...now.filter((x) => !known.includes(id(x)) && !list.some((y) => id(y) === id(x)))] : list);
+  const lately = (p, x) => ({ ...(Array.isArray(x.environments) ? { environments: since(x.environments, x.known, p.environments, (e) => e?.name) } : {}), ...(Array.isArray(x.accounts) ? { accounts: since(x.accounts, x.known, p.accounts, (a) => a?.env) } : {}),
+    ...(x.neverTouch?.name ? { never: [...p.practices.moves.never.filter((n) => n !== String(x.neverTouch.name)), ...(x.neverTouch.on ? [String(x.neverTouch.name)] : [])] } : {}) });
   ipcMain.handle('studio-save-part', safe(({ pid, part = {} }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
     // two of the same name cannot be told apart in a run
     for (const [list, key, what] of [[part.environments, 'name', 'environments'], [part.accounts, 'label', 'test accounts']]) { const seen = new Set(); for (const x of Array.isArray(list) ? list : []) { const n = String(x?.[key] ?? '').trim(); if (n && seen.has(n.toLowerCase())) return { ok: false, error: `Two ${what} are called "${n.slice(0, 60)}". Give one of them another name.` }; seen.add(n.toLowerCase()); } }
     // an account taken back keeps its own password under a name of its own: a newer account may hold the name it had
     if (Array.isArray(part.accounts)) { const env = (a) => String(a?.env ?? '').toUpperCase(); part = { ...part, accounts: part.accounts.map((a) => (a?.restore && part.accounts.some((o) => o !== a && !o?.restore && env(o) && env(o) === env(a)) ? { ...a, env: '' } : a)) }; }
-    const next = patched(p, part);
+    part = { ...part, ...lately(p, part) }; const next = patched(p, part);
     const r = projects.save(next);
     if (!r.ok) return { ok: false, error: (r.problems ?? []).join(' ') || r.error };
     if (Array.isArray(part.accounts)) {
@@ -257,9 +263,9 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     if (part.never) Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {}); // what is picked up changed
     return { ok: true, project: pub(r.project) };
   }));
-  ipcMain.handle('studio-save-queries', safe(({ pid, jql, filters }) => {
+  ipcMain.handle('studio-save-queries', safe(({ pid, jql, filters, known }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
-    const r = projects.save({ ...p, workflow: { ...p.workflow, jql: String(jql ?? '') }, filters: Array.isArray(filters) ? filters : p.filters });
+    const r = projects.save({ ...p, workflow: { ...p.workflow, jql: jql === undefined ? p.workflow.jql : String(jql ?? '') }, filters: Array.isArray(filters) ? since(filters, known, p.filters ?? [], (f) => f?.name) : p.filters });
     if (!r.ok) return { ok: false, error: (r.problems ?? []).join(' ') || r.error };
     onProjectsChanged();
     Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {});
@@ -314,23 +320,32 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   }));
   ipcMain.handle('studio-poll', P((pid) => pipeline.poll(pid)));
   ipcMain.handle('studio-confirm-damage', P((pid) => pipeline.confirmDamage(pid)));
-  ipcMain.handle('studio-on', P((pid, on) => {
+  ipcMain.handle('studio-on', P((pid, on, told = null) => {
+    // told: the attached session the person was shown the message for (null: none). Whoever stands for the switch now may
+    // be another one than the window showed; then nothing is switched and nothing sent (main asks the same before it sends)
+    if (told && pipeline.auto(pid)?.job !== told) return { ok: false, error: 'Another session or Test Lab itself picks up the tickets here now, so nothing was switched and nothing was sent. Press the switch again.' };
     // one switch: where the coordinator works this project's tickets, auto pick-up is that session's ticket watcher
-    if (setAutoRunner && pipeline.auto(pid)) { pipeline.setOn(pid, false); return setAutoRunner(!!on); }
+    if (setAutoRunner && pipeline.auto(pid)) { pipeline.setOn(pid, false); return setAutoRunner(!!on, told); }
     if (on && !canRun()) return { ok: false, error: whyNot() };
     return pipeline.setOn(pid, !!on); }));
   ipcMain.handle('studio-run', P((pid, key, opts) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.run(pid, String(key), { again: opts?.again === true, withoutUntrusted: opts?.withoutUntrusted === true }); }));
-  ipcMain.handle('studio-restore-draft', P((pid, key, i) => pipeline.restoreDraft(pid, String(key), Number(i) || 0)));
+  ipcMain.handle('studio-restore-draft', P((pid, key, i) => pipeline.restoreDraft(pid, String(key), refOf(i ?? 0))));
   ipcMain.handle('studio-stop', P((pid, key) => pipeline.stop(pid, key == null ? null : String(key))));
   ipcMain.handle('studio-pause', P((pid) => pipeline.pause(pid)));
   ipcMain.handle('studio-events', P((pid, runId) => ({ ok: true, events: pipeline.events(pid, runId) })));
+  // what names a bug, a file or an earlier draft (its uid, its path, when it was set aside); a number is its place
+  const refOf = (v) => (typeof v === 'string' ? v : Number(v));
   ipcMain.handle('studio-draft-edit', P((pid, key, text) => pipeline.editDraft(pid, String(key), text)));
-  ipcMain.handle('studio-draft-drop-defect', P((pid, key, i) => pipeline.dropDefect(pid, String(key), Number(i))));
-  ipcMain.handle('studio-draft-restore-defect', P((pid, key, j) => pipeline.restoreDefect(pid, String(key), Number(j))));
-  ipcMain.handle('studio-draft-drop-defect-attachment', P((pid, key, i, j) => pipeline.dropDefectAttachment(pid, String(key), Number(i), Number(j))));
-  ipcMain.handle('studio-draft-edit-defect', P((pid, key, i, change) => pipeline.editDefect(pid, String(key), Number(i), { summary: String(change?.summary ?? ''), body: String(change?.body ?? '') })));
+  ipcMain.handle('studio-draft-edit-pr', P((pid, key, text) => pipeline.editPr(pid, String(key), text)));
+  ipcMain.handle('studio-draft-drop-pr', P((pid, key) => pipeline.dropPr(pid, String(key))));
+  ipcMain.handle('studio-draft-restore-pr', P((pid, key) => pipeline.restorePr(pid, String(key))));
+  ipcMain.handle('studio-draft-drop-defect', P((pid, key, i) => pipeline.dropDefect(pid, String(key), refOf(i))));
+  ipcMain.handle('studio-draft-answer-maybe', P((pid, key, id, there) => (typeof there === 'boolean' ? pipeline.answerMaybe(pid, String(key), String(id), there) : { ok: false, error: 'Say whether it is there.' })));
+  ipcMain.handle('studio-draft-restore-defect', P((pid, key, j) => pipeline.restoreDefect(pid, String(key), refOf(j))));
+  ipcMain.handle('studio-draft-drop-defect-attachment', P((pid, key, i, j) => pipeline.dropDefectAttachment(pid, String(key), refOf(i), refOf(j))));
+  ipcMain.handle('studio-draft-edit-defect', P((pid, key, i, change) => pipeline.editDefect(pid, String(key), refOf(i), { summary: change?.summary, body: change?.body })));
   ipcMain.handle('studio-draft-attach-file', P((pid, key, file) => pipeline.attachFile(pid, String(key), String(file ?? ''))));
-  ipcMain.handle('studio-draft-drop-attachment', P((pid, key, i) => pipeline.dropAttachment(pid, String(key), Number(i))));
+  ipcMain.handle('studio-draft-drop-attachment', P((pid, key, i) => pipeline.dropAttachment(pid, String(key), refOf(i))));
   ipcMain.handle('studio-approve', P((pid, key, fingerprint, again) => pipeline.post(pid, String(key), String(fingerprint), { again: Array.isArray(again) ? again.map(String) : [] })));
   ipcMain.handle('studio-retry-post', P((pid, key) => pipeline.retryPost(pid, String(key))));
   ipcMain.handle('studio-recheck', P((pid, key) => pipeline.recheck(pid, String(key))));

@@ -75,6 +75,21 @@ module.exports = (win, app) => {
       log('6 evidence shows what went out:', JSON.stringify(evd));
       check(evd.shown === 25 && evd.gone === 1 && evd.count === '29' && /· 29 attachments · 25 files/.test(evd.head) && /^all run files \(\d+\)$/.test(evd.all), `the evidence tab is not the attached set: ${JSON.stringify(evd)}`);
       await shot('evidence');
+      // 6a with the keyboard: a file and a document open with Enter, the focus goes into the preview and stays there (what lies
+      // under it takes no Tab), and Esc brings it back; and in the smallest window every button of the preview can be reached
+      {
+        const { key } = require('./real.js')(win, { input: 'events' }); const at = () => js(`(() => { const e = document.activeElement; return e.closest('#preview') ? 'preview' : e.closest('#s-panel') ? 'panel:' + (e.dataset.list ?? e.dataset.act ?? '') + ':' + (e.dataset.i ?? '') : e.tagName; })()`);
+        const plain = await js(`[...document.querySelectorAll('#studio [data-list]')].filter((e) => e.tabIndex < 0 || !/^(BUTTON|A)$/.test(e.tagName) || (e.tagName === 'A' && !e.href)).length`);
+        for (const pane of ['evidence', 'docs']) {
+          await tab(pane); await until(`!!document.querySelector('#s-panel [data-list]')`); await js(`document.querySelector('#s-panel [data-list]').focus()`); const from = await at(); await key('Return'); win.webContents.sendInputEvent({ type: 'char', keyCode: '\r' }); await until(`!!state.viewer && !document.querySelector('#preview').hidden`, 3000).catch(() => {}); await wait(200);
+          const seen = [await at()]; const acts = new Set(); for (let i = 0; i < 14; i += 1) { await key('Tab'); seen.push(await at()); acts.add(await js(`document.activeElement.dataset.act ?? (document.activeElement.dataset.reveal ? 'reveal' : document.activeElement.dataset.openpath ? 'openpath' : '')`)); }
+          await key('Escape'); await wait(200); const back = await at(); log(`6a ${pane} by keyboard:`, from, '→', [...new Set(seen)].join(), '| reached', [...acts].filter(Boolean).join(), '| after Esc', back);
+          check(!plain && seen.every((x) => x === 'preview') && ['reveal', 'openpath', 'close-viewer'].every((x) => acts.has(x)) && back === from && !(await js(`!!state.viewer || document.querySelector('#s-panel').inert`)), `the ${pane} preview and the keyboard: ${JSON.stringify([plain, from, seen, [...acts], back])}`);
+        }
+        await tab('evidence'); win.setContentSize(900, 560); await wait(500); await js(`(() => { state.lists.long = [...state.lists['s-ev:sent']].map((f) => ({ ...f, name: 'a-very-long-file-name-of-a-recorded-check-'.repeat(3) + f.name })); openViewer(state.lists.long, 0); })()`); await wait(300);
+        const out = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#preview .v-head button')].filter((b) => { const r = b.getBoundingClientRect(); return !b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) || r.right > innerWidth; }).map((b) => b.innerText))`)); await shot('preview-narrow');
+        log('6a the preview at 900 wide, buttons out of reach:', JSON.stringify(out)); check(!out.length, `buttons of the preview are cut off: ${out}`); await js(`state.viewer = null; showViewer()`); win.setContentSize(1100, 800); await wait(400);
+      }
       await click('#s-panel [data-s=all-files]'); await wait(250);
       const all = await js(`document.querySelectorAll('#s-panel [data-ev]').length`); const said = Number(/\((\d+)\)/.exec(evd.all)[1]);
       log('6b all run files: link', said, '| listed', all); check(all === said && all >= 137, `all run files says ${said} and lists ${all}`);

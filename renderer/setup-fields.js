@@ -53,7 +53,7 @@ function ruleRows(c) {
   const never = c.get('practices.moves.never') ?? []; const data = c.get('practices.testData.mode');
   // a status tickets are picked up in or moved to cannot be one Test Lab never touches: it is not offered
   const names = [...new Set([...(c.statuses ?? []), ...never])].filter((n) => never.includes(n) || !c.used.includes(n));
-  return `${moveRow(c, 'wf.onPass', 'After it passes, move to')}${moveRow(c, 'wf.onFail', 'After it fails, move to')}${circlesOf(c.stages).map((w) => `<div class="g warn s-circle" style="width:auto;text-align:left">${esc(w)}</div>`).join('')}
+  return `${c.unread ? `<div class="g warn" id="statuses-unread" style="width:auto;text-align:left" role="alert">The statuses and issue types could not be read from Jira, so only what is saved can be chosen here: ${esc(c.unread)} <button type="button" class="btn" data-sheet="statuses-again">try again</button></div>` : ''}${moveRow(c, 'wf.onPass', 'After it passes, move to')}${moveRow(c, 'wf.onFail', 'After it fails, move to')}${circlesOf(c.stages).map((w) => `<div class="g warn s-circle" style="width:auto;text-align:left">${esc(w)}</div>`).join('')}
     ${c.row('Report a bug', c.sel('practices.defects.mode', BUG_STYLES))}
     ${mode !== 'comment' ? c.row('Issue type for bugs', c.sel('practices.defects.issueType', withStored(types, type), type ? null : 'choose…'), !types.length && c.types ? `This Jira project has no ${mode === 'subtask' ? 'sub-task' : 'issue'} types to choose from.` : '') : ''}
     ${c.row('Never touch tickets in', c.chips(names, never), 'Test Lab never picks up, comments on or moves these. Click to add or remove.')}
@@ -170,10 +170,10 @@ const sheetCtx = (p) => ({
   row: (l, i, h) => { const path = rowPath; rowPath = null; return kv(l, `<span class="frow2">${i}${said(path)}</span>${h ? `<div class="faint">${h}</div>` : ''}`); },
   sel: (path, o, empty = null) => { rowPath = path; return sheetSel(path, o, held(p, path), empty); }, get: (path) => (path === 'practices.moves.never' ? p.practices?.moves?.never ?? [] : held(p, path)),
   text: (path, ph) => { rowPath = path; return `<input type="text" data-part="${path}" value="${esc(held(p, path))}" placeholder="${esc(ph)}" aria-label="${esc(PART_LABEL[path])}" spellcheck="false" style="width:260px">`; },
-  chips: (names, picked) => { rowPath = 'never'; return `<span class="s-flow">${names.map((n) => `<button type="button" class="s-status ${picked.includes(n) ? 'on' : ''}" data-sheet="never" data-name="${esc(n)}" aria-pressed="${picked.includes(n)}">${esc(n)}</button>`).join('') || `<span class="dim">${sheetDisc(p) ? 'no other statuses' : 'reading the statuses…'}</span>`}</span>`; },
+  chips: (names, picked) => { rowPath = 'never'; return `<span class="s-flow">${names.map((n) => `<button type="button" class="s-status ${picked.includes(n) ? 'on' : ''}" data-sheet="never" data-name="${esc(n)}" aria-pressed="${picked.includes(n)}">${esc(n)}</button>`).join('') || `<span class="dim">${sheetDisc(p) ? 'no other statuses' : sheet.statusFail?.[p.id] ? 'the statuses could not be read' : 'reading the statuses…'}</span>`}</span>`; },
   stages: [{ id: 'main', name: p.workflow.name || 'Test', statuses: p.workflow.trigger ?? [], jql: p.workflow.jql, onPass: held(p, 'wf.onPass'), onFail: held(p, 'wf.onFail'), posts: p.workflow.posts }, ...(p.stages ?? [])],
   picked: pickedIn({ statuses: p.workflow.trigger, jql: p.workflow.jql }),
-  statuses: sheet.statuses?.[p.id] ?? null, types: sheetDisc(p)?.types ?? null,
+  unread: sheet.statusFail?.[p.id] ?? null, statuses: sheet.statuses?.[p.id] ?? null, types: sheetDisc(p)?.types ?? null,
   used: [...(p.workflow.trigger ?? []), p.workflow.onPass, p.workflow.onFail, ...(p.stages ?? []).flatMap((s) => [...s.statuses, s.onPass, s.onFail])].filter(Boolean),
 });
 const projectRunHtml = (p) => runRows(sheetCtx(p));
@@ -183,7 +183,9 @@ const projectRulesHtml = (p) => ruleRows(sheetCtx(p));
 async function savePart(p, key, part) {
   const r = await S().savePart({ pid: p.id, part });
   if (r.ok) await loadAppInfo();
-  sheet.said = { [key]: r.ok ? { ok: true, text: 'saved' } : { ok: false, text: `Not saved: ${r.error}` } };
+  // what still waits for its second field keeps its word
+  const waits = Object.fromEntries(Object.entries(sheet.said ?? {}).filter(([k]) => k !== key && k in (sheet.held?.[p.id] ?? {})));
+  sheet.said = { ...waits, [key]: r.ok ? { ok: true, text: 'saved' } : { ok: false, text: `Not saved: ${r.error}` } };
   if (r.ok && typeof loadStudio === 'function') { await loadStudio(); if (!studio.builder) renderStudio(); }
   return r;
 }
@@ -198,7 +200,7 @@ async function partChanged(el) {
     // the type chosen for each way of reporting is kept, as in the setup: looking at another way and back changes nothing
     const mem = (sheet.bugTypeOf ??= {})[p.id] ??= {}; const was = held(p, path); if (was !== 'comment' && held(p, 'practices.defects.issueType')) mem[was] = held(p, 'practices.defects.issueType');
     const type = v === 'comment' ? undefined : bugTypes(sheetDisc(p)?.types, v).includes(mem[v]) ? mem[v] : guessType(sheetDisc(p)?.types, v);
-    if (type === '') { hold[path] = v; hold['practices.defects.issueType'] = ''; say('Choose the issue type below; it is saved then.'); return renderSheet(); }
+    if (type === '') { hold[path] = v; hold['practices.defects.issueType'] = ''; say(sheetDisc(p) ? 'Choose the issue type below; it is saved then.' : sheet.statusFail?.[p.id] ? 'The issue types could not be read from Jira. Try again above, then choose one; it is saved then.' : 'The issue types are still being read. Choose one below once they are here; it is saved then.'); return renderSheet(); }
     part = { defects: { mode: v, ...(type ? { issueType: type } : {}) } };
   } else if (path === 'practices.defects.issueType') { if (!v) return; part = { defects: { mode: held(p, 'practices.defects.mode'), issueType: v } }; }
   else if (path === 'practices.testData.mode') {
@@ -206,12 +208,14 @@ async function partChanged(el) {
     part = { testData: { mode: v } };
   } else if (path === 'practices.testData.seed') { if (!v) { say('A seed command is needed; the last one is kept.'); return renderSheet(); } part = { testData: { mode: 'seed', seed: v } }; }
   else return;
-  const r = await savePart(p, path, part); if (r.ok) sheet.held[p.id] = {}; renderSheet();
+  const r = await savePart(p, path, part); // only what this save was about is done; another choice that waits for its second field goes on waiting
+  if (!r.ok && el.matches('textarea, input')) hold[path] = v; // what was typed stays in its box, beside the reason
+  if (r.ok) for (const k of Object.keys(hold)) if (k === path || k.split('.').slice(0, 2).join('.') === path.split('.').slice(0, 2).join('.')) { delete hold[k]; if (sheet.said && k !== path) delete sheet.said[k]; } renderSheet();
 }
 
 // Environments and test accounts. Rows being filled in stay here until they are complete; what is complete is saved.
 function accessRows(p) {
-  const a = (sheet.access ??= {}); return a[p.id] ??= { env: (p.environments ?? []).map((e) => ({ ...e, stored: { ...e } })), acc: (p.accounts ?? []).map((x) => ({ label: x.label, username: x.username, env: x.env, passwordSet: x.passwordSet, stored: { label: x.label, username: x.username, env: x.env } })), found: null };
+  const a = (sheet.access ??= {}); return a[p.id] ??= { env: (p.environments ?? []).map((e) => ({ ...e, stored: { ...e } })), acc: (p.accounts ?? []).map((x) => ({ label: x.label, username: x.username, env: x.env, passwordSet: x.passwordSet, stored: { label: x.label, username: x.username, env: x.env } })), known: { env: (p.environments ?? []).map((e) => e.name), acc: (p.accounts ?? []).map((x) => x.env) }, found: null };
 }
 // two of the same name cannot be told apart in a run: the one given the name last is asked for another
 const sameName = (r, rows, k) => { const n = (x) => String(x?.[k] ?? '').trim().toLowerCase(); return !!n(r) && n(r.stored) !== n(r) && (rows ?? []).some((o, i) => o !== r && n(o) === n(r) && (n(o.stored) === n(r) || i < rows.indexOf(r))); };
@@ -260,18 +264,27 @@ function offerUndo(u) {
 const freeName = (name, rows, k) => { const has = (n) => rows.some((r) => [r[k], r.stored?.[k]].some((x) => String(x ?? '').trim().toLowerCase() === n.toLowerCase())); if (!name || !has(name)) return name; let i = 2; while (has(`${name} ${i}`)) i += 1; return `${name} ${i}`; };
 // what a row says now, to compare with what was last saved of it
 const typedOf = (r) => JSON.stringify([r.name ?? r.label, r.url ?? r.username].map((x) => String(x ?? '').trim()));
-async function saveAccess(kind, removed = null) {
-  const p = sheetProject(); if (!p) return; const x = accessRows(p); const rows = x[kind]; const bad = (r) => (kind === 'env' ? envProblem(r, rows) : accProblem(r, rows));
+// known: what this page has seen of the list. One saved elsewhere since is not in it: main keeps that one, and it joins the rows
+// (one save after another, each made up when its turn comes: one sent before the last answer would not know what that one saved)
+let accessTurn = Promise.resolve();
+function saveAccess(kind, removed = null) {
+  const p = sheetProject(); if (!p) return Promise.resolve(); const x = accessRows(p);
+  const mine = accessTurn.then(() => saveRows(p, x, kind, removed)); accessTurn = mine.catch(() => {}); return saving(mine);
+}
+async function saveRows(p, x, kind, removed) {
+  const rows = x[kind]; const bad = (r) => (kind === 'env' ? envProblem(r, rows) : accProblem(r, rows));
   // a row that is incomplete is left out while it is new, and stays as it was stored when it is not: emptying a box loses nothing
   const at = rows.map((_, i) => i).filter((i) => !bad(rows[i]) || rows[i].stored); const ok = at.map((i) => (bad(rows[i]) ? { ...rows[i].stored } : { ...rows[i] }));
   const boxes = kind === 'acc' ? rows.map((_, i) => document.querySelector(`#sheet [data-access="acc:${i}:password"]`)) : [];
   const typed = boxes.map((b) => b?.value ?? '');
-  const part = kind === 'env' ? { environments: ok.map((e) => ({ name: e.name, url: e.url, envFile: e.envFile ?? '' })) } : { accounts: ok.map((a, n) => ({ label: a.label, username: a.username, env: a.env ?? '', password: typed[at[n]], ...(rows[at[n]].restore ? { restore: rows[at[n]].restore } : {}) })), ...(removed ? { removed } : {}) };
+  const part = kind === 'env' ? { environments: ok.map((e) => ({ name: e.name, url: e.url, envFile: e.envFile ?? '' })), known: x.known.env } : { known: x.known.acc, accounts: ok.map((a, n) => ({ label: a.label, username: a.username, env: a.env ?? '', password: typed[at[n]], ...(rows[at[n]].restore ? { restore: rows[at[n]].restore } : {}) })), ...(removed ? { removed } : {}) };
+  const mine = at.map((i) => rows[i]); // (a row may be taken away while the answer is on its way: it is found again by itself, not by its place)
   const sent = at.map((i) => (bad(rows[i]) ? null : typedOf(rows[i]))); const r = await savePart(p, kind, part);
   if (r.ok) (kind === 'acc' ? r.project.accounts : r.project.environments).forEach((a, i) => {
-    const n = at[i]; const row = rows[n]; if (!row) return; const { passwordSet, ...s } = a; row.stored = s; if (sent[i] != null) row.sent = sent[i]; if (row.restore && kind === 'acc' && !passwordSet) row.lostPw = true; delete row.restore;
-    if (kind === 'acc') { Object.assign(row, { env: a.env, passwordSet }); const box = document.querySelector(`#sheet [data-access="acc:${n}:password"]`); if (box && box.value === typed[n]) { if (typed[n]) delete row.lostPw; box.value = ''; } }
+    const row = mine[i]; const { passwordSet, ...s } = a; if (!row) { rows.push({ ...a, stored: s }); return; } const n = rows.indexOf(row); if (n < 0) return; const pw = typed[at[i]]; row.stored = s; if (sent[i] != null) row.sent = sent[i]; if (row.restore && kind === 'acc' && !passwordSet) row.lostPw = true; delete row.restore;
+    if (kind === 'acc') { Object.assign(row, { env: a.env, passwordSet }); const box = document.querySelector(`#sheet [data-access="acc:${n}:password"]`); if (box && box.value === pw) { if (pw) delete row.lostPw; box.value = ''; } }
   });
+  if (r.ok) x.known = { env: r.project.environments.map((e) => e.name), acc: r.project.accounts.map((a) => a.env) };
   if (r.ok && rows.some((x) => x.touched && bad(x))) sheet.said = null; // "saved" beside a row that is not would be wrong
   renderSheet();
 }
@@ -301,6 +314,12 @@ document.addEventListener('change', async (e) => {
   if (t.matches?.('[data-access]')) { const [kind, i] = t.dataset.access.split(':'); const rows = accessRows(sheetProject())[kind]; const row = rows[Number(i)]; if (row && !(kind === 'env' ? envProblem(row, rows) : accProblem(row, rows))) return saving(saveAccess(kind)); return; }
   if (t.matches?.('[data-engine-mode]')) { await S().engine({ mode: t.value }); await loadAppInfo(); if (studio.builder) await loadStudio(); renderSheet(); if (studio.builder) renderStudio(); }
 });
+// typed text that could not be saved is tried again when its box is left once more: the folder may be back
+document.addEventListener('focusout', (e) => {
+  if (sheet.drawing || sheet.mode !== 'settings') return; const t = e.target; const p = sheetProject(); if (!p) return;
+  if (t.matches?.('textarea[data-part], input[data-part]') && sheet.held?.[p.id]?.[t.dataset.part] === t.value.trim()) saving(partChanged(t));
+  else if (t.matches?.('[data-sheet-env]') && sheet.envFail && sheet.envEdit === t.value) saving(saveEnvName(t));
+});
 // leaving a row that is not complete says what it still needs (not while its next box is being filled in)
 document.addEventListener('focusout', (e) => {
   if (sheet.drawing) return;
@@ -310,7 +329,7 @@ document.addEventListener('focusout', (e) => {
 });
 document.addEventListener('click', async (e) => {
   const b = e.target.closest?.('#sheet [data-sheet]'); if (!b) return; const act = b.dataset.sheet; const p = sheetProject();
-  if (act === 'never' && p) { const never = p.practices?.moves?.never ?? []; const n = b.dataset.name; await savePart(p, 'never', { never: never.includes(n) ? never.filter((x) => x !== n) : [...never, n] }); renderSheet(); }
+  if (act === 'never' && p) { const never = p.practices?.moves?.never ?? []; const n = b.dataset.name; await savePart(p, 'never', { neverTouch: { name: n, on: !never.includes(n) } }); renderSheet(); }
   else if (act === 'access-add' && p) { const x = accessRows(p); const kind = b.dataset.kind; x[kind].push(kind === 'env' ? { name: '', url: '' } : { label: '', username: '', env: '' }); sheet.said = null; renderSheet(); document.querySelector(`#sheet [data-access="${kind}:${x[kind].length - 1}:${kind === 'env' ? 'name' : 'label'}"]`)?.focus(); }
   else if (act === 'access-del' && p) {
     const kind = b.dataset.kind; const i = Number(b.dataset.i); const rows = accessRows(p)[kind];

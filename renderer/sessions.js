@@ -117,12 +117,17 @@ async function refreshSessions() {
   if (studio.open && studio.view === 'sessions') { renderStudio(); placeSessionTerm(); }
   if (typeof renderSwitcher === 'function') renderSwitcher();
 }
+// the number of bugs the ticket's page gives for this run; null (not said) when the ticket's results are another run's
+async function bugsOfRun(s) {
+  const st = await window.lab.studio.status(s.pid).catch(() => null); const t = st?.tickets?.find((x) => x.key === s.key); if (!t?.draft || t.draft.runId !== s.runId) return null;
+  const dd = await window.lab.ticket(s.key).catch(() => null); return bugsOf(t, dd).filter((b) => b.state !== 'not a bug').length;
+}
 // what a stopped session did last, in plain steps, from its run's record
 async function loadLast(s) {
   ss.lastFor = s.id; ss.last = null;
-  const r = await window.lab.studio.events(s.pid, s.runId);
+  const r = await window.lab.studio.events(s.pid, s.runId); const bugs = s.state === 'finished' ? await bugsOfRun(s) : null;
   if (ss.lastFor !== s.id) return;
-  ss.last = r?.ok ? plainSteps(r.events, { state: s.state === 'finished' ? 'awaiting-approval' : s.ticketState }).slice(-8) : [];
+  ss.last = r?.ok ? plainSteps(r.events, { state: s.state === 'finished' ? 'awaiting-approval' : s.ticketState, bugs }).slice(-8) : [];
   if (studio.open && studio.view === 'sessions') renderStudio();
 }
 function showSessions(openId = null) {
@@ -156,7 +161,7 @@ const ssManyProjects = () => new Set(ss.list.map((x) => x.pid)).size > 1;
 function ssCoordinatorHtml() {
   // the coordinator's own state: a ticket's session that waits is its own row, below
   const h = typeof chat !== 'undefined' && chat.health ? ownOf(chat.health) : null; const co = h?.coordinator;
-  if (!co) return '<div class="ss-co dim">The coordinator is not running. <a data-act="console">Open its panel</a> to start it.</div>';
+  if (!co) return '<div class="ss-co dim">The coordinator is not running. <button type="button" class="link-btn" data-act="console">Start it in Settings</button></div>';
   const word = h.status === 'needs-you' ? 'needs you' : h.status === 'working' ? 'working' : h.status === 'idle' ? 'idle' : (h.label ?? h.status ?? '');
   return `<button class="ss-row co${ss.sel === -1 ? ' sel' : ''}" data-act="console"><span class="g ${h.status === 'needs-you' ? 'warn' : h.status === 'working' ? 'run' : 'idle'}" aria-hidden="true">${h.status === 'needs-you' ? '◐' : '●'}</span><span class="k">Coordinator</span><span class="t">${esc(co.name ?? '')}</span><span class="st">${h.attached ? 'yours' : 'Test Lab\'s own'}</span><span class="w"><b>${esc(word)}</b> · opens in its panel</span></button>`;
 }

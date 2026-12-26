@@ -14,7 +14,7 @@ const { parseRule } = require('./allow-rules');
 function pluginOf(dir) {
   try { if (!fs.statSync(dir).isDirectory()) return { error: `The plugin folder ${dir} is not a folder` }; } catch { return { error: `The plugin folder ${dir} does not exist` }; }
   try {
-    const j = JSON.parse(fs.readFileSync(path.join(dir, '.claude-plugin', 'plugin.json'), 'utf8'));
+    const j = require('../text-file').readJsonFile(path.join(dir, '.claude-plugin', 'plugin.json'));
     return typeof j?.name === 'string' && j.name.trim() ? { name: j.name.trim().slice(0, 80) } : { error: `${path.join(dir, '.claude-plugin', 'plugin.json')} gives the plugin no name` };
   } catch (err) { return { error: err.code === 'ENOENT' ? `${dir} is not a Claude Code plugin: it has no .claude-plugin/plugin.json` : `${path.join(dir, '.claude-plugin', 'plugin.json')} cannot be read` }; }
 }

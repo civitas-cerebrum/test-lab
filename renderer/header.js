@@ -26,14 +26,16 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // The coordinator's problem (Claude Code wants an OK for the coordinator's folder, or it could not start): never only
 // inside the closed console. Health is read at startup whether or not the console was ever opened.
 function coordProblem() { const h = typeof chat !== 'undefined' ? chat.health : null; return h?.problem ?? null; }
+// why Test Lab started none by itself although it may: a decision, not a failure
+function besideText() { const names = typeof chat !== 'undefined' ? chat.health?.beside : null; return names?.length ? `Test Lab started none: ${names.length > 1 ? 'loop sessions are' : 'a loop session is'} here already (${names.join(', ')}), and two loops would claim and post twice. Attach it with "use another session…", or stop it.` : null; }
 function coordStatusHtml() {
-  const pr = coordProblem(); if (!pr) return '';
+  const pr = coordProblem(); if (!pr) { const why = besideText(); return why ? `<button type="button" class="link-btn" data-act="coord-ok" title="${esc(why)}">No coordinator: another loop is here, see why</button>` : ''; }
   return `<button type="button" class="link-btn need" data-act="coord-ok" title="${esc(pr.why ?? '')}">${pr.kind === 'trust' ? 'Coordinator needs your OK — let it use the folder…' : 'Coordinator could not start — see why'}</button>`;
 }
 // The status line's coordinator link: Test Lab's own trust dialog for a trust ask it can answer, else the console with the reason
 async function openCoordinatorAsk() {
   if (typeof canAllow === 'function' && canAllow(chat.health)) { chat.allow = { busy: false, error: null }; renderAllow(); return; }
-  await openChat();
+  await openCoordinator();
 }
 // Who auto pick-up is, in one sentence: the coordinator session, or Test Lab's own runner
 function autoLine(st) {
@@ -54,7 +56,7 @@ function renderStatus() {
   // one ask when the coordinator and the runs wait for the same folder
   const asks = typeof runsNeed === 'function' && p && st ? runsNeed() : []; const both = asks.length && coordWaitsToo();
   const co = both ? '' : coordStatusHtml();
-  if (!p || !st) { const html = [co, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); sw.hidden = true; fitStatus(el, html, html.replace(/>[^<]*<\/button>/, '>Coordinator needs your OK…</button>')); renderSwitcher(); return; }
+  if (!p || !st) { const html = [co, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); sw.hidden = true; fitStatus(el, html, html.replace(/>[^<]*<\/button>/, coordProblem() ? '>Coordinator needs your OK…</button>' : '>No coordinator: why…</button>')); renderSwitcher(); return; }
   sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on); sw.title = `Auto pick-up: ${autoLine(st)}${st.on && !st.auto ? ` Results: ${postsWord(p)}.` : ''}`;
   const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
   const need = st.tickets.filter(needsMe).length + projectAsks().filter((x) => x.count).length; const held = st.tickets.filter((t) => ['stopped by the check', 'look first'].includes(groupOf(t))).length; const failed = st.tickets.filter((t) => groupOf(t) === 'posting failed').length; const ready = st.tickets.filter((t) => groupOf(t) === 'awaiting-approval').length; const running = st.tickets.filter((t) => ['running', 'posting'].includes(t.state) && !needsMe(t)).length; const paused = n('paused'); const wants = st.tickets.reduce((k, t) => k + requestsWaiting(t).length, 0);
@@ -65,7 +67,7 @@ function renderStatus() {
   const line = (level) => {
     const short = level > 0;
     const parts = level >= 3 ? [] : [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto pick-up ${st.on ? 'on' : 'off'}</b>${!short && st.auto ? `<span class="dim" id="auto-by" title="${esc(autoLine(st))}">${esc(st.auto.pending ? `asking ${st.auto.name}…` : `(${st.auto.name})`)}</span>` : ''}${st.on && !st.auto && level < 2 ? `<span class="dim" id="auto-posts">&nbsp;· ${esc(postsWord(p))}</span>` : ''}`];
-    if (co && !(level >= 7 && !document.getElementById('health')?.hidden)) parts.push(short ? co.replace(/>[^<]*<\/button>$/, `>${level >= 6 ? 'Coordinator…' : coordProblem()?.kind === 'trust' ? 'Coordinator needs your OK…' : 'Coordinator could not start…'}</button>`) : co);
+    if (co && !(!coordProblem() && level >= 4) && !(level >= 7 && !document.getElementById('health')?.hidden)) parts.push(short ? co.replace(/>[^<]*<\/button>$/, `>${level >= 6 ? 'Coordinator…' : !coordProblem() ? 'No coordinator: why…' : coordProblem().kind === 'trust' ? 'Coordinator needs your OK…' : 'Coordinator could not start…'}</button>`) : co);
     if (asks.length) parts.push(`<button type="button" class="link-btn need" data-s="allow-runs" title="${esc(`Claude Code has not been told that runs may work in ${asks.map((f) => f.dir).join(' and ')}. ${asks.some((f) => f.own) ? 'No test starts' : 'The tests that read it do not start'} until you give the OK.`)}">${level >= 6 ? 'Runs: OK…' : `${both && !short ? 'Runs and coordinator need your OK…' : short ? 'Runs need your OK…' : `Runs need your OK — let them use ${folderWords(asks)}…`}`}</button>`);
     // a Jira that cannot be read is said at every width: without it the line would look healthy
     if (trouble) parts.push(studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn warn" data-s="${trouble.s}" title="${esc(jiraTroubleTitle(st, trouble))}">${esc(level >= 6 ? 'Jira !' : short ? trouble.short : trouble.words)}</button>`);

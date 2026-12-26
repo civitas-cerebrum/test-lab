@@ -2,10 +2,10 @@
 // that is not there, an issue Jira may already have. Reads only. A person's approval is never held by any of it.
 const fs = require('node:fs');
 const path = require('node:path');
-const { readDefects } = require('../indexer'); const { checkoutRoot, recordRoots, otherCheckouts } = require('../checkout');
+const { readDefects } = require('../indexer'); const { readJsonFile } = require('../text-file'); const { checkoutRoot, recordRoots, otherCheckouts } = require('../checkout');
 
 const base = (p) => String(p ?? '').split(/[\\/]/).pop();
-const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
+const readJson = (f) => { try { return readJsonFile(f); } catch { return null; } };
 
 // A defect's number however it is written: "D3", "d3" and "SHOP-1-D3" are one on SHOP-1. null: not a defect id.
 const defectNo = (id) => /(?:^|-)(D\d+)$/i.exec(String(id ?? '').trim())?.[1]?.toUpperCase() ?? null;

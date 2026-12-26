@@ -80,6 +80,23 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert(projects.save({ ...named.project, testEnv: '' }).ok); assert.equal(projects.get(pid).testEnv, '');
   } vault.set(`account:${pid}:ADMIN`, 'hunter2-fixture'); vault.set(`prop:${pid}:BROWSERSTACK_ACCESS_KEY`, 'bs-secret-fixture');
   assert.deepEqual(saved.project.properties.map((x) => [x.name, x.secret, x.value]), [['BROWSERSTACK_ACCESS_KEY', true, ''], ['FLAGS_HOST', false, 'https://flags.example.test']]);
+  // 2l what is over its limit is refused with the reason and nothing is saved, for every field that has one; at its limit it
+  // is kept whole. A file written by hand is read as it is, and what it has too much of stops no other change
+  { const x = (n) => 'x'.repeat(n); const f = `${dir}/projects.json`; const base = saved.project; const rows = (n, fn) => Array.from({ length: n }, (_, i) => fn(i)); const stage = (o) => ({ stages: [{ name: 'Sign-off', statuses: ['Done'], ...o }] }); const pr = (k, o) => ({ practices: { ...base.practices, [k]: { ...base.practices[k], ...o } } }); const wf = (o) => ({ workflow: { ...base.workflow, ...o } });
+    const env = (o, i = 0) => ({ name: `env ${i}`, url: 'https://shop.example.test', envFile: '', ...o }); const acc = (o, i = 0) => ({ label: `Account ${i}`, username: 'qa', env: `ACC_${i}`, ...o });
+    const LIMITS = { 'the pickup query': [2000, (n) => wf({ jql: x(n) })], 'the main stage': [60, (n) => wf({ name: x(n) })], 'its environment': [40, (n) => wf({ environment: x(n) })], 'statuses to test': [10, (n) => wf({ trigger: rows(n, (i) => `S${i}`) })], 'issue types': [20, (n) => wf({ types: rows(n, (i) => `T${i}`) })], 'the project name': [80, (n) => ({ name: x(n) })], notes: [4000, (n) => ({ notes: x(n) })], 'the environment name': [40, (n) => ({ testEnv: x(n) })], 'the e-mail': [200, (n) => ({ jira: { ...base.jira, email: x(n) } })],
+      stages: [8, (n) => ({ stages: rows(n, (i) => ({ name: `Stage ${i}`, statuses: ['Done'] })) })], "a stage's name": [60, (n) => stage({ name: x(n) })], "a stage's query": [2000, (n) => stage({ jql: x(n) })], "a stage's words": [2000, (n) => stage({ instructions: x(n) })], "a stage's statuses": [10, (n) => stage({ statuses: rows(n, (i) => `S${i}`) })],
+      filters: [20, (n) => ({ filters: rows(n, (i) => ({ name: `F${i}`, jql: 'a = b' })) })], "a filter's query": [2000, (n) => ({ filters: [{ name: 'Mine', jql: x(n) }] })], "a filter's name": [60, (n) => ({ filters: [{ name: x(n), jql: 'a = b' }] })], environments: [10, (n) => ({ environments: rows(n, (i) => env({}, i)) })], "an environment's name": [40, (n) => ({ environments: [env({ name: x(n) })] })], "an environment's address": [300, (n) => ({ environments: [env({ url: `https://${x(n - 8)}` })] })],
+      accounts: [20, (n) => ({ accounts: rows(n, (i) => acc({}, i)) })], "an account's name": [60, (n) => ({ accounts: [acc({ label: x(n) })] })], "an account's user name": [200, (n) => ({ accounts: [acc({ username: x(n) })] })], properties: [40, (n) => ({ properties: rows(n, (i) => ({ name: `P_${i}`, value: '1' })) })], "a property's value": [2000, (n) => ({ properties: [{ name: 'HOST', value: x(n) }] })], "a property's name": [60, (n) => ({ properties: [{ name: x(n).toUpperCase(), value: '1' }] })], "a property's description": [300, (n) => ({ properties: [{ name: 'HOST', value: '1', description: x(n) }] })],
+      'the seed command': [300, (n) => pr('testData', { mode: 'seed', seed: x(n) })], 'the prefix': [30, (n) => pr('testData', { prefix: x(n) })], 'words about test data': [2000, (n) => pr('testData', { notes: x(n) })], 'the format of a bug': [3000, (n) => pr('defects', { template: x(n) })], labels: [10, (n) => pr('defects', { labels: rows(n, (i) => `l${i}`) })], 'never touched': [30, (n) => pr('moves', { never: rows(n, (i) => `N${i}`) })], 'the skip label': [60, (n) => pr('moves', { skipLabel: x(n) })], 'words about sign-ins': [1000, (n) => pr('credentials', { note: x(n) })], 'the last line': [200, (n) => pr('comments', { disclose: x(n) })], 'the style': [2000, (n) => pr('comments', { style: x(n) })], 'the most words': [2000, (n) => pr('comments', { maxWords: n })], 'code folders': [6, (n) => pr('preMerge', { codeRepos: rows(n, (i) => `/code/${i}`) })], 'the start command': [300, (n) => pr('preMerge', { start: x(n) })] };
+    const last = (o) => JSON.stringify(o).match(/x{20,}|"[A-Za-z]+_?\d+"/g)?.at(-1) ?? ''; const wrong = [];
+    for (const [what, [max, part]] of Object.entries(LIMITS)) {
+      const before = fs.readFileSync(f, 'utf8'); const r = projects.save({ ...base, ...part(max + 1) }); if (r.ok || !r.problems.some((p) => p.includes(max.toLocaleString('en')))) wrong.push(`${what}: ${r.ok ? 'saved' : r.problems}`); if (fs.readFileSync(f, 'utf8') !== before) wrong.push(`${what}: something was saved`);
+      const fits = projects.save({ ...base, ...part(max) }); if (!fits.ok || !JSON.stringify(projects.get(base.id)).toLowerCase().includes(last(part(max)).toLowerCase())) wrong.push(`${what}, at its limit: ${fits.problems ?? 'cut'}`); }
+    assert.deepEqual(wrong, [], wrong.join('\n')); assert(projects.save(base).ok);
+    const j = JSON.parse(fs.readFileSync(f, 'utf8')); const long = `project = SHOP AND status = "Ready for QA" ${'AND labels != later '.repeat(110)}AND labels != never`; j.projects.find((p) => p.id === base.id).workflow.jql = long; fs.writeFileSync(f, JSON.stringify(j)); const by = createProjects({ file: f }); const read = by.get(base.id); assert.equal(read.workflow.jql, long.trim(), 'a query written by hand lost its end');
+    assert(by.save({ ...read, notes: 'Another change.' }).ok); assert.equal(by.get(base.id).workflow.jql, long.trim()); assert(!by.save({ ...read, workflow: { ...read.workflow, jql: `${long} x` } }).ok); assert(projects.save(base).ok);
+    console.log(`2l ${Object.keys(LIMITS).length} limits: one more is refused with the reason and nothing saved, at the limit it is kept whole; a longer one written by hand is read whole`); }
   for (const bad of ['ANTHROPIC_API_KEY', 'PATH', 'ADMIN_PASSWORD', 'NODE_OPTIONS']) assert.equal(projects.save({ ...saved.project, properties: [{ name: bad, value: 'x' }] }).ok, false, bad);
   assert.equal(projects.save({ ...saved.project, properties: [{ name: 'A_KEY', value: '1' }, { name: 'a-key', value: '2' }] }).ok, false, 'duplicate');
   assert.equal(saved.project.agent.autonomy, 'supervised'); assert.equal(projects.save({ ...saved.project, id: undefined, name: 'Fresh', agent: undefined }).project.agent.autonomy, 'auto', 'new projects start in auto mode');
@@ -693,6 +710,12 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     for (const r of [await expired.find(pid, 'search', 'SHOP-101'), await expired.find(pid, 'search', 'discount'), await expired.filter(pid, 0)]) {
       assert.equal(r.ok, false); assert.equal(r.signIn, true); assert.equal(r.error, 'Jira needs you to sign in again.');
     }
+    // Jira fails: that is said, never that the ticket does not exist
+    { const down = createSearch({ projects: withFilter, pipeline: pS, jiraFor: () => ({ ...client, search: async () => { throw new Error('Jira answered 500: Internal server error'); } }) }); for (const t of ['SHOP-105', '105']) { const r = await down.find(pid, 'search', t); assert(!r.ok && /^Jira answered 500/.test(r.error ?? ''), `${t}, while Jira fails: ${JSON.stringify(r)}`); } }
+    // more than one page: all of it, and beyond what is read it says that there is more
+    { const add = (n) => { for (let i = 1; i <= n; i += 1) jira.issues[`SHOP-${20000 + i}`] = { ...structuredClone(jira.issues['SHOP-101']), id: String(90000 + i), key: `SHOP-${20000 + i}`, fields: { ...structuredClone(jira.issues['SHOP-101'].fields), summary: 'One of many', issuetype: { name: 'Bug' } } }; }; const had = (await search.filter(pid, 0)).tickets.length;
+      add(120); for (const r of [await search.filter(pid, 0), await search.find(pid, 'sprint')]) assert(r.tickets.length >= had + 120 && !r.more, `the first ${r.tickets.length} stand there as all`); assert((await search.find(pid, 'search', 'One of many')).more, 'the first 50 found by words are not all');
+      add(520); for (const r of [await search.filter(pid, 0), await search.find(pid, 'sprint')]) assert(r.tickets.length === 500 && r.more === true, `${r.tickets.length} of more, and nothing says so`); for (const k of Object.keys(jira.issues)) if (/^SHOP-20\d{3}$/.test(k)) delete jira.issues[k]; }
     // searching never starts a run
     assert.equal(pS.status(pid).active, null);
     pS.close();
@@ -925,6 +948,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert(steps.slice(0, -1).every((x) => x.state === 'done') && steps.at(-1).state === 'done');
     assert.equal(plainSteps(events.slice(0, 9), { state: 'running' }).at(-1).state, 'now', 'the step in progress is marked now');
     assert.equal(plainSteps(events.slice(0, 9), { state: 'failed' }).at(-1).label, "Didn't finish");
+    assert.equal(plainSteps([...events.slice(0, 13), ev({ kind: 'turn', ok: true })], { state: 'posted' }).at(-1).label, 'Finished', 'a number nobody gave is said to be none');
     assert.equal(plainSteps([...events.slice(0, 13), ev({ kind: 'turn', ok: true })], { state: 'posted', bugs: 0 }).at(-1).label, 'Finished: no bugs found');
     assert.equal(plainSteps([...events.slice(0, 13), ev({ kind: 'turn', ok: true })], { state: 'posted', bugs: 1 }).at(-1).label, 'Finished: 1 bug found');
     assert.deepEqual(plainSteps([], { state: 'queued' }), []);
@@ -945,6 +969,9 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       assert.deepEqual(blocks.map((b) => b.label), ['Setup: started the run', 'Scenarios: reading the change', 'Build: getting the build ready ×4', 'Testing: run ×4, review ×3', 'Bug checks: checking suspected bugs', 'Report: writing the report', 'Finished: 2 bugs found']);
       assert(blocks.every((b) => b.steps.length && b.raw.length >= b.steps.length), 'each block keeps its phases and their lines');
       assert.equal(blocks.reduce((n, b) => n + b.raw.length, 0), mix.length, 'every event is under one block');
+      // a problem says what it is, in its own first sentence; the same one again is counted, an earlier other one is told of
+      const err = (text) => ev({ kind: 'error', text }); const told = (...l) => stageBlocks(plainSteps([ev({ kind: 'you', system: true }), ...l], { state: 'running' })).at(-1).label; const blind = err('What this run costs cannot be read: Claude Code keeps no record of its session. The cost shown is too low.');
+      assert.equal(told(blind), 'Problems: What this run costs cannot be read: Claude Code keeps no record of its session'); assert.equal(told(blind, blind), `${told(blind)} ×2`); assert.equal(told(blind, err('Stopped at about $5.20 (estimated), over the $5.00 limit. ▶ continues it.')), 'Problems: Stopped at about $5.20 (estimated), over the $5.00 limit (and 1 more)'); assert.equal(told(err('')), 'Problems: something went wrong');
       assert.deepEqual(stageBlocks(plainSteps(mix.slice(0, 6), { state: 'running' })).filter((b) => b.state === 'now').map((b) => b.stage), ['Build'], 'the stage in progress is marked now');
     }
     console.log('16b plain activity: events become plain steps (started, reading, planning, build, tests n of m, suspected bugs, finished), unknown events kept, raw lines kept');
@@ -1218,6 +1245,9 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert.equal(rows.length, 8, rows.map((r) => `${r.id} ${r.key ?? ''} ${r.state}`).join(' | ')); assert.deepEqual(got, fx.EXPECT);
     // never a guess: a filed bug that carries none of a defect's files and shares too few of its words stays its own row
     const odd = { ...t, posted: { ...t.posted, writes: [...t.posted.writes, { kind: 'defect', ok: true, key: 'SHOP-4999', url: 'https://jira.example.test/browse/SHOP-4999', title: '[Android] Order history sorts by restaurant name', by: 'assistant' }] } };
+    // a bug an earlier post could not file and the draft holds again is one to file, without the old refusal; one that is not in the draft stays "not filed"
+    { const refused = (title) => ({ kind: 'defect', title, ok: false, error: 'Jira answered 400' }); const x = (state) => bugRows({ state, posted: { writes: [refused('Total is wrong'), refused('Old one')] }, draft: { text: '', defects: [{ summary: 'Total is wrong', body: 'New words' }] } }, null).map((r) => [r.title, r.state, r.error ?? null]);
+      for (const state of ['awaiting-approval', 'posting']) assert.deepEqual(x(state), [['Old one', 'not filed', 'Jira answered 400'], ['Total is wrong', 'to file', null]]); }
     const oddRows = bugRows(odd, det); assert.equal(oddRows.length, 9); assert.equal(oddRows.find((r) => r.key === 'SHOP-4999').id ?? null, null);
     console.log('19b the real record\'s bugs: one row each, joined by the files and words they share; the renumbered D2 is D3; severity from the run:', rows.map((r) => `${r.id}=${r.key ?? r.state}`).join(' '));
   }
@@ -1514,6 +1544,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       assert.deepEqual(c.foldersOf(args, '/w/repo'), ['/w/repo'], 'only the workspace needs trust');
       const t = c.explainStart({ folder: '/w/repo', workspace: '/w/repo' });
       assert(t.kind === 'trust' && /works in \/w\/repo/.test(t.why) && /let it use the folder/.test(t.next));
+      const mine = c.explainStart({ error: 'A loop session already exists here (QA login checks · idle), and two would post twice.', own: true, next: 'Attach it.' }); assert(/^Test Lab did not start one: A loop session/.test(mine.why) && mine.next === 'Attach it.', JSON.stringify(mine));
       const f = c.explainStart({ error: 'Error: something odd happened' });
       assert(f.kind === 'failed' && /something odd happened/.test(f.why) && /try again/.test(f.next));
       assert(/not signed in/.test(c.explainStart({ error: 'Please log in' }).why));
