@@ -52,6 +52,8 @@ function takeSaved(b, now) {
   for (const k of ['environments', 'accounts']) next[k] = next[k].map((x) => b[k].find((y) => JSON.stringify(y) === JSON.stringify(x)) ?? x);
   Object.assign(b, next); Object.assign(b.jira, at); b.start = now;
 }
+// the setup is closed without saving: what it stored on the way (a Jira token) goes, unless a project uses it
+function leaveSetup() { if (!studio.builder) return; studio.builder = null; S().setupLeft().catch(() => {}); }
 function newBuilder(from = null) {
   const b = freshBuilder(from); b.rulesOf = projectAt(b); b.start = builtOf(b); // (which Jira project its statuses and rules were set for: setup-project.js)
   b.propose = { wf: !from || !from.workflow.trigger.length, practices: !from?.practices }; return b;
@@ -112,7 +114,7 @@ async function findTickets(text) {
 async function openProjectTicket(pid, key) {
   if (key && typeof panelGivesWay === 'function') panelGivesWay();
   studio.foreign = null; studio.view = 'tickets'; studio.open = true; renderStudio(); await loadStudio();
-  if (studio.data?.projects.some((x) => x.id === pid)) { const other = studio.pid !== pid || studio.sel !== key; showProject(pid, key); studio.builder = null; renderStudio(); await loadStatus(); if (other || waitsForMe(ticket())) studio.pane = 'overview'; } // (what waits for the person is on Overview, whatever tab was used last)
+  if (studio.data?.projects.some((x) => x.id === pid)) { const other = studio.pid !== pid || studio.sel !== key; showProject(pid, key); leaveSetup(); renderStudio(); await loadStatus(); if (other || waitsForMe(ticket())) studio.pane = 'overview'; } // (what waits for the person is on Overview, whatever tab was used last)
   renderStudio();
 }
 // Switching auto pick-up on for the first time: say what will happen and what it costs, and what goes to Jira without
@@ -1446,9 +1448,9 @@ document.addEventListener('click', async (e) => {
   if (a === 'lost-seen') { try { localStorage.setItem('lostList', studio.data.lost.name); } catch { /* storage off */ } studio.data.lost = null; return renderStudio(); }
   if (a === 'new') return startNew();
   if (a === 'edit') return startEdit();
-  if (a === 'builder-cancel') { studio.builder = null; return renderStudio(); }
+  if (a === 'builder-cancel') { leaveSetup(); return renderStudio(); }
   if (b) {
-    if (a === 'open-queries') { const pid = studio.builder?.id ?? studio.pid; studio.builder = null; renderStudio(); await openSettings(); document.querySelector('#sheet [data-group=jira]')?.scrollIntoView({ block: 'start' }); return; }
+    if (a === 'open-queries') { const pid = studio.builder?.id ?? studio.pid; leaveSetup(); renderStudio(); await openSettings(); document.querySelector('#sheet [data-group=jira]')?.scrollIntoView({ block: 'start' }); return; }
     if (a === 'back') { b.step -= 1; b.problems = null; studio.note = null; return renderStudio(); }
     if (a === 'ready-check') return checkReady(true);
     if (a === 'open-app-settings') { await openSettings(); document.querySelector('#sheet [data-group=app]')?.scrollIntoView({ block: 'start' }); return; }

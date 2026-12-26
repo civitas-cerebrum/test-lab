@@ -18,3 +18,10 @@ const ok = (what) => console.log('ok  ', what);
   b.jira.site = 'other.atlassian.net'; assert.equal(followProject(b), true); assert.deepEqual(b.wf.trigger, [], 'the same key on another site is another project');
   ok('the setup keeps each Jira project\'s own rules');
 }
+// ---- Jira tokens no project uses ----
+{
+  const { unusedTokens } = require('../src/product/projects.js'); const p = (site, email) => ({ jira: { site, email, projectKey: 'SHOP' } });
+  const names = ['jira:shop.atlassian.net:qa_example.test', 'jira:shop.atlassian.net:old_example.test', 'jira:https:__ops.atlassian.net_browse:qa_example.test', 'account:p1:A', 'claude:api-key', 'github:token'];
+  assert.deepEqual(unusedTokens(names, [p('shop.atlassian.net', 'QA@example.test'), p('ops.atlassian.net', 'qa@example.test')]), ['jira:shop.atlassian.net:old_example.test'], 'one still stored under the text as typed is its project\'s');
+  assert.deepEqual(unusedTokens(names, []).length, 3, 'only Jira tokens'); ok('a Jira token no project uses is known');
+}

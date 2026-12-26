@@ -349,6 +349,11 @@ function strayToken(names, site, email) {
   const whole = new RegExp(`^jira:_*(?:https?:__)?${re(siteOf(site))}\\.*(?::443)?(?:_.*)?:${re(emailOf(email))}_*$`);
   return names.find((n) => n.length < 120 && n !== tokenName(site, email) && whole.test(n)) ?? null;
 }
+// The stored Jira tokens that no project uses (one still under the text it was typed as counts as its project's).
+function unusedTokens(names, list) {
+  const used = new Set(list.flatMap((p) => { const n = tokenName(p.jira.site, p.jira.email); return [n, names.includes(n) ? null : strayToken(names, p.jira.site, p.jira.email)]; }));
+  return names.filter((n) => n.startsWith('jira:') && !used.has(n));
+}
 
 const triggerJql = (p) => p.workflow.jql || generatedJql(p);
 
@@ -380,4 +385,4 @@ function stageJql(p, st) {
 // what the lanes, hints and messages call the project's test environment
 const testEnvName = (p) => String(p?.testEnv ?? '').trim() || p?.environments?.find((e) => e?.name)?.name || 'test env';
 
-module.exports = { asTickets, testEnvName, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, strayToken, siteOf, emailOf, allStages, stageJql, cleanPractices, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, permissionText };
+module.exports = { asTickets, testEnvName, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, strayToken, unusedTokens, siteOf, emailOf, allStages, stageJql, cleanPractices, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, permissionText };
