@@ -906,7 +906,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'Enter') { if (state.sel) openLoopTicket(state.sel); }
   else if (e.key === ',') openSettings();
   else if (e.key === 'p') { panelGivesWay(); openStudio(); }
-  else if (e.key === 'c') { e.preventDefault(); openChat(); }
+  else if (e.key === 'c') { e.preventDefault(); openCoordinator(); }
   else if (state.ticket && /^[1-7]$/.test(e.key) && (!state.detail?.projectOnly || Number(e.key) === 7)) { state.tab = TABS[Number(e.key) - 1]; renderDetail(); onTicketTab(); }
 });
 

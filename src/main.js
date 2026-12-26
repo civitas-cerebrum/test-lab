@@ -248,7 +248,7 @@ function loopStatus() {
   // the coordinator's own state, whatever the project's status shows (the console and its pill read this)
   // (with its own question: a run that waits has its own, on its ticket and under Sessions, and the two are never mixed)
   const own = { status: h.status, mode: h.mode, label: h.label, reason: h.reason, questions: h.questions ?? null, detail: h.detail ?? null };
-  return { ...pick, own, problem, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, panelDefault: !(HARNESS && process.env.TEST_LAB_PANEL_DEFAULT === '0'), watcher: co.coordinator?.owned === false && !!co.coordinator.watching && !!running?.has(co.coordinator.job), attached: co.coordinator?.owned === false, asked: asked && asked.job === co.coordinator?.job ? asked : null, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, workspaceRecord: w ? coord.trustRecord(w) : null, coordDir: w ? coord.coordDirFor(w) : null }; })(), handbook: co.coordinator?.owned === false ? null : handbookProblem, stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
+  return { ...pick, own, problem, beside: h.status === 'down' && !problem && !co.coordinator && pr.keepRunning && !pr.stoppedByUser ? ensureBeside : null, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, panelDefault: !(HARNESS && process.env.TEST_LAB_PANEL_DEFAULT === '0'), watcher: co.coordinator?.owned === false && !!co.coordinator.watching && !!running?.has(co.coordinator.job), attached: co.coordinator?.owned === false, asked: asked && asked.job === co.coordinator?.job ? asked : null, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, workspaceRecord: w ? coord.trustRecord(w) : null, coordDir: w ? coord.coordDirFor(w) : null }; })(), handbook: co.coordinator?.owned === false ? null : handbookProblem, stoppedByUser: !!pr.stoppedByUser, starting: ensuring, why: ensureWhy };
 }
 function productHealth() {
   if (!product) return null;
@@ -303,7 +303,7 @@ let prefs = null; // coordinator-settings.json
 let legacyCoordDir = null; // <data>/coordination: where the exchange files used to be; moved once into the workspace
 let startProblem = null; // why the last start could not happen: { kind: 'trust' | 'failed', folder, why, next }
 const claudeConfig = () => (!app.isPackaged && process.env.TEST_LAB_CLAUDE_CONFIG) || claudeConfigFile();
-let ensuring = false; let ensureFailedAt = 0; let ensureWhy = null; let ensureKey = null; let continueFailed = null; // the job whose continue failed
+let ensuring = false; let ensureFailedAt = 0; let ensureWhy = null; let ensureBeside = null; /* the loops that are here already, so none is started */ let ensureKey = null; let continueFailed = null; // the job whose continue failed
 // (and a window check that is not about the coordinator says so, so that none is started beside what it checks)
 const AUTO_ALLOWED = () => !HARNESS || (!!process.env.TEST_LAB_CLAUDE_BIN && process.env.TEST_LAB_AUTO_COORDINATOR !== '0');
 const claudeBin = () => findBin('claude', process.env.TEST_LAB_CLAUDE_BIN);
@@ -413,7 +413,8 @@ async function ensureCoordinator(list, force = false, check = true) {
   const c = coordination(model).coordinator;
   if (force) { ensureFailedAt = 0; ensureKey = coord.decide({ prefs: prefs.read(), live: list, coordinator: c, workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, runs: runJobs(), noContinue: !!c && continueFailed === c.job }).key ?? null; }
   const d = coord.decide({ prefs: prefs.read(), live: list, coordinator: c, workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, runs: runJobs(), busy: ensuring, failedAt: ensureFailedAt, previous: ensureKey, noContinue: !!c && continueFailed === c.job });
-  ensureWhy = d.why; ensureKey = d.key ?? null;
+  if (String(ensureBeside) !== String(d.beside ?? null)) setTimeout(() => win?.webContents.send('loop-health'), 0);
+  ensureWhy = d.why; ensureKey = d.key ?? null; ensureBeside = d.beside ?? null;
   if (d.action === 'none') return;
   const r = await startCoordinator(d.action === 'continue' ? c : null, null, { check });
   ensureKey = null;

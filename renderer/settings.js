@@ -146,6 +146,7 @@ function coordinatorHtml() {
     ${h.handbook ? `<div class="s-warn" id="coord-handbook-set">${esc(h.handbook)}</div>` : ''}
     ${chat.togNote ? `<div class="${/^Not /.test(chat.togNote) ? 's-warn' : 'dim'}" id="coord-note" role="status">${esc(chat.togNote)}</div>` : ''}
     ${h.problem && !(chat.togNote ?? '').includes(h.problem.why) ? `<div class="s-warn" id="coord-problem" role="status">The coordinator could not start. ${esc(h.problem.why)} ${esc(h.problem.next ?? '')}</div>` : ''}${canAllow(h) ? '<button type="button" class="btn" data-chat="allow-ask">let it use the folder…</button>' : ''}
+    ${besideText() && !chat.acting && !(chat.togNote ?? '').startsWith('Not ') ? `<div class="dim" id="coord-beside" role="status">${esc(besideText())}</div>` : ''}
     <p class="dim">Its panel shows that session's own terminal. Start, stop and restart are at the top of it.</p></section>`;
 }
 // The coordinator's section alone, when its state changed while Settings is open: what is typed elsewhere stays untouched

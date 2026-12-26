@@ -150,7 +150,7 @@ function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = f
   // a loop-like session in, above or inside the folders it would serve: open it, do not start a second one (runs: the
   // sessions Test Lab started for tickets, whatever their names)
   const near = live.filter((s) => s.cwd && !runs.includes(s.id) && /qa|loop|pipeline/i.test(s.name ?? '') && [workspace, cwd].some((f) => f && (inside(f, s.cwd) || inside(s.cwd, f))));
-  if (near.length) return none(`a loop session already exists (${near.map((s) => s.name).join(', ')})`);
+  if (near.length) return { ...none(`a loop session already exists (${near.map((s) => s.name).join(', ')})`), beside: near.map((s) => s.name) };
   return twice({ action: 'start', why: 'none running' });
 }
 

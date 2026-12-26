@@ -1603,7 +1603,7 @@ document.addEventListener('keydown', (e) => {
   }
   // r goes to the run control and stops there: a run starts with Enter on it, never with one slip of a key
   if (free && e.key === 'r') { const b = document.querySelector('#studio .s-pane .runctl button:not([data-s=stop])'); if (b) { e.preventDefault(); b.focus({ focusVisible: true }); } return; }
-  if (free && e.key === 'c') { e.preventDefault(); return openChat(); }
+  if (free && e.key === 'c') { e.preventDefault(); return openCoordinator(); }
   if (free && e.key === 's') { e.preventDefault(); return showSessions(); }
   if (free && e.key === ',') { e.preventDefault(); return openSettings(); }
   // Projects is home: Esc never closes it, it only leaves a text box

@@ -26,8 +26,10 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // The coordinator's problem (Claude Code wants an OK for the coordinator's folder, or it could not start): never only
 // inside the closed console. Health is read at startup whether or not the console was ever opened.
 function coordProblem() { const h = typeof chat !== 'undefined' ? chat.health : null; return h?.problem ?? null; }
+// why Test Lab started none by itself although it may: a decision, not a failure
+function besideText() { const names = typeof chat !== 'undefined' ? chat.health?.beside : null; return names?.length ? `Test Lab started none: ${names.length > 1 ? 'loop sessions are' : 'a loop session is'} here already (${names.join(', ')}), and two loops would claim and post twice. Attach it with "use another session…", or stop it.` : null; }
 function coordStatusHtml() {
-  const pr = coordProblem(); if (!pr) return '';
+  const pr = coordProblem(); if (!pr) { const why = besideText(); return why ? `<button type="button" class="link-btn" data-act="coord-ok" title="${esc(why)}">No coordinator: another loop is here, see why</button>` : ''; }
   return `<button type="button" class="link-btn need" data-act="coord-ok" title="${esc(pr.why ?? '')}">${pr.kind === 'trust' ? 'Coordinator needs your OK — let it use the folder…' : 'Coordinator could not start — see why'}</button>`;
 }
 // The status line's coordinator link: Test Lab's own trust dialog for a trust ask it can answer, else the console with the reason
