@@ -2362,6 +2362,20 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
 
   // A change to a waiting draft: the warnings and the fingerprint follow it, so an earlier approval no longer fits.
   const NO_BUG = 'That bug is no longer in this draft. Nothing was changed.';
+  // "don't attach" on a file of the comment or of one bug: it stays listed there, so that it can be put back where it was
+  const leaveOff = (x, i) => { const [f] = x.attachments.splice(i, 1); x.unattached = [...(x.unattached ?? []).filter((y) => y.path !== f.path), { ...f, was: i }]; };
+  function putBack(pid, key, file, of, then = () => {}) {
+    const project = projects.get(pid); if (!project) return { ok: false, error: 'No such project' };
+    const { out, refused } = vetAttachments([String(file ?? '')], project, path.join(dir, pid, 'out')); // looked at again: it may have changed or gone meanwhile
+    if (!out.length) return { ok: false, error: `Not attached: ${refused[0]?.name ?? 'the file'} (${refused[0]?.why ?? 'not a file'})` };
+    let dup = false;
+    const r = changeDraft(pid, key, (d) => {
+      const x = of(d); if (!x) return NO_BUG; if ((x.attachments ??= []).some((y) => y.path === out[0].path)) { dup = true; return false; }
+      const was = (x.unattached ?? []).find((y) => y.path === out[0].path)?.was ?? x.attachments.length; if (x.unattached) x.unattached = x.unattached.filter((y) => y.path !== out[0].path);
+      x.attachments.splice(was, 0, out[0]); then(d); return true;
+    });
+    return dup ? { ok: false, error: `${out[0].name} is already attached` } : r;
+  }
   function changeDraft(pid, key, fn) {
     let out = null; let why = null; const project = projects.get(pid);
     if (gating.has(`${pid}:${key}`)) return { ok: false, error: "The team's check is reading this draft. Try again in a moment." };
@@ -2613,7 +2627,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       if (!t0 || !projects.get(pid)) return { ok: false, error: `${key} is gone` }; if (beingSent(pid, key) || t0.state === 'posting') return { ok: false, error: SENDING(key) };
       let did = null; update(pid, (st) => { did = settleIn(st.tickets[key], id, there); }); return did === true ? { ok: true } : { ok: false, error: did ?? 'Nothing was changed.' };
     },
-    dropDefectAttachment(pid, key, ref, file) { return changeDraft(pid, key, (d) => { const x = d.defects?.[placeOf(d.defects, ref, 'uid')]; const j = placeOf(x?.attachments, file, 'path'); if (!x?.attachments?.[j]) return false; x.attachments.splice(j, 1); return true; }); },
+    dropDefectAttachment(pid, key, ref, file) { return changeDraft(pid, key, (d) => { const x = d.defects?.[placeOf(d.defects, ref, 'uid')]; const j = placeOf(x?.attachments, file, 'path'); if (!x?.attachments?.[j]) return false; leaveOff(x, j); return true; }); },
+    attachToDefect(pid, key, ref, file) { return putBack(pid, key, file, (d) => d.defects?.[placeOf(d.defects, ref, 'uid')] ?? null); },
     // the owner's own words for a defect before it is filed: its one-line summary and its body, or one of them
     editDefect(pid, key, ref, { summary, body } = {}) {
       const sm = summary == null ? null : String(summary).trim().replace(/\s+/g, ' '); const bd = body == null ? null : String(body).trim();
@@ -2628,12 +2643,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     // the team's check once more, after its own script or rules were put right
     async recheck(pid, key) { const project = projects.get(pid); if (!isGated(project)) return { ok: false, error: 'This project has no check before posting' }; const r = await gateDraft(pid, key); return r ? { ok: true, passed: r.ok } : { ok: false, error: 'This draft is not waiting for approval' }; },
     attachFile(pid, key, file) {
-      const project = projects.get(pid); if (!project) return { ok: false, error: 'No such project' };
-      const { out, refused } = vetAttachments([String(file ?? '')], project, path.join(dir, pid, 'out'));
-      if (!out.length) return { ok: false, error: `Not attached: ${refused[0]?.name ?? 'the file'} (${refused[0]?.why ?? 'not a file'})` };
-      let dup = false;
-      const r = changeDraft(pid, key, (d) => { if ((d.attachments ??= []).some((x) => x.path === out[0].path)) { dup = true; return false; } d.attachments.push(out[0]); placeFiles(d, key); return true; });
-      return dup ? { ok: false, error: `${out[0].name} is already attached` } : r;
+      return putBack(pid, key, file, (d) => d, (d) => placeFiles(d, key));
     },
     // the status move of a draft, on or off; what the run offered is remembered, so it can be put back
     setMove(pid, key, on) {
@@ -2644,7 +2654,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     },
     setMoveNow(pid, key, on) {
       return changeDraft(pid, key, (d) => { const to = d.move ?? d.moveOffered ?? null; if (!to) return false; d.moveOffered = to; d.move = on ? to : null; if (on) delete d.moveBarred; return true; }); },
-    dropAttachment(pid, key, file) { return changeDraft(pid, key, (d) => { const i = placeOf(d.attachments, file, 'path'); if (!d.attachments?.[i]) return false; d.attachments.splice(i, 1); placeFiles(d, key); return true; }); },
+    dropAttachment(pid, key, file) { return changeDraft(pid, key, (d) => { const i = placeOf(d.attachments, file, 'path'); if (!d.attachments?.[i]) return false; leaveOff(d, i); placeFiles(d, key); return true; }); },
     // "don't post": a draft of the assistant's own bugs puts the ticket back where it was, with its run's draft
     // "don't post": nothing more is sent; bugs already filed from the draft one at a time stay in the ticket's record
     reject(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'awaiting-approval') return; ok = true;

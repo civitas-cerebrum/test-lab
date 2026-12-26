@@ -183,23 +183,28 @@ const ddOf = (t) => (studio.det?.key === t?.key ? studio.det.d : null);
 function evidencePanel(t, d) {
   const sent = sentFiles(t, d); const total = evidenceOf(d).length; const times = (sent ?? []).reduce((n, f) => n + (f.times ?? 1), 0);
   const draft = t.state === 'awaiting-approval' ? t.draft : null;
+  // a file taken off the draft is kept all the same: said here too, for the run's own folder is not among the files listed below
+  const seen = !sent || studio.allFiles ? evidenceOf(d).map((f) => f.path) : []; const goes = (sent ?? []).map((f) => f.path);
+  const off = [...(t.draft?.unattached ?? []), ...(t.draft?.defects ?? []).flatMap((x) => (x.unattached ?? []).map((f) => ({ ...f, uid: x.uid, of: x.summary })))].filter((f, i, l) => ![...seen, ...goes].includes(f.path) && l.findIndex((y) => y.path === f.path) === i);
+  mediaList('s-ev:off', off.map((f) => ({ ...f, kind: viewKind(f.name) })));
+  const offHtml = off.length ? `<div class="sec">NOT ATTACHED · ${off.length}</div><div class="flist">${off.map((f, i) => `<div class="erow" data-ev data-left-off>${fileRow('s-ev:off', i, { ...f, kind: viewKind(f.name) })}${draft ? `<button class="btn" data-s="${f.uid ? 'attach-to-defect' : 'attach-file'}"${f.uid ? ` data-uid="${esc(f.uid)}"` : ''} data-path="${esc(f.path)}" title="${f.uid ? `Attach it to the bug: ${esc(f.of)}` : `Attach it to what is posted to ${esc(t.key)}`}">attach</button>` : ''}</div>`).join('')}</div>` : '';
   // what went out (or goes) is the evidence; every file the runs left is one click away (attach and don't attach live there on a draft)
   if (sent && !studio.allFiles) {
     const media = sent.filter((f) => f.path && (f.kind === 'image' || f.kind === 'video')); const rest = sent.filter((f) => !media.includes(f));
     mediaList('s-ev:sent', media); mediaList('s-ev:sent-rest', rest);
     return `<div class="ev-head"><span class="dim">${draft ? `What the post to ${esc(t.key)} will carry` : `What was attached to ${esc(t.key)}`} · ${times} attachment${times === 1 ? '' : 's'}${times !== sent.length ? ` · ${sent.length} files (${times - sent.length} also went to a bug)` : ''}</span><span class="grow"></span>${total ? `<button type="button" class="link-btn" data-s="all-files" aria-pressed="false">all run files (${total})</button>` : ''}</div>
       ${media.length ? `<div class="egrid">${media.map((f, i) => `<div class="etile" data-ev>${tile('s-ev:sent', i, f)}</div>`).join('')}</div>` : ''}
-      ${rest.length ? `<div class="flist">${rest.map((f, i) => (f.path ? `<div class="erow" data-ev>${fileRow('s-ev:sent-rest', i, f)}</div>` : `<div class="frow faint" data-ev><span class="g">∅</span><span class="nm" title="${esc(f.name)}">${esc(f.name)} (no longer on disk)</span><span></span><span></span></div>`)).join('')}</div>` : ''}`;
+      ${rest.length ? `<div class="flist">${rest.map((f, i) => (f.path ? `<div class="erow" data-ev>${fileRow('s-ev:sent-rest', i, f)}</div>` : `<div class="frow faint" data-ev><span class="g">∅</span><span class="nm" title="${esc(f.name)}">${esc(f.name)} (no longer on disk)</span><span></span><span></span></div>`)).join('')}</div>` : ''}${offHtml}`;
   }
   const media = mediaOf(d); const rest = evidenceOf(d).filter((f) => f.kind !== 'image' && f.kind !== 'video');
   const back = sent ? `<div class="ev-head"><span class="dim">Every file the runs of ${esc(t.key)} left · ${total}</span><span class="grow"></span><button type="button" class="link-btn" data-s="all-files" aria-pressed="true">only what was ${draft ? 'chosen' : 'attached'} (${sent.length})</button></div>` : '';
-  if (!media.length && !rest.length) return `${back}<div class="dim">No evidence was kept for ${esc(t.key)} yet.</div>`;
+  if (!media.length && !rest.length) return offHtml ? `${back}${offHtml}` : `${back}<div class="dim">No evidence was kept for ${esc(t.key)} yet.</div>`;
   const on = (f) => (draft?.attachments ?? []).some((a) => a.path === f.path);
   const att = (f) => draft ? `<button class="btn${on(f) ? ' on' : ''}" data-s="attach-file" data-path="${esc(f.path)}" title="${on(f) ? 'Leave it off the post' : `Attach it to what is posted to ${esc(t.key)}`}">${on(f) ? "don't attach" : 'attach'}</button>` : '';
   mediaList('s-ev:media', media); mediaList('s-ev:rest', rest);
   return `${back}${draft ? `<div class="dim">Attach what the post to ${esc(t.key)} should carry; it is sent with the post, nothing before.</div>` : ''}
     ${media.length ? `<div class="sec">SCREENSHOTS AND VIDEOS · ${media.length}</div><div class="egrid">${media.map((f, i) => `<div class="etile${on(f) ? ' on' : ''}" data-ev>${tile('s-ev:media', i, { ...f, name: f.name })}${att(f)}</div>`).join('')}</div>` : ''}
-    ${rest.length ? `<div class="sec">LOGS, TRACES AND DOCUMENTS · ${rest.length}</div><div class="flist">${rest.map((f, i) => `<div class="erow" data-ev>${fileRow('s-ev:rest', i, f)}${att(f)}</div>`).join('')}</div>` : ''}`;
+    ${rest.length ? `<div class="sec">LOGS, TRACES AND DOCUMENTS · ${rest.length}</div><div class="flist">${rest.map((f, i) => `<div class="erow" data-ev>${fileRow('s-ev:rest', i, f)}${att(f)}</div>`).join('')}</div>` : ''}${offHtml}`;
 }
 function detPanel(tab, t) {
   const det = studio.det?.key === t.key ? studio.det : null;
@@ -1039,7 +1044,7 @@ function defectHtml(t, x, i) {
   return `<div class="s-item s-defect" data-defect="${i}" data-uid="${esc(x.uid)}"><span class="grow">${x.by === 'assistant' ? '<span class="chip info" title="The coordinator proposed this bug; it waits for your approval">proposed by the coordinator</span> ' : ''}${sev}<input type="text" class="s-dsum" data-defect-summary="${i}" value="${esc(e?.summary ?? x.summary)}" spellcheck="true" aria-label="Summary of the bug">
     <div class="faint">${where}${origin}${x.edited || e ? ' · edited' : ''}</div>
     ${x.hold ? `<div class="g warn" style="width:auto">${esc(x.hold)}</div>` : ''}${notSavedHtml(t, x.uid)}
-    ${x.attachments?.length ? `<div class="faint">evidence on the new issue:</div>${defectAttachments(x, i)}` : ''}
+    ${x.attachments?.length ? `<div class="faint">evidence on the new issue:</div>${defectAttachments(x, i)}` : ''}${leftOff(x.unattached, x.uid)}
     <details ${e ? 'open' : ''}><summary class="faint">body</summary><textarea data-defect-body="${i}" rows="10" spellcheck="true">${esc(e?.body ?? x.body)}</textarea><div class="faint">as Jira will show it:</div><div class="md s-preview" data-defect-preview="${i}">${jiraText(e?.body ?? x.body)}</div></details></span><span class="s-dacts"><span class="faint">${hasBug(t, x) ? `left out: ${hasBug(t, x).key ? `it is ${esc(hasBug(t, x).key)}` : 'it is in Jira'}. To file it all the same, tick it in the question before posting` : 'filed with the post'}</span><button class="btn" data-s="drop-defect" data-i="${i}" data-uid="${esc(x.uid)}" title="Leave this bug out: it is not filed. It stays listed with restore until the draft is posted or closed.">don't file</button></span></div>`;
 }
 // one bug's evidence: pictures and videos as thumbnails, other files as rows
@@ -1054,6 +1059,9 @@ function defectAttachments(x, i) {
 const sevChip = (v) => v ? `<span class="chip sev ${v === 'critical' || v === 'high' ? 'fail' : v === 'medium' ? 'warn' : ''}" title="Severity">${esc(v)}</span>` : '';
 // the draft's attachments: pictures and videos as the Evidence tab's thumbnails, other files as rows; each opens the viewer
 const attKind = (n) => { const ext = String(n).split('.').pop().toLowerCase(); return ['mp4', 'webm', 'mov'].includes(ext) ? 'video' : ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) ? 'image' : 'file'; };
+// what the person took off the comment or off one bug: listed there until the post, with the way back
+const kb = (n) => `${Math.max(1, Math.round((n ?? 0) / 1024))} KB`;
+const leftOff = (list, uid = null) => (list ?? []).map((x) => `<div class="s-item s-dropped" data-left-off><span class="grow faint">${esc(x.name)} <span class="faint">${kb(x.size)}</span></span><span class="faint">Not attached</span><button type="button" class="btn" data-s="${uid ? 'attach-to-defect' : 'attach-file'}"${uid ? ` data-uid="${esc(uid)}"` : ''} data-path="${esc(x.path)}" aria-label="Attach ${esc(x.name)}">attach</button></div>`).join('');
 function draftAttachments(d) {
   const all = d.attachments.map((x, i) => ({ ...x, i, kind: attKind(x.name) }));
   mediaList('s-draft:att', all.map((x) => ({ path: x.path, name: x.name, size: x.size, kind: x.kind })));
@@ -1142,7 +1150,7 @@ function draftHtml(t, d) {
     ${d.dropped?.length ? `<div class="s-part">Not filed · ${d.dropped.length}</div>${d.dropped.map((x, j) => `<div class="s-item s-dropped"><span class="grow faint">${esc(x.summary)}${x.unsure ? '<div class="g warn" style="width:auto">This bug may already be in Jira: no answer came when it was filed. Look there first; restore it only if it is missing.</div>' : ''}</span><span class="faint">${x.unsure ? 'Set aside' : 'Not filed'}</span>${x.unsure ? `<button type="button" class="link-btn" data-s="maybe-there" data-id="${esc(postRecord.idOf(postRecord.lostBug(x.summary)))}">it is in Jira</button>` : ''}<span class="faint" aria-hidden="true">·</span><button class="link-btn" data-s="restore-defect" data-j="${j}" data-uid="${esc(x.uid)}" title="Put it back with the bugs filed with the post">restore</button></div>`).join('')}` : ''}
     ${d.defects?.length ? `<div class="s-part">Bugs · ${((n, all) => (n === all ? `${all} filed with the post` : `${n} filed with the post, ${all - n} left out`))(freshOf(t, d).defects.length, d.defects.length)}</div>${d.defects.map((x, i) => defectHtml(t, x, i)).join('')}`
       : d.bugs?.length && !d.filed?.length ? `<div class="dim">Bugs found: ${d.bugs.map((x) => `<b>${esc(x.title)}</b> ${sevChip(x.severity)}${x.build?.same === false ? ' <span class="chip warn" title="Confirmed on another build, not on the build under test">other build</span>' : ''}`).join(' · ')} <span class="faint">(reported in the comment)</span></div>` : ''}
-    ${d.attachments?.length ? `<div class="s-part">Attachments · ${d.attachments.length}</div>${draftAttachments(d)}` : ''}
+    ${d.attachments?.length || d.unattached?.length ? `<div class="s-part">Attachments · ${d.attachments?.length ?? 0}</div>${d.attachments?.length ? draftAttachments(d) : ''}${leftOff(d.unattached)}` : ''}
     ${d.move || d.moveOffered ? `<div class="s-part">Status</div><label class="s-chk s-move"><input type="checkbox" data-draft-move ${d.move ? 'checked' : ''}> <span>Move ${esc(t.key)} to <b>${esc(d.move ?? d.moveOffered)}</b></span></label>${d.moveBarred && !d.move ? `<div class="g warn" data-barred style="width:auto">${esc(t.key)} is not moved: ${esc(d.moveBarred)}.</div>` : ''}` : ''}
     ${d.pr ? prHtml(t, d) : d.prDropped ? `<div class="s-part">Pull request</div><div class="s-item s-dropped"><span class="grow faint">Comment on ${esc(d.prDropped.url)}</span><span class="faint">Left out</span><span class="faint" aria-hidden="true">·</span><button class="link-btn" data-s="restore-pr" title="Send it with the post after all">restore</button></div>` : ''}
     <div class="frow2 s-postrow"><button class="btn primary" data-s="approve" ${studio.busy === 'approve' || emptied(t) || mustSay(d) || d.gate?.checking ? 'disabled' : ''}>${studio.busy === 'approve' ? 'posting…' : mustSay(d) ? 'Answer the question above first' : d.gate?.checking ? 'being checked…' : emptied(t) ? 'Nothing to post yet' : esc(postLabel(freshOf(t, d)))}</button><button class="btn" data-s="reject" title="Nothing is sent. The draft is kept and can be reopened.">Don't post</button><span class="s-cleared g warn" role="status" style="width:auto"${emptied(t) ? '' : ' hidden'}>The comment is empty. Write it, or <button type="button" class="link-btn" data-s="text-back">put the draft's text back</button>.</span></div></div>`;
@@ -1423,6 +1431,11 @@ const noteHere = () => (noteOwn() && (!notedOf()?.key || (studio.view === 'ticke
 const readNote = (key = studio.sel) => { const n = notedOf(); if (!n || (n.pid === studio.pid && (!n.key || n.key === studio.sel || n.key === key))) say(null); };
 const typing = () => !!document.activeElement?.matches?.('input, textarea, select, [contenteditable=true]'); // the keyboard stays where it is
 // What is being done, and what came of it, belongs to the project it was asked in: another one may be open by the time it is done.
+// attach and don't attach take each other's place: the keyboard stays on the file
+async function swapFile(btn, fn, key) {
+  const { path, uid } = btn.dataset; const where = btn.closest('#pin') ? '#pin' : '#s-panel'; const r = await act('drop', fn, key);
+  [...document.querySelectorAll(`#studio ${where} [data-s*=attach][data-path]`)].find((b) => b.dataset.path === path && b.dataset.uid === uid)?.focus({ preventScroll: true }); return r;
+}
 async function act(name, fn, key = null) {
   const pid = studio.pid; const open = key != null && key === studio.sel; const mine = (studio.busyOf ??= {})[pid] = { name };
   studio.busy = name; readNote(key); renderStudio(); const r = await fn();
@@ -1590,7 +1603,8 @@ document.addEventListener('click', async (e) => {
     const kind = (n) => { const ext = String(n).split('.').pop().toLowerCase(); return ['mp4', 'webm', 'mov'].includes(ext) ? 'video' : ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) ? 'image' : ext === 'md' ? 'doc' : 'text'; };
     return openViewer((t.draft?.defects?.[Number(btn.dataset.i)]?.attachments ?? []).map((x) => ({ path: x.path, name: x.name, size: x.size, kind: kind(x.name) })), Number(btn.dataset.j));
   }
-  if (a === 'drop-defect-attachment') return act('drop', () => S().dropDefectAttachment(pid, t.key, btn.dataset.uid, btn.dataset.path), t.key);
+  if (a === 'drop-defect-attachment') return swapFile(btn, () => S().dropDefectAttachment(pid, t.key, btn.dataset.uid, btn.dataset.path), t.key);
+  if (a === 'attach-to-defect') return swapFile(btn, () => S().attachToDefect(pid, t.key, btn.dataset.uid, btn.dataset.path), t.key);
   // the one post: the owner's edits go in first (each re-fingerprints the draft), then a confirm lists every write
   // of exactly that draft; only "post" there sends it
   if (a === 'approve') {
@@ -1623,10 +1637,10 @@ document.addEventListener('click', async (e) => {
   if (a === 'maybe-there' || a === 'maybe-not') { const r = await act('drop', () => S().answerMaybe(pid, t.key, btn.dataset.id, a === 'maybe-there'), t.key); $('#studio [data-asks] button, #studio [data-unknown] button, #studio [data-s=approve]')?.focus({ preventScroll: true }); return r; }
   if (a === 'restore-defect') return act('drop', () => S().restoreDefect(pid, t.key, btn.dataset.uid), t.key);
   if (a === 'all-files') { studio.allFiles = !studio.allFiles; return renderStudio(); }
-  if (a === 'drop-attachment') return act('drop', () => S().dropAttachment(pid, t.key, btn.dataset.path), t.key);
+  if (a === 'drop-attachment') return swapFile(btn, () => S().dropAttachment(pid, t.key, btn.dataset.path), t.key);
   if (a === 'attach-file') {
     const i = (t.draft?.attachments ?? []).findIndex((x) => x.path === btn.dataset.path);
-    return act('drop', () => (i >= 0 ? S().dropAttachment(pid, t.key, btn.dataset.path) : S().attachFile(pid, t.key, btn.dataset.path)), t.key);
+    return swapFile(btn, () => (i >= 0 ? S().dropAttachment(pid, t.key, btn.dataset.path) : S().attachFile(pid, t.key, btn.dataset.path)), t.key);
   }
 });
 
