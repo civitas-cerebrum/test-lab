@@ -50,7 +50,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const demo = dev && process.env.TEST_LAB_ENGINE === 'fake';
   const pluginPath = pkgDir('@civitas-cerebrum/achilles');
   // New runs use the newest verified Achilles; a run in flight keeps the copy it started with.
-  const achilles = createAchilles({ bundledDir: pluginPath, dataDir: path.join(data, 'achilles'), ...(dev && process.env.TEST_LAB_NPM_REGISTRY ? { registry: process.env.TEST_LAB_NPM_REGISTRY } : {}) });
+  const achilles = createAchilles({ bundledDir: pluginPath, dataDir: path.join(data, 'achilles'), inUse: () => pipeline.achillesInUse(), ...(dev && process.env.TEST_LAB_NPM_REGISTRY ? { registry: process.env.TEST_LAB_NPM_REGISTRY } : {}) });
   const autoUpdate = () => { try { return JSON.parse(require('node:fs').readFileSync(path.join(data, 'achilles', 'settings.json'), 'utf8')).auto !== false; } catch { return true; } };
   if (autoUpdate()) achilles.update().then((r) => { send('studio-changed', { achilles: true }); if (r.updated) notify({ kind: 'update', id: `achilles:${r.version ?? r.note ?? Date.now()}`, target: { screen: 'studio' }, title: 'Achilles was updated', body: r.note }); }).catch(() => {});
   const claudeOverride = dev ? process.env.TEST_LAB_CLAUDE_BIN ?? null : null;

@@ -1404,7 +1404,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     { const gone = folderGone(project); if (gone) { await desk?.letGo('the run did not start'); return notStarted(pid, key, gone, !!before, { byQueue, withoutUntrusted }); } }
     fs.mkdirSync(outDir, { recursive: true }); S.excludeLocally(project.repo); fs.mkdirSync(path.dirname(eventsFile(pid, runId)), { recursive: true });
     const outFile = path.join(outDir, 'verdict.json');
-    const slot = { pid, key, runId, job: null, sessionId: before?.sessionId ?? null, sdir, outFile, mask: maskFor(pid, project), waiting: null, base: 0, allow: 0, reader: null, first: null, at: Date.now(), plugins: before ? before.plugins ?? [] : x?.plugins?.map((p) => p.dir) ?? [], achillesDir: before ? before.achillesDir ?? null : x?.achilles?.dir ?? null };
+    const slot = { pid, key, runId, job: null, sessionId: before?.sessionId ?? null, sdir, outFile, mask: maskFor(pid, project), waiting: null, base: 0, allow: 0, reader: null, first: null, at: Date.now(), plugins: before ? before.plugins ?? [] : x?.plugins?.map((p) => p.dir) ?? [], achillesDir: before ? before.achillesDir ?? null : x?.achilles?.dir ?? pluginDir() };
     // continued after it had given its verdict (it was cut off in between): that verdict stands, and only missing ids are
     // taken from what comes now
     if (before && before.verdict == null) { slot.first = validVerdict(firstFile(pid, before.id)) ?? validVerdict(path.join(runDir(project, before.id), 'verdict.json')); if (slot.first) keepFirst(pid, runId, maskDeep(slot.mask, slot.first)); }
@@ -2331,6 +2331,13 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     hasSecrets() { return everySecret().length > 0; },
     // what the coordinator's file says of the team's rules, or null (an untouched project: nothing)
     teamRules(pid) { const p = projects.get(pid); return team && hasRules(p) ? team.forCoordinator(p) : null; },
+    // The Achilles versions runs still need: of a session that works or was reopened, and of a ticket's last run while it can
+    // be continued or its draft waits (its session may be asked about it)
+    achillesInUse() {
+      const over = ['posted', 'rejected', 'removed', 'skipped']; const runs = [...[...talks.values()].map((s) => runOf(s.pid, s.of)), ...[...adrift].map((s) => runOf(s.pid, s.runId))];
+      for (const p of projects.all().projects) for (const t of Object.values(peek(p.id).tickets)) if (!over.includes(t.state) || live.get(p.id)?.key === t.key) runs.push(t.runs?.at(-1));
+      const has = runs.filter((r) => r?.job || r?.achillesDir); return has.some((r) => !r.achilles) ? null : [...new Set(has.flatMap((r) => [r.achilles, ...(r.achillesDir ? [path.basename(r.achillesDir)] : [])]))]; // (one of an earlier Test Lab, without its version: nobody can tell)
+    },
     // for whoever asks often and needs no more: whether it is on, what runs, and the tickets as they are on record (to look at only)
     glance(pid) { const st = peek(pid); const slot = live.get(pid); const co = autoOf(projects.get(pid)); return { on: co ? co.on : !!st.on, auto: co, active: activeOf(slot), tickets: Object.values(st.tickets) }; },
     // brief: for the coordinator's file, which does not say what a ticket was tested on, which files went out or how far a

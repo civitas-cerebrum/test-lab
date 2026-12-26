@@ -39,7 +39,7 @@ function untar(buffer, dest) {
   return count;
 }
 
-function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = fetch }) {
+function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = fetch, inUse = () => [] }) {
   const bundled = json(path.join(bundledDir, 'package.json')) ?? { version: '0.0.0', dependencies: {} };
   const stateFile = path.join(dataDir, 'current.json');
   let last = { checkedAt: null, note: null };
@@ -53,6 +53,14 @@ function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = 
     return { version: bundled.version, dir: bundledDir, source: 'bundled' };
   }
 
+  // Copies of earlier updates go once no run needs them: a session that works, or waits to be continued, reads its Achilles
+  // from the folder it was started with. inUse: the versions such runs have, or null when that cannot be told (all stay).
+  // What cannot be removed now goes at a later look; the update is done either way.
+  function tidy() {
+    let used; try { used = inUse(); } catch { used = null; } if (!used) return; const c = current();
+    let names = []; try { names = fs.readdirSync(dataDir); } catch { return; }
+    for (const n of names) if (/^\d+\.\d+\.\d+$/.test(n) && n !== c.version && !used.includes(n)) try { fs.rmSync(path.join(dataDir, n), { recursive: true, force: true }); } catch { /* another program holds it */ }
+  }
   async function update() {
     const now = current();
     const done = (note, extra = {}) => { last = { checkedAt: new Date().toISOString(), note }; return { ...current(), ...last, ...extra }; };
@@ -63,7 +71,7 @@ function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = 
       meta = await res.json();
     } catch { return done(`The registry could not be reached; using Achilles ${now.version}.`); }
     if (meta?.name !== PACKAGE || !/^\d+\.\d+\.\d+$/.test(meta.version ?? '')) return done(`The registry's answer was not understood; using Achilles ${now.version}.`);
-    if (cmp(meta.version, now.version) <= 0) return done(null, { latest: meta.version });
+    if (cmp(meta.version, now.version) <= 0) { tidy(); return done(null, { latest: meta.version }); }
     // the app carries the libraries Achilles runs on; a release that changes them needs a new app
     const want = JSON.stringify(Object.entries(meta.dependencies ?? {}).sort()); const have = JSON.stringify(Object.entries(bundled.dependencies ?? {}).sort());
     if (want !== have) return done(`Achilles ${meta.version} is out, but it needs a newer Test Lab. Using ${now.version}.`, { latest: meta.version, needsApp: true });
@@ -73,8 +81,7 @@ function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = 
     try {
       await install(meta, dir);
       fs.writeFileSync(stateFile, JSON.stringify({ version: meta.version, dir, at: new Date().toISOString(), integrity }));
-      for (const n of fs.readdirSync(dataDir)) if (/^\d+\.\d+\.\d+$/.test(n) && n !== meta.version) fs.rmSync(path.join(dataDir, n), { recursive: true, force: true });
-      return done(`Updated Achilles ${now.version} → ${meta.version}.`, { latest: meta.version, updated: true });
+      tidy(); return done(`Updated Achilles ${now.version} → ${meta.version}.`, { latest: meta.version, updated: true });
     } catch (err) {
       return done(`Achilles ${meta.version} could not be installed (${err.message}); using ${now.version}.`, { latest: meta.version });
     }
