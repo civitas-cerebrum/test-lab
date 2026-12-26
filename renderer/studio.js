@@ -823,7 +823,7 @@ function pinHtml(t, active) {
   if (t.state === 'needs-you') return `<section class="pin q" id="pin" tabindex="-1" data-pin="question">${waitingHtml(t, active)}</section>`;
   if (d && t.state === 'awaiting-approval') return `<section class="pin" id="pin" tabindex="-1" data-pin="draft">${draftHtml(t, d)}</section>`;
   // stopped by a limit (spending, or hours of work), not by the person: the reason and the amount, in the run's own words
-  if (t.state === 'paused' && t.limit) return `<section class="pin q" id="pin" tabindex="-1" data-pin="limit"><div class="pin-h"><span class="what warn">Reached its limit</span><span class="aside">its session kept</span></div><div>${esc(t.error ?? '')}</div><div class="dim">Nothing runs on this ticket until you continue it; other tickets and auto pick-up carry on. The limits are in <button type="button" class="link-btn" data-s="open-project-settings">Settings → Project</button>.</div></section>`;
+  if (t.state === 'paused' && cutSays(t)) return `<section class="pin q" id="pin" tabindex="-1" data-pin="limit"><div class="pin-h"><span class="what warn">${cutSays(t)}</span><span class="aside">its session kept</span></div><div>${esc(t.error ?? '')}</div><div class="dim">Nothing runs on this ticket until you continue it; other tickets and auto pick-up carry on.${t.limit ? ' The limits are in <button type="button" class="link-btn" data-s="open-project-settings">Settings → Project</button>.' : ''}</div></section>`;
   if (t.state === 'paused') return '<section class="pin q" id="pin" tabindex="-1" data-pin="paused"><div class="pin-h"><span class="what warn">Paused</span><span class="aside">at a safe point, its session kept</span></div><div>Held between two steps of the run. Nothing runs on this ticket until you resume; other tickets and auto pick-up carry on.</div></section>';
   if (t.state === 'rejected' && d) return `${notPostedHtml(t)}${t.posted ? postedHtml(t) : ''}`;
   if (t.state === 'posting') return postingHtml(t);
@@ -910,6 +910,9 @@ function queuedSays(t) {
   if (t.asked) return `${busy ? `It was asked for and starts by itself after ${busy}.` : 'It was asked for and starts by itself.'}${at}`;
   return st?.on ? 'It is in the queue and starts by itself when its turn comes.' + at : `It is in the queue, but auto pick-up is off, so it does not start by itself: press ${busy ? `"${askedText(busy, false)}"` : 'Run test'}, or switch auto pick-up on.`;
 }
+// why a run stopped that the person did not pause: a limit of its own, or something it needs was gone; null for a pause
+const CUT_SAYS = { true: 'Reached its limit', cost: 'Its limit could not be kept', phone: 'Its phone was lost', claude: 'Claude could not be reached' };
+const cutSays = (t, low = false) => { const s = CUT_SAYS[t.limit || t.cutOff]; return !s ? null : low && !s.startsWith('Claude') ? s[0].toLowerCase() + s.slice(1) : s; };
 // What the last run wrote down with its verdict: what it leaves to the person instead of asking, and what it decided itself
 // (of the run the draft on the page came from; before there is one, of the last run)
 const shownRun = (t) => { const id = FINISHED.includes(t.state) || t.state === 'posting' ? t.draft?.runId ?? t.draft?.prior?.draft?.runId : null; return id ? t.runs?.find((r) => r.id === id) : t.runs?.at(-1); };
@@ -989,7 +992,7 @@ function nowHtml(tickets) {
   const parts = [...(waiting.length ? waiting : [['needs', 'Needs you', [], 'Nothing waits for you.']]),
     ['running', 'Running', rows(of('running'), (t) => (t.state === 'posting' ? 'posting' : agoShort(t.runs?.at(-1)?.startedAt).replace(/^(.*) ago$/, 'started $1 ago'))), 'Nothing is running.'],
     // no question, so the header does not count them as one; a run at rest goes on only when the person says so
-    ['paused', 'Paused', rows(of('paused'), (t) => (t.limit ? 'reached its limit' : 'paused'))], ['didnt', "Didn't finish", rows(of('failed'), (t) => (t.state === 'stopped' ? 'stopped by you' : agoShort(agoOf(t))))],
+    ['paused', 'Paused', rows(of('paused'), (t) => cutSays(t, true) ?? 'paused')], ['didnt', "Didn't finish", rows(of('failed'), (t) => (t.state === 'stopped' ? 'stopped by you' : agoShort(agoOf(t))))],
     ['done', 'Done since yesterday', rows([...of('posted'), ...of('rejected')].filter((t) => Date.parse(agoOf(t)) >= since).sort((x, z) => String(agoOf(z)).localeCompare(String(agoOf(x)))), (t) => `${STATE_LABEL[t.state]} ${agoShort(agoOf(t))}`), 'Nothing was finished since yesterday.']];
   return `<div class="s-now">${parts.filter(([, , l, none]) => none || l.length).map(([id, title, l, none]) => `<section data-now="${id}"><h3>${title}${l.length ? ` <span class="n">${l.length}</span>` : ''}</h3>${l.length ? `${l.slice(0, 6).join('')}${l.length > 6 ? `<div class="dim">and ${l.length - 6} more in the list</div>` : ''}` : `<div class="dim">${none}</div>`}</section>`).join('')}</div>`;
 }
@@ -1178,7 +1181,7 @@ const ageTip = (iso, state) => `${AGE_WORD[state] ?? 'ended'} ${ago(iso)}`;
 // One ticket of yours: its sign, key and title, the verdict and how long it waits; under it why it waits, where the
 // person has something to answer or to look at first.
 function ticketRowHtml(t, st) {
-  const why = reasonOf(t); const since = sinceOf(t); const paused = t.state === 'paused' ? (t.limit ? 'reached its limit' : 'paused at a safe point') : null;
+  const why = reasonOf(t); const since = sinceOf(t); const paused = t.state === 'paused' ? cutSays(t, true) ?? 'paused at a safe point' : null;
   const sign = needsMe(t) ? `<span class="g need-sign" title="needs you: ${t.state === 'needs-you' && !t.notSaved ? 'the run asks something' : esc(stateLabel(t))}">⚠</span>` : `<span class="g ${t.state === 'awaiting-approval' && !postFailed(t) ? 'ready' : dotOf(t)}"${t.state === 'awaiting-approval' ? ` title="${esc(stateLabel(t))}"` : ''}>●</span>`;
   const v = t.needsOk ? '<span class="side g warn" style="width:auto">waits for your OK</span>' : paused ? `<span class="side faint">${paused}</span>` : t.draft?.verdict && t.state !== 'queued' ? `<span class="side g ${t.draft.verdict === 'pass' ? 'pass' : t.draft.verdict === 'fail' ? 'fail' : 'warn'}" style="width:auto">${esc(t.draft.verdict)}</span>` : '<span></span>';
   return `<button class="s-ticket ${waitsForMe(t) ? 'needs-action' : ''} ${t.key === studio.sel ? 'on' : ''}" data-s="select" data-key="${esc(t.key)}">${sign}<b>${hl(t.key)}</b><span class="sum" title="${esc(t.summary)}">${hl(t.summary)}${(st.stages?.length ?? 1) > 1 && t.stageName ? ` <span class="faint">· ${esc(t.stageName)}</span>` : ''}</span>${v}${since ? `<span class="age${t.state === 'posted' ? ' s-when' : ''}" data-at="${esc(since)}" data-state="${esc(t.state)}" title="${esc(ageTip(since, t.state))}">${shortAge(since)}</span>` : '<span></span>'}${why ? `<span class="why" title="${esc(why)}">${esc(why)}</span>` : ''}</button>`;
