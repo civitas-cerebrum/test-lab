@@ -1027,19 +1027,25 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   }
 
   // What a session wrote into its run's folder stays there, so it is kept without the secrets it quoted: the verdict,
-  // logs, notes, whatever it is called. Every file is judged by what is in it, not by its name: one with a NUL byte
-  // in its first 8,000 bytes is binary (a picture, a video, an archive) and is left alone; any other is read through in
-  // pieces, however large, and rewritten only when a secret was in it. Not looked into: .git and node_modules (a
-  // checkout the session made there is the project's own code), links, and anything past the first MASK_FILES files.
-  function bytes(s) { return Buffer.from(s, 'utf8').toString('latin1'); } // a string of the bytes: a cut between pieces can never split a character
+  // logs, notes, whatever it is called. Every file is judged by what is in it, not by its name: a picture, a video or an
+  // archive is left alone, any text is read through in pieces, however large, and rewritten only when a secret was in it.
+  // Text is also UTF-16, as PowerShell writes it, with its mark or without, or such lines added to another text. Not looked
+  // into: .git and node_modules (a checkout the session made there is the project's own code), links, and anything past the
+  // first MASK_FILES files.
+  function bytes(s, as = 'utf8') { const b = Buffer.from(s, as === 'utf8' ? 'utf8' : 'utf16le'); return (as === 'be' ? b.swap16() : b).toString('latin1'); } // a string of the bytes: a cut between pieces can never split a character
+  const { utf16 } = require('./run-hook'); // (a NUL byte beside every letter is UTF-16; several in a row, or other control characters, are no text)
+  function isText(b) { return !b.includes(0) || !!utf16(b) || !/\0{3}|[\x01-\x06\x0e-\x1a\x1c-\x1f]/.test(b.toString('latin1')); }
   function maskFile(f, secrets) {
     // (each secret also as JSON writes it: a quote or a backslash in a password is written differently inside a .json file)
-    const DOTS = bytes('••••••'); const keys = [...new Set(secrets.flatMap((x) => [x, JSON.stringify(x).slice(1, -1)]))].map(bytes).filter(Boolean).sort((a, b) => b.length - a.length); const keep = Math.max(...keys.map((k) => k.length)) - 1;
-    const swap = (text) => keys.reduce((t, k) => t.split(k).join(DOTS), text);
+    const words = [...new Set(secrets.flatMap((x) => [x, JSON.stringify(x).slice(1, -1)]))].filter(Boolean); let keys = []; let keep = 0; const dots = new Map();
+    const swap = (text) => keys.reduce((t, k) => t.split(k).join(dots.get(k)), text);
     const MASK_PIECE = 1 << 20; let fd; let out = null; const tmp = `${f}.masking-${process.pid}`;
     try {
       fd = fs.openSync(f, 'r'); const buf = Buffer.alloc(MASK_PIECE);
-      let n = fs.readSync(fd, buf, 0, MASK_PIECE, null); if (!n || buf.subarray(0, Math.min(n, 8000)).includes(0)) return false;
+      let n = fs.readSync(fd, buf, 0, MASK_PIECE, null); const head = buf.subarray(0, Math.min(n, 8000)); if (!n || !isText(head)) return false;
+      // each secret in each way it can stand there; the file's own way first (the bytes of one look like the other's, moved by one)
+      for (const as of utf16(head) === 'be' ? ['be', 'le', 'utf8'] : ['le', 'be', 'utf8']) for (const w of words) if (!dots.has(bytes(w, as))) dots.set(bytes(w, as), bytes('••••••', as));
+      keys = [...dots.keys()].sort((a, b) => b.length - a.length); keep = keys[0].length - 1;
       let carry = ''; let changed = false; const pieces = [];
       const put = (text) => { if (out == null && pieces.length < 4) { pieces.push(text); return; } if (out == null) { out = fs.openSync(tmp, 'w'); for (const x of pieces) fs.writeSync(out, x, null, 'latin1'); pieces.length = 0; } fs.writeSync(out, text, null, 'latin1'); };
       while (n > 0) {

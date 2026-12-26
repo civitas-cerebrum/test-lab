@@ -41,6 +41,10 @@ function standIn(dir) {
   }
   console.log('s1 guard rule: publishing refused in every spelling (git -C, full path, chained, substituted, gh, npm), reading a pull request is not; a read outside the run\'s folders asks, also through a link or a relative path');
 
+  // a script a run wrote is read before it runs, in UTF-16 too: with its mark or without
+  { const shut = `${base}/shut/.testlab/jira`; fs.mkdirSync(shut, { recursive: true }); const line = `Get-Content ${path.resolve(shut).replace(/\\/g, '/')}/a.json\r\n`; const le = Buffer.from(line, 'utf16le'); const be = Buffer.from(line, 'utf16le').swap16();
+    for (const [name, b] of [['utf8', Buffer.from(line)], ['le', le], ['le-mark', Buffer.concat([Buffer.from([0xff, 0xfe]), le])], ['be', be], ['be-mark', Buffer.concat([Buffer.from([0xfe, 0xff]), be])]]) { fs.writeFileSync(`${repo}/${name}.ps1`, b); assert.equal(decide({ tool_name: 'PowerShell', cwd: repo, tool_input: { command: `powershell -File ./${name}.ps1` } }, { roots, protect: [{ tree: shut, shut: true }] }).hookSpecificOutput?.permissionDecision, 'deny', `a script in ${name}`); fs.rmSync(`${repo}/${name}.ps1`); } }
+
   // s1b what an unattended run made itself, and programs' public files: read without a question; all else there still asks
   {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const { its } = require(hookFile); const win = process.platform === 'win32';

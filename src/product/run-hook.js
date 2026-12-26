@@ -195,6 +195,16 @@ function its(file, made, { cwd, tool = 'Read', rest = [], sessionId = null, prot
   });
 }
 
+// UTF-16 text, which PowerShell and some editors write on Windows: 'le' or 'be', by its mark or, without one, because it reads
+// as text that way: no NUL character, no half characters, no control characters. null: other text, or no text at all
+const CONTROL = /[\0-\x06\x0e-\x1a\x1c-\x1f\ufffe\uffff]/;
+function utf16(buf) {
+  if (buf[0] === 0xff && buf[1] === 0xfe) return 'le'; if (buf[0] === 0xfe && buf[1] === 0xff) return 'be'; if (!buf.includes(0)) return null;
+  const b = Buffer.from(buf.subarray(0, Math.min(buf.length, 8000) & ~1)); const zeros = [0, 0]; for (let i = 0; i < b.length; i += 1) if (!b[i]) zeros[i % 2] += 1;
+  const kind = zeros[1] >= zeros[0] ? 'le' : 'be'; const t = (kind === 'be' ? b.swap16() : b).toString('utf16le').replace(/[\ud800-\udbff]$/, ''); // (the last character may be cut)
+  return !CONTROL.test(t) && t.isWellFormed() ? kind : null;
+}
+const textOf = (buf) => { const k = utf16(buf); return k ? (k === 'be' ? Buffer.from(buf.subarray(0, buf.length & ~1)).swap16() : buf).toString('utf16le') : buf.toString('utf8'); };
 // Git Bash on Windows writes C:\work as /c/work; a path a run took from a command may look like that.
 const native = (p, platform = process.platform) => (platform === 'win32' && typeof p === 'string' ? p.replace(/^[\\/]([A-Za-z])(?=[\\/]|$)/, (_m, d) => `${d.toUpperCase()}:`).replace(/^[A-Z]:$/, '$&\\') : p);
 // a pattern with each choice of its braces written out: "{a,b}/*" is "a/*" and "b/*". null: more than anybody means
@@ -307,7 +317,7 @@ function touches(command, protect, cwd, { roots = null, since = 0 } = {}, depth 
       }
       if (goes && !args.some((w) => /[\\/]/.test(w)) && parentOf('.', protect, at, roots)) say('parent');
       const file = RUNS.test(name) ? args.find((w) => /\.\w+$|\//.test(w)) : /[\\/]/.test(words[0]) ? words[0] : null;
-      if (file) { let body = null; try { const f = path.resolve(at, native(file)); const st = fs.statSync(f); if (st.isFile() && st.size < 1e6 && Math.max(st.mtimeMs, st.ctimeMs) >= since) body = fs.readFileSync(f, 'utf8'); } catch { /* none */ } if (body != null && !body.includes('\0')) { if (named(body, protect, at)) return 'named'; if (SHELLS.test(path.basename(file))) { const x = touches(body, protect, at, { roots, since }, depth + 1); if (x) say(x); } } }
+      if (file) { let body = null; try { const f = path.resolve(at, native(file)); const st = fs.statSync(f); if (st.isFile() && st.size < 1e6 && Math.max(st.mtimeMs, st.ctimeMs) >= since) body = textOf(fs.readFileSync(f)); } catch { /* none */ } if (body != null && !body.includes('\0')) { if (named(body, protect, at)) return 'named'; if (SHELLS.test(path.basename(file))) { const x = touches(body, protect, at, { roots, since }, depth + 1); if (x) say(x); } } }
     }
   }
   return out;
@@ -380,4 +390,4 @@ if (require.main === module) {
   process.exit(2);
 }
 
-module.exports = { SHELL_TOOLS, commandOf, NEVER, PUBLISH_REFUSED, publishes, decide, own, its, native, outside, realish, exportLine, handEnv };
+module.exports = { SHELL_TOOLS, commandOf, NEVER, PUBLISH_REFUSED, publishes, decide, own, its, native, outside, realish, exportLine, handEnv, utf16 };

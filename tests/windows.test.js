@@ -74,6 +74,11 @@ part('long', 'a brief of 38,000 characters does not fit on a command line; by it
   const edge = 'x'.repeat(28400); assert.equal(S.fitBrief(edge, { file, outFile: 'v.json' }), edge); assert.equal((await S.exec(cmd, args(edge), { cwd: T, env: process.env })).code, 0);
 });
 
+part('utf16', 'the text PowerShell writes by itself is masked and read', () => {
+  const { utf16 } = require(`${APP}/src/product/run-hook.js`); const f = path.join(T, 'ps.log'); const q = (p) => `'${p.replace(/'/g, "''")}'`;
+  for (const [how, kind] of [[`'signed in with secret-101' > ${q(f)}`, 'le'], [`'signed in' | Out-File ${q(f)} -Encoding bigendianunicode`, 'be'], [`[IO.File]::WriteAllText(${q(f)}, 'signed in, no mark', (New-Object Text.UnicodeEncoding $false,$false))`, 'le']]) { const r = ps(how); assert.equal(r.status, 0, r.stderr); assert.equal(utf16(fs.readFileSync(f)), kind, how); }
+});
+
 (async () => {
   let failed = 0;
   for (const { id, name, fn } of parts) { try { await fn(); console.log(`ok   ${id}: ${name}`); } catch (err) { failed += 1; console.log(`FAIL ${id}: ${name}\n${err.stack}`); } }
