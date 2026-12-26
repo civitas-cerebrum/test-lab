@@ -43,7 +43,7 @@
     }
     if (!steps.length && !turn.length) return [];
     for (const x of steps) x.state = 'done';
-    if (FINISHED.includes(state)) { const n = Number(bugs) || 0; steps.push({ label: `Finished: ${n ? `${n} bug${n === 1 ? '' : 's'}` : 'no bugs'} found`, at: turn.at(-1)?.at ?? null, raw: turn, state: 'done', count: 1 }); }
+    if (FINISHED.includes(state)) { /* (a caller that does not know the number says none) */ const n = Number(bugs) || 0; steps.push({ label: bugs == null ? 'Finished' : `Finished: ${n ? `${n} bug${n === 1 ? '' : 's'}` : 'no bugs'} found`, at: turn.at(-1)?.at ?? null, raw: turn, state: 'done', count: 1 }); }
     else if (DIDNT.includes(state)) steps.push({ label: "Didn't finish", at: turn.at(-1)?.at ?? null, raw: turn, state: 'failed', count: 1 });
     else { if (turn.length && steps.length) steps.at(-1).raw.push(...turn); if (steps.length && ['running', 'needs-you', 'posting'].includes(state)) steps.at(-1).state = 'now'; }
     return steps;

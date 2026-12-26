@@ -73,6 +73,7 @@ module.exports = (win, app) => {
       await part('d8 a finished session: its draft waits, and one press leads to it', async (ok) => {
         await click('#top [data-act=sessions]'); await wait(500); ok(/its draft waits for you/i.test(await text('.ss-page')), 'the list does not say it'); await js(`document.querySelector('.ss-row[data-s="session-open"], .ss-row:not(.co):not(.ro)').id = 'ss1'`);
         await js(`[...document.querySelectorAll('.ss-row')].find((x) => /SHOP-101/.test(x.innerText)).id = 'ss101'`); await click('#ss101'); await wait(500); await shot('session-done'); ok(/Its draft waits for you\./.test(await text('#ss-draft')), 'the session does not say it');
+        await until(`!!document.querySelector('.ss-steps li')`); const last = await text('.ss-steps li:last-child'); const real = await js(`bugsOf(studio.status.tickets.find((t) => t.key === 'SHOP-101')).filter((b) => b.state !== 'not a bug').length`); log('d8 the session says:', last, '| bugs on the ticket:', real); ok(last.startsWith(real ? `Finished: ${real} bug` : 'Finished: no bugs'), `the session says "${last}" for ${real} bugs`);
         await click('#studio [data-act=open-project].primary'); await wait(500); ok(await js(`studio.view === 'tickets' && studio.sel === 'SHOP-101' && !!document.querySelector('#studio [data-s=approve]')`), '"Review the draft" does not lead to it');
       });
       await part('d9 by hand: the comment refused, so the move waits, and the ticket says "Posting failed"', async (ok) => {

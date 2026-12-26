@@ -117,12 +117,17 @@ async function refreshSessions() {
   if (studio.open && studio.view === 'sessions') { renderStudio(); placeSessionTerm(); }
   if (typeof renderSwitcher === 'function') renderSwitcher();
 }
+// the number of bugs the ticket's page gives for this run; null (not said) when the ticket's results are another run's
+async function bugsOfRun(s) {
+  const st = await window.lab.studio.status(s.pid).catch(() => null); const t = st?.tickets?.find((x) => x.key === s.key); if (!t?.draft || t.draft.runId !== s.runId) return null;
+  const dd = await window.lab.ticket(s.key).catch(() => null); return bugsOf(t, dd).filter((b) => b.state !== 'not a bug').length;
+}
 // what a stopped session did last, in plain steps, from its run's record
 async function loadLast(s) {
   ss.lastFor = s.id; ss.last = null;
-  const r = await window.lab.studio.events(s.pid, s.runId);
+  const r = await window.lab.studio.events(s.pid, s.runId); const bugs = s.state === 'finished' ? await bugsOfRun(s) : null;
   if (ss.lastFor !== s.id) return;
-  ss.last = r?.ok ? plainSteps(r.events, { state: s.state === 'finished' ? 'awaiting-approval' : s.ticketState }).slice(-8) : [];
+  ss.last = r?.ok ? plainSteps(r.events, { state: s.state === 'finished' ? 'awaiting-approval' : s.ticketState, bugs }).slice(-8) : [];
   if (studio.open && studio.view === 'sessions') renderStudio();
 }
 function showSessions(openId = null) {

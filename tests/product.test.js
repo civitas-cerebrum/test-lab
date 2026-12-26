@@ -910,6 +910,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert(steps.slice(0, -1).every((x) => x.state === 'done') && steps.at(-1).state === 'done');
     assert.equal(plainSteps(events.slice(0, 9), { state: 'running' }).at(-1).state, 'now', 'the step in progress is marked now');
     assert.equal(plainSteps(events.slice(0, 9), { state: 'failed' }).at(-1).label, "Didn't finish");
+    assert.equal(plainSteps([...events.slice(0, 13), ev({ kind: 'turn', ok: true })], { state: 'posted' }).at(-1).label, 'Finished', 'a number nobody gave is said to be none');
     assert.equal(plainSteps([...events.slice(0, 13), ev({ kind: 'turn', ok: true })], { state: 'posted', bugs: 0 }).at(-1).label, 'Finished: no bugs found');
     assert.equal(plainSteps([...events.slice(0, 13), ev({ kind: 'turn', ok: true })], { state: 'posted', bugs: 1 }).at(-1).label, 'Finished: 1 bug found');
     assert.deepEqual(plainSteps([], { state: 'queued' }), []);
