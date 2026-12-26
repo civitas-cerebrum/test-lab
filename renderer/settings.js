@@ -396,7 +396,8 @@ document.addEventListener('click', async (e) => {
       const ask = e.tests[k] = { busy: true }; renderSheet();
       const r = await window.lab.studio.jqlTest({ site: p.jira.site, email: p.jira.email, jql }); if (e.tests[k] === ask) e.tests[k] = r; // (tested again since: that answer counts)
     } else if (act === 'q-save') {
-      const full = fullFilters(e); const r = await window.lab.studio.saveQueries({ pid, jql: e.jql.trim(), filters: full, known: e.known }); if (r.ok) filtersNow(e, full, r);
+      const mine = filtersTurn.then(async () => { const full = fullFilters(e); const x = await window.lab.studio.saveQueries({ pid, jql: e.jql.trim(), filters: full, known: e.known }); if (x.ok) filtersNow(e, full, x); return x; });
+      filtersTurn = mine.catch(() => {}); const r = await saving(mine);
       e.error = r.ok ? null : r.error; if (r.ok) { sheet.projects = (await window.lab.studio.state()).projects ?? []; sheet.qnote = 'saved'; }
     }
     renderSheet();
