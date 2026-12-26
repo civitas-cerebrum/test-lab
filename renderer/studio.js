@@ -676,6 +676,8 @@ function waitingHtml(t, active) {
   return `<div class="s-req"><b>The run needs you</b><div class="tx">${esc(text)}</div><div class="frow2"><button class="btn primary" data-s="open-session" data-key="${esc(t.key)}">Open its session</button><span class="dim">You answer in the session's own terminal, as you would in Claude Code.</span></div></div>`;
 }
 // the ticket's latest run that is a session of its own (runs from before sessions have none)
+// a reopened session's verdict that did not become a draft, until the ticket is run again
+const unusedLine = (t) => { const x = [...(t.runs ?? [])].reverse().find((r) => r.unused)?.unused; return x && !(t.runs ?? []).some((r) => r.startedAt > x.at) ? `<div class="s-msg g warn" id="t-unused">A reopened session of ${esc(t.key)} wrote a new verdict (${esc(x.verdict)}) that was not made a draft. ${esc(x.why)} What it wrote is under Sessions.</div>` : ''; };
 const sessionRun = (t) => [...(t?.runs ?? [])].reverse().find((r) => r.job && r.sessionId) ?? null;
 const EV = { you: ['you', 'you'], say: ['say', 'agent'], note: ['peer', 'hand-back'], task: ['task', 'expert'], tool: ['tool', 'ran'], status: ['task', 'status'], turn: ['task', 'turn'], error: ['bad', 'error'] };
 // The run as plain steps (renderer/activity.js); "show details" switches to the raw lines
@@ -757,7 +759,7 @@ function runRowHtml(t, active, canRun) {
   // a code folder of the project the run's session was not given (it is not there, or Claude Code does not trust it):
   // named here, on the ticket, since what was tested was tested without it
   const notGiven = (t.notGiven ?? []).length ? `<div class="s-msg g warn" id="not-given">This run's session was not given ${t.notGiven.map((x) => `<b>${esc(x.dir)}</b> (${esc(x.why)})`).join(', ')}. ${t.notGiven.some((x) => /exist/.test(x.why)) ? 'Put the folder back at that path: Test Lab has no screen that changes it at the moment.' : ''}</div>` : '';
-  return `<div class="runrow" data-runrow>${t.tested && !active && (FINISHED.includes(t.state) || t.state === 'posting') ? testedHtml(t) : willHtml(t)}<span class="grow"></span>${DIDNT.includes(t.state) && !active ? '' : playHtml(t, active, canRun)}</div>${notGiven}`;
+  return `<div class="runrow" data-runrow>${t.tested && !active && (FINISHED.includes(t.state) || t.state === 'posting') ? testedHtml(t) : willHtml(t)}<span class="grow"></span>${DIDNT.includes(t.state) && !active ? '' : playHtml(t, active, canRun)}</div>${notGiven}${unusedLine(t)}`;
 }
 // The ticket page: key, title and one status line, then the tab row at the top. Overview is the default tab: the
 // "Will test" line with the run controls and the one state card (#pin) the ticket's state calls for.
