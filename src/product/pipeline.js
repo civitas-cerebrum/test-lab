@@ -9,7 +9,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { NEED_DELAY_MS } = require('../notify'); const { recordRoots } = require('../checkout');
 // a git worktree, or a folder inside a repository: Achilles records at the checkout's root, which is named first
-const besideRepo = (repo, key) => (repo ? recordRoots(repo).slice(1).map((r) => `${path.join(r, '.achilles', 'defect-confirmations', key)} or in `).join('') : ''); const { createSafeFile, plain, patient } = require('./safe-file');
+const besideRepo = (repo, key) => (repo ? recordRoots(repo).slice(1).map((r) => `${path.join(r, '.achilles', 'defect-confirmations', key)} or in `).join('') : ''); const { createSafeFile, plain, patient } = require('./safe-file'); const { siftTickets, mendTickets } = require('./ticket-shape');
 const S = require('./sessions'); const { readJsonFile } = require('../text-file');
 const { customOf } = require('./custom'); const hasRules = (p) => !!(p?.custom || p?.customOpen); /* rules, or ones that were there and are not confirmed gone */ const { carryYes, holdsOf, openText } = require('./gate');
 const { pending: pendingRequests, answer: answerRequest, readRequest, what, MAX_REQUESTS } = require('./publish');
@@ -398,18 +398,21 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const file = (pid) => path.join(dir, pid, 'state.json');
   // What cannot be read is never taken for an empty list, and never written over (safe-file.js).
   const files = new Map(); // project id -> its state file
-  const stateFile = (pid) => { if (!files.has(pid)) { const f = createSafeFile({ file: file(pid), what: 'the list of tickets', ok: (j) => plain(j) && (j.tickets === undefined || plain(j.tickets)), space: 1 }); files.set(pid, f); f.heard((e) => damaged(e, pid)); } return files.get(pid); };
+  const stateFile = (pid) => { if (!files.has(pid)) { const f = createSafeFile({ file: file(pid), what: 'the list of tickets', ok: (j) => plain(j) && (j.tickets === undefined || plain(j.tickets)), space: 1, sift: siftTickets, mend: mendTickets }); files.set(pid, f); f.heard((e) => damaged(e, pid)); } return files.get(pid); };
   // A data file was damaged and restored, or lost: what Test Lab knows may be old or gone. Until the person confirms,
   // nothing is started or sent by itself in the project (in every project, when the file is about all of them).
   const doubtful = new Map(); // project id -> { at, text }, kept in the project's state too
   function damaged(e, pid = null) {
     const list = pid ? [projects.get(pid)].filter(Boolean) : e.hold === false ? [] : projects.all().projects; const name = pid ? `${list[0]?.name ?? 'A project'}: ` : '';
-    const text = e.stuck ? `Test Lab cannot read ${e.what} (${e.stuck}): ${e.file}. Nothing is changed in it. Make the file readable, or close the program that holds it.`
-      : e.restored ? `${e.what[0].toUpperCase()}${e.what.slice(1)} could not be read, so Test Lab put back its last good copy${e.copyAt ? ` (from ${new Date(e.copyAt).toLocaleString()})` : ''}. What happened after that copy may be missing.`
+    const some = (l) => { const n = l.map((x) => String(x.name ?? x).slice(0, 40)); return n.length > 5 ? `${n.slice(0, 5).join(', ')} and ${n.length - 5} more` : n.length > 1 ? `${n.slice(0, -1).join(', ')} and ${n.at(-1)}` : n[0]; };
+    const back = (e.odd ?? []).filter((x) => x.back); const gone = (e.odd ?? []).filter((x) => !x.back); const LEFT = (l) => `Test Lab no longer knows whether ${l.length > 1 ? 'they were' : 'it was'} tested or posted, so ${l.length > 1 ? 'they' : 'it'} can be tested and commented on again.`;
+    const text = e.odd ? [back.length ? `What Test Lab had kept of ${some(back)} could not be read, so it was taken from the last good copy${e.copyAt ? ` (from ${new Date(e.copyAt).toLocaleString()})` : ''}. What happened after that copy may be missing.` : null, gone.length ? `What Test Lab had kept of ${some(gone)} could not be read, and there was no good copy of it, so ${gone.length > 1 ? 'they are' : 'it is'} left out. ${LEFT(gone)}` : null].filter(Boolean).join(' ')
+      : e.stuck ? `Test Lab cannot read ${e.what} (${e.stuck}): ${e.file}. Nothing is changed in it. Make the file readable, or close the program that holds it.`
+      : e.restored ? `${e.what[0].toUpperCase()}${e.what.slice(1)} could not be read, so Test Lab put back its last good copy${e.copyAt ? ` (from ${new Date(e.copyAt).toLocaleString()})` : ''}. What happened after that copy may be missing.${e.out ? ` ${some(e.out)} could not be read in it and ${e.out.length > 1 ? 'are' : 'is'} left out. ${LEFT(e.out)}` : ''}`
         : `${e.what[0].toUpperCase()}${e.what.slice(1)} could not be read, and there was no good copy. ${pid ? 'Test Lab no longer knows which of its tickets were tested or posted, so they can be tested and commented on again.' : 'What it held has to be entered again.'}`;
     const kept = e.aside ? ` The damaged file is kept as ${e.aside}.` : ''; const at = now();
     if (!e.stuck) for (const p of list) doubtful.set(p.id, { at, text: `${text}${kept}` });
-    notify({ kind: 'needs-you', always: true, id: `damaged:${path.basename(e.file)}:${pid ?? ''}:${at}`, target: { screen: 'studio', ...(pid ? { pid } : {}) }, title: `${name}${e.stuck ? `${e.what} cannot be read` : e.restored ? `${e.what} was damaged and restored` : `${e.what} was damaged and is lost`}`, body: `${text}${kept}${e.stuck || e.hold === false ? '' : ' Nothing starts or is posted by itself until you confirm in Test Lab.'}` });
+    notify({ kind: 'needs-you', always: true, id: `damaged:${path.basename(e.file)}:${pid ?? ''}:${at}`, target: { screen: 'studio', ...(pid ? { pid } : {}) }, title: `${name}${e.odd ? `the record of ${some(e.odd)} was damaged${gone.length ? back.length ? ', partly restored' : ' and is left out' : ' and restored'}` : e.stuck ? `${e.what} cannot be read` : e.restored ? `${e.what} was damaged and restored` : `${e.what} was damaged and is lost`}`, body: `${text}${kept}${e.stuck || e.hold === false ? '' : ' Nothing starts or is posted by itself until you confirm in Test Lab.'}` });
     if (!e.stuck) setImmediate(() => { for (const p of list) try { if (doubtful.has(p.id)) update(p.id, () => {}); } catch { /* it stays in memory, and the next save has it */ } });
   }
   const inDoubt = (pid, st = null) => doubtful.get(pid) ?? (st ?? peek(pid)).doubtful ?? null;

@@ -6,6 +6,7 @@ const fs = require('node:fs'); const path = require('node:path'); const os = req
 const { spawn } = require('node:child_process');
 module.exports = (win, app) => {
   // a copy this check started that did get running (the guard failed): it stops at once instead of checking again
+  if (process.env.TEST_LAB_INSTANCE_CHILD && process.env.TEST_LAB_FAIL_START) { win.webContents.once('did-finish-load', async () => { console.log('[h] page:', String(await win.webContents.executeJavaScript('document.body.innerText')).replace(/\s+/g, ' ')); win.close(); }); return; } // (step 5: a start that breaks off)
   if (process.env.TEST_LAB_INSTANCE_CHILD) { console.log('[h] FAILED a second copy got running'); app.quit(); return; }
   const log = (...a) => console.log('[h]', ...a);
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -35,6 +36,9 @@ module.exports = (win, app) => {
         log('3 window-check copy, no test setup → exit', r.code, '|', r.out.split('\n').find((l) => /did not start/.test(l))?.slice(0, 120) ?? '(no message)');
         if (r.code !== 3) throw new Error(`the window-check copy started without a data folder: ${JSON.stringify(r)}`);
       }
+      // 5 a start that breaks off: a window with the reason and the data folder, and closing it ends the app
+      const own = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-fail-')); const broke = await launch({ ...process.env, TEST_LAB_USERDATA: own, TEST_LAB_FAIL_START: 'a record <b>of</b> nobody' }); const page = broke.out.split('\n').find((l) => /\[h\] page:/.test(l)) ?? '(no window)';
+      log('5 a start that breaks off → exit', broke.code, '|', page); if (broke.code !== 0 || !/Test Lab could not start .*a record <b>of<\/b> nobody/.test(page) || !page.includes(path.basename(own))) throw new Error(`no window with the reason: ${JSON.stringify(broke)}`);
       // 4 and this copy is still the one running
       log('4 first window still open:', !win.isDestroyed());
     } catch (err) { log('FAILED', err.stack ?? err); }

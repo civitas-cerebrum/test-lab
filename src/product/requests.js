@@ -257,7 +257,7 @@ function createRequests(d) {
   // notification that was not shown, is made up for.
   const CUT = 'Test Lab was closed while it was going out. What may have arrived is looked for in Jira before anything is sent.';
   function recover() {
-    for (const p of projects.all().projects) {
+    for (const p of projects.all().projects) try {
       const cut = []; const all = Object.values(load(p.id).tickets);
       if (all.some((t) => t.draft?.asked || t.requests?.some((r) => r.state === 'sending'))) update(p.id, (st) => { for (const t of Object.values(st.tickets)) { if (t.draft?.asked) { cut.push(t.draft.asked); leave(t, 'waiting', CUT); } for (const r of t.requests ?? []) if (r.state === 'sending') { cut.push(r.id); r.state = 'waiting'; r.noted = false; r.error = CUT; r.sha = fingerprint(r); } } });
       const recent = (r) => Date.now() - Date.parse(r.takenAt) < CLICK_WITHIN;
@@ -267,7 +267,7 @@ function createRequests(d) {
         if (x.state === 'waiting' && !x.noted) say(p.id, x, was ? { kind: 'approval', id: `${p.id}:${r.id}:cut`, title: `${r.key}: a coordinator request was cut off`, body: x.error } : askedNote(p.id, x));
         tell(p.id, recOf(p.id, r.key, r.id));
       });
-    }
+    } catch (err) { console.error('requests of', p.id, err.message); } // (one project's record never keeps the others, or the window, from starting)
   }
   return { ask, decide, settle, unread, refusedNote, leave, recover };
 }
