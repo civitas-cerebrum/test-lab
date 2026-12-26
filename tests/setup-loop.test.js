@@ -130,3 +130,33 @@ const ok = (what) => console.log('ok  ', what);
   const long = `Works. ${'All fine here. '.repeat(3000)}`; assert.match(contradicts(long, 'pass').silent, /too long to be looked through/); assert.match(contradicts(`The total failed. ${long}`, 'pass').says, /failed/); assert.equal(contradicts(`${long.slice(0, 30000)}…`, 'pass'), null, 'a comment cut to its length is read whole');
   ok('a long text without spaces is read in no time, and one that is too long waits');
 }
+// ---- a keychain that refuses says nothing about what the person confirmed: it counts as off, and nothing of it is lost ----
+{
+  const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path'); const { createProjects } = require('../src/product/projects.js'); const { createApprovals } = require('../src/product/approvals.js'); const { createVault } = require('../src/product/vault.js');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tl-keychain-'))); let locked = false; const no = () => { if (locked) throw new Error('refused'); };
+  const safeStorage = { isEncryptionAvailable: () => true, encryptString: (t) => { no(); return Buffer.from(`v:${t}`); }, decryptString: (b) => { no(); const t = b.toString(); if (!t.startsWith('v:')) throw new Error('another key'); return t.slice(2); } };
+  try {
+    const file = path.join(root, 'projects.json'); const vaultFile = path.join(root, 'vault.json'); const disk = () => JSON.parse(fs.readFileSync(file, 'utf8')).projects[0];
+    const open = () => { const vault = createVault({ file: vaultFile, safeStorage }); const sealFor = (k) => ({ has: (id) => vault.has(`${k}:${id}`), get: (id) => vault.get(`${k}:${id}`), set: (id, t) => vault.set(`${k}:${id}`, t), delete: (id) => vault.delete(`${k}:${id}`), turn: vault.turn, works: vault.works }); const P = createProjects({ file, seal: sealFor('permissions'), rulesSeal: sealFor('rules') }); const A = createApprovals({ file: path.join(root, 'yes.json'), seal: sealFor('commands') }); return { vault, P, A, get: () => P.get(id), said: () => { const w = P.get(id).workflow.permissions; return ['comment', 'move', 'defects'].filter((a) => w[a]).join(' '); } }; };
+    let id = null; let L = open(); L.vault.set('jira:x', 'a token'); const script = path.join(root, 'check.js'); const custom = { gate: { argv: ['node', script] }, moveProof: { argv: ['node', script, 'move'] } };
+    const r = L.P.save({ name: 'Web shop', repo: root, jira: { site: 'shop.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: { trigger: ['Ready for QA'] }, practices: { defects: { mode: 'comment' } }, custom }, { rules: true }); assert(r.ok, JSON.stringify(r)); id = r.project.id;
+    assert(L.P.setPermissions(id, { comment: true, move: true }).ok); assert(L.A.confirm(L.get(), 'gate', L.A.state(L.get(), 'gate').hash).ok); const vaultWas = fs.readFileSync(vaultFile, 'utf8');
+    // started while it refuses: nothing counts as confirmed, and it is said as what it is
+    locked = true; L = open(); assert.equal(L.said(), ''); assert(L.get().permissionsUnread); assert.equal(L.get().customOpen.why, 'unread'); { const c = L.A.state(L.get(), 'gate'); assert(!c.confirmed && c.unread && !c.unsealed); }
+    // a save of something else, a yes and a switch turned on meanwhile
+    assert(L.P.save({ ...L.get(), notes: 'a note' }).ok); assert.equal(L.said(), ''); assert(disk().workflow.permissions.comment, 'the file keeps what the person allowed'); assert(!('permissionsUnread' in disk()) && !('customOpen' in disk()));
+    assert.match(L.P.setPermissions(id, { defects: true }).error, /stays off: this computer's keychain is locked/); assert.match(L.P.settleRules(id, L.get().customOpen.hash, true).error, /cannot be read now/); assert.match(L.P.settleRules(id, L.get().customOpen.hash, false).error, /cannot be read now/); assert.equal(L.A.confirm({ ...L.get(), customOpen: undefined }, 'moveProof', L.A.state(L.get(), 'moveProof').hash).ok, false); assert.equal(fs.readFileSync(vaultFile, 'utf8'), vaultWas, 'nothing sealed is written over');
+    // another program turns one on in the file: a save meanwhile gives it nothing
+    { const j = JSON.parse(fs.readFileSync(file, 'utf8')); Object.assign(j.projects[0].workflow.permissions, { defects: true }); j.projects[0].workflow.permissions.since.defects = '2020-01-01T00:00:00.000Z'; fs.writeFileSync(file, JSON.stringify(j)); } assert(L.P.save({ ...L.get(), notes: 'more' }).ok); assert.equal(L.said(), '');
+    assert(L.P.setPermissions(id, { move: false }).ok, 'turning one off always works'); assert.equal(L.said(), '');
+    // it answers again: seen with the next thing the vault gives, without a restart
+    locked = false; assert.equal(L.vault.get('jira:x'), 'a token'); assert.equal(L.said(), 'comment', 'as the person left them: the one turned off is off, the one another program wrote is off'); assert(!L.get().permissionsUnread && !L.get().customOpen); assert(L.A.state(L.get(), 'gate').confirmed); assert.equal(L.get().notes, 'more');
+    L = open(); assert.equal(L.said(), 'comment', 'after a restart too'); assert(L.A.state(L.get(), 'gate').confirmed);
+    // the person's own change asks the keychain again at once
+    locked = true; L = open(); assert.equal(L.said(), ''); locked = false; assert(L.P.setPermissions(id, { move: true }).ok); assert.equal(L.said(), 'comment move');
+    // an entry the keychain will never give (it is from another key): nothing is confirmed, and a new yes takes its place
+    { const v = JSON.parse(fs.readFileSync(vaultFile, 'utf8')); for (const k of ['permissions', 'rules', 'commands']) v[`${k}:${id}`] = Buffer.from('other').toString('base64'); fs.writeFileSync(vaultFile, JSON.stringify(v)); fs.rmSync(`${vaultFile}.bak`, { force: true }); }
+    L = open(); assert.equal(L.said(), ''); assert(L.P.setPermissions(id, { comment: true }).ok); assert.equal(L.said(), 'comment', 'only the one turned on now'); assert(L.P.settleRules(id, L.get().customOpen.hash, true).ok); assert(!L.get().customOpen); assert(!L.A.state(L.get(), 'gate').confirmed); assert(L.A.confirm(L.get(), 'gate', L.A.state(L.get(), 'gate').hash).ok); L = open(); assert.equal(L.said(), 'comment'); assert(L.A.state(L.get(), 'gate').confirmed);
+    ok('a keychain that refuses loses nothing the person confirmed, and gives nothing');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
