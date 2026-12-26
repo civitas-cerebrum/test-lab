@@ -593,7 +593,9 @@ function allowed(p) {
   let realPath;
   try { realPath = fs.realpathSync(p); } catch { return null; }
   if (settings.isSecretFile(realPath) || settings.isSecretFile(p)) return null;
-  return model.roots.some((root) => realPath === root || realPath.startsWith(root + path.sep)) ? realPath : null;
+  const under = (root) => realPath === root || realPath.startsWith(root + path.sep);
+  // (what a project's runs made can be looked at too, also in a folder the project has left since)
+  return model.roots.some(under) || (product?.pipeline.runFolders() ?? []).some((d) => { try { return under(fs.realpathSync(d)); } catch { return false; } }) ? realPath : null;
 }
 
 // Video seeking needs Range requests answered with 206 and the right slice.

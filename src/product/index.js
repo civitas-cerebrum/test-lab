@@ -207,6 +207,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     // the setup knows nothing of the team's rules and tools: they stay as stored, whatever it sends
     const r = projects.save({ ...project, custom: before?.custom }, { permissions });
     if (!r.ok) return r;
+    if (before && before.repo !== r.project.repo) pipeline.leftFolder(r.project.id, before.repo);
     const keep = new Set(r.project.properties.filter((x) => x.secret).map((x) => x.name));
     for (const x of before?.properties ?? []) if (x.secret && !keep.has(x.name)) vault.delete(`prop:${r.project.id}:${x.name}`);
     for (const x of r.project.properties) { const v = secrets[x.name]; if (x.secret && typeof v === 'string' && v) vault.set(`prop:${r.project.id}:${x.name}`, v); }
