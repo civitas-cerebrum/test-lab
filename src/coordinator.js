@@ -546,8 +546,7 @@ function allowTrust({ configFile, folder, backupDir, now = new Date(), beforeWri
     if (now2 !== raw) continue; // changed under it: start again from what is there now
     const tmp = `${configFile}.testlab-${process.pid}-${Date.now()}.tmp`;
     let mode = 0o600; try { mode = fs.statSync(configFile).mode & 0o777; } catch { /* new file */ }
-    fs.writeFileSync(tmp, JSON.stringify(j, null, 2), { mode });
-    patient(() => fs.renameSync(tmp, configFile));
+    try { fs.writeFileSync(tmp, JSON.stringify(j, null, 2), { mode }); patient(() => fs.renameSync(tmp, configFile)); } catch (err) { fs.rmSync(tmp, { force: true }); return { ok: false, backup, error: `Claude Code's settings (${configFile}) could not be written (${err.code ?? err.message}); nothing was changed.` }; } // (a copy of them is not left behind)
     if (!trusted(configFile, real)) return { ok: false, backup, error: `Claude Code's settings did not keep the answer for ${real}.` };
     return { ok: true, backup, folder: real };
   }

@@ -110,6 +110,12 @@ const ok = (what) => console.log('ok  ', what);
     fs.rmSync(qa); if (process.platform !== 'win32') { fs.symlinkSync(path.join(root, 'away', 'env'), qa); assert.throws(() => save(NEW), /link to a file that is not there/); assert(fs.lstatSync(qa).isSymbolicLink()); fs.unlinkSync(qa); }
     save(NEW); assert.equal(fs.readFileSync(qa, 'utf8').trim(), 'JIRA_EMAIL=new@example.test', 'no file yet: one is made');
     ok('a loop file that cannot be read is never written over');
+    // the token's file cannot be put in place (a folder has its name): the error, and no copy of the token
+    fs.mkdirSync(path.join(root, 'folder')); const named = `JIRA_API_TOKEN_FILE=${path.join(root, 'folder')}\n`; fs.writeFileSync(qa, named); assert.throws(() => save({ ...NEW, 'qa:JIRA_API_TOKEN': 'typed-token' })); assert.equal(fs.readFileSync(qa, 'utf8'), named);
+    for (const n of fs.readdirSync(root)) if (fs.statSync(path.join(root, n)).isFile()) assert(!fs.readFileSync(path.join(root, n), 'utf8').includes('typed-token'), `${n} holds the token`);
+    { const cfg = path.join(root, 'claude.json'); const conf = '{"key":"typed-token"}'; fs.writeFileSync(cfg, conf); const real = fs.renameSync; fs.renameSync = (a, b) => { if (b === cfg) throw Object.assign(new Error('no'), { code: 'EXDEV' }); return real(a, b); }; const repo = path.join(root, 'repo'); fs.mkdirSync(repo);
+      let r; try { r = require('../src/coordinator.js').allowTrust({ configFile: cfg, folder: repo, backupDir: path.join(root, 'backups') }); } finally { fs.renameSync = real; } assert.match(r.error, /could not be written \(EXDEV\)/); assert.equal(fs.readFileSync(cfg, 'utf8'), conf); assert.deepEqual(fs.readdirSync(root).filter((n) => n.startsWith('claude.json')), ['claude.json']); }
+    ok('a file with a secret that could not be put in place is not left behind');
     // the same for Test Lab's own small files: a choice made while the file cannot be read costs none of the others
     const f = path.join(root, 'choices.json'); const real = fs.readFileSync; const held = (fn) => { fs.readFileSync = (x, ...a) => { if (x === f) throw Object.assign(new Error('held'), { code: 'EBUSY' }); return real(x, ...a); }; try { return fn(); } finally { fs.readFileSync = real; } };
     const was = JSON.stringify({ kinds: { approval: false }, stoppedByUser: true, keepRunning: false, more: 1 }); fs.writeFileSync(f, was);
