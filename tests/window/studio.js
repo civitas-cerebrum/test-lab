@@ -290,6 +290,7 @@ module.exports = (win, app, getProduct = () => null) => {
         // the list: the session first, with what it waits for; j / k and Enter work; Esc leaves an open session only
         // when the terminal does not have the keyboard
         await click('#studio [data-s=sessions-back]'); await wait(400);
+        await until(`/Which environment/.test(document.querySelector('#studio .ss-row[data-s=session-open]')?.innerText ?? '')`, 6000).catch(() => {}); // (the list is read again a moment after the run asked something new)
         const list = JSON.parse(await js(`JSON.stringify({ rows: [...document.querySelectorAll('#studio .ss-row[data-s=session-open]')].map((r) => [r.dataset.state, r.querySelector('.k').textContent, r.querySelector('.w').innerText.replace(/\\s+/g, ' ')]), coordinator: document.querySelector('#studio .ss-co')?.innerText.replace(/\\s+/g, ' ') ?? null, term: !document.querySelector('#session-console').hidden, head: document.querySelector('#studio .ss-head')?.innerText.replace(/\\s+/g, ' ') })`));
         await shot('8n-sessions-list');
         log('8n the Sessions list:', JSON.stringify(list));

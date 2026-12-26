@@ -75,6 +75,10 @@ const ok = (what) => console.log('ok  ', what);
     fs.utimesSync(path.join(ws, '.achilles/pipeline/tickets/SHOP-2.json'), new Date(), new Date()); assert.equal(look().unread.length, 2, 'a file being written this moment is not called damaged');
     const none = publicModel(emptyModel('why')); assert.ok(none.lanes.length && Array.isArray(none.items) && none.tickets && none.loop && none.error === 'why', 'the window has a model also when nothing could be read');
     ok(`the loop's model stands ${n} damaged files`);
+    // evidence is read from docs/evidence/<KEY> also when the loop has no record of the ticket, or there is no loop at all
+    put('docs/evidence/SHOP-8/proof.png', 'x'); const plainWs = path.join(root, 'plain', 'shop'); fs.mkdirSync(path.join(plainWs, 'docs', 'evidence', 'SHOP-8'), { recursive: true }); fs.writeFileSync(path.join(plainWs, 'docs', 'evidence', 'SHOP-8', 'proof.png'), 'x');
+    for (const at of [ws, plainWs]) { const x = buildModel({ ...st, workspace: at }, {}); const d = ticketDetail(x, 'SHOP-8'); assert.deepEqual(d?.files.map((f) => [f.name, f.owner, f.foreign]), [['proof.png', 'SHOP-8', false]], `the evidence of a ticket without a run, in ${path.relative(root, at)}`); JSON.stringify(d); assert.equal(ticketDetail(x, 'SHOP-80'), null, 'a ticket with nothing on disk'); assert(!x.tickets['SHOP-8'], 'it is not in the loop'); }
+    ok('a ticket without a run has its evidence');
     // the other files of Test Lab that are read line by line or as a whole
     const f = path.join(root, 'x.json'); const { parseTranscript } = require('../src/loop.js'); const co = require('../src/coordination.js'); const { createJira } = require('../src/jira.js'); const { createNotifier } = require('../src/notify.js');
     for (const x of ['null', '1', '[]', '"x"', '{"issues":null}', '{"issues":{"SHOP-1":null,"SHOP-2":{"summary":{}}}}', '{"kinds":1}']) {

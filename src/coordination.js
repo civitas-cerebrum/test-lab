@@ -66,6 +66,9 @@ function stageState(status) {
 
 const expertRole = (t) => String(t ?? '').replace(/^achilles:achilles-/, '').replace(/^achilles[:-]/, '');
 
+// A session Test Lab started for a ticket is never the coordinator: not found as one, not offered, not kept as one
+let ofTicket = () => false;
+function ticketSessions(fn) { ofTicket = fn; }
 function sessions(home = jobsHome ?? os.homedir()) {
   const dir = path.join(claudeDir(home), 'jobs');
   const out = [];
@@ -73,7 +76,7 @@ function sessions(home = jobsHome ?? os.homedir()) {
   try { names = fs.readdirSync(dir); } catch { return out; }
   for (const n of names) {
     const s = json(path.join(dir, n, 'state.json'));
-    if (typeof s?.sessionId !== 'string' || !s.sessionId || typeof s.cwd !== 'string' || !s.cwd) continue;
+    if (typeof s?.sessionId !== 'string' || !s.sessionId || typeof s.cwd !== 'string' || !s.cwd || ofTicket({ job: n, sessionId: s.sessionId })) continue;
     out.push({
       job: n, name: word(s.name), sessionId: s.sessionId, cwd: s.cwd, state: word(s.state), detail: word(s.detail),
       updatedAt: when(s.updatedAt), needs: typeof s.needs === 'string' ? s.needs : null, tempo: s.tempo ?? null,
@@ -198,4 +201,4 @@ function coordination(model, { home = jobsHome ?? os.homedir() } = {}) {
   };
 }
 
-module.exports = { sessions, sessionsHome, forceCoordinator, rememberIn, remember, coordination, describeRun, stepIds, stageState, VERIFY_CHANGE };
+module.exports = { sessions, sessionsHome, ticketSessions, forceCoordinator, rememberIn, remember, coordination, describeRun, stepIds, stageState, VERIFY_CHANGE };
