@@ -678,6 +678,12 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     for (const r of [await expired.find(pid, 'search', 'SHOP-101'), await expired.find(pid, 'search', 'discount'), await expired.filter(pid, 0)]) {
       assert.equal(r.ok, false); assert.equal(r.signIn, true); assert.equal(r.error, 'Jira needs you to sign in again.');
     }
+    // Jira fails: that is said, never that the ticket does not exist
+    { const down = createSearch({ projects: withFilter, pipeline: pS, jiraFor: () => ({ ...client, search: async () => { throw new Error('Jira answered 500: Internal server error'); } }) }); for (const t of ['SHOP-105', '105']) { const r = await down.find(pid, 'search', t); assert(!r.ok && /^Jira answered 500/.test(r.error ?? ''), `${t}, while Jira fails: ${JSON.stringify(r)}`); } }
+    // more than one page: all of it, and beyond what is read it says that there is more
+    { const add = (n) => { for (let i = 1; i <= n; i += 1) jira.issues[`SHOP-${20000 + i}`] = { ...structuredClone(jira.issues['SHOP-101']), id: String(90000 + i), key: `SHOP-${20000 + i}`, fields: { ...structuredClone(jira.issues['SHOP-101'].fields), summary: 'One of many', issuetype: { name: 'Bug' } } }; }; const had = (await search.filter(pid, 0)).tickets.length;
+      add(120); for (const r of [await search.filter(pid, 0), await search.find(pid, 'sprint')]) assert(r.tickets.length >= had + 120 && !r.more, `the first ${r.tickets.length} stand there as all`); assert((await search.find(pid, 'search', 'One of many')).more, 'the first 50 found by words are not all');
+      add(520); for (const r of [await search.filter(pid, 0), await search.find(pid, 'sprint')]) assert(r.tickets.length === 500 && r.more === true, `${r.tickets.length} of more, and nothing says so`); for (const k of Object.keys(jira.issues)) if (/^SHOP-20\d{3}$/.test(k)) delete jira.issues[k]; }
     // searching never starts a run
     assert.equal(pS.status(pid).active, null);
     pS.close();

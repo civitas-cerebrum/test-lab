@@ -1152,13 +1152,14 @@ function matches(t) {
 const GROUP_NAME = { 'needs-you': 'Needs you', 'awaiting-approval': 'Ready to post', running: 'Running', posting: 'Running', paused: 'Paused', queued: 'Queued', failed: "Didn't finish", interrupted: "Didn't finish", stopped: "Didn't finish", posted: 'Posted', rejected: 'Not posted', removed: 'Removed from queue', skipped: 'Out of scope' };
 // Jira's answer, in the list: a ticket you have says where it is and opens; another says what a run would test, with
 // ▶ Test this (queue it and start it as soon as nothing else runs) and the clock: Add to queue
-function jiraBlock(title, r) {
+// inFilter: the list of the sprint or a saved filter, which the search box narrows down; else Jira's answer to the search
+function jiraBlock(title, r, inFilter = false) {
   const p = project(); const pk = p?.jira.projectKey ?? '';
   const head = (n) => `<div class="s-group jira">${esc(title.toUpperCase())}${n != null ? ` <span class="n">${n}</span>` : ''}</div>`;
   if (!r || r === 'asking') return `${head()}<div class="lnote">Asking Jira…</div>`;
   if (r.signIn) return `${head()}<div class="lnote err">Jira needs you to sign in again. <a data-s="sign-in">Sign in (Settings)</a></div>`;
   if (!r.ok) return `${head()}<div class="lnote err">${esc(r.error ?? 'Jira did not answer.')}</div>`;
-  const list = studio.filter != null && studio.q?.trim() ? r.tickets.filter(matches) : r.tickets;
+  const typed = String(studio.q ?? '').trim(); const list = inFilter && typed ? r.tickets.filter(matches) : r.tickets; const first = `the first ${r.tickets.length}`;
   const running = studio.status?.active?.key ?? null;
   const rows = list.map((t) => {
     // a ticket you have opens; one waiting in the queue keeps the queue slot: the filled clock takes it out again
@@ -1172,9 +1173,11 @@ function jiraBlock(title, r) {
       <div class="sub">Will test ${esc(will || x.build || 'the latest build')}${running ? ` · ${studio.status.on ? 'starts after' : 'waits in the queue:'} ${esc(running)}${studio.status.on ? '' : ' is running and auto pick-up is off'}` : ''}</div></div>
       <div class="acts" role="group" aria-label="${esc(t.key)}">${ibtn('play', 'Test this', `data-s="test-this" data-key="${esc(t.key)}"`, 'primary')}${ibtn('queue', 'Add to queue', `data-s="enqueue" data-key="${esc(t.key)}"`)}</div></div>`;
   }).join('');
-  const note = r.note ? `<div class="lnote">${esc(r.note)}</div>` : '';
+  const note = `${r.note ? `<div class="lnote">${esc(r.note)}</div>` : ''}${r.more ? `<div class="lnote" data-more>${inFilter ? `These are ${first} tickets; Jira has more. ${typed ? 'Only these were looked through: press Enter to search Jira.' : 'Type a key or words and press Enter to find the others.'}` : `These are ${first} Jira found; there are more. Type more words, or a key.`}</div>` : ''}`;
+  // (what was looked through is only this list, not the whole project)
+  if (inFilter && !list.length) return `${head(0)}${note}<div class="lnote">${typed ? `Nothing in "${esc(r.name ?? 'this list')}" matches "${esc(typed)}".` : `Jira finds no ticket for "${esc(r.name ?? 'this list')}" now.`}</div>`;
   if (!list.length) return `${head(0)}${note || `<div class="lnote">${esc(r.empty ?? `No ${pk} ticket matches "${String(studio.q ?? '').trim()}". Try a key (${pk}-101), a number (101) or other words.`)}</div>`}`;
-  return `${head(list.length)}${note}${rows}`;
+  return `${head(r.more && !(inFilter && typed) ? `${list.length}+` : list.length)}${note}${rows}`;
 }
 function findbarHtml(p) {
   const q = studio.q ?? '';
@@ -1204,8 +1207,8 @@ function boardHtml() {
   }).join('');
   return `${noteHere() ? `<div class="g fail s-msg" style="padding:0 16px">${esc(noteHere())}</div>` : ''}
     <div id="s-unsaved" role="status">${notSavedElsewhere()}</div>
-    <div class="s-cols"><div class="s-list">${findbarHtml(p)}${studio.filter != null ? jiraBlock(`From Jira · ${studio.filterResult?.name ?? (studio.filter === 'sprint' ? 'Sprint' : p.filters?.[studio.filter]?.name ?? '')}`, studio.filterResult)
-      : `${list || (studio.q?.trim() ? `<div class="lnote">None of your tickets match "${esc(studio.q.trim())}".</div>` : `<div class="dim" style="padding:12px" role="status">${studio.busy === 'poll' ? 'Looking for tickets in Jira…' : 'Nothing yet.'}</div>`)}${studio.q?.trim() ? (studio.jira == null ? `<button class="hint-row" data-s="ask-jira">↵ Search Jira for "${esc(studio.q.trim())}"</button>` : jiraBlock('From Jira', studio.jira)) : ''}`}</div><div class="s-pane">${studio.view === 'loop' ? loopPageHtml() : ticketPane()}</div></div>`;
+    <div class="s-cols"><div class="s-list">${findbarHtml(p)}${studio.filter != null ? jiraBlock(`From Jira · ${studio.filterResult?.name ?? (studio.filter === 'sprint' ? 'Sprint' : p.filters?.[studio.filter]?.name ?? '')}`, studio.filterResult, true)
+      : `${list || (studio.q?.trim() ? `<div class="lnote">None of your tickets match "${esc(studio.q.trim())}".</div>` : `<div class="dim" style="padding:12px" role="status">${studio.busy === 'poll' ? 'Looking for tickets in Jira…' : 'Nothing yet.'}</div>`)}`}${studio.q?.trim() ? (studio.jira == null ? `<button class="hint-row" data-s="ask-jira">↵ Search Jira for "${esc(studio.q.trim())}"</button>` : jiraBlock('From Jira', studio.jira)) : ''}</div><div class="s-pane">${studio.view === 'loop' ? loopPageHtml() : ticketPane()}</div></div>`;
 }
 
 // A re-render replaces a text box the person may be typing in. Focus alone puts the cursor at the start (or the end),
