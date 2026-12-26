@@ -396,7 +396,7 @@ document.addEventListener('click', async (e) => {
       const ask = e.tests[k] = { busy: true }; renderSheet();
       const r = await window.lab.studio.jqlTest({ site: p.jira.site, email: p.jira.email, jql }); if (e.tests[k] === ask) e.tests[k] = r; // (tested again since: that answer counts)
     } else if (act === 'q-save') {
-      const r = await window.lab.studio.saveQueries({ pid, jql: e.jql.trim(), filters: fullFilters(e), known: e.known }); if (r.ok) e.known = r.project.filters.map((f) => f.name);
+      const full = fullFilters(e); const r = await window.lab.studio.saveQueries({ pid, jql: e.jql.trim(), filters: full, known: e.known }); if (r.ok) filtersNow(e, full, r);
       e.error = r.ok ? null : r.error; if (r.ok) { sheet.projects = (await window.lab.studio.state()).projects ?? []; sheet.qnote = 'saved'; }
     }
     renderSheet();
@@ -422,13 +422,15 @@ function addFilterRow(pid) {
   let i = e.filters.findIndex((f) => !f.name.trim() && !f.jql.trim()); if (i < 0) i = e.filters.push({ name: '', jql: '' }) - 1;
   sheet.said = null; renderSheet(); const box = document.querySelector(`#sheet [data-q="${CSS.escape(pid)}:f${i}:name"]`); box?.scrollIntoView({ block: 'center' }); box?.focus();
 }
+// what this page has seen of the filters now; one saved elsewhere meanwhile comes after the rest and joins the rows
+function filtersNow(e, full, r) { e.filters.push(...r.project.filters.slice(full.length).map(filterRow)); e.known = r.project.filters.map((f) => f.name); }
 let filtersTurn = Promise.resolve(); // (one after another, as the environments and accounts)
 function saveFilters(pid) { const e = sheet.qedit[pid]; const mine = filtersTurn.then(() => saveFilterRows(pid, e)); filtersTurn = mine.catch(() => {}); return saving(mine); }
 async function saveFilterRows(pid, e) {
   const p = sheet.projects.find((x) => x.id === pid); const full = fullFilters(e);
   const same = JSON.stringify(full.map((f) => [f.name, f.jql])) === JSON.stringify((p.filters ?? []).map((f) => [f.name, f.jql]));
   if (!same) {
-    const r = await window.lab.studio.saveQueries({ pid, filters: full, known: e.known }); if (r.ok) e.known = r.project.filters.map((f) => f.name);
+    const r = await window.lab.studio.saveQueries({ pid, filters: full, known: e.known }); if (r.ok) filtersNow(e, full, r);
     if (r.ok) { sheet.projects = (await window.lab.studio.state()).projects ?? []; for (const f of e.filters) if (!filterProblem(f)) f.stored = { name: f.name.trim(), jql: f.jql.trim() }; }
     sheet.said = { filters: { ok: r.ok, text: r.ok ? 'saved' : `Not saved: ${r.error}` } };
     if (r.ok) { await loadStudio(); if (!studio.builder) renderStudio(); }

@@ -277,10 +277,11 @@ async function saveRows(p, x, kind, removed) {
   const boxes = kind === 'acc' ? rows.map((_, i) => document.querySelector(`#sheet [data-access="acc:${i}:password"]`)) : [];
   const typed = boxes.map((b) => b?.value ?? '');
   const part = kind === 'env' ? { environments: ok.map((e) => ({ name: e.name, url: e.url, envFile: e.envFile ?? '' })), known: x.known.env } : { known: x.known.acc, accounts: ok.map((a, n) => ({ label: a.label, username: a.username, env: a.env ?? '', password: typed[at[n]], ...(rows[at[n]].restore ? { restore: rows[at[n]].restore } : {}) })), ...(removed ? { removed } : {}) };
+  const mine = at.map((i) => rows[i]); // (a row may be taken away while the answer is on its way: it is found again by itself, not by its place)
   const sent = at.map((i) => (bad(rows[i]) ? null : typedOf(rows[i]))); const r = await savePart(p, kind, part);
   if (r.ok) (kind === 'acc' ? r.project.accounts : r.project.environments).forEach((a, i) => {
-    const n = at[i]; const row = rows[n]; const { passwordSet, ...s } = a; if (n === undefined) { rows.push({ ...a, stored: s }); return; } if (!row) return; row.stored = s; if (sent[i] != null) row.sent = sent[i]; if (row.restore && kind === 'acc' && !passwordSet) row.lostPw = true; delete row.restore;
-    if (kind === 'acc') { Object.assign(row, { env: a.env, passwordSet }); const box = document.querySelector(`#sheet [data-access="acc:${n}:password"]`); if (box && box.value === typed[n]) { if (typed[n]) delete row.lostPw; box.value = ''; } }
+    const row = mine[i]; const { passwordSet, ...s } = a; if (!row) { rows.push({ ...a, stored: s }); return; } const n = rows.indexOf(row); if (n < 0) return; const pw = typed[at[i]]; row.stored = s; if (sent[i] != null) row.sent = sent[i]; if (row.restore && kind === 'acc' && !passwordSet) row.lostPw = true; delete row.restore;
+    if (kind === 'acc') { Object.assign(row, { env: a.env, passwordSet }); const box = document.querySelector(`#sheet [data-access="acc:${n}:password"]`); if (box && box.value === pw) { if (pw) delete row.lostPw; box.value = ''; } }
   });
   if (r.ok) x.known = { env: r.project.environments.map((e) => e.name), acc: r.project.accounts.map((a) => a.env) };
   if (r.ok && rows.some((x) => x.touched && bad(x))) sheet.said = null; // "saved" beside a row that is not would be wrong
