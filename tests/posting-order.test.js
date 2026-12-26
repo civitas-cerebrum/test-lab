@@ -244,5 +244,17 @@ const movedBack = async (L) => { L.jira.issues[KEY].fields.status.name = 'Ready 
   // O12 a password Test Lab knows, in a field of the verdict that is kept on the run: nowhere in what is on disk
   await check('a password in the build', async () => { const L = await lab({ on: false, shape: (v) => { v.build = `build 4242424 (abc1234) with ${SEC}`; } }); try { L.vault.set('github:token', SEC); await L.run(); const run = L.t().runs.at(-1); assert.match(run.build, /build 4242424 \(abc1234\)/); assert(!onDisk(L).includes(SEC), 'the password of the build field is on disk in plain text'); } finally { L.close(); } });
   assert.deepEqual(failed, [], failed.join('\n')); console.log('O12 the whole verdict is masked before any part of it is kept');
+  // O13 this computer's clock and Jira's differ: what got no answer is still found, or a person is asked; it never goes twice.
+  // (tests/jira-stub.js: every date of Jira's, its Date header too, is so far from this computer's)
+  const HOURS = { 'Jira is 3 hours behind': -3 * 3600e3, 'Jira is 3 hours ahead': 3 * 3600e3 };
+  for (const [name, off] of Object.entries(HOURS)) for (const dated of [true, false]) for (const old of [false, true]) await check(`${name}, ${dated ? 'it says its time' : 'it does not say its time'}, ${old ? 'a try noted in this computer\'s time' : 'as it is noted now'}`, async () => {
+    const L = await lab({ on: false, shape: (v) => { v.bugs = []; } }); try {
+      L.jira.clock.off = off; L.jira.clock.dated = dated; await L.run(); L.jira.lost.comment = 1; L.jira.lost.attach = 1; await L.post(); assert.equal(L.t().state, 'awaiting-approval'); assert.equal(L.sent().kinds, 'comment');
+      if (old) { L.pipe.close(); const f = stateAt(L); const st = JSON.parse(fs.readFileSync(f, 'utf8')); st.tickets[KEY].draft.tried.comment.at = new Date().toISOString(); fs.writeFileSync(f, JSON.stringify(st)); L.pipe = L.reopen() ?? L.pipe; }
+      for (let i = 0; i < 3; i += 1) { if (L.t().state === 'awaiting-approval') await L.post(); else await L.pipe.retryPost(L.pid, KEY); }
+      assert(!/comment(?= |$)/.test(L.sent().kinds.replace(/pr-comment/g, '')), 'the comment is there twice');
+      assert(L.jira.writes.filter((w) => w.kind === 'attachment').length <= 1, 'the file is there twice'); if (dated && !old) assert.equal(L.t().state, 'posted', L.t().error);
+    } finally { L.close(); } });
+  assert.deepEqual(failed, [], failed.join('\n')); console.log('O13 a comment and a file that got no answer are found whatever the two clocks say, and never sent twice');
   fs.rmSync(T, { recursive: true, force: true }); console.log('all posting-order checks passed'); process.exit(0);
 })().catch((err) => { console.error(err.message ?? err); process.exit(1); });
