@@ -10,4 +10,5 @@ if (c.slow && argv.includes('ls-remote')) Atomics.wait(new Int32Array(new Shared
 const args = argv.map((a) => { if (argv.includes('config') || !/^(https?|ssh|git):|^[\w.-]+@/.test(a)) return a; if (!c.map[a]) { process.stderr.write(`fatal: no such place in a check: ${a}\n`); process.exit(128); } return c.map[a]; });
 const r = require('node:child_process').spawnSync('git', args, { stdio: 'inherit', env: { ...process.env, GIT_CONFIG_GLOBAL: c.global ? c.global : process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
 if (c.holds && argv.includes('push')) require('node:child_process').spawn(process.execPath, ['-e', `setTimeout(() => {}, ${Number(c.holds)})`], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); // still in this folder for a while
-process.exitCode = r.status ?? 1;
+if (c.pushSlow && argv.includes('push')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, c.pushSlow); // it went through; the answer takes its time
+process.exitCode = c.pushCut && argv.includes('push') ? 128 : r.status ?? 1; // (pushCut: it went through, and the line was cut before the answer)

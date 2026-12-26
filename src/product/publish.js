@@ -4,7 +4,7 @@
 // run can change on disk takes part: the push is made from an empty repository of Test Lab's own that only borrows the
 // project's objects, because the project's .git/config and hooks can name programs to start, and a run can write there.
 //   publish-requests/<n>.json          {"kind":"push","remote","branch"} or {"kind":"pr","repo","head","base","title","bodyFile"}
-//   publish-requests/<n>.result.json   {"state":"done", …} or {"state":"refused","reason"}
+//   publish-requests/<n>.result.json   {"state":"done", …}, {"state":"refused","reason"} or {"state":"unsure","reason"}: it may have gone through
 const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os');
 const { runCommand } = require('./custom-exec');
 const { branchProblem, fits, repoOf, repoOfUrl, MAIN } = require('./publish-rules');
@@ -13,7 +13,7 @@ const FIELDS = { push: ['kind', 'remote', 'branch'], pr: ['kind', 'repo', 'head'
 const MAX_REQUESTS = 20; const MAX_SIZE = 16 * 1024; const BODY_MAX = 60000; const HALF_WRITTEN_MS = 3000;
 const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
 const inside = (child, parent) => { const r = path.relative(parent, child); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
-const no = (reason) => ({ ok: false, reason });
+const no = (reason) => ({ ok: false, reason }); const unsure = (reason) => ({ ok: false, unsure: true, reason });
 // The folder one push or pull request was made from. On Windows a git that is just ending, or was stopped, still holds it:
 // tried again for some seconds. Whatever comes of it, the answer stays what git or GitHub said: a push that went through is
 // never told as one that could not be done.
@@ -79,7 +79,10 @@ function createPublisher({ bins = { git: ['git'], gh: ['gh'] }, timeoutSec = 120
       if (main.toLowerCase() === r.branch.toLowerCase()) return no(`${r.branch} is the main branch of ${entry.repo}; runs never push there`);
       { const why = stopped(); if (why) return no(why === true ? 'the run was stopped' : why); }
       const out = await start(bins.git, [...quiet, 'push', '--porcelain', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', all[0], `${commit}:refs/heads/${r.branch}`], own, mask, { GIT_ALTERNATE_OBJECT_DIRECTORIES: store });
-      if (!out.ran || out.code !== 0) return no(`git did not push: ${words(out)}`);
+      if (!out.ran || out.code !== 0) { // stopped, or its line was cut, it may have gone through all the same: GitHub is asked what is there now
+        const there = out.ran || out.begun ? await start(bins.git, [...quiet, 'ls-remote', all[0], `refs/heads/${r.branch}`], own, mask) : null; const seen = !!there?.ran && there.code === 0;
+        if (!seen || there.stdout.split(/\s/)[0] !== commit) return out.ran || !out.begun ? no(`git did not push: ${words(out)}`) : unsure(`git was stopped before it had answered (${words(out)}), so the push may or may not have gone through${seen ? '. It was not there when Test Lab looked right after' : ''}. Look at ${r.branch} in ${entry.repo} before asking again`);
+      }
       return { ok: true, text: `pushed ${r.branch} to ${r.remote}`, repo: entry.repo, commit, url: `https://${repoOf(entry.repo)}/tree/${r.branch}` };
     } finally { await clear(tmp); }
   }
@@ -100,8 +103,13 @@ function createPublisher({ bins = { git: ['git'], gh: ['gh'] }, timeoutSec = 120
     try {
       fs.writeFileSync(path.join(tmp, 'body.md'), `${body}\n`);
       const out = await start(bins.gh, ['pr', 'create', `--repo=${repo}`, `--head=${r.head}`, `--base=${r.base}`, `--title=${title}`, `--body-file=${path.join(tmp, 'body.md')}`], tmp, mask);
-      if (!out.ran || out.code !== 0) return no(`gh did not open it: ${words(out)}`);
-      const url = /https:\/\/\S+\/pull\/\d+/.exec(out.stdout)?.[0] ?? null;
+      let url = /https:\/\/\S+\/pull\/\d+/.exec(out.stdout)?.[0] ?? null;
+      if (out.ran ? out.code !== 0 : !out.begun) return no(`gh did not open it: ${words(out)}`);
+      if (!out.ran && !url) { // stopped before it had answered: GitHub is asked whether it is open
+        const l = await start(bins.gh, ['pr', 'list', `--repo=${repo}`, `--head=${r.head}`, `--base=${r.base}`, '--state=open', '--json=url,title'], tmp, mask); let open = null; if (l.ran && l.code === 0) try { open = JSON.parse(l.stdout); } catch { /* no answer */ }
+        url = Array.isArray(open) ? open.find((x) => x?.title === title)?.url ?? null : null;
+        if (!url) return unsure(`gh was stopped before it had answered (${words(out)}), so the pull request may or may not be open${Array.isArray(open) ? '. It was not there when Test Lab looked right after' : ''}. Look at ${r.repo} before asking again`);
+      }
       return { ok: true, text: `opened PR ${url ?? `in ${r.repo}`}`, repo: r.repo, url };
     } finally { await clear(tmp); }
   }

@@ -612,14 +612,14 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         if (!run()?.published?.some((x) => x.n === n && x.state === 'working')) return; // not on the ticket: not done
         const done = !q.ok ? q : await team.publisher.run(q.r, { allow: team.publishes(projects.get(pid)) ?? { push: [], pr: [] }, repo: project.repo, folder, mask: slot.mask, stopped: () => (closed ? CLOSING : removed.has(pid) ? 'the project was removed from Test Lab' : inDoubt(pid) ? 'a data file of Test Lab was damaged, and nothing is published until the owner confirms it in Test Lab' : slot.done || !!slot.ending || !!slot.stopped), check: (text) => publicDoubt(projects.get(pid) ?? project, text),
           gate: isGated(project) ? async (title, text) => { const g = await askGate(project, load(pid).tickets[key], { text: null, defects: [], attachments: [], move: null, pr: { url: null, title, text }, runId }, {}); return closed ? { ok: false, reason: CLOSING } : !g.ok ? { ok: false, reason: g.error } : g.gate.hold ? { ok: false, reason: `the team's check wants a person to look first: ${g.gate.hold}` } : { ok: true, title: g.draft.pr.title, text: g.draft.pr.text }; } : null });
-        const reason = done.ok ? null : slot.mask(done.reason); const at = now();
+        const reason = done.ok ? null : slot.mask(done.reason); const at = now(); const state = done.ok ? 'done' : done.unsure ? 'unsure' : 'refused';
         // (it is done: only its record is tried again, never the publishing, and the run gets its answer either way)
-        keepOn(slot, () => note(n, { state: done.ok ? 'done' : 'refused', at, ...(done.ok ? { text: done.text, url: done.url ?? null } : { reason }) }));
+        keepOn(slot, () => note(n, { state, at, ...(done.ok ? { text: done.text, url: done.url ?? null } : { reason }) }));
         journal(pid, { what: 'publish', key, asked, ok: done.ok, ...(done.ok ? { text: done.text } : { reason }) });
         keepOn(slot, () => team.audit.append(pid, { at, what: 'publish', key, run: runId, asked, ok: done.ok, ...(done.ok ? { text: done.text, repo: done.repo, url: done.url ?? null, ...(done.commit ? { commit: done.commit } : {}) } : { reason }) }), { must: false });
-        answerRequest(folder, n, done.ok ? { state: 'done', text: done.text, url: done.url ?? null } : { state: 'refused', reason });
-        emit(slot, { at, kind: 'note', text: done.ok ? done.text : `Not published (${asked}): ${reason}` });
-        notify({ kind: done.ok ? 'published' : 'publish-refused', id: `${pid}:${runId}:publish:${n}`, target: { screen: 'ticket', pid, key }, title: `${key}: ${done.ok ? done.text : `not published: ${asked}`}`, body: reason ?? done.url ?? '' });
+        answerRequest(folder, n, done.ok ? { state: 'done', text: done.text, url: done.url ?? null } : { state, reason });
+        emit(slot, { at, kind: 'note', text: done.ok ? done.text : `${done.unsure ? 'May have been published' : 'Not published'} (${asked}): ${reason}` });
+        notify({ kind: done.ok ? 'published' : 'publish-refused', id: `${pid}:${runId}:publish:${n}`, target: { screen: 'ticket', pid, key }, title: `${key}: ${done.ok ? done.text : `${done.unsure ? 'may have been published, please look' : 'not published'}: ${asked}`}`, body: reason ?? done.url ?? '' });
         onChange(pid);
       }
     })().catch(() => {}).finally(() => { slot.serving = null; publishing.delete(slot); });
@@ -876,7 +876,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       }
     });
     // a request to publish that was being done when Test Lab closed: not done again, as it may have gone through
-    if (Object.values(peek(p.id).tickets).some((t) => t.runs?.some((r) => r.published?.some((x) => x.state === 'working')))) update(p.id, (st) => { for (const t of Object.values(st.tickets)) for (const r of t.runs ?? []) for (const x of r.published ?? []) if (x.state === 'working') { x.state = 'refused'; x.reason = 'Test Lab was closed while it did this, so it may or may not have gone through: look before asking again'; try { fs.writeFileSync(path.join(runDir(p, r.id), 'publish-requests', `${x.n}.result.json`), `${JSON.stringify({ state: 'refused', reason: x.reason }, null, 2)}\n`, { flag: 'wx' }); } catch { /* answered, or gone */ } } });
+    if (Object.values(peek(p.id).tickets).some((t) => t.runs?.some((r) => r.published?.some((x) => x.state === 'working')))) update(p.id, (st) => { for (const t of Object.values(st.tickets)) for (const r of t.runs ?? []) for (const x of r.published ?? []) if (x.state === 'working') { x.state = 'unsure'; x.reason = 'Test Lab was closed while it did this, so it may or may not have gone through: look before asking again'; try { fs.writeFileSync(path.join(runDir(p, r.id), 'publish-requests', `${x.n}.result.json`), `${JSON.stringify({ state: x.state, reason: x.reason }, null, 2)}\n`, { flag: 'wx' }); } catch { /* answered, or gone */ } } });
     if (Object.values(peek(p.id).tickets).some((t) => t.draft?.gate?.checking)) update(p.id, (st) => { for (const t of Object.values(st.tickets)) if (t.draft?.gate?.checking) { delete t.draft.gate.checking; t.draft.gate.stale = true; } }); // the team's check was cut off: it is asked again at the post
     for (const t of cut) { const rid = t.runs?.at(-1)?.id; if (rid) maskVerdict(path.join(runDir(p, rid), 'verdict.json'), p.id); } // what a cut-off run left behind
     for (const t of cut) notify({ kind: 'unfinished', id: `${p.id}:${t.key}:${t.runs?.at(-1)?.id ?? 'run'}:interrupted`, target: { screen: 'ticket', pid: p.id, key: t.key }, title: `${t.key}: the run did not finish`, body: `${t.error} Open it to run it again.` });
