@@ -392,7 +392,7 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
     }
     { // removed and brought back by Jira: the runs before still count; a day after the last one it may go again
       const w = await loop('q31gone'); await w.back(); await w.back(); assert(w.pipe.dequeue(w.pid, KEY).ok); w.edit((t) => { t.state = 'posted'; t.away = true; }); assert.match((await w.back()).decide, AGAIN); assert.equal(w.runs(), 2);
-      assert(w.pipe.dequeue(w.pid, KEY).ok); w.edit((t) => { t.state = 'posted'; t.away = true; }); w.older(25); await w.back(); assert.equal(w.runs(), 3, 'over 24 hours since the last start'); await w.close();
+      assert(w.pipe.dequeue(w.pid, KEY).ok); w.edit((t) => { t.state = 'posted'; t.away = true; }); w.older(25); await w.back(); assert.equal(w.runs(), 3, 'over 24 hours since the last start'); assert.match((await w.back()).decide, AGAIN); assert.equal(w.runs(), 3, 'the pause does not give it another one within the 24 hours after'); await w.close();
     }
     { // the clock of this computer is set ahead, or back: Jira's clock says how long it was
       const w = await loop('q31clock'); await w.back(); const real = Date.now; try { for (const h of [30, -30]) { Date.now = () => real() + h * 3600e3; w.pipe.close(); w.reopen(); const t = await w.back(); assert.equal(w.runs(), 2, `${h} hours`); assert.match(t.decide, /came back again/); w.edit((x) => { delete x.yourTurn; x.state = 'posted'; x.away = true; }); } } finally { Date.now = real; } await w.close();

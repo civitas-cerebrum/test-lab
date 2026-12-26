@@ -1033,7 +1033,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     let n = 0; let at = null; const id = t.stage ?? 'main';
     for (const r of t.runs ?? []) {
       if (r.resumedFrom) continue; const own = (r.stage ?? 'main') === id; const s = Date.parse(r.startedAt) + (r.off ?? 0);
-      if (r.by === 'person') { n = 0; at = own ? s : null; } else if (own) { n = at === null || s - at >= AGAIN_MS ? 0 : n + 1; at = s; }
+      if (r.by === 'person') { n = 0; at = own ? s : null; } else if (own) { n = at === null ? 0 : n + 1; at = s; } // (n: how often it was run again; a pause between two runs takes nothing off it)
     }
     const since = at === null ? null : Date.now() + ahead - at; return { over: at !== null && n >= 1 && !(since >= AGAIN_MS), since };
   }
