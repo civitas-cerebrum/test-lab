@@ -237,7 +237,7 @@ const sameJira = (a, b) => !!a.jira?.projectKey && a.jira.projectKey === b.jira?
 // Where a ticket can be after its run is done with it: a bug the coordinator proposes then opens a draft of its own.
 // Jira takes a summary of 255 characters and a description of about 32k; the rest are generous for a real defect
 // write-up (an audit's steps, root cause and severity reason run to a few hundred characters each).
-const BODY_MAX = 30000;
+const BODY_MAX = 30000; const PR_MAX = 10000; // (a pull request's comment: as much as a run or the team's check may write)
 const ALONE_MAX = 20; // bugs one draft files without the person; the rest wait
 const LIMITS = { summary: 255, description: 8000, steps: 50, step: 2000, expected: 4000, actual: 6000, environment: 2000, build: 2000, rootCause: 8000, severityReason: 3000, originNote: 3000, evidence: 10 };
 const SEVERITIES = ['low', 'medium', 'high', 'critical'];
@@ -2509,6 +2509,11 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     },
     watch,
     editDraft(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The comment is empty' }; if (body.length > BODY_MAX) return { ok: false, error: `The comment has ${body.length} characters; Jira takes ${BODY_MAX}. Nothing was changed.` }; return changeDraft(pid, key, (d) => { if (d.text == null) return false; d.text = body; d.edited = true; return true; }); },
+    // the pull request's comment: its words, or left out ("restore" puts it back). It is fingerprinted, looked through for
+    // secrets and asked about by the team's check again, like any other part
+    editPr(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The pull-request comment is empty. To send none, leave it out.' }; if (body.length > PR_MAX) return { ok: false, error: `The pull-request comment has ${body.length} characters; the limit is ${PR_MAX}.` }; return changeDraft(pid, key, (d) => { if (!d.pr) return false; d.pr.text = body; d.edited = true; return true; }); },
+    dropPr(pid, key) { return changeDraft(pid, key, (d) => { if (!d.pr) return false; d.prDropped = d.pr; d.pr = null; return true; }); },
+    restorePr(pid, key) { return changeDraft(pid, key, (d) => { if (d.pr || !d.prDropped) return false; d.pr = d.prDropped; delete d.prDropped; return true; }); },
     // "don't file" sets a bug aside: it is not sent, and restore puts it back until the draft is sent or closed
     // "don't file" sets a bug aside; "restore" puts it back where it was in the list
     // (i, j: the bug's uid, as the window sends it, or its place)

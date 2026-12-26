@@ -334,6 +334,9 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // what names a bug, a file or an earlier draft (its uid, its path, when it was set aside); a number is its place
   const refOf = (v) => (typeof v === 'string' ? v : Number(v));
   ipcMain.handle('studio-draft-edit', P((pid, key, text) => pipeline.editDraft(pid, String(key), text)));
+  ipcMain.handle('studio-draft-edit-pr', P((pid, key, text) => pipeline.editPr(pid, String(key), text)));
+  ipcMain.handle('studio-draft-drop-pr', P((pid, key) => pipeline.dropPr(pid, String(key))));
+  ipcMain.handle('studio-draft-restore-pr', P((pid, key) => pipeline.restorePr(pid, String(key))));
   ipcMain.handle('studio-draft-drop-defect', P((pid, key, i) => pipeline.dropDefect(pid, String(key), refOf(i))));
   ipcMain.handle('studio-draft-restore-defect', P((pid, key, j) => pipeline.restoreDefect(pid, String(key), refOf(j))));
   ipcMain.handle('studio-draft-drop-defect-attachment', P((pid, key, i, j) => pipeline.dropDefectAttachment(pid, String(key), refOf(i), refOf(j))));

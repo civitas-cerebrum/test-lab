@@ -168,7 +168,7 @@ function electronBin() {
     if (['inbox', 'drafts', 'slips'].includes(step)) {
       const to = path.join(T, `userdata-${step}`); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
       if (!fs.existsSync(path.join(to, 'projects'))) { console.log(`— ${step}\n[h] FAILED the studio step left no project to copy (see the studio step above)`); failed = true; continue; }
-      const fx = require('./window/inbox-fixture.js'); fx.issues(jira); fx.seed(to, repo, { twins: step === 'slips' }); extra[step] = { ...(extra[step] ?? {}), TEST_LAB_USERDATA: to, TEST_LAB_SESSIONS_HOME: coHome(step) };
+      const fx = require('./window/inbox-fixture.js'); fx.issues(jira); fx.seed(to, repo, { twins: step === 'slips', pull: step === 'drafts' }); extra[step] = { ...(extra[step] ?? {}), TEST_LAB_USERDATA: to, TEST_LAB_SESSIONS_HOME: coHome(step) };
     }
     // auto-run: its own copy of the project in its own workspace, with one invented phone on a stand-in adb
     if (step === 'auto-run') {
