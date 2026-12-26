@@ -717,7 +717,7 @@ function createWindow() {
   });
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) desk.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('lab://app/')) { e.preventDefault(); if (/^https?:\/\//.test(url)) desk.openExternal(url); } });
-  win.on('closed', () => { win = null; });
+  askBeforeClose(win); win.on('closed', () => { win = null; });
   if (SHOW_HARNESS) win.showInactive();
   win.loadURL('lab://app/index.html');
   // the window checks reach the product (in dev, under the harness only) through a getter: it is set up after this
@@ -965,6 +965,21 @@ function mayQuit(unsaved = []) {
 // (closePty sees to that; after five seconds whatever they do). node-pty reports a program's end from a thread of its own; when that
 // report arrived while the app was already being taken down, the app died with an abort instead of quitting, which
 // showed with several terminals open on a busy machine. The quit question is asked once, before any of this.
+// Closing the window drops what is typed in it as a quit does, so it asks the same first. On Windows and Linux closing it is
+// quitting: the quit's own question covers it, with the window still there to go back to.
+function askBeforeClose(w) {
+  let sure = false; let asking = false;
+  w.on('close', (e) => {
+    if (sure || quitAsked === 'yes') return; e.preventDefault(); if (asking || quitAsked) return;
+    if (process.platform !== 'darwin') { app.quit(); return; }
+    asking = true; unsavedInWindow().then((unsaved) => { asking = false; if (w.isDestroyed() || (unsaved.length && !mayClose(unsaved))) return; sure = true; w.close(); });
+  });
+}
+function mayClose(unsaved) {
+  const q = { message: 'Close without saving?', detail: `Not saved, and dropped by closing the window:\n${unsaved.map((x) => x.text).join('\n')}`, buttons: ['Keep editing', 'Close, drop it'] };
+  if (HARNESS) return global.testLabAskClose ? !!global.testLabAskClose(q) : true;
+  return dialog.showMessageBoxSync(win, { type: 'question', ...q, defaultId: 0, cancelId: 0 }) === 1;
+}
 let quitAsked = null; // null · 'asking' · 'yes'
 const quitSays = (what) => { if (HARNESS) global.testLabQuitSays?.(what); }; // each step of a quit, for the window checks: a quit that hangs is then known by its last one
 let leavingApp = null; // null: not quitting · 'closing': terminals are ending · 'go': nothing left to wait for
