@@ -966,7 +966,7 @@ function nowHtml(tickets) {
   // the header's numbers and the list's groups, in the list's order: what is counted there is counted the same here
   const asks = projectAsks(); const groups = groupsOf(tickets); const of = (...names) => groups.filter((g) => names.includes(g.states[0])).flatMap((g) => g.tickets);
   const row = (say) => (t) => `<button type="button" class="s-nowrow" data-s="select" data-key="${esc(t.key)}"><b>${esc(t.key)}</b><span class="sum">${esc(t.summary)}</span><span class="dim">${esc(say(t))}</span></button>`; const rows = (l, say) => l.map(row(say));
-  const wants = askingFirst(tickets).flatMap((t) => requestsWaiting(t).map((r) => row(() => requestText(r).replace(/^The coordinator asks to /, ''))(t)));
+  const wants = askingFirst(tickets).flatMap((t) => requestsWaiting(t).map((r) => row(() => wantsText(r).replace(/^The coordinator asks to /, ''))(t)));
   const waiting = [['first', 'Before the tickets', asks.filter((x) => !x.count).map(askRow)], // (these have a place of their own in the header, without a number)
     ['needs', 'Needs you', [...asks.filter((x) => x.count).map(askRow), ...rows(of('needs-you'), stateLabel)]], ['failed', 'Posting failed', rows(of('posting failed'), stateLabel)],
     ['held', "Held by the team's check", rows(of('stopped by the check', 'look first'), stateLabel)], ['ready', 'Ready to post', rows(of('awaiting-approval'), (t) => agoShort(sinceOf(t)))], ['requests', 'The coordinator asks', wants]].filter(([, , l]) => l.length);
