@@ -3,6 +3,7 @@
 // guards into the session, the session's transcript read as the run's events, and the estimate of what it has spent.
 // Test Lab acts only on sessions it started: the job ids it recorded on its own run records.
 const fs = require('node:fs');
+const { obj, objs } = require('../shape');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -148,7 +149,8 @@ function waitText(s, needs = null) {
 }
 
 // ── the transcript as events ──
-function toolBrief(name, input = {}) {
+function toolBrief(name, given) {
+  const input = obj(given) ?? {};
   if (SHELL_TOOLS.includes(name) && input.command != null) return clip(input.description ? `${input.description} · ${input.command ?? ''}` : input.command, 400);
   if (name === 'mcp__achilles__delegate_qa') return clip(input.task, 500);
   if (name === 'AskUserQuestion') return clip((input.questions ?? []).map((x) => x.question).join(' / '), 600);
@@ -157,7 +159,7 @@ function toolBrief(name, input = {}) {
   if (name === 'Skill') return clip(`${input.skill ?? ''} ${input.args ?? ''}`, 200);
   const s = JSON.stringify(input); return clip(s === '{}' ? '' : s, 300);
 }
-const resultText = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((x) => x.type === 'text').map((x) => x.text).join('\n') : '');
+const resultText = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? objs(c).filter((x) => x.type === 'text').map((x) => x.text).join('\n') : '');
 const roleOf = (t) => String(t ?? 'expert').replace(/^achilles:achilles-/, '').replace(/^achilles[:-]/, '');
 
 // Transcript lines -> the run's events, in the kinds the Activity tab has always shown (you, say, tool, tool-result,
@@ -173,13 +175,13 @@ const INTERRUPTED = /^\s*\[Request interrupted by user/;
 function turnAfter(j, content) {
   const at = j.timestamp ?? null;
   if (j.type === 'user') {
-    const said = typeof content === 'string' ? content : Array.isArray(content) ? content.find((c) => c.type === 'text')?.text ?? '' : '';
+    const said = typeof content === 'string' ? content : Array.isArray(content) ? content.find((c) => c?.type === 'text')?.text ?? '' : '';
     return { state: INTERRUPTED.test(said) ? 'interrupted' : 'open', at, why: null };
   }
   if (j.isApiErrorMessage) return { state: 'broke', at, why: clip(resultText(content).replace(/\s+/g, ' ').trim(), 200) || 'an error' };
   const stop = j.message?.stop_reason;
   if (CUT_OFF[stop]) return { state: 'broke', at, why: CUT_OFF[stop] };
-  return { state: (stop === 'end_turn' || stop === 'stop_sequence') && !(Array.isArray(content) && content.some((c) => c.type === 'tool_use')) ? 'ended' : 'open', at, why: null };
+  return { state: (stop === 'end_turn' || stop === 'stop_sequence') && !(Array.isArray(content) && content.some((c) => c?.type === 'tool_use')) ? 'ended' : 'open', at, why: null };
 }
 function transcriptEvents(lines, carry = { first: true, tasks: new Map() }) {
   const out = [];
@@ -190,7 +192,7 @@ function transcriptEvents(lines, carry = { first: true, tasks: new Map() }) {
     const at = j.timestamp ?? new Date().toISOString(); const content = j.message?.content;
     carry.turn = turnAfter(j, content);
     if (j.type === 'assistant') {
-      for (const c of Array.isArray(content) ? content : []) {
+      for (const c of objs(content)) {
         if (c.type === 'text' && c.text?.trim()) out.push({ at, kind: 'say', agent: null, text: clip(c.text, 8000) });
         else if (c.type === 'tool_use') {
           out.push({ at, kind: 'tool', agent: null, tool: c.name, text: toolBrief(c.name, c.input), id: c.id });
@@ -203,7 +205,7 @@ function transcriptEvents(lines, carry = { first: true, tasks: new Map() }) {
       if (kind === 'human') { out.push({ at, kind: 'you', text: clip(content, 4000), ...(carry.first ? { system: true } : {}) }); carry.first = false; }
       else out.push({ at, kind: 'note', agent: null, text: clip(content.match(/<summary>([\s\S]*?)<\/summary>/)?.[1] ?? content, 3000) });
     } else if (Array.isArray(content)) {
-      for (const c of content) {
+      for (const c of objs(content)) {
         if (c.type === 'tool_result') {
           out.push({ at, kind: 'tool-result', id: c.tool_use_id, error: !!c.is_error, text: clip(resultText(c.content), 1500) });
           // delegate_qa returns at once (the orchestrator works on); an expert's own call returns when it is done

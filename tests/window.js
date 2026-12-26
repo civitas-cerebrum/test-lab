@@ -5,7 +5,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs'); const path = require('node:path');
 const root = path.join(__dirname, '..');
 const only = process.argv.slice(2); // e.g. node tests/window.js console
-const STEPS = ['studio', 'search', 'jql', 'setup', 'usability', 'onboarding', 'clicks', 'daily', 'settings', 'permissions', 'custom', 'custom-run', 'holds', 'inbox', 'drafts', 'slips', 'auto-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
+const STEPS = ['studio', 'search', 'jql', 'setup', 'setup-projects', 'loop-page', 'usability', 'onboarding', 'clicks', 'daily', 'settings', 'permissions', 'custom', 'custom-run', 'holds', 'inbox', 'drafts', 'slips', 'auto-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
 // a misspelt step would run nothing and still say that all checks passed
 { const unknown = only.filter((x) => !STEPS.includes(x)); if (unknown.length) { console.error(`Unknown step: ${unknown.join(', ')}. Steps: ${STEPS.join(', ')}`); process.exit(2); } }
 // a run that passed leaves nothing, its screenshots (shots/) included: TEST_LAB_KEEP=1 keeps them. The steps that make the
@@ -101,6 +101,19 @@ function electronBin() {
   const tuiBin = standIn('fake-claude-tui.js');
   const sessHome = (name) => { const h = path.join(T, `home-${name}`); fs.mkdirSync(path.join(h, '.claude', 'jobs'), { recursive: true }); return h; };
   const extra = { studio: { TEST_LAB_LEGACY_SETUP: '1', TEST_LAB_SESSIONS_HOME: sessHome('studio') }, setup: { TEST_LAB_USERDATA: (() => { const d = path.join(T, 'userdata-setup'); fs.mkdirSync(d, { recursive: true }); for (const n of ['projects.json', 'projects.json.bak']) fs.writeFileSync(path.join(d, n), '{"projects":[{"na'); return d; })() }, /* (a list of projects that is damaged, and its copy) */ console: { TEST_LAB_SESSIONS_HOME: fakeHome, TEST_LAB_COORDINATOR_JOB: job, TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_TUI_LOG: path.join(T, 'tui-sizes.log'), TEST_LAB_TUI_KEYS: path.join(T, 'tui-keys.log'), TEST_LAB_TERMINAL_BIN: standIn('fake-terminal.js'), TEST_LAB_TERMINAL_LOG: path.join(T, 'terminal.log') } };
+  extra['setup-projects'] = { TEST_LAB_USERDATA: path.join(T, 'userdata-setup-projects') };
+  // a loop of its own: OPS-7 in progress on its sub-task OPS-9, SHOP-101 tested on SHOP-109, one line of null in the log and
+  // one ticket file with a stage that is no stage
+  extra['loop-page'] = { TEST_LAB_USERDATA: path.join(T, 'userdata-loop-page'), TEST_LAB_WORKSPACE: (() => {
+    const w = path.join(T, 'loop-page', 'web-shop'); const day = '2026-12-20T10:00:00.000Z'; const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    const put = (rel, v) => { const f = path.join(w, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, typeof v === 'string' || Buffer.isBuffer(v) ? v : JSON.stringify(v)); };
+    fs.mkdirSync(path.join(w, '.git'), { recursive: true }); put('package.json', { name: 'web-shop' }); const P = '.achilles/pipeline/';
+    put(`${P}current.json`, { run: 'pipe-7', ticket: 'OPS-7', subtask: 'OPS-9', stage: '2', claimedAt: day, summary: { ticket: 'Orders list', subtask: 'Empty list' } }); put(`${P}watch.json`, { statuses: { 'SHOP-101': 'In test' }, readiness: { 'SHOP-101': 'Ready' }, polledAt: day });
+    put(`${P}inbox.jsonl`, `${JSON.stringify({ id: 'e1', key: 'SHOP-101', status: 'In test', at: day })}\n`); put(`${P}log.jsonl`, 'null\n');
+    put(`${P}tickets/SHOP-101.json`, { ticket: 'SHOP-101', stages: [{ stage: '1', subtask: 'SHOP-109', outcome: 'pass', runId: 'qa-loop-1', at: day }], writes: [], fixed: [] }); put(`${P}tickets/SHOP-104.json`, { ticket: 'SHOP-104', stages: [null], writes: {} });
+    put('docs/evidence/OPS-7/first.png', png); put('docs/evidence/OPS-7/OPS-9/retest-proof.png', png); put('.achilles/runs/qa-loop-9/resume.json', { ticket: 'OPS-9', parent: 'OPS-7', task: 'Test OPS-9' }); put('.achilles/runs/qa-loop-9/evidence/run-proof.png', png); put('docs/evidence/SHOP-101/SHOP-109/sub.png', png); put('.achilles/defect-confirmations/OPS-7/OPS-7-D1.json', { 'defect-id': 'OPS-7-D1', ticket: 'OPS-7', verdict: 'bug', severity: 'high', summary: 'The list is empty', recordedAt: day });
+    return w;
+  })() };
   // The persistent coordinator, three launches against the stand-in claude, each with its own sessions folder and log:
   //   coordinator          nothing remembered: one is started in ready mode (the shared data folder: studio made a project)
   //   coordinator-continue a stopped coordinator is remembered: it is continued, no new one is started
@@ -219,7 +232,7 @@ function electronBin() {
       for (const pid of fs.readdirSync(path.join(to, 'projects'))) { const f = path.join(to, 'projects', pid, 'state.json'); try { fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), on: true })); } catch { /* no state */ } } }
     // these build a project of their own and expect the tickets as they are at first: a step before them may have posted
     // SHOP-101 and moved it out of the pickup, so each gets a Jira of its own
-    const own = ['setup', 'usability', 'onboarding', 'clicks', 'daily', 'custom', 'custom-run', 'auto-run', 'pictures-setup'].includes(step) ? await require('./jira-stub.js')() : null; if (step === 'auto-run') own.issues['SHOP-101'].fields.summary = '[Android] Checkout with a saved card';
+    const own = ['setup', 'setup-projects', 'loop-page', 'usability', 'onboarding', 'clicks', 'daily', 'custom', 'custom-run', 'auto-run', 'pictures-setup'].includes(step) ? await require('./jira-stub.js')() : null; if (step === 'auto-run') own.issues['SHOP-101'].fields.summary = '[Android] Checkout with a saved card';
     let launches = 0;
     const launch = (more = {}) => new Promise((resolve) => {
       const beat = path.join(T, `beat-${step}-${launches += 1}.json`); const t0 = Date.now();

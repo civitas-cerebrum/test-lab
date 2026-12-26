@@ -132,7 +132,7 @@ async function connectJira(b) {
   if (!j.site.trim()) return miss('jira.site', 'Enter your Jira site, for example yourteam.atlassian.net.');
   if (!j.email.trim()) return miss('jira.email', 'Enter the e-mail you sign in to Jira with.');
   Object.assign(j, { busy: true, error: null }); renderStudio();
-  const r = await S().jiraConnect({ site: j.site, email: j.email, token: j.token }); if (studio.builder !== b) return;
+  const r = await S().jiraConnect({ site: j.site, email: j.email, token: j.token }); if (studio.builder !== b) { if (!studio.builder) S().setupLeft().catch(() => {}); return; }
   j.busy = false;
   if (!r.ok) { j.me = null; return miss('jira.token', r.error === 'Enter the API token.' ? 'Paste your API token. The link below the box makes one.' : r.error); }
   Object.assign(j, { site: r.site ?? j.site, email: r.email ?? j.email, me: r.me, projects: r.projects, recent: r.recent ?? [], fromPipeline: !!r.fromPipeline, token: '' });

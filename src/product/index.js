@@ -3,7 +3,7 @@
 const path = require('node:path');
 const { pkgDir } = require('../pkgdir');
 const { createVault } = require('./vault');
-const { createProjects, patched, asTickets, SWITCHES, triggerJql, generatedJql, tokenName, strayToken, siteOf, emailOf, jqlProblem } = require('./projects');
+const { createProjects, patched, asTickets, SWITCHES, triggerJql, generatedJql, tokenName, strayToken, unusedTokens, siteOf, emailOf, jqlProblem } = require('./projects');
 const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover');
 const { createSearch } = require('./search.js');
@@ -153,6 +153,12 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     return { ok: true, ...engineInfo() };
   }));
   ipcMain.handle('studio-claude-key-remove', safe(() => { vault.delete('claude:api-key'); return { ok: true }; }));
+  // A sign-in no project uses any more takes its token with it: the one a project had before, and one a setup brought that
+  // was not saved. Only those are looked at here: with a damaged list of projects every token would look unused.
+  const setupTokens = new Set();
+  const dropTokens = (names) => { const gone = unusedTokens(vault.names(), projects.all().projects).filter((n) => names.has(n)); for (const n of gone) vault.delete(n); };
+  const setupOver = () => { dropTokens(setupTokens); setupTokens.clear(); };
+  ipcMain.handle('studio-setup-left', safe(() => { setupOver(); return { ok: true }; }));
   ipcMain.handle('studio-jira-connect', safe(async ({ site: typedSite, email: typedEmail, token }) => {
     const site = siteOf(typedSite); const email = emailOf(typedEmail); const name = tokenName(site, email); // cleaned once, here: the window goes on with what this answers
     const typed = String(token ?? '').trim(); const fromPipeline = !typed && !vault.get(name) && !!pipelineToken(email);
@@ -161,7 +167,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     const client = jiraWith({ site, email, token: t });
     const me = await client.myself();
     const list = await client.projects();
-    if (String(token ?? '').trim()) vault.set(name, t);
+    if (String(token ?? '').trim()) { vault.set(name, t); setupTokens.add(name); }
     return { ok: true, site, email, me: { name: me.name }, projects: list, recent: await client.recentProjects(), fromPipeline };
   }));
   ipcMain.handle('studio-jira-discover', safe(async ({ site, email, projectKey }) => {
@@ -203,10 +209,11 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     // the setup knows nothing of the team's rules and tools: they stay as stored, whatever it sends
     const r = projects.save({ ...project, custom: before?.custom }, { permissions });
     if (!r.ok) return r;
+    if (before && before.repo !== r.project.repo) pipeline.leftFolder(r.project.id, before.repo);
     const keep = new Set(r.project.properties.filter((x) => x.secret).map((x) => x.name));
     for (const x of before?.properties ?? []) if (x.secret && !keep.has(x.name)) vault.delete(`prop:${r.project.id}:${x.name}`);
     for (const x of r.project.properties) { const v = secrets[x.name]; if (x.secret && typeof v === 'string' && v) vault.set(`prop:${r.project.id}:${x.name}`, v); }
-    dropPasswords(before, r.project);
+    dropPasswords(before, r.project); if (before) setupTokens.add(tokenName(before.jira.site, before.jira.email)); setupOver();
     for (const a of r.project.accounts) { const pw = passwords[a.env]; if (typeof pw === 'string' && pw) vault.set(`account:${r.project.id}:${a.env}`, pw); }
     if (typeof githubToken === 'string' && githubToken.trim()) vault.set('github:token', githubToken.trim());
     onProjectsChanged();
@@ -297,7 +304,9 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     projects.remove(id); approvals.forgetProject(id); const gone = pipeline.forget(id); reportCheck();
     for (const [h, x] of removedPw) if (h.startsWith(`${id}:`)) { clearTimeout(x.timer); removedPw.delete(h); } // (a password kept for "undo")
     for (const name of vault.names()) if (name.startsWith(`account:${id}:`) || name.startsWith(`prop:${id}:`) || ['permissions', 'rules', 'commands'].some((k) => name === `${k}:${id}`)) vault.delete(name);
-    const token = tokenName(p.jira.site, p.jira.email); const shared = projects.all().projects.some((x) => tokenName(x.jira.site, x.jira.email) === token); if (!shared) vault.delete(token);
+    const token = tokenName(p.jira.site, p.jira.email); const shared = projects.all().projects.some((x) => tokenName(x.jira.site, x.jira.email) === token);
+    // with it every token no project uses, such as one it had before; not the one a setup that is open has just brought
+    dropTokens(new Set(vault.names().filter((n) => n === token || !setupTokens.has(n))));
     onProjectsChanged(); send('studio-changed', { pid: id }); return { ok: true, tokenKept: shared, ...(gone.ok ? {} : { left: gone.error }) };
   }));
   ipcMain.handle('studio-set-active', safe((id) => { projects.setActive(String(id)); onProjectsChanged(); return { ok: true }; }));

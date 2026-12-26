@@ -122,7 +122,7 @@ function renderSwitcher() {
 // from wherever the person is (Loop, Sessions, another tab of the ticket, the setup)
 async function openNeeds(what = null) {
   const all = studio.status?.tickets ?? []; const st = studio.status; if (state.viewer) { state.viewer = null; showViewer(); }
-  if (what === 'damage' || (!what && (st?.doubtful || st?.unreadable))) { panelGivesWay(); studio.open = true; studio.view = 'tickets'; studio.foreign = null; studio.builder = null; renderStudio(); renderSwitcher(); const b = document.querySelector('#damage-ask'); b?.scrollIntoView({ block: 'nearest' }); b?.querySelector('button')?.focus({ preventScroll: true }); return; }
+  if (what === 'damage' || (!what && (st?.doubtful || st?.unreadable))) { panelGivesWay(); studio.open = true; studio.view = 'tickets'; studio.foreign = null; leaveSetup(); renderStudio(); renderSwitcher(); const b = document.querySelector('#damage-ask'); b?.scrollIntoView({ block: 'nearest' }); b?.querySelector('button')?.focus({ preventScroll: true }); return; }
   // the one that has waited longest; pressed again on its page, the next one
   const list = what === 'failed' || what === 'rules' ? [] : groupsOf(all).find((g) => g.states[0] === 'needs-you')?.tickets ?? []; const t = nextOf(list, hereOn());
   if (!t && what !== 'failed' && st?.notConfirmed) { await openSettings(); document.querySelector('#sheet-custom')?.scrollIntoView({ block: 'start' }); return; }

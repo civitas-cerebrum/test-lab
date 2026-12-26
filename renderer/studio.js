@@ -38,18 +38,26 @@ const getPath = (obj, path) => path.split('.').reduce((o, k) => o?.[k], obj);
 
 // what the setup saves of a project, as it holds it
 const BUILT = ['name', 'testEnv', 'projectKey', 'wf', 'stages', 'practices', 'labelsText', 'codeReposText', 'filters', 'customJql', 'team', 'repo', 'environments', 'accounts', 'properties', 'notes', 'perms', 'agent'];
-const builtOf = (b) => copy({ ...Object.fromEntries(BUILT.map((k) => [k, b[k] ?? null])), at: { site: b.jira.site, email: b.jira.email } });
+const builtOf = (b) => copy({ ...Object.fromEntries(BUILT.map((k) => [k, b[k] ?? null])), at: { site: b.jira.site, email: b.jira.email }, rulesOf: b.start?.rulesOf ?? projectAt(b) });
 // Settings may have saved the same project since the setup opened: what was not touched here is as it is saved now.
 // Answers why it cannot be told, when it cannot: then nothing may be saved over it.
 async function syncBuilder(b = studio.builder) {
   if (!b?.id) return null; const r = await S().state().catch((err) => ({ ok: false, error: err.message })); if (!r?.ok) return `Nothing was saved: what is stored of this project could not be read (${r?.error ?? 'no answer'}).`; studio.data = r;
   const p = r.projects.find((x) => x.id === b.id); if (!p) return 'This project was removed from Test Lab meanwhile, so nothing was saved.';
-  const now = builtOf(freshBuilder(p)); const { at, ...rest } = merge3(b.start, builtOf(b), now); const next = copy(rest);
+  const now = builtOf(freshBuilder(p)); atHome(b, () => takeSaved(b, now)); b.githubSet = !!p.githubSet; return null;
+}
+function takeSaved(b, now) {
+  const { at, rulesOf, ...rest } = merge3(b.start, builtOf(b), now); const next = copy(rest);
   // rows that did not change stay the same objects: what a folder brought is known by them (inspectRepo)
   for (const k of ['environments', 'accounts']) next[k] = next[k].map((x) => b[k].find((y) => JSON.stringify(y) === JSON.stringify(x)) ?? x);
-  Object.assign(b, next); Object.assign(b.jira, at); b.start = now; b.githubSet = !!p.githubSet; return null;
+  Object.assign(b, next); Object.assign(b.jira, at); b.start = now;
 }
-function newBuilder(from = null) { const b = freshBuilder(from); b.start = builtOf(b); return b; }
+// the setup is closed without saving: what it stored on the way (a Jira token) goes, unless a project uses it
+function leaveSetup() { if (!studio.builder) return; studio.builder = null; S().setupLeft().catch(() => {}); }
+function newBuilder(from = null) {
+  const b = freshBuilder(from); b.rulesOf = projectAt(b); b.start = builtOf(b); // (which Jira project its statuses and rules were set for: setup-project.js)
+  b.propose = { wf: !from || !from.workflow.trigger.length, practices: !from?.practices }; return b;
+}
 function freshBuilder(from = null) {
   BUILD_STEPS = studio.data?.legacySetup ? LEGACY_STEPS : QUICK_STEPS;
   return {
@@ -59,7 +67,7 @@ function freshBuilder(from = null) {
     projectKey: from?.jira.projectKey ?? '', disc: null, discError: null,
     wf: from ? { ...from.workflow, trigger: [...from.workflow.trigger], types: [...from.workflow.types], posts: { ...(from.workflow.posts ?? { comment: true, defects: true, move: true, pr: false }) } } : { trigger: [], types: [], onPass: '', onFail: '', assignedTo: 'anyone', pollMinutes: 10, jql: '', name: 'Test', posts: { comment: true, defects: true, move: true, pr: false }, environment: '' },
     stages: from?.stages ? copy(from.stages).map((x) => ({ ...x, onPass: x.onPass ?? '', onFail: x.onFail ?? '' })) : [],
-    practices: from?.practices ? { ...defaultPractices(), ...copy(from.practices) } : defaultPractices(), practicesSeen: !!from?.practices, githubToken: '', githubSet: !!from?.githubSet,
+    practices: from?.practices ? { ...defaultPractices(), ...copy(from.practices) } : defaultPractices(), practicesSeen: !!from?.practices, unNever: [], bugTypeOf: {}, githubToken: '', githubSet: !!from?.githubSet,
     labelsText: (from?.practices?.defects?.labels ?? []).join(', '), codeReposText: (from?.practices?.preMerge?.codeRepos ?? []).join('\n'),
     filters: from?.filters?.map((f) => ({ ...f })) ?? [], customJql: !!from?.workflow.jql, tests: {},
     team: from?.team ? from.team.map((t) => ({ ...t })) : [],
@@ -106,7 +114,7 @@ async function findTickets(text) {
 async function openProjectTicket(pid, key) {
   if (key && typeof panelGivesWay === 'function') panelGivesWay();
   studio.foreign = null; studio.view = 'tickets'; studio.open = true; renderStudio(); await loadStudio();
-  if (studio.data?.projects.some((x) => x.id === pid)) { const other = studio.pid !== pid || studio.sel !== key; showProject(pid, key); studio.builder = null; renderStudio(); await loadStatus(); if (other || waitsForMe(ticket())) studio.pane = 'overview'; } // (what waits for the person is on Overview, whatever tab was used last)
+  if (studio.data?.projects.some((x) => x.id === pid)) { const other = studio.pid !== pid || studio.sel !== key; showProject(pid, key); leaveSetup(); renderStudio(); await loadStatus(); if (other || waitsForMe(ticket())) studio.pane = 'overview'; } // (what waits for the person is on Overview, whatever tab was used last)
   renderStudio();
 }
 // Switching auto pick-up on for the first time: say what will happen and what it costs, and what goes to Jira without
@@ -153,19 +161,39 @@ async function startEdit() { if (typeof panelGivesWay === 'function') panelGives
 // Choose a tab on the ticket page. From the keyboard the focus follows the tab; from a click the focus stays where the click put it.
 // The run's files for the ticket (scenarios, evidence, bugs, documents), read from disk as the board reads them
 async function fetchDet(key, force = false) {
-  if (!key || (!force && studio.det?.key === key) || studio.detLoading === key) return;
+  if (!key || (!force && studio.det?.key === key)) return;
+  if (studio.detLoading === key) { if (force) studio.detAgain = key; return; } // (asked again while it reads: read once more, a file may have come meanwhile)
   studio.detLoading = key;
   let d = null; try { d = await window.lab.ticket(key); } catch { d = null; }
   if (studio.detLoading === key) studio.detLoading = null;
+  if (studio.detAgain === key) { studio.detAgain = null; setTimeout(() => fetchDet(key, true)); }
   if (studio.sel !== key && studio.foreign?.key !== key) return;
   const sig = JSON.stringify(d);
   if (studio.det?.key === key && studio.det.sig === sig) return;
   studio.det = { key, d, sig }; if (studio.open) renderStudio();
 }
+// the ticket whose page is open: a project's, or one of the loop's that no project has; and its files, read again
+const shownKey = () => studio.foreign?.key ?? studio.sel;
+const readShown = () => fetchDet(shownKey(), true);
 const DET_TABS = ['scenarios', 'evidence', 'bugs', 'docs'];
 // evidence a draft can carry: screenshots and videos first, then logs and documents; never run scratch files
 const evidenceOf = (d) => (d?.files ?? []).filter((f) => !f.foreign && !f.working && !f.runNote && f.owner === d.key);
-const mediaOf = (d) => evidenceOf(d).filter((f) => f.kind === 'image' || f.kind === 'video');
+const isMedia = (f) => f.kind === 'image' || f.kind === 'video';
+const mediaOf = (d) => evidenceOf(d).filter(isMedia);
+// What the runs left for its sub-tasks: [key, files] each. Shown on the ticket's page, for they have no page of their own;
+// what a draft can carry stays the ticket's own files.
+function subEvidence(d) {
+  const by = new Map(); for (const f of d?.files ?? []) if (!f.foreign && !f.working && !f.runNote && f.owner !== d.key) (by.get(f.owner) ?? by.set(f.owner, []).get(f.owner)).push(f);
+  return [...by].sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
+}
+const subMedia = (d) => subEvidence(d).reduce((n, [, fs]) => n + fs.filter(isMedia).length, 0);
+function subEvidenceHtml(d) {
+  return subEvidence(d).map(([key, fs]) => {
+    const media = fs.filter(isMedia); const rest = fs.filter((f) => !isMedia(f)); mediaList(`s-ev:${key}`, media); mediaList(`s-ev:${key}-rest`, rest); const title = d.ticket?.subtaskTitles?.[key];
+    return `<section data-sub-evidence="${esc(key)}"><div class="sec">OF ${esc(key)} · ${fs.length}</div><div class="dim">Sub-task of ${esc(d.key)}${title ? `: ${esc(title)}` : ''}</div>
+      ${media.length ? `<div class="egrid">${media.map((f, i) => `<div class="etile" data-ev>${tile(`s-ev:${key}`, i, f)}</div>`).join('')}</div>` : ''}${rest.length ? `<div class="flist">${rest.map((f, i) => `<div class="erow" data-ev>${fileRow(`s-ev:${key}-rest`, i, f)}</div>`).join('')}</div>` : ''}</section>`;
+  }).join('');
+}
 // what opens in the viewer for a file name: pictures, videos, documents and plain text
 const viewKind = (n) => { const k = attKind(n); return k !== 'file' ? k : /\.md$/i.test(n) ? 'doc' : /\.(txt|log|json|ya?ml|csv|xml|html?)$/i.test(n) ? 'text' : 'file'; };
 // The files that went out with the post (or go with it, on a draft), from the pipeline's record (t.out): each with the
@@ -181,7 +209,7 @@ function sentFiles(t, dd = ddOf(t)) {
 }
 const ddOf = (t) => (studio.det?.key === t?.key ? studio.det.d : null);
 function evidencePanel(t, d) {
-  const sent = sentFiles(t, d); const total = evidenceOf(d).length; const times = (sent ?? []).reduce((n, f) => n + (f.times ?? 1), 0);
+  const sent = sentFiles(t, d); const total = evidenceOf(d).length + subEvidence(d).reduce((n, [, fs]) => n + fs.length, 0); const times = (sent ?? []).reduce((n, f) => n + (f.times ?? 1), 0);
   const draft = t.state === 'awaiting-approval' ? t.draft : null;
   // what went out (or goes) is the evidence; every file the runs left is one click away (attach and don't attach live there on a draft)
   if (sent && !studio.allFiles) {
@@ -193,13 +221,14 @@ function evidencePanel(t, d) {
   }
   const media = mediaOf(d); const rest = evidenceOf(d).filter((f) => f.kind !== 'image' && f.kind !== 'video');
   const back = sent ? `<div class="ev-head"><span class="dim">Every file the runs of ${esc(t.key)} left · ${total}</span><span class="grow"></span><button type="button" class="link-btn" data-s="all-files" aria-pressed="true">only what was ${draft ? 'chosen' : 'attached'} (${sent.length})</button></div>` : '';
-  if (!media.length && !rest.length) return `${back}<div class="dim">No evidence was kept for ${esc(t.key)} yet.</div>`;
+  const subs = subEvidenceHtml(d);
+  if (!media.length && !rest.length) return `${back}<div class="dim">No evidence was kept for ${esc(t.key)} ${subs ? 'itself' : 'yet'}.</div>${subs}`;
   const on = (f) => (draft?.attachments ?? []).some((a) => a.path === f.path);
   const att = (f) => draft ? `<button class="btn${on(f) ? ' on' : ''}" data-s="attach-file" data-path="${esc(f.path)}" title="${on(f) ? 'Leave it off the post' : `Attach it to what is posted to ${esc(t.key)}`}">${on(f) ? "don't attach" : 'attach'}</button>` : '';
   mediaList('s-ev:media', media); mediaList('s-ev:rest', rest);
   return `${back}${draft ? `<div class="dim">Attach what the post to ${esc(t.key)} should carry; it is sent with the post, nothing before.</div>` : ''}
     ${media.length ? `<div class="sec">SCREENSHOTS AND VIDEOS · ${media.length}</div><div class="egrid">${media.map((f, i) => `<div class="etile${on(f) ? ' on' : ''}" data-ev>${tile('s-ev:media', i, { ...f, name: f.name })}${att(f)}</div>`).join('')}</div>` : ''}
-    ${rest.length ? `<div class="sec">LOGS, TRACES AND DOCUMENTS · ${rest.length}</div><div class="flist">${rest.map((f, i) => `<div class="erow" data-ev>${fileRow('s-ev:rest', i, f)}${att(f)}</div>`).join('')}</div>` : ''}`;
+    ${rest.length ? `<div class="sec">LOGS, TRACES AND DOCUMENTS · ${rest.length}</div><div class="flist">${rest.map((f, i) => `<div class="erow" data-ev>${fileRow('s-ev:rest', i, f)}${att(f)}</div>`).join('')}</div>` : ''}${subs}`;
 }
 function detPanel(tab, t) {
   const det = studio.det?.key === t.key ? studio.det : null;
@@ -215,7 +244,7 @@ function detPanel(tab, t) {
 function setPane(id, { focusTab = false, focusInput = false } = {}) {
   if (studio.pane !== id && state.viewer) { state.viewer = null; showViewer(); }
   studio.pane = id; renderStudio();
-  if (DET_TABS.includes(id) && studio.sel) fetchDet(studio.sel, true);
+  if (DET_TABS.includes(id)) readShown();
   if (focusTab) document.getElementById(`s-tab-${id}`)?.focus();
 }
 // The old board is retired (step 12): leaving Projects goes to the Loop page, which sits beside the same ticket list
@@ -257,11 +286,17 @@ function weekLine() {
   const signed = new Set(done.filter((i) => i.lane === '4' && /pass/.test(i.outcome ?? '')).map((i) => i.ticket)).size;
   return `${plural(tested, 'ticket tested', 'tickets tested')} · ${plural(bugs, 'bug filed', 'bugs filed')} · ${fixed} re-tested as fixed · ${signed} signed off`;
 }
+// What the loop's folder holds that could not be read: said, never left out without a word
+function loopUnread() {
+  const { failed, unread = [] } = state.model ?? {}; const names = unread.slice(0, 5).map((f) => `<code>${esc(f)}</code>`).join(', ');
+  return failed ? `<div class="g warn s-msg" id="loop-unread" style="width:auto">The loop's files could not be read, so this page may be out of date: ${esc(failed)}</div>`
+    : unread.length ? `<div class="g warn s-msg" id="loop-unread" style="width:auto">${plural(unread.length, 'file of the loop is', 'files of the loop are')} damaged or not in the form Test Lab expects, so something may be missing here: ${names}${unread.length > 5 ? ` and ${unread.length - 5} more` : ''}</div>` : '';
+}
 function loopPageHtml() {
   const lanes = state.model?.lanes ?? []; const env = lanes.find((l) => l.id === '2')?.name ?? 'test env';
   if (!lanes.length) return `<div class="s-loop"><h2>Loop</h2><div class="dim intro">${esc(state.model?.error ?? 'Reading the loop…')}</div></div>`;
   return `<div class="s-loop"><h2>Loop</h2><div class="dim intro">Where auto pick-up puts each ticket (lanes named after the project's test environment, <b>${esc(env)}</b>: <button type="button" class="link-btn" data-s="env-change">change</button>). Click a key to open it; each ticket page also names its lane.</div>
-    ${studio.status ? `<div class="dim" id="loop-auto"><b>Auto pick-up ${studio.status.on ? 'on' : 'off'}.</b> ${esc(autoLine(studio.status))}</div>` : ''}${noteOwn() ? `<div class="g fail s-msg" style="width:auto">${esc(studio.note)}</div>` : ''}
+    ${studio.status ? `<div class="dim" id="loop-auto"><b>Auto pick-up ${studio.status.on ? 'on' : 'off'}.</b> ${esc(autoLine(studio.status))}</div>` : ''}${noteOwn() ? `<div class="g fail s-msg" style="width:auto">${esc(studio.note)}</div>` : ''}${loopUnread()}
     <div class="sec">Lanes</div>${lanes.map((l) => { const ks = loopKeys(l.id); return `<div class="loop-row ${studio.loopLane === l.id ? 'on' : ''}" data-lane="${esc(l.id)}"><span><span class="ln">${esc(l.name)}</span><div class="lh faint">${esc(l.hint ?? '')}</div></span><span class="lc ${ks.length ? '' : 'faint'}">${ks.length}</span><span class="lk">${ks.map((k) => `<button type="button" class="link-btn" data-s="loop-key" data-open-key="${esc(k)}">${esc(k)}</button>${((a) => (a ? ` <span class="g warn loop-now" style="width:auto">● ${a.subtask && a.subtask !== k ? `${esc(a.subtask)} ` : ''}in progress</span>` : ''))(loopActive(l.id, k))}`).join(' ')}</span></div>`; }).join('')}
     <div class="week"><div class="sec">This week</div><div class="dim">${weekLine()}</div></div></div>`;
 }
@@ -377,6 +412,7 @@ function builderStep() {
     return `<h2>Pick status & project folder</h2>
       ${b.discError ? `<div class="g fail s-msg">${esc(b.discError)}</div><div class="frow2"><button class="btn" data-s="discover">try again</button></div>` : !D ? '<p class="dim">Reading the project\'s statuses from Jira…</p>' : `
       ${field('Test tickets in <span class="faint">(one or more)</span>', `<div class="s-flow">${D.statuses.filter((s) => s.category !== 'done').map((s) => `<button class="s-status ${s.category} ${b.wf.trigger.includes(s.name) ? 'on' : ''}" data-s="trigger" data-name="${esc(s.name)}" aria-pressed="${b.wf.trigger.includes(s.name)}">${esc(s.name)}</button>`).join('')}</div>`, `in ${esc(D.project)} · ${esc(b.wf.types.join(', ') || 'every type')}`)}`}
+      ${((l) => (l ? `<div class="s-note" id="s-left" role="status">What was set for <b>${esc(l.from)}</b> is not used for <b>${esc(l.to)}</b>: its ${esc(andList(l.what))}. Check what is chosen for ${esc(l.to)}, here and on the last step. To have it back, choose ${esc(l.from)} again.</div>` : ''))(leftBehind(b))}
       ${b.unNever?.length ? `<div class="s-warn" id="s-unnever" role="status">${b.unNever.map((n) => `"${esc(n)}"`).join(' and ')} ${b.unNever.length === 1 ? 'was' : 'were'} on the never-touch list. Tickets are tested from there now, so Test Lab comments on and moves them. Click it again to undo.</div>` : ''}
       ${b.id ? `<p class="dim">Pickup query and saved filters: <button type="button" class="link-btn" data-s="open-queries">Settings → Jira</button></p>` : ''}
       ${field('Project folder', `${text('repo', '/path/to/repository')}<button class="btn" data-s="pick-repo">choose…</button>`, 'The repository with the application or its tests; the agent works there.')}
@@ -563,20 +599,20 @@ function builderHtml() {
 
 async function enterStep() {
   const b = studio.builder; if (!b) return; const step = BUILD_STEPS[b.step];
-  if ((step === 'workflow' || step === 'pick') && !b.disc) await discover();
+  if (b.projectKey && followProject(b)) renderStudio();
+  if ((step === 'workflow' || step === 'pick') && (!b.disc || b.discOf !== askedAt(b))) await discover();
   if (step === 'pick' && b.repo && !b.repoInfo) await inspectRepo(b);
   if (step === 'project' && !b.prereqs) { const r = await S().prereqs(); if (studio.builder !== b) return; b.prereqs = r; renderStudio(); }
   if (step === 'project' && b.repo && !b.repoInfo) await inspectRepo(b);
 }
 async function discover() {
-  const b = studio.builder; if (!b) return; b.disc = null; b.discError = null; renderStudio();
-  const ask = b.discAsked = {}; const r = await S().jiraDiscover({ site: b.jira.site, email: b.jira.email, projectKey: b.projectKey });
-  if (studio.builder !== b || b.discAsked !== ask) return; // closed, or another project was asked for since
+  const b = studio.builder; if (!b) return; followProject(b); b.disc = null; b.discError = null; renderStudio();
+  const ask = b.discAsked = {}; const of = askedAt(b); const r = await S().jiraDiscover({ site: b.jira.site, email: b.jira.email, projectKey: b.projectKey });
+  if (studio.builder !== b || b.discAsked !== ask || askedAt(b) !== of) return; // closed, or another project was chosen or asked for since: this answer is not about it
   if (!r.ok) { b.discError = r.error; renderStudio(); return; }
-  b.disc = r;
-  if (!b.id || !b.wf.trigger.length) Object.assign(b.wf, { trigger: [...r.proposal.trigger], types: [...r.proposal.types], onPass: r.proposal.onPass ?? '', onFail: r.proposal.onFail ?? '', assignedTo: r.proposal.assignedTo ?? 'anyone' });
-  b.unNever = []; b.bugTypeOf = {}; // another project has its own statuses and issue types
-  if (!b.practicesSeen && r.practices) {
+  b.disc = r; b.discOf = of; const propose = b.propose; b.propose = null; // proposed once for a project: what is chosen after that stays
+  if (propose?.wf) Object.assign(b.wf, { trigger: [...r.proposal.trigger], types: [...r.proposal.types], onPass: r.proposal.onPass ?? '', onFail: r.proposal.onFail ?? '', assignedTo: r.proposal.assignedTo ?? 'anyone' });
+  if (propose?.practices && r.practices) {
     const pd = r.practices.defects; Object.assign(b.practices.defects, { mode: pd.mode, issueType: pd.issueType, linkType: pd.linkType });
     b.practices.moves.never = [...r.practices.never];
   }
@@ -667,6 +703,8 @@ function waitingHtml(t, active) {
   return `<div class="s-req"><b>The run needs you</b><div class="tx">${esc(text)}</div><div class="frow2"><button class="btn primary" data-s="open-session" data-key="${esc(t.key)}">Open its session</button><span class="dim">You answer in the session's own terminal, as you would in Claude Code.</span></div></div>`;
 }
 // the ticket's latest run that is a session of its own (runs from before sessions have none)
+// a reopened session's verdict that did not become a draft, until the ticket is run again
+const unusedLine = (t) => { const x = [...(t.runs ?? [])].reverse().find((r) => r.unused)?.unused; return x && !(t.runs ?? []).some((r) => r.startedAt > x.at) ? `<div class="s-msg g warn" id="t-unused">A reopened session of ${esc(t.key)} wrote a new verdict (${esc(x.verdict)}) that was not made a draft. ${esc(x.why)} What it wrote is under Sessions.</div>` : ''; };
 const sessionRun = (t) => [...(t?.runs ?? [])].reverse().find((r) => r.job && r.sessionId) ?? null;
 const EV = { you: ['you', 'you'], say: ['say', 'agent'], note: ['peer', 'hand-back'], task: ['task', 'expert'], tool: ['tool', 'ran'], status: ['task', 'status'], turn: ['task', 'turn'], error: ['bad', 'error'] };
 // The run as plain steps (renderer/activity.js); "show details" switches to the raw lines
@@ -749,7 +787,7 @@ function runRowHtml(t, active, canRun) {
   // a code folder of the project the run's session was not given (it is not there, or Claude Code does not trust it):
   // named here, on the ticket, since what was tested was tested without it
   const notGiven = (t.notGiven ?? []).length ? `<div class="s-msg g warn" id="not-given">This run's session was not given ${t.notGiven.map((x) => `<b>${esc(x.dir)}</b> (${esc(x.why)})`).join(', ')}. ${t.notGiven.some((x) => /exist/.test(x.why)) ? 'Put the folder back at that path: Test Lab has no screen that changes it at the moment.' : ''}</div>` : '';
-  return `<div class="runrow" data-runrow>${t.tested && !active && (FINISHED.includes(t.state) || t.state === 'posting') ? testedHtml(t) : willHtml(t)}<span class="grow"></span>${DIDNT.includes(t.state) && !active ? '' : playHtml(t, active, canRun)}</div>${notGiven}`;
+  return `<div class="runrow" data-runrow>${t.tested && !active && (FINISHED.includes(t.state) || t.state === 'posting') ? testedHtml(t) : willHtml(t)}<span class="grow"></span>${DIDNT.includes(t.state) && !active ? '' : playHtml(t, active, canRun)}</div>${notGiven}${unusedLine(t)}`;
 }
 // The ticket page: key, title and one status line, then the tab row at the top. Overview is the default tab: the
 // "Will test" line with the run controls and the one state card (#pin) the ticket's state calls for.
@@ -964,20 +1002,21 @@ function overviewHtml(t, active, canRun) {
     ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${answersHtml(t)}${assumedHtml(t)}
     ${outcome}${outcome ? ticketTextHtml(t) : ''}`; // what came of it first, then the ticket's own text
 }
-// A ticket in the loop's lanes that no project owns: the same ticket page, read-only (no runs or posts
+// A ticket in the loop's lanes that no project has in its list: the same ticket page, read-only (no runs or posts
 // here; those belong to a project). Esc or "back" returns to where it was opened from.
 const FOREIGN_TABS = [['overview', 'Overview'], ['scenarios', 'Scenarios'], ['evidence', 'Evidence'], ['bugs', 'Bugs'], ['docs', 'Docs']];
-function openForeignTicket(it) { studio.foreign = { key: it.ticket, title: it.title ?? '', status: it.event?.status ?? null, lane: it.lane }; studio.pane = 'overview'; studio.open = true; renderStudio(); if (typeof renderSwitcher === 'function') renderSwitcher(); }
+// owner: the project its Jira project belongs to, when there is one (and the ticket is not in its list)
+function openForeignTicket(it, owner = null) { studio.foreign = { key: it.ticket, title: it.ticketTitle ?? it.title ?? '', status: it.event?.status ?? null, lane: it.lane, owner: owner?.id ?? null }; studio.pane = 'overview'; studio.open = true; renderStudio(); readShown(); if (typeof renderSwitcher === 'function') renderSwitcher(); }
 function foreignHtml() {
-  const f = studio.foreign; const t = { key: f.key, summary: f.title };
+  const f = studio.foreign; const t = { key: f.key, summary: f.title }; const owner = studio.data?.projects.find((p) => p.id === f.owner) ?? null; const site = owner?.jira.site ?? state.model?.jiraSite ?? null;
   const tab = FOREIGN_TABS.some(([id]) => id === studio.pane) ? studio.pane : 'overview';
   if (studio.det?.key !== f.key) fetchDet(f.key);
   const dd = studio.det?.key === f.key ? studio.det.d : null;
   const tabBtn = ([id, name]) => `<button role="tab" id="s-tab-${id}" aria-controls="s-panel" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" data-tab="${id}" data-s="pane" data-pane="${id}" class="${tab === id ? 'on' : ''}">${name}</button>`;
-  const body = tab === 'overview' ? `<div class="s-note">${esc(dd?.summary ?? f.title ?? '')}<div class="dim">Test Lab follows this ticket in the loop's lanes. To run, post or ask about it, add its Jira project as a project.</div></div>`
+  const body = tab === 'overview' ? `<div class="s-note">${esc(dd?.summary ?? f.title ?? '')}<div class="dim">Test Lab follows this ticket in the loop's lanes. ${owner ? `${esc(owner.name)} does not have it in its ticket list. To run it there, search for its key in that list.` : 'To run, post or ask about it, add its Jira project as a project.'}</div></div>`
     : tab === 'bugs' ? (dd?.bugs?.length || dd?.reworks?.length ? tabBugs(dd) : '<div class="dim">No bugs recorded.</div>') : detPanel(tab, t);
-  return `<div class="s-ticket-page s-foreign"><div class="s-thead"><button type="button" class="btn" data-s="foreign-back" aria-label="Back">← back</button> <a class="jira" data-href="${esc(browse(f.key))}">${esc(f.key)}</a> <b>${esc(f.title)}</b>
-      <div class="dim">No project runs this ticket${f.status ? ` · Jira status ${esc(f.status)}` : ''}${laneLinkHtml(f.key)}</div></div>
+  return `<div class="s-ticket-page s-foreign"><div class="s-thead"><button type="button" class="btn" data-s="foreign-back" aria-label="Back">← back</button> ${site ? `<a class="jira" data-href="https://${esc(site)}/browse/${esc(f.key)}">${esc(f.key)}</a>` : `<span>${esc(f.key)}</span>`} <b>${esc(f.title)}</b>
+      <div class="dim">${owner ? `Not in the ticket list of ${esc(owner.name)}` : 'No project runs this ticket'}${f.status ? ` · Jira status ${esc(f.status)}` : ''}${laneLinkHtml(f.key)}</div></div>
     <div class="tabrow"><div class="tabs" role="tablist" aria-label="${esc(f.key)}">${FOREIGN_TABS.map(tabBtn).join('')}</div></div>
     <div role="tabpanel" id="s-panel" class="s-panel" aria-labelledby="s-tab-${tab}" tabindex="0">${body}</div></div>`;
 }
@@ -1015,7 +1054,7 @@ function ticketPane() {
   { const now = `${t.key}:${t.state}:${t.runs?.at(-1)?.id ?? ''}:${t.runs?.at(-1)?.endedAt ?? ''}`; // read again when a run began or ended: the tabs' counts are of its files
     if (studio.detLoading !== t.key && (studio.det?.key !== t.key || studio.detOf !== now)) { studio.detOf = now; fetchDet(t.key, true); } }
   const dd = studio.det?.key === t.key ? studio.det.d : null; const bugs = bugsOf(t, dd);
-  const count = { bugs: bugs.length, scenarios: dd?.scenarios?.length ?? 0, evidence: sentFiles(t, dd)?.reduce((n, f) => n + f.times, 0) ?? mediaOf(dd).length };
+  const count = { bugs: bugs.length, scenarios: dd?.scenarios?.length ?? 0, evidence: sentFiles(t, dd)?.reduce((n, f) => n + f.times, 0) ?? mediaOf(dd).length + subMedia(dd) };
   const tabBtn = ([id, name]) => {
     const m = id === 'overview' ? mark : null; const n = count[id];
     const label = name + (n ? `, ${n}` : '') + (m ? `, ${m[2]}` : '');
@@ -1449,9 +1488,9 @@ document.addEventListener('click', async (e) => {
   if (a === 'lost-seen') { try { localStorage.setItem('lostList', studio.data.lost.name); } catch { /* storage off */ } studio.data.lost = null; return renderStudio(); }
   if (a === 'new') return startNew();
   if (a === 'edit') return startEdit();
-  if (a === 'builder-cancel') { studio.builder = null; return renderStudio(); }
+  if (a === 'builder-cancel') { leaveSetup(); return renderStudio(); }
   if (b) {
-    if (a === 'open-queries') { const pid = studio.builder?.id ?? studio.pid; studio.builder = null; renderStudio(); await openSettings(); document.querySelector('#sheet [data-group=jira]')?.scrollIntoView({ block: 'start' }); return; }
+    if (a === 'open-queries') { const pid = studio.builder?.id ?? studio.pid; leaveSetup(); renderStudio(); await openSettings(); document.querySelector('#sheet [data-group=jira]')?.scrollIntoView({ block: 'start' }); return; }
     if (a === 'back') { b.step -= 1; b.problems = null; studio.note = null; return renderStudio(); }
     if (a === 'ready-check') return checkReady(true);
     if (a === 'open-app-settings') { await openSettings(); document.querySelector('#sheet [data-group=app]')?.scrollIntoView({ block: 'start' }); return; }

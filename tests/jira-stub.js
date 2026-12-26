@@ -16,6 +16,7 @@ module.exports = function startJira() {
   // (429: not done, for sure). lost.<what>: the write is done but its answer never arrives (the connection is cut)
   // odd.<what>: the write is done and the answer is this, once: a status (500), 'cut' (it breaks off), 'page' (a proxy's), '{}'
   const fails = { attach: 0, transition: 0, comment: 0, issue: 0, search: 0, link: 0, myself: 0, statuses: 0 }; const lost = { issue: 0, comment: 0, transition: 0, attach: 0, pr: 0, link: 0 }; const odd = {}; let refusal = 429;
+  const waiting = {}; const ops = [['Backlog', 'new'], ['Building', 'indeterminate'], ['Ready to test', 'indeterminate'], ['Shipped', 'done']].map(([name, key]) => ({ name, statusCategory: { key } }));
   const slow = { comment: 0 }; /* the next comment is written only after so many ms, whether or not anybody still waits for the answer */ const attached = {}; let onWrite = null; let onLink = null; // onWrite(kind): a check acts in the middle of a post (awaited before the answer)
   const srv = http.createServer((req, res) => {
     const parts = []; req.on('data', (d) => { parts.push(d); }); req.on('end', async () => {
@@ -30,6 +31,7 @@ module.exports = function startJira() {
       if (p === '/__writes') return send(200, writes);
       if (p === '/__tester') { extraFields.splice(0, 9, { id: 'customfield_10060', name: 'Tester', custom: true, schema: { type: 'user' } }); issues[u.searchParams.get('key')].fields.customfield_10060 = users.find((x) => x.accountId === u.searchParams.get('id')) ?? null; return send(200, {}); }
       if (p === '/__hold') { const go = held; held = u.searchParams.get('fields') ? [] : null; for (const f of go ?? []) f(); return send(200, {}); } // the answer about the fields is kept back until this is asked without ?fields
+      if (p === '/__wait') { waiting[u.searchParams.get('project')] = [Number(u.searchParams.get('ms')) || 0, u.searchParams.has('fail')]; return send(200, {}); } // ?project=OPS&ms=900: the next answer about its statuses takes so long (&fail: and is a refusal)
       if (p === '/__slow') { slow.comment = Number(u.searchParams.get('comment')) || 0; return send(200, slow); }
       if (p === '/__fail') { for (const k of Object.keys(fails)) if (u.searchParams.has(k)) fails[k] = Number(u.searchParams.get(k)); if (u.searchParams.has('lost')) lost[u.searchParams.get('lost')] = 1; refusal = Number(u.searchParams.get('code')) || 429; return send(200, fails); } // ?lost=comment: written, but no answer; ?code=400: a refusal that is not "busy"
       // a stand-in GitHub for pull-request comments (TEST_LAB_GITHUB_BASE points here)
@@ -45,12 +47,13 @@ module.exports = function startJira() {
         if (gr[6] === x.pr.merge_commit_sha) return send(200, { status: x.contains?.includes(gr[7]) ? 'ahead' : 'diverged', files: [] });
         const files = x.changes?.[gr[7]]; return files ? send(200, { status: 'diverged', files }) : send(404, {});
       }
-      if (req.headers.authorization !== `Basic ${Buffer.from('qa@example.test:stub-token').toString('base64')}`) {
+      if (!['qa@example.test:stub-token', 'second@example.test:second-token'].some((x) => req.headers.authorization === `Basic ${Buffer.from(x).toString('base64')}`)) {
         denied.push(p); if (!nobody.as || p === '/rest/api/3/myself') return send(401, {});
         // Jira Cloud as reported (JRACLOUD-97088): a token it does not take counts as nobody signed in
         if (nobody.as === 'header') res.setHeader('x-seraph-loginreason', 'AUTHENTICATED_FAILED');
         return nobody.as === '400' ? send(400, { errorMessages: ["The value 'SHOP' does not exist for the field 'project'."] }) : send(200, { issues: nobody.as === 'header' ? [{ key: 'SHOP-900', fields: { summary: 'Open to everybody' } }] : [], values: [] });
       }
+      { const of = p.match(/\/project\/(\w+)\/statuses$/)?.[1]; const w = waiting[of]; if (w) { delete waiting[of]; await new Promise((r) => { setTimeout(r, w[0]); }); if (w[1]) return send(503, { errorMessages: ['Jira is busy. Try again later.'] }); } }
       if (fails.statuses > 0 && /\/statuses$/.test(p)) { fails.statuses -= 1; return send(503, { errorMessages: ['Jira is busy. Try again later.'] }); }
       if (p === '/rest/api/3/myself' && fails.myself > 0) { fails.myself -= 1; return send(503, { errorMessages: ['Jira is busy. Try again later.'] }); }
       if (p === '/rest/api/3/myself') return send(200, { accountId: 'u1', displayName: 'Tess Tester', emailAddress: 'qa@example.test' });
@@ -63,6 +66,7 @@ module.exports = function startJira() {
         return send(200, { startAt: at, maxResults: max, total: all.length, isLast: at + values.length >= all.length, values });
       }
       if (p === '/rest/api/3/project/SHOP/statuses') return send(200, [{ name: 'Story', subtask: false, statuses }, { name: 'Bug', subtask: false, statuses }, { name: 'Epic', subtask: false, statuses: statuses.slice(0, 2) }, { name: 'Sub-task', subtask: true, statuses }, { name: 'Rework', subtask: true, statuses: statuses.filter((x) => ['To Do', 'In Progress', 'Done'].includes(x.name)) }]);
+      if (p === '/rest/api/3/project/OPS/statuses') return send(200, [{ name: 'Task', subtask: false, statuses: ops }, { name: 'Defect', subtask: false, statuses: ops }]); // another team, other words
       if (p === '/rest/api/3/issueLinkType') return send(200, { issueLinkTypes: [{ name: 'Blocks', outward: 'blocks', inward: 'is blocked by' }, { name: 'Relates', outward: 'relates to', inward: 'relates to' }] });
       if (p === '/rest/api/3/field') { const go = () => send(200, [{ id: 'customfield_10050', name: 'Story points', custom: true, schema: { type: 'number' } }, ...extraFields]); if (held) held.push(go); else go(); return; }
       if (p === '/rest/dev-status/latest/issue/detail') return send(200, u.searchParams.get('applicationType') === 'GitHub' ? { detail: [{ pullRequests: [{ url: 'https://github.com/example-shop/web/pull/42', name: 'Discount codes', status: 'OPEN', source: { branch: 'feature/discounts' }, repositoryName: 'example-shop/web' }] }] } : { detail: [] });

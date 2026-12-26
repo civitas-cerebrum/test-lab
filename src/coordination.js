@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { claudeDir, projectDir } = require('./claude-home'); const { readJsonFile } = require('./text-file');
 const path = require('node:path');
+const { objs, word, when, obj } = require('./shape');
 
 // The verify-change workflow, in order (achilles-orchestrator/workflows/verify-change.md).
 const VERIFY_CHANGE = [
@@ -72,11 +73,11 @@ function sessions(home = jobsHome ?? os.homedir()) {
   try { names = fs.readdirSync(dir); } catch { return out; }
   for (const n of names) {
     const s = json(path.join(dir, n, 'state.json'));
-    if (!s?.sessionId || !s.cwd) continue;
+    if (typeof s?.sessionId !== 'string' || !s.sessionId || typeof s.cwd !== 'string' || !s.cwd) continue;
     out.push({
-      job: n, name: s.name ?? null, sessionId: s.sessionId, cwd: s.cwd, state: s.state ?? null, detail: s.detail ?? null,
-      updatedAt: s.updatedAt ?? null, needs: typeof s.needs === 'string' ? s.needs : null, tempo: s.tempo ?? null,
-      watching: (s.fan ?? []).some((f) => legacy.scriptPattern.test(f.label ?? '')),
+      job: n, name: word(s.name), sessionId: s.sessionId, cwd: s.cwd, state: word(s.state), detail: word(s.detail),
+      updatedAt: when(s.updatedAt), needs: typeof s.needs === 'string' ? s.needs : null, tempo: s.tempo ?? null,
+      watching: objs(s.fan).some((f) => legacy.scriptPattern.test(f.label ?? '')),
       subagents: path.join(projectDir(s.cwd, home), s.sessionId, 'subagents'),
     });
   }
@@ -93,7 +94,7 @@ function findCoordinator(workspace, runIds, home) {
     let files = [];
     try { files = fs.readdirSync(s.subagents).filter((f) => f.endsWith('.meta.json')); } catch { return false; }
     const recent = files.map((f) => [f, mtime(path.join(s.subagents, f))]).sort((a, b) => b[1] - a[1]).slice(0, 60);
-    return recent.some(([f]) => runIds.some((id) => (json(path.join(s.subagents, f))?.description ?? '').includes(id)));
+    return recent.some(([f]) => runIds.some((id) => (word(json(path.join(s.subagents, f))?.description) ?? '').includes(id)));
   };
   return near.find((s) => s.watching && alive(s)) ?? near.filter(alive).find(ownsRun) ?? near.find((s) => s.watching) ?? null;
 }
@@ -110,7 +111,7 @@ function describeRun(roots, id, coordinator) {
   const { dirs, progress, resume, at } = readRun(roots, id);
   if (!dirs.length) return null;
   const rawPlan = Array.isArray(resume?.plan) ? resume.plan : Array.isArray(progress?.stages) ? progress.stages : [];
-  const plan = rawPlan.map((p) => {
+  const plan = objs(rawPlan.map((p) => (typeof p === 'string' ? { stage: p } : p))).map((p) => { // (a plan may also be a list of names)
     const name = String(p.stage ?? p.name ?? p.step ?? '').trim();
     const ids = stepIds(name);
     const steps = ids.map((i) => ({ id: i, name: STEP.get(i).name }));
@@ -120,13 +121,13 @@ function describeRun(roots, id, coordinator) {
   });
   const meta = (agentId) => (coordinator && agentId ? json(path.join(coordinator.subagents, `agent-${agentId}.meta.json`)) : null);
   const briefOf = (rel) => {
-    if (!rel) return null;
+    if (!word(rel)) return null;
     for (const root of roots) { const p = path.isAbsolute(rel) ? rel : path.join(root, rel); if (fs.existsSync(p)) return p; }
     return null;
   };
-  const experts = (progress?.experts ?? []).map((e) => {
+  const experts = objs(progress?.experts).map((e) => {
     const m = meta(e.agentId);
-    return { agentId: /^[a-f0-9]{6,40}$/.test(e.agentId ?? '') ? e.agentId : null, role: e.role ?? expertRole(m?.agentType), type: m?.agentType ?? (e.role ? `achilles:achilles-${e.role}` : null), task: m?.description ?? e.slug ?? null, since: e.since ?? null, brief: briefOf(e.brief), slug: e.slug ?? null };
+    return { agentId: /^[a-f0-9]{6,40}$/.test(e.agentId ?? '') ? e.agentId : null, role: word(e.role) ?? expertRole(m?.agentType), type: word(m?.agentType) ?? (word(e.role) ? `achilles:achilles-${e.role}` : null), task: word(m?.description) ?? word(e.slug), since: when(e.since), brief: briefOf(e.brief), slug: word(e.slug) };
   });
   // The stage in hand: one marked active, else the first not finished. Its workflow step is named only when the stage says so.
   const open = plan.filter((p) => p.state === 'active');
@@ -136,7 +137,7 @@ function describeRun(roots, id, coordinator) {
     run: id, task: progress?.task ?? resume?.task ?? null, workflow, ended: progress?.ended ?? null,
     startedAt: progress?.startedAt ?? null, updatedAt: at ? new Date(at).toISOString() : progress?.updatedAt ?? null,
     plan, current, next: resume?.next == null ? null : String(typeof resume.next === 'string' ? resume.next : JSON.stringify(resume.next)).slice(0, 400),
-    experts, finished: (progress?.finished ?? []).slice(-8).map((f) => ({ role: f.role, slug: f.slug ?? null, status: f.status ?? null, at: f.at ?? null })),
+    experts, finished: objs(progress?.finished).slice(-8).map((f) => ({ role: f.role, slug: f.slug ?? null, status: f.status ?? null, at: f.at ?? null })),
     dispatched: progress?.dispatched ?? {},
     counts: { done: plan.filter((p) => ['done', 'concerns', 'skipped'].includes(p.state)).length, total: plan.length },
   };

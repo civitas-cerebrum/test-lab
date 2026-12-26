@@ -186,11 +186,15 @@ function renderBoard() {
 
 // The Loop: read-only. Every lane with its hint and count, its tickets (keys open the ticket page) and one "this
 // week" line. j/k move between keys, Enter opens; the board and its list are gone (step 12).
-function loopOwner(key) { const k = String(key ?? '').split('-')[0]; return (typeof studio !== 'undefined' ? studio.data?.projects ?? [] : []).find((p) => p.jira?.projectKey === k) ?? null; }
-function openLoopTicket(itemId) {
+// the projects of its Jira project, the chosen one first
+function loopOwners(key) { const k = String(key ?? '').split('-')[0]; return (studio.data?.projects ?? []).filter((p) => p.jira?.projectKey === k).sort((a, b) => Number(b.id === studio.pid) - Number(a.id === studio.pid)); }
+// The loop tests tickets that no pickup query found: only a project that has the ticket in its list has a page for it.
+// Any other opens read-only, and the chosen project stays.
+async function openLoopTicket(itemId) {
   const it = state.model.items.find((i) => i.id === itemId); if (!it) return;
-  const owner = loopOwner(it.ticket);
-  if (owner && typeof openProjectTicket === 'function') openProjectTicket(owner.id, it.ticket); else openForeignTicket(it);
+  const owners = loopOwners(it.ticket); const ask = studio.opening = {};
+  for (const p of owners) { const r = await S().status(p.id).catch(() => null); if (studio.opening !== ask) return; if (r?.ok && r.tickets.some((t) => t.key === it.ticket)) return openProjectTicket(p.id, it.ticket); }
+  openForeignTicket(it, owners[0] ?? null);
 }
 function renderLanes() {
   const items = visible({ ignoreLane: true });
@@ -924,7 +928,8 @@ document.addEventListener('keydown', (e) => {
 });
 
 async function load() {
-  state.model = await window.lab.model();
+  // Projects needs nothing of the loop's model: it opens also when that cannot be had
+  try { state.model = await window.lab.model(); } catch (err) { console.error('the loop could not be read', err); if (!state.model) { if (!state.onboarded) { state.onboarded = true; openStudio(); } return; } }
   document.body.classList.toggle('plain-titlebar', state.model.platform !== 'darwin');
   if (state.ticket && !state.model.tickets[state.ticket]) { state.ticket = null; state.detail = null; }
   renderLoop(); renderSide(); renderMain();
@@ -937,7 +942,7 @@ async function load() {
   if (!state.onboarded) { state.onboarded = true; openStudio(); }
   if (state.ticket) await loadDetail(); else renderDetail();
 }
-window.lab.onChanged(() => { load(); if (studio.open && studio.det?.key === studio.sel) fetchDet(studio.sel, true); /* a run's files changed: the counts on the ticket's tabs too */ if (chat.open) refreshCo().then(renderChat); });
+window.lab.onChanged(() => { load(); if (studio.open && studio.det?.key === shownKey()) readShown(); /* a run's files changed: the counts on the ticket's tabs too */ if (chat.open) refreshCo().then(renderChat); });
 window.lab.onJira(async () => { if (state.model) { state.model.jira = (await window.lab.model()).jira; stamp(); } });
 window.lab.onOpenSettings(() => openSettings());
 // the app menu's setup entry: the 3-step setup (the old onboarding sheet only behind the development flag)
