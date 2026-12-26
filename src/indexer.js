@@ -324,6 +324,9 @@ function collectTitles(titles, text) {
 }
 
 // ---------- the model ----------
+const blankTicket = (key, { title = null, jiraStatus = null, url = null } = {}) => ({
+  key, title, jiraStatus, url, blocked: 0, fixed: [], subtasks: [], subtaskTitles: {}, subtaskStatus: {}, signedOff: null, defects: { bug: 0, total: 0 }, filed: { total: 0, fixed: 0, notFixed: 0 }, hasState: false,
+});
 // a ticket file, in the form the rest of the model counts on
 function ticketOf(t, file, odd) {
   if ([t.stages, t.writes].some(oddList) || [t.fixed, t.answered].some((v) => v != null && !Array.isArray(v))) odd(file);
@@ -430,10 +433,7 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
 
   const items = [];
   const tickets = {};
-  const ticket = (key) => (tickets[key] ??= {
-    key, title: titles.get(key) ?? null, jiraStatus: jiraIssues[key]?.status ?? watch.statuses?.[key] ?? null, url: jiraBase ? jiraBase + key : null,
-    blocked: 0, fixed: [], subtasks: [], signedOff: null, defects: { bug: 0, total: 0 }, filed: { total: 0, fixed: 0, notFixed: 0 }, hasState: false,
-  });
+  const ticket = (key) => (tickets[key] ??= blankTicket(key, { title: titles.get(key) ?? null, jiraStatus: jiraIssues[key]?.status ?? watch.statuses?.[key] ?? null, url: jiraBase ? jiraBase + key : null }));
   const usedRuns = new Set();
   const now = Date.now();
 
@@ -733,10 +733,10 @@ function specScenarios(roots, keys) {
 }
 
 function ticketDetail(model, key) {
-  if (!model?._internal) return null; // no loop workspace (a new project): there is nothing of this ticket on disk
-  const { runs, defects, ticketFiles, parentOf, reworks, moves, pipe } = model._internal;
-  const tk = model.tickets[key];
-  if (!tk) return null;
+  if (!model?.roots?.length || !isKey(key)) return null; // no folder: there is nothing of this ticket on disk
+  // (a folder without a loop, or a ticket the loop has no record of, can still have its evidence, specs and documents)
+  const { runs, defects, ticketFiles, parentOf, reworks, moves, pipe, titles } = model._internal ?? { runs: new Map(), defects: new Map(), ticketFiles: [], parentOf: new Map(), reworks: new Map(), moves: [], pipe: null, titles: new Map() };
+  const tk = model.tickets[key] ?? blankTicket(key, { title: titles.get(key) ?? null });
   const keys = [key, ...[...parentOf].filter(([, p]) => p === key).map(([s]) => s)];
   const state = ticketFiles.find((t) => t.ticket === key) ?? { stages: [], writes: [], fixed: [], answered: [] };
   const myRuns = [...runs.values()].filter((r) => r.ticket === key).sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? ''));
@@ -875,11 +875,12 @@ function ticketDetail(model, key) {
 
   // posts: what went out, and the drafts kept for it
   const drafts = [];
-  for (const f of list(path.join(pipe, 'drafts'))) {
+  for (const f of pipe ? list(path.join(pipe, 'drafts')) : []) {
     if (f.endsWith('.md') && matches(f)) drafts.push({ path: path.join(pipe, 'drafts', f), name: f, mtime: stat(path.join(pipe, 'drafts', f))?.mtime?.toISOString() ?? null });
   }
   drafts.sort((a, b) => (b.mtime ?? '').localeCompare(a.mtime ?? ''));
 
+  if (!model.tickets[key] && !files.length && !scenarios.size && !criteria.length && !drafts.length) return null; // nothing at all
   const blocked = (state.stages ?? []).filter((s) => s.outcome === 'blocked' && !s.runId);
   return {
     key,
