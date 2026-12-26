@@ -8,7 +8,7 @@ const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover');
 const { createSearch } = require('./search.js');
 const { createPipeline } = require('./pipeline');
-const { createSessionDriver } = require('./sessions'); const { createPhones } = require('./phones'); const { createPlaces } = require('./run-place'); const { createAdb, findAdb } = require('./device');
+const { createSessionDriver } = require('./sessions'); const { createPhones } = require('./phones'); const { createPlaces, placesOf } = require('./run-place'); const { createAdb, findAdb } = require('./device');
 const { createGithub, createPullState, runGh } = require('./github');
 const { createAchilles } = require('./achilles');
 const { widenPath, claudeStatus, versionOf } = require('./claude');
@@ -101,7 +101,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   if (projects.askAgain.length) notify({ kind: 'approval', always: true, id: `ask-again:${projects.askAgain.map((p) => p.id).join()}:${Date.now()}`, target: { screen: 'settings' }, title: 'Automatic posting is off: Test Lab asks first now', body: `${projects.askAgain.map((p) => p.name).join(', ')}: every draft waits for you. Turn on what Test Lab may do without asking in Settings → Permissions.` });
   // The phones runs share with each other and with the QA coordinator (phones.js). Window checks name a stand-in adb or have
   // none. A run's own adb, and the marks on what it starts, are in a folder of this Test Lab in the temp folder (run-place.js).
-  const adbBin = findAdb; const phones = createPhones({ onRelease: (e) => { try { onPhoneFree(e); } catch { /* the lease is gone all the same; the coordinator's own look shows it */ } }, dir: leaseDir, adb: createAdb(adbBin), adbBin, ...(envMs('TEST_LAB_PHONE_GRACE_MS') ? { graceMs: envMs('TEST_LAB_PHONE_GRACE_MS') } : {}), places: createPlaces({ root: path.join(require('node:os').tmpdir(), `test-lab-runs-${require('node:crypto').createHash('sha256').update(data).digest('hex').slice(0, 12)}`), adb: adbBin }) });
+  const adbBin = findAdb; const phones = createPhones({ onRelease: (e) => { try { onPhoneFree(e); } catch { /* the lease is gone all the same; the coordinator's own look shows it */ } }, dir: leaseDir, adb: createAdb(adbBin), adbBin, ...(envMs('TEST_LAB_PHONE_GRACE_MS') ? { graceMs: envMs('TEST_LAB_PHONE_GRACE_MS') } : {}), places: createPlaces({ root: placesOf(data), adb: adbBin }) });
   const pipeline = createPipeline({ phones, online, onRequest, coordPrivate, team, trustedDir, trustedRepo: (d) => (demo && !process.env.TEST_LAB_CLAUDE_CONFIG) || trustedNow(d), dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, pluginVersion: () => achilles.current().version, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // the daily report of each project that has one: looked at a moment after the start (what was missed) and every half minute
   const reports = createReports({ dir: data, projects, journal: team.journal, ticketsOf: (pid) => pipeline.glance(pid).tickets, mask: (pid, x) => pipeline.mask(pid, x), notify });

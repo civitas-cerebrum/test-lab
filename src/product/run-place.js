@@ -11,7 +11,7 @@
 // would keep the file's other values from Claude Code's PowerShell commands).
 // A session lives on while Test Lab is closed, and so does its place: at() finds it again.
 'use strict';
-const fs = require('node:fs'); const path = require('node:path'); const { execFile, spawnSync } = require('node:child_process');
+const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path'); const { createHash } = require('node:crypto'); const { execFile, spawnSync } = require('node:child_process');
 
 const MARK = 'TEST_LAB_PLACE'; const FRESH_MIN = 10; // as long as a lease lives without a heartbeat (device-leases.js)
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -77,6 +77,7 @@ function createPlaces({ root, adb = () => null, env: base = process.env } = {}) 
   // window check is only ever the stand-in
   const real = (env) => { const said = (base.TEST_LAB_ADB || base.TEST_LAB_HARNESS ? [] : [env.ANDROID_HOME, env.ANDROID_SDK_ROOT]).filter(Boolean).map((d) => path.join(d, 'platform-tools', 'adb')).find(isFile); const x = said ?? adb(); if (!x) return null; const file = typeof x === 'string' ? x : x.file; return { file, line: typeof x === 'string' ? q(x) : `env ELECTRON_RUN_AS_NODE=1 ${[x.file, ...(x.pre ?? [])].map(q).join(' ')}` }; };
   const isOurs = () => { try { const s = fs.lstatSync(root); return s.isDirectory() && (!process.getuid || s.uid === process.getuid()); } catch { return false; } };
+  const gone = () => { try { fs.rmdirSync(root); } catch { /* another run has a place in it */ } }; // the last place takes the folder of the places along
   function open(name, { env: own = {}, adb: withAdb = true } = {}) { // adb: false: phones are not shared here, so adb is left alone
     if (!/^[\w.-]+$/.test(name)) return none;
     // a temp folder that is not ours alone: no place, and the text of the commands is still checked
@@ -97,7 +98,7 @@ function createPlaces({ root, adb = () => null, env: base = process.env } = {}) 
   }
   function handle(name) {
     const dir = path.join(root, name); const held = path.join(dir, 'held'); const groups = path.join(dir, 'groups');
-    const file = (udid) => (NAME.test(udid) ? path.join(held, udid) : null); const clear = () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* the next start clears it */ } };
+    const file = (udid) => (NAME.test(udid) ? path.join(held, udid) : null); const clear = () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* the next start clears it */ } gone(); };
     return {
       held, hold(udid) { const f = file(udid); try { if (f) fs.writeFileSync(f, ''); } catch { /* the place is gone: adb refuses */ } }, drop(udid) { const f = file(udid); if (f) fs.rmSync(f, { force: true }); },
       // no phone any more at once, then what still runs, then the folder
@@ -108,7 +109,9 @@ function createPlaces({ root, adb = () => null, env: base = process.env } = {}) 
   const names = () => { try { return isOurs() ? fs.readdirSync(root).filter((n) => /^[\w.-]+$/.test(n)) : []; } catch { return []; } };
   const at = (name) => (names().includes(name) ? handle(name) : none);
   // what a Test Lab that crashed left: its places, with what still runs in them
-  async function sweep(keep = []) { if (!isOurs()) return; let names = []; try { names = fs.readdirSync(root); } catch { return; } for (const n of names) if (!keep.includes(n)) { fs.rmSync(path.join(root, n, 'held'), { recursive: true, force: true }); await stopAll(n, path.join(root, n, 'groups')).catch(() => {}); fs.rmSync(path.join(root, n), { recursive: true, force: true }); } }
+  async function sweep(keep = []) { if (!isOurs()) return; let names = []; try { names = fs.readdirSync(root); } catch { return; } for (const n of names) if (!keep.includes(n)) { fs.rmSync(path.join(root, n, 'held'), { recursive: true, force: true }); await stopAll(n, path.join(root, n, 'groups')).catch(() => {}); fs.rmSync(path.join(root, n), { recursive: true, force: true }); } gone(); }
   return { open, at, names, sweep };
 }
-module.exports = { createPlaces };
+// Where the places of the Test Lab with this data folder are
+const placesOf = (data) => path.join(os.tmpdir(), `test-lab-runs-${createHash('sha256').update(data).digest('hex').slice(0, 12)}`);
+module.exports = { createPlaces, placesOf };
