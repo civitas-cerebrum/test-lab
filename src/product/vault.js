@@ -6,8 +6,11 @@ function createVault({ file, safeStorage }) {
   const store = createSafeFile({ file, what: 'the saved passwords and tokens', ok: (j) => plain(j) && Object.values(j).every((v) => typeof v === 'string'), mode: 0o600 });
   const read = () => store.read() ?? {}; const write = (all) => store.write(all);
   const ready = () => { try { return safeStorage.isEncryptionAvailable(); } catch { return false; } };
+  let failing = false; let turn = 0; // turn: another number once the keychain gives something again after it did not
   return {
-    ready, heard: store.heard,
+    ready, turn: () => turn,
+    // whether the keychain takes and gives now, whatever is stored
+    works() { try { return ready() && safeStorage.decryptString(safeStorage.encryptString('works')) === 'works'; } catch { return false; } }, heard: store.heard,
     has: (name) => typeof read()[name] === 'string',
     names: () => Object.keys(read()),
     set(name, value) {
@@ -19,7 +22,7 @@ function createVault({ file, safeStorage }) {
     get(name) {
       const v = read()[name];
       if (typeof v !== 'string') return null;
-      try { return safeStorage.decryptString(Buffer.from(v, 'base64')); } catch { return null; }
+      try { const text = safeStorage.decryptString(Buffer.from(v, 'base64')); if (failing) { failing = false; turn += 1; } return text; } catch { failing = true; return null; }
     },
     // stored, but the keychain does not give it now (locked, or it refused Test Lab): not the same as never saved
     locked(name) { return this.has(name) && this.get(name) === null; },

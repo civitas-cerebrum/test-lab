@@ -104,8 +104,10 @@ function writePrivate(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const target = fs.existsSync(file) ? fs.realpathSync(file) : file; // a linked .env keeps pointing where it did
   const tmp = `${target}.test-lab.tmp`;
-  fs.writeFileSync(tmp, text, { mode: 0o600 });
-  require('./product/safe-file').patient(() => fs.renameSync(tmp, target)); // (Windows refuses while somebody reads it)
+  try {
+    fs.writeFileSync(tmp, text, { mode: 0o600 });
+    require('./product/safe-file').patient(() => fs.renameSync(tmp, target)); // (Windows refuses while somebody reads it)
+  } catch (err) { fs.rmSync(tmp, { force: true }); throw err; } // it holds the secret as text: never left behind
   try { fs.chmodSync(target, 0o600); } catch { /* not every file system has modes */ }
   return target;
 }

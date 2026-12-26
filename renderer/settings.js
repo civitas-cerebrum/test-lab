@@ -203,6 +203,7 @@ function permissionsHtml() {
   const on = p.workflow.permissions ?? {};
   return `<section class="sgroup" data-group="permissions"><h3>Permissions</h3>
     <p class="dim">Test Lab may do these on its own, in ${esc(p.name)}. Off: it waits in the approval box.</p>
+    ${p.permissionsUnread ? `<div class="g warn s-why" style="width:auto" role="status" data-perm-unread>What you allowed cannot be read now: this computer's keychain is locked, or refused Test Lab. Until it answers, everything counts as off. Nothing you allowed is lost.</div>` : ''}
     ${permRows(on, permSends(p), 'sheet-perm', p.practices, 'data-sheet-tickets')}
     <p class="faint">A switch turned on counts for what is drafted from then on; what waits now keeps waiting. A draft or bug the checks flag always waits for you, and never-touch statuses stay untouched. The comment and move switches also hold for what the coordinator asks for, except a move to a Done status, which always waits for you.</p>
     ${routineRow(on, 'sheet-perm')}${sheet.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(sheet.permNote)}</div>` : ''}</section>`;

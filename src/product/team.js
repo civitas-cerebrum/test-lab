@@ -63,6 +63,7 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   // ticket waiting; anything else is a no, with what it printed.
   async function admission({ project, key, issue, env, mask }) {
     const cmd = approvals?.state(project, 'admission'); if (!cmd) return null;
+    if (cmd.unread) return { ok: false, error: `Your yes to the check before a run cannot be read, so no run starts in ${project.name}: this computer's keychain is locked, or refused Test Lab. Unlock it and try again.` };
     if (!cmd.confirmed) return { ok: false, error: `The check before a run ${cmd.changed ? 'is not the command you confirmed' : cmd.unsealed ? 'needs your yes once more' : 'is not confirmed yet'}, so no run starts in ${project.name}. Look at it and confirm it in Settings → Project → Advanced: plugins and checks.` };
     const r = await runCommand({ ...cmd, alive, values: { key, type: issue.type ?? '', from: issue.status ?? '' }, env, mask, fields: { ok: 'flag', problems: 'texts', defer: 'seconds', reason: 'text' } });
     if (!r.ran) return { ok: false, error: `The check before a run did not give an answer: ${r.error}.${r.lines.length ? ` It printed: ${r.lines.join(' / ')}` : ''}` };

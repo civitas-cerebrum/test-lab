@@ -129,6 +129,20 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
       const starts = w.kit.starts().length; status('Ready for QA'); w.pipe.setOn(w.pid, true); await w.pipe.poll(w.pid); w.pipe.tick(); await wait(100); assert.equal(w.kit.starts().length, starts, 'it is tested again by itself'); w.pipe.close(); w.reopen(); assert.equal(says(f).length, 1, 'told once'); await w.close();
     }
   });
+  await check('q12c a keychain that refuses and a damaged ticket at one start: both hold, each says its own, and only when both are settled, in either order, it goes on by itself', async () => {
+    for (const first of ['keychain', 'ticket']) {
+      await fresh(); let locked = false; const no = () => { if (locked) throw new Error('refused'); }; const storage = { isEncryptionAvailable: () => true, encryptString: (s) => { no(); return Buffer.from(s); }, decryptString: (b) => { no(); return b.toString(); } };
+      const w = world(`q12c${first[0]}`, { ...PLAIN, custom: { publish: { push: [{ remote: 'origin', repo: 'example-shop/web', branch: 'qa/*' }] } } }, { storage }); w.may(ALL); await w.pipe.poll(w.pid); await w.run(KEY); await until(() => { w.kit.answer(w.pipe, w.pid); return w.ticket(KEY)?.state === 'posted'; }); w.pipe.setOn(w.pid, true); w.pipe.close();
+      const f = stateFile(w); const j = JSON.parse(fs.readFileSync(f, 'utf8')); j.tickets['SHOP-777'] = { ...j.tickets[KEY], key: 'SHOP-777', runs: 'x' }; fs.writeFileSync(f, JSON.stringify(j)); fs.rmSync(`${f}.bak`, { force: true });
+      const starts = w.kit.starts().length; const sent = () => jira.writes.length; const was = sent(); const s = () => w.pipe.status(w.pid); const due = () => { const x = JSON.parse(fs.readFileSync(f, 'utf8')); const t = x.tickets[KEY]; if (t?.deferred) { t.deferred.until = new Date(Date.now() - 1000).toISOString(); fs.writeFileSync(f, JSON.stringify(x)); } }; /* the quarter of an hour until it is tried again is over */ const looks = async () => { due(); await w.pipe.poll(w.pid); w.pipe.tick(); await wait(150); };
+      const still = async (what) => { await looks(); assert.equal(w.kit.starts().length, starts, `${what}: a run started`); assert.equal(sent(), was, `${what}: something was sent`); };
+      locked = true; w.restart(); status('Ready for QA'); await still('both'); assert.match(s().doubtful, /SHOP-777 .*left out/); assert.match(s().notConfirmed, /keychain is locked/); assert.equal((await w.run(KEY)).ok, false, 'nor by hand, while the rules cannot be read');
+      const open = () => { locked = false; assert.equal(w.vault.get('account:x:none'), 'unused-value'); assert(!s().notConfirmed); }; const confirm = () => { assert(w.pipe.confirmDamage(w.pid).ok); assert(!s().doubtful); };
+      if (first === 'keychain') { open(); assert(s().doubtful); await still('the ticket alone'); confirm(); } else { confirm(); assert(s().notConfirmed); await still('the keychain alone'); open(); }
+      due(); await until(() => { w.pipe.tick(); w.kit.answer(w.pipe, w.pid); return w.kit.starts().length > starts && w.ticket(KEY)?.state === 'posted' && sent() > was; }, 20000).catch(() => { throw new Error(`${first} first: it does not go on (${JSON.stringify([w.kit.starts().length - starts, w.ticket(KEY)?.state, w.ticket(KEY)?.decide, sent() - was, w.ticket(KEY)?.deferred?.reason])})`); });
+      assert.equal(w.kit.starts().length, starts + 1); w.pipe.close(); w.reopen(); assert(!s().doubtful && !s().notConfirmed, 'it comes back at the next start'); await w.close();
+    }
+  });
   await check('q13 damaged projects or passwords: restored where there is a copy, never written over, and every project waits', async () => {
     for (const name of ['projects.json', 'vault.json']) for (const [how, spoilt] of Object.entries(spoil)) {
       const w = world(`q13${name[0]}${how.replace(/ /g, '')}`, PLAIN); w.may(ALL); await w.close(); const f = path.join(w.kit.data, name); const was = fs.readFileSync(f, 'utf8'); spoilt(f, was); const told = w.told.length; w.restart(); assert.equal(fs.readFileSync(f, 'utf8'), was, `${name} ${how}: as it was`); assert.equal(says(f).length, 1);

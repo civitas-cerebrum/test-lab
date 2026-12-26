@@ -12,11 +12,11 @@ const BASE = { name: 'Web shop', repo: '/work/web-shop', jira: { site: 'shop.atl
 module.exports = (T, jira) => {
   // One project with a pipeline of its own against the stand-in Claude Code and Jira. over: laid over the project.
   const plainStorage = { isEncryptionAvailable: () => true, encryptString: (s) => Buffer.from(s), decryptString: (b) => b.toString() };
-  const sealFor = (vault, kind) => ({ has: (id) => vault.has(`${kind}:${id}`), get: (id) => vault.get(`${kind}:${id}`), set: (id, x) => vault.set(`${kind}:${id}`, x), delete: (id) => vault.delete(`${kind}:${id}`) }); // as src/product/index.js makes them
+  const sealFor = (vault, kind) => ({ has: (id) => vault.has(`${kind}:${id}`), get: (id) => vault.get(`${kind}:${id}`), set: (id, x) => vault.set(`${kind}:${id}`, x), delete: (id) => vault.delete(`${kind}:${id}`), turn: vault.turn, works: vault.works }); // as src/product/index.js makes them
   function world(name, over = {}, opts = {}) {
     const kit = sessionKit(T, name, opts.driver); const repo = path.join(T, `${name}-repo`); fs.rmSync(repo, { recursive: true, force: true }); fs.mkdirSync(repo, { recursive: true });
-    let vault = createVault({ file: path.join(kit.data, 'vault.json'), safeStorage: plainStorage }); vault.set('account:x:none', 'unused-value');
-    let projects; const open = () => P.createProjects({ file: path.join(kit.data, 'projects.json'), seal: { get: (id) => vault.get(`permissions:${id}`), set: (id, x) => vault.set(`permissions:${id}`, x), delete: (id) => vault.delete(`permissions:${id}`) }, rulesSeal: sealFor(vault, 'rules') }); projects = open();
+    const safeStorage = opts.storage ?? plainStorage; let vault = createVault({ file: path.join(kit.data, 'vault.json'), safeStorage }); vault.set('account:x:none', 'unused-value');
+    let projects; const open = () => P.createProjects({ file: path.join(kit.data, 'projects.json'), seal: sealFor(vault, 'permissions'), rulesSeal: sealFor(vault, 'rules') }); projects = open();
     if (opts.asPerson !== false) { const save = projects.save; projects.save = (x, o) => save(x, { rules: true, ...o }); } // what a check saves, the person saved in Settings
     const r = projects.save({ ...BASE, repo, ...over, workflow: { ...BASE.workflow, ...over.workflow }, agent: { ...over.agent } }); if (!r.ok) throw new Error(r.problems.join('; '));
     const told = []; const J = opts.jira ?? jira();
@@ -30,7 +30,7 @@ module.exports = (T, jira) => {
       // answers what the stand-in asks until the ticket is neither running nor asking
       settled: (key, ms = 20000) => until(() => { const t = w.ticket(key); if (t && !['running', 'needs-you', 'queued', 'posting'].includes(t.state)) return t; w.kit.answer(w.pipe, w.pid); return null; }, ms),
       // Test Lab closed and started again: on the tickets' records alone, or with every data file read anew
-      reopen() { w.pipe.close(); w.pipe = make(); }, restart() { w.pipe.close(); w.vault = vault = createVault({ file: path.join(kit.data, 'vault.json'), safeStorage: plainStorage }); w.projects = projects = open(); w.pipe = make(); },
+      reopen() { w.pipe.close(); w.pipe = make(); }, restart() { w.pipe.close(); w.vault = vault = createVault({ file: path.join(kit.data, 'vault.json'), safeStorage }); w.projects = projects = open(); w.pipe = make(); },
       async close() { try { await w.pipe.stop(w.pid); } catch { /* none */ } w.pipe.close(); } };
     return w;
   }
