@@ -10,7 +10,7 @@ const crypto = require('node:crypto');
 const { NEED_DELAY_MS } = require('../notify'); const { recordRoots } = require('../checkout');
 // a git worktree, or a folder inside a repository: Achilles records at the checkout's root, which is named first
 const besideRepo = (repo, key) => (repo ? recordRoots(repo).slice(1).map((r) => `${path.join(r, '.achilles', 'defect-confirmations', key)} or in `).join('') : ''); const { createSafeFile, plain, patient } = require('./safe-file');
-const S = require('./sessions'); const { readJsonFile } = require('../text-file');
+const { parsed } = require('../shape'); const S = require('./sessions'); const { readJsonFile } = require('../text-file');
 const { customOf } = require('./custom'); const hasRules = (p) => !!(p?.custom || p?.customOpen); /* rules, or ones that were there and are not confirmed gone */ const { carryYes, holdsOf, openText } = require('./gate');
 const { pending: pendingRequests, answer: answerRequest, readRequest, what, MAX_REQUESTS } = require('./publish');
 const { tokenName, siteOf, allStages, stageJql, mayAlone, routineOn, permissionText, ACTIONS } = require('./projects');
@@ -1903,13 +1903,15 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // A run that did not finish: can it be continued in its own session, and the last plain step it reached
   const DIDNT_STATES = ['failed', 'interrupted', 'stopped'];
   const lastSteps = new Map();
+  // (one cut or damaged line costs that line, not the run's whole console)
+  const eventsIn = (file) => fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-1500).map(parsed).filter(Boolean);
   function recovery(pid, t) {
     const last = t.runs?.at(-1);
     if (!DIDNT_STATES.includes(t.state)) return { resumable: false };
     // read once per run (a run that did not finish writes no more events)
     if (last && lastSteps.has(last.id)) return { resumable: !!(last.sessionId && last.job), lastStep: lastSteps.get(last.id) };
     let lastStep = null;
-    try { const ev = fs.readFileSync(eventsFile(pid, last.id), 'utf8').split('\n').filter(Boolean).slice(-1500).map((l) => JSON.parse(l)); lastStep = plainSteps(ev, { state: 'running' }).at(-1)?.label ?? null; } catch { lastStep = null; }
+    try { const ev = eventsIn(eventsFile(pid, last.id)); lastStep = plainSteps(ev, { state: 'running' }).at(-1)?.label ?? null; } catch { lastStep = null; }
     // no events on disk (Test Lab closed before they were written): the run had at least started
     if (!lastStep && last) lastStep = 'Started the run';
     if (last && lastStep) lastSteps.set(last.id, lastStep);
@@ -2514,7 +2516,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     damaged: (e) => damaged(e),
     confirmDamage(pid) { const was = inDoubt(pid); if (!was) return { ok: true }; for (const p of projects.all().projects) { const x = inDoubt(p.id); if (x && (p.id === pid || x.text === was.text)) { doubtful.delete(p.id); update(p.id, (st) => { delete st.doubtful; }); } } tick(); return { ok: true }; },
     setOn(pid, on) { update(pid, (st) => { st.on = !!on; }); if (on) limitAgain(); if (on) tick(); return { ok: true }; },
-    events(pid, runId) { if (!/^[A-Z][A-Z0-9]+-\d+-[a-z0-9]+$/.test(String(runId))) return []; try { return fs.readFileSync(eventsFile(pid, runId), 'utf8').split('\n').filter(Boolean).slice(-1500).map((l) => JSON.parse(l)); } catch { return []; } },
+    events(pid, runId) { if (!/^[A-Z][A-Z0-9]+-\d+-[a-z0-9]+$/.test(String(runId))) return []; try { return eventsIn(eventsFile(pid, runId)); } catch { return []; } },
 
     // stop: the running ticket's run, or (with a key) a paused ticket, which then can no longer be continued
     async stop(pid, key = null) {

@@ -11,7 +11,7 @@ const { pkgDir } = require('./pkgdir');
 const { launcher } = require('./winbin');
 const { Readable } = require('node:stream');
 const { recordRoots } = require('./checkout');
-const { buildModel, ticketDetail, publicModel, loadSettings } = require('./indexer');
+const { buildModel, emptyModel, ticketDetail, publicModel, loadSettings } = require('./indexer');
 const settings = require('./settings');
 const { createJira } = require('./jira');
 const { readSteps } = require('./trace');
@@ -642,7 +642,10 @@ function refresh(force = false) {
     // the project's own Settings field wins over the loop config's testEnv
     if (product?.projects.active() && (product.projects.active().testEnv || !st.testEnv)) st.testEnv = require('./product/projects.js').testEnvName(product.projects.active());
     model = buildModel(st, jira?.issues() ?? {});
-  } catch (err) { console.error('index failed', err); return; }
+  } catch (err) {
+    // never without a model: the window opens with it. What was read before stays, and the Loop page says so
+    console.error('index failed', err); const failed = String(err?.message ?? err).slice(0, 300); model = { ...(model ?? emptyModel(failed)), failed };
+  }
   const { generatedAt, ...rest } = publicModel(model);
   const next = JSON.stringify(rest);
   if (next !== digest || force) {

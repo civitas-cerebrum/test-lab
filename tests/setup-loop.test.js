@@ -25,3 +25,64 @@ const ok = (what) => console.log('ok  ', what);
   assert.deepEqual(unusedTokens(names, [p('shop.atlassian.net', 'QA@example.test'), p('ops.atlassian.net', 'qa@example.test')]), ['jira:shop.atlassian.net:old_example.test'], 'one still stored under the text as typed is its project\'s');
   assert.deepEqual(unusedTokens(names, []).length, 3, 'only Jira tokens'); ok('a Jira token no project uses is known');
 }
+// ---- the loop's files: one damaged file costs what it holds, never the page or the window ----
+{
+  const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+  const { buildModel, ticketDetail, publicModel, emptyModel } = require('../src/indexer.js');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tl-shape-'))); const own = process.env.CLAUDE_CONFIG_DIR; process.env.CLAUDE_CONFIG_DIR = path.join(root, 'claude'); // (never the person's own Claude Code folder)
+  try {
+    const ws = path.join(root, 'shop'); const day = (n) => `2026-12-0${n}T10:00:00.000Z`;
+    // two of everything, so every list is also sorted and compared
+    const ticketFile = (key) => ({ ticket: key, fixed: [`${key}9`], answered: ['Yes', 'No'],
+      stages: [1, 2].map((n) => ({ stage: '2', subtask: `${key}${n}`, outcome: 'pass', runId: `qa-${key}-${n}`, env: 'trunk', at: day(n) })), writes: [1, 2].map((n) => ({ what: `Rework ${key}${n} (D${n}) A title`, where: 'https://shop.atlassian.net/x y', runId: `qa-${key}-${n}`, at: day(n) })) });
+    const run = (key, n) => ({ progress: { task: `Test ${key}`, startedAt: day(n), updatedAt: day(n), position: '2/3', ended: 'DONE', stages: [{ name: 'intake', status: 'done' }, { name: 'tests', status: 'pending' }], experts: [{ role: 'author', slug: 'a', agentId: 'abcdef1', since: day(n) }], finished: [{ role: 'author' }] },
+      resume: { task: `Test ${key}`, ticket: key, parent: key, workflow: 'verify-change', prs: ['shop/web#1'], rulings: ['one'], build: '1234567' } });
+    const defect = (key, n) => ({ 'defect-id': `${key}-D${n}`, ticket: key, verdict: 'bug', severity: { level: 'high', reason: 'why' }, summary: 'It fails', question: 'q', actual: 'a', expected: 'e', recordedAt: day(n), build: '1234567', recordedBy: { run: `qa-${key}-1` }, steps: ['one'], evidence: ['x.png'], video: ['v.webm'], 'root-cause': [{ layer: 'web', location: 'x', explanation: 'y' }], reproduction: { observed: 1 }, handover: { 'next-action': 'file' }, surface: 'web', report: 'r.md' });
+    const tree = () => ({
+      '.achilles/pipeline/tickets/SHOP-1.json': ticketFile('SHOP-1'), '.achilles/pipeline/tickets/SHOP-2.json': ticketFile('SHOP-2'),
+      '.achilles/pipeline/current.json': { ticket: 'SHOP-1', subtask: 'SHOP-11', stage: '2', run: true, claimedAt: day(1), env: 'trunk', platform: 'web', summary: { ticket: 'A', subtask: 'B' }, event: { id: 'e0' } },
+      '.achilles/pipeline/watch.json': { statuses: { 'SHOP-3': 'In test', 'SHOP-11': 'In trunk' }, readiness: { 'SHOP-3': 'Ready', 'SHOP-4': 'Ready' }, polledAt: day(1) },
+      '.achilles/pipeline/cursor.json': { offset: 1 },
+      '.achilles/pipeline/inbox.jsonl': [3, 3, 4].map((k, i) => ({ id: `e${i}`, key: `SHOP-${k}`, status: 'In test', kind: 'status', source: 'jira', at: day(i + 1) })),
+      '.achilles/pipeline/log.jsonl': [3, 4].map((k) => ({ key: `SHOP-${k}`, ticket: `SHOP-${k}`, run: false, stage: '2', reason: 'nothing in In test', source: 'poll', at: day(1) })),
+      ...Object.fromEntries(['SHOP-1', 'SHOP-2'].flatMap((k) => [1, 2].flatMap((n) => [[`.achilles/runs/qa-${k}-${n}/progress.json`, run(k, n).progress], [`.achilles/runs/qa-${k}-${n}/resume.json`, run(k, n).resume], [`.achilles/defect-confirmations/${k}/${k}-D${n}.json`, defect(k, n)]]))),
+      '.achilles/adversarial-verification/SHOP-1.json': { ranAt: day(1), criteria: { AC1: 'pass: yes' }, coverageGaps: ['one'] }, '.achilles/adversarial-verification/SHOP-11.json': { ranAt: day(2), criteria: { AC1: 'pass: yes' }, coverageGaps: ['one'] },
+      'docs/evidence/SHOP-1/a/result.json': { title: 'AC-1 one', status: 'passed', expectedStatus: 'passed', startTime: day(1), durationMs: 5, errors: ['x'], annotations: [{ type: 'step', description: 'do' }] },
+      'docs/evidence/SHOP-1/b/result.json': { title: 'AC-1 one', status: 'passed', expectedStatus: 'passed', startTime: day(2), durationMs: 5, errors: [{ message: 'x' }], annotations: [] },
+    });
+    const old = new Date(Date.now() - 60_000);
+    const put = (rel, v) => { const f = path.join(ws, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, typeof v === 'string' ? v : rel.endsWith('.jsonl') ? v.map((x) => JSON.stringify(x)).join('\n') + '\n' : JSON.stringify(v)); fs.utimesSync(f, old, old); };
+    const all = tree(); for (const [rel, v] of Object.entries(all)) put(rel, v);
+    const st = { workspace: ws, extraRoots: [], configPath: 'none', testEnv: null, role: null };
+    const look = () => { const m = buildModel(st, {}); const pub = JSON.parse(JSON.stringify(publicModel(m))); for (const k of Object.keys(m.tickets)) JSON.stringify(ticketDetail(m, k)); return pub; };
+    const good = look(); assert.deepEqual([good.unread, good.loop.current.ticket, good.loop.queued, Object.keys(good.tickets).sort()], [[], 'SHOP-1', 2, ['SHOP-1', 'SHOP-2', 'SHOP-3', 'SHOP-4']], 'the whole folder');
+    // every value in every file, one after the other, replaced by something of another kind; and every file as a whole
+    const odd = [null, 1, {}, [null], 'x', [], [1, 'x'], true]; const paths = (v, at = []) => (v && typeof v === 'object' ? [at, ...Object.entries(v).flatMap(([k, x]) => paths(x, [...at, k]))] : [at]);
+    let n = 0; const broke = [];
+    for (const [rel, v] of Object.entries(all)) {
+      for (const at of paths(v)) for (const x of at.length > 1 ? odd.slice(0, 4) : odd) { // (deeper ones: the four that are of the most different kinds)
+        if (!at.length && rel.endsWith('.jsonl')) continue;
+        let w = JSON.parse(JSON.stringify(v)); if (!at.length) w = JSON.stringify(x); else { const o = at.slice(0, -1).reduce((a, k) => a[k], w); o[at.at(-1)] = x; }
+        put(rel, w); n += 1;
+        try { const m = look(); const other = rel.includes('SHOP-2') ? 'SHOP-1' : 'SHOP-2'; if (!m.items.some((i) => i.ticket === other)) broke.push(`${rel} ${at.join('.')} = ${JSON.stringify(x)}: ${other} is gone`); } catch (err) { broke.push(`${rel} ${at.join('.')} = ${JSON.stringify(x)}: ${err.message}`); }
+      }
+      put(rel, v);
+    }
+    assert.deepEqual(broke.slice(0, 12), [], `${broke.length} of ${n} damaged files break the loop's model`);
+    // what is left out is named, and the rest of the file is still used
+    put('.achilles/pipeline/tickets/SHOP-1.json', { ...ticketFile('SHOP-1'), stages: [null, ...ticketFile('SHOP-1').stages] }); put('.achilles/pipeline/tickets/SHOP-2.json', '{"ticket": "SHOP-2", "sta'); put('.achilles/pipeline/log.jsonl', 'null\n');
+    const m = look(); assert.deepEqual(m.unread, ['log.jsonl', 'tickets/SHOP-1.json', 'tickets/SHOP-2.json'].map((f) => path.join('shop', '.achilles', 'pipeline', f)), 'the files that could not be read are named'); assert.equal(m.items.filter((i) => i.id.startsWith('stage:SHOP-1:')).length, 2, 'what can be read of a damaged file is used');
+    fs.utimesSync(path.join(ws, '.achilles/pipeline/tickets/SHOP-2.json'), new Date(), new Date()); assert.equal(look().unread.length, 2, 'a file being written this moment is not called damaged');
+    const none = publicModel(emptyModel('why')); assert.ok(none.lanes.length && Array.isArray(none.items) && none.tickets && none.loop && none.error === 'why', 'the window has a model also when nothing could be read');
+    ok(`the loop's model stands ${n} damaged files`);
+    // the other files of Test Lab that are read line by line or as a whole
+    const f = path.join(root, 'x.json'); const { parseTranscript } = require('../src/loop.js'); const co = require('../src/coordination.js'); const { createJira } = require('../src/jira.js'); const { createNotifier } = require('../src/notify.js');
+    for (const x of ['null', '1', '[]', '"x"', '{"issues":null}', '{"issues":{"SHOP-1":null,"SHOP-2":{"summary":{}}}}', '{"kinds":1}']) {
+      fs.writeFileSync(f, x); const j = createJira({ cacheFile: f, site: () => null, credentials: () => ({}) }); buildModel(st, j.issues()); assert.ok(j.status().cached >= 0);
+      const note = createNotifier({ Notification: null, file: f }); assert.ok(note.prefs(), x); assert.equal(note.setKind('update', false).ok, true, x);
+    }
+    parseTranscript(['{"type":"assistant","message":{"content":[null,{"type":"tool_use","name":"AskUserQuestion","input":{"questions":[null]}}]}}', '{"type":"user","message":{"content":[null]}}']);
+    for (const x of odd) { put('.achilles/runs/qa-SHOP-1-1/progress.json', { stages: x, experts: x, finished: x, task: x }); put('.achilles/runs/qa-SHOP-1-1/resume.json', { plan: x }); JSON.stringify(co.coordination({ ...buildModel(st, {}), items: [{ status: 'active', runId: 'qa-SHOP-1-1', ticket: 'SHOP-1' }] }, { home: root })); }
+    ok('the other files Test Lab reads are checked for their form too');
+  } finally { if (own === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = own; fs.rmSync(root, { recursive: true, force: true }); }
+}

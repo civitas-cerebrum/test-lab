@@ -924,7 +924,8 @@ document.addEventListener('keydown', (e) => {
 });
 
 async function load() {
-  state.model = await window.lab.model();
+  // Projects needs nothing of the loop's model: it opens also when that cannot be had
+  try { state.model = await window.lab.model(); } catch (err) { console.error('the loop could not be read', err); if (!state.model) { if (!state.onboarded) { state.onboarded = true; openStudio(); } return; } }
   document.body.classList.toggle('plain-titlebar', state.model.platform !== 'darwin');
   if (state.ticket && !state.model.tickets[state.ticket]) { state.ticket = null; state.detail = null; }
   renderLoop(); renderSide(); renderMain();

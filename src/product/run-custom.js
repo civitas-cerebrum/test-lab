@@ -42,7 +42,7 @@ const WINDOW = { hour: 3600e3, day: 24 * 3600e3, run: Infinity };
 function fits(lines, budget, id) {
   const taken = [];
   for (const line of lines) {
-    let j; try { j = JSON.parse(line); } catch { continue; } if (j.name !== budget.name) continue;
+    let j; try { j = JSON.parse(line); } catch { continue; } if (j?.name !== budget.name) continue;
     const used = taken.filter((x) => j.t - x.t < WINDOW[budget.per]).reduce((s, x) => s + x.n, 0);
     const ok = used + j.n <= budget.limit; if (ok) taken.push(j);
     if (j.id === id) return { ok, used, again: ok || budget.per === 'run' ? null : (taken.find((x) => j.t - x.t < WINDOW[budget.per])?.t ?? j.t) + WINDOW[budget.per] };

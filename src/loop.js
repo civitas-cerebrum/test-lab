@@ -6,6 +6,7 @@ const { launcher } = require('./winbin');
 const { copyOf } = require('./product/sessions');
 const os = require('node:os');
 const path = require('node:path');
+const { obj, objs, parsed } = require('./shape');
 const { spawn } = require('node:child_process');
 
 const json = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
@@ -28,11 +29,12 @@ function tailLines(file, bytes) {
   } finally { fs.closeSync(fd); }
 }
 
-function toolBrief(name, input = {}) {
+function toolBrief(name, given) {
+  const input = obj(given) ?? {};
   if (name === 'Bash') return clip(input.description ? `${input.description} · ${input.command ?? ''}` : input.command, 400);
   if (name === 'mcp__achilles__delegate_qa') return clip(input.task, 500);
   if (name === 'SendMessage') return clip(`to ${input.to ?? input.recipient ?? '?'}: ${input.summary ?? input.message ?? input.content ?? ''}`, 400);
-  if (name === 'AskUserQuestion') return clip((input.questions ?? []).map((q) => q.question).join(' / '), 600);
+  if (name === 'AskUserQuestion') return clip(objs(input.questions).map((q) => q.question).join(' / '), 600);
   if (name === 'Agent' || name === 'Task') return clip(`${input.subagent_type ?? 'agent'}: ${input.description ?? ''}`, 300);
   if (/^(Read|Edit|Write)$/.test(name)) return clip(input.file_path, 300);
   if (name === 'Skill') return clip(`${input.skill ?? ''} ${input.args ?? ''}`, 200);
@@ -40,7 +42,7 @@ function toolBrief(name, input = {}) {
   return clip(s === '{}' ? '' : s, 300);
 }
 
-const resultText = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((x) => x.type === 'text').map((x) => x.text).join('\n') : '');
+const resultText = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? objs(c).filter((x) => x.type === 'text').map((x) => x.text).join('\n') : '');
 
 // Transcript lines -> what a reader of the terminal would have seen, in order.
 function parseTranscript(lines, open = new Map()) { // open: tool calls still waiting for their result
@@ -53,11 +55,11 @@ function parseTranscript(lines, open = new Map()) { // open: tool calls still wa
     const at = j.timestamp ?? null;
     const content = j.message?.content;
     if (j.type === 'assistant') {
-      for (const c of Array.isArray(content) ? content : []) {
+      for (const c of objs(content)) {
         if (c.type === 'text' && c.text?.trim()) events.push({ at, kind: 'say', text: clip(c.text, 6000) });
         else if (c.type === 'tool_use') {
           const ev = { at, kind: 'tool', tool: c.name, text: toolBrief(c.name, c.input), id: c.id, done: false };
-          if (c.name === 'AskUserQuestion') ev.questions = (c.input?.questions ?? []).map((q) => ({ question: clip(q.question, 600), options: (q.options ?? []).map((o) => clip(o.label, 120)) }));
+          if (c.name === 'AskUserQuestion') ev.questions = objs(c.input?.questions).map((q) => ({ question: clip(q.question, 600), options: objs(q.options).map((o) => clip(o.label, 120)) }));
           events.push(ev); open.set(c.id, ev);
         }
       }
@@ -67,7 +69,7 @@ function parseTranscript(lines, open = new Map()) { // open: tool calls still wa
       else if (kind === 'task-notification') events.push({ at, kind: 'task', text: clip(content.match(/<summary>([\s\S]*?)<\/summary>/)?.[1] ?? content, 400) });
       else events.push({ at, kind: kind === 'plugin' ? 'plugin' : 'peer', from: j.origin?.name ?? null, text: clip(String(j.origin?.body ?? content).replace(/^Another Claude session sent a message:\s*/, '').replace(/<\/?agent-message[^>]*>/g, '').replace(/<artifact-content-authored-by-others\/>[\s\S]*$/, '').trim(), 3000) });
     } else if (Array.isArray(content)) {
-      for (const c of content) {
+      for (const c of objs(content)) {
         if (c.type === 'tool_result') { const ev = open.get(c.tool_use_id); if (ev) { ev.done = true; ev.error = !!c.is_error; ev.result = clip(resultText(c.content), 1200); open.delete(c.tool_use_id); } }
         else if (c.type === 'text' && c.text?.trim()) events.push({ at, kind: 'you', text: clip(c.text, 4000) });
       }
@@ -160,7 +162,7 @@ function health({ model, coordinator, events = [], running = null, now = Date.no
   if (running && !running.has(coordinator.job)) return { status: 'down', stopped: true, label: 'stopped', reason: `${called(coordinator.name)} is stopped. Its conversation is kept and it can be continued.`, detail: coordinator.detail, at: coordinator.updatedAt };
   const timeline = tailLines(path.join(jobDir(coordinator.job, home), 'timeline.jsonl'), 20_000);
   let last = null;
-  for (const l of (timeline?.lines ?? []).reverse()) { try { last = JSON.parse(l); break; } catch { /* a cut line */ } }
+  for (const l of (timeline?.lines ?? []).reverse()) { last = parsed(l); if (last) break; /* (a cut line, or no entry at all) */ }
   // The list of live sessions is asked only now and then; the job file changes at once. A session that is active and
   // needs nothing has its answer already, whatever the older list still says.
   const answered = coordinator.tempo === 'active' && !coordinator.needs;
