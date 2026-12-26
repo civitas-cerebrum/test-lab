@@ -45,6 +45,12 @@ console.log(`t2 PowerShell read as PowerShell reads it: ${SENDS.length} ways to 
     assert.equal(fs.readFileSync(path.join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').length >= 1, true, `${tool}: counted`);
   }
   assert.equal(ask(path.join(T, 'Monitor'), 'Monitor', { ws: { url: 'wss://pay.example.com/feed' } }), 'deny', 'an address Monitor listens to');
+  { // that address counts for the budgets too, and one call that gives a command as well is looked at for both
+    const { decide: team } = require(`${APP}/src/product/run-custom.js`); const dir = path.join(T, 'ws'); fs.mkdirSync(dir); const rules = { never: { hosts: ['pay.example.com'] }, budgets: [{ name: 'feed', host: 'feed.example.com', limit: 2, per: 'run' }] };
+    const says = (tool_input) => team({ tool_name: 'Monitor', tool_input }, rules, { dir }).hookSpecificOutput?.permissionDecision ?? 'goes'; const feed = { url: 'wss://feed.example.com/live' };
+    assert.equal(says({ ws: { url: 'wss://other.example.com' } }), 'goes'); assert.equal(says({ command: 'curl https://pay.example.com', ws: feed }), 'deny', 'the command beside an address');
+    assert.deepEqual([says({ ws: feed }), says({ ws: feed }), says({ ws: feed })], ['goes', 'goes', 'deny'], 'each address Monitor listens to is a call');
+  }
   const never = { hosts: ['pay.example.com'], ids: [], accounts: [] };
   for (const command of ['iwr https://pay.example.com', 'curl.exe https://pay.example.com', '(New-Object Net.WebClient).DownloadString("https://pay.example.com")', 'Start-Process curl -ArgumentList "https://pay.`example.com"']) assert.equal(answer(RC.decide({ tool_name: 'PowerShell', tool_input: { command } }, { never }, { dir: T })), 'deny', command);
   console.log('t3 never-use and call budgets hold for each of the tools, asked of the guard as a session has it');

@@ -72,13 +72,13 @@ function allowedBy(input, rules = []) {
 function decide(input, team, { now = Date.now(), dir = '.' } = {}) {
   const tool = String(input?.tool_name ?? ''); const t = input?.tool_input ?? {};
   const note = () => { const r = allowedBy(input, team.allow); if (r) try { fs.appendFileSync(path.join(dir, 'allowed.jsonl'), `${JSON.stringify({ at: new Date(now).toISOString(), rule: r.rule, reason: r.reason, tool, call: String(t.command ?? t.file_path ?? t.url ?? JSON.stringify(t)).slice(0, 2000) })}\n`); } catch { /* the call is not stopped for its log line */ } };
-  const url = tool === 'WebFetch' ? String(t.url ?? '') : tool === 'Monitor' && t.ws ? String(t.ws.url ?? '') : null; const text = url ?? commandOf(input); // (Monitor also listens to an address)
-  if (text == null) { note(); return {}; }
-  const bad = neverUsed(text, team.never);
+  const url = tool === 'WebFetch' ? String(t.url ?? '') : tool === 'Monitor' && t.ws ? String(t.ws.url ?? '') : null; const command = tool === 'WebFetch' ? null : commandOf(input); // (Monitor runs a command, or listens to an address)
+  if (url == null && command == null) { note(); return {}; }
+  const bad = neverUsed([url, command].filter((x) => x != null).join('\n'), team.never);
   if (bad) return deny(`The team said never to use the ${bad.what} "${bad.value}". Do not try it another way: go on without it, or report that part blocked with this reason.`);
   for (const b of team.budgets ?? []) {
     if (!b.host) continue;
-    const n = url == null ? callsTo(text, b.host) : hostRe(b.host).test(readings(text)[1]) ? 1 : 0; if (!n) continue;
+    const n = (command == null ? 0 : callsTo(command, b.host)) + (url != null && hostRe(b.host).test(readings(url)[1]) ? 1 : 0); if (!n) continue;
     const file = b.per === 'run' ? path.join(dir, 'calls.jsonl') : team.calls; const id = crypto.randomBytes(8).toString('hex');
     let r; try { fs.appendFileSync(file, `${JSON.stringify({ t: now, id, name: b.name, n })}\n`); r = fits(fs.readFileSync(file, 'utf8').split('\n'), b, id); } catch { return deny(`Test Lab could not count this call against the team's budget "${b.name}", so it is not made. Report that part blocked with this reason.`); }
     if (!r.ok) return deny(`The team's budget "${b.name}" allows ${b.limit} call${b.limit === 1 ? '' : 's'} to ${b.host} ${PER[b.per]}; ${r.used} ${r.used === 1 ? 'is' : 'are'} used and this would make ${n} more.${r.again ? ` The next is free at ${new Date(r.again).toISOString().slice(new Date(r.again).toISOString().slice(0, 10) === new Date(now).toISOString().slice(0, 10) ? 11 : 0, 16).replace('T', ' ')} UTC.` : ''} Do not go around it: wait, or report that part blocked with this reason.`);
