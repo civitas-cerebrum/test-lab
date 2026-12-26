@@ -105,8 +105,16 @@ function standIn(dir) {
   }
   assert.equal(hook('env', undefined, { CLAUDE_ENV_FILE: envFile }).status, 0, 'run again on a continue with nothing to hand over: no error');
   assert.equal(fs.readFileSync(envFile, 'utf8'), written);
-  assert.equal(exportLine('A', "it's"), "export A='it'\\''s'"); assert.equal(exportLine('A', 'x\ny'), null); assert.equal(exportLine('A;rm', 'x'), null);
+  assert.equal(exportLine('A', "it's"), `export A='it'"'"'s'`); assert.equal(exportLine('A', 'x\ny'), null); assert.equal(exportLine('A;rm', 'x'), null);
   assert.deepEqual(handEnv(`${base}/nowhere`, envFile), { ok: false, why: 'none' });
+  // Claude Code reads the file itself for PowerShell commands, and gives them nothing when one line is of a kind it does not
+  // know. Its rule, as its hooks reference writes it down: NAME=value of plain text, '…' and "…" with \\ before $ ` "
+  { const PLAIN = /^(?:(?:export |declare -x )?[A-Za-z_]\w*=(?:[A-Za-z0-9_@%+=:,.\/-]|'[^']*'|"(?:[^"$`\\]|\\[\s\S])*")*|\s*|#.*)$/;
+    assert(!PLAIN.test("export A='it'\\''s'") && !PLAIN.test('export A="$PATH:x"'), 'the rule knows what it refuses');
+    for (const v of ["it's-101", "'", "''", `a'"b`, "p'a$s`w\\o\"rd !", 'https://shop.example.test/?a=1&b=2', 'C:\\work\\', '%PATH%', ' ', '#x']) { const l = exportLine('A', v); assert.match(l, PLAIN, `PowerShell commands lose every value over ${v}`); if (process.platform !== 'win32') assert.equal(spawnSync('sh', ['-c', `${l}; printf %s "$A"`], { encoding: 'utf8' }).stdout, v, 'and a shell reads it as it was'); } }
+  // what does not get there is said, by name: to the session, and to Test Lab when it was all of it
+  { fs.writeFileSync(`${sdir}/secrets.json`, JSON.stringify({ APP_URL: 'https://shop.example.test', MULTI: null })); const r = hook('env', undefined, { CLAUDE_ENV_FILE: envFile }); assert.match(r.stdout, /could not be set in this session: MULTI\./); assert(!fs.existsSync(`${sdir}/handed.json`)); assert.equal(/Bash tool only.*APP_URL/.test(r.stdout), process.platform === 'win32'); assert(!r.stdout.includes('shop.example'), 'names, never values');
+    fs.writeFileSync(`${sdir}/secrets.json`, JSON.stringify({ A: 'x', B: 'y' })); const n = hook('env', undefined, {}); assert.equal(n.status, 0); assert.match(n.stdout, /could not be set in this session: A, B\./); assert.deepEqual(JSON.parse(fs.readFileSync(`${sdir}/handed.json`, 'utf8')), { missing: ['A', 'B'] }); assert(!fs.existsSync(`${sdir}/secrets.json`)); fs.rmSync(`${sdir}/handed.json`); }
   console.log('s2 guard as a command: deny / ask / nothing on stdout; secrets reach the session\'s env file quoted and whole, their file is removed, a second run is harmless');
 
   // s3 the command lines and the settings file
@@ -126,6 +134,14 @@ function standIn(dir) {
   assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, '"C:/Program Files/nodejs/node.exe" "C:/Users/tess/data/guard/run-hook.js" pre "C:/Users/tess/data/s 1"', 'full paths, forward slashes, quoted: the same in sh, Git Bash and cmd');
   assert(settings.hooks.SessionStart[0].hooks[0].command.includes(' env '));
   assert.equal(settings.env, undefined, 'the settings file carries no values of the project');
+  // Windows: the Git Bash that was found is named, and the PowerShell tool, which gets no value with a slash, stays off
+  assert.deepEqual(S.settingsFor({ node: 'n', script: 's', dir: 'd', bash: 'D:\\Git\\bin\\bash.exe' }).env, { CLAUDE_CODE_GIT_BASH_PATH: 'D:\\Git\\bin\\bash.exe', CLAUDE_CODE_USE_POWERSHELL_TOOL: '0' });
+  { const { gitBash } = require(`${APP}/src/winbin.js`); const on = (...files) => (p) => files.some((f) => f.toLowerCase() === p.toLowerCase()); const G = 'C:\\Program Files\\Git'; const own = `${base}/own-settings.json`; fs.writeFileSync(own, JSON.stringify({ env: { CLAUDE_CODE_GIT_BASH_PATH: 'E:\\g\\bash.exe' } }));
+    for (const [env, files, want, why] of [
+      [{ ProgramFiles: 'C:\\Program Files' }, [`${G}\\bin\\bash.exe`], `${G}\\bin\\bash.exe`, 'the usual folder'], [{ Path: 'C:\\x;D:\\Tools\\Git\\cmd' }, ['D:\\Tools\\Git\\cmd\\git.exe', 'D:\\Tools\\Git\\bin\\bash.exe'], 'D:\\Tools\\Git\\bin\\bash.exe', 'beside the git on the PATH'],
+      [{ PATH: 'D:\\Git\\mingw64\\bin' }, ['D:\\Git\\mingw64\\bin\\git.exe', 'D:\\Git\\usr\\bin\\bash.exe'], 'D:\\Git\\usr\\bin\\bash.exe', 'a small Git'], [{ LOCALAPPDATA: 'C:\\Users\\tess\\AppData\\Local' }, ['C:\\Users\\tess\\AppData\\Local\\Programs\\Git\\bin\\bash.exe'], 'C:\\Users\\tess\\AppData\\Local\\Programs\\Git\\bin\\bash.exe', 'installed for one user'],
+      [{ CLAUDE_CODE_GIT_BASH_PATH: 'D:\\g\\bash.exe', ProgramFiles: 'C:\\Program Files' }, ['D:\\g\\bash.exe', `${G}\\bin\\bash.exe`], 'D:\\g\\bash.exe', 'where it is told'], [{ CLAUDE_CODE_GIT_BASH_PATH: 'D:\\gone\\bash.exe', ProgramFiles: 'C:\\Program Files' }, [`${G}\\bin\\bash.exe`], `${G}\\bin\\bash.exe`, 'told wrong'],
+      [{}, ['E:\\g\\bash.exe'], 'E:\\g\\bash.exe', 'told in the project\'s settings'], [{ PATH: 'C:\\Windows\\System32', SystemRoot: 'C:\\Windows' }, ['C:\\Windows\\System32\\bash.exe'], null, 'Windows\' own bash.exe is WSL'], [{ PATH: 'C:\\x' }, [], null, 'none']]) assert.equal(gitBash({ env, files: [own], exists: on(...files) }), want, why); }
   console.log('s3 command lines: --add-dir first, brief last after a one-value option, permission mode from the supervision choice, never bypass; a continue passes nothing but the session; settings: deny rules, run-folder allow rule, the two hooks');
 
   // s4 the estimate

@@ -32,4 +32,17 @@ function launcher(bin, { platform = process.platform } = {}) {
   return { file: process.env.ComSpec || 'cmd.exe', pre: ['/d', '/s', '/c', bin], kind: 'shell' };
 }
 
-module.exports = { launcher, onPath };
+// The bash.exe of Git for Windows, or null. Claude Code looks for it the same way: where it is told
+// (CLAUDE_CODE_GIT_BASH_PATH, in the environment or a settings file's env), beside the git on the PATH, in the usual folders.
+// Never the bash.exe of Windows itself, which is another system (WSL).
+function gitBash({ env = process.env, files = [], exists = fs.existsSync } = {}) {
+  const P = path.win32; const has = (p) => { try { return exists(p); } catch { return false; } }; const of = (k) => env[Object.keys(env).find((x) => x.toLowerCase() === k)];
+  const told = [of('claude_code_git_bash_path'), ...files.map((f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')).env?.CLAUDE_CODE_GIT_BASH_PATH; } catch { return null; } })].find((p) => typeof p === 'string' && /^(ba)?sh(\.exe)?$/i.test(P.basename(p)) && has(p));
+  if (told) return told;
+  const dirs = String(of('path') ?? '').split(';').map((d) => d.replace(/^"|"$/g, '')).filter(Boolean); const roots = [];
+  for (const d of dirs) if (has(P.join(d, 'git.exe'))) { roots.push(P.dirname(d), P.dirname(P.dirname(d))); if (/[\\/]scoop[\\/]shims$/i.test(d)) roots.push(P.join(P.dirname(d), 'apps', 'git', 'current')); } // (…\Git\cmd, …\Git\bin, …\Git\mingw64\bin)
+  for (const k of ['programfiles', 'programw6432', 'programfiles(x86)']) if (of(k)) roots.push(P.join(of(k), 'Git')); if (of('localappdata')) roots.push(P.join(of('localappdata'), 'Programs', 'Git'));
+  return roots.flatMap((r) => [P.join(r, 'bin', 'bash.exe'), P.join(r, 'usr', 'bin', 'bash.exe')]).find(has) ?? null;
+}
+
+module.exports = { launcher, onPath, gitBash };

@@ -335,24 +335,32 @@ function decide(input, { roots = null, protect = null, made = null } = {}) {
   return {};
 }
 
-// One line of a shell's env file. Single quotes keep every character as it is; a quote inside is closed, escaped and
-// reopened. A name that is not a plain variable name or a value with a line break is left out (never half-written).
+// One line of a shell's env file. Single quotes keep every character as it is; a quote inside stands in double quotes between
+// two such parts, never behind a backslash: Claude Code reads this file itself for its PowerShell commands, and one line it
+// does not know (its hooks reference: "Persisted variables in PowerShell commands") keeps every value from them. A name
+// that is not a plain variable name or a value with a line break is left out (never half-written).
 function exportLine(name, value) {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(name)) || typeof value !== 'string' || /[\r\n\0]/.test(value)) return null;
-  return `export ${name}='${value.replace(/'/g, `'\\''`)}'`;
+  return `export ${name}='${value.replace(/'/g, `'"'"'`)}'`;
 }
 // SessionStart: Claude Code names a file (CLAUDE_ENV_FILE) whose lines its later Bash commands start with. The run's
 // secrets go there and nowhere else; the file Test Lab left them in is removed here, the moment it was read.
 // place.sh: the run's own adb and the mark on what it starts (run-place.js). Never on Windows, where a line that is no
 // plain NAME='value' would keep the whole file from Claude Code's PowerShell commands.
+// What did not get there is told to the session (what is printed here is) by name, and to Test Lab in handed.json when that
+// was none of its values. (Test Lab knows of a value no variable can hold, null in the file, before the start.)
 function handEnv(dir, envFile) {
   if (envFile && process.platform !== 'win32') { let place = null; try { place = fs.readFileSync(path.join(dir, 'place.sh'), 'utf8'); } catch { /* none: a run without phones */ } if (place) fs.appendFileSync(envFile, place); }
   const file = path.join(dir, 'secrets.json');
   let j = null; try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return { ok: false, why: 'none' }; }
   try { fs.rmSync(file, { force: true }); } catch { /* Test Lab removes it too */ }
-  if (!envFile) return { ok: false, why: 'no env file' };
+  const tell = (missing) => { if (missing.length) process.stdout.write(`These environment variables could not be set in this session: ${missing.join(', ')}. What needs one of them is blocked; say so by its name.\n`); };
+  if (!envFile) { const missing = Object.keys(j ?? {}); fs.writeFileSync(path.join(dir, 'handed.json'), JSON.stringify({ missing })); tell(missing); return { ok: false, why: 'no env file' }; }
   const lines = Object.entries(j ?? {}).map(([k, v]) => exportLine(k, v)).filter(Boolean);
   if (lines.length) fs.appendFileSync(envFile, `${lines.join('\n')}\n`);
+  tell(Object.entries(j ?? {}).filter(([k, v]) => !exportLine(k, v)).map(([k]) => k));
+  const slashed = process.platform === 'win32' ? Object.entries(j ?? {}).filter(([k, v]) => exportLine(k, v) && /[\\/]/.test(v)).map(([k]) => k) : [];
+  if (slashed.length) process.stdout.write(`These environment variables are set for the Bash tool only, a PowerShell tool would not have them: ${slashed.join(', ')}. Use Bash for what needs them; powershell started from Bash has them too.\n`);
   return { ok: true, count: lines.length };
 }
 

@@ -641,7 +641,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (!slot.reader && s?.sessionId) knowSession(slot, s.sessionId);
     // The session's start hook takes the secrets file and removes it. One still there a while after the start was not
     // taken: it is removed now, and the run's record says its commands are without those values.
-    if (!slot.secretsSeen && Date.now() - slot.at >= T.secretsGraceMs) { slot.secretsSeen = true; if (sessions.dropSecrets(slot.sdir)) emit(slot, { at: now(), kind: 'error', text: 'The session did not pick up the project\'s accounts and settings (its start hook did not run), so its commands run without them. Stop the run and start it again; if it happens again, check that Node.js is installed.' }); }
+    if (!slot.secretsSeen && Date.now() - slot.at >= T.secretsGraceMs) { slot.secretsSeen = true; if (sessions.dropSecrets(slot.sdir)) emit(slot, { at: now(), kind: 'error', text: 'The session did not pick up the project\'s accounts and settings (its start hook did not run), so its commands run without them. Stop the run and start it again; if it happens again, check that Node.js is installed.' }); else { const h = sessions.handed?.(slot.sdir); if (h?.missing?.length) emit(slot, { at: now(), kind: 'error', text: `Claude Code took none of the project's accounts and settings for this session, so its commands run without them: ${h.missing.join(', ')}. Stop the run and start it again.` }); } }
     if (slot.allow == null) slot.allow = allowOf(slot, project);
     drain(slot); collect(slot);
     const v = slot.outFile ? validVerdict(slot.outFile) ?? slot.first ?? null : null;

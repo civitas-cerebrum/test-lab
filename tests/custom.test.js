@@ -57,8 +57,9 @@ let jira = null; const { world, BASE, plainStorage, sealFor } = require('./world
       assert.deepEqual(argv.slice(0, -1), ['--bg', '--setting-sources', 'project,local', '--plugin-dir', '/plugins/achilles', '--model', 'claude-opus-5-6', '--permission-mode', 'acceptEdits', '--settings', '<data>/projects/<pid>/sessions/<run>/settings.json', '--name', 'SHOP-101 · Test']);
       same(argv.at(-1), '7f3e1a039c6b4d66f99e040b5b2af3026b3ce570396c9c7e12da54b03edc6d35', 'the whole message a run starts with');
       const settings = JSON.parse(fs.readFileSync(path.join(run.sdir, 'settings.json'), 'utf8'));
-      assert.deepEqual(Object.keys(settings), ['permissions', 'hooks']); assert.equal(settings.hooks.PreToolUse.length, 1); assert.equal(settings.hooks.PreToolUse[0].matcher, 'Bash|PowerShell|Monitor|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit'); assert.equal(settings.hooks.PreToolUse[0].hooks.length, 1);
-      same(file('settings.json'), '1dbba42ad20ea09fc77aa1b912fc89e3fc89f50d84fc1ac75c4b735a2905f16e', 'the settings file as written');
+      assert.deepEqual(Object.keys(settings), [...(process.platform === 'win32' ? ['env'] : []), 'permissions', 'hooks']); // (Windows: which Bash, sessions.test.js)
+      assert.equal(settings.hooks.PreToolUse.length, 1); assert.equal(settings.hooks.PreToolUse[0].matcher, 'Bash|PowerShell|Monitor|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit'); assert.equal(settings.hooks.PreToolUse[0].hooks.length, 1);
+      same(file('settings.json').replace(/^ "env": \{[^}]*\},\r?\n/m, ''), '1dbba42ad20ea09fc77aa1b912fc89e3fc89f50d84fc1ac75c4b735a2905f16e', 'the settings file as written');
       assert.deepEqual(JSON.parse(file('hook.json')).roots.slice(0, 2), ['<repo>', '/plugins/achilles']); assert.deepEqual(Object.keys(JSON.parse(file('hook.json'))), ['roots', 'protect', 'made'], 'the guard configuration holds nothing but the folders, Test Lab\'s own files and where a run finds what it made itself');
       assert.deepEqual(fs.readdirSync(run.sdir).sort(), ['hook.json', 'settings.json'], 'nothing else beside the session');
       assert.deepEqual(fs.readdirSync(path.join(w.kit.data, 'guard')), ['run-hook.js'], 'one guard script');

@@ -70,13 +70,17 @@ function madeBy({ cwd, roots, home, env = process.env, platform = process.platfo
 //   team     a project with a never-use list, call budgets or allow rules of its own: a second guard beside the first
 //            (run-custom.js), for the tools those can name. Without one, nothing of it is in the file.
 //   phone    a run that shares phones (phones.js): a guard of its own for shell commands. Its time is longer than any wait inside it
+//   bash     (Windows) Git Bash, which runs the hooks: named, so that Claude Code takes the one Test Lab found. Its PowerShell tool
+//            stays off then, whatever the project's own settings say: Claude Code hands it no value with a slash in it (every web
+//            address), so a run would test without its settings. A script for PowerShell can be started from Bash, with all of them.
 //   routine  the owner lets Test Lab answer a run's few routine questions (run-routine.js): asked for the question tool only
-const { SHELL_TOOLS } = require('./run-hook'); const SHELLS = SHELL_TOOLS.join('|'); // which tools run commands
-function settingsFor({ node, script, dir, autonomy = 'auto', team = null, phone = null, routine = null }) {
+const { gitBash } = require('../winbin'); const { SHELL_TOOLS } = require('./run-hook'); const SHELLS = SHELL_TOOLS.join('|'); // which tools run commands
+function settingsFor({ node, script, dir, autonomy = 'auto', team = null, phone = null, routine = null, bash = null }) {
   const deny = NEVER.map((r) => r.replace(/ \*\)$/, ':*)'));
   const allow = ['Write(.testlab/runs/**)', 'Edit(.testlab/runs/**)', 'Read', 'Glob', 'Grep', 'mcp__achilles__delegate_qa',
     ...(autonomy === 'autonomous' ? ['Bash', 'Agent', 'Task', 'Skill', 'mcp__achilles'] : []), ...(team?.allow ?? [])];
   return {
+    ...(bash ? { env: { CLAUDE_CODE_GIT_BASH_PATH: bash, CLAUDE_CODE_USE_POWERSHELL_TOOL: '0' } } : {}),
     permissions: { deny, allow },
     hooks: {
       PreToolUse: [{ matcher: `${SHELLS}|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit`, hooks: [{ type: 'command', command: hookCommand(node, script, 'pre', dir) }] }, ...(team ? [{ matcher: `${SHELLS}|WebFetch|Read|Edit|Write|mcp__.*`, hooks: [{ type: 'command', command: hookCommand(node, team.script, 'pre', dir) }] }] : []), ...(phone ? [{ matcher: SHELLS, hooks: [{ type: 'command', command: hookCommand(node, phone, 'pre', dir), timeout: 180 }] }] : []), ...(routine ? [{ matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: hookCommand(node, routine, 'pre', dir) }] }] : [])],
@@ -266,6 +270,8 @@ const jobOf = (out) => /backgrounded\s*·\s*([a-f0-9]{8})\b/.exec(String(out ?? 
 const copyOf = (out) => (/started a copy/i.test(String(out ?? '')) ? /copy as ([a-f0-9]{8})\b/i.exec(String(out))?.[1] ?? 'unknown' : null);
 const JOB = /^[a-f0-9]{6,12}$/;
 
+const NO_BASH = 'Git for Windows was not found on this computer. A run needs its Bash: Claude Code starts Test Lab\'s guard with it and hands the run its accounts and settings through it. Install Git for Windows (git-scm.com/downloads/win), then run again. If it is installed in a folder of your own, set the environment variable CLAUDE_CODE_GIT_BASH_PATH to its bash.exe and start Test Lab again.';
+
 // bin(): the `claude` to run (the person's own, or the one bundled with Test Lab in API-key mode)
 // home(): where Claude Code keeps its sessions (~, or a throwaway folder in the checks)
 // dataDir: Test Lab's own folder; the guard script and each session's settings live there, outside what a run may write
@@ -279,12 +285,14 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
   const secretsFile = (dir) => path.join(dir, 'secrets.json');
   // true when the file was still there (the session's start hook had not taken it)
   const dropSecrets = (dir) => { try { const was = fs.existsSync(secretsFile(dir)); fs.rmSync(secretsFile(dir), { force: true }); return was; } catch { return false; } };
+  // what the start hook could not hand to the session's commands: { missing: [names] } (run-hook.js, handEnv), or null
+  const handed = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'handed.json'), 'utf8')); } catch { return null; } };
   // Before every start and every continue: the secrets, for the SessionStart hook to pick up, in a file only this user reads
   function putSecrets(dir, secrets) {
-    dropSecrets(dir);
+    dropSecrets(dir); fs.rmSync(path.join(dir, 'handed.json'), { force: true });
     const safe = Object.fromEntries(Object.entries(secrets ?? {}).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && typeof v === 'string' && v && !/[\r\n\0]/.test(v)));
     const left = Object.keys(secrets ?? {}).filter((k) => !(k in safe));
-    if (Object.keys(safe).length) fs.writeFileSync(secretsFile(dir), JSON.stringify(safe), { mode: 0o600 });
+    if (Object.keys(safe).length || left.length) fs.writeFileSync(secretsFile(dir), JSON.stringify({ ...safe, ...Object.fromEntries(left.map((k) => [k, null])) }), { mode: 0o600 }); // (null: the session is told that it has no such value)
     return left; // names that could not be handed over (a value with a line break)
   }
   // the folders a run reads without a question; the guard reads this file at every call, so it can be widened later
@@ -298,19 +306,22 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
   const ownFiles = ({ cwd, sessionId }) => path.join(projectDir(cwd, home()), sessionId);
   // Written once per session and kept at the same path: a continued session reads the path it was started with.
   // team: what the second guard goes by (never-use, budgets, allow rules), or null
-  function setTeam({ dir, autonomy, team = null }) {
+  // bash: Windows only; settings written anew for a session keep the one it has
+  const bashIn = (cwd) => (process.platform === 'win32' ? gitBash({ files: ['settings.local.json', 'settings.json'].map((f) => path.join(cwd ?? '.', '.claude', f)) }) : null);
+  function setTeam({ dir, autonomy, team = null, bash = null }) {
     const n = node(); const script = putGuard();
     if (team) { const f = path.join(dir, 'team.json'); fs.writeFileSync(`${f}.tmp`, JSON.stringify(team, null, 1)); patient(() => fs.renameSync(`${f}.tmp`, f)); }
-    const settingsFile = path.join(dir, 'settings.json');
-    fs.writeFileSync(settingsFile, JSON.stringify(settingsFor({ node: n, script, dir, autonomy, team: team ? { script: putTeamGuard(), allow: (team.allow ?? []).map((r) => r.rule) } : null, phone: fs.existsSync(path.join(dir, 'phones.json')) ? putPhoneGuard() : null, routine: heldRoutine(dir) ? putRoutine() : null }), null, 1));
+    const settingsFile = path.join(dir, 'settings.json'); if (!bash) try { bash = JSON.parse(fs.readFileSync(settingsFile, 'utf8')).env?.CLAUDE_CODE_GIT_BASH_PATH ?? null; } catch { /* the first time */ }
+    fs.writeFileSync(settingsFile, JSON.stringify(settingsFor({ node: n, script, dir, autonomy, team: team ? { script: putTeamGuard(), allow: (team.allow ?? []).map((r) => r.rule) } : null, phone: fs.existsSync(path.join(dir, 'phones.json')) ? putPhoneGuard() : null, routine: heldRoutine(dir) ? putRoutine() : null, bash }), null, 1));
     return settingsFile;
   }
   // a session that is continued keeps the moment it began: what it made before that is still its own
   function prepare({ dir, cwd = null, roots, protect = [], autonomy, team = null }) {
     const n = node(); if (!n) return { ok: false, error: 'Node.js was not found on this computer. A run needs it (for the project\'s tests and for Test Lab\'s own guard): install Node.js, then run again.' };
+    const bash = bashIn(cwd); if (process.platform === 'win32' && !bash) return { ok: false, error: NO_BASH };
     fs.mkdirSync(dir, { recursive: true });
     setRoots(dir, roots, protect, autonomy === 'supervised' ? null : { since: heldOf(dir).made?.since ?? Date.now(), ...madeBy({ cwd, roots, home: home() }) });
-    const settingsFile = setTeam({ dir, autonomy, team });
+    const settingsFile = setTeam({ dir, autonomy, team, bash });
     return { ok: true, settingsFile };
   }
 
@@ -390,7 +401,7 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
       },
     };
   }
-  return { list, start, resume, stop, gone, needsOf, reader, size, prepare, setTeam, setRoots, setShut, ownFiles, dropSecrets, guard: () => guard };
+  return { list, start, resume, stop, gone, needsOf, reader, size, prepare, setTeam, setRoots, setShut, ownFiles, handed, dropSecrets, guard: () => guard };
 }
 
 // A terminal's output is masked piece by piece, as it comes. A secret cut in two by the pty would pass, so the end of a

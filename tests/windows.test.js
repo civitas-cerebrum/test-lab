@@ -21,6 +21,24 @@ part('shells', 'the spellings the guard refuses are ones PowerShell really runs'
   for (const c of ['# git push\ngit status', '<# git push #> git status', "@'\ngit push\n'@ | Out-Null; git status"]) { assert.doesNotMatch(ran(c), /push/, `PowerShell does not run it: ${c}`); assert(!publishes(c, 'PowerShell'), `let through: ${c}`); }
 });
 
+part('bash', 'without Git Bash the hooks of a run cannot start, and the run says so instead of starting; with it they run and hand the values over', () => {
+  const { gitBash } = require(`${APP}/src/winbin.js`); const S = require(`${APP}/src/product/sessions.js`); const bash = gitBash(); assert(bash, 'this computer has Git for Windows'); console.log(`     Git Bash: ${bash}`);
+  const data = path.join(T, 'data dir'); const repo = path.join(T, 'repo'); fs.mkdirSync(repo, { recursive: true }); const D = S.createSessionDriver({ bin: () => 'claude', dataDir: data, home: () => T, node: () => process.execPath }); const dir = path.join(data, 's 1');
+  const prep = D.prepare({ dir, cwd: repo, roots: [repo], autonomy: 'auto' }); assert(prep.ok, prep.error); const s = JSON.parse(fs.readFileSync(prep.settingsFile, 'utf8')); assert.deepEqual(s.env, { CLAUDE_CODE_GIT_BASH_PATH: bash, CLAUDE_CODE_USE_POWERSHELL_TOOL: '0' });
+  D.setTeam({ dir, autonomy: 'auto' }); assert.deepEqual(JSON.parse(fs.readFileSync(prep.settingsFile, 'utf8')).env, s.env, 'kept when the settings are written anew');
+  const pre = s.hooks.PreToolUse[0].hooks[0].command; const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'gh pr create' } });
+  // as it was: Claude Code without Git Bash runs this line in PowerShell
+  const old = ps(pre, { input }); assert(old.status !== 0 || !/deny/.test(old.stdout), 'PowerShell runs the hook line after all'); console.log(`     in PowerShell: ${String(old.stderr || old.stdout).trim().split('\n')[0].slice(0, 160)}`);
+  const run = (line, more = {}) => spawnSync(bash, ['-c', line], { encoding: 'utf8', timeout: 60000, ...more }); assert.match(run(pre, { input }).stdout, /"deny"/, 'Git Bash runs it');
+  // the values, through the real start hook and back out of Bash; a program started from there has them too, PowerShell included
+  const values = { SHOPPER_PASSWORD: "it's-101", APP_URL: 'https://shop.example.test/a?b=1&c=2', ODD: 'p\'a$s`w\\o"rd %PATH% !', SHARE: 'C:\\work\\x' }; fs.writeFileSync(path.join(dir, 'secrets.json'), JSON.stringify(values)); const file = path.join(T, 'env.sh');
+  const env = run(s.hooks.SessionStart[0].hooks[0].command, { env: { ...process.env, CLAUDE_ENV_FILE: file } }); assert.equal(env.status, 0, env.stderr); assert.match(env.stdout, /Bash tool only, .*APP_URL, ODD, SHARE\./);
+  const lines = fs.readFileSync(file, 'utf8'); const js = path.join(T, 'show.js'); fs.writeFileSync(js, `const o = {}; for (const k of ${JSON.stringify(Object.keys(values))}) o[k] = process.env[k]; process.stdout.write(JSON.stringify(o));`); const slash = (p) => p.replace(/\\/g, '/');
+  assert.deepEqual(JSON.parse(run(`${lines}\n"${slash(process.execPath)}" "${slash(js)}"`).stdout), values); assert.equal(run(`${lines}\n"${slash(PS)}" -NoProfile -Command 'Write-Output $env:APP_URL'`).stdout.trim(), values.APP_URL);
+  // none on this computer: it does not start, with the reason
+  const keep = { ...process.env }; try { for (const k of Object.keys(process.env)) if (/^(path|programfiles.*|programw6432|localappdata|claude_code_git_bash_path)$/i.test(k)) delete process.env[k]; const no = D.prepare({ dir: path.join(data, 's 2'), cwd: repo, roots: [repo], autonomy: 'auto' }); assert.equal(no.ok, false); assert.match(no.error, /Git for Windows was not found.*Install Git for Windows/); } finally { Object.assign(process.env, keep); }
+});
+
 (async () => {
   let failed = 0;
   for (const { id, name, fn } of parts) { try { await fn(); console.log(`ok   ${id}: ${name}`); } catch (err) { failed += 1; console.log(`FAIL ${id}: ${name}\n${err.stack}`); } }
