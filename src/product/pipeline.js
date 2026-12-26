@@ -1207,7 +1207,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         const t = load(pid).tickets[key]; if (t?.state !== 'awaiting-approval' || !t.draft) return null;
         update(pid, (st) => { const d = st.tickets[key].draft; d.gate = { ...d.gate, checking: true }; delete d.gate.stale; });
         const r = await askGate(project, t, t.draft, {}); let took = false; if (closed) throw new Error(CLOSING); // stopped with Test Lab: no answer, not a no
-        update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft?.sha === t.draft.sha) { takeGate(project, x, r); took = true; if (r.ok && !holdsOf(x.draft.gate).length && x.error && x.error === x.checkSaid) { x.error = null; delete x.checkSaid; } } else if (x?.draft?.gate) { delete x.draft.gate.checking; x.draft.gate.stale = true; } });
+        update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft?.sha === t.draft.sha) { takeGate(project, x, r); took = true; if (x.error && x.error === x.checkSaid && !(holdsOf(x.draft.gate).length && /^Not posted yet: /.test(x.error))) { x.error = null; delete x.checkSaid; } /* (its new answer is on the draft: the old one is over, whatever the new one is) */ } else if (x?.draft?.gate) { delete x.draft.gate.checking; x.draft.gate.stale = true; } });
         if (took) { if (!r.ok) notify({ kind: 'gate-blocked', id: `${id}:gate:${Date.now()}`, target: { screen: 'ticket', pid, key }, title: `${key}: the team's check stopped the draft`, body: r.error }); return r; }
       }
       return null;

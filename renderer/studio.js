@@ -1291,7 +1291,7 @@ window.addEventListener('pagehide', () => { for (const t of studio.status?.ticke
 // before a click acts on anything: what was typed and not saved yet goes into its draft first. Answers what was refused.
 async function flushTyped() {
   const t = ticket(); if (!t) return null; noTimer(studio.pid, t.key); if (!typedIn(t)) return null;
-  const pid = studio.pid; const r = await saveTyped(t); await loadStatus(); if (!r.ok && t.draft.gate?.checking) typedSoon(pid, t.key); /* (refused only while the check reads it) */ return r.ok ? null : r;
+  const pid = studio.pid; const r = await saveTyped(t); await loadStatus(); if (!r.ok && (t.draft.gate?.checking || (studio.pid === pid && studio.status?.tickets.find((x) => x.key === t.key)?.draft?.gate?.checking))) typedSoon(pid, t.key); /* (refused only while the check reads it) */ return r.ok ? null : r;
 }
 const SETS_ASIDE = ['again', 'run', 'restore-draft']; // the draft that waits gives way: not while something typed into it cannot be saved
 document.addEventListener('input', (e) => {
