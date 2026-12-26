@@ -8,7 +8,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path'); const os = require('node:os');
 const { rules: phoneRules } = require('./coordination-files');
-const { called } = require('./loop');
+const { called } = require('./loop'); const { patient } = require('./product/safe-file');
 
 const READY = 'ready';
 const WATCHING = 'watching';
@@ -450,7 +450,7 @@ const read = () => { let names = []; try { names = fs.readdirSync(dir); } catch 
   setTimeout(look, 2000);
 })();
 `;
-const writeIfChanged = (file, text) => { try { if (fs.readFileSync(file, 'utf8') === text) return false; } catch { /* not there */ } fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.tmp`; fs.writeFileSync(tmp, text); fs.renameSync(tmp, file); return true; };
+const writeIfChanged = (file, text) => { try { if (fs.readFileSync(file, 'utf8') === text) return false; } catch { /* not there */ } fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.tmp`; fs.writeFileSync(tmp, text); patient(() => fs.renameSync(tmp, file)); return true; };
 // projects: [{ name, permissions (in words), status (pipeline.status), sessions (pipeline.sessions) }]. No secrets, no session ids:
 // the coordinator reads states, it does not reach into a session. writtenAt: written anew at every look (20 s), changed or
 // not, so an old time says that Test Lab is closed. needsOwner: the ticket does not start by itself, the owner decides. waitsBecause: why a draft is not sent by itself. jiraError: the last
@@ -490,7 +490,7 @@ function addEvent(dir, { kind, ticket = null, project = null, title = '', text =
   const n = (had.at(-1)?.[0] ?? 0) + 1;
   const safe = (v) => String(v ?? '').replace(/[^A-Za-z0-9-]/g, '').slice(0, 40) || 'x';
   const file = path.join(ev, `${String(n).padStart(6, '0')}-${safe(kind)}-${safe(ticket ?? 'testlab')}.json`);
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify({ n, at: new Date().toISOString(), kind, ticket, project, title: String(title).slice(0, 300), text: String(text).slice(0, 1000), ...(udid ? { udid } : {}) }, null, 1)); fs.renameSync(`${file}.tmp`, file);
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify({ n, at: new Date().toISOString(), kind, ticket, project, title: String(title).slice(0, 300), text: String(text).slice(0, 1000), ...(udid ? { udid } : {}) }, null, 1)); patient(() => fs.renameSync(`${file}.tmp`, file));
   for (const [, old] of had.slice(0, Math.max(0, had.length - 199))) { try { fs.rmSync(path.join(ev, old)); } catch { /* gone */ } }
   return n;
 }
@@ -543,7 +543,7 @@ function allowTrust({ configFile, folder, backupDir, now = new Date(), beforeWri
     const tmp = `${configFile}.testlab-${process.pid}-${Date.now()}.tmp`;
     let mode = 0o600; try { mode = fs.statSync(configFile).mode & 0o777; } catch { /* new file */ }
     fs.writeFileSync(tmp, JSON.stringify(j, null, 2), { mode });
-    fs.renameSync(tmp, configFile);
+    patient(() => fs.renameSync(tmp, configFile));
     if (!trusted(configFile, real)) return { ok: false, backup, error: `Claude Code's settings did not keep the answer for ${real}.` };
     return { ok: true, backup, folder: real };
   }

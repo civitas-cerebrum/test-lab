@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { launcher, onPath } = require('../winbin');
-const { NEVER } = require('./run-hook');
+const { NEVER } = require('./run-hook'); const { patient } = require('./safe-file');
 
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
 
@@ -292,14 +292,14 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
   const heldOf = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'hook.json'), 'utf8')) ?? {}; } catch { return {}; } };
   const setRoots = (dir, roots, protect = [], made = heldOf(dir).made) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'hook.json'), JSON.stringify({ roots: [...new Set(roots.filter(Boolean))], protect: [...protect, { tree: path.join(dataDir, 'guard') }], ...(made ? { made } : {}) }, null, 1)); };
   // what no run touches (run-hook.js, touches) can change while it goes on: the coordinator may be started anew
-  const setShut = (dir, list) => { const file = path.join(dir, 'hook.json'); const h = heldOf(dir); if (!h.roots) return false; fs.writeFileSync(`${file}.tmp`, JSON.stringify({ ...h, protect: [...(h.protect ?? []).filter((x) => !x?.shut), ...list] }, null, 1)); fs.renameSync(`${file}.tmp`, file); return true; };
+  const setShut = (dir, list) => { const file = path.join(dir, 'hook.json'); const h = heldOf(dir); if (!h.roots) return false; fs.writeFileSync(`${file}.tmp`, JSON.stringify({ ...h, protect: [...(h.protect ?? []).filter((x) => !x?.shut), ...list] }, null, 1)); patient(() => fs.renameSync(`${file}.tmp`, file)); return true; };
   // where Claude Code keeps a session's own files (large tool results it spills to disk and reads back)
   const ownFiles = ({ cwd, sessionId }) => path.join(projectDir(cwd, home()), sessionId);
   // Written once per session and kept at the same path: a continued session reads the path it was started with.
   // team: what the second guard goes by (never-use, budgets, allow rules), or null
   function setTeam({ dir, autonomy, team = null }) {
     const n = node(); const script = putGuard();
-    if (team) { const f = path.join(dir, 'team.json'); fs.writeFileSync(`${f}.tmp`, JSON.stringify(team, null, 1)); fs.renameSync(`${f}.tmp`, f); }
+    if (team) { const f = path.join(dir, 'team.json'); fs.writeFileSync(`${f}.tmp`, JSON.stringify(team, null, 1)); patient(() => fs.renameSync(`${f}.tmp`, f)); }
     const settingsFile = path.join(dir, 'settings.json');
     fs.writeFileSync(settingsFile, JSON.stringify(settingsFor({ node: n, script, dir, autonomy, team: team ? { script: putTeamGuard(), allow: (team.allow ?? []).map((r) => r.rule) } : null, phone: fs.existsSync(path.join(dir, 'phones.json')) ? putPhoneGuard() : null, routine: heldRoutine(dir) ? putRoutine() : null }), null, 1));
     return settingsFile;
