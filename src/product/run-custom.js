@@ -28,11 +28,11 @@ function neverUsed(text, never = {}) {
 // changes. Answers the command without that text, so the name is still found anywhere else, as in \\\\host\\share; null: not such
 // a search. No option that names a file or starts a program (grep -f, rg --pre), no redirect (/dev/tcp/host), no second command.
 const TEXT = String.raw`('[\x20-\x26\x28-\x7e]+'|"[\x20\x23\x25-\x5b\x5d-\x5f\x61-\x7e]+"|\w[\w.@-]*)`; const FILES = String.raw`(?:\s+[\w.*/~][\w.*/~-]*)`; const PS_FILES = String.raw`(?:\s+(?:-[a-z]+\s+)?[\w.*\\/~][\w.*\\/~:,-]*)`;
-const GREP = new RegExp(String.raw`^\s*(?:cat${FILES}+\s*\|\s*)?[ef]?grep(?:\s+-[rRnNiIlLcowhHsEFPvxq]+)*(?:\s+-e)?\s+${TEXT}(?:${FILES}|\s+-[rRnNiIlLcowhHsEFPvxq]+)*\s*$`);
-const SELECT = new RegExp(String.raw`^\s*(?:(?:get-content|gc|get-childitem|gci)(?:${PS_FILES}|\s+-(?:recurse|file|raw))*\s*\|\s*)?(?:select-string|sls)(?:\s+-path\s+[\w.*\\/~][\w.*\\/~:,-]*|\s+-(?:simplematch|casesensitive|list|quiet|allmatches|notmatch))*(?:\s+-pattern)?\s+${TEXT}(?:\s+-path(?=\s+[^-])|\s+-(?:simplematch|casesensitive|list|quiet|allmatches|notmatch)|\s+[\w.*\\/~][\w.*\\/~:,-]*)*\s*$`, 'i');
+const GREP = new RegExp(String.raw`^\s*(?:cat${FILES}+\s*\|\s*)?(?:[ef]?grep|rg)(?:\s+-[rRnNiIlLcowhHsEFPvxq]+)*(?:\s+-e)?\s+${TEXT}(?:${FILES}|\s+-[rRnNiIlLcowhHsEFPvxq]+)*\s*$`, 'd');
+const SELECT = new RegExp(String.raw`^\s*(?:(?:get-content|gc|get-childitem|gci)(?:${PS_FILES}|\s+-(?:recurse|file|raw))*\s*\|\s*)?(?:select-string|sls)(?:\s+-path\s+[\w.*\\/~][\w.*\\/~:,-]*|\s+-(?:simplematch|casesensitive|list|quiet|allmatches|notmatch))*(?:\s+-pattern)?\s+${TEXT}(?:\s+-path(?=\s+[^-])|\s+-(?:simplematch|casesensitive|list|quiet|allmatches|notmatch)|\s+[\w.*\\/~][\w.*\\/~:,-]*)*\s*$`, 'di');
 function besideSearch(command, tool) {
-  const m = (tool === 'PowerShell' ? SELECT : GREP).exec(command); if (!m || /[\r\n]/.test(command.trim()) || /^['"]?-/.test(m[1])) return null; // (a text that begins with - is an option)
-  const at = command.indexOf(m[1], command.search(tool === 'PowerShell' ? /\b(select-string|sls)\b/i : /grep\b/)); return command.slice(0, at) + command.slice(at + m[1].length);
+  const m = (tool === 'PowerShell' ? SELECT.exec(command) : null) ?? GREP.exec(command); if (!m || /[\r\n]/.test(command.trim()) || /^['"]?-/.test(m[1])) return null; // (a text that begins with - is an option)
+  const [from, to] = m.indices[1]; return command.slice(0, from) + command.slice(to);
 }
 
 // How many calls a command makes to a host: the simple commands in it that start curl or one like it and name the host,

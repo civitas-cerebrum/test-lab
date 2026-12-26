@@ -25,6 +25,7 @@ const commandOf = (input) => (SHELL_TOOLS.includes(input?.tool_name) ? String(in
 // run. Where it is on all the same, `publishes` is what stops it.
 const NEVER = ['Bash(git push *)', 'Bash(gh pr create *)', 'Bash(gh pr comment *)', 'Bash(gh pr merge *)', 'Bash(gh pr review *)', 'Bash(gh pr edit *)', 'Bash(gh pr close *)', 'Bash(gh pr reopen *)', 'Bash(gh pr ready *)', 'Bash(gh issue *)', 'Bash(gh release *)', 'Bash(gh api *)', 'Bash(npm publish *)'];
 const PUBLISH_REFUSED = 'Publishing (push, pull requests, issues, releases, packages) is not available to a run. Test Lab posts results itself, as the person approved or allowed.';
+const HIDDEN_REFUSED = `${PUBLISH_REFUSED} This command names its program in a way that cannot be read, and what follows are the words of one that publishes. If it does something else, write it plainly, with the program by its own name.`;
 
 // A command line taken apart the way a shell does it: one list of words for each simple command, quotes and escapes
 // resolved, what stands in $( ) or ` ` or in brackets as commands of its own.
@@ -115,40 +116,56 @@ function sends(words) {
 }
 
 // The command with the variables it sets itself to plain texts read as those texts: g=git; $g push · $g = 'git'; & $g push ·
-// $p = @{ Method = 'Post' }; irm @p. What comes from elsewhere (the environment, a file, a program) stays as it is written.
-function filled(command, tool) {
+// g=gi; g+=t · $p = @{ Method = 'Post' }; irm @p. What comes from elsewhere (the environment, a file, a program) stays as it
+// is written; with `sure`, so does a variable that is also set to something that cannot be read.
+function filled(command, tool, sure = false) {
   let c = command.replace(/\$\{(\w+)\}/g, (_m, n) => `$${n}`); const ps = tool === 'PowerShell'; const has = new Map(); const splat = new Map(); if (!/[$@]\w/.test(c)) return c;
   const text = String.raw`'[^'\n]*'|"[^"$\x60\n]*"`; const bare = (v) => v.replace(/^['"]|['"]$/g, '');
-  if (!ps) for (const m of c.matchAll(new RegExp(String.raw`(?:^|[\s;&|(])(\w+)=(${text}|[\w./:@-]+)(?=[\s;&|)]|$)`, 'g'))) has.set(m[1], bare(m[2]));
+  const read = new Map(); const set = (n, plus, v) => { has.set(n, plus ? `${has.get(n) ?? ''}${v}` : v); read.set(n, (read.get(n) ?? 0) + 1); };
+  if (!ps) for (const m of c.matchAll(new RegExp(String.raw`(?:^|[\s;&|(])(\w+)(\+?)=(${text}|[\w./:@-]+)(?=[\s;&|)]|$)`, 'g'))) set(m[1], m[2], bare(m[3]));
   else {
-    for (const m of c.matchAll(new RegExp(String.raw`\$(?:\w+:)?(\w+)\s*=\s*(@?\(?\s*(?:${text})(?:\s*,\s*(?:${text}))*\s*\)?)`, 'g'))) { const all = m[2].match(new RegExp(text, 'g')); splat.set(m[1].toLowerCase(), all.join(' ')); if (all.length === 1) has.set(m[1].toLowerCase(), bare(all[0])); }
+    for (const m of c.matchAll(new RegExp(String.raw`\$(?:\w+:)?(\w+)\s*(\+?)=\s*(@?\(?\s*(?:${text})(?:\s*,\s*(?:${text}))*\s*\)?)(\s*(?:[;\n)}|&#]|$))?`, 'g'))) { const all = m[3].match(new RegExp(text, 'g')); splat.set(m[1].toLowerCase(), all.join(' ')); if (all.length === 1) { set(m[1].toLowerCase(), m[2], bare(all[0])); if (m[4] == null) read.set(m[1].toLowerCase(), -1e9); } } // ('gi' + 't': only its first part was read)
     for (const m of c.matchAll(/\$(\w+)\s*=\s*(?:\[\w+\]\s*)?@\{([^{}]*)\}/g)) splat.set(m[1].toLowerCase(), m[2].split(/[;\n]/).map((x) => /^\s*["']?(\w+)["']?\s*=\s*(\S.*?)\s*$/.exec(x)).filter(Boolean).map((x) => `-${x[1]} ${x[2]}`).join(' '));
     c = c.replace(/(^|[\s;(])@(\w+)/g, (all, before, n) => (splat.has(n.toLowerCase()) ? `${before}${splat.get(n.toLowerCase())}` : all));
   }
-  return c.replace(/\$(?:(?:env|script|global|local):)?(\w+)(?!\w|\s*=)/gi, (all, n, at) => {
+  if (sure) for (const n of has.keys()) if ([...c.matchAll(new RegExp(ps ? String.raw`\$(?:\w+:)?${n}\s*[-+*/]?=(?!=)` : String.raw`(?:^|[\s;&|(])${n}\+?=`, ps ? 'gi' : 'g'))].length > read.get(n)) has.delete(n);
+  return c.replace(/\$(?:(?:env|script|global|local):)?(\w+)(?!\w|\s*\+?=)/gi, (all, n, at) => {
     const v = has.get(ps ? n.toLowerCase() : n); if (v == null) return all; if (!/\s/.test(v)) return v;
     const before = c.slice(0, at); const part = before.split(/[;&|\n(]/).at(-1); const inText = (before.split('"').length - 1) % 2 === 1;
     return inText || !(ps || /^\s*(echo|printf)\b/.test(part)) ? v : `"${v}"`; // (sh parts it into words; PowerShell does not, and what is only printed is no command)
   });
 }
-// A program nobody can read here ($X push, & $x pr create), and words after it that publish with git, gh or npm
+// What stands for a program and only the shell can work out, each as one unreadable word: $(which git), `which git`, ${X#a} ·
+// & (Get-Command git), & ('gi' + 't')
+function veiled(command, tool) {
+  let c = command.replace(/\$\{[^{}]*\}/g, '$_x'); const ps = tool === 'PowerShell'; if (!ps) c = c.replace(/`[^`]*`/g, '$_x');
+  for (const open of ps ? [/\$\(/, /(?:^|[\s;{(|&])[&.]\s*\(/] : [/\$\(/]) for (let m; (m = open.exec(c));) {
+    const from = m.index + m[0].length; let n = 1; let i = from; for (; i < c.length && n; i += 1) { if (c[i] === '(') n += 1; else if (c[i] === ')') n -= 1; }
+    c = `${c.slice(0, from - (m[0].endsWith('$(') ? 2 : 1))}$_x${c.slice(i)}`;
+  }
+  return c;
+}
+// A program nobody can read here ($X push, $(which git) push, & $x pr create), and words after it that publish with git, gh or npm
 const BEFORE = /^(sudo|env|command|time|nohup|exec|then|do|else|if|while|until|!|\.|\{|\w+=.*)$/;
 function hidden(words) {
-  let i = 0; while (i < words.length - 1 && BEFORE.test(words[i])) i += 1; if (!/^\$[\w{]/.test(words[i] ?? '')) return false;
+  let i = 0; while (i < words.length - 1 && BEFORE.test(words[i])) i += 1; if (!/\$[\w{]/.test(programOf(words[i] ?? ''))) return false;
   const k = past(words, i + 1, /^(-C|-c|--git-dir|--work-tree|-R|--repo|--prefix)$/); const [sub, act] = [words[k] ?? '', words[k + 1] ?? ''];
   return GIT_SENDS.test(sub) || PACKAGE_SENDS.test(sub) || (sub === 'pr' && /^(create|comment|merge|review|edit|close|reopen|ready)$/.test(act)) || (sub === 'issue' && /^(create|comment|edit|close|reopen|delete|transfer)$/.test(act)) || (sub === 'release' && /^(create|edit|upload|delete)$/.test(act));
 }
 
 // The patterns in NEVER miss `git -C dir push`, `/usr/bin/git push`, `cd x && git push`, an alias in a subshell and the
 // like. Anything that looks like publishing is refused here as well, on every call that runs a command, whoever approved it.
-function publishes(command, tool = 'Bash') {
+const publishes = (command, tool = 'Bash') => !!publishing(command, tool);
+// null, 'sends', or 'hidden': its program cannot be read, and the words after it are those of one that publishes
+function publishing(command, tool) {
   const c = String(command ?? ''); const all = tool === 'PowerShell' ? commandsInPs(c) : commandsIn(c);
-  if (all.some((words) => sends(words))) return true;
-  const f = filled(c, tool); const read = f === c ? all : tool === 'PowerShell' ? commandsInPs(f) : commandsIn(f);
-  if (f !== c && read.some((words) => sends(words))) return true;
-  if ((tool !== 'PowerShell' || /(^|[\s;{(|&])[&.]\s*["']?\$\w/.test(f)) && read.some(hidden)) return true; // (in PowerShell only & and . start what a variable names)
+  const parts = tool === 'PowerShell' ? commandsInPs : commandsIn;
+  if (all.some((words) => sends(words))) return 'sends';
+  const f = filled(c, tool); if (f !== c && parts(f).some((words) => sends(words))) return 'sends';
+  const sure = filled(c, tool, true); const v = veiled(sure, tool);
+  for (const x of new Set([sure, v])) if ((tool !== 'PowerShell' || /(^|[\s;{(|&])[&.]\s*["']?\$\w/.test(x)) && parts(x).some(hidden)) return 'hidden'; // (in PowerShell only & and . start what a variable names)
   // (only read in PowerShell's own way: the rougher look below would take its here-strings and comments for commands)
-  if (tool === 'PowerShell') return all.some((words) => words.length === 1 && /^(iex|invoke-expression)$/i.test(words[0])) && all.flat().some((w) => /\s/.test(w) && w !== c && publishes(w, tool)); // 'git …' | iex
+  if (tool === 'PowerShell') return all.some((words) => words.length === 1 && /^(iex|invoke-expression)$/i.test(words[0])) && all.flat().some((w) => /\s/.test(w) && w !== c && publishes(w, tool)) ? 'sends' : null; // 'git …' | iex
   // each simple command on its own: split on ; && || | newlines and command substitutions
   for (const seg of c.split(/;|&&|\|\||\||\n|\$\(|\)|`/)) {
     const words = seg.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
@@ -156,12 +173,12 @@ function publishes(command, tool = 'Bash') {
       if (!/(^|[\\/])git(\.exe)?$/i.test(words[i])) continue;
       let k = i + 1; // skip git's own options to reach the subcommand
       while (k < words.length && words[k].startsWith('-')) k += /^(-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env)$/.test(words[k]) ? 2 : 1;
-      if (/^(push|send-email|request-pull)$/.test(words[k] ?? '')) return true;
+      if (/^(push|send-email|request-pull)$/.test(words[k] ?? '')) return 'sends';
     }
   }
   // gh: reading a pull request (view, diff, checks, list, status, checkout) is how a pre-merge stage finds the change
   return /\bgh\s+pr\s+(?!(view|diff|checks|list|status|checkout)\b)\S/.test(c) || /\bgh\s+pr\s*$/.test(c) || /\bgh\s+(issue|release|api|repo|gist|secret|workflow)\b/.test(c) || /\b(npm|pnpm|yarn)\s+publish\b/.test(c)
-    || /\bcurl\b[^|;&]*-X\s*(POST|PUT|PATCH|DELETE)\b[^|;&]*atlassian\.net/i.test(c);
+    || /\bcurl\b[^|;&]*-X\s*(POST|PUT|PATCH|DELETE)\b[^|;&]*atlassian\.net/i.test(c) ? 'sends' : null;
 }
 
 // A path's real form when only part of it exists (its nearest existing folder, real, and the rest as written), so a
@@ -356,7 +373,7 @@ function touches(command, protect, cwd, { roots = null, since = 0 } = {}, depth 
 function decide(input, { roots = null, protect = null, made = null } = {}) {
   const tool = input?.tool_name; const t = input?.tool_input ?? {};
   const say = (permissionDecision, permissionDecisionReason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
-  const command = commandOf(input); if (command != null && publishes(command, tool)) return say('deny', PUBLISH_REFUSED);
+  const command = commandOf(input); const sent = command == null ? null : publishing(command, tool); if (sent) return say('deny', sent === 'hidden' ? HIDDEN_REFUSED : PUBLISH_REFUSED);
   if (shutOf(protect).length) {
     const cwd = native(input?.cwd) || process.cwd();
     if (command != null) { const x = touches(command, protect, cwd, { roots, since: made?.since ?? 0 }); if (x) return say('deny', SHUT[x]); }
