@@ -175,6 +175,7 @@ function remember(c, { owned = false } = {}) {
   // (found while its start was still returning)
   if (!memoryFile || !c?.job || (remembered === c.job && !(owned && !ownedJob(c.job)))) return;
   remembered = c.job;
+  try { fs.readFileSync(memoryFile); } catch (err) { if (err.code !== 'ENOENT') return; } // (there, and not readable now: not written over)
   try { fs.writeFileSync(memoryFile, JSON.stringify({ ...(json(memoryFile) ?? {}), job: c.job, name: c.name ?? null, owned: !!owned, at: new Date().toISOString() })); } catch { /* next time */ }
 }
 

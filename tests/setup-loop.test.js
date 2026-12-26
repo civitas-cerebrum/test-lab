@@ -92,3 +92,41 @@ const ok = (what) => console.log('ok  ', what);
     ok('the other files Test Lab reads are checked for their form too');
   } finally { if (own === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = own; fs.rmSync(root, { recursive: true, force: true }); }
 }
+// ---- the files of an attached loop: only the changed line is written, and nothing over a file that could not be read ----
+{
+  const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path'); const settings = require('../src/settings.js'); const legacy = require('../src/legacy.js');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tl-loop-files-')));
+  try {
+    const qa = path.join(root, 'env'); const token = path.join(root, 'my-token'); const env = { [legacy.envKey('ENV')]: qa }; const save = (values) => settings.save({ values, env });
+    const text = `# the loop on this computer\nexport ROLE_OF_IT=tester\n\nJIRA_EMAIL=old@example.test\nJIRA_API_TOKEN_FILE=${token}\nOTHER_SECRET='keep-me'\n`; const NEW = { 'qa:JIRA_EMAIL': 'new@example.test' };
+    const unread = () => settings.describe({ env }).groups.find((g) => g.id === 'atlassian').unreadable;
+    fs.writeFileSync(qa, text); fs.writeFileSync(token, 'old-token\n'); save(NEW); assert.equal(fs.readFileSync(qa, 'utf8'), text.replace('old@', 'new@'), 'one line changed'); assert.equal(unread() ?? null, null);
+    // there, but not readable: refused with the reason, for a token too (the file says where it goes), and as it was afterwards
+    fs.writeFileSync(qa, text); const undo = require('./unreadable.js')(qa);
+    try { for (const v of [NEW, { 'qa:JIRA_API_TOKEN': 'new-token' }, { ...NEW, 'qa:JIRA_API_TOKEN': 'new-token' }]) assert.throws(() => save(v), /could not be read \(E\w+\), so nothing was saved/); assert(unread(), 'Settings says so'); } finally { undo(); }
+    assert.equal(fs.readFileSync(qa, 'utf8'), text); assert.equal(fs.readFileSync(token, 'utf8'), 'old-token\n'); assert.deepEqual(fs.readdirSync(root).sort(), ['env', 'my-token'], 'nothing written beside them');
+    // a text this would not write back as it was
+    for (const raw of [Buffer.from(`\ufeff${text}`, 'utf16le'), Buffer.concat([Buffer.from('# caf'), Buffer.from([0xe9, 10]), Buffer.from(text)])]) { fs.writeFileSync(qa, raw); assert.throws(() => save(NEW), /not written as UTF-8/); assert(fs.readFileSync(qa).equals(raw)); }
+    fs.rmSync(qa); if (process.platform !== 'win32') { fs.symlinkSync(path.join(root, 'away', 'env'), qa); assert.throws(() => save(NEW), /link to a file that is not there/); assert(fs.lstatSync(qa).isSymbolicLink()); fs.unlinkSync(qa); }
+    save(NEW); assert.equal(fs.readFileSync(qa, 'utf8').trim(), 'JIRA_EMAIL=new@example.test', 'no file yet: one is made');
+    ok('a loop file that cannot be read is never written over');
+    // the same for Test Lab's own small files: a choice made while the file cannot be read costs none of the others
+    const f = path.join(root, 'choices.json'); const real = fs.readFileSync; const held = (fn) => { fs.readFileSync = (x, ...a) => { if (x === f) throw Object.assign(new Error('held'), { code: 'EBUSY' }); return real(x, ...a); }; try { return fn(); } finally { fs.readFileSync = real; } };
+    const was = JSON.stringify({ kinds: { approval: false }, stoppedByUser: true, keepRunning: false, more: 1 }); fs.writeFileSync(f, was);
+    const n = require('../src/notify.js').createNotifier({ Notification: null, file: f }); assert.match(held(() => n.setKind('update', false)).error, /nothing was saved/); assert.equal(real(f, 'utf8'), was);
+    const c = require('../src/coordinator.js').createPrefs(f); assert.equal(c.read().stoppedByUser, true); held(() => { assert.equal(c.read().stoppedByUser, true, 'stopped by the person stays so'); c.set({ asked: 1 }); }); assert.equal(real(f, 'utf8'), was); assert.equal(n.setKind('update', false).ok, true);
+    ok('the choices in a file that cannot be read now are not lost');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
+// ---- a run's words are read in the app's own process: a long piece without a space must not stop it ----
+{
+  const { textDoubt, contradicts } = require('../src/product/doubts.js'); const file = require.resolve('../src/product/doubts.js'); const { spawnSync } = require('node:child_process');
+  const code = `const { contradicts, saysOtherwise, textDoubt, bugDoubts } = require(${JSON.stringify(file)}); const { shownText } = require(${JSON.stringify(require.resolve('../renderer/jira-text.js'))});
+    const doubt = bugDoubts({ repo: '/nowhere', key: 'SHOP-1', run: null });
+    for (const x of ['iVBORw0KGgo', 'abc_', 'a.', '/x+', '.', '-', ' ', '\\n', 'steps ', 'no a a bugs ', '_', '*']) { const t = 'Works. ' + x.repeat(Math.ceil(300000 / x.length)); for (const v of ['pass', 'fail']) { contradicts(t, v, { raw: true }); saysOtherwise(t.slice(0, 30000), v); } textDoubt(t.slice(0, 30000), [], []); doubt({ id: 'D1', title: 'x', body: t.slice(0, 30000) }); shownText(t.slice(0, 30000)); } console.log('read');`;
+  const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', timeout: 25000 }); assert.equal(r.stdout.trim(), 'read', `the texts were not read within 25 seconds ${r.stderr.slice(0, 500)}`);
+  // it finds what it found before
+  assert.match(textDoubt('see .a.png, x/b.log and (c@2x.jpg) or d.pngx, e.tar.zip.', [{ name: 'B.log' }], []), /attached: a\.png, c@2x\.jpg, e\.tar\.zip$/); assert.equal(contradicts('Works. See out/failed-login.png, "error.log" and (x|failed.txt).', 'pass'), null, 'a file\'s name is no statement'); assert.deepEqual(contradicts('Works. The total failed.', 'pass'), { says: 'The total failed.' });
+  const long = `Works. ${'All fine here. '.repeat(3000)}`; assert.match(contradicts(long, 'pass').silent, /too long to be looked through/); assert.match(contradicts(`The total failed. ${long}`, 'pass').says, /failed/); assert.equal(contradicts(`${long.slice(0, 30000)}…`, 'pass'), null, 'a comment cut to its length is read whole');
+  ok('a long text without spaces is read in no time, and one that is too long waits');
+}

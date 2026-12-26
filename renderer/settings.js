@@ -104,6 +104,7 @@ function groupHtml(g, { withAsk = false } = {}) {
     <h3>${esc(g.title)}</h3>
     <p class="dim">${esc(g.intro)}</p>
     ${withAsk && g.ask ? `<div class="ask"><b>Where to get this.</b> ${esc(g.ask)}${g.link ? ` <a data-ext="${esc(g.link)}">open the page ↗</a>` : ''}</div>` : ''}
+    ${g.unreadable ? `<p data-unreadable>This file is there but cannot be read (${esc(g.unreadable)}), so what it holds is not shown and nothing can be saved in it: ${esc(g.file)}</p>` : ''}
     ${g.fields.map(fieldHtml).join('')}
     ${jira ? `<div class="frow2"><button class="btn" data-sheet="test-jira">test sign-in</button>${t ? `<span class="${t.ok ? 'g pass' : 'g fail'}" style="width:auto">${t.ok ? `✓ signed in as ${esc(t.name)}` : `✗ ${esc(t.error)}`}</span>` : ''}</div>` : ''}
     <p class="faint saved-in">Saved in ${esc(g.file ?? 'the checkout you choose under “This machine”')}${jira && sheet.data.tokenFile ? `; the token in ${esc(sheet.data.tokenFile)}` : ''}</p>
@@ -269,14 +270,14 @@ function renderSheet() {
   $('#studio').inert = !!(sheet.mode && sheet.data); // what the page covers takes neither Tab nor Enter: a setup left open under it cannot be saved unseen, over what is changed here
   if (!sheet.mode || !sheet.data) { el.hidden = true; el.innerHTML = ''; el.classList.remove('page'); return; }
   el.hidden = false;
-  const keep = $('.s-body', el)?.scrollTop ?? 0;
+  const keep = $('.s-body', el)?.scrollTop ?? 0; const unfolded = !!$('.sgroup-adv', el)?.open; // (it holds the answer to its own save)
   const targetPick = sheet.data.targets.length > 1
     ? `<label class="dim">test accounts and tokens go into <span class="sel"><select data-sheet-target>${sheet.data.targets.map((t) => `<option value="${esc(t)}" ${t === sheet.target ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>${icon('chevron')}</span></label>` : '';
   let head; let body; let foot;
   if (sheet.mode === 'settings') {
     head = '<h2>Settings</h2>';
     body = permissionsHtml() + jiraHtml() + projectHtml() + notificationsHtml() + coordinatorHtml() + appHtml()
-      + (sheet.data.legacy ? `<details class="sgroup-adv"><summary class="dim">advanced: the QA loop workspace's own files</summary>${sheet.data.groups.map((g) => groupHtml(g, { withAsk: true })).join('')}${titlesHtml()}
+      + (sheet.data.legacy ? `<details class="sgroup-adv" ${unfolded ? 'open' : ''}><summary class="dim">advanced: the QA loop workspace's own files</summary>${sheet.data.groups.map((g) => groupHtml(g, { withAsk: true })).join('')}${titlesHtml()}
         <div class="frow2">${targetPick}<span class="grow"></span><span class="note">${esc(sheet.note ?? '')}</span><button class="btn primary" data-sheet="save" ${sheet.busy ? 'disabled' : ''}>save</button></div></details>` : '');
     foot = '';
   } else {

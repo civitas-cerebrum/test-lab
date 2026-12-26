@@ -22,9 +22,12 @@ const DEFAULTS = { keepRunning: true, stoppedByUser: false };
 function createPrefs(file) {
   // (an older build's `watcher` choice no longer exists: it is not read, and a file that still holds it is written
   // again without it, so the file says nothing the app does not do)
+  // One that is there and cannot be read now is not taken for none: the choices stay as last known, and nothing is written over it.
+  let last = {}; const held = () => { try { fs.readFileSync(file); return false; } catch (err) { return err.code !== 'ENOENT'; } };
   const read = () => {
+    if (held()) return { ...DEFAULTS, ...last };
     try {
-      const all = JSON.parse(fs.readFileSync(file, 'utf8')); const { watcher, ...kept } = all;
+      const all = JSON.parse(fs.readFileSync(file, 'utf8')); const { watcher, ...kept } = all; last = kept;
       if ('watcher' in all) { try { fs.writeFileSync(file, JSON.stringify(kept, null, 2)); } catch { /* next time */ } }
       return { ...DEFAULTS, ...kept };
     } catch { return { ...DEFAULTS }; }
@@ -32,7 +35,7 @@ function createPrefs(file) {
   return {
     read,
     set(patch) {
-      const next = { ...read(), ...patch, at: new Date().toISOString() };
+      const next = { ...read(), ...patch, at: new Date().toISOString() }; last = next; if (held()) return next;
       try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(next, null, 2)); } catch { /* next time */ }
       return next;
     },
@@ -541,7 +544,7 @@ function allowTrust({ configFile, folder, backupDir, now = new Date(), beforeWri
     j.projects = j.projects ?? {};
     j.projects[trustKey(real)] = { ...(j.projects[trustKey(real)] ?? {}), hasTrustDialogAccepted: true };
     beforeWrite(attempt);
-    let now2 = null; try { now2 = fs.readFileSync(configFile, 'utf8'); } catch { /* gone */ }
+    let now2 = null; try { now2 = fs.readFileSync(configFile, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') continue; /* there, and not readable now: never written over */ }
     if (now2 !== raw) continue; // changed under it: start again from what is there now
     const tmp = `${configFile}.testlab-${process.pid}-${Date.now()}.tmp`;
     let mode = 0o600; try { mode = fs.statSync(configFile).mode & 0o777; } catch { /* new file */ }
