@@ -3,11 +3,11 @@
 // coordinator reads before it takes a ticket, names the copy here for one that was running before they existed.
 'use strict';
 const fs = require('node:fs'); const path = require('node:path');
-const { installCommand, FILE, COMMAND } = require('./device-leases');
+const { installCommand, FILE, COMMAND } = require('./device-leases'); const { patient } = require('./product/safe-file');
 
 function putNew(file, body) {
   let was = null; try { was = fs.readFileSync(file, 'utf8'); } catch { /* not yet */ } if (was === body) return false;
-  const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, body); fs.renameSync(tmp, file); return true;
+  const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, body); patient(() => fs.renameSync(tmp, file)); return true;
 }
 function rules(dir) {
   const cmd = `node ${path.join(dir, COMMAND)}`;

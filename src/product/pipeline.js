@@ -764,7 +764,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // it. Its turn is over, so it is asked the way a session is continued: stopped, and told once it is no longer listed.
   // whether its hook may answer now: read at every question, so a switch turned off counts at once (written when it changes)
   const lessFile = (sdir) => path.join(sdir, ROUTINE); const lessOf = (sdir) => { try { return JSON.parse(fs.readFileSync(lessFile(sdir), 'utf8')); } catch { return null; } };
-  const putLess = (sdir, x) => { const f = lessFile(sdir); fs.mkdirSync(sdir, { recursive: true }); fs.writeFileSync(`${f}.tmp`, JSON.stringify(x), { mode: 0o600 }); fs.renameSync(`${f}.tmp`, f); };
+  const putLess = (sdir, x) => { const f = lessFile(sdir); fs.mkdirSync(sdir, { recursive: true }); fs.writeFileSync(`${f}.tmp`, JSON.stringify(x), { mode: 0o600 }); patient(() => fs.renameSync(`${f}.tmp`, f)); };
   function setRoutine(slot) { const x = lessOf(slot.sdir); if (!x?.hook) return; const on = autoIsOn(slot.pid) && routineOn(projects.get(slot.pid), now()); if (x.on !== on) try { putLess(slot.sdir, { ...x, on }); } catch { /* the next look */ } }
   const bareBugs = (v) => (Array.isArray(v?.bugs) ? v.bugs : []).filter((b) => b?.title && !defectNo(b.id)).map((b) => `"${clip(b.title, 200)}"`);
   async function askIds(slot, v, bare) {
@@ -1052,7 +1052,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       fs.closeSync(fd); fd = null;
       if (!changed) { if (out != null) { fs.closeSync(out); out = null; fs.rmSync(tmp, { force: true }); } return false; }
       if (out == null) fs.writeFileSync(tmp, pieces.join(''), 'latin1'); else { fs.closeSync(out); out = null; }
-      fs.renameSync(tmp, f); return true;
+      patient(() => fs.renameSync(tmp, f)); return true;
     } catch { try { if (out != null) fs.closeSync(out); fs.rmSync(tmp, { force: true }); } catch { /* nothing to clean */ } return false; } finally { if (fd != null) { try { fs.closeSync(fd); } catch { /* closed */ } } }
   }
   function maskRunFolder(dir, secrets) {

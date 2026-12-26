@@ -15,7 +15,9 @@ const L = (() => { try { return require('./device-leases'); } catch (err) { if (
 const CONF = 'phones.json'; const NOTE = 'phone-wait.json'; const GRACE_MS = 45e3; const GATE_MS = 100e3; // (the hook's own time in the settings file is longer)
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const json = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
-const put = (f, v) => { const tmp = `${f}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(v, null, 1), { mode: 0o600 }); fs.renameSync(tmp, f); };
+// Windows refuses to replace a file while somebody reads it: tried again for a moment (this file runs beside a run too, on its own)
+const settle = (fn) => { for (let i = 0; ; i += 1) { try { return fn(); } catch (err) { if (i >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code)) throw err; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15); } } };
+const put = (f, v) => { const tmp = `${f}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(v, null, 1), { mode: 0o600 }); settle(() => fs.renameSync(tmp, f)); };
 const offText = (udid) => `The phone ${udid} is not connected: adb does not see it as a ready device.`;
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9._:-]*$/;
 // the phones this holder has by the lease file (one whose heartbeat ran out is still its own until somebody takes it)

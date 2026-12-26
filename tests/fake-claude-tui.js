@@ -26,9 +26,10 @@ const forced = process.env.TEST_LAB_COORDINATOR_JOB;
 const jobs = path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', '.claude', 'jobs');
 // (Windows refuses for a moment while the file is being replaced: that is not a session that is gone)
 const read = (id) => { for (let i = 0; ; i += 1) { try { return JSON.parse(fs.readFileSync(path.join(jobs, id, 'state.json'), 'utf8')); } catch (err) { if (i > 40 || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code)) return null; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); } } };
+const replace = (from, to) => { for (let i = 0; ; i += 1) { try { fs.renameSync(from, to); return; } catch (err) { if (i > 40) throw err; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); } } }; // (Windows refuses while someone reads it)
 const write = (id, st) => { fs.mkdirSync(path.join(jobs, id), { recursive: true }); // whole or not at all: the list, asked for by another process just then, would miss a session whose file is half written
   const to = path.join(jobs, id, 'state.json'); const tmp = `${to}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(st));
-  for (let i = 0; ; i += 1) { try { fs.renameSync(tmp, to); return; } catch (err) { if (i > 40) throw err; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); } } }; // (Windows refuses while someone reads it)
+  replace(tmp, to); };
 const all = () => { try { return fs.readdirSync(jobs).map((id) => ({ id, st: read(id) })).filter((x) => x.st); } catch { return []; } };
 // Trust, as Claude Code keeps it: TEST_LAB_CLAUDE_CONFIG stands for ~/.claude.json. A --bg start whose folder or --add-dir
 // folder is not trusted is refused, as Claude Code refuses it; `claude` alone in a folder asks the trust prompt and records
@@ -154,9 +155,9 @@ function advance(id) {
     const cue = path.join(jobs, id, 'cue.json'); const mine = `${cue}.${process.pid}`; try { fs.renameSync(cue, mine); } catch { return st; }
     let list = []; try { list = JSON.parse(fs.readFileSync(mine, 'utf8')); } catch { /* none */ }
     for (const c of list) {
-      if (c.bash) { const ok = bash(st, c.bash); fs.writeFileSync(`${path.join(jobs, id, 'cue.out')}.tmp`, JSON.stringify({ n: c.n, ok, said: ok ? null : lastSaid })); fs.renameSync(`${path.join(jobs, id, 'cue.out')}.tmp`, path.join(jobs, id, 'cue.out')); }
+      if (c.bash) { const ok = bash(st, c.bash); fs.writeFileSync(`${path.join(jobs, id, 'cue.out')}.tmp`, JSON.stringify({ n: c.n, ok, said: ok ? null : lastSaid })); replace(`${path.join(jobs, id, 'cue.out')}.tmp`, path.join(jobs, id, 'cue.out')); }
       if (c.say) say(st, 'assistant', text(c.say), { stop: 'tool_use' });
-      if (c.question) { const answers = question(st, c.question); if (!answers) to('hand', { state: 'blocked', status: 'waiting', waitingFor: 'input needed', needs: `answer: ${c.question.questions?.[0]?.question}` }); fs.writeFileSync(`${path.join(jobs, id, 'cue.out')}.tmp`, JSON.stringify({ n: c.n, ok: !!answers, answers })); fs.renameSync(`${path.join(jobs, id, 'cue.out')}.tmp`, path.join(jobs, id, 'cue.out')); }
+      if (c.question) { const answers = question(st, c.question); if (!answers) to('hand', { state: 'blocked', status: 'waiting', waitingFor: 'input needed', needs: `answer: ${c.question.questions?.[0]?.question}` }); fs.writeFileSync(`${path.join(jobs, id, 'cue.out')}.tmp`, JSON.stringify({ n: c.n, ok: !!answers, answers })); replace(`${path.join(jobs, id, 'cue.out')}.tmp`, path.join(jobs, id, 'cue.out')); }
       if (c.ask) to('hand', { state: 'blocked', status: 'waiting', waitingFor: c.ask, needs: 'answer: Which market?' });
       if (c.work) to('hand', working);
       if (c.end) { say(st, 'assistant', text(c.end), c.fine ? {} : { apiError: true, stop: 'stop_sequence' }); to('hand', { state: 'done', status: 'idle', waitingFor: null, needs: undefined }); }
