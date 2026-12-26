@@ -357,7 +357,7 @@ const jiraRequestText = (dir) => `A Jira comment or status move the owner asks f
 
 // what no run reads, writes in or names: the folder of requests, and the record of the coordinator's session (its start
 // message has the proof), also as Claude Code keeps it for the job
-const privateOf = ({ dir = null, coordinator: c = null, home, projectDir }) => [dir && path.join(dir, 'jira-requests'), ...(c?.sessionId && c.cwd ? ['.jsonl', ''].map((x) => path.join(projectDir(c.cwd, home), `${c.sessionId}${x}`)) : []), c?.job ? jobDir(c.job, home) : null].filter(Boolean).map((tree) => ({ tree, shut: true }));
+const privateOf = ({ dir = null, coordinator: c = null, home, projectDir }) => [...(dir ? [{ tree: path.join(dir, 'jira-requests'), shut: true }] : []), ...[...(c?.sessionId && c.cwd ? ['.jsonl', ''].map((x) => path.join(projectDir(c.cwd, home), `${c.sessionId}${x}`)) : []), ...(c?.job ? [jobDir(c.job, home)] : [])].map((tree) => ({ tree, shut: true, top: claudeDir(home) }))];
 function writePermissions(dir, projects) { // [{ name, projectKey, text, may: { defects, comment, move, pr } }]
   const file = path.join(dir, 'permissions.json');
   const body = JSON.stringify({ note: 'What Test Lab may do in Jira and GitHub without the owner\'s approval, per project, as set by the owner in Settings → Permissions. For information only: Test Lab writes this file and never reads it.', jiraRequests: jiraRequestText(path.join(dir, 'jira-requests')), projects }, null, 2);
