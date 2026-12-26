@@ -29,6 +29,7 @@ function engineDriver(engine) {
   }
   const driver = {
     all,
+    find: async ({ sessionId }) => { const s = all.find((x) => x.listed && x.sid === sessionId); return { job: s?.job ?? null, sessionId: s?.sid ?? null, at: null }; },
     list: async () => all.filter((s) => s.listed).map((s) => ({ id: s.job, sessionId: s.sid, cwd: s.cwd, name: null, state: s.state, status: s.state === 'done' ? 'idle' : 'busy', waitingFor: null })),
     async start({ cwd, args, secrets = {} }) { const s = { job: newJob(), sid: crypto.randomUUID(), cwd, listed: true, lines: [], autonomy: args[args.indexOf('--permission-mode') + 1] === 'acceptEdits' ? 'autonomous' : 'auto' }; all.push(s); begin(s, args.at(-1), secrets); return { ok: true, job: s.job, left: [] }; },
     async resume({ sessionId, prompt, secrets = {} }) {

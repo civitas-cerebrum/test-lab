@@ -313,11 +313,15 @@ function handEnv(dir, envFile) {
   return { ok: true, count: lines.length };
 }
 
+// Which session this is, for Test Lab: Claude Code may answer a start too late, or while Test Lab is closed. The first one
+// after a start counts (Test Lab removes the file before each).
+function sayWho(dir) { const id = JSON.parse(readStdin()).session_id; if (/^[a-f0-9-]{36}$/.test(id)) fs.writeFileSync(path.join(dir, 'session.json'), JSON.stringify({ sessionId: id, at: Date.now() }), { flag: 'wx' }); }
+
 function readStdin() { try { return fs.readFileSync(0, 'utf8'); } catch { return ''; } }
 
 if (require.main === module) {
   const [mode, dir] = process.argv.slice(2);
-  if (mode === 'env') { try { handEnv(String(dir ?? ''), process.env.CLAUDE_ENV_FILE); } catch { /* the run goes on without them and says so */ } process.exit(0); }
+  if (mode === 'env') { try { handEnv(String(dir ?? ''), process.env.CLAUDE_ENV_FILE); } catch { /* the run goes on without them and says so */ } try { sayWho(String(dir ?? '')); } catch { /* known already, or found by its job */ } process.exit(0); }
   if (mode === 'pre') {
     let input = null; try { input = JSON.parse(readStdin()); } catch { input = null; }
     let held = {}; try { held = JSON.parse(fs.readFileSync(path.join(String(dir ?? ''), 'hook.json'), 'utf8')) ?? {}; } catch { held = {}; }

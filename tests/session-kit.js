@@ -3,7 +3,7 @@
 const fs = require('node:fs'); const path = require('node:path');
 const S = require('../src/product/sessions.js');
 
-function sessionKit(T, name = 'kit') {
+function sessionKit(T, name = 'kit', times = {}) { // times: startMs, lateMs (sessions.js)
   const home = path.join(T, `${name}-home`); const data = path.join(T, `${name}-data`); const log = path.join(T, `${name}-claude.log`);
   fs.rmSync(home, { recursive: true, force: true }); fs.rmSync(data, { recursive: true, force: true }); fs.rmSync(log, { force: true });
   fs.mkdirSync(path.join(home, '.claude', 'jobs'), { recursive: true }); fs.mkdirSync(data, { recursive: true });
@@ -12,7 +12,7 @@ function sessionKit(T, name = 'kit') {
   // the stand-in is a script: Windows starts it through an npm-style shim, as the app starts any npm-installed program
   let bin = path.join(__dirname, 'fake-claude-tui.js');
   if (process.platform === 'win32') { const d = path.join(T, `${name}-bin`); fs.mkdirSync(d, { recursive: true }); fs.copyFileSync(bin, path.join(d, 'fake-claude-tui.js')); bin = path.join(d, 'claude.cmd'); fs.writeFileSync(bin, '@node "%~dp0\\fake-claude-tui.js" %*\r\n'); }
-  const driver = S.createSessionDriver({ bin: () => bin, home: () => home, dataDir: data });
+  const driver = S.createSessionDriver({ bin: () => bin, home: () => home, dataDir: data, ...times });
   const calls = () => { try { return fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
   const jobFile = (job, f) => path.join(home, '.claude', 'jobs', job, f);
   const state = (job) => { try { return JSON.parse(fs.readFileSync(jobFile(job, 'state.json'), 'utf8')); } catch { return null; } };
