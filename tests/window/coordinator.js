@@ -284,6 +284,8 @@ module.exports = (win, app, product) => {
         const st = await status(); const q = st.tickets.find((t) => t.key === 'SHOP-160');
         log('b3 its watcher runs → header:', await line(), '| Test Lab\'s own runs:', st.active ? st.active.key : 'none', '| queued SHOP-160:', q?.state);
         check(!st.active && (!q || !q.runs.length) && !st.tickets.some((t) => t.state === 'running'), 'Test Lab ran a ticket beside the coordinator');
+        // b3b the switch still shows off while the session has begun to watch: pressing it on asks for nothing, least of all to stop
+        { const n = asks().length; await js("(() => { const s = studio.status; studio.status = { ...s, on: false, auto: { ...s.auto, on: false } }; renderStatus(); })()"); const was = await pressed(); await flip(); await wait(900); log('b3b pressed while it showed off:', was, '→', await pressed(), '| messages:', asks().length - n); check(was === 'false' && await pressed() === 'true' && asks().length === n && !(await js("!!document.querySelector('#overlay .dialog')")), 'pressing the switch on sent the session the opposite'); }
         // b4 an open Loop page follows the loop: its ticket in progress appears, though this project posted on it before
         await js('showLoop()'); await wait(400);
         const row = () => js("document.querySelector('#studio .s-loop .loop-row[data-lane=\"2\"]')?.innerText.replace(/\\s+/g, ' ') ?? ''");
