@@ -1042,7 +1042,7 @@ function defectAttachments(x, i) {
   const drop = (a) => `<button class="btn" data-s="drop-defect-attachment" data-i="${i}" data-j="${a.j}" data-uid="${esc(x.uid)}" data-path="${esc(a.path)}" aria-label="Don't attach ${esc(a.name)}">don't attach</button>`;
   const media = all.filter((a) => a.kind !== 'file'); const rest = all.filter((a) => a.kind === 'file');
   return `${media.length ? `<div class="egrid s-atts">${media.map((a) => `<div class="etile on">${tile(`s-defect:${i}`, a.j, a)}${drop(a)}</div>`).join('')}</div>` : ''}
-    ${rest.map((a) => `<div class="s-item s-devi"><span><a data-s="view-defect-attachment" data-i="${i}" data-j="${a.j}" title="Open ${esc(a.name)}">${esc(a.name)}</a> <span class="faint">${Math.max(1, Math.round(a.size / 1024))} KB</span></span>${drop(a)}</div>`).join('')}`;
+    ${rest.map((a) => `<div class="s-item s-devi"><span><button type="button" class="link-btn" data-s="view-defect-attachment" data-i="${i}" data-j="${a.j}" title="Open ${esc(a.name)}">${esc(a.name)}</button> <span class="faint">${Math.max(1, Math.round(a.size / 1024))} KB</span></span>${drop(a)}</div>`).join('')}`;
 }
 const sevChip = (v) => v ? `<span class="chip sev ${v === 'critical' || v === 'high' ? 'fail' : v === 'medium' ? 'warn' : ''}" title="Severity">${esc(v)}</span>` : '';
 // the draft's attachments: pictures and videos as the Evidence tab's thumbnails, other files as rows; each opens the viewer
@@ -1053,7 +1053,7 @@ function draftAttachments(d) {
   const drop = (x) => `<button class="btn" data-s="drop-attachment" data-i="${x.i}" data-path="${esc(x.path)}" aria-label="Don't attach ${esc(x.name)}">don't attach</button>`;
   const media = all.filter((x) => x.kind !== 'file'); const rest = all.filter((x) => x.kind === 'file');
   return `${media.length ? `<div class="egrid s-atts">${media.map((x) => `<div class="etile on">${tile('s-draft:att', x.i, x)}${drop(x)}</div>`).join('')}</div>` : ''}
-    ${rest.map((x) => `<div class="s-item"><span><a data-s="view-attachment" data-i="${x.i}" title="Open ${esc(x.name)}">${esc(x.name)}</a> <span class="faint">${Math.max(1, Math.round(x.size / 1024))} KB</span></span>${drop(x)}</div>`).join('')}`;
+    ${rest.map((x) => `<div class="s-item"><span><button type="button" class="link-btn" data-s="view-attachment" data-i="${x.i}" title="Open ${esc(x.name)}">${esc(x.name)}</button> <span class="faint">${Math.max(1, Math.round(x.size / 1024))} KB</span></span>${drop(x)}</div>`).join('')}`;
 }
 // Everything one approval sends, laid out so the person sees each write before it happens.
 // The one button that posts says what it sends, counted from the draft the post gate checks.
