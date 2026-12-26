@@ -338,6 +338,11 @@ module.exports = (win, app) => {
         log('h on the ticket →', without, '|', gone);
         check(without.includes(other) && /Claude Code does not trust it/.test(without) && gone.includes(other) && /the folder does not exist\)\. Put the folder back at that path/.test(gone) && !fs.existsSync(other), `the ticket does not name the code folder its run goes without: "${without}" | "${gone}"`);
         await stopAll();
+        // h2 stopped while Claude Code still starts its session: the ticket says so until it is over, and offers no second stop
+        fs.writeFileSync(path.join(process.env.TEST_LAB_SESSIONS_HOME, 'late-start'), JSON.stringify({ ms: 6000 })); js(`void window.lab.studio.run(${JSON.stringify(pid)}, 'SHOP-105', { again: true })`); await until(`!!document.querySelector('#studio .s-pane .runctl [data-s=stop]')`, 5000, 'the run to be starting');
+        await click('#studio .s-pane .runctl [data-s=stop]'); await until(`!!document.querySelector('#overlay [data-pick=stop], #overlay .danger')`, 4000, 'the question'); await click('#overlay .danger'); const says = await until(`document.querySelector('#studio [data-stopping]')?.innerText`, 3000, 'a word that it is stopping').catch(() => ''); const head = await js(`document.querySelector('#studio .s-thead')?.innerText.replace(/\\s+/g, ' ') ?? ''`); const again = await js(`!!document.querySelector('#studio .s-pane .runctl')`); await shot('sessions-stopping');
+        log('h2 stopped during its start →', says, '|', head, '| controls:', again); check(/^● Stopping: Claude Code is still starting its session\. It is ended as soon as it is there, and nothing is tested\./.test(says) && /stopping/.test(head) && !again, `a run stopped during its start does not say so: "${says}" | ${head}`);
+        await until(async () => (await ticket('SHOP-105')).state === 'stopped', 20000, 'the end of it'); await until(`!document.querySelector('#studio [data-stopping]')`, 5000, 'the word to go');
       }
       check(!R.opened.length, `something was opened outside the window: ${JSON.stringify(R.opened)}`);
     } catch (err) { log('FAILED', err.message); }

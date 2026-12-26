@@ -390,9 +390,10 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
         broken = null; for (const n of names) { if (!subs.has(n)) subs.set(n, { pos: 0, rest: '' }); try { usageInto(tail(path.join(sub, n), subs.get(n)), usage); } catch (err) { broken = err; } }
         return estimateUsd([...usage.values()]);
       },
+      at: file,
       // why what it spends cannot be told from its transcript, or null when it can (nothing said yet is nothing spent)
       blind() {
-        try { const fd = fs.openSync(file, 'r'); try { fs.readSync(fd, Buffer.alloc(1), 0, 1, 0); } finally { fs.closeSync(fd); } } catch (err) { return err.code === 'ENOENT' ? `Claude Code keeps no record of its session at ${file}` : `the record of its session cannot be read (${err.code ?? err.message})`; }
+        try { const fd = fs.openSync(file, 'r'); try { fs.readSync(fd, Buffer.alloc(1), 0, 1, 0); } finally { fs.closeSync(fd); } } catch (err) { return err.code === 'ENOENT' ? 'Claude Code keeps no record of its session' : `the record of its session cannot be read (${err.code ?? err.message})`; }
         try { fs.readdirSync(path.join(path.dirname(file), sessionId, 'subagents')); } catch (err) { if (err.code !== 'ENOENT') broken = err; }
         if (broken) return `the record of one of its experts cannot be read (${broken.code ?? broken.message})`;
         return (here.said && !here.priced) || !Number.isFinite(estimateUsd([...usage.values()])) ? 'the record of its session does not say what it used' : null;

@@ -29,7 +29,7 @@ const STATE_TIP = { rejected: 'You chose not to post this draft. It is kept: ope
 
 // which group a ticket is in, what waits for the person, ages and reasons: renderer/ticket-list.js
 const DECIDE_LABEL = { again: 'came back again', app: 'moved back by an automation', before: 'back since an earlier version', unsure: 'handed back?' };
-const stateLabel = (t) => (t.notSaved ? 'not saved yet' : t.decide ? DECIDE_LABEL[t.decideWhy] ?? 'posted from another project' : null) ?? gateWaits(t) ?? (postFailed(t) ? 'posting failed' : STATE_LABEL[t.state] ?? t.state);
+const stateLabel = (t) => (t.notSaved ? 'not saved yet' : t.stopping ? (t.stopping === 'pause' ? 'pausing' : 'stopping') : t.decide ? DECIDE_LABEL[t.decideWhy] ?? 'posted from another project' : null) ?? gateWaits(t) ?? (postFailed(t) ? 'posting failed' : STATE_LABEL[t.state] ?? t.state);
 const project = () => studio.data?.projects.find((p) => p.id === studio.pid) ?? null;
 const ticket = () => studio.status?.tickets.find((t) => t.key === studio.sel) ?? null;
 const browse = (key) => { const p = project(); return p ? `https://${p.jira.site}/browse/${key}` : '#'; };
@@ -680,7 +680,7 @@ function stepsHtml2(t, active, details) {
   return `<ol class="s-timeline">${stageBlocks(steps).map((b) => {
     const id = `act:${t.key}:${b.stage}`; const raw = details ? b.raw.map(eventHtml).join('') : '';
     const head = `<span class="g ${g[b.state][0]}" aria-hidden="true">${g[b.state][1]}</span><span class="grow sl">${esc(b.label)}</span><span class="faint">${b.at ? esc(ago(b.at)) : ''}</span>`;
-    const sub = b.steps.length > 1 ? `<ol class="s-phases">${b.steps.map((x) => `<li><span class="grow">${esc(x.label)}${x.count > 1 ? ` <span class="x">×${x.count}</span>` : ''}</span><span class="faint">${x.at ? esc(ago(x.at)) : ''}</span></li>`).join('')}</ol>` : '';
+    const sub = b.steps.length > 1 ? `<ol class="s-phases">${b.steps.map((x) => `<li><span class="grow">${esc(x.why ?? x.label)}${x.count > 1 ? ` <span class="x">×${x.count}</span>` : ''}</span><span class="faint">${x.at ? esc(ago(x.at)) : ''}</span></li>`).join('')}</ol>` : '';
     return `<li class="step ${b.state}">${sub ? `<details class="s-stage" data-keep="${esc(id)}"${studio.kept[id] ? ' open' : ''}><summary>${head}</summary>${sub}</details>` : `<div class="s-stage">${head}</div>`}${raw ? `<div class="step-raw">${raw}</div>` : ''}</li>`;
   }).join('')}</ol>`;
 }
@@ -715,7 +715,8 @@ function playHtml(t, active, canRun, attrs = (act) => `data-s="${act}"`) {
   const take = () => (t.state === 'queued' ? b('queued', resume ? 'Do not continue it' : 'Remove from queue', 'dequeue') : '');
   const later = () => (attrs('x') !== 'data-s="x"' || !after || after === t.key || t.decide || !['queued', 'removed', 'skipped', ...DIDNT].includes(t.state) ? '' : (t.asked ? '' : `<button type="button" class="btn primary run-after" ${attrs('run-after')} title="${esc(`It ${resume ? 'continues where it stopped' : 'is tested'} by itself when ${after} is done, with auto pick-up on or off`)}">${icon('play')}${esc(askedText(after, resume))}</button>`) + (t.asked ? take() : ''));
   let out = '';
-  if (active) out = b('pause', 'Pause', 'pause') + b('stop', 'Stop', 'stop', 'danger');
+  if (t.stopping) out = ''; // it is on its way: a second press would change nothing
+  else if (active) out = b('pause', 'Pause', 'pause') + b('stop', 'Stop', 'stop', 'danger');
   else if (t.state === 'paused') out = (canRun ? b('play', 'Resume', 'resume', 'primary') : '') + b('stop', 'Stop', 'stop', 'danger');
   else if (!canRun) out = later();
   else if (FINISHED.includes(t.state)) out = attrs('x') === 'data-s="x"' ? `<button type="button" class="btn run-first" ${attrs('again')} aria-label="Run again" title="The same scenarios, on the latest build">${icon('play')}Run again</button>` : b('play', 'Run again', 'again');
@@ -947,6 +948,7 @@ function overviewHtml(t, active, canRun) {
     : t.state === 'queued' && studio.status?.notConfirmed ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: no run starts in this project, because ${esc(studio.status.notConfirmed)}.</div>`
     : t.state === 'queued' && studio.status?.quiet ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: ${esc(studio.status.quiet.text)}. No run starts before that.</div>` : '';
   const extra = waits && (t.state === 'queued' || t.rerunAsked || studio.status?.asking === t.key) ? waits : t.state === 'queued' && !t.needsOk && !t.decide ? `<div class="dim" id="queued-says">${t.runs?.length ? '' : 'Not run yet. '}${esc(queuedSays(t))}</div>`
+    : t.stopping ? `<div data-stopping role="status"><span class="g run">●</span> ${t.stopping === 'pause' ? 'Pausing' : 'Stopping'}: ${t.runs?.at(-1)?.job ? 'Claude Code is ending its session.' : `Claude Code is still starting its session. It is ended as soon as it is there${t.stopping === 'pause' ? '' : ', and nothing is tested'}.`}</div>`
     : active && t.state !== 'needs-you' ? `<div><span class="g run">●</span> Running in a Claude Code session of its own <a data-s="pane" data-pane="activity">activity ›</a> <a data-s="open-session" data-key="${esc(t.key)}">open its session ›</a></div>` : '';
   const pin = earlierDraftHtml(t) + pinHtml(t, active); // what happened to the draft comes first: it is not below the fold
   const outcome = d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${jiraText(outcomeText(d))}</div></section>` : '';

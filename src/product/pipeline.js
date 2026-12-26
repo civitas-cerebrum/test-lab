@@ -389,7 +389,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     list: async () => { const l = await driver.list(); return Array.isArray(l) ? l.map(maskFields) : l; },
     needsOf: (job) => maskAll(driver.needsOf(job)),
     start: async (o) => maskFields(await driver.start(o)), resume: async (o) => maskFields(await driver.resume(o)), stop: async (job) => maskFields(await driver.stop(job)),
-    reader: (o) => { const r = driver.reader(o); return { events: () => maskAll(r.events()), spent: () => r.spent(), blind: () => { const why = r.blind(); return why && maskAll(why); }, turn: () => { const t = r.turn(); return t ? { ...t, why: maskAll(t.why) } : null; }, newTurn: () => r.newTurn() }; } };
+    reader: (o) => { const r = driver.reader(o); return { at: r.at, events: () => maskAll(r.events()), spent: () => r.spent(), blind: () => { const why = r.blind(); return why && maskAll(why); }, turn: () => { const t = r.turn(); return t ? { ...t, why: maskAll(t.why) } : null; }, newTurn: () => r.newTurn() }; } };
   const live = new Map(); // project id -> the slot of its one run: { pid, key, runId, job, sessionId, sdir, outFile, reader, waiting, … }
   const talks = new Map(); // `${pid}:${sessionId}` -> the slot of a finished session reopened to talk to
   const CLOSING = 'Test Lab was closing'; // said of what a team's command was still being asked about then: its answer sends nothing any more
@@ -586,14 +586,14 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // (one stop at a time for a run: a second ask while Claude Code is still stopping it gets the first one's answer)
   function halt(slot, how) { if (!slot.halting) slot.halting = haltNow(slot, how).finally(() => { slot.halting = null; }); return slot.halting; }
   async function haltNow(slot, how) {
-    slot.stopped = how;
+    slot.stopped = how; onChange(slot.pid); // (the ticket says at once that it is stopping: a session that is still starting can take a while)
     if (!slot.job) { // still starting: startRun stops it the moment Claude Code names it, or the next start of Test Lab does
       if (slot.seek) { setStray(slot); end(slot, STOPPED(how)); } else if (!slot.talk) keepOn(slot, () => update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((x) => x.id === slot.runId); if (r) r.stopAsked = how; }), { must: false });
       return { ok: true };
     }
     const out = await sessions.stop(slot.job);
     // Claude Code refused and still lists it: the session runs on, so the run is not closed under it
-    if (!out.ok && (await sessions.list())?.some((x) => x.id === slot.job)) { slot.stopped = null; return { ok: false, error: `Claude Code did not stop the session: ${out.error}` }; }
+    if (!out.ok && (await sessions.list())?.some((x) => x.id === slot.job)) { slot.stopped = null; onChange(slot.pid); return { ok: false, error: `Claude Code did not stop the session: ${out.error}` }; }
     end(slot, STOPPED(how));
     return { ok: true };
   }
@@ -662,7 +662,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (lim > 0 && spentOf(slot) >= lim) { await limit(slot, `Stopped at about ${money(spentOf(slot) + (slot.before ?? 0))} (estimated), over the ${money(all)} limit. ▶ continues it with another ${money(all)}.`, 'it reached its spending limit'); return true; }
     const why = slot.reader ? slot.reader.blind() : 'Claude Code does not say which session it is'; if (!why) { slot.blindFor = 0; return false; }
     slot.blindFor = (slot.blindFor ?? 0) + Math.min(workedMs, 30e3); if (slot.blindFor < T.blindCostMs) return false;
-    if (all > 0) { await limit(slot, `Stopped, because what it costs cannot be read: ${why}. So its ${money(all)} limit could not be kept. ▶ continues it; without a spending limit in the project's settings it is not stopped for this.`, 'its cost could not be read'); return true; }
+    if (!slot.blindSaid && slot.reader?.at) emit(slot, { at: now(), kind: 'note', text: `Its record would be at ${slot.reader.at}` }); // (for "show details"; the sentences stay without it)
+    if (all > 0) { slot.blindSaid = true; await limit(slot, `Stopped, because what it costs cannot be read: ${why}. So its ${money(all)} limit could not be kept. ▶ continues it; without a spending limit in the project's settings it is not stopped for this.`, 'its cost could not be read'); return true; }
     if (!slot.blindSaid) { slot.blindSaid = true; emit(slot, { at: now(), kind: 'error', text: `What this run costs cannot be read: ${why}. The cost shown is too low.` }); }
     return false;
   }
@@ -1689,7 +1690,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     const list = made.map((w) => `${w.key} (${w.title})`).join(', ');
     return /\n\nBugs filed: [^\n]+$/.test(text) ? `${text}, ${list}` : `${text}\n\nBugs filed: ${list}`;
   };
-  const failNote = (writes) => { const failed = writes.filter((w) => !w.ok); return failed.length ? failed.map((w) => `${w.kind === 'defect' ? 'bug' : w.kind}${w.kind === 'link' ? ` of ${w.key}` : ''}${w.title ? ` "${w.title}"` : w.to ? ` to "${w.to}"` : w.name ? ` ${w.name}` : ''}: ${w.error}`).join('; ') : null; };
+  const failNote = (writes) => { const failed = writes.filter((w) => !w.ok); return failed.length ? failed.map((w) => `${w.kind === 'defect' ? 'bug' : w.kind}${w.kind === 'link' ? ` of ${w.key}` : ''}${w.title ? ` "${w.title}"` : w.to ? ` to "${w.to}"` : w.name ? ` ${w.name}` : ''}: ${w.error}`).map((x, i, l) => (i < l.length - 1 ? x.replace(/[.\s]+$/, '') : x)).join('; ') : null; };
   // every bug filed from a ticket, whatever happened to the draft it came from: { title, key }
   const sameTitle = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
   const filedBefore = (t, title) => (t.filedBugs ?? []).find((b) => sameTitle(b.title, title)) ?? (t.posted?.writes ?? []).find((w) => w.kind === 'defect' && w.ok && sameTitle(w.title, title)) ?? (t.history ?? []).flatMap((h) => h.bugs ?? []).find((b) => b.key && sameTitle(b.title, title)) ?? null;
@@ -2441,7 +2442,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const co = autoOf(project); const line = lineOf(project, st, co ? false : !!st.on); let known = null; const knownOnce = () => (known ??= knownIn(project, { shown: true })); const doubt = inDoubt(pid, st); const near = nearOf(pid); // each worked out once for all tickets
       return { on: co ? co.on : !!st.on, auto: co, ...(team && hasRules(project) ? { ...(project.customOpen ? { notConfirmed: openText(project.customOpen) } : {}), quiet: team.quiet(project), gated: isGated(project), asking: asking.get(pid) ?? null } : {}), lastPoll: st.lastPoll, lastError: st.lastError, lastErrorKind: st.lastErrorKind, ...(doubt ? { doubtful: doubt.text } : {}), ...(stateFile(pid).stuck() ? { unreadable: file(pid) } : {}), ...(st.more ? { more: PICKUP_MAX } : {}), trust: project ? trustOf(project, st) : null, active: activeOf(slot),
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
-        tickets: Object.values(st.tickets).map((t) => ({ ...t, ...(line.includes(t.key) ? { place: line.indexOf(t.key) + 1 } : {}), ...(t.deferred && forQuiet(t) && !quietOf(project) ? { deferred: undefined } : {}), earlier: earlierOf(t), draftBefore: undefined, sent: undefined, maybeFiled: undefined, ...(brief ? {} : { ...((l) => (l.length ? { has: l.map(({ id, w }) => ({ id, kind: w.kind, key: w.key, url: w.url, at: w.at })) } : {}))(t.state === 'awaiting-approval' ? hasAlready(t, t.draft) : []), target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && [...FINISHED_STATES, 'posting'].includes(t.state) ? testedOf(project, t) : null, out: outFiles(t) }), hold: holdSaid(project, t, knownOnce, doubt), waits: waitsSaid(project, t, knownOnce, doubt), ...(brief ? {} : recovery(pid, t)), ...waitsForOk(project, t), ...heldNow(pid, t, near), ...postedElsewhere(pid, t, co ? co.on : !!st.on, near), ...((x) => (x && (x.why === 'unsure' ? t.state === 'posted' : t.state === 'queued') && staysPut(t) ? { decide: x.text, decideWhy: x.why } : {}))(turnOf(t)), ...(unsaved(slot) && slot.key === t.key ? { notSaved: true, error: unsavedSaid(slot) } : {}), ...([...adrift].some((x) => x.sent && x.pid === pid && x.key === t.key) ? { notSaved: true, error: SENT_UNSAVED } : {}), ...([...talks.values()].some((x) => x.verdictUnsaved && x.pid === pid && x.key === t.key) ? { notSaved: true, error: `The new verdict of its reopened session could not be saved yet${TRIED}` } : {}) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
+        tickets: Object.values(st.tickets).map((t) => ({ ...t, ...(line.includes(t.key) ? { place: line.indexOf(t.key) + 1 } : {}), ...(t.deferred && forQuiet(t) && !quietOf(project) ? { deferred: undefined } : {}), earlier: earlierOf(t), draftBefore: undefined, sent: undefined, maybeFiled: undefined, ...(brief ? {} : { ...((l) => (l.length ? { has: l.map(({ id, w }) => ({ id, kind: w.kind, key: w.key, url: w.url, at: w.at })) } : {}))(t.state === 'awaiting-approval' ? hasAlready(t, t.draft) : []), target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && [...FINISHED_STATES, 'posting'].includes(t.state) ? testedOf(project, t) : null, out: outFiles(t) }), ...(slot?.stopped && !slot.done && slot.key === t.key ? { stopping: slot.stopped } : {}), hold: holdSaid(project, t, knownOnce, doubt), waits: waitsSaid(project, t, knownOnce, doubt), ...(brief ? {} : recovery(pid, t)), ...waitsForOk(project, t), ...heldNow(pid, t, near), ...postedElsewhere(pid, t, co ? co.on : !!st.on, near), ...((x) => (x && (x.why === 'unsure' ? t.state === 'posted' : t.state === 'queued') && staysPut(t) ? { decide: x.text, decideWhy: x.why } : {}))(turnOf(t)), ...(unsaved(slot) && slot.key === t.key ? { notSaved: true, error: unsavedSaid(slot) } : {}), ...([...adrift].some((x) => x.sent && x.pid === pid && x.key === t.key) ? { notSaved: true, error: SENT_UNSAVED } : {}), ...([...talks.values()].some((x) => x.verdictUnsaved && x.pid === pid && x.key === t.key) ? { notSaved: true, error: `The new verdict of its reopened session could not be saved yet${TRIED}` } : {}) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
     // Why this project cannot be removed now, everything at once: its sessions that work, and what of it is being posted.
     inUse(pid) {

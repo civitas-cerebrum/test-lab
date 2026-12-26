@@ -954,6 +954,9 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       assert.deepEqual(blocks.map((b) => b.label), ['Setup: started the run', 'Scenarios: reading the change', 'Build: getting the build ready ×4', 'Testing: run ×4, review ×3', 'Bug checks: checking suspected bugs', 'Report: writing the report', 'Finished: 2 bugs found']);
       assert(blocks.every((b) => b.steps.length && b.raw.length >= b.steps.length), 'each block keeps its phases and their lines');
       assert.equal(blocks.reduce((n, b) => n + b.raw.length, 0), mix.length, 'every event is under one block');
+      // a problem says what it is, in its own first sentence; the same one again is counted, an earlier other one is told of
+      const err = (text) => ev({ kind: 'error', text }); const told = (...l) => stageBlocks(plainSteps([ev({ kind: 'you', system: true }), ...l], { state: 'running' })).at(-1).label; const blind = err('What this run costs cannot be read: Claude Code keeps no record of its session. The cost shown is too low.');
+      assert.equal(told(blind), 'Problems: What this run costs cannot be read: Claude Code keeps no record of its session'); assert.equal(told(blind, blind), `${told(blind)} ×2`); assert.equal(told(blind, err('Stopped at about $5.20 (estimated), over the $5.00 limit. ▶ continues it.')), 'Problems: Stopped at about $5.20 (estimated), over the $5.00 limit (and 1 more)'); assert.equal(told(err('')), 'Problems: something went wrong');
       assert.deepEqual(stageBlocks(plainSteps(mix.slice(0, 6), { state: 'running' })).filter((b) => b.state === 'now').map((b) => b.stage), ['Build'], 'the stage in progress is marked now');
     }
     console.log('16b plain activity: events become plain steps (started, reading, planning, build, tests n of m, suspected bugs, finished), unknown events kept, raw lines kept');
