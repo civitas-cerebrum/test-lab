@@ -94,8 +94,8 @@ const ok = (what) => console.log('ok  ', what);
 }
 // ---- the files of an attached loop: only the changed line is written, and nothing over a file that could not be read ----
 {
-  const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path'); const settings = require('../src/settings.js'); const legacy = require('../src/legacy.js');
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tl-loop-files-')));
+  const fs = require('node:fs'); const path = require('node:path'); const settings = require('../src/settings.js'); const legacy = require('../src/legacy.js');
+  const root = fs.realpathSync(require('./temp')('files'));
   try {
     const qa = path.join(root, 'env'); const token = path.join(root, 'my-token'); const env = { [legacy.envKey('ENV')]: qa }; const save = (values) => settings.save({ values, env });
     const text = `# the loop on this computer\nexport ROLE_OF_IT=tester\n\nJIRA_EMAIL=old@example.test\nJIRA_API_TOKEN_FILE=${token}\nOTHER_SECRET='keep-me'\n`; const NEW = { 'qa:JIRA_EMAIL': 'new@example.test' };

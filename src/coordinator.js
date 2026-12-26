@@ -7,7 +7,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path'); const os = require('node:os');
-const { rules: phoneRules, shellWord } = require('./coordination-files');
+const { rules: phoneRules, shellWord } = require('./coordination-files'); const { ticketParts, notDone, unknown } = require('../renderer/post-record.js');
 const { claudeDir, jobDir } = require('./claude-home'); const { textOf, readTextFile, readJsonFile } = require('./text-file'); const { called } = require('./loop'); const { patient } = require('./product/safe-file');
 
 const READY = 'ready';
@@ -459,13 +459,13 @@ const read = () => { let names = []; try { names = fs.readdirSync(dir); } catch 
 const writeIfChanged = (file, text) => { try { if (fs.readFileSync(file, 'utf8') === text) return false; } catch { /* not there */ } fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.tmp`; fs.writeFileSync(tmp, text); patient(() => fs.renameSync(tmp, file)); return true; };
 // projects: [{ name, permissions (in words), status (pipeline.status), sessions (pipeline.sessions) }]. No secrets, no session ids:
 // the coordinator reads states, it does not reach into a session. writtenAt: written anew at every look (20 s), changed or
-// not, so an old time says that Test Lab is closed. needsOwner: the ticket does not start by itself, the owner decides. waitsBecause: why a draft is not sent by itself. jiraError: the last
+// not, so an old time says that Test Lab is closed. needsOwner: the ticket does not start by itself, the owner decides. waitsBecause: why a draft is not sent by itself. notDone: what of a post is not known to be in Jira, or was not sent, one sentence each. jiraError: the last
 // Jira check failed with this; jiraErrorKind: signin, keychain, site or unreachable, where that is known. foldersNeedOk: the folders
 // Claude Code was not told runs may work in: a queued ticket that needs one waits, and its error says so. estimatedCostUsd: the ticket's latest run in all, over the times it was continued.
 function sessionsBody(projects, { lastEvent = 0, at = new Date().toISOString() } = {}) {
   return { note: 'Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.', writtenAt: at, lastEvent, projects: projects.map(({ name, permissions, status, sessions = [], rules = null }) => ({
     project: name, autoPickup: !!status.on, withoutApproval: permissions ?? null, checkedJiraAt: status.lastPoll ?? null, jiraError: status.lastError ?? null, jiraErrorKind: status.lastError ? status.lastErrorKind ?? null : null, ...(status.more ? { moreThanListed: status.more } : {}), ...(status.doubtful ? { waitsForOwner: status.doubtful } : {}), foldersNeedOk: status.trust?.dirs ?? [], ...(rules ? { rules } : {}),
-    tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null, waitsBecause: t.waits ?? [], ...(t.decide ? { needsOwner: t.decide } : {}), ...(t.deferred ? { waits: { until: t.deferred.until, reason: t.deferred.reason } } : {}), ...(t.state === 'awaiting-approval' && t.draft?.gate?.blocked ? { stoppedByCheck: `${t.draft.gate.blocked.what}: ${t.draft.gate.blocked.why}` } : {}),
+    tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null, ...((l) => (l.length ? { notDone: l } : {}))(notDone(ticketParts(t).filter((w) => t.state === 'awaiting-approval' ? unknown(w) : t.state !== 'posting'))), waitsBecause: t.waits ?? [], ...(t.decide ? { needsOwner: t.decide } : {}), ...(t.deferred ? { waits: { until: t.deferred.until, reason: t.deferred.reason } } : {}), ...(t.state === 'awaiting-approval' && t.draft?.gate?.blocked ? { stoppedByCheck: `${t.draft.gate.blocked.what}: ${t.draft.gate.blocked.why}` } : {}),
       session: s ? { state: s.unsaved ? 'ended' : s.state, needs: s.unsaved ? null : s.waiting ?? null, startedAt: s.startedAt, estimatedCostUsd: s.total ?? null } : null }; }),
   })) };
 }

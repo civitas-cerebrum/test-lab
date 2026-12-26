@@ -1,7 +1,7 @@
 // The Jira actions the coordinator asks Test Lab for: a comment or a status move, written as a file in its folder. They go out
 // through the one post, under the project's comment and move permissions. The real pipeline against the stand-in Jira,
 // invented data only. Run: npm test (REQ=<prefix> runs only the checks that start with it)
-const assert = require('node:assert'); const crypto = require('node:crypto'); const fs = require('node:fs'); const path = require('node:path');
+const { ticketParts, unknown, idOf } = require('../renderer/post-record.js'); const assert = require('node:assert'); const crypto = require('node:crypto'); const fs = require('node:fs'); const path = require('node:path');
 const APP = path.join(__dirname, '..'); const temp = require('./temp.js'); const T = fs.realpathSync(temp('t'));
 const { createPipeline } = require(`${APP}/src/product/pipeline.js`); const { sessionKit } = require('./session-kit.js');
 const { createJiraClient, adfText } = require(`${APP}/src/product/jira.js`); const { createProjects } = require(`${APP}/src/product/projects.js`);
@@ -155,6 +155,9 @@ const PROOF = `tlp_${crypto.randomBytes(24).toString('base64url')}`; // what onl
       L.open(); await wait(60); assert.equal(jira.writes.length, w0, 'a start sends nothing'); const q = L.last(); assert.equal(q.state, got === 3 ? 'done' : 'waiting', `${got} in Jira, ${x.state}: ${q.state} ${q.error}`); assert.equal(L.result('kill')?.state, q.state, 'the file is written'); if (q.state === 'waiting') { assert(L.notes.some((y) => y.target?.key === KEY), 'told'); const y = await L.yes(); assert(y.ok, JSON.stringify(y)); } else assert.equal(L.t().status, 'Rework');
       assert.deepEqual(jira.writes.slice(n).map((w) => w.kind), ['comment', 'attachment', 'move'], 'each once'); assert.equal(L.last().state, 'done'); settled += 1; L.pipe.close(); jira.writes.length = n; }
     assert(settled >= 8, `${settled} moments`); jira.attached[KEY] = []; });
+  for (const there of [true, false]) await check(`13a said no while nobody knows whether the comment arrived, then ${there ? 'it is there' : 'it is not there'}`, async () => { const L = await lab(on); jira.lost.comment = 1; const n = jira.writes.length; await L.ask(comment(), { name: 'lost-no' }); jira.writes.length = n; assert((await L.pipe.decideRequest(L.pid, KEY, L.last().id, { approve: false })).ok); assert.equal(L.last().state, 'declined');
+    const t = () => L.pipe.status(L.pid).tickets.find((x) => x.key === KEY); const lost = () => ticketParts(t()).filter(unknown); assert.match(L.result('lost-no').note, /Not known whether it is in Jira: the comment/, 'the coordinator is told that nothing was sent'); assert.equal(lost().length, 1);
+    const id = idOf(lost()[0]); assert((await L.pipe.answerMaybe(L.pid, KEY, id, there)).ok); assert.equal(lost().length, 0); assert.equal((L.last().writes ?? []).some((w) => w.kind === 'comment' && w.ok), there); assert(!/Not known/.test(L.result('lost-no').note), L.result('lost-no').note); assert.equal(jira.writes.length, n, 'an answer sends nothing'); L.pipe.close(); });
   await check('13b said no after it had gone out unseen: the record says it went', async () => { const L = await lab(ON); jira.lost.transition = 1; await L.ask(both('Rework')); assert.equal(L.last().state, 'waiting'); const r = await L.pipe.decideRequest(L.pid, KEY, L.last().id, { approve: false }); assert(!r.ok && /already gone out/.test(r.error)); assert.equal(L.last().state, 'done'); L.pipe.close(); });
 
   // 14 the bytes that were checked are the bytes that go

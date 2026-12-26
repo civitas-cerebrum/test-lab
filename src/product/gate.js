@@ -128,10 +128,10 @@ async function checkDraft({ cmd, draft, key, type = '', from = '', run = '', fol
 
 // The proof before a passed ticket is moved: { ok } or { ok: false, error }
 async function prove({ cmd, values, env = {}, mask = (x) => x }) {
-  if (!cmd.confirmed) return { ok: false, error: `not moved: ${unconfirmed(cmd, 'the proof before the move')}` };
+  if (!cmd.confirmed) return { ok: false, undecided: true, error: `not moved: ${unconfirmed(cmd, 'the proof before the move')}` };
   const r = await runCommand({ ...cmd, values, env, mask, fields: PROOF }); const told = r.said ? [r.said.reason, ...(r.said.problems ?? [])].filter(Boolean) : r.lines; const words = told.length ? `: ${told.slice(0, 8).join(' / ')}` : '';
-  if (!r.ran) return { ok: false, error: `not moved: the team's proof gave no answer, ${r.error}${words}` };
-  if (r.code === 0 && r.unread) return { ok: false, error: `not moved: ${r.unread.replace("the check's", "the proof's")}${words}` };
+  if (!r.ran) return { ok: false, undecided: true, error: `not moved: the team's proof gave no answer, ${r.error}${words}` };
+  if (r.code === 0 && r.unread) return { ok: false, undecided: true, error: `not moved: ${r.unread.replace("the check's", "the proof's")}${words}` };
   return r.code === 0 && r.said?.ok !== false ? { ok: true } : { ok: false, error: `not moved: the team's proof said no${r.code ? ` (code ${r.code})` : ''}${words}` };
 }
 
