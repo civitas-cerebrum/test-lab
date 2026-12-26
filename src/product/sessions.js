@@ -71,6 +71,7 @@ function madeBy({ cwd, roots, home, env = process.env, platform = process.platfo
 //            (run-custom.js), for the tools those can name. Without one, nothing of it is in the file.
 //   phone    a run that shares phones (phones.js): a guard of its own for shell commands. Its time is longer than any wait inside it
 //   routine  the owner lets Test Lab answer a run's few routine questions (run-routine.js): asked for the question tool only
+const { SHELL_TOOLS } = require('./run-hook'); const SHELLS = SHELL_TOOLS.join('|'); // which tools run commands
 function settingsFor({ node, script, dir, autonomy = 'auto', team = null, phone = null, routine = null }) {
   const deny = NEVER.map((r) => r.replace(/ \*\)$/, ':*)'));
   const allow = ['Write(.testlab/runs/**)', 'Edit(.testlab/runs/**)', 'Read', 'Glob', 'Grep', 'mcp__achilles__delegate_qa',
@@ -78,7 +79,7 @@ function settingsFor({ node, script, dir, autonomy = 'auto', team = null, phone 
   return {
     permissions: { deny, allow },
     hooks: {
-      PreToolUse: [{ matcher: 'Bash|PowerShell|Monitor|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: hookCommand(node, script, 'pre', dir) }] }, ...(team ? [{ matcher: 'Bash|WebFetch|Read|Edit|Write|mcp__.*', hooks: [{ type: 'command', command: hookCommand(node, team.script, 'pre', dir) }] }] : []), ...(phone ? [{ matcher: 'Bash|PowerShell|Monitor', hooks: [{ type: 'command', command: hookCommand(node, phone, 'pre', dir), timeout: 180 }] }] : []), ...(routine ? [{ matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: hookCommand(node, routine, 'pre', dir) }] }] : [])],
+      PreToolUse: [{ matcher: `${SHELLS}|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit`, hooks: [{ type: 'command', command: hookCommand(node, script, 'pre', dir) }] }, ...(team ? [{ matcher: `${SHELLS}|WebFetch|Read|Edit|Write|mcp__.*`, hooks: [{ type: 'command', command: hookCommand(node, team.script, 'pre', dir) }] }] : []), ...(phone ? [{ matcher: SHELLS, hooks: [{ type: 'command', command: hookCommand(node, phone, 'pre', dir), timeout: 180 }] }] : []), ...(routine ? [{ matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: hookCommand(node, routine, 'pre', dir) }] }] : [])],
       SessionStart: [{ hooks: [{ type: 'command', command: hookCommand(node, script, 'env', dir) }] }],
     },
   };
@@ -134,7 +135,7 @@ function waitText(s, needs = null) {
 
 // ── the transcript as events ──
 function toolBrief(name, input = {}) {
-  if (name === 'Bash') return clip(input.description ? `${input.description} · ${input.command ?? ''}` : input.command, 400);
+  if (SHELL_TOOLS.includes(name) && input.command != null) return clip(input.description ? `${input.description} · ${input.command ?? ''}` : input.command, 400);
   if (name === 'mcp__achilles__delegate_qa') return clip(input.task, 500);
   if (name === 'AskUserQuestion') return clip((input.questions ?? []).map((x) => x.question).join(' / '), 600);
   if (name === 'Agent' || name === 'Task') return clip(`${input.subagent_type ?? 'agent'}: ${input.description ?? ''}`, 300);
@@ -272,7 +273,7 @@ function createSessionDriver({ bin, home = () => os.homedir(), dataDir, node = (
   const guard = path.join(dataDir, 'guard', 'run-hook.js');
   // the guard is copied out of the app (a packaged app's files are inside an archive Node cannot run from)
   const putFile = (from) => { const file = path.join(dataDir, 'guard', path.basename(from)); const src = fs.readFileSync(path.join(__dirname, from)); fs.mkdirSync(path.dirname(file), { recursive: true }); let had = null; try { had = fs.readFileSync(file); } catch { /* first time */ } if (!had || !had.equals(src)) fs.writeFileSync(file, src); return file; };
-  const putGuard = () => putFile('run-hook.js'); const putTeamGuard = () => putFile('run-custom.js');
+  const putGuard = () => putFile('run-hook.js'); const putTeamGuard = () => { putFile('run-hook.js'); return putFile('run-custom.js'); }; // (it asks the first one which tools run commands)
   const putPhoneGuard = () => { for (const f of ['../device-leases.js', 'device.js', 'phones.js']) putFile(f); return putFile('run-phone.js'); }; // (the rule itself first, the guard that asks it last)
   const heldRoutine = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'routine.json'), 'utf8')).hook === true; } catch { return false; } }; const putRoutine = () => { putFile('routine.js'); return putFile('run-routine.js'); };
   const secretsFile = (dir) => path.join(dir, 'secrets.json');

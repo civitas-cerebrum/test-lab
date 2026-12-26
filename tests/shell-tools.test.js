@@ -1,0 +1,59 @@
+#!/usr/bin/env node
+// A run has three tools that run commands: Bash, PowerShell and Monitor. Every guard of a run holds for all three:
+// what publishes, the team's never-use list, its call budgets. Nothing here is ever run: the commands are only read.
+const fs = require('node:fs'); const path = require('node:path'); const assert = require('node:assert'); const { spawnSync } = require('node:child_process');
+const APP = path.join(__dirname, '..'); const T = require('./temp')('t');
+const { SHELL_TOOLS, publishes, decide } = require(`${APP}/src/product/run-hook.js`); const RC = require(`${APP}/src/product/run-custom.js`); const S = require(`${APP}/src/product/sessions.js`);
+const coded = (s) => Buffer.from(s, 'utf16le').toString('base64');
+const answer = (r) => r.hookSpecificOutput?.permissionDecision ?? 'goes';
+
+// t1 the same command through each of the tools
+assert.deepEqual(SHELL_TOOLS, ['Bash', 'PowerShell', 'Monitor']);
+for (const tool_name of SHELL_TOOLS) {
+  for (const command of ['git push origin main', 'git -C . push origin main', 'cd x; git push', 'gh pr create', 'npm publish']) assert.equal(answer(decide({ tool_name, tool_input: { command } })), 'deny', `${tool_name}: ${command}`);
+  for (const command of ['git status', 'npm test', 'npx playwright test', 'git -C . log --oneline', 'git log --grep push']) assert.equal(answer(decide({ tool_name, tool_input: { command } })), 'goes', `${tool_name}: ${command}`);
+}
+assert.equal(answer(decide({ tool_name: 'Monitor', tool_input: { ws: { url: 'wss://shop.example.test' } } })), 'goes', 'an address, no command');
+console.log('t1 what publishes is refused through Bash, PowerShell and Monitor alike; ordinary commands go through each');
+
+// t2 PowerShell's own way of writing it
+const SENDS = ['& git push', '& "C:\\Program Files\\Git\\cmd\\git.exe" push origin x', '& \'C:\\Git\\git.exe\' -C . push', 'git `\n push', 'git `\r\n push', 'git pu`sh', 'g`it push', 'git "push"', "git 'push' origin", 'Git push', '.\\git push', 'git --% push origin',
+  'if ($true) { git push }', 'git status | Out-Null; git push', '$x = git push 2>&1', '$(git push)', '"$(git push)"', 'git push && echo ok', 'git push --force # x', '1..3 | % { git push }', 'Invoke-Command -ScriptBlock { git push }', 'Start-Job { git push }',
+  'Start-Process git -ArgumentList "push origin main"', "Start-Process git -ArgumentList 'push','origin','main'", "Start-Process -FilePath git -ArgumentList @('push','origin')", 'saps git "push origin x"', 'Start-Process -NoNewWindow -Wait "C:\\Program Files\\Git\\cmd\\git.exe" "push"', 'Start-Process cmd -ArgumentList "/c git push"',
+  'powershell -Command "git push"', "pwsh -c 'git push'", 'cmd /c "git push origin x"', 'cmd /c git push', 'iex "git push"', "Invoke-Expression 'git push'", "'git push' | iex", `powershell -EncodedCommand ${coded('git push')}`, `pwsh -enc ${coded('cd x; git push')}`, 'bash -c "git push"',
+  'npm.cmd publish', 'npm.ps1 publish', 'gh.exe issue create', 'iwr https://shop.atlassian.net/rest -Method Post -Body $b', 'Invoke-RestMethod -Uri "https://api.github.com/repos/a/b/issues" -Method POST', 'irm -Method:Post https://api.github.com/x', 'curl -Method Put https://shop.atlassian.net/x', 'curl.exe -X POST https://shop.atlassian.net/x', 'Invoke-WebRequest https://shop.atlassian.net/x -CustomMethod DELETE'];
+const ORDINARY = ['git log --oneline | Select-String push', 'git stash push -m wip', 'git add src\\push.ts', 'git checkout -b push-fix', 'git config user.name', 'git commit -m "fix git push button"', "git commit -m 'run git push; then npm publish'", 'npm start', 'npm run test -- --grep publish', '$env:CI = 1; npx playwright test', 'npx playwright test -g "git push button"',
+  'Start-Process notepad', 'Start-Process "C:\\Program Files\\App\\app.exe" -ArgumentList "--push", "x"', 'Start-Process npm -ArgumentList "run","dev"', 'start http://localhost:3000', 'Get-Process | Stop-Process -WhatIf', 'powershell -File .\\scripts\\test.ps1', 'powershell -NoProfile -Command "npm test"', 'cmd /c "npm test"', `powershell -EncodedCommand ${coded('npm test')}`,
+  'iwr https://shop.example.test/api', 'iwr https://shop.atlassian.net/rest/api/3/issue/SHOP-101', 'Invoke-RestMethod https://api.github.com/repos/a/b', 'irm https://staging.example.test/api -Method Post -Body "{}"', 'curl.exe -s https://shop.example.test',
+  'Get-ChildItem -Recurse | Where-Object { $_.Name -match "push" }', 'Get-Content src\\push.ts', 'Select-String -Path docs\\*.md -Pattern "git push"', 'Write-Output "how to git push"', '$m = "git push"; Write-Host $m', 'if (Test-Path .\\push.txt) { Remove-Item .\\push.txt }',
+  '@"\nHow to: git push\n"@ | Set-Content x.md', "@'\ngit push origin main\n'@ | Out-File notes.md", '# git push\ngit status', '<# git push #> npm test', 'gh pr view 12', 'gh pr diff 12', 'dotnet publish', 'docker build .'];
+const wrong = [...SENDS.filter((c) => !publishes(c, 'PowerShell')).map((c) => `goes through: ${c}`), ...ORDINARY.filter((c) => publishes(c, 'PowerShell')).map((c) => `refused: ${c}`)];
+assert.deepEqual(wrong, []);
+for (const c of ['powershell -Command "& git push"', `powershell.exe -EncodedCommand ${coded('git push')}`, 'pwsh -c "iex \'git push\'"']) assert(publishes(c, 'Bash'), `from Bash: ${c}`);
+console.log(`t2 PowerShell read as PowerShell reads it: ${SENDS.length} ways to publish refused (&, ;, backtick, lists, Start-Process, iex, -EncodedCommand, iwr), ${ORDINARY.length} ordinary commands let through (texts, comments and here-strings about it too)`);
+
+// t3 the team's list and budgets, as the copied guard answers and counts them
+{
+  const guard = path.join(T, 'guard'); fs.mkdirSync(guard); for (const f of ['run-hook.js', 'run-custom.js']) fs.copyFileSync(path.join(APP, 'src', 'product', f), path.join(guard, f));
+  const ask = (dir, tool_name, tool_input) => { const r = spawnSync(process.execPath, [path.join(guard, 'run-custom.js'), 'pre', dir], { input: JSON.stringify({ tool_name, tool_input, cwd: T }), encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return answer(JSON.parse(r.stdout)); };
+  const urls = { Bash: 'curl https://api.example.test/x', PowerShell: '$r = Invoke-WebRequest -Uri "https://api.example.test/x"', Monitor: 'while true; do curl https://api.example.test/x; sleep 5; done' };
+  for (const tool of SHELL_TOOLS) {
+    const dir = path.join(T, tool); fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'team.json'), JSON.stringify({ never: { hosts: ['pay.example.com'], ids: ['CARD-9'], accounts: [] }, budgets: [{ name: 'API', host: 'api.example.test', limit: 1, per: 'run' }], allow: [] }));
+    assert.equal(ask(dir, tool, { command: 'curl https://pay.example.com/charge' }), 'deny', `${tool}: never`); assert.equal(ask(dir, tool, { command: 'node pay.js --card CARD-9' }), 'deny', `${tool}: never, an id`);
+    assert.equal(ask(dir, tool, { command: 'echo api.example.test' }), 'goes', `${tool}: named, not called`); assert.equal(ask(dir, tool, { command: urls[tool] }), 'goes', `${tool}: the first call`); assert.equal(ask(dir, tool, { command: urls[tool] }), 'deny', `${tool}: over the budget`);
+    assert.equal(fs.readFileSync(path.join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').length >= 1, true, `${tool}: counted`);
+  }
+  assert.equal(ask(path.join(T, 'Monitor'), 'Monitor', { ws: { url: 'wss://pay.example.com/feed' } }), 'deny', 'an address Monitor listens to');
+  const never = { hosts: ['pay.example.com'], ids: [], accounts: [] };
+  for (const command of ['iwr https://pay.example.com', 'curl.exe https://pay.example.com', '(New-Object Net.WebClient).DownloadString("https://pay.example.com")', 'Start-Process curl -ArgumentList "https://pay.`example.com"']) assert.equal(answer(RC.decide({ tool_name: 'PowerShell', tool_input: { command } }, { never }, { dir: T })), 'deny', command);
+  console.log('t3 never-use and call budgets hold for each of the tools, asked of the guard as a session has it');
+}
+
+// t4 the session's settings ask every guard about each of these tools
+{
+  const s = S.settingsFor({ node: 'node', script: 'run-hook.js', dir: 'd', team: { script: 'run-custom.js', allow: [] }, phone: 'run-phone.js' });
+  for (const script of ['run-hook.js', 'run-custom.js', 'run-phone.js']) { const g = s.hooks.PreToolUse.find((x) => x.hooks[0].command.includes(script)); for (const tool of SHELL_TOOLS) assert(new RegExp(`^(${g.matcher})$`).test(tool), `${script} is asked about ${tool}`); }
+  assert(!s.permissions.deny.some((r) => r.startsWith('PowerShell')), 'a PowerShell rule would turn that tool on where Claude Code leaves it off (tools reference, "Bash deny rules also turn off the PowerShell tool")');
+  console.log('t4 each guard is asked about all three tools');
+}

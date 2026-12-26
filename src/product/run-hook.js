@@ -13,8 +13,16 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+// The tools of Claude Code that run a command, and the command of a call to one of them (null: another tool). Every guard of
+// a run asks here, and so do the matchers in the session's settings (sessions.js), so that none knows fewer than another.
+const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor'];
+const commandOf = (input) => (SHELL_TOOLS.includes(input?.tool_name) ? String(input.tool_input?.command ?? '') : null);
+
 // Never available to a run, whatever the supervision: anything that publishes outside the machine. Posting is the
-// app's job, after the approval gate. These are the session's deny rules; `publishes` below is the second line.
+// app's job, after the approval gate. These are the session's deny rules; `publishes` below is the second line. Claude Code
+// holds Monitor to the rules for Bash. There are none for PowerShell on purpose: on Windows with Git Bash, Claude Code turns
+// its PowerShell tool off as long as only Bash has such rules, and one PowerShell(…) rule here would turn it on for every
+// run. Where it is on all the same, `publishes` is what stops it.
 const NEVER = ['Bash(git push *)', 'Bash(gh pr create *)', 'Bash(gh pr comment *)', 'Bash(gh pr merge *)', 'Bash(gh pr review *)', 'Bash(gh pr edit *)', 'Bash(gh pr close *)', 'Bash(gh pr reopen *)', 'Bash(gh pr ready *)', 'Bash(gh issue *)', 'Bash(gh release *)', 'Bash(gh api *)', 'Bash(npm publish *)'];
 const PUBLISH_REFUSED = 'Publishing (push, pull requests, issues, releases, packages) is not available to a run. Test Lab posts results itself, as the person approved or allowed.';
 
@@ -38,16 +46,48 @@ function commandsIn(line, depth = 0) {
   }
   end(); return out;
 }
-const programOf = (w) => String(w).split(/[\\/]/).at(-1).toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
+// The same for PowerShell: a backtick escapes, a backslash is a plain character, quotes are doubled inside themselves, a comma
+// joins a list, { } holds commands, @' '@ is a text. A list of texts in brackets, @('push','x'), is words where it stands.
+const PS_LIST = /^@?\(\s*(?:'[^']*'|"[^"$`]*"|[\w./:-]+)(?:\s*,\s*(?:'[^']*'|"[^"$`]*"|[\w./:-]+))*\s*\)/;
+function commandsInPs(line, depth = 0) {
+  const out = []; let words = []; let w = null; let list = 0; const s = String(line ?? '').replace(/`\r?\n/g, ' '); if (depth > 4) return out;
+  const word = () => { if (w != null) words.push(w); w = null; }; const end = () => { word(); if (words.length) out.push(words); words = []; };
+  const inner = (from) => { let n = 1; let i = from; for (; i < s.length && n; i += 1) { if (s[i] === '(') n += 1; else if (s[i] === ')') n -= 1; } out.push(...commandsInPs(s.slice(from, n ? i : i - 1), depth + 1)); return i; };
+  const escaped = (c) => ({ n: '\n', r: '\r', t: '\t', 0: '' }[c] ?? c ?? '');
+  const text = (from, to) => { let t = ''; for (let i = from; i < to; i += 1) { if (s[i] === '`') { i += 1; t += escaped(s[i]); } else if (s[i] === '$' && s[i + 1] === '(') i = inner(i + 2) - 1; else if (s[i] === '"' && s[i + 1] === '"') { i += 1; t += '"'; } else t += s[i]; } return t; };
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i]; const here = ch === '@' && /^@(['"])[ \t]*\r?\n/.exec(s.slice(i, i + 200));
+    if (here) { const from = i + here[0].length; const e = s.indexOf(`\n${here[1]}@`, from - 1); const to = e < 0 ? s.length : e; w = (w ?? '') + (here[1] === '"' ? text(from, to) : s.slice(from, to)); i = to + 2; }
+    else if (ch === '`') { i += 1; w = (w ?? '') + (s[i] ?? ''); }
+    else if (ch === "'") { let k = i + 1; let t = ''; for (; k < s.length; k += 1) { if (s[k] !== "'") t += s[k]; else if (s[k + 1] === "'") { t += "'"; k += 1; } else break; } w = (w ?? '') + t; i = k; }
+    else if (ch === '"') { let k = i + 1; for (let n = 0; k < s.length; k += 1) { if (s[k] === '`') k += 1; else if (s[k] === '$' && s[k + 1] === '(') { n += 1; k += 1; } else if (n && s[k] === ')') n -= 1; else if (!n && s[k] === '"') { if (s[k + 1] === '"') k += 1; else break; } } w = (w ?? '') + text(i + 1, Math.min(k, s.length)); i = k; }
+    else if (ch === '<' && s[i + 1] === '#') { const e = s.indexOf('#>', i + 2); i = e < 0 ? s.length : e + 1; }
+    else if (ch === '#' && w == null) { const e = s.indexOf('\n', i); i = (e < 0 ? s.length : e) - 1; }
+    else if ((ch === '@' || ch === '(') && words.length && w == null && PS_LIST.test(s.slice(i, i + 4000))) { list += 1; if (ch === '@') i += 1; }
+    else if (ch === ')' && list) { list -= 1; word(); }
+    else if (/[;&|\n(){}]/.test(ch)) end();
+    else if (/[\s<>,]/.test(ch)) word();
+    else w = (w ?? '') + ch;
+  }
+  end(); return out;
+}
+const programOf = (w) => String(w).split(/[\\/]/).at(-1).toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, '');
 // the words after a program's own options, some of which take the next word as their value
 function past(words, i, takes) { let k = i; while (k < words.length && words[k].startsWith('-')) k += takes.test(words[k]) ? 2 : 1; return k; }
 const GIT_SENDS = /^(push|send-pack|send-email|request-pull|http-push|remote-(https?|ftps?|ext|fd))$/; const PACKAGE_SENDS = /^(publish|unpublish|dist-tag|deprecate)$/;
-const LINE = new Set(['sh', 'bash', 'rbash', 'zsh', 'dash', 'ksh', 'fish', 'ash', 'csh', 'tcsh', 'cmd', 'powershell', 'pwsh', 'eval', 'ssh', 'su', 'watch', 'env', 'parallel', 'script']); // these read one of their words as a command line
+const LINE = new Set(['sh', 'bash', 'rbash', 'zsh', 'dash', 'ksh', 'fish', 'ash', 'csh', 'tcsh', 'cmd', 'powershell', 'pwsh', 'eval', 'ssh', 'su', 'watch', 'env', 'parallel', 'script', 'iex', 'invoke-expression']); // these read one of their words as a command line
+const PS_READS = /^(powershell|pwsh|iex|invoke-expression)$/; // … and these as PowerShell
+const PS_CODED = /^[-/]e(c|n|nc|nco\w*)?$/i; const plain = (v) => { try { return Buffer.from(String(v ?? ''), 'base64').toString('utf16le'); } catch { return ''; } }; // powershell -EncodedCommand
+const PS_FETCH = /^(iwr|irm|invoke-webrequest|invoke-restmethod)$/; const JIRA_GITHUB = /(^|[/.@])(atlassian\.net|api\.github\.com|uploads\.github\.com)([/:?]|$)/i; const WRITES = /^(POST|PUT|PATCH|DELETE|MERGE)$/i;
 // Does one simple command publish? Looked for at every word, so also behind env, xargs, npx or find -exec.
 function sends(words) {
   for (let i = 0; i < words.length; i += 1) {
     const name = programOf(words[i]); const rest = words.slice(i + 1);
-    if (LINE.has(name) && (rest.some((w) => /\s/.test(w) && publishes(w)) || (name === 'eval' && publishes(rest.join(' '))))) return true;
+    const as = PS_READS.test(name) ? 'PowerShell' : 'Bash';
+    if (LINE.has(name) && (rest.some((w) => /\s/.test(w) && publishes(w, as)) || (/^(eval|iex|invoke-expression)$/.test(name) && publishes(rest.join(' '), as)))) return true;
+    if (/^(powershell|pwsh)$/.test(name) && rest.some((w, j) => PS_CODED.test(w) && publishes(plain(rest[j + 1]), 'PowerShell'))) return true;
+    // Start-Process git -ArgumentList 'push origin x': the program and its words, however they are divided
+    if (/^(start-process|saps|start)$/.test(name) && rest.some((w) => /\s/.test(w)) && sends(rest.filter((w) => !/^-(filepath|argumentlist|args)$/i.test(w)).flatMap((w, j) => (j ? w.split(/\s+/).map((x) => x.replace(/^["']|["']$/g, '')) : [w])).filter(Boolean))) return true;
     if (name === 'git') {
       const k = past(words, i + 1, /^(-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env|--super-prefix)$/); const sub = words[k] ?? ''; const more = words.slice(k + 1);
       if (GIT_SENDS.test(sub) || (/^(subtree|lfs)$/.test(sub) && more.includes('push')) || (sub === 'svn' && more.includes('dcommit')) || (sub === 'p4' && more.includes('submit'))) return true;
@@ -68,16 +108,19 @@ function sends(words) {
       if (PACKAGE_SENDS.test(words[k] ?? '')) return true;
     }
     if ((name === 'gem' && rest[0] === 'push') || (name === 'twine' && rest.includes('upload')) || (/^(docker|podman)$/.test(name) && (rest[0] === 'push' || (rest[0] === 'image' && rest[1] === 'push')))) return true;
-    if (name === 'curl' && rest.some((w) => /(^|[/.@])(atlassian\.net|api\.github\.com|uploads\.github\.com)([/:?]|$)/i.test(w)) && rest.some((w, j) => /^(-X|--request=?)(POST|PUT|PATCH|DELETE)$/i.test(w) || (/^(-X|--request)$/.test(w) && /^(POST|PUT|PATCH|DELETE)$/i.test(rest[j + 1] ?? '')) || /^(-[dFT]|--(data|form|json|upload-file))/.test(w))) return true;
+    if ((name === 'curl' || PS_FETCH.test(name)) && rest.some((w) => JIRA_GITHUB.test(w)) && rest.some((w, j) => (/^-(me\w*|custommethod):?$/i.test(w) && WRITES.test(rest[j + 1] ?? '')) || /^-(me\w*|custommethod):(post|put|patch|delete|merge)$/i.test(w) || (PS_FETCH.test(name) && /^-(infile|form)\b/i.test(w)))) return true;
+    if (name === 'curl' && rest.some((w) => JIRA_GITHUB.test(w)) && rest.some((w, j) => /^(-X|--request=?)(POST|PUT|PATCH|DELETE)$/i.test(w) || (/^(-X|--request)$/.test(w) && /^(POST|PUT|PATCH|DELETE)$/i.test(rest[j + 1] ?? '')) || /^(-[dFT]|--(data|form|json|upload-file))/.test(w))) return true;
   }
   return false;
 }
 
 // The patterns in NEVER miss `git -C dir push`, `/usr/bin/git push`, `cd x && git push`, an alias in a subshell and the
-// like. Anything that looks like publishing is refused here as well, on every Bash call, whoever approved it.
-function publishes(command) {
-  const c = String(command ?? '');
-  if (commandsIn(c).some((words) => sends(words))) return true;
+// like. Anything that looks like publishing is refused here as well, on every call that runs a command, whoever approved it.
+function publishes(command, tool = 'Bash') {
+  const c = String(command ?? ''); const all = tool === 'PowerShell' ? commandsInPs(c) : commandsIn(c);
+  if (all.some((words) => sends(words))) return true;
+  // (only read in PowerShell's own way: the rougher look below would take its here-strings and comments for commands)
+  if (tool === 'PowerShell') return all.some((words) => words.length === 1 && /^(iex|invoke-expression)$/i.test(words[0])) && all.flat().some((w) => /\s/.test(w) && w !== c && publishes(w, tool)); // 'git …' | iex
   // each simple command on its own: split on ; && || | newlines and command substitutions
   for (const seg of c.split(/;|&&|\|\||\||\n|\$\(|\)|`/)) {
     const words = seg.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
@@ -274,10 +317,10 @@ function touches(command, protect, cwd, { roots = null, since = 0 } = {}, depth 
 function decide(input, { roots = null, protect = null, made = null } = {}) {
   const tool = input?.tool_name; const t = input?.tool_input ?? {};
   const say = (permissionDecision, permissionDecisionReason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
-  if (tool === 'Bash' && publishes(t.command)) return say('deny', PUBLISH_REFUSED);
+  const command = commandOf(input); if (command != null && publishes(command, tool)) return say('deny', PUBLISH_REFUSED);
   if (shutOf(protect).length) {
     const cwd = native(input?.cwd) || process.cwd();
-    if (/^(Bash|PowerShell|Monitor)$/.test(tool ?? '')) { const x = touches(t.command, protect, cwd, { roots, since: made?.since ?? 0 }); if (x) return say('deny', SHUT[x]); }
+    if (command != null) { const x = touches(command, protect, cwd, { roots, since: made?.since ?? 0 }); if (x) return say('deny', SHUT[x]); }
     if (/^(Read|Glob|Grep)$/.test(tool ?? '')) {
       const places = placesOf(tool, t) ?? []; if (places.some(({ at, rest }) => inShut(at, protect, cwd) || (rest.length && mayMean([at, ...rest].join('/'), protect, cwd)))) return say('deny', SHUT.named);
       if (tool === 'Grep' && (places.length ? places : [{ at: '.' }]).some(({ at }) => parentOf(at, protect, cwd, roots))) return say('deny', SHUT.parent);
@@ -329,4 +372,4 @@ if (require.main === module) {
   process.exit(2);
 }
 
-module.exports = { NEVER, PUBLISH_REFUSED, publishes, decide, own, its, native, outside, realish, exportLine, handEnv };
+module.exports = { SHELL_TOOLS, commandOf, NEVER, PUBLISH_REFUSED, publishes, decide, own, its, native, outside, realish, exportLine, handEnv };

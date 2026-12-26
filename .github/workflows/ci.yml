@@ -30,6 +30,9 @@ jobs:
         run: npm test
       - name: Window tests
         run: npm run test:window
+      - name: Windows checks (each does it the old way first, which has to fail, and then the way it is now)
+        if: always() && runner.os == 'Windows'
+        run: node tests/windows.test.js
 
       - name: Launcher .dmg builds, and the launcher installs the latest Test Lab
         if: runner.os == 'macOS'
@@ -87,3 +90,6 @@ jobs:
         run: npm test
       - name: Window tests with terminals
         run: node tests/window.js studio sessions sessions-quit sessions-panel
+      - name: Windows checks (each does it the old way first, which has to fail, and then the way it is now)
+        if: always() && runner.os == 'Windows'
+        run: node tests/windows.test.js

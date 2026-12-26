@@ -3,6 +3,7 @@
 // Reads only the session's transcript and job files. It never touches the daemon's sockets or keys.
 const fs = require('node:fs');
 const { launcher } = require('./winbin');
+const { SHELL_TOOLS } = require('./product/run-hook');
 const { copyOf } = require('./product/sessions');
 const os = require('node:os');
 const path = require('node:path');
@@ -29,7 +30,7 @@ function tailLines(file, bytes) {
 }
 
 function toolBrief(name, input = {}) {
-  if (name === 'Bash') return clip(input.description ? `${input.description} · ${input.command ?? ''}` : input.command, 400);
+  if (SHELL_TOOLS.includes(name) && input.command != null) return clip(input.description ? `${input.description} · ${input.command ?? ''}` : input.command, 400);
   if (name === 'mcp__achilles__delegate_qa') return clip(input.task, 500);
   if (name === 'SendMessage') return clip(`to ${input.to ?? input.recipient ?? '?'}: ${input.summary ?? input.message ?? input.content ?? ''}`, 400);
   if (name === 'AskUserQuestion') return clip((input.questions ?? []).map((q) => q.question).join(' / '), 600);
