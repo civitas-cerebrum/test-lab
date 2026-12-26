@@ -356,6 +356,8 @@ function prepareHandbook(cwd, { owned = true } = {}) {
   if (handbookProblem) notifier?.event({ kind: 'coordinator', id: `handbook:${book.error}`, target: { screen: 'coordinator' }, title: 'The coordinator has no handbook', body: handbookProblem });
   return book;
 }
+// the sessions Test Lab started for tickets, in every project: none of them is a coordinator
+const runJobs = () => product?.pipeline.runJobs() ?? [];
 // Start (no coordinator) or continue (a stopped one). Shared by the button and the automatic start, so two never overlap.
 // check: skip a start Claude Code's record says it would refuse. "try again" passes false: Claude Code itself decides.
 async function startCoordinator(c, request = null, { check = true } = {}) {
@@ -379,7 +381,7 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
   }
   ensuring = true; let handed = false; const proof = c?.owned === false ? null : proofsOf().next(); // one the person attached never gets one: what it asks for waits for their click
   try {
-    const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => { handed = true; return argsFor(stopped, request, book.ok ? book : null, proof?.value); } });
+    const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, runs: runJobs(), job: c?.job ?? null, coordinator: c, args: (stopped) => { handed = true; return argsFor(stopped, request, book.ok ? book : null, proof?.value); } });
     if (r.ok && handed) proof?.keep(); // one that already ran keeps the proof it has
     if (r.ok && r.job && !c) remember({ job: r.job, name: coord.NAME }, { owned: true });
     if (r.ok) startProblem = null;
@@ -409,8 +411,8 @@ async function ensureCoordinator(list, force = false, check = true) {
     startProblem = null; force = true;
   }
   const c = coordination(model).coordinator;
-  if (force) { ensureFailedAt = 0; ensureKey = coord.decide({ prefs: prefs.read(), live: list, coordinator: c, workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, noContinue: !!c && continueFailed === c.job }).key ?? null; }
-  const d = coord.decide({ prefs: prefs.read(), live: list, coordinator: c, workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, busy: ensuring, failedAt: ensureFailedAt, previous: ensureKey, noContinue: !!c && continueFailed === c.job });
+  if (force) { ensureFailedAt = 0; ensureKey = coord.decide({ prefs: prefs.read(), live: list, coordinator: c, workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, runs: runJobs(), noContinue: !!c && continueFailed === c.job }).key ?? null; }
+  const d = coord.decide({ prefs: prefs.read(), live: list, coordinator: c, workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, runs: runJobs(), busy: ensuring, failedAt: ensureFailedAt, previous: ensureKey, noContinue: !!c && continueFailed === c.job });
   ensureWhy = d.why; ensureKey = d.key ?? null;
   if (d.action === 'none') return;
   const r = await startCoordinator(d.action === 'continue' ? c : null, null, { check });

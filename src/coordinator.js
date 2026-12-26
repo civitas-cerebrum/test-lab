@@ -133,7 +133,7 @@ function startArgs({ stopped = null, mode = READY, cwd, checkout = null, folders
 //   previous    the key of the last decision: a start or continue is made only when two checks in a row agree, so a
 //               coordinator that is restarting (or Test Lab itself, starting up) is not taken for a missing one
 //   noContinue  continuing the remembered coordinator failed (its conversation may be gone): start a new one instead
-function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = false, failedAt = 0, previous = null, noContinue = false, now = Date.now() }) {
+function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = false, failedAt = 0, previous = null, noContinue = false, runs = [], now = Date.now() }) {
   const none = (why) => ({ action: 'none', why });
   const twice = (d) => { const key = `${d.action}:${coordinator?.job ?? ''}`; return previous === key ? { ...d, key } : { action: 'none', why: 'checking again before acting', key }; };
   if (!prefs?.keepRunning) return none('off');
@@ -147,8 +147,9 @@ function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = f
   if (failedAt && now - failedAt < 10 * 60e3) return none('failed recently');
   if (!noContinue && coordinator?.sessionId && SESSION_ID.test(coordinator.sessionId)) return twice({ action: 'continue', why: `continue ${coordinator.name ?? coordinator.job}` });
   if (!workspace) return none('no folder');
-  // a loop-like session in, above or inside the folders it would serve: open it, do not start a second one
-  const near = live.filter((s) => s.cwd && /qa|loop|pipeline/i.test(s.name ?? '') && [workspace, cwd].some((f) => f && (inside(f, s.cwd) || inside(s.cwd, f))));
+  // a loop-like session in, above or inside the folders it would serve: open it, do not start a second one (runs: the
+  // sessions Test Lab started for tickets, whatever their names)
+  const near = live.filter((s) => s.cwd && !runs.includes(s.id) && /qa|loop|pipeline/i.test(s.name ?? '') && [workspace, cwd].some((f) => f && (inside(f, s.cwd) || inside(s.cwd, f))));
   if (near.length) return none(`a loop session already exists (${near.map((s) => s.name).join(', ')})`);
   return twice({ action: 'start', why: 'none running' });
 }

@@ -2404,6 +2404,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       }
       return out.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
     },
+    // the ids of every session started for a ticket, in every project
+    runJobs() { const out = new Set([...live.values(), ...talks.values(), ...adrift].map((x) => x.job)); eachProject((p) => { for (const t of Object.values(peek(p.id).tickets)) for (const r of t.runs ?? []) out.add(r.job); }); out.delete(null); out.delete(undefined); return [...out]; },
     // the live session behind a run, for the terminal: only a session Test Lab started and still watches
     attachable(pid, runId) { const slot = slotFor(pid, runOf(pid, runId)); return slot?.job ? { job: slot.job, key: slot.key, cwd: projects.get(pid)?.repo ?? null, secrets: !!projects.get(pid) && secretsOf(projects.get(pid)).length > 0 } : null; },
     // stop a session from the Sessions view: the ticket's run through the same path as the ticket page, a reopened one directly

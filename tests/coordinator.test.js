@@ -129,6 +129,13 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
     }
     delete process.env.TEST_LAB_SESSIONS_HOME; delete process.env.TEST_LAB_CLAUDE_LOG;
   });
+  await check('a ticket\'s run is no loop, whatever its project or stage is called: the first coordinator starts beside it', async () => {
+    const loop = require(`${APP}/src/loop.js`); const run = { id: 'abab1212', name: 'QAS-101 · Test', state: 'working', cwd: '/w' }; const own = { ...run, id: 'cdcd3434', name: 'QA Loop' }; const o = { coordinator: null, workspace: '/w', cwd: '/w' };
+    const auto = (live, runs) => { const a = { ...o, prefs: { keepRunning: true }, live, runs }; const first = coord.decide(a); return first.key ? coord.decide({ ...a, previous: first.key }).action : first.action; };
+    for (const name of ['QAS-101 · Test', 'SHOP-101 · QA']) { const live = [{ ...run, name }]; assert.equal(loop.startDecision({ ...o, live, runs: [run.id] }).do, 'start', name); assert.equal(auto(live, [run.id]), 'start', name); assert.equal(loop.startDecision({ ...o, live, runs: [] }).do, 'refuse', 'a session of that name Test Lab did not start still counts'); }
+    assert.equal(loop.startDecision({ ...o, live: [run, own], runs: [run.id] }).do, 'refuse', 'a loop beside the run'); assert.equal(auto([run, own], [run.id]), 'none');
+    const L = lab(); await L.pipe.poll(L.pid); assert((await L.pipe.run(L.pid, 'SHOP-101')).ok); const { job } = L.t('SHOP-101').runs[0]; assert(job && L.pipe.runJobs().includes(job), 'the pipeline does not say which sessions are its own'); await L.pipe.stop(L.pid); assert(L.pipe.runJobs().includes(job)); L.pipe.close();
+  });
   await check('where an attached session picks up the tickets, the answer does not promise a start', async () => {
     const L = lab({ auto: { by: 'coordinator', name: 'My loop', on: true } }); await L.pipe.poll(L.pid); assert((await L.pipe.run(L.pid, 'SHOP-101')).ok);
     const r = await L.ask('SHOP-103'); assert(r.queued && /My loop/.test(r.message) && !/it starts (when|after)/.test(r.message), JSON.stringify(r)); await L.pipe.stop(L.pid); await wait(700); assert.equal(L.pipe.status(L.pid).active, null, 'nothing starts it'); L.pipe.close();

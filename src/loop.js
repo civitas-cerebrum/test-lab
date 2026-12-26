@@ -217,12 +217,14 @@ const printedJob = (out) => [...String(out ?? '').matchAll(/(?<![\w-])([a-f0-9]{
 // Test Lab's own session is called "QA Loop" in Claude Code; Test Lab's texts call it the coordinator. A session the
 // person attached keeps the name they gave it.
 const called = (name, own = 'The coordinator') => (!name || name === 'QA Loop' ? own : name);
-function startDecision({ live, coordinator = null, workspace, cwd = workspace }) {
+// runs: the ids of the sessions Test Lab started for tickets. They are named after the ticket and its stage, so a project
+// called QAS or a stage called QA must not make one look like a loop.
+function startDecision({ live, coordinator = null, workspace, cwd = workspace, runs = [] }) {
   if (!workspace) return { do: 'refuse', error: 'Choose the test-automation checkout in Settings first' };
   if (!live) return { do: 'refuse', error: 'Claude Code did not give its list of sessions, so Test Lab cannot tell whether a loop is already running. Nothing was started.' };
   if (coordinator && live.some((s) => s.id === coordinator.job)) return { do: 'refuse', error: `${called(coordinator.name)} is already running` };
   if (coordinator?.sessionId && /^[a-f0-9-]{36}$/.test(coordinator.sessionId)) return { do: 'continue' };
-  const near = [...new Set([...sessionsNear(live, workspace), ...sessionsNear(live, cwd), ...live.filter((s) => cwd && s.cwd && s.cwd.startsWith(cwd + path.sep))])].filter((s) => /qa|loop|pipeline/i.test(s.name ?? ''));
+  const near = [...new Set([...sessionsNear(live, workspace), ...sessionsNear(live, cwd), ...live.filter((s) => cwd && s.cwd && s.cwd.startsWith(cwd + path.sep))])].filter((s) => /qa|loop|pipeline/i.test(s.name ?? '') && !runs.includes(s.id));
   if (near.length) return { do: 'refuse', error: `A loop session already exists here (${near.map((s) => `${s.name} · ${s.state}`).join(', ')}). Open it in the coordinator's panel instead of starting a second one: two loops would claim and post twice.` };
   return { do: 'start' };
 }
@@ -260,10 +262,10 @@ async function continueSession({ claudeBin, coordinator: c, args, waits = COPY_W
   return { ok: false, copy: true, error: `Claude Code still counts ${name} as running, so each try to continue it opened a second session. Test Lab stopped those at once; the conversation of ${name} is kept.`, next: 'Wait a minute, then start it again.' };
 }
 // cwd: the folder a new coordinator runs in (the workspace, or a folder that contains it).
-async function control({ action, claudeBin, workspace, cwd = workspace, job, coordinator = null, args, waits = null }) {
+async function control({ action, claudeBin, workspace, cwd = workspace, job, coordinator = null, args, waits = null, runs = [] }) {
   const ok = (r, done) => (r.code === 0 ? { ok: true, note: clip(r.out, 400) || done, job: printedJob(r.out) } : { ok: false, error: clip(r.out, 400) || `claude stopped with code ${r.code}` });
   if (action === 'start') {
-    const d = startDecision({ live: workspace ? await listSessions(claudeBin) : [], coordinator, workspace, cwd });
+    const d = startDecision({ live: workspace ? await listSessions(claudeBin) : [], coordinator, workspace, cwd, runs });
     if (d.do === 'refuse') return { ok: false, error: d.error };
     if (d.do === 'continue') return continueSession({ claudeBin, coordinator, args: args(coordinator), ...(waits ? { waits } : {}) });
     return ok(await run(claudeBin, args(null), { cwd, timeoutMs: 60000 }), 'Started.');
