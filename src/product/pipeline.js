@@ -1252,10 +1252,9 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // cut: why the run did not come to its own end, in words; what it wrote then never goes out by itself
   // begin(ticket): what is recorded first, in the same step (the run itself, for a reopened session's new verdict)
   function finishRun(pid, key, runId, outFile, cost, failure, paused = false, first = null, cut = null, begin = null, wait = null) {
-    const last = validVerdict(outFile); let v = first ?? last; const valid = !!v;
+    const project = projects.get(pid); const clean = (x) => (x ? maskDeep(masker(project ? secretsOf(project) : everySecret()), x) : null);
+    const last = clean(validVerdict(outFile)); first = clean(first); let v = first ?? last; const valid = !!v; // masked before any of it is copied: the build and the pull request it names stay on the run
     maskVerdict(outFile, pid); // however the run ended: a verdict, a stop, a failure, a limit (read first: what differs from the first verdict is looked for in what it wrote)
-    const project = projects.get(pid);
-    maskVerdict(outFile, pid); // however the run ended: a verdict, a stop, a failure, a limit
     update(pid, (st) => {
       const t = st.tickets[key]; if (!t) return; begin?.(t);
       const run = t.runs.find((r) => r.id === runId); if (run) { run.endedAt = now(); run.cost = cost; run.verdict = valid ? v.verdict : null; if (valid && typeof v.build === 'string' && v.build.trim()) run.build = clip(v.build.trim(), 200); if (valid) run.pull = pullNamed(v); }
@@ -1269,16 +1268,15 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         t.error = paused ? (can ? (failure && !stopped ? failure : 'Paused by you. ▶ continues the run where it stopped.') : 'Paused before the run had a session to continue; ↻ starts it again.') : stopped ? 'Stopped by you. ↻ starts a fresh run; to go on where it stopped instead, continue its session (Sessions).' : failure || 'The run ended without a verdict.';
         return;
       }
-      const mask = masker(secretsOf(project)); const known = knownIn(project);
+      const known = knownIn(project);
       const changed = cut ? [`The run had already written its verdict, but ${cut} before it had ended. So nothing went out by itself: it waits for you.`] : [];
       if (first && last) {
-        const differs = verdictChanges(maskDeep(mask, first), maskDeep(mask, last), (x) => hideSecrets(x, known));
+        const differs = verdictChanges(first, last, (x) => hideSecrets(x, known));
         if (differs.length) changed.push(`The run had already given its verdict; after that it may only add missing defect ids, but its second answer changed more. The first verdict stands and waits for you. Different: ${differs.join('; ')}.`);
         else v = { ...first, bugs: (Array.isArray(first.bugs) ? first.bugs : []).map((b, i) => (b && !defectNo(b.id) && defectNo(last.bugs[i]?.id) ? { ...b, id: last.bugs[i].id } : b)) };
         if (!saysGaps(first) && saysGaps(last)) v = { ...v, notTested: last.notTested }; // more that is open never makes a verdict better than it was
       }
       if (run?.less && !saysGaps(v)) changed.push('The verdict does not say what was not tested, not even that it was nothing, so it waits for you.');
-      v = maskDeep(mask, v);
       const listed = (l, n) => (Array.isArray(l) ? l : []).filter((x) => typeof x === 'string' && x.trim()).slice(0, 20).map((x) => clip(hideSecrets(x.trim(), known), n));
       const assumed = listed(v.assumptions, 400); if (assumed.length && run) run.assumptions = assumed;
       // what the run leaves to the person: shown on the ticket, not in the comment; a pass, or a blocked, does not go out before they saw it
