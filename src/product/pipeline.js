@@ -2616,7 +2616,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       if (sm === '' || bd === '' || (sm ?? bd) == null) return { ok: false, error: 'A bug needs a summary and a body' };
       if (sm?.length > LIMITS.summary) return { ok: false, error: `The summary has ${sm.length} characters; Jira takes ${LIMITS.summary}.` };
       if (bd?.length > BODY_MAX) return { ok: false, error: `The body has ${bd.length} characters; Jira takes ${BODY_MAX}.` };
-      return changeDraft(pid, key, (d) => { const x = d.defects?.[placeOf(d.defects, ref, 'uid')]; if (!x) return NO_BUG; x.summary = sm ?? x.summary; x.body = bd ?? x.body; x.edited = true; return true; });
+      return changeDraft(pid, key, (d) => { const x = d.defects?.[placeOf(d.defects, ref, 'uid')]; if (!x) return NO_BUG; if (sm && sm !== x.summary) { const was = (d.renamed ??= []).find((y) => y.to === x.summary); if (was) was.to = sm; else d.renamed.push({ from: x.summary, to: sm }); } /* (the run's own list keeps its words: renderer/bug-rows.js) */ x.summary = sm ?? x.summary; x.body = bd ?? x.body; x.edited = true; return true; });
     },
     // a file the owner adds from the Evidence tab: the same rules as a run's evidence (inside the project or the
     // run's folders, an evidence type, a sane size); it changes the fingerprint like any edit
