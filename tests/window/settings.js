@@ -102,6 +102,10 @@ module.exports = (win, app) => {
       const kept = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'notifications.json'), 'utf8')).kinds;
       log('17b switched off "post failed" → kept:', JSON.stringify(kept), '| still unchecked after redraw:', await js(`!document.querySelector('[data-notify-kind=post-failed]').checked`));
       if (kept['post-failed'] !== false || !(await js(`!document.querySelector('[data-notify-kind=post-failed]').checked`))) throw new Error('the switch was not kept');
+      // 17b2 a switch that cannot be saved says so, and the box is as it is kept (a folder in the file's place: not writable on any system)
+      { const f = path.join(app.getPath('userData'), 'notifications.json'); fs.renameSync(f, `${f}.away`); fs.mkdirSync(f); try { await js(`document.querySelector('[data-notify-kind=approval]').click()`); await until(`!!document.querySelector('[data-notify-failed]')`); } finally { fs.rmdirSync(f); fs.renameSync(`${f}.away`, f); }
+        const said = await js(`document.querySelector('[data-notify-failed]').innerText`); const box = await js(`document.querySelector('[data-notify-kind=approval]').checked`); log('17b2 not saved:', said, '| ticked as kept:', box); if (!/^Not saved: ".+" is still on\. /.test(said) || !box) throw new Error('a switch that was not saved says nothing');
+        await js(`document.querySelector('[data-notify-kind=approval]').click()`); await until(`!document.querySelector('[data-notify-failed]')`); await js(`document.querySelector('[data-notify-kind=approval]').click()`); await wait(300); }
       const n0 = (global.testLabNotifications ?? []).length;
       await js(`document.querySelector('[data-sheet=notify-test]').click()`); await until(`/Sent/.test(document.querySelector('#notify-settings .n-status').innerText)`);
       log('17c test notification →', await js(`document.querySelector('#notify-settings .n-status').innerText`), '| sent:', (global.testLabNotifications ?? []).length - n0);

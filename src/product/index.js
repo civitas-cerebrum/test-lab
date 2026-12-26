@@ -250,11 +250,15 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // Settings → Project: one part of the project, saved as it changes (what may change is in projects.js, patched). A
   // password typed for a test account goes into the vault under the account's own name and is never sent back.
   // Settings sends its whole list; what it never saw (known), such as an account the setup added since, stays, after the rest
+  // (and what it had seen and is not there any more was taken away elsewhere: it does not come back with a save of the rest)
+  const goneOf = (list, known, now, id) => (Array.isArray(list) && Array.isArray(known) ? list.filter((x) => !x?.restore && id(x) && known.includes(id(x)) && !now.some((y) => id(y) === id(x))).map(id) : []);
   const since = (list, known, now, id) => (Array.isArray(known) ? [...list, ...now.filter((x) => !known.includes(id(x)) && !list.some((y) => id(y) === id(x)))] : list);
   const lately = (p, x) => ({ ...(Array.isArray(x.environments) ? { environments: since(x.environments, x.known, p.environments, (e) => e?.name) } : {}), ...(Array.isArray(x.accounts) ? { accounts: since(x.accounts, x.known, p.accounts, (a) => a?.env) } : {}),
     ...(x.neverTouch?.name ? { never: [...p.practices.moves.never.filter((n) => n !== String(x.neverTouch.name)), ...(x.neverTouch.on ? [String(x.neverTouch.name)] : [])] } : {}) });
   ipcMain.handle('studio-save-part', safe(({ pid, part = {} }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
+    const gone = [...goneOf(part.environments, part.known, p.environments, (e) => e?.name), ...goneOf(part.accounts, part.known, p.accounts, (a) => a?.env)];
+    if (gone.length) part = { ...part, ...(Array.isArray(part.environments) ? { environments: part.environments.filter((e) => !gone.includes(e?.name)) } : {}), ...(Array.isArray(part.accounts) ? { accounts: part.accounts.filter((a) => a?.restore || !gone.includes(a?.env)) } : {}) };
     // two of the same name cannot be told apart in a run
     for (const [list, key, what] of [[part.environments, 'name', 'environments'], [part.accounts, 'label', 'test accounts']]) { const seen = new Set(); for (const x of Array.isArray(list) ? list : []) { const n = String(x?.[key] ?? '').trim(); if (n && seen.has(n.toLowerCase())) return { ok: false, error: `Two ${what} are called "${n.slice(0, 60)}". Give one of them another name.` }; seen.add(n.toLowerCase()); } }
     // an account taken back keeps its own password under a name of its own: a newer account may hold the name it had
@@ -268,15 +272,16 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     }
     onProjectsChanged();
     if (part.never) Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {}); // what is picked up changed
-    return { ok: true, project: pub(r.project) };
+    return { ok: true, project: pub(r.project), ...(gone.length ? { gone } : {}) };
   }));
   ipcMain.handle('studio-save-queries', safe(({ pid, jql, filters, known }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
+    const gone = goneOf(filters, known, p.filters ?? [], (f) => f?.name); if (gone.length) filters = filters.filter((f) => !gone.includes(f?.name));
     const r = projects.save({ ...p, workflow: { ...p.workflow, jql: jql === undefined ? p.workflow.jql : String(jql ?? '') }, filters: Array.isArray(filters) ? since(filters, known, p.filters ?? [], (f) => f?.name) : p.filters });
     if (!r.ok) return { ok: false, error: (r.problems ?? []).join(' ') || r.error };
     onProjectsChanged();
     Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {});
-    return { ok: true, project: { ...pub(r.project), pickupJql: triggerJql(r.project) } };
+    return { ok: true, project: { ...pub(r.project), pickupJql: triggerJql(r.project) }, ...(gone.length ? { gone } : {}) };
   }));
   // what Settings says about the rules file: whether it is there, when it was fetched, and whether all of it is used
   const rulesInfo = (p, source) => {

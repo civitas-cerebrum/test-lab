@@ -47,7 +47,10 @@ function build({ project, from, to, now, events, tickets = [] }) {
 
 // check(): writes what is due. Called every so often and at the start; what was written is remembered in reports.json.
 function createReports({ dir, projects, journal, ticketsOf = () => [], mask = (_pid, x) => x, notify = () => {}, now = () => new Date() }) {
-  const store = createSafeFile({ file: path.join(dir, 'reports.json'), what: 'the record of the daily reports', space: 2 }); const read = () => store.read() ?? {};
+  const store = createSafeFile({ file: path.join(dir, 'reports.json'), what: 'the record of the daily reports', space: 2 });
+  // the record as it should be on the disk, when it could not be saved there: gone by until it can, or a day counts as due again at every look
+  let held = null; let unsaved = null; const read = () => (held ? structuredClone(held) : store.read() ?? {});
+  const set = (x) => !!x && typeof x === 'object' && /^\d{4}-\d\d-\d\d$/.test(x.last ?? ''); const again = new Map(); // pid -> why it goes on from today
   const failed = new Map(); // pid -> { day, error }
   // a new file each time: one that is there already, whoever's it is, is never written over
   function put(folder, name, text) { for (let i = 1; i < 50; i += 1) { const f = path.join(folder, `${name}${i > 1 ? `-${i}` : ''}.md`); try { fs.writeFileSync(f, text, { flag: 'wx' }); return f; } catch (err) { if (err.code !== 'EEXIST') throw err; } } throw new Error('there are too many files with that name'); }
@@ -58,9 +61,14 @@ function createReports({ dir, projects, journal, ticketsOf = () => [], mask = (_
       if (p.customOpen) continue; // a folder nobody confirmed gets nothing; the days are caught up on afterwards
       const r = customOf(p)?.report; if (!r?.at || !r.dir) continue; const t = now(); const today = dayOf(t); const newest = +t >= +dueAt(today, r.at) ? today : plus(today, -1);
       if (!all[p.id]) { all[p.id] = { last: newest, to: dueAt(newest, r.at).toISOString() }; continue; } // the first report is the next one due
+      // A day that is still to come, or none at all: written while the clock was wrong, or damaged. It would stop every report until then.
+      if (!set(all[p.id]) || all[p.id].last > today) {
+        const why = set(all[p.id]) ? `Its record named ${all[p.id].last}, a day that is still to come (this computer's clock may have been wrong)` : 'Its record could not be read'; again.set(p.id, `${why}. The reports go on from ${newest}.`);
+        notify({ kind: 'unfinished', id: `${p.id}:report-ahead:${all[p.id]?.last ?? ''}:${today}`, target: { screen: 'studio', pid: p.id }, title: `The daily report of ${p.name} had stopped`, body: again.get(p.id) }); all[p.id] = { last: plus(newest, -1), to: null };
+      }
       let day = plus(all[p.id].last, 1); if (plus(day, CATCH_UP - 1) < newest) day = plus(newest, 1 - CATCH_UP);
       for (; day <= newest; day = plus(day, 1)) {
-        const to = dueAt(day, r.at); const from = all[p.id].to ? new Date(all[p.id].to) : dueAt(plus(day, -1), r.at); // from where the last one ended: the time may have been moved since
+        const to = dueAt(day, r.at); const since = Date.parse(all[p.id].to ?? ''); const from = since < +to ? new Date(since) : dueAt(plus(day, -1), r.at); // from where the last one ended: the time may have been moved since
         try {
           const text = build({ project: p, from, to, now: t, events: mask(p.id, journal.between(p.id, from, to)), tickets: mask(p.id, ticketsOf(p.id)) }); // (masked before the text is cut and its signs escaped: a secret would not be known again after that)
           const f = put(r.dir, `test-lab-report-${slug(p.name)}-${day}`, text); all[p.id] = { last: day, to: to.toISOString(), file: f, at: t.toISOString() }; failed.delete(p.id);
@@ -72,8 +80,12 @@ function createReports({ dir, projects, journal, ticketsOf = () => [], mask = (_
       }
       journal.trim(p.id, +t);
     }
-    if (JSON.stringify(all) !== was) store.write(all);
+    if (JSON.stringify(all) === was && !held) return;
+    try { store.write(all); held = null; unsaved = null; } catch (err) {
+      held = all; const why = err.code ?? err.message; if (!unsaved) notify({ kind: 'unfinished', id: `report-record:${dayOf(now())}`, target: { screen: 'settings' }, title: 'The record of the daily reports could not be saved', body: `${path.join(dir, 'reports.json')}: ${why}. The reports go on while Test Lab is open; after a restart the last one may be written once more. It is tried again by itself.` });
+      unsaved = `${path.join(dir, 'reports.json')}: ${why}`;
+    }
   }
-  return { check, heard: store.heard, status: (pid) => { const x = read()[pid]; const f = failed.get(pid); return x || f ? { last: x?.file ? { file: x.file, at: x.at } : null, error: f?.error ?? null } : null; } };
+  return { check, heard: store.heard, status: (pid) => { const x = read()[pid]; const f = failed.get(pid); return x || f ? { last: x?.file ? { file: x.file, at: x.at } : null, error: f?.error ?? null, unsaved, note: again.get(pid) ?? null } : null; } };
 }
 module.exports = { createReports, createJournal, build };

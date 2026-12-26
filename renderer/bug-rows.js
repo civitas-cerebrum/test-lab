@@ -85,7 +85,8 @@
     for (const x of d.filed ?? []) add({ title: x.summary, key: x.key ?? null, url: x.url ?? null, state: 'filed', severity: x.severity ?? null, body: x.body ?? null, by: x.by ?? null, id: dOf(x.defect) ?? dIn(x.summary), files: (x.attachments ?? []).map((a) => a.name) }, { loose: true });
     for (const x of (d.dropped ?? []).filter((y) => y.unsure)) add({ title: x.summary, state: 'may be in Jira', severity: x.severity ?? null, body: x.body ?? null, id: dOf(x.defect) ?? dIn(x.summary) }, { loose: true }); // (no answer came when it was filed)
     for (const x of d.defects ?? []) add({ title: x.summary, state: x.by === 'assistant' ? 'proposed' : 'to file', severity: x.severity ?? null, body: x.body ?? null, by: x.by ?? null, hold: x.hold ?? null, attachments: x.attachments ?? null, id: dOf(x.defect) ?? dIn(x.summary), files: (x.attachments ?? []).map((a) => a.name) }, { loose: true });
-    for (const x of d.bugs ?? []) add({ title: x.title, state: 'in the comment', hold: x.hold ?? null, severity: x.severity ?? null, body: x.body ?? null, id: dOf(x.id) ?? dIn(x.title) ?? dIn(lineOf(x.title)) ?? dIn(x.body) }, { loose: true });
+    const now = (title) => (d.renamed ?? []).find((y) => y.from === title)?.to ?? title; // (a bug whose title was reworded in the draft is still that bug)
+    for (const x of d.bugs ?? []) add({ title: now(x.title), state: 'in the comment', hold: x.hold ?? null, severity: x.severity ?? null, body: x.body ?? null, id: dOf(x.id) ?? dIn(x.title) ?? dIn(lineOf(x.title)) ?? dIn(x.body) }, { loose: true });
     const recs = dd?.bugs ?? [];
     // the rows that no id names yet: matched to the run's confirmed defects by the files and the words they share
     const tags = tagsIn(d.text);

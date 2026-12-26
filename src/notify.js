@@ -29,7 +29,7 @@ function createNotifier({ Notification, file, onClick = () => {}, setTimer = set
     // (one that is there and cannot be read now holds the other choices: it is not written over)
     try { fs.readFileSync(file); } catch (err) { if (err.code !== 'ENOENT') return { ok: false, error: `Your choices could not be read (${err.code ?? err.message}), so nothing was saved: ${file}` }; }
     const j = readPrefs(); j.kinds = { ...(obj(j.kinds) ?? {}), [kind]: !!on };
-    fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(j, null, 2));
+    try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(j, null, 2)); } catch (err) { return { ok: false, error: `${file} cannot be written (${err.code ?? err.message})` }; }
     return { ok: true, kinds: prefs() };
   };
   const supported = () => { try { return !!Notification && (typeof Notification.isSupported !== 'function' || Notification.isSupported()); } catch { return false; } };
