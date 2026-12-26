@@ -226,7 +226,7 @@ function startDecision({ live, coordinator = null, workspace, cwd = workspace, r
   if (coordinator && live.some((s) => s.id === coordinator.job)) return { do: 'refuse', error: `${called(coordinator.name)} is already running` };
   if (coordinator?.sessionId && /^[a-f0-9-]{36}$/.test(coordinator.sessionId)) return { do: 'continue' };
   const near = [...new Set([...sessionsNear(live, workspace), ...sessionsNear(live, cwd), ...live.filter((s) => cwd && s.cwd && s.cwd.startsWith(cwd + path.sep))])].filter((s) => /qa|loop|pipeline/i.test(s.name ?? '') && !runs.includes(s.id));
-  if (near.length) return { do: 'refuse', error: `A loop session already exists here (${near.map((s) => `${s.name} · ${s.state}`).join(', ')}). Open it in the coordinator's panel instead of starting a second one: two loops would claim and post twice.` };
+  if (near.length) return { do: 'refuse', error: `A loop session already exists here (${near.map((s) => `${s.name} · ${s.state}`).join(', ')}), and two loops would claim and post twice.`, next: 'Attach it with "use another session…" in Settings → Coordinator, or stop it and press try again.' };
   return { do: 'start' };
 }
 // Continuing a session that Claude Code still counts as running starts a copy of it: a second coordinator. The session
@@ -278,7 +278,7 @@ async function control({ action, claudeBin, workspace, cwd = workspace, job, coo
   const ok = (r, done) => (r.code === 0 ? { ok: true, note: clip(r.out, 400) || done, job: printedJob(r.out) } : { ok: false, error: clip(r.out, 400) || `claude stopped with code ${r.code}` });
   if (action === 'start') {
     const live = workspace ? await listSessions(claudeBin) : []; const d = startDecision({ live, coordinator, workspace, cwd, runs });
-    if (d.do === 'refuse') return { ok: false, error: d.error };
+    if (d.do === 'refuse') return { ok: false, own: true, error: d.error, ...(d.next ? { next: d.next } : {}) }; // own: Test Lab's word; Claude Code was not asked
     if (d.do === 'continue') return continueSession({ claudeBin, coordinator, args: args(coordinator), ...(waits ? { waits } : {}) });
     const line = args(null); const r = await run(claudeBin, line, { cwd, timeoutMs }); const late = r.late ? await startedLate(claudeBin, live, line, cwd) : null;
     return late ? { ok: true, note: 'Started; Claude Code took long to answer.', job: late } : ok(r, 'Started.');

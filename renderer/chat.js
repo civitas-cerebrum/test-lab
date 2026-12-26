@@ -303,7 +303,7 @@ document.addEventListener('click', async (e) => {
     await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat();
   }
   else if (act === 'retry') { // (the same failure again draws nothing new, so the button is given back here)
-    b.disabled = true; try { await window.lab.coordinatorRetry(); await Promise.all([refreshCo(), refreshHealth()]); renderChat(); } finally { b.disabled = false; }
+    b.disabled = true; try { chat.togNote = null; await window.lab.coordinatorRetry(); await Promise.all([refreshCo(), refreshHealth()]); renderChat(); } finally { b.disabled = false; }
   }
   else if (act === 'detach') detachConsole();
   else if (act === 'redraw') redrawConsole();

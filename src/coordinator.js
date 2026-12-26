@@ -558,7 +558,9 @@ function foldersOf(args, cwd) {
   return [...new Set(out.filter(Boolean))];
 }
 // Why a start failed, in plain words, and what to do next.
-function explainStart({ folder = null, workspace = null, error = '' }) {
+// own: Test Lab itself did not start it, and Claude Code was never asked
+function explainStart({ folder = null, workspace = null, error = '', own = false, next = null }) {
+  if (own) return { kind: 'failed', why: `Test Lab did not start one: ${error}`, next: next ?? 'Then press try again.' };
   if (folder) {
     const own = workspace && path.resolve(folder) === path.resolve(workspace);
     return { kind: 'trust', folder, why: own ? `The coordinator works in ${folder}, and Claude Code has not been told yet that you trust that folder.` : `Claude Code does not trust ${folder} yet.`,

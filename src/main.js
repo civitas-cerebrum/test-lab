@@ -391,10 +391,10 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
       return { ...r, error: `${r.error} ${r.next}` };
     } else if (/ is already running$/.test(r.error ?? '')) return r; // one loop at a time: not a start problem to show
     else {
-      const named = /trust/i.test(r.error ?? '') ? need.find((f) => String(r.error).includes(f)) ?? ws : null;
+      const named = !r.own && /trust/i.test(r.error ?? '') ? need.find((f) => String(r.error).includes(f)) ?? ws : null;
       // refused by Claude Code itself: held until the owner presses try again, whatever the record says
       // refused by Claude Code as not trusted: the same question (Allow) for the folder it named, one this start needs
-      startProblem = { ...coord.explainStart({ folder: named, workspace: ws, error: r.error }), refused: true, ...(named ? { allow: true, recordAt: coord.trustRecord(named) } : {}) };
+      startProblem = { ...coord.explainStart({ folder: named, workspace: ws, error: r.error, own: r.own, next: r.next }), refused: true, ...(named ? { allow: true, recordAt: coord.trustRecord(named) } : {}) };
       if (named && path.resolve(named) !== path.resolve(ws)) Object.assign(startProblem, { why: `Claude Code refused to start: it does not trust ${named}, which the coordinator needs.`, next: 'Press "let it use the folder…" and Allow: Test Lab records your OK in Claude Code\'s settings for that folder only and starts the coordinator.' });
       return { ...r, trust: named, error: `${startProblem.why} ${startProblem.next}` };
     }
@@ -879,7 +879,13 @@ app.whenReady().then(() => {
     const url = process.platform === 'win32' ? 'ms-settings:notifications' : 'x-apple.systempreferences:com.apple.Notifications-Settings.extension';
     return desk.openExternal(url).then(() => ({ ok: true }), (err) => ({ ok: false, error: err.message }));
   });
-  ipcMain.handle('coordinator-retry', async () => { startProblem = null; ensureFailedAt = 0; continueFailed = null; await ensureNow({ check: false }); return { ok: true }; });
+  // a click of the person, so what holds back only the automatic start (Keep running off, a refusal a moment ago) does not
+  // hold: it starts as Start in Settings does, and the reason shown stays until that start says another one or works
+  ipcMain.handle('coordinator-retry', async () => {
+    continueFailed = null; ensureKey = null; const r = await startCoordinator(coordination(model).coordinator, null, { check: false });
+    if (r.ok) prefs.set({ stoppedByUser: false }); if (r.ok || / is already running$/.test(r.error ?? '')) { startProblem = null; ensureFailedAt = 0; } else ensureFailedAt = Date.now();
+    await watchHealth(); setTimeout(() => { refresh(true); watchHealth(); win?.webContents.send('loop-health'); }, 1500); return { ok: r.ok, error: r.error ?? null };
+  });
   ipcMain.handle('coordinator-keep', (_e, on) => {
     // switching it on is the person asking for a coordinator, so an earlier stop no longer holds
     prefs.set(on ? { keepRunning: true, stoppedByUser: false } : { keepRunning: false });

@@ -1502,6 +1502,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       assert.deepEqual(c.foldersOf(args, '/w/repo'), ['/w/repo'], 'only the workspace needs trust');
       const t = c.explainStart({ folder: '/w/repo', workspace: '/w/repo' });
       assert(t.kind === 'trust' && /works in \/w\/repo/.test(t.why) && /let it use the folder/.test(t.next));
+      const mine = c.explainStart({ error: 'A loop session already exists here (QA login checks · idle), and two would post twice.', own: true, next: 'Attach it.' }); assert(/^Test Lab did not start one: A loop session/.test(mine.why) && mine.next === 'Attach it.', JSON.stringify(mine));
       const f = c.explainStart({ error: 'Error: something odd happened' });
       assert(f.kind === 'failed' && /something odd happened/.test(f.why) && /try again/.test(f.next));
       assert(/not signed in/.test(c.explainStart({ error: 'Please log in' }).why));
