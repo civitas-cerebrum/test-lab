@@ -118,3 +118,15 @@ const ok = (what) => console.log('ok  ', what);
     ok('the choices in a file that cannot be read now are not lost');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
+// ---- a run's words are read in the app's own process: a long piece without a space must not stop it ----
+{
+  const { textDoubt, contradicts } = require('../src/product/doubts.js'); const file = require.resolve('../src/product/doubts.js'); const { spawnSync } = require('node:child_process');
+  const code = `const { contradicts, saysOtherwise, textDoubt, bugDoubts } = require(${JSON.stringify(file)}); const { shownText } = require(${JSON.stringify(require.resolve('../renderer/jira-text.js'))});
+    const doubt = bugDoubts({ repo: '/nowhere', key: 'SHOP-1', run: null });
+    for (const x of ['iVBORw0KGgo', 'abc_', 'a.', '/x+', '.', '-', ' ', '\\n', 'steps ', 'no a a bugs ', '_', '*']) { const t = 'Works. ' + x.repeat(Math.ceil(300000 / x.length)); for (const v of ['pass', 'fail']) { contradicts(t, v, { raw: true }); saysOtherwise(t.slice(0, 30000), v); } textDoubt(t.slice(0, 30000), [], []); doubt({ id: 'D1', title: 'x', body: t.slice(0, 30000) }); shownText(t.slice(0, 30000)); } console.log('read');`;
+  const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', timeout: 25000 }); assert.equal(r.stdout.trim(), 'read', `the texts were not read within 25 seconds ${r.stderr.slice(0, 500)}`);
+  // it finds what it found before
+  assert.match(textDoubt('see .a.png, x/b.log and (c@2x.jpg) or d.pngx, e.tar.zip.', [{ name: 'B.log' }], []), /attached: a\.png, c@2x\.jpg, e\.tar\.zip$/); assert.equal(contradicts('Works. See out/failed-login.png, "error.log" and (x|failed.txt).', 'pass'), null, 'a file\'s name is no statement'); assert.deepEqual(contradicts('Works. The total failed.', 'pass'), { says: 'The total failed.' });
+  const long = `Works. ${'All fine here. '.repeat(3000)}`; assert.match(contradicts(long, 'pass').silent, /too long to be looked through/); assert.match(contradicts(`The total failed. ${long}`, 'pass').says, /failed/); assert.equal(contradicts(`${long.slice(0, 30000)}…`, 'pass'), null, 'a comment cut to its length is read whole');
+  ok('a long text without spaces is read in no time, and one that is too long waits');
+}
