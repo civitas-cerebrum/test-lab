@@ -59,7 +59,7 @@
   const dotOf = (t) => (postFailed(t) ? 'fail' : t.state === 'posted' ? { pass: 'pass', fail: 'fail', blocked: 'warn' }[t.draft?.verdict] ?? 'idle' : DOT[t.state] ?? 'idle');
   const nth = (n) => `${n}${[11, 12, 13].includes(n % 100) ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
   // ▶ on a ticket while another one runs
-  const askedText = (after, resume) => `${resume ? 'Continue' : 'Run'} after ${after}`;
+  const askedText = (after, resume, paused) => `${paused ? 'Resume' : resume ? 'Continue' : 'Run'} after ${after}`;
   const api = { GROUPS, gateWaits, canRetry, postFailed, needsMe, groupOf, waitsForMe, sinceOf, shortAge, groupsOf, nextOf, requestsWaiting, askingFirst, reasonOf, dotOf, nth, askedText };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else Object.assign(root, api);
