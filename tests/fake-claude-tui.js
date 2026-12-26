@@ -244,7 +244,7 @@ if (argv.includes('--bg')) {
     if (fs.existsSync(path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'refuse-trust'))) { process.stderr.write(`Error: ${process.cwd()} is not trusted. Start claude there once and accept the trust prompt.\n`); process.exit(1); }
   }
   const failFile = path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'fail-start');
-  if (fs.existsSync(failFile)) { process.stderr.write(fs.readFileSync(failFile, 'utf8')); process.exit(1); }
+  if (fs.existsSync(failFile)) { const text = fs.readFileSync(failFile, 'utf8'); const only = text.startsWith('resume only\n'); if (!only || argv.includes('--resume')) { process.stderr.write(only ? text.slice(12) : text); process.exit(1); } } // ("resume only" on its first line: a new start works)
   // the watching prompt makes the session run the pipeline's watcher, which Test Lab sees in the session's fan
   const fan = /mode: watching/.test(prompt) ? [{ label: `node ${process.env.TEST_LAB_PIPELINE_NAME ?? 'qa-pipeline'}.mjs watch` }] : [];
   const r = argv.indexOf('--resume');

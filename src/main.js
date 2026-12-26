@@ -882,8 +882,10 @@ app.whenReady().then(() => {
   // a click of the person, so what holds back only the automatic start (Keep running off, a refusal a moment ago) does not
   // hold: it starts as Start in Settings does, and the reason shown stays until that start says another one or works
   ipcMain.handle('coordinator-retry', async () => {
-    continueFailed = null; ensureKey = null; const r = await startCoordinator(coordination(model).coordinator, null, { check: false });
-    if (r.ok) prefs.set({ stoppedByUser: false }); if (r.ok || / is already running$/.test(r.error ?? '')) { startProblem = null; ensureFailedAt = 0; } else ensureFailedAt = Date.now();
+    continueFailed = null; ensureKey = null; const c = coordination(model).coordinator; const r = await startCoordinator(c, null, { check: false });
+    if (r.ok) prefs.set({ stoppedByUser: false }); if (r.ok || / is already running$/.test(r.error ?? '')) { startProblem = null; ensureFailedAt = 0; }
+    else if (c?.sessionId && !r.trust && !r.copy && !r.own) { continueFailed = c.job; ensureFailedAt = 0; } // it cannot be continued: "Keep running" starts a new one, as after a try of its own
+    else ensureFailedAt = Date.now();
     await watchHealth(); setTimeout(() => { refresh(true); watchHealth(); win?.webContents.send('loop-health'); }, 1500); return { ok: r.ok, error: r.error ?? null };
   });
   ipcMain.handle('coordinator-keep', (_e, on) => {

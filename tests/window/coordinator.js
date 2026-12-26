@@ -195,6 +195,11 @@ module.exports = (win, app, product) => {
         const h = await until(async () => { const x = await health(); return x.status === 'ready' ? x : null; }, 8000, 'status ready');
         log('k2 status:', h.label, '| sessions:', jobs().join(', '));
         check(jobs().length === 1, 'a second session exists');
+        // k3 it cannot be continued any more: "try again" says so, and "Keep running" then starts a new one, not in ten minutes
+        const failStart = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'fail-start'); await js("window.lab.loopControl('stop')"); fs.writeFileSync(failStart, 'Error: out of order'); await js('window.lab.coordinatorKeep(true)');
+        await until(async () => /out of order/.test((await health()).problem?.why ?? '') && bgs().length === 3, 12000, 'the continue and the new start both refused'); await wait(2500); check(bgs().length === 3, 'refused starts go on by themselves');
+        fs.writeFileSync(failStart, 'resume only\nError: that conversation is gone'); await js('window.lab.coordinatorRetry()'); const why = (await health()).problem?.why ?? ''; await until(() => bgs().length === 5, 8000, 'a new coordinator after the one that cannot be continued'); await until(async () => (await health()).status === 'ready', 8000, 'the new one ready');
+        const last = bgs().slice(-2).map((c) => c.argv.includes('--resume')); log('k3 try again:', why, '| then a new one:', JSON.stringify(last)); check(/conversation is gone/.test(why) && last[0] && !last[1], 'not one try to continue, then one new coordinator'); fs.rmSync(failStart);
       } else if (which === 'adopted') {
         // the person's own loop, stopped, remembered from before (no owned mark): Test Lab shows it and never continues
         // it or starts one beside it on its own, however many checks pass
