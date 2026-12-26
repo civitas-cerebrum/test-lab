@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { launcher, onPath } = require('../winbin');
-const { NEVER } = require('./run-hook'); const { patient } = require('./safe-file');
+const { claudeDir, jobDir, projectDir, realFolder } = require('../claude-home'); const { NEVER } = require('./run-hook'); const { patient } = require('./safe-file');
 
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
 
@@ -57,7 +57,7 @@ function madeBy({ cwd, roots, home, env = process.env, platform = process.platfo
   const above = (d) => { const out = []; for (let at = P.resolve(d); ; at = P.dirname(at)) { out.push(P.basename(at) === 'node_modules' ? at : P.join(at, 'node_modules')); if (P.dirname(at) === at) return out; } };
   const cache = platform === 'win32' ? env.LOCALAPPDATA || P.join(home, 'AppData', 'Local') : platform === 'darwin' ? P.join(home, 'Library', 'Caches') : env.XDG_CACHE_HOME || P.join(home, '.cache');
   const set = env.PLAYWRIGHT_BROWSERS_PATH;
-  return { temp, ...(cwd ? { session: projectDir(cwd, home) } : {}), libraries: [...new Set(roots.filter(Boolean).flatMap(above)), ...['marketplaces', 'cache'].map((d) => P.join(home, '.claude', 'plugins', d, 'achilles'))], browsers: set && P.isAbsolute(set) ? set : P.join(cache, 'ms-playwright') };
+  return { temp, ...(cwd ? { session: projectDir(cwd, home) } : {}), libraries: [...new Set(roots.filter(Boolean).flatMap(above)), ...['marketplaces', 'cache'].map((d) => P.join(claudeDir(home, { env, P }), 'plugins', d, 'achilles'))], browsers: set && P.isAbsolute(set) ? set : P.join(cache, 'ms-playwright') };
 }
 
 // The run's settings file (--settings). It holds no secret and no value of the project: rules and the hook only.
@@ -236,18 +236,7 @@ function excludeLocally(repo) {
   } catch { /* not a git checkout */ }
 }
 
-// Claude Code names a session's folder after the real path of the folder it runs in: a project reached through a link
-// (/var for /private/var on macOS, a junction, a short or differently cased name on Windows) must give the same folder,
-// or the transcript is looked for where it is not and the run shows no activity, no cost and never meets its limit.
-const realFolder = (p) => { try { return fs.realpathSync.native(String(p)); } catch { return path.resolve(String(p)); } };
 const sameFolder = (a, b) => { const k = (p) => (process.platform === 'win32' ? realFolder(p).toLowerCase() : realFolder(p)); return !!a && !!b && k(a) === k(b); };
-// (the real path first; when no such folder is there and one named after the path as it was given is, that one: a
-// Claude Code that names the folder after its working directory as started, a Windows short name say, is still found)
-const projectDir = (cwd, home) => {
-  const at = (p) => path.join(home, '.claude', 'projects', String(p).replace(/[^A-Za-z0-9]/g, '-'));
-  const real = at(realFolder(cwd)); if (fs.existsSync(real)) return real;
-  const given = at(path.resolve(String(cwd))); return given !== real && fs.existsSync(given) ? given : real;
-};
 
 function exec(bin, args, { cwd, env, timeoutMs = 30000 } = {}) {
   return new Promise((resolve) => {
@@ -370,7 +359,7 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   // the session's own line about what it needs ("approve Write: …"), from its job file
   function needsOf(job) {
     if (!JOB.test(String(job ?? ''))) return null;
-    try { const s = JSON.parse(fs.readFileSync(path.join(home(), '.claude', 'jobs', job, 'state.json'), 'utf8')); return typeof s.needs === 'string' && s.needs.trim() ? s.needs : null; } catch { return null; }
+    try { const s = JSON.parse(fs.readFileSync(path.join(jobDir(job, home()), 'state.json'), 'utf8')); return typeof s.needs === 'string' && s.needs.trim() ? s.needs : null; } catch { return null; }
   }
   const transcript = ({ cwd, sessionId }) => path.join(projectDir(cwd, home()), `${sessionId}.jsonl`);
   // how much of a session's transcript is written: where a continued run's own part starts
@@ -381,13 +370,13 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   function reader({ cwd, sessionId, from = 0 }) {
     const file = transcript({ cwd, sessionId });
     const main = { pos: 0, rest: '' }; const carry = { first: true, tasks: new Map() };
-    const usage = new Map(); const subs = new Map();
+    const usage = new Map(); const subs = new Map(); const here = { said: 0, priced: 0 }; let broken = null; // here: answers in this run's part, and those that say what they used
     while (main.pos < from) { const lines = tail(file, main, from); if (!lines.length && main.pos < from) break; usageInto(lines, usage); transcriptEvents(lines, carry); }
     if (from > 0) { main.pos = Math.max(main.pos, Math.min(from, size({ cwd, sessionId }))); main.rest = ''; carry.first = true; carry.turn = null; }
     return {
       events() {
         const lines = tail(file, main);
-        usageInto(lines, usage);
+        usageInto(lines, usage); for (const l of lines) if (l.includes('"assistant"')) try { const j = JSON.parse(l); if (j.type === 'assistant' && !j.isApiErrorMessage) { here.said += 1; if (Object.entries(j.message?.usage ?? {}).some(([k, v]) => /_tokens$/.test(k) && v > 0)) here.priced += 1; } } catch { /* no line of the transcript */ }
         return transcriptEvents(lines, carry);
       },
       // how the last turn stands (see transcriptEvents); null when this run's part of the transcript has none yet
@@ -398,8 +387,15 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
       spent() {
         let names = []; const sub = path.join(path.dirname(file), sessionId, 'subagents');
         try { names = fs.readdirSync(sub).filter((n) => n.endsWith('.jsonl')); } catch { names = []; }
-        for (const n of names) { if (!subs.has(n)) subs.set(n, { pos: 0, rest: '' }); usageInto(tail(path.join(sub, n), subs.get(n)), usage); }
+        broken = null; for (const n of names) { if (!subs.has(n)) subs.set(n, { pos: 0, rest: '' }); try { usageInto(tail(path.join(sub, n), subs.get(n)), usage); } catch (err) { broken = err; } }
         return estimateUsd([...usage.values()]);
+      },
+      // why what it spends cannot be told from its transcript, or null when it can (nothing said yet is nothing spent)
+      blind() {
+        try { const fd = fs.openSync(file, 'r'); try { fs.readSync(fd, Buffer.alloc(1), 0, 1, 0); } finally { fs.closeSync(fd); } } catch (err) { return err.code === 'ENOENT' ? `Claude Code keeps no record of its session at ${file}` : `the record of its session cannot be read (${err.code ?? err.message})`; }
+        try { fs.readdirSync(path.join(path.dirname(file), sessionId, 'subagents')); } catch (err) { if (err.code !== 'ENOENT') broken = err; }
+        if (broken) return `the record of one of its experts cannot be read (${broken.code ?? broken.message})`;
+        return (here.said && !here.priced) || !Number.isFinite(estimateUsd([...usage.values()])) ? 'the record of its session does not say what it used' : null;
       },
     };
   }

@@ -23,7 +23,7 @@ const fs = require('node:fs'); const path = require('node:path'); const crypto =
 const argv = process.argv.slice(2);
 const [cmd, job] = argv;
 const forced = process.env.TEST_LAB_COORDINATOR_JOB;
-const jobs = path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', '.claude', 'jobs');
+const conf = process.env.CLAUDE_CONFIG_DIR || path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', '.claude'); const jobs = path.join(conf, 'jobs'); // (as Claude Code: the variable moves all of it)
 // (Windows refuses for a moment while the file is being replaced: that is not a session that is gone)
 const read = (id) => { for (let i = 0; ; i += 1) { try { return JSON.parse(fs.readFileSync(path.join(jobs, id, 'state.json'), 'utf8')); } catch (err) { if (i > 40 || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code)) return null; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); } } };
 const replace = (from, to) => { for (let i = 0; ; i += 1) { try { fs.renameSync(from, to); return; } catch (err) { if (i > 40) throw err; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); } } }; // (Windows refuses while someone reads it)
@@ -52,7 +52,7 @@ const home = process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent';
 // as Claude Code names it: after the real path of the folder it runs in (a link resolved, a Windows short name such
 // as RUNNER~1 written out), every character that is no letter or digit turned into "-"
 const realCwd = (d) => { try { return fs.realpathSync.native(d); } catch { return path.resolve(d); } };
-const transcriptOf = (st) => path.join(home, '.claude', 'projects', realCwd(st.cwd).replace(/[^A-Za-z0-9]/g, '-'), `${st.sessionId}.jsonl`);
+const transcriptOf = (st) => path.join(conf, 'projects', realCwd(st.cwd).replace(/[^A-Za-z0-9]/g, '-'), `${st.sessionId}.jsonl`);
 let seq = 0;
 function say(st, type, content, more = {}) {
   const f = transcriptOf(st); fs.mkdirSync(path.dirname(f), { recursive: true });

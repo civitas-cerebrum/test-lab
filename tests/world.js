@@ -22,7 +22,7 @@ module.exports = (T, jira) => {
     const told = []; const J = opts.jira ?? jira();
     const approvals = createApprovals({ file: path.join(kit.data, 'command-approvals.json'), seal: sealFor(vault, 'commands') });
     const team = createTeam({ dir: kit.data, approvals, ...opts.team });
-    const make = () => PL.createPipeline({ team, dir: path.join(kit.data, 'projects'), projects, vault, sessions: kit.driver, timing: kit.timing, pluginDir: () => '/plugins/achilles', pluginVersion: () => '0.3.1', authFor: () => ({ claudePath: 'x' }), jiraFor: (p) => createJiraClient({ ...p.jira, token: 'stub-token', baseUrl: J.url }), onChange: () => {}, notify: (e) => told.push(e), ...opts.pipeline });
+    const make = () => PL.createPipeline({ team, dir: path.join(kit.data, 'projects'), projects, vault, sessions: kit.driver, timing: { ...kit.timing, ...opts.timing }, pluginDir: () => '/plugins/achilles', pluginVersion: () => '0.3.1', authFor: () => ({ claudePath: 'x' }), jiraFor: (p) => createJiraClient({ ...p.jira, token: 'stub-token', baseUrl: J.url }), onChange: () => {}, notify: (e) => told.push(e), ...opts.pipeline });
     const w = { approvals, team, kit, repo, vault, projects, told, pid: r.project.id, pipe: make(), jira: J,
       ticket: (key) => w.pipe.status(w.pid).tickets.find((t) => t.key === key) ?? null,
       may: (change) => { const r = projects.setPermissions(w.pid, change); assert(r.ok, r.error); },

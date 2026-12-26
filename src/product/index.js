@@ -8,7 +8,7 @@ const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover');
 const { createSearch } = require('./search.js');
 const { createPipeline } = require('./pipeline');
-const { createSessionDriver } = require('./sessions'); const { createPhones } = require('./phones'); const { createPlaces } = require('./run-place'); const { createAdb, findAdb } = require('./device');
+const { createSessionDriver } = require('./sessions'); const { claudeConfigFile } = require('../claude-home'); const { createPhones } = require('./phones'); const { createPlaces } = require('./run-place'); const { createAdb, findAdb } = require('./device');
 const { createGithub, createPullState, runGh } = require('./github');
 const { createAchilles } = require('./achilles');
 const { widenPath, claudeStatus, versionOf } = require('./claude');
@@ -79,7 +79,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const envMs = (name) => (dev && Number(process.env[name]) > 0 ? Number(process.env[name]) : null);
   const timing = { ...(envMs('TEST_LAB_AGAIN_MS') ? { againMs: envMs('TEST_LAB_AGAIN_MS'), backoff: [envMs('TEST_LAB_AGAIN_MS')] } : {}), ...(envMs('TEST_LAB_SESSION_POLL_MS') ? { pollMs: envMs('TEST_LAB_SESSION_POLL_MS'), goneEveryMs: 100, landedMs: 300 } : {}), ...(envMs('TEST_LAB_STALL_MS') ? { stallMs: envMs('TEST_LAB_STALL_MS') } : {}), ...(envMs('TEST_LAB_MAX_WORK_MS') ? { maxWorkMs: envMs('TEST_LAB_MAX_WORK_MS') } : {}), ...(envMs('TEST_LAB_NEED_DELAY_MS') ? { needDelayMs: envMs('TEST_LAB_NEED_DELAY_MS') } : {}) };
   // Claude Code's own settings, the file main.js reads and the person's Allow writes
-  const claudeConfig = () => (dev && process.env.TEST_LAB_CLAUDE_CONFIG) || path.join(process.env.CLAUDE_CONFIG_DIR || require('node:os').homedir(), '.claude.json');
+  const claudeConfig = () => (dev && process.env.TEST_LAB_CLAUDE_CONFIG) || claudeConfigFile();
   // asked at every look at a project: read again only when the file changed (or after two seconds: a folder can become a checkout)
   const trustMemo = new Map(); const trustedNow = (d) => {
     let mark = ''; try { const s = require('node:fs').statSync(claudeConfig()); mark = `${s.mtimeMs}:${s.size}:${s.ino}`; } catch { /* no file: nothing is trusted */ }

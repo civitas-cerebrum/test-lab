@@ -385,7 +385,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     list: async () => { const l = await driver.list(); return Array.isArray(l) ? l.map(maskFields) : l; },
     needsOf: (job) => maskAll(driver.needsOf(job)),
     start: async (o) => maskFields(await driver.start(o)), resume: async (o) => maskFields(await driver.resume(o)), stop: async (job) => maskFields(await driver.stop(job)),
-    reader: (o) => { const r = driver.reader(o); return { events: () => maskAll(r.events()), spent: () => r.spent(), turn: () => { const t = r.turn(); return t ? { ...t, why: maskAll(t.why) } : null; }, newTurn: () => r.newTurn() }; } };
+    reader: (o) => { const r = driver.reader(o); return { events: () => maskAll(r.events()), spent: () => r.spent(), blind: () => { const why = r.blind(); return why && maskAll(why); }, turn: () => { const t = r.turn(); return t ? { ...t, why: maskAll(t.why) } : null; }, newTurn: () => r.newTurn() }; } };
   const live = new Map(); // project id -> the slot of its one run: { pid, key, runId, job, sessionId, sdir, outFile, reader, waiting, … }
   const talks = new Map(); // `${pid}:${sessionId}` -> the slot of a finished session reopened to talk to
   const CLOSING = 'Test Lab was closing'; // said of what a team's command was still being asked about then: its answer sends nothing any more
@@ -430,7 +430,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // Test Lab starts it, looks at it every few seconds (Claude Code's own list of sessions, the verdict file, the
   // session's transcript) and stops it when its verdict is read. The person talks to it in its terminal; nothing here
   // answers for them. Only sessions recorded on this project's own runs are ever stopped or continued.
-  const T = { pollMs: 5000, stallMs: STALL_MS, maxWorkMs: MAX_WORK_MS, workSaveMs: 30e3, talkIdleMs: 30 * 60e3, needDelayMs: NEED_DELAY_MS, goneTries: 40, goneEveryMs: 500, secretsGraceMs: 20e3, seekMs: 60e3, strayMs: 120e3, endLooks: 12, landedMs: 45e3, ...WAIT, ...timing };
+  const T = { pollMs: 5000, stallMs: STALL_MS, maxWorkMs: MAX_WORK_MS, workSaveMs: 30e3, talkIdleMs: 30 * 60e3, needDelayMs: NEED_DELAY_MS, goneTries: 40, goneEveryMs: 500, secretsGraceMs: 20e3, seekMs: 60e3, strayMs: 120e3, blindCostMs: 60e3, endLooks: 12, landedMs: 45e3, ...WAIT, ...timing };
   const money = (n) => `$${Number(n).toFixed(2)}`;
   const span = (ms) => (ms >= 3600e3 ? `${Math.round(ms / 360e3) / 10} hours` : ms >= 60e3 ? `${Math.round(ms / 60e3)} minutes` : `${Math.round(ms / 1000)} seconds`);
   const validVerdict = (f) => { try { const v = JSON.parse(patient(() => fs.readFileSync(f, 'utf8'))); return v && VERDICTS.includes(v.verdict) && typeof v.comment === 'string' && v.comment.trim() ? v : null; } catch { return null; } };
@@ -595,8 +595,12 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   }
   // a limit was reached: the session is stopped and the ticket waits, continuable, with the reason
   async function limit(slot, why, cut) {
-    await sessions.stop(slot.job);
-    if (slot.talk) { slot.done = true; talks.delete(slot.id); onChange(slot.pid); } else end(slot, { failure: why, paused: true, cut });
+    const out = await sessions.stop(slot.job);
+    if (!out.ok) { // still at work: it is not closed under it, or it would spend on with nobody watching; tried again at the next look
+      const l = await sessions.list(); const s = l?.find((x) => x.id === slot.job);
+      if (!l || ['working', 'waiting'].includes(S.phaseOf(s ?? null))) { if (!slot.unstopped) { slot.unstopped = true; setWaiting(slot, `This run has to stop, because ${cut}, and Claude Code did not stop it: ${clip(String(out.error).replace(/[.\s]+$/, ''), 200)}. Test Lab keeps trying; stop it in its session if you can.`, 0); } return; }
+    }
+    if (slot.talk) { slot.done = true; talks.delete(slot.id); onChange(slot.pid); } else end(slot, { failure: why, paused: !!slot.sessionId, cut });
     notify({ kind: 'unfinished', id: `${slot.runId}:limit:${Date.now()}`, target: { screen: 'ticket', pid: slot.pid, key: slot.key }, title: `${slot.key}: stopped at a limit`, body: why });
   }
   // What the run asks Test Lab to publish (src/product/publish.js): only for a live run of a project that allows some, one
@@ -647,6 +651,17 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     try { update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((x) => x.id === slot.runId); if (r) r.worked = Math.round(slot.worked); }); } catch { /* next half minute */ }
   }
   // One look at one session. s: Claude Code's entry for it (null when it is no longer listed).
+  // Over its spending limit, or with a limit and no way to tell what it spends: stopped (true). What cannot be read, for
+  // whatever reason, is never taken for nothing spent. A short while is waited (workedMs: at work since the last look).
+  async function tooDear(slot, project, workedMs) {
+    const lim = slot.allow > 0 ? slot.allow - slot.base : 0; const all = limitOf(project) || lim;
+    if (lim > 0 && spentOf(slot) >= lim) { await limit(slot, `Stopped at about ${money(spentOf(slot) + (slot.before ?? 0))} (estimated), over the ${money(all)} limit. ▶ continues it with another ${money(all)}.`, 'it reached its spending limit'); return true; }
+    const why = slot.reader ? slot.reader.blind() : 'Claude Code does not say which session it is'; if (!why) { slot.blindFor = 0; return false; }
+    slot.blindFor = (slot.blindFor ?? 0) + Math.min(workedMs, 30e3); if (slot.blindFor < T.blindCostMs) return false;
+    if (all > 0) { await limit(slot, `Stopped, because what it costs cannot be read: ${why}. So its ${money(all)} limit could not be kept. ▶ continues it; without a spending limit in the project's settings it is not stopped for this.`, 'its cost could not be read'); return true; }
+    if (!slot.blindSaid) { slot.blindSaid = true; emit(slot, { at: now(), kind: 'error', text: `What this run costs cannot be read: ${why}. The cost shown is too low.` }); }
+    return false;
+  }
   async function look(slot, s) {
     if (slot.ending && !slot.done) return; // its end is being saved (watcher)
     if (slot.done || slot.stopped || slot.asking || closed) return;
@@ -681,8 +696,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     }
     slot.goneLooks = 0;
     if (phase === 'working') { slot.worked = (slot.worked ?? 0) + (slot.seenAt - t0); if (slot.worked - (slot.workedSaved ?? 0) >= T.workSaveMs) keepWorked(slot); }
-    const lim = slot.allow > 0 ? slot.allow - slot.base : 0;
-    if (lim > 0 && spentOf(slot) >= lim) { const all = limitOf(project) || lim; return limit(slot, `Stopped at about ${money(spentOf(slot) + (slot.before ?? 0))} (estimated), over the ${money(all)} limit. ▶ continues it with another ${money(all)}.`, 'it reached its spending limit'); }
+    if (await tooDear(slot, project, phase === 'working' ? slot.seenAt - t0 : 0)) return;
     if ((slot.worked ?? 0) >= T.maxWorkMs) return limit(slot, `Stopped after ${span(T.maxWorkMs)} of work without a verdict. ▶ continues it for another ${span(T.maxWorkMs)}.`, 'it reached its time limit');
     if (phase === 'waiting') { slot.idleSince = null; const text = S.waitText(s, sessions.needsOf(slot.job)); if (slot.waiting?.text !== text) setWaiting(slot, text); return; }
     if (phase === 'working') { slot.idleSince = null; if (slot.waiting) clearWaiting(slot); return; }
@@ -838,7 +852,11 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     const slots = [...live.values(), ...talks.values()].filter((x) => x.job && !x.done);
     if (looking || !slots.length) return; looking = true;
     try {
-      const listed = await sessions.list(); if (!listed) return; // Claude Code did not answer: nothing is concluded from that
+      const listed = await sessions.list();
+      if (!listed) { // Claude Code did not answer: nothing is concluded from that, but what the runs spend is still looked at
+        for (const slot of slots) { const project = projects.get(slot.pid); if (!project || slot.ending || slot.stopped || slot.asking || closed) continue; const t0 = slot.seenAt ?? Date.now(); slot.seenAt = Date.now(); if (slot.allow == null) slot.allow = allowOf(slot, project); drain(slot); try { await tooDear(slot, project, slot.phase === 'waiting' || slot.phase === 'idle' ? 0 : slot.seenAt - t0); } catch { /* the next look */ } }
+        return;
+      }
       for (const slot of slots) { try { await look(slot, listed.find((x) => x.id === slot.job) ?? null); } catch { /* one session's trouble does not stop the others */ } }
     } finally { looking = false; }
   }

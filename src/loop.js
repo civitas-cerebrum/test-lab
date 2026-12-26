@@ -10,7 +10,7 @@ const { spawn } = require('node:child_process');
 
 const json = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
-const projectDir = (cwd, home) => path.join(home, '.claude', 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
+const { jobDir, projectDir } = require('./claude-home');
 
 // The last part of a file, whole lines only. Transcripts run to tens of megabytes; they are never read whole.
 function tailLines(file, bytes) {
@@ -158,7 +158,7 @@ function health({ model, coordinator, events = [], running = null, now = Date.no
   // Claude Code's own list of live sessions decides whether it is up; the job file can be stale.
   const live = running?.get?.(coordinator.job) ?? null; // Claude Code's own, freshest word on the session
   if (running && !running.has(coordinator.job)) return { status: 'down', stopped: true, label: 'stopped', reason: `${called(coordinator.name)} is stopped. Its conversation is kept and it can be continued.`, detail: coordinator.detail, at: coordinator.updatedAt };
-  const timeline = tailLines(path.join(home, '.claude', 'jobs', coordinator.job, 'timeline.jsonl'), 20_000);
+  const timeline = tailLines(path.join(jobDir(coordinator.job, home), 'timeline.jsonl'), 20_000);
   let last = null;
   for (const l of (timeline?.lines ?? []).reverse()) { try { last = JSON.parse(l); break; } catch { /* a cut line */ } }
   // The list of live sessions is asked only now and then; the job file changes at once. A session that is active and

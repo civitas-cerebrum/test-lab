@@ -21,7 +21,7 @@ const handbooks = require('./handbook'); // the coordinator's handbook, copied b
 const legacy = require('./legacy');
 const { ticketReach } = require('./product/ticket');
 const os = require('node:os');
-const loop = require('./loop');
+const loop = require('./loop'); const { claudeConfigFile } = require('./claude-home');
 
 app.setName('Test Lab');
 if (!app.isPackaged && process.env.TEST_LAB_USERDATA) app.setPath('userData', process.env.TEST_LAB_USERDATA);
@@ -302,7 +302,7 @@ async function watchHealth() {
 let prefs = null; // coordinator-settings.json
 let legacyCoordDir = null; // <data>/coordination: where the exchange files used to be; moved once into the workspace
 let startProblem = null; // why the last start could not happen: { kind: 'trust' | 'failed', folder, why, next }
-const claudeConfig = () => (!app.isPackaged && process.env.TEST_LAB_CLAUDE_CONFIG) || path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json');
+const claudeConfig = () => (!app.isPackaged && process.env.TEST_LAB_CLAUDE_CONFIG) || claudeConfigFile();
 let ensuring = false; let ensureFailedAt = 0; let ensureWhy = null; let ensureKey = null; let continueFailed = null; // the job whose continue failed
 // (and a window check that is not about the coordinator says so, so that none is started beside what it checks)
 const AUTO_ALLOWED = () => !HARNESS || (!!process.env.TEST_LAB_CLAUDE_BIN && process.env.TEST_LAB_AUTO_COORDINATOR !== '0');

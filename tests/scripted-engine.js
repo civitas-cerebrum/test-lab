@@ -44,7 +44,7 @@ function engineDriver(engine) {
     size: ({ sessionId }) => all.find((x) => x.sid === sessionId)?.lines.length ?? 0,
     reader({ sessionId, from = 0 }) {
       const s = all.find((x) => x.sid === sessionId); let pos = from; const carry = { first: true, tasks: new Map() };
-      return { events() { const l = s ? s.lines.slice(pos) : []; pos += l.length; return S.transcriptEvents(l, carry); }, spent: () => s?.usd ?? 0, turn: () => carry.turn ?? null, newTurn() { carry.turn = null; } };
+      return { events() { const l = s ? s.lines.slice(pos) : []; pos += l.length; return S.transcriptEvents(l, carry); }, spent: () => s?.usd ?? 0, blind: () => null, turn: () => carry.turn ?? null, newTurn() { carry.turn = null; } };
     },
   };
   drivers.set(engine, driver); return driver;

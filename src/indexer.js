@@ -12,6 +12,7 @@ const legacy = require('./legacy');
 // Sibling checkouts of the workspace are read too: runs often keep their evidence there.
 const fs = require('node:fs');
 const os = require('node:os');
+const { claudeDir } = require('./claude-home');
 const path = require('node:path');
 const { recordRoots } = require('./checkout');
 
@@ -105,7 +106,7 @@ function discoverRoots(settings) {
 }
 
 function pluginConfig() {
-  const cache = path.join(os.homedir(), '.claude', 'plugins', 'cache');
+  const cache = path.join(claudeDir(), 'plugins', 'cache');
   for (const market of list(cache)) {
     const base = path.join(cache, market, legacy.NAME);
     for (const version of list(base).sort().reverse()) {
@@ -147,7 +148,7 @@ function agentLog(agentId, home = os.homedir()) {
   const hit = agentLogs.get(agentId);
   if (hit?.file && stat(hit.file)) return hit.file;
   if (hit && !hit.file && Date.now() < hit.missUntil) return null;
-  const base = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'projects');
+  const base = path.join(claudeDir(home), 'projects');
   const name = `agent-${agentId}.jsonl`;
   for (const proj of list(base)) {
     for (const session of list(path.join(base, proj))) {

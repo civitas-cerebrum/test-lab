@@ -8,6 +8,7 @@ const legacy = require('./legacy');
 // One run's files can sit in different checkouts, so every root is read and merged by run id.
 const fs = require('node:fs');
 const os = require('node:os');
+const { claudeDir, projectDir } = require('./claude-home');
 const path = require('node:path');
 
 // The verify-change workflow, in order (achilles-orchestrator/workflows/verify-change.md).
@@ -65,7 +66,7 @@ function stageState(status) {
 const expertRole = (t) => String(t ?? '').replace(/^achilles:achilles-/, '').replace(/^achilles[:-]/, '');
 
 function sessions(home = jobsHome ?? os.homedir()) {
-  const dir = path.join(home, '.claude', 'jobs');
+  const dir = path.join(claudeDir(home), 'jobs');
   const out = [];
   let names = [];
   try { names = fs.readdirSync(dir); } catch { return out; }
@@ -76,7 +77,7 @@ function sessions(home = jobsHome ?? os.homedir()) {
       job: n, name: s.name ?? null, sessionId: s.sessionId, cwd: s.cwd, state: s.state ?? null, detail: s.detail ?? null,
       updatedAt: s.updatedAt ?? null, needs: typeof s.needs === 'string' ? s.needs : null, tempo: s.tempo ?? null,
       watching: (s.fan ?? []).some((f) => legacy.scriptPattern.test(f.label ?? '')),
-      subagents: path.join(home, '.claude', 'projects', s.cwd.replace(/[^A-Za-z0-9]/g, '-'), s.sessionId, 'subagents'),
+      subagents: path.join(projectDir(s.cwd, home), s.sessionId, 'subagents'),
     });
   }
   return out;

@@ -8,7 +8,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path'); const os = require('node:os');
 const { rules: phoneRules } = require('./coordination-files');
-const { called } = require('./loop'); const { patient } = require('./product/safe-file');
+const { claudeDir, jobDir } = require('./claude-home'); const { called } = require('./loop'); const { patient } = require('./product/safe-file');
 
 const READY = 'ready';
 const WATCHING = 'watching';
@@ -217,7 +217,7 @@ function coordinatorHold(co, key) {
 // folder, so the coordinator runs in the folder that holds the projects: from the folder all of them share, the
 // highest folder below the home folder that has Claude Code memory or a CLAUDE.md, else the shared folder itself.
 // override (coordinator-settings.json "folder") wins when it contains the projects.
-function chooseFolder({ workspace, folders = [], home, claudeHome = path.join(home, '.claude'), override = null, exists = fs.existsSync }) {
+function chooseFolder({ workspace, folders = [], home, claudeHome = claudeDir(home), override = null, exists = fs.existsSync }) {
   const all = [workspace, ...folders].filter(Boolean).map((f) => path.resolve(f));
   if (!all.length) return null;
   if (override && all.every((f) => inside(f, path.resolve(override)))) return path.resolve(override);
@@ -357,7 +357,7 @@ const jiraRequestText = (dir) => `A Jira comment or status move the owner asks f
 
 // what no run reads, writes in or names: the folder of requests, and the record of the coordinator's session (its start
 // message has the proof), also as Claude Code keeps it for the job
-const privateOf = ({ dir = null, coordinator: c = null, home, projectDir }) => [dir && path.join(dir, 'jira-requests'), ...(c?.sessionId && c.cwd ? ['.jsonl', ''].map((x) => path.join(projectDir(c.cwd, home), `${c.sessionId}${x}`)) : []), c?.job ? path.join(home, '.claude', 'jobs', c.job) : null].filter(Boolean).map((tree) => ({ tree, shut: true }));
+const privateOf = ({ dir = null, coordinator: c = null, home, projectDir }) => [dir && path.join(dir, 'jira-requests'), ...(c?.sessionId && c.cwd ? ['.jsonl', ''].map((x) => path.join(projectDir(c.cwd, home), `${c.sessionId}${x}`)) : []), c?.job ? jobDir(c.job, home) : null].filter(Boolean).map((tree) => ({ tree, shut: true }));
 function writePermissions(dir, projects) { // [{ name, projectKey, text, may: { defects, comment, move, pr } }]
   const file = path.join(dir, 'permissions.json');
   const body = JSON.stringify({ note: 'What Test Lab may do in Jira and GitHub without the owner\'s approval, per project, as set by the owner in Settings → Permissions. For information only: Test Lab writes this file and never reads it.', jiraRequests: jiraRequestText(path.join(dir, 'jira-requests')), projects }, null, 2);
