@@ -2,7 +2,7 @@
 // whether it is up, stuck or waiting for a person, and the commands that start, stop and restart it.
 // Reads only the session's transcript and job files. It never touches the daemon's sockets or keys.
 const fs = require('node:fs');
-const { launcher } = require('./winbin');
+const { launcher, launchWith } = require('./winbin');
 const { SHELL_TOOLS } = require('./product/run-hook');
 const { copyOf } = require('./product/sessions');
 const os = require('node:os');
@@ -191,7 +191,7 @@ function run(bin, args, { cwd, timeoutMs = 30000 } = {}) {
   return new Promise((resolve) => {
     let out = '';
     let child;
-    try { const l = launcher(bin); child = spawn(l.file, [...l.pre, ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { return resolve({ code: -1, out: e.message }); }
+    try { const l = launchWith(bin, args); child = spawn(l.file, [...l.pre, ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { return resolve({ code: -1, out: e.message }); }
     const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } }, timeoutMs);
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out: e.code === 'ENOENT' ? 'Claude Code is not installed on this machine' : String(e.message) }); });
     child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });

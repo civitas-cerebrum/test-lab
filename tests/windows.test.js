@@ -39,6 +39,32 @@ part('bash', 'without Git Bash the hooks of a run cannot start, and the run says
   const keep = { ...process.env }; try { for (const k of Object.keys(process.env)) if (/^(path|programfiles.*|programw6432|localappdata|claude_code_git_bash_path)$/i.test(k)) delete process.env[k]; const no = D.prepare({ dir: path.join(data, 's 2'), cwd: repo, roots: [repo], autonomy: 'auto' }); assert.equal(no.ok, false); assert.match(no.error, /Git for Windows was not found.*Install Git for Windows/); } finally { Object.assign(process.env, keep); }
 });
 
+part('npm', 'npx and npm start without cmd.exe, for a team\'s command and for "hold … -- npx …"', async () => {
+  const W = require(`${APP}/src/winbin.js`); const X = require(`${APP}/src/product/custom-exec.js`); const L = require(`${APP}/src/device-leases.js`);
+  // as it was: Windows finds no program called npx, and does not start the .cmd
+  assert.equal(spawnSync('npx', ['--version']).error?.code, 'ENOENT'); const cmd = W.program('npx'); assert.match(cmd, /\.cmd$/i); assert.equal(spawnSync(cmd, ['--version']).error?.code, 'EINVAL');
+  for (const name of ['npm', 'npx']) { const l = W.launcher(W.program(name)); console.log(`     ${name}: ${l.kind} ${l.pre.join(' ')}`); assert.equal(l.kind, 'node'); const r = spawnSync(l.file, [...l.pre, '--version'], { encoding: 'utf8', timeout: 60000 }); assert.match(r.stdout, /^\d+\.\d+/, r.stderr); }
+  // a program of the project's own, started by name through npx: its arguments arrive as they were given, whatever is in them
+  const dir = path.join(T, 'shop web'); const bin = path.join(dir, 'node_modules', '.bin'); fs.mkdirSync(bin, { recursive: true }); fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"shop","version":"1.0.0"}'); const out = path.join(T, 'args.json');
+  fs.writeFileSync(path.join(dir, 'qa.js'), `require('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify(process.argv.slice(2)));`); fs.writeFileSync(path.join(bin, 'qa-check.cmd'), '@node "%~dp0\\..\\..\\qa.js" %*\r\n');
+  const title = 'Pay & go | 50% off'; const r = await X.runCommand({ argv: ['npx', '--no-install', 'qa-check', '{title}'], cwd: dir, timeoutSec: 60, values: { title } }); assert(r.ran && r.code === 0, JSON.stringify(r)); console.log(`     arrived: ${fs.readFileSync(out, 'utf8')}`); assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), [title]); fs.rmSync(out);
+  // the phone command as the coordinator has it: the copies in a workspace, which holds the phone while the command runs
+  const ws = path.join(T, 'ws', 'coordination'); const lease = L.installCommand(ws); const hold = (...a) => spawnSync(process.execPath, [lease, 'hold', 'FAKE0PIXEL01', 'SHOP-101', '--', ...a], { cwd: dir, encoding: 'utf8', timeout: 90000 });
+  const h = hold('npx', '--no-install', 'qa-check', 'wdio.conf.js'); assert.equal(h.status, 0, h.stdout + h.stderr); assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), ['wdio.conf.js']); assert(!('FAKE0PIXEL01' in JSON.parse(fs.readFileSync(path.join(ws, L.FILE), 'utf8'))), 'the phone is let go');
+  assert.equal(hold('npm', '--version').status, 0); assert.equal(hold('no-such-program-101').status, 127);
+});
+
+part('wrapper', 'a claude.cmd that only cmd.exe can start would get the first line of a brief; now it is refused with the reason', async () => {
+  const S = require(`${APP}/src/product/sessions.js`); const loop = require(`${APP}/src/loop.js`); const dir = path.join(T, 'wrap'); fs.mkdirSync(dir); const out = path.join(dir, 'got.json'); const js = path.join(dir, 'real.js');
+  fs.writeFileSync(js, `require('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify(process.argv.slice(2))); console.log('backgrounded · abcdef12 · x');`); const cmd = path.join(dir, 'claude.cmd'); fs.writeFileSync(cmd, `@echo off\r\nset "REAL=${js}"\r\nnode "%REAL%" %*\r\n`);
+  const brief = 'Verify SHOP-101.\nThe rest of the brief & 50%PATH% more'; const got = () => { try { return JSON.parse(fs.readFileSync(out, 'utf8')); } catch { return null; } };
+  // as it was
+  spawnSync(process.env.ComSpec, ['/d', '/s', '/c', cmd, '--bg', brief], { encoding: 'utf8', timeout: 30000 }); const cut = got(); console.log(`     through cmd.exe it got: ${JSON.stringify(cut)?.slice(0, 160)}`); assert.notEqual(cut?.at(-1), brief, 'cmd.exe handed it over whole after all'); fs.rmSync(out, { force: true });
+  const r = await S.exec(cmd, ['--bg', brief], { cwd: T, env: process.env }); assert.equal(r.code, -1); assert.match(r.out, /only be started through cmd\.exe/); assert.equal(got(), null, 'nothing was started');
+  const c = await loop.control({ action: 'start', claudeBin: cmd, workspace: T, args: () => ['--bg', brief] }); assert(!c.ok, JSON.stringify(c)); assert(!got()?.includes('--bg'), 'the coordinator neither');
+  assert.equal((await S.exec(cmd, ['stop', 'abcdef12'], { cwd: T, env: process.env })).code, 0, 'fixed words still go: a session can be stopped'); assert.deepEqual(got(), ['stop', 'abcdef12']);
+});
+
 (async () => {
   let failed = 0;
   for (const { id, name, fn } of parts) { try { await fn(); console.log(`ok   ${id}: ${name}`); } catch (err) { failed += 1; console.log(`FAIL ${id}: ${name}\n${err.stack}`); } }

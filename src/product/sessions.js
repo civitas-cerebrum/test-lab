@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { launcher, onPath } = require('../winbin');
+const { launchWith, onPath } = require('../winbin');
 const { NEVER } = require('./run-hook'); const { patient } = require('./safe-file');
 
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
@@ -257,7 +257,7 @@ const projectDir = (cwd, home) => {
 function exec(bin, args, { cwd, env, timeoutMs = 30000 } = {}) {
   return new Promise((resolve) => {
     let out = ''; let child;
-    try { const l = launcher(bin); child = spawn(l.file, [...l.pre, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); } catch (e) { return resolve({ code: -1, out: e.message }); }
+    try { const l = launchWith(bin, args); child = spawn(l.file, [...l.pre, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); } catch (e) { return resolve({ code: -1, out: e.message }); }
     // (answered here too: a program it started can keep its output open after it is killed, and `close` then never comes)
     const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } resolve({ code: -1, out: 'Claude Code did not answer in time' }); }, timeoutMs);
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out: e.code === 'ENOENT' ? 'Claude Code is not installed on this computer' : String(e.message) }); });

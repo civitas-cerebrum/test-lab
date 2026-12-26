@@ -1,0 +1,32 @@
+#!/usr/bin/env node
+// Starting programs on Windows: npm's launchers are resolved to what they start, and text from a ticket never goes
+// through cmd.exe. All of it as Windows does it, on any system;
+// tests/windows.test.js does the same with the real thing.
+const fs = require('node:fs'); const path = require('node:path'); const assert = require('node:assert');
+const APP = path.join(__dirname, '..'); const T = require('./temp')('t');
+const W = require(`${APP}/src/winbin.js`); const win = { platform: 'win32' };
+const put = (f, text = '') => { const p = path.join(T, f); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); return p; };
+
+// w1 npm.cmd and npx.cmd as Node.js 20 to 24 brings them: the script is in a variable, and there is a second one to find npm's folder
+const own = (name) => { const V = `${name.toUpperCase()}_CLI_JS`; return [':: Created by npm, please don\'t edit manually.', '@ECHO OFF', '', 'SETLOCAL', '', 'SET "NODE_EXE=%~dp0\\node.exe"', 'IF NOT EXIST "%NODE_EXE%" (', '  SET "NODE_EXE=node"', ')', '',
+  'SET "NPM_PREFIX_JS=%~dp0\\node_modules\\npm\\bin\\npm-prefix.js"', `SET "${V}=%~dp0\\node_modules\\npm\\bin\\${name}-cli.js"`, 'FOR /F "delims=" %%F IN (\'CALL "%NODE_EXE%" "%NPM_PREFIX_JS%"\') DO (', `  SET "NPM_PREFIX_${V}=%%F\\node_modules\\npm\\bin\\${name}-cli.js"`, ')', `IF EXIST "%NPM_PREFIX_${V}%" (`, `  SET "${V}=%NPM_PREFIX_${V}%"`, ')', '', `"%NODE_EXE%" "%${V}%" %*`, ''].join('\r\n'); };
+{
+  const node = put('nodejs/node.exe'); for (const f of ['npm-prefix.js', 'npm-cli.js', 'npx-cli.js']) put(`nodejs/node_modules/npm/bin/${f}`);
+  for (const name of ['npm', 'npx']) { const js = path.join(T, 'nodejs', 'node_modules', 'npm', 'bin', `${name}-cli.js`); assert.deepEqual(W.launcher(put(`nodejs/${name}.cmd`, own(name)), win), { file: node, pre: [js], kind: 'node', script: js }, name); }
+  // a program a project installed: npm's other launcher, as before
+  put('p/node_modules/wdio/bin/wdio.js'); put('p/node_modules/.bin/node.exe'); const js = path.join(T, 'p', 'node_modules', 'wdio', 'bin', 'wdio.js');
+  const shim = put('p/node_modules/.bin/wdio.cmd', '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\..\\wdio\\bin\\wdio.js" %*\r\n');
+  assert.deepEqual(W.launcher(shim, win).pre, [js]);
+  console.log('w1 npm, npx and what npm installed start as node with their script, never through cmd.exe');
+}
+
+// w2 a launcher that only cmd.exe can read: fixed words may go, text may not, and the reason is said
+{
+  const cmd = put('bin/claude.cmd', '@echo off\r\nversion-manager run claude %*\r\n');
+  for (const args of [['--version'], ['agents', '--json'], ['stop', 'abcdef12'], ['auth', 'status', '--json']]) assert.equal(W.launchWith(cmd, args, win).kind, 'shell', args.join(' '));
+  for (const text of ['Verify SHOP-101\nand more', 'A & B', '100%PATH%', 'say "x"', 'two words', 'a|b', 'a^b', '']) assert.throws(() => W.launchWith(cmd, ['--bg', text], win), /only be started through cmd\.exe.*nothing was started.*claude\.com\/code/s, JSON.stringify(text));
+  put('only/node_modules/x/cli.js'); const noNode = put('only/x.cmd', '@node "%~dp0\\node_modules\\x\\cli.js" %*\r\n'); const was = process.env.PATH; process.env.PATH = T;
+  try { assert.throws(() => W.launchWith(noNode, ['two words'], win), /runs with Node\.js, which was not found/); } finally { process.env.PATH = was; }
+  assert.equal(W.launchWith('/usr/local/bin/claude', ['two words\n&'], { platform: 'darwin' }).kind, 'direct');
+  console.log('w2 where only cmd.exe could start it, nothing with a ticket\'s text is started, and it says what to do');
+}

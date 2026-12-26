@@ -2,18 +2,13 @@
 // {type}…) comes from Jira or a draft, so it only ever becomes text inside one argument, and may not turn an argument
 // into an option. It gets what a run gets, and no Claude or Jira sign-in; it has a time limit, and what it prints is
 // cut and masked before anyone sees or keeps it.
-const path = require('node:path'); const fs = require('node:fs'); const { spawn, spawnSync } = require('node:child_process');
-const { launcher, onPath } = require('../winbin');
+const fs = require('node:fs'); const { spawn, spawnSync } = require('node:child_process');
+const { launcher, program } = require('../winbin');
 const { runEnv } = require('./sessions');
 
 const KEEP = 256 * 1024; // of each stream; the rest is read and dropped
 const WIN = process.platform === 'win32';
 
-// The program a first line names: by full path, by a path from the folder it runs in, or looked up as a terminal would.
-function program(name, cwd) {
-  if (path.isAbsolute(name) || /[\\/]/.test(name)) { const p = path.resolve(cwd, name); return fs.existsSync(p) ? p : null; }
-  return onPath(name, WIN ? ['.exe', '.cmd', '.bat', '.com', ''] : ['']);
-}
 function fill(argv, values) {
   const out = [];
   for (const [i, a] of argv.entries()) {
