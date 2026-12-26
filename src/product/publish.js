@@ -14,6 +14,10 @@ const MAX_REQUESTS = 20; const MAX_SIZE = 16 * 1024; const BODY_MAX = 60000; con
 const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
 const inside = (child, parent) => { const r = path.relative(parent, child); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
 const no = (reason) => ({ ok: false, reason });
+// The folder one push or pull request was made from. On Windows a git that is just ending, or was stopped, still holds it:
+// tried again for some seconds. Whatever comes of it, the answer stays what git or GitHub said: a push that went through is
+// never told as one that could not be done.
+const clear = (dir) => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {});
 
 // The requests of a run nobody has answered yet: [{ n, file }]. `known`: the numbers already taken up. A number has one
 // way to be written (1.json, never 01.json), so each file is one request on the ticket and one of the run's twenty.
@@ -77,7 +81,7 @@ function createPublisher({ bins = { git: ['git'], gh: ['gh'] }, timeoutSec = 120
       const out = await start(bins.git, [...quiet, 'push', '--porcelain', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', all[0], `${commit}:refs/heads/${r.branch}`], own, mask, { GIT_ALTERNATE_OBJECT_DIRECTORIES: store });
       if (!out.ran || out.code !== 0) return no(`git did not push: ${words(out)}`);
       return { ok: true, text: `pushed ${r.branch} to ${r.remote}`, repo: entry.repo, commit, url: `https://${repoOf(entry.repo)}/tree/${r.branch}` };
-    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+    } finally { await clear(tmp); }
   }
 
   async function pr(r, { allow, folder, mask, gate, check = () => null, stopped = () => false }) {
@@ -99,7 +103,7 @@ function createPublisher({ bins = { git: ['git'], gh: ['gh'] }, timeoutSec = 120
       if (!out.ran || out.code !== 0) return no(`gh did not open it: ${words(out)}`);
       const url = /https:\/\/\S+\/pull\/\d+/.exec(out.stdout)?.[0] ?? null;
       return { ok: true, text: `opened PR ${url ?? `in ${r.repo}`}`, repo: r.repo, url };
-    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+    } finally { await clear(tmp); }
   }
 
   return { run: async (r, x) => { if (!bins) return no('this is a test launch: nothing is published'); try { return await (r.kind === 'push' ? push(r, x) : pr(r, x)); } catch (err) { return no(`it could not be done (${err.code ?? err.message})`); } } };
