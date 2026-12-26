@@ -208,5 +208,16 @@ const movedBack = async (L) => { L.jira.issues[KEY].fields.status.name = 'Ready 
     const all = L.t().posted.writes.filter((w) => w.ok).map((w) => w.kind); assert.equal(all.filter((k) => k === 'comment').length, 1, 'the record holds the whole post'); assert.equal(all.filter((k) => k === 'defect').length, (only ? 1 : 2) - aside);
   } finally { L.close(); } });
   assert.deepEqual(failed, [], failed.join('\n')); console.log('O10 a bug Jira refused at a post by hand waits in the draft and goes with the next press; one that may have arrived is set aside; nothing goes twice');
+  // O11 no answer to a bug, and the ticket is run again: the new draft has the same bug, set aside as one that may be in Jira,
+  // however the first draft was left; put back by the person it is filed, once
+  const anew = async (L) => { L.notes.length = 0; await L.pipe.requeue(L.pid, KEY); const r = await L.pipe.run(L.pid, KEY, { again: true }); assert(r.ok, r.error); await L.told(); };
+  for (const [name, leave, shape = twoBugs] of [['run again while it waits', async () => {}], ['posted to its end', async (L) => { assert((await L.post()).ok); assert.equal(L.t().state, 'posted'); }], ['closed and opened in between', async (L) => { L.reopen(); }],
+    ['the bug worded anew, under the same id', async () => {}, (() => { let n = 0; return (v) => { n += 1; twoBugs(v); if (n > 1) v.bugs[0].title = 'A code is applied two times'; }; })()]]) await check(name, async () => { const L = await lab({ on: false, shape }); try {
+    await L.run(); const [a, b] = L.d().defects; L.jira.lost.issue = 1; await L.post(); const first = L.sent().kinds; assert(first.startsWith('issue issue'), first); await leave(L); L.sent();
+    for (const n of [2, 3]) { await anew(L); assert.equal(L.d().defects.filter((x) => x.defect === a.defect).length, 0, `run ${n}: a bug that may be in Jira waits to be filed again`); const x = L.d().dropped.filter((y) => y.unsure); assert.equal(x.length, 1, JSON.stringify(L.d().dropped)); assert.equal(x[0].defect, a.defect); assert(x[0].body); }
+    const r = await L.post(); assert(!/issue/.test(L.sent().kinds), `filed again: ${JSON.stringify(r)}`); await anew(L); // (the other bug is known to be there)
+    assert(L.pipe.restoreDefect(L.pid, KEY, L.d().dropped.find((y) => y.unsure).uid).ok); assert(L.d().defects.some((x) => x.defect === a.defect)); assert((await L.post()).ok); assert.equal(L.sent().kinds.split(' ').filter((k) => k === 'issue').length, 1, 'put back, it is filed'); void b;
+    await anew(L); assert(!(L.d().dropped ?? []).some((y) => y.unsure), 'filed since: no longer in doubt'); } finally { L.close(); } });
+  assert.deepEqual(failed, [], failed.join('\n')); console.log('O11 a bug that may be in Jira is set aside in every later draft of its ticket until the person puts it back');
   fs.rmSync(T, { recursive: true, force: true }); console.log('all posting-order checks passed'); process.exit(0);
 })().catch((err) => { console.error(err.message ?? err); process.exit(1); });
