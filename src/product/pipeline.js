@@ -237,7 +237,8 @@ const sameJira = (a, b) => !!a.jira?.projectKey && a.jira.projectKey === b.jira?
 // Where a ticket can be after its run is done with it: a bug the coordinator proposes then opens a draft of its own.
 // Jira takes a summary of 255 characters and a description of about 32k; the rest are generous for a real defect
 // write-up (an audit's steps, root cause and severity reason run to a few hundred characters each).
-const BODY_MAX = 30000; const PR_MAX = 10000; // (a pull request's comment: as much as a run or the team's check may write)
+const BODY_MAX = 30000; const COMMENT_MAX = 32000; // (Jira takes 32,767 characters in a comment: the text may fill the first, the line with the bugs filed goes past it)
+const PR_MAX = 10000; // (a pull request's comment: as much as a run or the team's check may write)
 const ALONE_MAX = 20; // bugs one draft files without the person; the rest wait
 const LIMITS = { summary: 255, description: 8000, steps: 50, step: 2000, expected: 4000, actual: 6000, environment: 2000, build: 2000, rootCause: 8000, severityReason: 3000, originNote: 3000, evidence: 10 };
 const SEVERITIES = ['low', 'medium', 'high', 'critical'];
@@ -1684,10 +1685,12 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // the comment as approved, with the keys of the bugs filed with it (said in the draft before it is approved); bugs filed
   // ahead of the comment are in its last line already, and later ones join them there
   const withBugKeys = (text, writes) => {
-    const made = writes.filter((w) => w.kind === 'defect' && w.ok && w.key && !new RegExp(`\\b${w.key}\\b`).test(text)); if (!made.length) return text;
-    const list = made.map((w) => `${w.key} (${w.title})`).join(', ');
-    return /\n\nBugs filed: [^\n]+$/.test(text) ? `${text}, ${list}` : `${text}\n\nBugs filed: ${list}`;
+    text = fitted(text); const made = writes.filter((w) => w.kind === 'defect' && w.ok && w.key && !new RegExp(`\\b${w.key}\\b`).test(text)); if (!made.length) return text;
+    const join = (l) => `${text}${/\n\nBugs filed: [^\n]+$/.test(text) ? ', ' : '\n\nBugs filed: '}${l.join(', ')}`; const whole = join(made.map((w) => `${w.key} (${w.title})`));
+    return whole.length <= COMMENT_MAX ? whole : join(made.map((w) => w.key)); // no room for their titles: the keys lead to them
   };
+  // a comment an earlier Test Lab made too long for Jira with that line: the keys alone, which is what the reader needs of it
+  const fitted = (text) => { const m = text?.length > COMMENT_MAX ? /\n\nBugs filed: ([^\n]+)$/.exec(text) : null; const keys = m ? [...m[1].matchAll(/(?:^|, )([A-Z][A-Z0-9_]*-\d+)(?= \(|, |$)/g)].map((x) => x[1]) : []; return keys.length ? `${text.slice(0, m.index)}\n\nBugs filed: ${[...new Set(keys)].join(', ')}` : text; };
   const failNote = (writes) => { const failed = writes.filter((w) => !w.ok); return failed.length ? failed.map((w) => `${w.kind === 'defect' ? 'bug' : w.kind}${w.kind === 'link' ? ` of ${w.key}` : ''}${w.title ? ` "${w.title}"` : w.to ? ` to "${w.to}"` : w.name ? ` ${w.name}` : ''}: ${w.error}`).map((x, i, l) => (i < l.length - 1 ? x.replace(/[.\s]+$/, '') : x)).join('; ') : null; };
   // every bug filed from a ticket, whatever happened to the draft it came from: { title, key }
   const sameTitle = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
@@ -1892,7 +1895,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (!project || !t?.posted) return { ok: false, error: 'Nothing was posted for this ticket' };
     if (!['posted', 'rejected'].includes(t.state)) return { ok: false, error: 'Retry once the rest of the draft is posted or closed' };
     // a pull-request comment that may have arrived is never sent again
-    const failed = (t.posted.writes ?? []).map((w, i) => [w, i]).filter(([w]) => !w.ok && w.retry && !(w.kind === 'pr-comment' && w.unsure));
+    const failed = (t.posted.writes ?? []).map((w, i) => [w, i]).filter(([w]) => !w.ok && w.retry && !(w.kind === 'pr-comment' && w.unsure)).map(([w, i]) => [w.kind === 'comment' && w.text && fitted(w.text) !== w.text ? { ...w, text: fitted(w.text), ...(w.unsure ? { was: w.was ?? w.text } : {}) } : w, i]);
     if (!failed.length && (t.posted.writes ?? []).some((w) => !w.ok && w.kind === 'pr-comment' && w.unsure)) return { ok: false, error: `Nothing to retry. The pull-request comment: ${PR_MAYBE}` };
     if (!failed.length) return { ok: false, error: 'Nothing to retry: every write went through' };
     if (live.get(pid)?.key === key || starting.get(pid) === key) return { ok: false, error: `Not sent: a run of ${key} is starting.` };
@@ -2530,7 +2533,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       return talk(pid, r.key, runId);
     },
     watch,
-    editDraft(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The comment is empty' }; if (body.length > BODY_MAX) return { ok: false, error: `The comment has ${body.length} characters; Jira takes ${BODY_MAX}. Nothing was changed.` }; return changeDraft(pid, key, (d) => { if (d.text == null) return false; d.text = body; d.edited = true; return true; }); },
+    editDraft(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The comment is empty' }; const line = /\n\nBugs filed: [^\n]+$/.exec(body)?.[0].length ?? 0; if (body.length - line > BODY_MAX || body.length > COMMENT_MAX) return { ok: false, error: `The comment has ${body.length - line} characters; Jira takes ${BODY_MAX}. Nothing was changed.` }; return changeDraft(pid, key, (d) => { if (d.text == null) return false; d.text = body; d.edited = true; return true; }); },
     // the pull request's comment: its words, or left out ("restore" puts it back). It is fingerprinted, looked through for
     // secrets and asked about by the team's check again, like any other part
     editPr(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The pull-request comment is empty. To send none, leave it out.' }; if (body.length > PR_MAX) return { ok: false, error: `The pull-request comment has ${body.length} characters; the limit is ${PR_MAX}.` }; return changeDraft(pid, key, (d) => { if (!d.pr) return false; d.pr.text = body; d.edited = true; return true; }); },
