@@ -90,6 +90,7 @@ function electronBin() {
   const tuiBin = standIn('fake-claude-tui.js');
   const sessHome = (name) => { const h = path.join(T, `home-${name}`); fs.mkdirSync(path.join(h, '.claude', 'jobs'), { recursive: true }); return h; };
   const extra = { studio: { TEST_LAB_LEGACY_SETUP: '1', TEST_LAB_SESSIONS_HOME: sessHome('studio') }, setup: { TEST_LAB_USERDATA: (() => { const d = path.join(T, 'userdata-setup'); fs.mkdirSync(d, { recursive: true }); for (const n of ['projects.json', 'projects.json.bak']) fs.writeFileSync(path.join(d, n), '{"projects":[{"na'); return d; })() }, /* (a list of projects that is damaged, and its copy) */ console: { TEST_LAB_SESSIONS_HOME: fakeHome, TEST_LAB_COORDINATOR_JOB: job, TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_TUI_LOG: path.join(T, 'tui-sizes.log'), TEST_LAB_TUI_KEYS: path.join(T, 'tui-keys.log'), TEST_LAB_TERMINAL_BIN: standIn('fake-terminal.js'), TEST_LAB_TERMINAL_LOG: path.join(T, 'terminal.log') } };
+  extra['setup-projects'] = { TEST_LAB_USERDATA: path.join(T, 'userdata-setup-projects') };
   // The persistent coordinator, three launches against the stand-in claude, each with its own sessions folder and log:
   //   coordinator          nothing remembered: one is started in ready mode (the shared data folder: studio made a project)
   //   coordinator-continue a stopped coordinator is remembered: it is continued, no new one is started
@@ -143,7 +144,7 @@ function electronBin() {
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if ((only.includes('coordinator') || only.includes('coordinator-project') || only.includes('coordinator-attached')) && !only.includes('studio')) only.unshift('studio');
   if (['search', 'jql', 'settings', 'console', 'posted', 'permissions', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'auto-run', 'inbox', 'drafts', 'slips'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
-  const STEPS = ['studio', 'search', 'jql', 'setup', 'usability', 'onboarding', 'clicks', 'daily', 'settings', 'permissions', 'custom', 'custom-run', 'holds', 'inbox', 'drafts', 'slips', 'auto-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
+  const STEPS = ['studio', 'search', 'jql', 'setup', 'setup-projects', 'usability', 'onboarding', 'clicks', 'daily', 'settings', 'permissions', 'custom', 'custom-run', 'holds', 'inbox', 'drafts', 'slips', 'auto-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
   // a misspelt step would run nothing and still say that all checks passed
   { const unknown = only.filter((x) => !STEPS.includes(x)); if (unknown.length) { console.error(`Unknown step: ${unknown.join(', ')}. Steps: ${STEPS.join(', ')}`); process.exit(2); } }
   // --use-mock-keychain: a test launch never asks the real macOS keychain (a fresh install's bundle has no access to it,
@@ -212,7 +213,7 @@ function electronBin() {
       for (const pid of fs.readdirSync(path.join(to, 'projects'))) { const f = path.join(to, 'projects', pid, 'state.json'); try { fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), on: true })); } catch { /* no state */ } } }
     // these build a project of their own and expect the tickets as they are at first: a step before them may have posted
     // SHOP-101 and moved it out of the pickup, so each gets a Jira of its own
-    const own = ['setup', 'usability', 'onboarding', 'clicks', 'daily', 'custom', 'custom-run', 'auto-run', 'pictures-setup'].includes(step) ? await require('./jira-stub.js')() : null; if (step === 'auto-run') own.issues['SHOP-101'].fields.summary = '[Android] Checkout with a saved card';
+    const own = ['setup', 'setup-projects', 'usability', 'onboarding', 'clicks', 'daily', 'custom', 'custom-run', 'auto-run', 'pictures-setup'].includes(step) ? await require('./jira-stub.js')() : null; if (step === 'auto-run') own.issues['SHOP-101'].fields.summary = '[Android] Checkout with a saved card';
     let launches = 0;
     const launch = (more = {}) => new Promise((resolve) => {
       const beat = path.join(T, `beat-${step}-${launches += 1}.json`); const t0 = Date.now();

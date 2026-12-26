@@ -38,18 +38,24 @@ const getPath = (obj, path) => path.split('.').reduce((o, k) => o?.[k], obj);
 
 // what the setup saves of a project, as it holds it
 const BUILT = ['name', 'testEnv', 'projectKey', 'wf', 'stages', 'practices', 'labelsText', 'codeReposText', 'filters', 'customJql', 'team', 'repo', 'environments', 'accounts', 'properties', 'notes', 'perms', 'agent'];
-const builtOf = (b) => copy({ ...Object.fromEntries(BUILT.map((k) => [k, b[k] ?? null])), at: { site: b.jira.site, email: b.jira.email } });
+const builtOf = (b) => copy({ ...Object.fromEntries(BUILT.map((k) => [k, b[k] ?? null])), at: { site: b.jira.site, email: b.jira.email }, rulesOf: b.start?.rulesOf ?? projectAt(b) });
 // Settings may have saved the same project since the setup opened: what was not touched here is as it is saved now.
 // Answers why it cannot be told, when it cannot: then nothing may be saved over it.
 async function syncBuilder(b = studio.builder) {
   if (!b?.id) return null; const r = await S().state().catch((err) => ({ ok: false, error: err.message })); if (!r?.ok) return `Nothing was saved: what is stored of this project could not be read (${r?.error ?? 'no answer'}).`; studio.data = r;
   const p = r.projects.find((x) => x.id === b.id); if (!p) return 'This project was removed from Test Lab meanwhile, so nothing was saved.';
-  const now = builtOf(freshBuilder(p)); const { at, ...rest } = merge3(b.start, builtOf(b), now); const next = copy(rest);
+  const now = builtOf(freshBuilder(p)); atHome(b, () => takeSaved(b, now)); b.githubSet = !!p.githubSet; return null;
+}
+function takeSaved(b, now) {
+  const { at, rulesOf, ...rest } = merge3(b.start, builtOf(b), now); const next = copy(rest);
   // rows that did not change stay the same objects: what a folder brought is known by them (inspectRepo)
   for (const k of ['environments', 'accounts']) next[k] = next[k].map((x) => b[k].find((y) => JSON.stringify(y) === JSON.stringify(x)) ?? x);
-  Object.assign(b, next); Object.assign(b.jira, at); b.start = now; b.githubSet = !!p.githubSet; return null;
+  Object.assign(b, next); Object.assign(b.jira, at); b.start = now;
 }
-function newBuilder(from = null) { const b = freshBuilder(from); b.start = builtOf(b); return b; }
+function newBuilder(from = null) {
+  const b = freshBuilder(from); b.rulesOf = projectAt(b); b.start = builtOf(b); // (which Jira project its statuses and rules were set for: setup-project.js)
+  b.propose = { wf: !from || !from.workflow.trigger.length, practices: !from?.practices }; return b;
+}
 function freshBuilder(from = null) {
   BUILD_STEPS = studio.data?.legacySetup ? LEGACY_STEPS : QUICK_STEPS;
   return {
@@ -59,7 +65,7 @@ function freshBuilder(from = null) {
     projectKey: from?.jira.projectKey ?? '', disc: null, discError: null,
     wf: from ? { ...from.workflow, trigger: [...from.workflow.trigger], types: [...from.workflow.types], posts: { ...(from.workflow.posts ?? { comment: true, defects: true, move: true, pr: false }) } } : { trigger: [], types: [], onPass: '', onFail: '', assignedTo: 'anyone', pollMinutes: 10, jql: '', name: 'Test', posts: { comment: true, defects: true, move: true, pr: false }, environment: '' },
     stages: from?.stages ? copy(from.stages).map((x) => ({ ...x, onPass: x.onPass ?? '', onFail: x.onFail ?? '' })) : [],
-    practices: from?.practices ? { ...defaultPractices(), ...copy(from.practices) } : defaultPractices(), practicesSeen: !!from?.practices, githubToken: '', githubSet: !!from?.githubSet,
+    practices: from?.practices ? { ...defaultPractices(), ...copy(from.practices) } : defaultPractices(), practicesSeen: !!from?.practices, unNever: [], bugTypeOf: {}, githubToken: '', githubSet: !!from?.githubSet,
     labelsText: (from?.practices?.defects?.labels ?? []).join(', '), codeReposText: (from?.practices?.preMerge?.codeRepos ?? []).join('\n'),
     filters: from?.filters?.map((f) => ({ ...f })) ?? [], customJql: !!from?.workflow.jql, tests: {},
     team: from?.team ? from.team.map((t) => ({ ...t })) : [],
@@ -377,6 +383,7 @@ function builderStep() {
     return `<h2>Pick status & project folder</h2>
       ${b.discError ? `<div class="g fail s-msg">${esc(b.discError)}</div><div class="frow2"><button class="btn" data-s="discover">try again</button></div>` : !D ? '<p class="dim">Reading the project\'s statuses from Jira…</p>' : `
       ${field('Test tickets in <span class="faint">(one or more)</span>', `<div class="s-flow">${D.statuses.filter((s) => s.category !== 'done').map((s) => `<button class="s-status ${s.category} ${b.wf.trigger.includes(s.name) ? 'on' : ''}" data-s="trigger" data-name="${esc(s.name)}" aria-pressed="${b.wf.trigger.includes(s.name)}">${esc(s.name)}</button>`).join('')}</div>`, `in ${esc(D.project)} · ${esc(b.wf.types.join(', ') || 'every type')}`)}`}
+      ${((l) => (l ? `<div class="s-note" id="s-left" role="status">What was set for <b>${esc(l.from)}</b> is not used for <b>${esc(l.to)}</b>: its ${esc(andList(l.what))}. Check what is chosen for ${esc(l.to)}, here and on the last step. To have it back, choose ${esc(l.from)} again.</div>` : ''))(leftBehind(b))}
       ${b.unNever?.length ? `<div class="s-warn" id="s-unnever" role="status">${b.unNever.map((n) => `"${esc(n)}"`).join(' and ')} ${b.unNever.length === 1 ? 'was' : 'were'} on the never-touch list. Tickets are tested from there now, so Test Lab comments on and moves them. Click it again to undo.</div>` : ''}
       ${b.id ? `<p class="dim">Pickup query and saved filters: <button type="button" class="link-btn" data-s="open-queries">Settings → Jira</button></p>` : ''}
       ${field('Project folder', `${text('repo', '/path/to/repository')}<button class="btn" data-s="pick-repo">choose…</button>`, 'The repository with the application or its tests; the agent works there.')}
@@ -563,20 +570,20 @@ function builderHtml() {
 
 async function enterStep() {
   const b = studio.builder; if (!b) return; const step = BUILD_STEPS[b.step];
-  if ((step === 'workflow' || step === 'pick') && !b.disc) await discover();
+  if (b.projectKey && followProject(b)) renderStudio();
+  if ((step === 'workflow' || step === 'pick') && (!b.disc || b.discOf !== askedAt(b))) await discover();
   if (step === 'pick' && b.repo && !b.repoInfo) await inspectRepo(b);
   if (step === 'project' && !b.prereqs) { const r = await S().prereqs(); if (studio.builder !== b) return; b.prereqs = r; renderStudio(); }
   if (step === 'project' && b.repo && !b.repoInfo) await inspectRepo(b);
 }
 async function discover() {
-  const b = studio.builder; if (!b) return; b.disc = null; b.discError = null; renderStudio();
-  const ask = b.discAsked = {}; const r = await S().jiraDiscover({ site: b.jira.site, email: b.jira.email, projectKey: b.projectKey });
-  if (studio.builder !== b || b.discAsked !== ask) return; // closed, or another project was asked for since
+  const b = studio.builder; if (!b) return; followProject(b); b.disc = null; b.discError = null; renderStudio();
+  const ask = b.discAsked = {}; const of = askedAt(b); const r = await S().jiraDiscover({ site: b.jira.site, email: b.jira.email, projectKey: b.projectKey });
+  if (studio.builder !== b || b.discAsked !== ask || askedAt(b) !== of) return; // closed, or another project was chosen or asked for since: this answer is not about it
   if (!r.ok) { b.discError = r.error; renderStudio(); return; }
-  b.disc = r;
-  if (!b.id || !b.wf.trigger.length) Object.assign(b.wf, { trigger: [...r.proposal.trigger], types: [...r.proposal.types], onPass: r.proposal.onPass ?? '', onFail: r.proposal.onFail ?? '', assignedTo: r.proposal.assignedTo ?? 'anyone' });
-  b.unNever = []; b.bugTypeOf = {}; // another project has its own statuses and issue types
-  if (!b.practicesSeen && r.practices) {
+  b.disc = r; b.discOf = of; const propose = b.propose; b.propose = null; // proposed once for a project: what is chosen after that stays
+  if (propose?.wf) Object.assign(b.wf, { trigger: [...r.proposal.trigger], types: [...r.proposal.types], onPass: r.proposal.onPass ?? '', onFail: r.proposal.onFail ?? '', assignedTo: r.proposal.assignedTo ?? 'anyone' });
+  if (propose?.practices && r.practices) {
     const pd = r.practices.defects; Object.assign(b.practices.defects, { mode: pd.mode, issueType: pd.issueType, linkType: pd.linkType });
     b.practices.moves.never = [...r.practices.never];
   }
