@@ -262,6 +262,9 @@ const PR_MAYBE = 'It may have arrived, so it is not sent again: look at the pull
 const saidError = (err, maybe = MAYBE) => (err.unsure ? `${err.message}. ${maybe}` : err.message);
 const partsLeft = (d) => !!(d.text != null || d.defects?.length || d.attachments?.length || d.move || d.pr);
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+// A bug Jira gave no answer for, of this draft or an earlier one: filing another could file it twice.
+const bugInDoubt = (d) => !!((d.asks?.length && d.defects?.length) || d.dropped?.some((x) => x.unsure));
+const maybeText = (l) => (l.length === 1 ? `an earlier bug of this ticket, "${l[0].title}", may already be in Jira; look there first.` : `earlier bugs of this ticket may already be in Jira: ${l.map((x) => `"${x.title}"`).join(', ')}. Look there first.`);
 // Why a part that Test Lab may send on its own still waits, in words for the approval box.
 function holdOf(project, t) {
   const d = t?.draft; if (t?.state !== 'awaiting-approval' || !d || !project) return [];
@@ -269,6 +272,7 @@ function holdOf(project, t) {
   const out = [...(d.changed ?? []), ...(d.secrets ?? []).map((x) => `${x} It waits for you.`), ...(d.defects ?? []).filter((x) => x.secret).map((x) => `"${x.summary}" waits for you: ${x.hold}`)]; // said whatever is switched on
   if (d.warnings?.length) return ACTIONS.some(may) ? [...out, 'The checks flagged this draft, so it waits for you although Test Lab may send some of it on its own.'] : out;
   if (t.doubtful && ACTIONS.some(may)) return [...out, 'A data file of Test Lab was damaged, so nothing goes out by itself in this project until you confirm it: this waits for you.'];
+  if (bugInDoubt(d) && ACTIONS.some(may)) return [...out, `${d.asks?.length ? maybeText(d.asks).replace(/^./, (c) => c.toUpperCase()) : 'A bug of this draft may already be in Jira; look there first.'} Until then nothing of this draft goes out by itself: it waits for you.`];
   if (d.left) out.push(`${d.left} when this was to go out by itself, so it waits for you.`);
   if (t.outside === undefined && ACTIONS.some(may)) return [...out, 'Jira has not been asked yet whether this ticket is in the pickup filter, so nothing of it goes out by itself: it waits for you.'];
   if (t.outside && ACTIONS.some(may)) return [...out, 'This ticket is outside the pickup filter, so nothing of it goes out by itself: it waits for you.'];
@@ -1185,7 +1189,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     list.forEach((x, i) => { if (changed[i] && was.defects?.[i]?.secret && !x.secret) x.hold ??= "It had what looks like a secret before the team's check changed it."; });
     if ((files || !same(was, d, ['text', 'pr'])) && (was.secrets ?? []).some((x) => !d.secrets.includes(x))) out.push("It had what looks like a secret before the team's check changed it, so it waits for you.");
     if (out.length) d.changed = [...new Set([...(d.changed ?? []), ...out])];
-    asideMaybe(t, d); d.sha = draftSha(d);
+    askMaybe(t, d); d.sha = draftSha(d);
   }
   // why a text a run wants to publish may not go out, or null: nobody reads it first
   const publicDoubt = (project, text) => { const known = knownIn(project); return looksSecret('its text', secretsIn(text, known, { as: 'github' })) ?? unreadEnv(known) ?? (LOCAL_PATH.test(text) ? 'its text has a local file path, which nobody else can open' : null); };
@@ -1297,18 +1301,18 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       if (t.draft && t.draft.runId !== runId) keepDraft(t, 'its session wrote a new verdict');
       t.draft = { text, defects, attachments, move, pr: prDraft, warnings, notes, ...(changed.length ? { changed } : {}), verdict: v.verdict, summary: clip(v.summary ?? '', 400), bugs, at: now(), runId, stage: stage.id, stageName: stage.name };
       // the same title was filed from this ticket before (an earlier run of it): a person looks before it is filed again
-      for (const x of defects) { const was = filedBefore(t, x.summary); if (was) x.hold = `A bug with this title was already filed from this ticket${was.key ? ` as ${was.key}` : ''}.`; }
+      for (const x of defects) { const was = filedBefore(t, x.summary); if (was) x.hold = `A bug with this title was already filed from this ticket${was.key ? ` as ${was.key}` : ''}.`; if (was?.said) likeThat(x, was.title); }
       // what a person looks at first even where Test Lab may post on its own (doubts.js); it stops nothing they approve
       const doubt = bugDoubts({ repo: project.repo, key, run: { since: beganAt(t, run) ?? now() }, refused, attached: attachments, disclose: pr.comments.disclose });
       // one confirmation is one bug, and only so many are filed from one draft without a look
-      const no = bugs.map((b) => defectNo(b.id)); const claimed = (i) => { if (!no[i]) return null; if (no.some((n, k) => k !== i && n === no[i])) return `Another bug of this draft names ${no[i]} too: one confirmation is for one bug.`; const was = defects[i] ? filedUnder(t, no[i], () => recordOf({ repo: project.repo, key }, no[i])) : null; return was ? `${no[i]} was already filed from this ticket as ${was.key}.` : null; };
+      const no = bugs.map((b) => defectNo(b.id)); const claimed = (i) => { if (!no[i]) return null; if (no.some((n, k) => k !== i && n === no[i])) return `Another bug of this draft names ${no[i]} too: one confirmation is for one bug.`; const was = defects[i] ? filedUnder(t, no[i], () => recordOf({ repo: project.repo, key }, no[i])) : null; return was ? `${no[i]} was already filed from this ticket as ${was.key}. ${NUMBERS}` : null; };
       bugs.forEach((b, i) => { let why = (bugs.findIndex((y) => sameTitle(y.title, b.title)) < i ? 'Another bug of this draft has the same title.' : null) ?? claimed(i) ?? doubt(b) ?? (i >= ALONE_MAX ? `The run lists more than ${ALONE_MAX} bugs; this one is past what is filed from one draft without a look.` : null); const x = defects[i]; if (why) why = hideSecrets(clip(why, 900), known); if (why) { if (!x) b.hold = why; else x.hold ??= why; } });
       const unsure = defects.length ? [] : bugs.filter((b) => b.hold).map((b) => `it reports "${b.title}". ${b.hold.replace(/\.$/, '')}`);
       if (v.verdict === 'fail' && !bugs.length && stage.purpose !== 'confirm') unsure.push('it reports a failure, but the run lists no bug');
       t.draft.doubts = { comment: [...unsure, textDoubt(text, attachments, refused)].filter(Boolean).map((x) => hideSecrets(x, known)), pr: [...unsure, textDoubt(prDraft?.text, attachments, refused), prDraft && LOCAL_PATH.test(prDraft.text) ? 'it has a local file path, which nobody else can open' : null, prDraft && !pr.comments.disclose && TOOL.test(prDraft.text) ? 'it mentions a tool or AI; the team did not ask for that' : null].filter(Boolean).map((x) => hideSecrets(x, known)) };
       // a text that says another verdict than the run's: which one is right is for a person, so only confirmed bugs go
       const other = against(t.draft, known, { comment: v.comment, summary: v.summary }); if (other.length) t.draft.doubts.verdict = other;
-      markSecrets(project, t.draft, known); asideMaybe(t, t.draft); t.draft.sha = draftSha(t.draft);
+      if (!t.maybeFiled) keepMaybe(t, null, t.posted?.writes); /* (posted before this was kept) */ markSecrets(project, t.draft, known); askMaybe(t, t.draft); t.draft.sha = draftSha(t.draft);
       t.draft.due = true; // not looked at yet for what may go by itself: still there at the next start, Test Lab was closed first
       t.state = 'awaiting-approval'; t.error = null;
     });
@@ -1690,17 +1694,30 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const sameTitle = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
   const filedBefore = (t, title) => (t.filedBugs ?? []).find((b) => sameTitle(b.title, title)) ?? (t.posted?.writes ?? []).find((w) => w.kind === 'defect' && w.ok && sameTitle(w.title, title)) ?? (t.history ?? []).flatMap((h) => h.bugs ?? []).find((b) => b.key && sameTitle(b.title, title)) ?? null;
   // Bugs Jira gave no answer for: each may be there already, whichever draft it was filed from. Kept on the ticket
-  // (maybeFiled) until the bug is known to be filed or the person puts it back, having looked. One of these in a later draft
-  // is set aside there, like in the draft it went out from.
-  const sameBug = (a, b) => sameTitle(a.title, b.title) || (!!defectNo(a.defect) && defectNo(a.defect) === defectNo(b.defect));
+  // (maybeFiled) until the bug is known to be filed or the person says whether it is there. A later draft asks that (asks):
+  // whether one of its own bugs is the same one is not for Test Lab to say. A run numbers its bugs from D1 again and may word
+  // the same bug otherwise, so neither the number nor the title tells.
   function keepMaybe(x, d, writes = []) {
-    const lost = [...(d?.dropped ?? []).filter((y) => y.unsure).map((y) => ({ title: y.summary, defect: y.defect })), ...writes.filter((w) => w.kind === 'defect' && !w.ok && w.unsure).map((w) => ({ title: w.title, defect: w.defect ?? d?.defects?.find((y) => sameTitle(y.summary, w.title))?.defect }))];
-    for (const b of lost) if (!(x.maybeFiled ?? []).some((m) => sameBug(m, b))) (x.maybeFiled ??= []).push({ title: b.title, ...(b.defect ? { defect: b.defect } : {}) });
+    const lost = [...(d?.dropped ?? []).filter((y) => y.unsure), ...writes.filter((w) => w.kind === 'defect' && !w.ok && w.unsure).map((w) => (d?.defects ?? []).find((y) => y.summary === w.title) ?? { summary: w.title })]; x.maybeFiled ??= [];
+    for (const { was: _w, unsure: _u, due: _d, ...bug } of lost) if (!x.maybeFiled.some((m) => (m.id && m.id === bug.uid) || sameTitle(m.title, bug.summary))) x.maybeFiled.push({ id: bug.uid ?? `m${crypto.randomBytes(6).toString('hex')}`, title: bug.summary, bug });
   }
-  function asideMaybe(x, d) {
-    const open = (x.maybeFiled ?? []).filter((m) => !filedBefore(x, m.title)); if (!open.length || !d?.defects) return;
-    d.defects = d.defects.filter((y, was) => { if (!open.some((m) => sameBug(m, { title: y.summary, defect: y.defect }))) return true; (d.dropped ??= []).push({ ...y, was, unsure: true }); return false; });
+  // (one the draft itself went out with is set aside in it, and says so there)
+  function askMaybe(x, d) {
+    if (!d) return; for (const m of x.maybeFiled ?? []) m.id ??= `m${crypto.randomBytes(6).toString('hex')}`;
+    const open = (x.maybeFiled ?? []).filter((m) => !filedBefore(x, m.title) && !(d.dropped ?? []).some((y) => y.unsure && (y.uid === m.id || sameTitle(y.summary, m.title))));
+    if (open.length) d.asks = open.map((m) => ({ id: m.id, title: m.title })); else delete d.asks;
   }
+  // The person looked. There: this draft's bugs may be that one, so each says it and none goes by itself. Not there: the
+  // draft's bugs are what they are, and the earlier one is listed with those not filed, to be put back if it is missing here.
+  function settleMaybe(x, id, there) {
+    const m = (x.maybeFiled ?? []).find((y) => y.id === id); const d = x.draft; if (!m) return 'That was answered already. Nothing was changed.';
+    x.maybeFiled = x.maybeFiled.filter((y) => y !== m); for (const e of [d, ...(x.earlier ?? [])]) for (const y of e.dropped ?? []) if (y.uid === m.id) delete y.unsure;
+    if (there) { (x.filedBugs ??= []).push({ title: m.title, said: true }); for (const y of d.defects ?? []) likeThat(y, m.title); }
+    else if (m.bug?.body && ![...(d.defects ?? []), ...(d.dropped ?? [])].some((y) => sameTitle(y.summary, m.title))) (d.dropped ??= []).push({ ...m.bug, uid: m.id });
+    if (!there && !m.bug?.body && !(d.defects ?? []).some((y) => sameTitle(y.summary, m.title))) d.notes = [...(d.notes ?? []), `"${m.title}" is not in Jira, as you said, and its text is not kept here. File it by hand if this draft does not have it.`];
+    askMaybe(x, d); return true;
+  }
+  const likeThat = (y, title) => { const why = `An earlier bug of this ticket, "${title}", is in Jira, as you said. This one may be the same.`; const at = y.secret ?? y; const k = y.secret ? 'was' : 'hold'; if (!at[k]?.includes(why)) at[k] = [at[k], why].filter(Boolean).join(' '); };
   // the bug this defect was filed as, by any run or stage of the ticket or for the coordinator: by its id, else (filed
   // without one) by what the defect's record says
   const filedUnder = (t, n, record) => {
@@ -1711,7 +1728,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const remember = (x, writes) => { for (const w of writes) if (w.kind === 'defect' && w.ok && !(x.filedBugs ?? []).some((b) => b.key === w.key)) (x.filedBugs ??= []).push({ title: w.title, key: w.key, ...(w.defect ? { defect: w.defect } : {}) }); sentNow(x, writes); };
   // What went to the ticket itself, and when; it outlives the draft and later posts. The comment is kept as the draft had
   // it (without the bugs' keys that joined it on the way).
-  const SENT_MAX = 80; const sentId = (w) => [w.kind, w.path, w.to, w.kind === 'comment' || w.kind === 'pr-comment' ? w.url : ''].join('|');
+  const NUMBERS = 'A later run gives the same numbers again, so look whether it is the same bug.'; const SENT_MAX = 80; const sentId = (w) => [w.kind, w.path, w.to, w.kind === 'comment' || w.kind === 'pr-comment' ? w.url : ''].join('|');
   const sentNow = (x, writes) => { const d = x.draft ?? {}; const text = (k) => (k === 'comment' ? d.kept?.text ?? d.text : k === 'pr-comment' ? (d.kept?.pr ?? d.pr)?.text : null);
     for (const w of writes) if (w.ok && !w.key && w.kind !== 'defect') { const { kind, name, path: file, to, url } = w; const was = (x.sent ?? []).find((y) => sentId(y) === sentId({ ...w, path: file })); const next = { kind, at: now(), name, path: file, to, url, text: was?.text ?? text(kind) ?? undefined }; x.sent = [...(x.sent ?? []).filter((y) => y !== was), next].slice(-SENT_MAX); } };
   // The parts of a waiting draft that the ticket has already: its bugs by their title, the rest when the same was sent
@@ -1948,6 +1965,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const unanswered = (d) => (d.gate?.blocked || d.gate?.hold ? d : { ...d, gate: {} });
   function aloneNow(pid, d, { only = null, sent = [], outside = false } = {}) {
     if (outside || inDoubt(pid)) return [];
+    if (bugInDoubt(d)) return []; // its bugs, comment and move wait together for the person
     const p = projects.get(pid); if (p.customOpen || (isGated(p) && (!d.gate || d.gate.checking || d.gate.blocked || d.gate.hold))) return []; // the team's check has not said yes to it
     const did = (k) => sent.some((w) => w.kind === k && w.ok);
     const mine = (x) => bugMayGo(p, d, x, only);
@@ -2026,6 +2044,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (t.state !== 'awaiting-approval') return { ok: false, error: 'This draft is not waiting for approval' };
     let d = t.draft;
     if (d.sha !== approvedSha || draftSha(d) !== approvedSha) return { ok: false, error: 'The draft changed after you read it. Read it again, then post.' };
+    if (d.asks?.length && d.defects?.length) return { ok: false, error: `Not posted: ${maybeText(d.asks)} Say in the draft whether it is there, then post.` };
     if (!auto) {
       const error = unseen(pid, key, project, d); if (error) return { ok: false, error };
       const said = d.asked ? null : await movedSince(pid, key, stageOf(project, d.stage ?? t.stage ?? 'main'), [ownStatus(t, d.at), d.tried?.move && ofLastRun(t, d.at) ? d.move : null].filter(Boolean)); if (said) return { ok: false, error: `Not posted yet: ${said} Post it again if it may go.` };
@@ -2359,7 +2378,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     // with the bug permission on, these still make it wait for a person
     const n = defectNo(defectId); const twin = filedUnder(t0, n, () => recordOf({ repo: project.repo, key }, n)); const shares = n && t0.state === 'awaiting-approval' && (t0.draft?.defects ?? []).some((x) => defectNo(x.defect) === n && !sameTitle(x.summary, summary));
     const last = t0.runs?.at(-1); const doubt = bugDoubts({ repo: project.repo, key, run: last ? { since: beganAt(t0, last), until: last.endedAt ?? null } : null, attached: attachments, disclose: pr.comments.disclose });
-    const hold = twin ? `${n} was already filed from this ticket as ${twin.key}.` : shares ? `Another bug of this draft names ${n} too: one confirmation is for one bug.` : dp.attach && refused.length ? 'Evidence it names could not be attached.' : doubt({ id: defectId, title: summary, body }); // a proposed bug needs the independent confirmation a run's bug does
+    const hold = twin ? `${n} was already filed from this ticket as ${twin.key}. ${NUMBERS}` : shares ? `Another bug of this draft names ${n} too: one confirmation is for one bug.` : dp.attach && refused.length ? 'Evidence it names could not be attached.' : doubt({ id: defectId, title: summary, body }); // a proposed bug needs the independent confirmation a run's bug does
     if (hold) defect.hold = hideSecrets(clip(hold, 900), knownIn(project)); // it may quote the defect's record
     markBug(defect, knownIn(project));
     let out = null;
@@ -2373,10 +2392,10 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         (t.draft.defects ??= []).push(defect);
       } else if (SETTLED.includes(t.state)) {
         t.draft = { text: null, defects: [defect], attachments: [], move: null, pr: null, warnings: [], notes: [], verdict: null, summary: 'Review each bug, edit it or leave it out, then post: they are all filed together, nothing before.', bugs: [], at: now(), runId: null, stage: t.stage ?? 'main', stageName: t.stageName ?? stage.name, by: 'assistant', prior: { state: t.state, draft: t.draft ?? null, error: t.error ?? null } };
-        t.state = 'awaiting-approval'; t.error = null; keepMaybe(t, t.draft.prior.draft, t.posted?.writes); // (its earlier draft may be from before this was kept)
+        t.state = 'awaiting-approval'; t.error = null; if (!t.maybeFiled) keepMaybe(t, t.draft.prior.draft, t.posted?.writes); // (its earlier draft may be from before this was kept)
       } else { out = { ok: false, error: `${key} is ${t.state}; a bug cannot be proposed for it now.` }; return; }
       if (refused.length) t.draft.notes = [...(t.draft.notes ?? []), `Not attached to "${summary}": ${refusedText(refused)}`];
-      asideMaybe(t, t.draft); t.draft.sha = draftSha(t.draft);
+      askMaybe(t, t.draft); t.draft.sha = draftSha(t.draft);
       out = { ok: true };
     });
     if (out?.already) return { ok: true, already: true, key, project: project.name, summary, waiting: peek(pid).tickets[key]?.draft?.defects?.length ?? 0, attached: [], refused: [] };
@@ -2518,7 +2537,9 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     // "don't file" sets a bug aside; "restore" puts it back where it was in the list
     // (i, j: the bug's uid, as the window sends it, or its place)
     dropDefect(pid, key, ref) { return changeDraft(pid, key, (d) => { const i = placeOf(d.defects, ref, 'uid'); if (!d.defects?.[i]) return NO_BUG; (d.dropped ??= []).push({ ...d.defects.splice(i, 1)[0], was: i }); return true; }); },
-    restoreDefect(pid, key, ref) { return changeDraft(pid, key, (d, t) => { const j = placeOf(d.dropped, ref, 'uid'); if (!d.dropped?.[j]) return NO_BUG; const { was, unsure, ...x } = d.dropped.splice(j, 1)[0]; if (unsure) t.maybeFiled = (t.maybeFiled ?? []).filter((m) => !sameBug(m, { title: x.summary, defect: x.defect })); (d.defects ??= []).splice(Math.min(Number.isInteger(was) ? was : Infinity, d.defects.length), 0, x); return true; }); },
+    restoreDefect(pid, key, ref) { return changeDraft(pid, key, (d, t) => { const j = placeOf(d.dropped, ref, 'uid'); if (!d.dropped?.[j]) return NO_BUG; const { was, unsure, ...x } = d.dropped.splice(j, 1)[0]; if (unsure) t.maybeFiled = (t.maybeFiled ?? []).filter((m) => m.id !== x.uid && !sameTitle(m.title, x.summary)); (d.defects ??= []).splice(Math.min(Number.isInteger(was) ? was : Infinity, d.defects.length), 0, x); return true; }); },
+    // is an earlier bug of the ticket, which Jira gave no answer for, there? (the draft's asks)
+    answerMaybe(pid, key, id, there) { return changeDraft(pid, key, (_d, t) => settleMaybe(t, id, there)); },
     dropDefectAttachment(pid, key, ref, file) { return changeDraft(pid, key, (d) => { const x = d.defects?.[placeOf(d.defects, ref, 'uid')]; const j = placeOf(x?.attachments, file, 'path'); if (!x?.attachments?.[j]) return false; x.attachments.splice(j, 1); return true; }); },
     // the owner's own words for a defect before it is filed: its one-line summary and its body, or one of them
     editDefect(pid, key, ref, { summary, body } = {}) {
@@ -2653,7 +2674,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         const cur = t.draft; const { setAsideAt, why, replacedAt, replacedBy, ...old } = pick;
         t.earlier = list.filter((x) => x !== pick); delete t.draftBefore;
         if (cur) keepDraft(t, 'you brought an earlier draft back');
-        t.draft = old; const project = projects.get(pid); if (project) markSecrets(project, t.draft); asideMaybe(t, t.draft); t.draft.sha = draftSha(t.draft); t.state = 'awaiting-approval'; t.error = null; delete t.rerunAsked; ok = true;
+        t.draft = old; const project = projects.get(pid); if (project) markSecrets(project, t.draft); askMaybe(t, t.draft); t.draft.sha = draftSha(t.draft); t.state = 'awaiting-approval'; t.error = null; delete t.rerunAsked; ok = true;
       });
       return ok ? { ok: true } : { ok: false, error: 'There is no earlier draft to bring back right now.' };
     },

@@ -338,6 +338,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-draft-drop-pr', P((pid, key) => pipeline.dropPr(pid, String(key))));
   ipcMain.handle('studio-draft-restore-pr', P((pid, key) => pipeline.restorePr(pid, String(key))));
   ipcMain.handle('studio-draft-drop-defect', P((pid, key, i) => pipeline.dropDefect(pid, String(key), refOf(i))));
+  ipcMain.handle('studio-draft-answer-maybe', P((pid, key, id, there) => (typeof there === 'boolean' ? pipeline.answerMaybe(pid, String(key), String(id), there) : { ok: false, error: 'Say whether it is there.' })));
   ipcMain.handle('studio-draft-restore-defect', P((pid, key, j) => pipeline.restoreDefect(pid, String(key), refOf(j))));
   ipcMain.handle('studio-draft-drop-defect-attachment', P((pid, key, i, j) => pipeline.dropDefectAttachment(pid, String(key), refOf(i), refOf(j))));
   ipcMain.handle('studio-draft-edit-defect', P((pid, key, i, change) => pipeline.editDefect(pid, String(key), refOf(i), { summary: change?.summary, body: change?.body })));
