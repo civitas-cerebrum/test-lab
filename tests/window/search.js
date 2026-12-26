@@ -70,8 +70,8 @@ module.exports = (win, app) => {
       const deq = JSON.parse(await js(`JSON.stringify((() => { const b = document.querySelector('#studio .s-list [data-key="SHOP-106"] [data-s=dequeue]'); const r = b.getBoundingClientRect(); return { label: b.getAttribute('aria-label'), title: b.title, icon: !!b.querySelector('svg'), text: b.textContent.trim(), w: Math.round(r.width), h: Math.round(r.height) }; })())`));
       log('6q queued → remove from queue:', JSON.stringify(deq)); check(deq.label === 'Remove from queue' && deq.title === 'Remove from queue' && deq.icon && !deq.text && deq.w >= 28 && deq.h >= 28, `a queued ticket does not offer to leave the queue: ${JSON.stringify(deq)}`);
       await shot('search-queued');
-      await click('#studio .s-list [data-key="SHOP-106"] [data-s=dequeue]'); await until(`!studio.status.tickets.some((t) => t.key === 'SHOP-106')`);
-      await until(`!!document.querySelector('#studio .jrow[data-key="SHOP-106"] [data-s=enqueue]')`);
+      await click('#studio .s-list [data-key="SHOP-106"] [data-s=dequeue]'); await until(`studio.status.tickets.find((t) => t.key === 'SHOP-106')?.state === 'removed'`); // (its record stays, so that no Jira check queues it again)
+      await until(`!!document.querySelector('#studio .jkrow[data-key="SHOP-106"] [data-s=enqueue]')`);
       log('  removed from the queue: the row offers Add to queue again'); 
       // 6r a ticket that ran, taken out of the queue by you while it still matches the pickup query, is "Removed from
       // queue" (not "Out of scope"), the tooltip saying you removed it and how it comes back; a Jira check keeps it
