@@ -17,13 +17,14 @@ module.exports = function startJira() {
   // (429: not done, for sure). lost.<what>: the write is done but its answer never arrives (the connection is cut)
   // odd.<what>: the write is done and the answer is this, once: a status (500), 'cut' (it breaks off), 'page' (a proxy's), '{}'
   const fails = { attach: 0, transition: 0, comment: 0, issue: 0, search: 0, link: 0, myself: 0, statuses: 0 }; const lost = { issue: 0, comment: 0, transition: 0, attach: 0, pr: 0, link: 0 }; const odd = {}; let refusal = 429;
+  const dead = { on: false }; // nobody gets an answer any more, and nothing more is written
   const clock = { off: 0, dated: true }; const jiraNow = () => new Date(Date.now() + clock.off).toISOString(); // clock.off: how far Jira's clock is from this computer's; dated: its answers say the time
   const slow = { comment: 0 }; /* the next comment is written only after so many ms, whether or not anybody still waits for the answer */ const attached = {}; let onWrite = null; let onLink = null; // onWrite(kind): a check acts in the middle of a post (awaited before the answer)
   const srv = http.createServer((req, res) => {
     const parts = []; req.on('data', (d) => { parts.push(d); }); req.on('end', async () => {
-      const raw = Buffer.concat(parts); const body = raw.toString(); if (!clock.dated) res.sendDate = false; else if (clock.off) res.setHeader('date', new Date(jiraNow()).toUTCString());
+      if (dead.on) return req.socket.destroy(); const raw = Buffer.concat(parts); const body = raw.toString(); if (!clock.dated) res.sendDate = false; else if (clock.off) res.setHeader('date', new Date(jiraNow()).toUTCString());
       const u = new URL(req.url, 'http://x'); const p = u.pathname; seen.push(`${req.method} ${p}`);
-      const wrote = async (kind) => { await onWrite?.(kind); if (lost[kind] > 0) { lost[kind] -= 1; req.socket.destroy(); return true; }
+      const wrote = async (kind) => { await onWrite?.(kind); if (dead.on) { req.socket.destroy(); return true; } if (lost[kind] > 0) { lost[kind] -= 1; req.socket.destroy(); return true; }
         const how = odd[kind]; if (!how) return false; delete odd[kind];
         if (how === 'cut') { res.writeHead(201, { 'content-type': 'application/json', 'content-length': '500' }); res.write('{"key":"SHO'); setTimeout(() => res.destroy(), 10); }
         else if (typeof how === 'number') { res.writeHead(how); res.end(); } else { res.writeHead(200); res.end(how === 'page' ? '<html>Sign in</html>' : how); }
@@ -120,7 +121,7 @@ module.exports = function startJira() {
       send(404, { errorMessages: ['not found'] });
     });
   });
-  return new Promise((resolve) => srv.listen(Number(process.env.STUB_PORT) || 0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}`, writes, seen, denied, nobody, jqls, extraFields, issues, fails, slow, lost, odd, clock, attached, pulls, histories, actor, during: (fn) => { onWrite = fn; }, beforeLink: (fn) => { onLink = fn; }, close: () => srv.close() })));
+  return new Promise((resolve) => srv.listen(Number(process.env.STUB_PORT) || 0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}`, writes, seen, denied, nobody, jqls, extraFields, issues, fails, slow, lost, odd, clock, dead, attached, pulls, histories, actor, during: (fn) => { onWrite = fn; }, beforeLink: (fn) => { onLink = fn; }, close: () => srv.close() })));
 };
 
 if (require.main === module) module.exports().then((j) => console.log('stub jira on', j.url));
