@@ -26,6 +26,8 @@ function createNotifier({ Notification, file, onClick = () => {}, setTimer = set
   const prefs = () => { const j = readPrefs(); return Object.fromEntries(KINDS.map((k) => [k.id, j.kinds?.[k.id] !== false])); };
   const setKind = (kind, on) => {
     if (!KINDS.some((k) => k.id === kind)) return { ok: false, error: `No such kind: ${kind}` };
+    // (one that is there and cannot be read now holds the other choices: it is not written over)
+    try { fs.readFileSync(file); } catch (err) { if (err.code !== 'ENOENT') return { ok: false, error: `Your choices could not be read (${err.code ?? err.message}), so nothing was saved: ${file}` }; }
     const j = readPrefs(); j.kinds = { ...(obj(j.kinds) ?? {}), [kind]: !!on };
     fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(j, null, 2));
     return { ok: true, kinds: prefs() };

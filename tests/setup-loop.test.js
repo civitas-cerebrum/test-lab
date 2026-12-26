@@ -92,3 +92,29 @@ const ok = (what) => console.log('ok  ', what);
     ok('the other files Test Lab reads are checked for their form too');
   } finally { if (own === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = own; fs.rmSync(root, { recursive: true, force: true }); }
 }
+// ---- the files of an attached loop: only the changed line is written, and nothing over a file that could not be read ----
+{
+  const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path'); const settings = require('../src/settings.js'); const legacy = require('../src/legacy.js');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tl-loop-files-')));
+  try {
+    const qa = path.join(root, 'env'); const token = path.join(root, 'my-token'); const env = { [legacy.envKey('ENV')]: qa }; const save = (values) => settings.save({ values, env });
+    const text = `# the loop on this computer\nexport ROLE_OF_IT=tester\n\nJIRA_EMAIL=old@example.test\nJIRA_API_TOKEN_FILE=${token}\nOTHER_SECRET='keep-me'\n`; const NEW = { 'qa:JIRA_EMAIL': 'new@example.test' };
+    const unread = () => settings.describe({ env }).groups.find((g) => g.id === 'atlassian').unreadable;
+    fs.writeFileSync(qa, text); fs.writeFileSync(token, 'old-token\n'); save(NEW); assert.equal(fs.readFileSync(qa, 'utf8'), text.replace('old@', 'new@'), 'one line changed'); assert.equal(unread() ?? null, null);
+    // there, but not readable: refused with the reason, for a token too (the file says where it goes), and as it was afterwards
+    fs.writeFileSync(qa, text); const undo = require('./unreadable.js')(qa);
+    try { for (const v of [NEW, { 'qa:JIRA_API_TOKEN': 'new-token' }, { ...NEW, 'qa:JIRA_API_TOKEN': 'new-token' }]) assert.throws(() => save(v), /could not be read \(E\w+\), so nothing was saved/); assert(unread(), 'Settings says so'); } finally { undo(); }
+    assert.equal(fs.readFileSync(qa, 'utf8'), text); assert.equal(fs.readFileSync(token, 'utf8'), 'old-token\n'); assert.deepEqual(fs.readdirSync(root).sort(), ['env', 'my-token'], 'nothing written beside them');
+    // a text this would not write back as it was
+    for (const raw of [Buffer.from(`\ufeff${text}`, 'utf16le'), Buffer.concat([Buffer.from('# caf'), Buffer.from([0xe9, 10]), Buffer.from(text)])]) { fs.writeFileSync(qa, raw); assert.throws(() => save(NEW), /not written as UTF-8/); assert(fs.readFileSync(qa).equals(raw)); }
+    fs.rmSync(qa); if (process.platform !== 'win32') { fs.symlinkSync(path.join(root, 'away', 'env'), qa); assert.throws(() => save(NEW), /link to a file that is not there/); assert(fs.lstatSync(qa).isSymbolicLink()); fs.unlinkSync(qa); }
+    save(NEW); assert.equal(fs.readFileSync(qa, 'utf8').trim(), 'JIRA_EMAIL=new@example.test', 'no file yet: one is made');
+    ok('a loop file that cannot be read is never written over');
+    // the same for Test Lab's own small files: a choice made while the file cannot be read costs none of the others
+    const f = path.join(root, 'choices.json'); const real = fs.readFileSync; const held = (fn) => { fs.readFileSync = (x, ...a) => { if (x === f) throw Object.assign(new Error('held'), { code: 'EBUSY' }); return real(x, ...a); }; try { return fn(); } finally { fs.readFileSync = real; } };
+    const was = JSON.stringify({ kinds: { approval: false }, stoppedByUser: true, keepRunning: false, more: 1 }); fs.writeFileSync(f, was);
+    const n = require('../src/notify.js').createNotifier({ Notification: null, file: f }); assert.match(held(() => n.setKind('update', false)).error, /nothing was saved/); assert.equal(real(f, 'utf8'), was);
+    const c = require('../src/coordinator.js').createPrefs(f); assert.equal(c.read().stoppedByUser, true); held(() => { assert.equal(c.read().stoppedByUser, true, 'stopped by the person stays so'); c.set({ asked: 1 }); }); assert.equal(real(f, 'utf8'), was); assert.equal(n.setKind('update', false).ok, true);
+    ok('the choices in a file that cannot be read now are not lost');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
