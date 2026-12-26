@@ -12,6 +12,9 @@ module.exports = (win, app) => {
     try {
       await wait(1500); await until(`!!studio.data`); await js(`document.querySelector('#gear').click()`); await until(`sheet.mode === 'settings' && !!document.querySelector('#sheet [data-group=jira]')`);
       const pid = await js(`studio.pid`);
+      // 0 what the page covers cannot be reached with the keyboard; it can again when Settings is closed (17g)
+      const under = () => js(`(() => { const had = document.activeElement; const b = [...document.querySelectorAll('#studio button, #studio input')].find((x) => x.getClientRects().length); b?.focus(); const on = !!b && document.activeElement === b; had?.focus?.(); return b ? on : null; })()`);
+      const covered = await under(); log('0 a button under the page takes the keyboard:', covered); check(covered === false, `what Settings covers takes the keyboard: ${covered}`);
       // 1 Settings is a page under the header (the prototype's), not a modal: Jira, Project, Permissions, Notifications, Coordinator, App
       const page = JSON.parse(await js(`(() => { const s = document.querySelector('#sheet'); const r = s.getBoundingClientRect(); const top = document.querySelector('#top').getBoundingClientRect();
         return JSON.stringify({ left: Math.round(r.left), width: Math.round(r.width), under: Math.round(r.top - top.bottom), title: s.querySelector('h2')?.textContent, groups: [...s.querySelectorAll('section.sgroup > h3')].filter((h) => h.checkVisibility()).map((h) => h.textContent.trim()), text: s.innerText.replace(/\\s+/g, ' '), setupEntries: [...s.querySelectorAll('button, a')].filter((b) => b.offsetParent && /run setup|onboarding/i.test(b.textContent)).length,
@@ -133,6 +136,7 @@ module.exports = (win, app) => {
       const front = JSON.parse(await js(`JSON.stringify({ sheet: sheet.mode ?? null, studio: !!studio.open, chat: typeof chat !== 'undefined' && !!chat.open })`));
       log('17g update notification clicked with Settings open →', JSON.stringify(front));
       fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, 'settings-update-click.png'), (await require('./capture')(win)).toPNG());
+      check(await under() === true, 'after Settings is closed the page does not take the keyboard');
       if (front.sheet || !front.studio || front.chat) throw new Error(`the click left something over its target: ${JSON.stringify(front)}`);
     } catch (err) { log('FAILED', err.stack ?? err); }
     app.quit();
