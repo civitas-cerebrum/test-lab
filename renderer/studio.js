@@ -1368,7 +1368,7 @@ const noteHere = () => (studio.note && (!studio.noteFor || (studio.view === 'tic
 // another ticket is opened: what was said here has been read; what belongs to another ticket waits for it
 const readNote = () => { if (!studio.noteFor || studio.noteFor === studio.sel) say(null); };
 const typing = () => !!document.activeElement?.matches?.('input, textarea, select, [contenteditable=true]'); // the keyboard stays where it is
-async function act(name, fn, key = null) { studio.busy = name; say(null); renderStudio(); const r = await fn(); if (studio.busy === name) studio.busy = null; if (r && r.ok === false) say(r.error ?? 'That did not work.', key === studio.sel || studio.status?.tickets.some((t) => t.key === key) ? key : null); await loadStatus(); renderStudio(); return r; }
+async function act(name, fn, key = null) { studio.busy = name; say(null); renderStudio(); const r = await fn(); if (studio.busy === name) studio.busy = null; if (r?.deferred) await loadStatus(); /* it waits: its page says for what, as long as it is so. A note would stay after it */ if (r && r.ok === false && !(r.deferred && studio.status?.tickets.find((t) => t.key === key)?.deferred)) say(r.error ?? 'That did not work.', key === studio.sel || studio.status?.tickets.some((t) => t.key === key) ? key : null); await loadStatus(); renderStudio(); return r; }
 
 document.addEventListener('click', async (e) => {
   const link = e.target.closest('#studio .jira[data-href]');

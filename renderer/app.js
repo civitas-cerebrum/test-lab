@@ -709,14 +709,14 @@ function runVerdictHtml(c) {
 function runCtlHtml() {
   const c = state.runCtl; if (!c || c.key !== state.ticket) return '';
   return playHtml(c.t, c.active, c.canRun, (act) => `data-act="runctl" data-do="${act}" data-pid="${esc(c.pid)}" data-key="${esc(c.key)}"`)
-    + (state.runCtlNote ? `<span class="g fail" style="margin-left:8px">${esc(state.runCtlNote)}</span>` : '');
+    + (state.runCtlNote && !(state.runCtlWaits && !c.t?.deferred) ? `<span class="g fail" style="margin-left:8px">${esc(state.runCtlNote)}</span>` : '');
 }
 async function runCtl(el) {
   const { do: what, pid, key } = el.dataset;
   const S = window.lab.studio;
   const ok = (opts, fn) => withOk(pid, key, opts, fn); // a start asks for the folder's OK first, as on the ticket page
   const r = what === 'pause' ? await S.pause(pid) : what === 'enqueue' ? await S.enqueue(pid, key) : what === 'stop' ? await S.stop(pid, key) : what === 'resume' ? await ok({ resume: true }, () => S.resume(pid, key)) : what === 'again' ? await ok({}, () => S.requeue(pid, key).then(() => S.run(pid, key, { again: true }))) : await ok({}, () => S.run(pid, key));
-  state.runCtlNote = r && r.ok === false ? r.error ?? 'That did not work.' : null;
+  state.runCtlNote = r && r.ok === false ? r.error ?? 'That did not work.' : null; state.runCtlWaits = !!r?.deferred; // (said only as long as it waits)
   await refreshRunCtl(key);
 }
 // project events arrive one per run event: refresh at most every 300 ms, after the burst
