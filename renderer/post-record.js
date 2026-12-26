@@ -42,7 +42,7 @@
   // bugs of earlier drafts that may be in Jira
   function ticketParts(t) {
     const d = t.draft; const own = (w) => !!d && !!w.of && w.of === d.at; const sent = t.posted?.writes ?? []; const l = [];
-    const add = (list) => { for (const w of list) if (!l.some((y) => idOf(y) === idOf(w) || (partOf(y) === partOf(w) && (w.kind === 'defect' || own(y) || own(w)) && unknown(w)))) l.push(w); };
+    const add = (list) => { for (const w of list) if (!l.some((y) => idOf(y) === idOf(w) || (partOf(y) === partOf(w) && (w.kind === 'defect' || (own(y) && !w.of) || (own(w) && !y.of)) && unknown(w)))) l.push(w); };
     if (t.state === 'posting') add(t.sending?.writes ?? []);
     else if (t.state === 'awaiting-approval') { l.push(...draftParts(d)); add(sent.filter((w) => unknown(w) && w.kind !== 'defect' && !own(w))); /* (such a bug is asked about: d.asks) */ }
     else { l.push(...sent); if (t.state === 'rejected') add([...(d?.lost ?? []), ...lostBugs(d), ...triedParts(d)].map((w) => ({ ...w, of: d.at }))); }
