@@ -22,7 +22,7 @@ async function loadStatuses() {
 }
 async function loadAppInfo() { const st = await window.lab.studio.state(); sheet.projects = st.projects ?? []; sheet.studio = st; sheet.app = await window.lab.appInfo(); }
 async function openOnboarding() { if (sheet.mode === 'settings' && !await leaveSheet()) return; Object.assign(sheet, { mode: 'onboarding', step: 0, values: {}, note: null, jiraTest: null }); await reloadSheet(); }
-function closeSheet() { const had = $('#sheet')?.contains(document.activeElement); sheet.mode = null; renderSheet(); if (had && !studio.builder) $('#gear')?.focus({ preventScroll: true }); }
+function closeSheet() { const had = $('#sheet')?.contains(document.activeElement); const settings = sheet.mode === 'settings'; sheet.mode = null; renderSheet(); if (settings && studio.builder?.id) syncBuilder().then(() => renderStudio()).catch(() => {}); if (had && !studio.builder) $('#gear')?.focus({ preventScroll: true }); }
 // saves on their way, so that closing right after typing waits for them instead of calling them unsaved
 const saves = new Set();
 const saving = (p) => { saves.add(p); Promise.resolve(p).catch(() => {}).finally(() => saves.delete(p)); return p; };

@@ -36,7 +36,21 @@ const browse = (key) => { const p = project(); return p ? `https://${p.jira.site
 const setPath = (obj, path, value) => { const parts = path.split('.'); let o = obj; for (const k of parts.slice(0, -1)) o = o[k]; o[parts.at(-1)] = value; };
 const getPath = (obj, path) => path.split('.').reduce((o, k) => o?.[k], obj);
 
-function newBuilder(from = null) {
+// what the setup saves of a project, as it holds it
+const BUILT = ['name', 'testEnv', 'projectKey', 'wf', 'stages', 'practices', 'labelsText', 'codeReposText', 'filters', 'customJql', 'team', 'repo', 'environments', 'accounts', 'properties', 'notes', 'perms', 'agent'];
+const builtOf = (b) => copy({ ...Object.fromEntries(BUILT.map((k) => [k, b[k] ?? null])), at: { site: b.jira.site, email: b.jira.email } });
+// Settings may have saved the same project since the setup opened: what was not touched here is as it is saved now.
+// Answers why it cannot be told, when it cannot: then nothing may be saved over it.
+async function syncBuilder(b = studio.builder) {
+  if (!b?.id) return null; const r = await S().state().catch((err) => ({ ok: false, error: err.message })); if (!r?.ok) return `Nothing was saved: what is stored of this project could not be read (${r?.error ?? 'no answer'}).`; studio.data = r;
+  const p = r.projects.find((x) => x.id === b.id); if (!p) return 'This project was removed from Test Lab meanwhile, so nothing was saved.';
+  const now = builtOf(freshBuilder(p)); const { at, ...rest } = merge3(b.start, builtOf(b), now); const next = copy(rest);
+  // rows that did not change stay the same objects: what a folder brought is known by them (inspectRepo)
+  for (const k of ['environments', 'accounts']) next[k] = next[k].map((x) => b[k].find((y) => JSON.stringify(y) === JSON.stringify(x)) ?? x);
+  Object.assign(b, next); Object.assign(b.jira, at); b.start = now; b.githubSet = !!p.githubSet; return null;
+}
+function newBuilder(from = null) { const b = freshBuilder(from); b.start = builtOf(b); return b; }
+function freshBuilder(from = null) {
   BUILD_STEPS = studio.data?.legacySetup ? LEGACY_STEPS : QUICK_STEPS;
   return {
     step: from ? (BUILD_STEPS === QUICK_STEPS ? 1 : 3) : 0, id: from?.id ?? null, name: from?.name ?? '', testEnv: from?.testEnv ?? '',
@@ -628,7 +642,9 @@ async function createProject() {
   if (quickSetup() && claudeNotReady()) { studio.note = claudeNotReady(); return renderStudio(); }
   { const pr = b.practices; const why = !quickSetup() ? null : pr.defects.mode !== 'comment' && !pr.defects.issueType ? 'Choose the issue type for bugs, or report them in the ticket comment.' : pr.testData.mode === 'seed' && !pr.testData.seed.trim() ? 'Give the seed command, or choose another way to get test data.' : null; if (why) { studio.note = why; return renderStudio(); } }
   studio.busy = 'create'; renderStudio();
-  const passwords = {}; const accounts = b.accounts.filter((a) => a.label && a.username).map((a, i) => { const env = (a.env || `ACCOUNT_${i + 1}`).toUpperCase().replace(/[^A-Z0-9_]/g, '_'); if (a.password) passwords[env] = a.password; return { label: a.label, username: a.username, env }; });
+  { const why = await syncBuilder(b); if (why) { studio.busy = null; studio.note = why; return renderStudio(); } }
+  const envs = new Set([...b.accounts, ...(b.start?.accounts ?? [])].map((a) => a.env).filter(Boolean)); const freeEnv = (i) => { while (envs.has(`ACCOUNT_${i}`)) i += 1; envs.add(`ACCOUNT_${i}`); return `ACCOUNT_${i}`; }; // (never the one of another account, also not of one taken away here: it names the password, which would then be kept for the new one)
+  const passwords = {}; const accounts = b.accounts.filter((a) => a.label && a.username).map((a, i) => { const env = (a.env || freeEnv(i + 1)).toUpperCase().replace(/[^A-Z0-9_]/g, '_'); if (a.password) passwords[env] = a.password; return { label: a.label, username: a.username, env }; });
   const secrets = {}; const properties = b.properties.filter((x) => x.name.trim()).map((x) => { const name = x.name.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_'); if (x.secret && x.value) secrets[name] = x.value; return { name, description: x.description, secret: x.secret, value: x.secret ? '' : x.value }; });
   const practices = copy(b.practices);
   practices.defects.labels = b.labelsText.split(',').map((x) => x.trim()).filter(Boolean);
