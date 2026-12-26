@@ -403,8 +403,10 @@ function trusted(configFile, folder) {
 // Where Test Lab and the coordinator exchange files: a dot-folder inside the folder the coordinator runs in, which
 // Claude Code already lets it use. Created on demand; in a git checkout it is excluded locally (.git/info/exclude,
 // never a tracked .gitignore). Files of the old place (Test Lab's data folder) are moved once.
+const isFolder = (d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } };
 const coordDirFor = (cwd) => path.join(cwd, '.testlab', 'coordination');
 function prepareCoordDir(cwd, { legacy = null } = {}) {
+  if (!isFolder(cwd)) throw new Error(`The folder ${cwd} does not exist.`); // it was moved or renamed: never made again, empty, in its place
   const dir = coordDirFor(cwd);
   fs.mkdirSync(dir, { recursive: true });
   const git = path.join(cwd, '.git');
@@ -569,4 +571,4 @@ function explainStart({ folder = null, workspace = null, error = '' }) {
   return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
 }
 
-module.exports = { autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, heldList, listedHold, takeProposals, takeJiraRequests, writeResult, createProofs, calledBy, jiraRequestText, proposalAnswer, privateOf, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, phoneFree, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+module.exports = { isFolder, autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, heldList, listedHold, takeProposals, takeJiraRequests, writeResult, createProofs, calledBy, jiraRequestText, proposalAnswer, privateOf, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, phoneFree, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };

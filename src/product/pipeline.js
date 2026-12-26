@@ -728,8 +728,12 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const aboutPhone = (t) => !!t?.device || askedForPhone(t?.summary);
   const phoneNeed = (project, t, stage) => (phones?.on() ? phoneNeedOf({ repo: project.repo, summary: t?.summary ?? '', purpose: stage.purpose, known: t?.device ?? null, env: phoneEnv(project) }) : null);
   const waitFor = (why) => ({ error: why.reason, later: { cause: why.cause, reason: why.reason, until: new Date(Date.now() + T.againMs).toISOString(), ...(why.udid ? { udid: why.udid } : {}) } });
+  // The project folder was moved, renamed, or is on a disk that is not there: nothing starts, and nothing is made in its place
+  // (an empty folder would be tested, and keep the real one from taking its name back). It is looked for again by itself.
+  const folderGone = (project) => { if (isDir(project.repo)) return null; const reason = `The project folder ${project.repo} does not exist. Put it back, or choose the right one in the project's settings.`; return { error: `${reason} Nothing was started.`, later: { fix: true, reason, until: new Date(Date.now() + T.againMs).toISOString() } }; };
   // why this ticket cannot start now, asked before Jira is read and before anything of it changes; null: nothing known against it
   async function cannotYet(project, t, stage, byItself) {
+    { const gone = folderGone(project); if (gone) return gone; }
     const need = phoneNeed(project, t, stage); const no = need && (phones.inUse(need.phones) ?? phones.off(need.phones, await phones.adb())); if (no) return waitFor(no);
     if (byItself && !(await online().catch(() => true)) && !(t?.deferred?.cause === 'network' && Date.now() - Date.parse(t.deferred.since) >= T.blindMs)) return waitFor({ cause: 'network', reason: 'This computer has no connection to Claude.' }); // (not found for a long while: it is tried all the same)
     return null;
@@ -815,6 +819,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     const project = projects.get(pid); const r = runOf(pid, runId);
     if (!project || !r?.sessionId || !r.sdir) return { ok: false, error: 'This run has no session to continue.' };
     const id = `${pid}:${r.sessionId}`; if (talks.has(id)) return { ok: true, already: true };
+    { const gone = folderGone(project); if (gone) return { ok: false, error: gone.error }; }
     { const need = untrustedOf(project, { resume: true }); if (need.length) return heldByTrust(project, need); }
     const newRun = newRunId(key); const outFile = path.join(runDir(project, newRun), 'verdict.json');
     const slot = { id, talk: true, pid, key, runId: newRun, of: runId, job: null, sessionId: r.sessionId, sdir: r.sdir, outFile, mask: maskFor(pid, project), waiting: null, startedAt: now(), base: 0, allow: 0, at: Date.now() };
@@ -1396,6 +1401,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     // the run's own folder (its verdict and evidence) is inside the project, where the session may write without a
     // question; the session's settings and the guard stay in Test Lab's data folder, where it may not
     const outDir = runDir(project, runId);
+    { const gone = folderGone(project); if (gone) { await desk?.letGo('the run did not start'); return notStarted(pid, key, gone, !!before, { byQueue, withoutUntrusted }); } }
     fs.mkdirSync(outDir, { recursive: true }); S.excludeLocally(project.repo); fs.mkdirSync(path.dirname(eventsFile(pid, runId)), { recursive: true });
     const outFile = path.join(outDir, 'verdict.json');
     const slot = { pid, key, runId, job: null, sessionId: before?.sessionId ?? null, sdir, outFile, mask: maskFor(pid, project), waiting: null, base: 0, allow: 0, reader: null, first: null, at: Date.now(), plugins: before ? before.plugins ?? [] : x?.plugins?.map((p) => p.dir) ?? [], achillesDir: before ? before.achillesDir ?? null : x?.achilles?.dir ?? null };

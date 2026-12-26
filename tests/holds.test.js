@@ -299,6 +299,15 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
       assert((await w.pipe.enqueue(w.pid, KEY)).ok); assert.equal(w.ticket(KEY).state, 'queued', 'and it can be put back'); await w.close();
     }
   });
+  await check('q28c a project folder that is not there: no run, nothing made in its place, the reason on the ticket; put back, the ticket goes on', async () => {
+    const w = world('q28c', PLAIN); await w.pipe.poll(w.pid); const moved = `${w.repo}-moved`; const none = (why) => assert(!fs.existsSync(w.repo), `${why}: a folder was made in its place`); fs.renameSync(w.repo, moved);
+    const r = await w.pipe.run(w.pid, KEY); assert(!r.ok && r.error.includes(`The project folder ${w.repo} does not exist`), JSON.stringify(r)); none('a press'); assert.equal(w.ticket(KEY).runs.length, 0); assert.match(w.ticket(KEY).deferred?.reason ?? '', /does not exist/);
+    const told = w.told.length; w.pipe.setOn(w.pid, true); await w.pipe.poll(w.pid); await wait(300); none('auto pick-up'); assert.equal(w.kit.starts().length, 0); assert(w.told.some((n) => /does not exist/.test(n.body)), 'said once'); assert(w.told.length - told <= 1, 'not for every ticket');
+    // a session that is over cannot be reopened there either, and the coordinator's files are not put there
+    const C = require('../src/coordinator.js'); assert.throws(() => C.prepareCoordDir(w.repo), /does not exist/); none('the coordinator'); w.pipe.setOn(w.pid, false);
+    fs.renameSync(moved, w.repo); assert((await w.pipe.run(w.pid, KEY)).ok); await until(() => w.ticket(KEY).runs.length); await w.settled(KEY); const id = w.ticket(KEY).runs[0].id;
+    fs.renameSync(w.repo, moved); const t = await w.pipe.continueSession(w.pid, id); assert(!t.ok && /does not exist/.test(t.error), JSON.stringify(t)); none('a reopened session'); fs.renameSync(moved, w.repo); await w.close();
+  });
   await check('q29 a ticket handed back between two checks of Jira is tested again, once; the search alone, a move that was not made or not confirmed, and a status inside the filter never do that', async () => {
     const say = { lag: null, down: false }; const opts = { pipeline: { jiraFor: (p) => { const c = require('../src/product/jira.js').createJiraClient({ ...p.jira, token: 'stub-token', baseUrl: jira.url }); return { ...c, statusHistory: async (k) => { if (say.down) throw new Error('Jira did not answer in time'); return { ...(await c.statusHistory(k)), ...say.history }; }, upTo: async (...a) => { const r = await c.upTo(...a); if (say.lag && !r.issues.some((x) => x.key === KEY)) r.issues.push({ ...(await c.issue(KEY)), status: say.lag }); return r; } }; } } };
     const posted = async (n, over = PLAIN) => { await fresh(); Object.assign(say, { lag: null, down: false, history: null }); const w = world(`q29${n}`, over, opts); w.may(ALL); await w.pipe.poll(w.pid); await w.run(KEY); await w.settled(KEY); await until(() => w.ticket(KEY).state === 'posted'); return w; };

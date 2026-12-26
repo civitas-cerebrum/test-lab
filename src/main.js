@@ -322,7 +322,8 @@ function coordinatorPlan() {
 // runs in (the remembered one's own folder, else where Test Lab would start it), which Claude Code lets it use already.
 const heldPathOf = (cwd) => path.join(coord.coordDirFor(cwd), 'held-by-projects.json');
 function coordWorkspace() { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } return c?.cwd ?? coordinatorPlan().cwd ?? null; }
-const coordDir = () => { const w = coordWorkspace(); return w ? coord.coordDirFor(w) : null; };
+// (null too while that folder is not there: nothing is written, or made, in its place)
+const coordDir = () => { const w = coordWorkspace(); return w && coord.isFolder(w) ? coord.coordDirFor(w) : null; };
 // created on demand (and the old data folder's files moved in, once)
 // (w: the folder a session is about to start in, which is not the remembered one's when a new one starts elsewhere)
 function ensureCoordDir(w = coordWorkspace()) { if (!w) return null; try { return coord.prepareCoordDir(w, { legacy: legacyCoordDir }); } catch { return null; } }
@@ -338,7 +339,7 @@ function writeHolds(w = coordWorkspace()) {
     const holds = coord.projectHolds((product.projects.all().projects ?? []).map((x) => ({ name: x.name, status: product.pipeline.glance(x.id) })));
     const file = path.join(dir, 'held-by-projects.json');
     if (!holds.length && !fs.existsSync(file)) return; // nothing held: no folder needed yet
-    ensureCoordDir(w); coord.writeHolds(file, holds);
+    if (ensureCoordDir(w)) coord.writeHolds(file, holds);
   } catch { /* next tick */ }
 }
 // What the owner allowed Test Lab to do on its own, beside the held tickets: a running coordinator reads it when it matters,
@@ -367,6 +368,7 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
   const need = coord.foldersOf(argsFor(resumeIt ? c : null, request), resumeIt ? c.cwd : plan.cwd);
   const doubt = check ? need.find((f) => !coord.trusted(claudeConfig(), f)) : null;
   const ws = resumeIt ? c.cwd : plan.cwd;
+  if (ws && !coord.isFolder(ws)) return { ok: false, error: `The folder ${ws} does not exist, so the coordinator was not started. Put it back, or choose another one in Settings.` };
   if (doubt) { startProblem = { ...coord.explainStart({ folder: doubt, workspace: ws }), allow: true, recordAt: coord.trustRecord(doubt) }; return { ok: false, trust: doubt, error: `${startProblem.why} ${startProblem.next}` }; }
   migrateCoordDir(); ensureCoordDir(ws); writeHolds(ws);
   const book = prepareHandbook(ws, { owned: c?.owned !== false });
