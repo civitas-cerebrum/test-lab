@@ -186,7 +186,7 @@ function projectHtml() {
   const v = sheet.envEdit ?? p.testEnv ?? '';
   return `<section class="sgroup" data-group="project"><h3>Project</h3>
     ${kv('Project folder', `<code>${esc(p.repo ?? '')}</code>`)}
-    ${kv('<label for="sheet-env">Test environment name</label>', `<span class="frow2"><input id="sheet-env" type="text" data-sheet-env="${esc(p.id)}" value="${esc(v)}" placeholder="${esc(first)}" maxlength="40" spellcheck="false" style="width:220px">${sheet.envNote ? `<span class="${sheet.envFail ? 'g fail' : 'dim'}" style="width:auto">${esc(sheet.envNote)}</span>` : ''}</span>
+    ${kv('<label for="sheet-env">Test environment name</label>', `<span class="frow2"><input id="sheet-env" type="text" data-sheet-env="${esc(p.id)}" value="${esc(v)}" placeholder="${esc(first)}" spellcheck="false" style="width:220px">${sheet.envNote ? `<span class="${sheet.envFail ? 'g fail' : 'dim'}" style="width:auto">${esc(sheet.envNote)}</span>` : ''}</span>
       <div class="faint">Where merged work is confirmed.${hasLoop() ? ` Names the Loop's lanes ("Rework on ${esc(v.trim() || first)}");` : ''} Empty: the first environment's name.</div>`)}
     ${kv('Check Jira every', `<span class="frow2">${sheetSel('wf.pollMinutes', withStored(POLL_EVERY, p.workflow.pollMinutes, (n) => `${n} minutes`), p.workflow.pollMinutes)}${said('wf.pollMinutes')}</span>`)}
     <h4>Every run</h4>${projectRunHtml(p)}${notesHtml(p)}
@@ -194,7 +194,7 @@ function projectHtml() {
     ${accessHtml(p)}${customHtml(p)}${removeHtml(p)}</section>`;
 }
 // what every run of the project is told besides the ticket (the project's own notes; asked for in the long setup too)
-const notesHtml = (p) => `<div class="kvrow" id="sheet-notes-row"><label class="dim" for="sheet-notes">Tell every run</label><div class="kv"><textarea id="sheet-notes" data-part="notes" rows="3" maxlength="4000" placeholder="e.g. Feature flags are switched in the admin panel; staging resets every night">${esc(held(p, 'notes'))}</textarea><span class="frow2"><span class="faint">Anything the agent should know. Each run gets it with its ticket.</span>${said('notes')}</span></div></div>`;
+const notesHtml = (p) => `<div class="kvrow" id="sheet-notes-row"><label class="dim" for="sheet-notes">Tell every run</label><div class="kv"><textarea id="sheet-notes" data-part="notes" rows="3" placeholder="e.g. Feature flags are switched in the admin panel; staging resets every night">${esc(held(p, 'notes'))}</textarea><span class="frow2"><span class="faint">Anything the agent should know. Each run gets it with its ticket.</span>${said('notes')}</span></div></div>`;
 // Settings → Permissions: what this project lets Test Lab do without asking, one switch each, saved at once
 function permissionsHtml() {
   const p = sheetProject(); if (!p) return '';

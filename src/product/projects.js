@@ -6,10 +6,18 @@ const crypto = require('node:crypto');
 const { createSafeFile, plain } = require('./safe-file');
 const { cleanCustom, customProblems } = require('./custom');
 
-const str = (v, max = 300) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
-const list = (v, max = 50) => (Array.isArray(v) ? v.slice(0, max) : []);
+// Nothing over its limit is cut: a query that lost its end picks up the tickets it excluded, and a row left out is gone
+// without a word. It is kept whole here and named in "over", and save() refuses it with that reason.
+let over = null; // while a save looks: what is over its limit, a sentence each
+const many = (n) => n.toLocaleString('en');
+const tooLong = (what, v, max) => `${what} has ${many(v.length)} characters; at most ${many(max)} are taken`;
+const str = (v, max = 300, what = `"${String(v).slice(0, 40)}…"`) => { const s = typeof v === 'string' ? v.trim() : ''; if (over && s.length > max) over.push(tooLong(what, s, max)); return s; };
+const list = (v, max = 50, what = 'A list') => { const l = Array.isArray(v) ? v : []; if (over && l.length > max) over.push(`${what}: there are ${many(l.length)}; at most ${many(max)} are taken`); return l; };
+const overIn = (fn) => { over = []; try { fn(); return [...new Set(over)]; } finally { over = null; } };
+const short = (x) => { const s = String(x ?? '').trim(); return s.length > 40 ? `${s.slice(0, 40)}…` : s; };
+const JQL_MAX = 2000; const jqlProblem = (jql) => { const s = String(jql ?? '').trim(); return s.length > JQL_MAX ? `${tooLong('The query', s, JQL_MAX)}. It was not cut: a query without its end finds other tickets.` : null; };
 const pick = (v, allowed, dflt) => (allowed.includes(v) ? v : dflt);
-const names = (v, n = 20) => list(v, n).map((x) => str(x, 80)).filter(Boolean);
+const names = (v, n = 20, what = undefined) => list(v, n, what).map((x) => str(x, 80)).filter(Boolean);
 // A preview address is one web address; {number} and {branch} are filled in per pull request.
 const PREVIEW_URL = /^https?:\/\/\S+$/;
 const previewUrlProblem = (url) => (!url ? 'Give the address pattern of the preview environments (How you work → Before merge → Preview address)'
@@ -70,36 +78,36 @@ function asTickets(p, types) {
 }
 
 function cleanStage(x, i) {
-  const purpose = pick(x?.purpose, PURPOSES, 'custom');
+  const purpose = pick(x?.purpose, PURPOSES, 'custom'); const of = `Stage "${String(x?.name ?? '').trim().slice(0, 60) || i + 2}"`;
   return {
     id: /^[a-z0-9]{2,12}$/.test(x?.id ?? '') && x.id !== 'main' ? x.id : `s${i + 1}${crypto.randomBytes(2).toString('hex')}`,
-    name: str(x?.name, 60) || `Stage ${i + 2}`, purpose,
-    statuses: names(x?.statuses, 10), types: names(x?.types, 20), subtasks: !!x?.subtasks,
-    jql: str(x?.jql, 2000), onPass: str(x?.onPass, 80) || null, onFail: str(x?.onFail, 80) || null,
+    name: str(x?.name, 60, 'The name of a stage') || `Stage ${i + 2}`, purpose,
+    statuses: names(x?.statuses, 10, `${of}, its statuses`), types: names(x?.types, 20, `${of}, its issue types`), subtasks: !!x?.subtasks,
+    jql: str(x?.jql, JQL_MAX, `The query of ${of.replace(/^S/, 's')}`), onPass: str(x?.onPass, 80) || null, onFail: str(x?.onFail, 80) || null,
     posts: Object.fromEntries(Object.entries(cleanPosts(x?.posts, purpose === 'prepare' ? { comment: false, defects: false, move: false, pr: false } : POSTS_ALL)).map(([k, v]) => [k, !!v])),
-    here: x?.here !== false, environment: str(x?.environment, 40), instructions: str(x?.instructions, 2000),
+    here: x?.here !== false, environment: str(x?.environment, 40, `${of}, its environment`), instructions: str(x?.instructions, 2000, `What ${of.replace(/^S/, 's')} is told`),
   };
 }
 
 function cleanPractices(x = {}) {
-  const d = x.defects ?? {}; const m = x.moves ?? {}; const t = x.testData ?? {}; const c = x.comments ?? {}; const cr = x.credentials ?? {}; const pm = x.preMerge ?? {};
+  const d = x.defects ?? {}; const m = x.moves ?? {}; const t = x.testData ?? {}; const c = x.comments ?? {}; const cr = x.credentials ?? {}; const pm = x.preMerge ?? {}; if (over && Number(c.maxWords) > 2000) over.push('A comment can be limited to at most 2,000 words');
   return {
     // how the team reports a defect: inside the comment, as a sub-task of the ticket, or as its own linked issue
-    defects: { mode: pick(d.mode, ['comment', 'subtask', 'issue'], 'comment'), issueType: str(d.issueType, 60), linkType: str(d.linkType, 60) || 'Relates', labels: names(d.labels, 10).map((l) => l.replace(/\s+/g, '-')), template: str(d.template, 3000), attach: d.attach !== false },
+    defects: { mode: pick(d.mode, ['comment', 'subtask', 'issue'], 'comment'), issueType: str(d.issueType, 60, 'The issue type for bugs'), linkType: str(d.linkType, 60, 'The link type of bugs') || 'Relates', labels: names(d.labels, 10, 'Labels of bugs').map((l) => l.replace(/\s+/g, '-')), template: str(d.template, 3000, 'The format of a bug'), attach: d.attach !== false },
     // statuses Test Lab never picks up, comments on or moves, and a label that keeps a ticket out
-    moves: { never: names(m.never, 30), skipLabel: str(m.skipLabel, 60).replace(/\s+/g, '-') },
-    testData: { mode: pick(t.mode, ['existing', 'create-cleanup', 'create-keep', 'seed'], 'create-cleanup'), prefix: str(t.prefix, 30), seed: str(t.seed, 300), notes: str(t.notes, 2000) },
-    credentials: { source: pick(cr.source, ['keychain', 'repo-env', 'other'], 'keychain'), note: str(cr.note, 1000) },
-    comments: { maxWords: Math.max(0, Math.min(2000, Number(c.maxWords) || 0)), mention: pick(c.mention, ['none', 'assignee'], 'none'), disclose: str(c.disclose, 200), style: str(c.style, 2000) },
-    preMerge: { where: pick(pm.where, ['none', 'preview', 'local'], 'none'), previewUrl: str(pm.previewUrl, 300), codeRepos: list(pm.codeRepos, 6).map((r) => str(r, 1000)).filter(Boolean), start: str(pm.start, 300) },
+    moves: { never: names(m.never, 30, 'Never-touch statuses'), skipLabel: str(m.skipLabel, 60, 'The label that keeps a ticket out').replace(/\s+/g, '-') },
+    testData: { mode: pick(t.mode, ['existing', 'create-cleanup', 'create-keep', 'seed'], 'create-cleanup'), prefix: str(t.prefix, 30, 'The prefix of test data'), seed: str(t.seed, 300, 'The seed command'), notes: str(t.notes, 2000, 'What is said about test data') },
+    credentials: { source: pick(cr.source, ['keychain', 'repo-env', 'other'], 'keychain'), note: str(cr.note, 1000, 'What is said about sign-ins') },
+    comments: { maxWords: Math.max(0, Math.min(2000, Number(c.maxWords) || 0)), mention: pick(c.mention, ['none', 'assignee'], 'none'), disclose: str(c.disclose, 200, 'The line at the end of comments'), style: str(c.style, 2000, 'The style of comments') },
+    preMerge: { where: pick(pm.where, ['none', 'preview', 'local'], 'none'), previewUrl: str(pm.previewUrl, 300, 'The preview address'), codeRepos: list(pm.codeRepos, 6, 'Folders with the code').map((r) => str(r, 1000)).filter(Boolean), start: str(pm.start, 300, 'The start command') },
     github: { prComments: !!x.github?.prComments },
   };
 }
 
 // A Jira site and an e-mail as a person pastes them: the host of a whole link, without the spaces around it
 // (the port a browser leaves out, and the dot a full host name may end in, name the same site)
-const siteOf = (x) => { const s = String(x ?? '').trim().slice(0, 2000); return s.replace(/^https?:\/\//i, '').replace(/[/?#].*$/, '').trim().toLowerCase().replace(/^http:/i.test(s) ? /:(?:443|80)$/ : /:443$/, '').replace(/\.+(?=$|:\d+$)/, '').slice(0, 200); };
-const emailOf = (x) => String(x ?? '').trim().slice(0, 200);
+const siteOf = (x) => { const s = String(x ?? '').trim().slice(0, 2000); return s.replace(/^https?:\/\//i, '').replace(/[/?#].*$/, '').trim().toLowerCase().replace(/^http:/i.test(s) ? /:(?:443|80)$/ : /:443$/, '').replace(/\.+(?=$|:\d+$)/, ''); };
+const emailOf = (x) => String(x ?? '').trim();
 
 // The models a project can choose; the first is a new project's. One from before a choice was stored, or whose stored
 // model is not known here, goes on with the one it has been running on.
@@ -107,38 +115,39 @@ const MODELS = ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-fable-5-2', 'cla
 
 // permissions come only from the store below (what the person set), never from the project that is handed in
 function clean(p, old = {}, permissions = null) {
-  const wf = p.workflow ?? {};
+  const wf = p.workflow ?? {}; 
   const out = {
     id: old.id ?? crypto.randomBytes(5).toString('hex'),
     createdAt: old.createdAt ?? new Date().toISOString(),
-    name: str(p.name, 80) || str(p.jira?.projectKey, 20) || 'Project',
-    repo: str(p.repo, 1000),
-    jira: { site: siteOf(p.jira?.site), email: emailOf(p.jira?.email), projectKey: str(p.jira?.projectKey, 30).toUpperCase() },
+    name: str(p.name, 80, 'The name of the project') || str(p.jira?.projectKey, 30) || 'Project',
+    repo: str(p.repo, 1000, 'The project folder'),
+    jira: { site: str(siteOf(p.jira?.site), 200, 'The Jira site'), email: str(emailOf(p.jira?.email), 200, 'The Jira e-mail'), projectKey: str(p.jira?.projectKey, 30).toUpperCase() },
     workflow: {
-      trigger: list(wf.trigger, 10).map((s) => str(s, 80)).filter(Boolean),
-      types: list(wf.types, 20).map((s) => str(s, 80)).filter(Boolean),
+      trigger: list(wf.trigger, 10, 'Statuses where tickets wait for testing').map((s) => str(s, 80)).filter(Boolean),
+      types: list(wf.types, 20, 'Issue types to pick up').map((s) => str(s, 80)).filter(Boolean),
       assignedTo: ['anyone', 'me'].includes(wf.assignedTo) || /^field:customfield_\d{1,8}$/.test(wf.assignedTo ?? '') ? wf.assignedTo : 'anyone',
       onPass: str(wf.onPass, 80) || null, onFail: str(wf.onFail, 80) || null,
       permissions: cleanPermissions(permissions),
       pollMinutes: Math.max(2, Math.min(120, Number(wf.pollMinutes) || 10)),
-      jql: str(wf.jql, 2000), // the person's own pickup query; empty means the generated one
-      name: str(wf.name, 60) || 'Test',
+      jql: str(wf.jql, JQL_MAX, 'The pickup query'), // the person's own pickup query; empty means the generated one
+      name: str(wf.name, 60, 'The name of the main stage') || 'Test',
       posts: Object.fromEntries(Object.entries(cleanPosts(wf.posts, POSTS_ALL)).map(([k, v]) => [k, !!v])),
-      environment: str(wf.environment, 40),
+      environment: str(wf.environment, 40, 'The environment of the main stage'),
     },
     // stages besides the main one, in the order the person listed them; the first whose query finds a ticket takes it
-    stages: list(p.stages, 8).map(cleanStage),
+    stages: list(p.stages, 8, 'Stages').map(cleanStage),
     practices: cleanPractices(p.practices),
-    filters: list(p.filters, 20).map((f) => ({ name: str(f?.name, 60), jql: str(f?.jql, 2000) })).filter((f) => f.name && f.jql),
-    environments: list(p.environments, 10).map((e) => ({ name: str(e?.name, 40), url: str(e?.url, 300), envFile: /^\.env[\w.-]*$/.test(str(e?.envFile, 80)) ? str(e.envFile, 80) : '' })).filter((e) => e.name && /^https?:\/\/\S+$/.test(e.url)),
-    accounts: list(p.accounts, 20).map((a) => ({ label: str(a?.label, 60), username: str(a?.username, 200), env: str(a?.env, 40).toUpperCase().replace(/[^A-Z0-9_]/g, '_') })).filter((a) => a.label && a.username),
-    team: list(p.team, 2000).map((t) => ({ accountId: str(t?.accountId, 100), name: str(t?.name, 120), role: ['tester', 'developer', 'other'].includes(t?.role) ? t.role : 'other' })).filter((t) => t.accountId),
+    filters: list(p.filters, 20, 'Saved filters').map((f) => ({ name: str(f?.name, 60, `The filter name "${short(f?.name)}"`), jql: str(f?.jql, JQL_MAX, `The query of the filter "${short(f?.name)}"`) })).filter((f) => f.name && f.jql),
+    environments: list(p.environments, 10, 'Environments').map((e) => ({ name: str(e?.name, 40, `The environment name "${short(e?.name)}"`), url: str(e?.url, 300, `The address of the environment "${short(e?.name)}"`), envFile: /^\.env[\w.-]*$/.test(String(e?.envFile ?? '').trim()) ? str(e.envFile, 80, `The file of the environment "${short(e?.name)}"`) : '' })).filter((e) => e.name && /^https?:\/\/\S+$/.test(e.url)),
+    accounts: list(p.accounts, 20, 'Test accounts').map((a) => ({ label: str(a?.label, 60, `The account name "${short(a?.label)}"`), username: str(a?.username, 200, `The user name of the account "${short(a?.label)}"`), env: str(a?.env, 40, `The variable name of the account "${short(a?.label)}"`).toUpperCase().replace(/[^A-Z0-9_]/g, '_') })).filter((a) => a.label && a.username),
+    // (read from Jira, not typed: the first 2,000 people, their names as far as they are shown)
+    team: list(p.team, Infinity).slice(0, 2000).map((t) => ({ accountId: str(t?.accountId, Infinity), name: str(t?.name, Infinity).slice(0, 120), role: ['tester', 'developer', 'other'].includes(t?.role) ? t.role : 'other' })).filter((t) => t.accountId),
     agent: { model: MODELS.includes(p.agent?.model) ? p.agent.model : old.id ? 'claude-opus-5-5' : MODELS[0], budgetUsd: Number(p.agent?.budgetUsd) > 0 ? Math.max(1, Math.min(200, Number(p.agent.budgetUsd))) : 0, autonomy: pick(p.agent?.autonomy, ['supervised', 'auto', 'autonomous'], 'auto') },
-    notes: str(p.notes, 4000),
+    notes: str(p.notes, 4000, 'What you tell every run'),
     // the name the team uses for its test environment (Settings → Project); empty: the first environment's name
-    testEnv: str(p.testEnv, 40),
+    testEnv: str(p.testEnv, 40, 'The test environment name'),
     // Custom properties for integrations (platform API keys, hosts, flags). Secret values are kept in the vault, never here.
-    properties: list(p.properties, 40).map((x) => { const secret = !!x?.secret; return { name: str(x?.name, 60).toUpperCase().replace(/[^A-Z0-9_]/g, '_').replace(/^[^A-Z_]+/, ''), description: str(x?.description, 300), secret, value: secret ? '' : str(x?.value, 2000) }; }).filter((x) => x.name),
+    properties: list(p.properties, 40, 'Custom properties').map((x) => { const secret = !!x?.secret; return { name: str(x?.name, 60, `The property name "${short(x?.name)}"`).toUpperCase().replace(/[^A-Z0-9_]/g, '_').replace(/^[^A-Z_]+/, ''), description: str(x?.description, 300, `The description of ${short(x?.name)}`), secret, value: secret ? '' : str(x?.value, 2000, `The value of ${short(x?.name)}`) }; }).filter((x) => x.name),
   };
   // "Advanced: plugins and checks" (custom.js): a project without any has no such key, and its file stays as it was
   const custom = cleanCustom(p.custom); if (custom) out.custom = custom;
@@ -267,8 +276,8 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
       const all = read();
       const old = input.id ? all.projects.find((p) => p.id === input.id) : null;
       const perms = changePermissions(old?.workflow.permissions, permissions);
-      const p = clean(input, old ?? {}, perms);
-      const bad = problems(p);
+      let p; const had = old ? overIn(() => clean(old, old, perms)) : []; // (what a file written by hand has over a limit stops no other change)
+      const long = overIn(() => { p = clean(input, old ?? {}, perms); }).filter((x) => !had.includes(x)); const bad = [...long, ...problems(p)];
       if (bad.length) return { ok: false, problems: bad };
       if (!old || permissions) { try { setSeal(p.id, perms); } catch (err) { if (SWITCHES.some((a) => perms[a])) return { ok: false, problems: [`The permissions could not be kept safely, so nothing was saved: ${err.message}`] }; } }
       if (rules && !old?.customOpen) { try { sealRules(p.id, p.custom); } catch (err) { return { ok: false, problems: [`The team's rules could not be kept safely, so nothing was saved: ${err.message}`] }; } }
@@ -380,4 +389,4 @@ function stageJql(p, st) {
 // what the lanes, hints and messages call the project's test environment
 const testEnvName = (p) => String(p?.testEnv ?? '').trim() || p?.environments?.find((e) => e?.name)?.name || 'test env';
 
-module.exports = { asTickets, testEnvName, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, strayToken, siteOf, emailOf, allStages, stageJql, cleanPractices, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, permissionText };
+module.exports = { asTickets, testEnvName, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, strayToken, siteOf, emailOf, allStages, stageJql, cleanPractices, jqlProblem, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, permissionText };

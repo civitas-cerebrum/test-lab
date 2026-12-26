@@ -3,7 +3,7 @@
 const path = require('node:path');
 const { pkgDir } = require('../pkgdir');
 const { createVault } = require('./vault');
-const { createProjects, patched, asTickets, SWITCHES, triggerJql, generatedJql, tokenName, strayToken, siteOf, emailOf } = require('./projects');
+const { createProjects, patched, asTickets, SWITCHES, triggerJql, generatedJql, tokenName, strayToken, siteOf, emailOf, jqlProblem } = require('./projects');
 const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover');
 const { createSearch } = require('./search.js');
@@ -173,7 +173,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     const token = tokenFor(site, email);
     if (!token) return { ok: false, error: vault.locked(tokenName(site, email)) ? `${LOCKED}.` : 'Connect to Jira first.' };
     if (!String(jql ?? '').trim()) return { ok: false, error: 'The query is empty.' };
-    const found = await jiraWith({ site, email, token }).search(String(jql).slice(0, 2000), 50);
+    const long = jqlProblem(jql); if (long) return { ok: false, error: long }; // asked as a whole, as it is saved, or not at all
+    const found = await jiraWith({ site, email, token }).search(String(jql), 50);
     return { ok: true, count: found.length, capped: found.length >= 50, sample: found.slice(0, 5).map((i) => ({ key: i.key, summary: i.summary, status: i.status })) };
   }));
   // What a run needs on this computer besides the app: Node.js and npm for the project's tests, git for its history.
@@ -197,6 +198,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     }
   };
   ipcMain.handle('studio-save-project', safe(({ project, passwords = {}, secrets = {}, githubToken = '', permissions = null }) => {
+    if (String(githubToken ?? '').trim().length > 300) return { ok: false, problems: ['The GitHub token has more than 300 characters, so it is not one: paste the token only'] };
     const before = project.id ? projects.get(String(project.id)) : null;
     // the setup knows nothing of the team's rules and tools: they stay as stored, whatever it sends
     const r = projects.save({ ...project, custom: before?.custom }, { permissions });
@@ -206,7 +208,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     for (const x of r.project.properties) { const v = secrets[x.name]; if (x.secret && typeof v === 'string' && v) vault.set(`prop:${r.project.id}:${x.name}`, v); }
     dropPasswords(before, r.project);
     for (const a of r.project.accounts) { const pw = passwords[a.env]; if (typeof pw === 'string' && pw) vault.set(`account:${r.project.id}:${a.env}`, pw); }
-    if (typeof githubToken === 'string' && githubToken.trim()) vault.set('github:token', githubToken.trim().slice(0, 300));
+    if (typeof githubToken === 'string' && githubToken.trim()) vault.set('github:token', githubToken.trim());
     onProjectsChanged();
     // an edit can change what each stage picks up: check Jira now, so tickets the old queries queued are skipped
     if (before) Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {});
