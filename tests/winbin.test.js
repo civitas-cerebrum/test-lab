@@ -24,6 +24,7 @@ const own = (name) => { const V = `${name.toUpperCase()}_CLI_JS`; return [':: Cr
 {
   const cmd = put('bin/claude.cmd', '@echo off\r\nversion-manager run claude %*\r\n');
   for (const args of [['--version'], ['agents', '--json'], ['stop', 'abcdef12'], ['auth', 'status', '--json']]) assert.equal(W.launchWith(cmd, args, win).kind, 'shell', args.join(' '));
+  assert.deepEqual(W.launcher(cmd, win).pre, ['/d', '/s', '/c', 'call', cmd], 'cmd.exe takes the quotes of a line that begins with one');
   for (const text of ['Verify SHOP-101\nand more', 'A & B', '100%PATH%', 'say "x"', 'two words', 'a|b', 'a^b', '']) assert.throws(() => W.launchWith(cmd, ['--bg', text], win), /only be started through cmd\.exe.*nothing was started.*claude\.com\/code/s, JSON.stringify(text));
   put('only/node_modules/x/cli.js'); const noNode = put('only/x.cmd', '@node "%~dp0\\node_modules\\x\\cli.js" %*\r\n'); const was = process.env.PATH; process.env.PATH = T;
   try { assert.throws(() => W.launchWith(noNode, ['two words'], win), /runs with Node\.js, which was not found/); } finally { process.env.PATH = was; }

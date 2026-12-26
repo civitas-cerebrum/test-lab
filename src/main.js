@@ -901,7 +901,7 @@ app.whenReady().then(() => {
     if (!stub && process.env.TEST_LAB_HARNESS) return { ok: false, error: 'No terminal under the window checks.' };
     const q = (x) => `'${String(x).replace(/'/g, `'\\''`)}'`;
     // Windows will not spawn a .cmd or .bat directly (Node refuses since its 2024 fix): those go through cmd.exe
-    const viaCmd = (f, a) => (process.platform === 'win32' && /\.(cmd|bat)$/i.test(f) ? ['cmd.exe', ['/d', '/s', '/c', f, ...a]] : [f, a]);
+    const viaCmd = (f, a) => (process.platform === 'win32' && /\.(cmd|bat)$/i.test(f) ? ['cmd.exe', ['/d', '/s', '/c', 'call', f, ...a]] : [f, a]);
     const [file, args] = stub ? viaCmd(stub, [claude, 'attach', co.job])
       : process.platform === 'darwin' ? ['osascript', ['-e', `tell application "Terminal" to do script ${JSON.stringify(`${q(claude)} attach ${co.job}`)}`, '-e', 'tell application "Terminal" to activate']]
         : process.platform === 'win32' ? ['cmd.exe', ['/c', 'start', '""', claude, 'attach', co.job]]

@@ -37,7 +37,8 @@ function launcher(bin, { platform = process.platform } = {}) {
     const node = fs.existsSync(path.join(path.dirname(bin), 'node.exe')) ? path.join(path.dirname(bin), 'node.exe') : onPath('node', ['.exe']);
     if (node) return { file: node, pre: [target], kind: 'node', script: target };
   }
-  return { file: process.env.ComSpec || 'cmd.exe', pre: ['/d', '/s', '/c', bin], kind: 'shell', noNode: !!target };
+  // (call: a line that begins with a quote loses it there, and with it a folder whose name has a space)
+  return { file: process.env.ComSpec || 'cmd.exe', pre: ['/d', '/s', '/c', 'call', bin], kind: 'shell', noNode: !!target };
 }
 // The same for a program that is given these arguments: cmd.exe reads them again. It ends at the first line break, and takes
 // & | % and quotes as its own, so text from a ticket would be cut off or run. Fixed words may pass; for anything else this throws.
