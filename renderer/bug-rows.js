@@ -79,7 +79,9 @@
     };
     const writes = t.posted?.writes ?? [];
     const filesOf = (key) => writes.filter((w) => w.kind === 'attachment' && w.ok && key && w.key === key).map((w) => w.name);
-    for (const w of writes) if (w.kind === 'defect') add({ title: w.title, key: w.key ?? null, url: w.url ?? null, state: w.ok ? 'filed' : 'not filed', error: w.ok ? null : w.error, id: dOf(w.defect) ?? dIn(w.title), severity: w.severity ?? null, by: w.by ?? null, files: filesOf(w.key) }, { loose: true });
+    // (a bug an earlier post could not file, which this draft holds again, is the draft's: that refusal is over)
+    const again = new Set(['awaiting-approval', 'posting'].includes(t.state) ? (d.defects ?? []).map((x) => normTitle(x.summary)) : []);
+    for (const w of writes) if (w.kind === 'defect' && (w.ok || !again.has(normTitle(w.title)))) add({ title: w.title, key: w.key ?? null, url: w.url ?? null, state: w.ok ? 'filed' : 'not filed', error: w.ok ? null : w.error, id: dOf(w.defect) ?? dIn(w.title), severity: w.severity ?? null, by: w.by ?? null, files: filesOf(w.key) }, { loose: true });
     for (const x of d.filed ?? []) add({ title: x.summary, key: x.key ?? null, url: x.url ?? null, state: 'filed', severity: x.severity ?? null, body: x.body ?? null, by: x.by ?? null, id: dOf(x.defect) ?? dIn(x.summary), files: (x.attachments ?? []).map((a) => a.name) }, { loose: true });
     for (const x of d.defects ?? []) add({ title: x.summary, state: x.by === 'assistant' ? 'proposed' : 'to file', severity: x.severity ?? null, body: x.body ?? null, by: x.by ?? null, hold: x.hold ?? null, attachments: x.attachments ?? null, id: dOf(x.defect) ?? dIn(x.summary), files: (x.attachments ?? []).map((a) => a.name) }, { loose: true });
     for (const x of d.bugs ?? []) add({ title: x.title, state: 'in the comment', hold: x.hold ?? null, severity: x.severity ?? null, body: x.body ?? null, id: dOf(x.id) ?? dIn(x.title) ?? dIn(lineOf(x.title)) ?? dIn(x.body) }, { loose: true });

@@ -732,7 +732,7 @@ function runRowHtml(t, active, canRun) {
   // a code folder of the project the run's session was not given (it is not there, or Claude Code does not trust it):
   // named here, on the ticket, since what was tested was tested without it
   const notGiven = (t.notGiven ?? []).length ? `<div class="s-msg g warn" id="not-given">This run's session was not given ${t.notGiven.map((x) => `<b>${esc(x.dir)}</b> (${esc(x.why)})`).join(', ')}. ${t.notGiven.some((x) => /exist/.test(x.why)) ? 'Put the folder back at that path: Test Lab has no screen that changes it at the moment.' : ''}</div>` : '';
-  return `<div class="runrow" data-runrow>${t.tested && !active && FINISHED.includes(t.state) ? testedHtml(t) : willHtml(t)}<span class="grow"></span>${DIDNT.includes(t.state) && !active ? '' : playHtml(t, active, canRun)}</div>${notGiven}`;
+  return `<div class="runrow" data-runrow>${t.tested && !active && (FINISHED.includes(t.state) || t.state === 'posting') ? testedHtml(t) : willHtml(t)}<span class="grow"></span>${DIDNT.includes(t.state) && !active ? '' : playHtml(t, active, canRun)}</div>${notGiven}`;
 }
 // The ticket page: key, title and one status line, then the tab row at the top. Overview is the default tab: the
 // "Will test" line with the run controls and the one state card (#pin) the ticket's state calls for.
@@ -810,6 +810,7 @@ function pinHtml(t, active) {
   if (t.state === 'paused' && t.limit) return `<section class="pin q" id="pin" tabindex="-1" data-pin="limit"><div class="pin-h"><span class="what warn">Reached its limit</span><span class="aside">its session kept</span></div><div>${esc(t.error ?? '')}</div><div class="dim">Nothing runs on this ticket until you continue it; other tickets and auto pick-up carry on. The limits are in <button type="button" class="link-btn" data-s="open-project-settings">Settings → Project</button>.</div></section>`;
   if (t.state === 'paused') return '<section class="pin q" id="pin" tabindex="-1" data-pin="paused"><div class="pin-h"><span class="what warn">Paused</span><span class="aside">at a safe point, its session kept</span></div><div>Held between two steps of the run. Nothing runs on this ticket until you resume; other tickets and auto pick-up carry on.</div></section>';
   if (t.state === 'rejected' && d) return `${notPostedHtml(t)}${t.posted ? postedHtml(t) : ''}`;
+  if (t.state === 'posting') return postingHtml(t);
   // a ticket posted before whose later run did not finish: how to go on comes first, what was posted stays below it
   if (t.posted && !DIDNT.includes(t.state)) return postedHtml(t);
   const mine = t.state === 'stopped' && !t.notStarted; // the person's own stop is no failure: grey, and said once
@@ -848,6 +849,12 @@ function postFailedHtml(writes, button, why = null) {
 // what a draft still holds and what of it went out before, as writes
 const draftWrites = (d) => [...(d.filed ?? []).map(() => ({ kind: 'defect', ok: true })), ...(d.done ?? []).map((w) => ({ kind: w.kind, to: w.to, ok: true })), ...(d.defects ?? []).map(() => ({ kind: 'defect' })), ...(d.text != null ? [{ kind: 'comment', unsure: !!d.tried?.comment }] : []), ...(d.attachments ?? []).map(() => ({ kind: 'attachment' })), ...(d.move ? [{ kind: 'move', to: d.move }] : []), ...(d.pr ? [{ kind: 'pr-comment' }] : [])];
 const failWhy = (t) => t.error.replace(/^(?:Not (?:posted|filed, still waiting)|Posting stopped): /, '').replace(/ What had gone out is listed as done; the rest waits for you/, ' The rest waits for you').replace(/^(?:comment|pr-comment): /, '');
+// Being sent at this moment: what has gone out of this draft so far. What an earlier post of the ticket sent, or could not
+// send, is not about it and is not shown here.
+function postingHtml(t) {
+  const w = (t.sending?.writes ?? []).filter((x) => x.kind !== 'link'); const sent = partWords(w.filter((x) => x.ok)); const bad = w.filter((x) => !x.ok);
+  return `<section class="pin" id="pin" tabindex="-1" data-pin="posting"><div class="pin-h"><span class="what">Posting to ${esc(t.key)}</span><span class="aside">${sent ? `sent so far: ${esc(sent)}` : 'nothing has arrived yet'}</span></div>${bad.map((x) => `<div class="g fail s-not">✗ ${esc(x.kind === 'defect' ? `bug ${x.title ?? ''}` : x.kind === 'attachment' ? `file ${x.name}` : x.kind === 'move' ? `move to "${x.to}"` : x.kind === 'pr-comment' ? 'pull-request comment' : x.kind)}: ${esc(x.error ?? '')}</div>`).join('')}</section>`;
+}
 function postedHtml(t, below = false) { // below: under the ticket's state card, which has the focus mark and says what is wrong now
   const p = t.posted; const writes = p.writes ?? [];
   const files = sentFiles(t) ?? []; const open = files.filter((f) => f.path); mediaList('s-posted', open);
@@ -889,7 +896,7 @@ function queuedSays(t) {
 }
 // What the last run wrote down with its verdict: what it leaves to the person instead of asking, and what it decided itself
 // (of the run the draft on the page came from; before there is one, of the last run)
-const shownRun = (t) => { const id = FINISHED.includes(t.state) ? t.draft?.runId ?? t.draft?.prior?.draft?.runId : null; return id ? t.runs?.find((r) => r.id === id) : t.runs?.at(-1); };
+const shownRun = (t) => { const id = FINISHED.includes(t.state) || t.state === 'posting' ? t.draft?.runId ?? t.draft?.prior?.draft?.runId : null; return id ? t.runs?.find((r) => r.id === id) : t.runs?.at(-1); };
 const runList = (t, field, id, title) => { const l = shownRun(t)?.[field] ?? []; return l.length ? `<section class="s-answers" data-${id} aria-label="${title}"><h3>${title} · ${l.length}</h3><ul>${l.map((x) => `<li class="pw">${esc(x)}</li>`).join('')}</ul></section>` : ''; };
 const decisionsHtml = (t) => runList(t, 'decisions', 'decisions', 'For you to decide'); const assumedHtml = (t) => runList(t, 'assumptions', 'assumed', 'Decided by the run');
 // What Test Lab answered for the person (Settings → Permissions): question, answer and why, newest first

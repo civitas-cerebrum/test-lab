@@ -30,6 +30,7 @@ module.exports = function startJira() {
       if (p === '/__writes') return send(200, writes);
       if (p === '/__tester') { extraFields.splice(0, 9, { id: 'customfield_10060', name: 'Tester', custom: true, schema: { type: 'user' } }); issues[u.searchParams.get('key')].fields.customfield_10060 = users.find((x) => x.accountId === u.searchParams.get('id')) ?? null; return send(200, {}); }
       if (p === '/__hold') { const go = held; held = u.searchParams.get('fields') ? [] : null; for (const f of go ?? []) f(); return send(200, {}); } // the answer about the fields is kept back until this is asked without ?fields
+      if (p === '/__slow') { slow.comment = Number(u.searchParams.get('comment')) || 0; return send(200, slow); }
       if (p === '/__fail') { for (const k of Object.keys(fails)) if (u.searchParams.has(k)) fails[k] = Number(u.searchParams.get(k)); if (u.searchParams.has('lost')) lost[u.searchParams.get('lost')] = 1; refusal = Number(u.searchParams.get('code')) || 429; return send(200, fails); } // ?lost=comment: written, but no answer; ?code=400: a refusal that is not "busy"
       // a stand-in GitHub for pull-request comments (TEST_LAB_GITHUB_BASE points here)
       const gh = p.match(/^\/repos\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)\/comments$/);

@@ -1203,6 +1203,9 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert.equal(rows.length, 8, rows.map((r) => `${r.id} ${r.key ?? ''} ${r.state}`).join(' | ')); assert.deepEqual(got, fx.EXPECT);
     // never a guess: a filed bug that carries none of a defect's files and shares too few of its words stays its own row
     const odd = { ...t, posted: { ...t.posted, writes: [...t.posted.writes, { kind: 'defect', ok: true, key: 'SHOP-4999', url: 'https://jira.example.test/browse/SHOP-4999', title: '[Android] Order history sorts by restaurant name', by: 'assistant' }] } };
+    // a bug an earlier post could not file and the draft holds again is one to file, without the old refusal; one that is not in the draft stays "not filed"
+    { const refused = (title) => ({ kind: 'defect', title, ok: false, error: 'Jira answered 400' }); const x = (state) => bugRows({ state, posted: { writes: [refused('Total is wrong'), refused('Old one')] }, draft: { text: '', defects: [{ summary: 'Total is wrong', body: 'New words' }] } }, null).map((r) => [r.title, r.state, r.error ?? null]);
+      for (const state of ['awaiting-approval', 'posting']) assert.deepEqual(x(state), [['Old one', 'not filed', 'Jira answered 400'], ['Total is wrong', 'to file', null]]); }
     const oddRows = bugRows(odd, det); assert.equal(oddRows.length, 9); assert.equal(oddRows.find((r) => r.key === 'SHOP-4999').id ?? null, null);
     console.log('19b the real record\'s bugs: one row each, joined by the files and words they share; the renumbered D2 is D3; severity from the run:', rows.map((r) => `${r.id}=${r.key ?? r.state}`).join(' '));
   }
