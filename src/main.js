@@ -271,7 +271,7 @@ function productHealth() {
 let boxes = null; const watchBoxes = () => { boxes ??= setInterval(() => { takeProposals(); takeJiraRequests(); takeRunRequests(); }, 3000); };
 async function watchHealth() {
   watchBoxes();
-  let list = null;
+  let list = null; const stoppedBefore = !!prefs?.read().stoppedByUser; // (a stop while the list is asked for is newer than the list)
   try { list = await loop.listSessions(findBin('claude', process.env.TEST_LAB_CLAUDE_BIN)); if (list) running = new Map(list.map((x) => [x.id, x])); } catch { /* keep the last answer */ }
   writeHolds(); writeSessionsCalm();
   takeProposals(); takeJiraRequests(); takeRunRequests();
@@ -290,7 +290,10 @@ async function watchHealth() {
   if (tellNeed) notifier?.event({ kind: 'needs-you', id: `loop:${needSince}`, target: { screen: 'console' }, title: 'The coordinator needs your answer', body: o.questions?.[0]?.question ?? o.reason ?? '' });
   let co = null; try { co = coordination(model).coordinator; } catch { /* no model yet */ }
   const up = !!co && !!running?.has(co.job);
-  if (coordWasUp && !up && !prefs?.read().stoppedByUser) notifier?.event({ kind: 'coordinator', id: `stopped:${co?.job ?? ''}:${Date.now()}`, target: { screen: 'console' }, title: 'The coordinator stopped', body: prefs?.read().keepRunning ? 'Test Lab is starting it again; its panel says how it goes.' : 'Keep running is off: start it from its panel.' });
+  // one started outside Test Lab was stopped here and runs again: somebody started it, so when it ends later that is not the person's stop.
+  // (Test Lab's own keeps the stop: a list that lags right after it must not start it again)
+  if (coordWasUp === false && up && co.owned === false && stoppedBefore) prefs.set({ stoppedByUser: false });
+  if (coordWasUp && !up && !restarting && !prefs?.read().stoppedByUser) notifier?.event({ kind: 'coordinator', id: `stopped:${co?.job ?? ''}:${Date.now()}`, target: { screen: 'console' }, title: 'The coordinator stopped', body: co?.owned === false ? `${loop.called(co.name)} was started outside Test Lab, so Test Lab does not start it again. Start it from its panel.` : prefs?.read().keepRunning ? 'Test Lab is starting it again; its panel says how it goes.' : 'Keep running is off: start it from its panel.' });
   coordWasUp = up;
   if (startProblem && !up) notifier?.event({ kind: 'coordinator', id: `problem:${startProblem.kind}:${startProblem.folder ?? ''}:${startProblem.why}`, target: { screen: 'coordinator' }, title: startProblem.kind === 'trust' ? 'The coordinator needs your OK' : 'The coordinator could not start', body: startProblem.why });
 }
@@ -501,7 +504,7 @@ async function attachSession(job) {
   const list = await loop.listSessions(claudeBin());
   if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so nothing was changed.' };
   if (cur && cur.owned !== false && list.some((x) => x.id === cur.job)) return { ok: false, error: `${loop.called(cur.name)}, which Test Lab started, is still running. Stop it in its panel first: two loops would claim the same tickets.` };
-  remember({ job: pick.job, name: pick.name }, { owned: false });
+  remember({ job: pick.job, name: pick.name }, { owned: false }); prefs.set({ stoppedByUser: false }); // the person stopped the other one, not this
   afterSwitch();
   // what the header switch now does is said only where it is true: a project this session tests with its own watcher
   const stands = (product?.projects.all().projects ?? []).filter((p) => { try { return !!autoRunnerFor(p); } catch { return false; } }).map((p) => p.name);
