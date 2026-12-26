@@ -302,7 +302,9 @@ document.addEventListener('click', async (e) => {
     chat.allow = r.ok ? null : { busy: false, error: r.error }; renderAllow();
     await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat();
   }
-  else if (act === 'retry') { b.disabled = true; await window.lab.coordinatorRetry(); await Promise.all([refreshCo(), refreshHealth()]); renderChat(); }
+  else if (act === 'retry') { // (the same failure again draws nothing new, so the button is given back here)
+    b.disabled = true; try { await window.lab.coordinatorRetry(); await Promise.all([refreshCo(), refreshHealth()]); renderChat(); } finally { b.disabled = false; }
+  }
   else if (act === 'detach') detachConsole();
   else if (act === 'redraw') redrawConsole();
   else if (act === 'open-project') { if (typeof openProjectTicket === 'function') openProjectTicket(b.dataset.pid, b.dataset.key || null); }

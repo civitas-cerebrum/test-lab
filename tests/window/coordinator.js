@@ -384,8 +384,11 @@ module.exports = (win, app, product) => {
         log('t3 allowed → terminal never shown:', !(await js('con.attached')), '| start tried at once:', bgs().length, '| it failed:', h2.label, '·', h2.problem.why.slice(0, 110));
         check(bgs().length === 1, `one answer started it ${bgs().length} times`);
         check(!(await js('con.attached')) && /too old for background sessions/.test(h2.problem.why) && /try again/.test(await js("document.querySelector('#studio #coord-ask')?.innerText.replace(/\\s+/g, ' ') ?? ''")), 'the real reason is not shown with try again');
+        // pressed while the cause is still there: the same answer, and the button can be pressed again
+        { const n = bgs().length; await js("(async () => { if (!studio.open) openStudio(); await refreshHealth(); renderStudio(); document.querySelector('#studio #coord-ask [data-chat=retry]').click(); })()"); await until(() => bgs().length === n + 1, 8000, 'the second try'); await until(async () => (await health()).problem?.kind === 'failed', 6000, 'the failure shown again'); await wait(2500);
+          const again = await js("document.querySelector('#studio #coord-ask [data-chat=retry]')?.disabled ?? null"); log('t3b after a second failure, try again is off:', again); check(again === false, 'try again stays disabled after a failed try'); }
         fs.rmSync(path.join(process.env.TEST_LAB_SESSIONS_HOME, 'fail-start'));
-        const t0 = Date.now(); await js("(async () => { if (!studio.open) openStudio(); await refreshHealth(); renderStudio(); document.querySelector('#studio #coord-ask [data-chat=retry]').click(); })()");
+        const t0 = Date.now(); await js("(async () => { document.querySelector('#studio #coord-ask [data-chat=retry]').click(); })()");
         await until(async () => (await health()).status === 'ready', 8000, 'ready after try again');
         log('t4 try again → ready in', Date.now() - t0, 'ms | sessions:', jobs().length, '| no --add-dir:', !bgs().at(-1).argv.includes('--add-dir'));
         check(jobs().length === 1 && Date.now() - t0 < 8000, 'try again did not start it at once');
