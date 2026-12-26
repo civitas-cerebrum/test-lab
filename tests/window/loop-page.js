@@ -28,8 +28,13 @@ module.exports = (win, app) => {
       await key('OPS-7'); await until(`!!document.querySelector('#studio .s-foreign')`, 5000).catch(() => {}); const p1 = await page(); await shot('2-not-in-list'); log('l2 a ticket in no list:', JSON.stringify(p1));
       check(p1.pid === shop && /OPS-7 Orders list/.test(p1.head) && /Not in the ticket list of Mobile app/.test(p1.head) && !/No project runs/.test(p1.head) && p1.link === 'https://mobile.atlassian.net/browse/OPS-7', `the page of a loop ticket that is not in its project's list: ${JSON.stringify(p1)}`);
       check(/Mobile app does not have it in its ticket list\. To run it there, search for its key in that list\./.test(p1.text), `what to do is not said: ${p1.text}`);
+      // its sub-task's evidence is on its page, named as such
+      await tab('evidence'); await until(`!!document.querySelector('#studio [data-ev]')`, 5000).catch(() => {}); const p2 = await page(); await shot('3-sub-task'); log('l3 evidence:', JSON.stringify(p2.files));
+      check(JSON.stringify(p2.files) === JSON.stringify([[null, 'first.png'], ['OPS-9', 'retest-proof.png']]), `the evidence of the ticket and of its sub-task: ${JSON.stringify(p2.files)} ${p2.text}`);
       // a key that is in a list opens there, also when that is another project's
       await loop(); await key('SHOP-101'); await until(`studio.sel === 'SHOP-101' && !studio.foreign && !!document.querySelector('#studio .s-thead')`); const p6 = await page(); check(p6.pid === shop && /SHOP-101/.test(p6.head), p6);
+      await tab('evidence'); await until(`!!document.querySelector('#studio [data-sub-evidence]')`, 5000).catch(() => {}); const p7 = await page(); const n = await js(`document.querySelector('#studio [data-pane=evidence] .n')?.textContent ?? ''`); await shot('4-project-ticket'); log('l5 the project\'s own ticket:', JSON.stringify(p7.files), 'count', n); check(JSON.stringify(p7.files) === JSON.stringify([['SHOP-109', 'sub.png']]) && n === '1', `the evidence of a project ticket's sub-task: ${JSON.stringify(p7.files)}, count ${n}`);
+      check(!(await js(`!!document.querySelector('#studio [data-sub-evidence] [data-s=attach-file]')`)), "a sub-task's file can be attached to the ticket's post");
       await js(`(async () => { showProject(${JSON.stringify(ops)}); await loadStatus(); renderStudio(); })()`); await loop(); await key('SHOP-101'); await until(`studio.pid === ${JSON.stringify(shop)} && studio.sel === 'SHOP-101'`); log('l6 a ticket of the other project opens in it'); await wait(200); check(/SHOP-101/.test((await page()).head), 'its page is not shown');
       log('loop-page ok');
     } catch (err) { log('FAILED', err.message); await shot('failed').catch(() => {}); }

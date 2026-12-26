@@ -173,7 +173,22 @@ async function fetchDet(key, force = false) {
 const DET_TABS = ['scenarios', 'evidence', 'bugs', 'docs'];
 // evidence a draft can carry: screenshots and videos first, then logs and documents; never run scratch files
 const evidenceOf = (d) => (d?.files ?? []).filter((f) => !f.foreign && !f.working && !f.runNote && f.owner === d.key);
-const mediaOf = (d) => evidenceOf(d).filter((f) => f.kind === 'image' || f.kind === 'video');
+const isMedia = (f) => f.kind === 'image' || f.kind === 'video';
+const mediaOf = (d) => evidenceOf(d).filter(isMedia);
+// What the runs left for its sub-tasks: [key, files] each. Shown on the ticket's page, for they have no page of their own;
+// what a draft can carry stays the ticket's own files.
+function subEvidence(d) {
+  const by = new Map(); for (const f of d?.files ?? []) if (!f.foreign && !f.working && !f.runNote && f.owner !== d.key) (by.get(f.owner) ?? by.set(f.owner, []).get(f.owner)).push(f);
+  return [...by].sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
+}
+const subMedia = (d) => subEvidence(d).reduce((n, [, fs]) => n + fs.filter(isMedia).length, 0);
+function subEvidenceHtml(d) {
+  return subEvidence(d).map(([key, fs]) => {
+    const media = fs.filter(isMedia); const rest = fs.filter((f) => !isMedia(f)); mediaList(`s-ev:${key}`, media); mediaList(`s-ev:${key}-rest`, rest); const title = d.ticket?.subtaskTitles?.[key];
+    return `<section data-sub-evidence="${esc(key)}"><div class="sec">OF ${esc(key)} · ${fs.length}</div><div class="dim">Sub-task of ${esc(d.key)}${title ? `: ${esc(title)}` : ''}</div>
+      ${media.length ? `<div class="egrid">${media.map((f, i) => `<div class="etile" data-ev>${tile(`s-ev:${key}`, i, f)}</div>`).join('')}</div>` : ''}${rest.length ? `<div class="flist">${rest.map((f, i) => `<div class="erow" data-ev>${fileRow(`s-ev:${key}-rest`, i, f)}</div>`).join('')}</div>` : ''}</section>`;
+  }).join('');
+}
 // what opens in the viewer for a file name: pictures, videos, documents and plain text
 const viewKind = (n) => { const k = attKind(n); return k !== 'file' ? k : /\.md$/i.test(n) ? 'doc' : /\.(txt|log|json|ya?ml|csv|xml|html?)$/i.test(n) ? 'text' : 'file'; };
 // The files that went out with the post (or go with it, on a draft), from the pipeline's record (t.out): each with the
@@ -189,7 +204,7 @@ function sentFiles(t, dd = ddOf(t)) {
 }
 const ddOf = (t) => (studio.det?.key === t?.key ? studio.det.d : null);
 function evidencePanel(t, d) {
-  const sent = sentFiles(t, d); const total = evidenceOf(d).length; const times = (sent ?? []).reduce((n, f) => n + (f.times ?? 1), 0);
+  const sent = sentFiles(t, d); const total = evidenceOf(d).length + subEvidence(d).reduce((n, [, fs]) => n + fs.length, 0); const times = (sent ?? []).reduce((n, f) => n + (f.times ?? 1), 0);
   const draft = t.state === 'awaiting-approval' ? t.draft : null;
   // what went out (or goes) is the evidence; every file the runs left is one click away (attach and don't attach live there on a draft)
   if (sent && !studio.allFiles) {
@@ -201,13 +216,14 @@ function evidencePanel(t, d) {
   }
   const media = mediaOf(d); const rest = evidenceOf(d).filter((f) => f.kind !== 'image' && f.kind !== 'video');
   const back = sent ? `<div class="ev-head"><span class="dim">Every file the runs of ${esc(t.key)} left · ${total}</span><span class="grow"></span><button type="button" class="link-btn" data-s="all-files" aria-pressed="true">only what was ${draft ? 'chosen' : 'attached'} (${sent.length})</button></div>` : '';
-  if (!media.length && !rest.length) return `${back}<div class="dim">No evidence was kept for ${esc(t.key)} yet.</div>`;
+  const subs = subEvidenceHtml(d);
+  if (!media.length && !rest.length) return `${back}<div class="dim">No evidence was kept for ${esc(t.key)} ${subs ? 'itself' : 'yet'}.</div>${subs}`;
   const on = (f) => (draft?.attachments ?? []).some((a) => a.path === f.path);
   const att = (f) => draft ? `<button class="btn${on(f) ? ' on' : ''}" data-s="attach-file" data-path="${esc(f.path)}" title="${on(f) ? 'Leave it off the post' : `Attach it to what is posted to ${esc(t.key)}`}">${on(f) ? "don't attach" : 'attach'}</button>` : '';
   mediaList('s-ev:media', media); mediaList('s-ev:rest', rest);
   return `${back}${draft ? `<div class="dim">Attach what the post to ${esc(t.key)} should carry; it is sent with the post, nothing before.</div>` : ''}
     ${media.length ? `<div class="sec">SCREENSHOTS AND VIDEOS · ${media.length}</div><div class="egrid">${media.map((f, i) => `<div class="etile${on(f) ? ' on' : ''}" data-ev>${tile('s-ev:media', i, { ...f, name: f.name })}${att(f)}</div>`).join('')}</div>` : ''}
-    ${rest.length ? `<div class="sec">LOGS, TRACES AND DOCUMENTS · ${rest.length}</div><div class="flist">${rest.map((f, i) => `<div class="erow" data-ev>${fileRow('s-ev:rest', i, f)}${att(f)}</div>`).join('')}</div>` : ''}`;
+    ${rest.length ? `<div class="sec">LOGS, TRACES AND DOCUMENTS · ${rest.length}</div><div class="flist">${rest.map((f, i) => `<div class="erow" data-ev>${fileRow('s-ev:rest', i, f)}${att(f)}</div>`).join('')}</div>` : ''}${subs}`;
 }
 function detPanel(tab, t) {
   const det = studio.det?.key === t.key ? studio.det : null;
@@ -1027,7 +1043,7 @@ function ticketPane() {
   { const now = `${t.key}:${t.state}:${t.runs?.at(-1)?.id ?? ''}:${t.runs?.at(-1)?.endedAt ?? ''}`; // read again when a run began or ended: the tabs' counts are of its files
     if (studio.detLoading !== t.key && (studio.det?.key !== t.key || studio.detOf !== now)) { studio.detOf = now; fetchDet(t.key, true); } }
   const dd = studio.det?.key === t.key ? studio.det.d : null; const bugs = bugsOf(t, dd);
-  const count = { bugs: bugs.length, scenarios: dd?.scenarios?.length ?? 0, evidence: sentFiles(t, dd)?.reduce((n, f) => n + f.times, 0) ?? mediaOf(dd).length };
+  const count = { bugs: bugs.length, scenarios: dd?.scenarios?.length ?? 0, evidence: sentFiles(t, dd)?.reduce((n, f) => n + f.times, 0) ?? mediaOf(dd).length + subMedia(dd) };
   const tabBtn = ([id, name]) => {
     const m = id === 'overview' ? mark : null; const n = count[id];
     const label = name + (n ? `, ${n}` : '') + (m ? `, ${m[2]}` : '');
