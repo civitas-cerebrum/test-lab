@@ -787,7 +787,7 @@ function earlierDraftHtml(t) {
   const list = t.earlier ?? []; if (!list.length) return '';
   const busy = ['running', 'needs-you', 'posting', 'queued'].includes(t.state);
   const line = (d, i) => `<div class="pe-row"><span class="grow">${i === 0 ? `<b>${esc(EARLIER_WHY[d.why] ?? 'The draft was set aside')}${d.setAsideAt ? `, ${esc(agoShort(d.setAsideAt))}` : ''}.</b> The draft before it is kept: ` : `<span class="faint">set aside ${esc(agoShort(d.setAsideAt))}:</span> `}${esc(d.verdict ?? 'no verdict')}${d.summary ? `, "${esc(d.summary)}"` : ''}${d.edited ? ' <span class="faint">(with your edits)</span>' : ''}</span>
-    <button class="btn" data-s="restore-draft" data-i="${i}" ${busy ? 'disabled title="Once this ticket\'s run has ended"' : 'title="Puts this draft back for your approval. The draft it replaces is kept here in its place. Nothing is posted."'}>Bring this draft back</button></div>`;
+    <button class="btn" data-s="restore-draft" data-i="${i}"${d.setAsideAt ? ` data-at="${esc(d.setAsideAt)}"` : ''} ${busy ? 'disabled title="Once this ticket\'s run has ended"' : 'title="Puts this draft back for your approval. The draft it replaces is kept here in its place. Nothing is posted."'}>Bring this draft back</button></div>`;
   return `<section class="pin-earlier" id="earlier-draft" aria-label="Earlier drafts">${list.slice(0, studio.earlierAll === t.key ? list.length : 1).map(line).join('')}${list.length > 1 && studio.earlierAll !== t.key ? `<a data-s="earlier-all" class="faint">${list.length - 1} older draft${list.length === 2 ? '' : 's'} kept ›</a>` : ''}</section>`;
 }
 // The one state card, by priority: the run's question, the draft, a pause, the posted record, a run that didn't finish.
@@ -992,21 +992,21 @@ function ticketPane() {
 // One defect to file: its summary and body are the owner's to edit before approving; one the coordinator
 // proposed says so, with the evidence that goes on it.
 function defectHtml(t, x, i) {
-  const e = studio.defectEdits[`${t.key}:${i}`];
+  const e = studio.defectEdits[x.uid];
   const where = `bug${x.parent ? ` under ${esc(x.parent)}` : x.link ? `, linked to ${esc(t.key)} (${esc(x.link)})` : ''}${x.labels?.length ? ` · ${esc(x.labels.join(', '))}` : ''}`;
   const origin = x.origin && x.origin !== 'unknown' ? ` · ${esc(x.origin)}` : '';
   const sev = x.severity ? `${sevChip(x.severity)} ` : '';
-  return `<div class="s-item s-defect" data-defect="${i}"><span class="grow">${x.by === 'assistant' ? '<span class="chip info" title="The coordinator proposed this bug; it waits for your approval">proposed by the coordinator</span> ' : ''}${sev}<input type="text" class="s-dsum" data-defect-summary="${i}" value="${esc(e?.summary ?? x.summary)}" spellcheck="true" aria-label="Summary of the bug">
+  return `<div class="s-item s-defect" data-defect="${i}" data-uid="${esc(x.uid)}"><span class="grow">${x.by === 'assistant' ? '<span class="chip info" title="The coordinator proposed this bug; it waits for your approval">proposed by the coordinator</span> ' : ''}${sev}<input type="text" class="s-dsum" data-defect-summary="${i}" value="${esc(e?.summary ?? x.summary)}" spellcheck="true" aria-label="Summary of the bug">
     <div class="faint">${where}${origin}${x.edited || e ? ' · edited' : ''}</div>
     ${x.hold ? `<div class="g warn" style="width:auto">${esc(x.hold)}</div>` : ''}
     ${x.attachments?.length ? `<div class="faint">evidence on the new issue:</div>${defectAttachments(x, i)}` : ''}
-    <details ${e ? 'open' : ''}><summary class="faint">body</summary><textarea data-defect-body="${i}" rows="10" spellcheck="true">${esc(e?.body ?? x.body)}</textarea><div class="faint">as Jira will show it:</div><div class="md s-preview" data-defect-preview="${i}">${jiraText(e?.body ?? x.body)}</div></details></span><span class="s-dacts"><span class="faint">filed with the post</span><button class="btn" data-s="drop-defect" data-i="${i}" title="Leave this bug out: it is not filed. It stays listed with restore until the draft is posted or closed.">don't file</button></span></div>`;
+    <details ${e ? 'open' : ''}><summary class="faint">body</summary><textarea data-defect-body="${i}" rows="10" spellcheck="true">${esc(e?.body ?? x.body)}</textarea><div class="faint">as Jira will show it:</div><div class="md s-preview" data-defect-preview="${i}">${jiraText(e?.body ?? x.body)}</div></details></span><span class="s-dacts"><span class="faint">filed with the post</span><button class="btn" data-s="drop-defect" data-i="${i}" data-uid="${esc(x.uid)}" title="Leave this bug out: it is not filed. It stays listed with restore until the draft is posted or closed.">don't file</button></span></div>`;
 }
 // one bug's evidence: pictures and videos as thumbnails, other files as rows
 function defectAttachments(x, i) {
   const all = x.attachments.map((a, j) => ({ ...a, j, kind: attKind(a.name) }));
   mediaList(`s-defect:${i}`, all.map((a) => ({ path: a.path, name: a.name, size: a.size, kind: a.kind })));
-  const drop = (a) => `<button class="btn" data-s="drop-defect-attachment" data-i="${i}" data-j="${a.j}" aria-label="Don't attach ${esc(a.name)}">don't attach</button>`;
+  const drop = (a) => `<button class="btn" data-s="drop-defect-attachment" data-i="${i}" data-j="${a.j}" data-uid="${esc(x.uid)}" data-path="${esc(a.path)}" aria-label="Don't attach ${esc(a.name)}">don't attach</button>`;
   const media = all.filter((a) => a.kind !== 'file'); const rest = all.filter((a) => a.kind === 'file');
   return `${media.length ? `<div class="egrid s-atts">${media.map((a) => `<div class="etile on">${tile(`s-defect:${i}`, a.j, a)}${drop(a)}</div>`).join('')}</div>` : ''}
     ${rest.map((a) => `<div class="s-item s-devi"><span><a data-s="view-defect-attachment" data-i="${i}" data-j="${a.j}" title="Open ${esc(a.name)}">${esc(a.name)}</a> <span class="faint">${Math.max(1, Math.round(a.size / 1024))} KB</span></span>${drop(a)}</div>`).join('')}`;
@@ -1017,7 +1017,7 @@ const attKind = (n) => { const ext = String(n).split('.').pop().toLowerCase(); r
 function draftAttachments(d) {
   const all = d.attachments.map((x, i) => ({ ...x, i, kind: attKind(x.name) }));
   mediaList('s-draft:att', all.map((x) => ({ path: x.path, name: x.name, size: x.size, kind: x.kind })));
-  const drop = (x) => `<button class="btn" data-s="drop-attachment" data-i="${x.i}" aria-label="Don't attach ${esc(x.name)}">don't attach</button>`;
+  const drop = (x) => `<button class="btn" data-s="drop-attachment" data-i="${x.i}" data-path="${esc(x.path)}" aria-label="Don't attach ${esc(x.name)}">don't attach</button>`;
   const media = all.filter((x) => x.kind !== 'file'); const rest = all.filter((x) => x.kind === 'file');
   return `${media.length ? `<div class="egrid s-atts">${media.map((x) => `<div class="etile on">${tile('s-draft:att', x.i, x)}${drop(x)}</div>`).join('')}</div>` : ''}
     ${rest.map((x) => `<div class="s-item"><span><a data-s="view-attachment" data-i="${x.i}" title="Open ${esc(x.name)}">${esc(x.name)}</a> <span class="faint">${Math.max(1, Math.round(x.size / 1024))} KB</span></span>${drop(x)}</div>`).join('')}`;
@@ -1086,7 +1086,7 @@ function draftHtml(t, d) {
     ${(t.hold ?? []).map((w) => `<div class="s-warn s-hold" data-hold>${esc(w)}</div>`).join('')}
     ${some && !nothing ? '<div class="s-part">Waits for you</div>' : ''}<div class="dim">${nothing ? (some ? 'Nothing else waits; the button only marks it done.' : 'This stage posts nothing; posting only marks it done.') : `Posting sends what is below to ${esc(t.key)}, exactly as shown.`}</div>
     ${d.text != null ? `<div class="s-part">Comment</div><div class="md s-preview" id="s-preview" aria-label="The comment as Jira will show it">${jiraText(studio.commentEdits?.[editKey(t)] ?? d.text)}</div><details class="s-edit" data-keep="edit:${esc(t.key)}"${studio.kept[`edit:${t.key}`] || emptied(t) ? ' open' : ''}><summary>Edit the comment</summary><textarea data-draft data-for="${esc(editKey(t))}" ${d.gate?.checking ? 'readonly' : ''} rows="9" spellcheck="true" aria-label="Comment">${esc(studio.commentEdits?.[editKey(t)] ?? d.text)}</textarea><div class="dim">**two stars** make bold, a line that starts with - is a bullet, # is a heading.</div></details>${d.defects?.length ? `<div class="faint">The keys of the new bugs are added at the end ("Bugs filed: …"), once Jira gives them.</div>` : ''}` : ''}
-    ${d.dropped?.length ? `<div class="s-part">Not filed · ${d.dropped.length}</div>${d.dropped.map((x, j) => `<div class="s-item s-dropped"><span class="grow faint">${esc(x.summary)}${x.unsure ? '<div class="g warn" style="width:auto">This bug may already be in Jira: no answer came when it was filed. Look there first; restore it only if it is missing.</div>' : ''}</span><span class="faint">${x.unsure ? 'Set aside' : 'Not filed'}</span><span class="faint" aria-hidden="true">·</span><button class="link-btn" data-s="restore-defect" data-j="${j}" title="Put it back with the bugs filed with the post">restore</button></div>`).join('')}` : ''}
+    ${d.dropped?.length ? `<div class="s-part">Not filed · ${d.dropped.length}</div>${d.dropped.map((x, j) => `<div class="s-item s-dropped"><span class="grow faint">${esc(x.summary)}${x.unsure ? '<div class="g warn" style="width:auto">This bug may already be in Jira: no answer came when it was filed. Look there first; restore it only if it is missing.</div>' : ''}</span><span class="faint">${x.unsure ? 'Set aside' : 'Not filed'}</span><span class="faint" aria-hidden="true">·</span><button class="link-btn" data-s="restore-defect" data-j="${j}" data-uid="${esc(x.uid)}" title="Put it back with the bugs filed with the post">restore</button></div>`).join('')}` : ''}
     ${d.defects?.length ? `<div class="s-part">Bugs · ${d.defects.length} filed with the post</div>${d.defects.map((x, i) => defectHtml(t, x, i)).join('')}`
       : d.bugs?.length && !d.filed?.length ? `<div class="dim">Bugs found: ${d.bugs.map((x) => `<b>${esc(x.title)}</b> ${sevChip(x.severity)}${x.build?.same === false ? ' <span class="chip warn" title="Confirmed on another build, not on the build under test">other build</span>' : ''}`).join(' · ')} <span class="faint">(reported in the comment)</span></div>` : ''}
     ${d.attachments?.length ? `<div class="s-part">Attachments · ${d.attachments.length}</div>${draftAttachments(d)}` : ''}
@@ -1226,20 +1226,21 @@ function typedSoon(pid, key) {
     const r = await S().draftEdit(pid, key, typed); if (r?.ok) await loadStatus(); // (no redraw: the person is typing)
   }, 700);
 }
-// before a click acts on anything: what was typed and not saved yet goes into its draft first
+// before a click acts on anything: what was typed and not saved yet goes into its draft first. Answers what was refused.
 async function flushTyped() {
-  const t = ticket(); if (!t?.draft || t.state !== 'awaiting-approval') return;
-  const pending = studio.typedTimers[t.key] || studio.commentEdits?.[editKey(t)] != null || Object.keys(studio.defectEdits).some((k) => k.startsWith(`${t.key}:`));
+  const t = ticket(); if (!t?.draft || t.state !== 'awaiting-approval') return null;
   clearTimeout(studio.typedTimers[t.key]); delete studio.typedTimers[t.key];
-  if (pending && !emptied(t)) { const r = await saveTyped(t); if (r.ok) await loadStatus(); }
+  if (studio.commentEdits?.[editKey(t)] == null && !(t.draft.defects ?? []).some((x) => studio.defectEdits[x.uid])) return null;
+  const r = await saveTyped(t); await loadStatus(); return r.ok ? null : r;
 }
+const SETS_ASIDE = ['again', 'run', 'restore-draft']; // the draft that waits gives way: not while something typed into it cannot be saved
 document.addEventListener('input', (e) => {
   // typing in the search filters your own tickets at once; Jira is asked only on Enter
   if (e.target?.id === 's-find' && e.target.closest('#studio')) { studio.q = e.target.value; studio.jira = null; const at = caretOf(e.target); renderStudio(); const n = $('#s-find'); if (n) { n.focus(); restoreCaret(n, at); } return; }
   // a defect being edited: kept until approval, so a redraw (a live run updates the view) does not lose it
-  const di = e.target?.dataset?.defectSummary ?? e.target?.dataset?.defectBody;
-  if (di != null && e.target.closest('#studio')) { const t = studio.status?.tickets.find((x) => x.key === studio.sel); const x = t?.draft?.defects?.[Number(di)]; if (x) { const k = `${t.key}:${di}`; const was = studio.defectEdits[k] ?? { summary: x.summary, body: x.body }; studio.defectEdits[k] = { ...was, [e.target.dataset.defectSummary != null ? 'summary' : 'body']: e.target.value }; const see = document.querySelector(`#studio [data-defect-preview="${di}"]`); if (see) see.innerHTML = jiraText(studio.defectEdits[k].body); } }
-  if (e.target?.dataset?.draft != null && e.target.closest('#studio')) { const t = ticket(); if (t?.draft) { (studio.commentEdits ??= {})[editKey(t)] = e.target.value; const see = $('#s-preview'); if (see) see.innerHTML = jiraText(e.target.value); typedSoon(studio.pid, t.key); const none = emptied(t); const b = $('#studio [data-s=approve]'); if (b && !studio.busy) { b.disabled = none; b.textContent = none ? 'Nothing to post yet' : postLabel(t.draft); } const say = $('#studio .s-cleared'); if (say) say.hidden = !none; } } // in place: no redraw while typing
+  const card = e.target?.dataset?.defectSummary != null || e.target?.dataset?.defectBody != null ? e.target.closest('#studio [data-uid]') : null;
+  if (card) { const part = e.target.dataset.defectSummary != null ? 'summary' : 'body'; (studio.defectEdits[card.dataset.uid] ??= {})[part] = e.target.value; const see = card.querySelector('[data-defect-preview]'); if (see && part === 'body') see.innerHTML = jiraText(e.target.value); }
+  if (e.target?.dataset?.draft != null && e.target.closest('#studio')) { const t = ticket(); (studio.commentEdits ??= {})[e.target.dataset.for] = e.target.value; /* (the box's own ticket: another one may be chosen and not drawn yet) */ if (t?.draft && editKey(t) === e.target.dataset.for) { const see = $('#s-preview'); if (see) see.innerHTML = jiraText(e.target.value); typedSoon(studio.pid, t.key); const none = emptied(t); const b = $('#studio [data-s=approve]'); if (b && !studio.busy) { b.disabled = none; b.textContent = none ? 'Nothing to post yet' : postLabel(t.draft); } const say = $('#studio .s-cleared'); if (say) say.hidden = !none; } } // in place: no redraw while typing
   const path = e.target.dataset?.b;
   if (path && studio.builder && quickSetup() && /^jira\./.test(path) && studio.builder.jira.error) { studio.builder.jira.error = null; $('#studio .s-jiraerr')?.remove(); }
   if (path && studio.builder) { if (studio.note) { studio.note = null; $('#studio .s-navnote')?.remove(); } setPath(studio.builder, path, e.target.value); if (path === 'repo') studio.builder.repoInfo = null; if (/^jira\.(site|email)$/.test(path)) { const j = studio.builder.jira; const had = j.me; j.me = null; studio.builder.disc = null; if (had && quickSetup()) renderStudio(); } } // another site or person: "Signed in as …" and "continue" go at once
@@ -1281,25 +1282,27 @@ document.addEventListener('click', (e) => {
   renderStudio(); $('#perm-perm-defects')?.focus({ preventScroll: true });
 });
 
-// the edits typed into a draft's defects stay with them when others leave the list: those after move up
-function shiftEdits(key, gone) {
-  const kept = {};
-  for (const [k, v] of Object.entries(studio.defectEdits)) { const [kk, i] = [k.slice(0, k.lastIndexOf(':')), Number(k.slice(k.lastIndexOf(':') + 1))]; if (kk !== key) kept[k] = v; else if (!gone.includes(i)) kept[`${kk}:${i - gone.filter((g) => g < i).length}`] = v; }
-  studio.defectEdits = kept;
-}
 // the owner's edits of a draft go into it (each re-fingerprints it) before anything is done with the draft: posting it,
-// setting it aside, switching its status move. Answers the fingerprint they lead to.
-async function saveTyped(t) {
-  const pid = studio.pid; const typed = $('#studio [data-draft]')?.value ?? studio.commentEdits?.[editKey(t)] ?? t.draft.text; let sha = t.draft.sha;
-  if (typed != null && t.draft.text != null && typed.trim() !== t.draft.text) { const r = await S().draftEdit(pid, t.key, typed); if (!r.ok) return r; sha = r.sha; }
-  for (const [i, x] of (t.draft.defects ?? []).entries()) {
-    const e = studio.defectEdits[`${t.key}:${i}`];
-    if (!e || (e.summary.trim() === x.summary && e.body.trim() === x.body)) continue;
-    const r = await S().editDefect(pid, t.key, i, e); if (!r.ok) return r; sha = r.sha;
+// setting it aside, switching its status move. Each part that Jira could take is saved, whatever another part lacks; what
+// is refused stays typed, in its own box. Answers the fingerprint they lead to, or the first refusal (lost: of a text, which
+// going on would drop; a box that was emptied loses nothing).
+// A bug's edits are kept under the bug's own id, never its place: "don't file", "restore" and a bug that was filed by
+// itself move the others, and a later draft of the ticket has other bugs.
+const asSaved = { comment: (v) => v.trim(), summary: (v) => v.trim().replace(/\s+/g, ' '), body: (v) => v.trim() };
+function typedParts(t, pid) {
+  const at = editKey(t); const box = $('#studio [data-draft]'); const text = (box?.dataset.for === at ? box.value : null) ?? studio.commentEdits?.[at]; const out = []; // (the box on screen may still be another ticket's)
+  if (text != null && t.draft.text != null) out.push({ part: 'comment', value: text, is: t.draft.text, send: () => S().draftEdit(pid, t.key, text), from: () => studio.commentEdits, at });
+  for (const x of t.draft.defects ?? []) for (const [part, value] of Object.entries(studio.defectEdits[x.uid] ?? {})) out.push({ part, value, is: x[part], send: () => S().editDefect(pid, t.key, x.uid, { [part]: value }), from: () => studio.defectEdits[x.uid], at: part });
+  return out;
+}
+async function saveTyped(t, pid = studio.pid) {
+  let sha = t.draft.sha; let bad = null; let lost = null;
+  for (const x of typedParts(t, pid)) {
+    if (asSaved[x.part](x.value) !== x.is) { const r = await x.send(); if (!r.ok) { bad ??= r; if (x.value.trim()) lost ??= r; continue; } sha = r.sha; }
+    const kept = x.from(); if (kept?.[x.at] === x.value) delete kept[x.at]; // (more may have been typed meanwhile)
   }
-  if (studio.commentEdits) delete studio.commentEdits[editKey(t)];
-  for (const k of Object.keys(studio.defectEdits)) if (k.startsWith(`${t.key}:`)) delete studio.defectEdits[k];
-  return { ok: true, sha };
+  for (const [uid, e] of Object.entries(studio.defectEdits)) if (!Object.keys(e).length) delete studio.defectEdits[uid];
+  return bad ? { ok: false, error: bad.error, lost } : { ok: true, sha };
 }
 // after Test this, Add to queue or Remove from queue, Jira's results learn whether the project has the ticket now
 async function refreshFound() {
@@ -1321,7 +1324,8 @@ document.addEventListener('click', async (e) => {
   if (link) { e.preventDefault(); window.lab.openExternal(link.dataset.href); return; }
   const btn = e.target.closest('[data-s]');
   if (!btn || !btn.closest('#studio, #top')) return;
-  if (!['approve', 'reject', 'text-back'].includes(btn.dataset.s)) await flushTyped(); // (those save, or undo, what was typed themselves)
+  const kept = ['approve', 'reject', 'text-back'].includes(btn.dataset.s) ? null : await flushTyped(); // (those save, or undo, what was typed themselves)
+  if (kept?.lost && SETS_ASIDE.includes(btn.dataset.s)) { say(`What you typed could not be saved, so nothing was done. ${kept.lost.error}`, studio.sel); return renderStudio(); }
   const a = btn.dataset.s; const b = studio.builder;
   if (a.startsWith('session') && await sessionsClick(btn)) return;
   if (await attentionClick(a)) return;
@@ -1462,7 +1466,7 @@ document.addEventListener('click', async (e) => {
     const kind = (n) => { const ext = String(n).split('.').pop().toLowerCase(); return ['mp4', 'webm', 'mov'].includes(ext) ? 'video' : ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) ? 'image' : ext === 'md' ? 'doc' : 'text'; };
     return openViewer((t.draft?.defects?.[Number(btn.dataset.i)]?.attachments ?? []).map((x) => ({ path: x.path, name: x.name, size: x.size, kind: kind(x.name) })), Number(btn.dataset.j));
   }
-  if (a === 'drop-defect-attachment') return act('drop', () => S().dropDefectAttachment(pid, t.key, Number(btn.dataset.i), Number(btn.dataset.j)), t.key);
+  if (a === 'drop-defect-attachment') return act('drop', () => S().dropDefectAttachment(pid, t.key, btn.dataset.uid, btn.dataset.path), t.key);
   // the one post: the owner's edits go in first (each re-fingerprints the draft), then a confirm lists every write
   // of exactly that draft; only "post" there sends it
   if (a === 'approve') {
@@ -1484,18 +1488,19 @@ document.addEventListener('click', async (e) => {
   }
   if (a === 'recheck') return act('recheck', async () => { const kept = await saveTyped(t); return kept.ok ? S().recheck(pid, t.key) : kept; }, t.key);
   if (a === 'earlier-all') { studio.earlierAll = t.key; return renderStudio(); }
-  if (a === 'restore-draft') return act('restore-draft', () => S().restoreDraft(pid, t.key, Number(btn.dataset.i) || 0), t.key);
+  if (a === 'restore-draft') return act('restore-draft', () => S().restoreDraft(pid, t.key, btn.dataset.at ?? 0), t.key);
   // "don't post" keeps the draft, with what was typed into it (an edit that cannot be saved, such as an emptied comment, stops here)
   if (a === 'reject') return act('reject', async () => { const kept = await saveTyped(t); return kept.ok ? S().reject(pid, t.key) : kept; }, t.key);
   if (a === 'text-back') { if (studio.commentEdits) delete studio.commentEdits[editKey(t)]; const box = $('#studio [data-draft]'); if (box) box.value = t.draft.text; studio.kept[`edit:${t.key}`] = true; renderStudio(); return $('#studio [data-draft]')?.focus(); }
   if (a === 'reopen') return act('reopen', () => S().reopen(pid, t.key, btn.dataset.what), t.key);
-  if (a === 'drop-defect') { const gone = Number(btn.dataset.i); shiftEdits(t.key, [gone]); return act('drop', () => S().dropDefect(pid, t.key, gone), t.key); }
-  if (a === 'restore-defect') return act('drop', () => S().restoreDefect(pid, t.key, Number(btn.dataset.j)), t.key);
+  // (by the bug's id or the file's path: the list may have changed since the button was drawn)
+  if (a === 'drop-defect') return act('drop', () => S().dropDefect(pid, t.key, btn.dataset.uid), t.key);
+  if (a === 'restore-defect') return act('drop', () => S().restoreDefect(pid, t.key, btn.dataset.uid), t.key);
   if (a === 'all-files') { studio.allFiles = !studio.allFiles; return renderStudio(); }
-  if (a === 'drop-attachment') return act('drop', () => S().dropAttachment(pid, t.key, Number(btn.dataset.i)), t.key);
+  if (a === 'drop-attachment') return act('drop', () => S().dropAttachment(pid, t.key, btn.dataset.path), t.key);
   if (a === 'attach-file') {
     const i = (t.draft?.attachments ?? []).findIndex((x) => x.path === btn.dataset.path);
-    return act('drop', () => (i >= 0 ? S().dropAttachment(pid, t.key, i) : S().attachFile(pid, t.key, btn.dataset.path)), t.key);
+    return act('drop', () => (i >= 0 ? S().dropAttachment(pid, t.key, btn.dataset.path) : S().attachFile(pid, t.key, btn.dataset.path)), t.key);
   }
 });
 

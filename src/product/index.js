@@ -320,17 +320,19 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     if (on && !canRun()) return { ok: false, error: whyNot() };
     return pipeline.setOn(pid, !!on); }));
   ipcMain.handle('studio-run', P((pid, key, opts) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.run(pid, String(key), { again: opts?.again === true, withoutUntrusted: opts?.withoutUntrusted === true }); }));
-  ipcMain.handle('studio-restore-draft', P((pid, key, i) => pipeline.restoreDraft(pid, String(key), Number(i) || 0)));
+  ipcMain.handle('studio-restore-draft', P((pid, key, i) => pipeline.restoreDraft(pid, String(key), refOf(i ?? 0))));
   ipcMain.handle('studio-stop', P((pid, key) => pipeline.stop(pid, key == null ? null : String(key))));
   ipcMain.handle('studio-pause', P((pid) => pipeline.pause(pid)));
   ipcMain.handle('studio-events', P((pid, runId) => ({ ok: true, events: pipeline.events(pid, runId) })));
+  // what names a bug, a file or an earlier draft (its uid, its path, when it was set aside); a number is its place
+  const refOf = (v) => (typeof v === 'string' ? v : Number(v));
   ipcMain.handle('studio-draft-edit', P((pid, key, text) => pipeline.editDraft(pid, String(key), text)));
-  ipcMain.handle('studio-draft-drop-defect', P((pid, key, i) => pipeline.dropDefect(pid, String(key), Number(i))));
-  ipcMain.handle('studio-draft-restore-defect', P((pid, key, j) => pipeline.restoreDefect(pid, String(key), Number(j))));
-  ipcMain.handle('studio-draft-drop-defect-attachment', P((pid, key, i, j) => pipeline.dropDefectAttachment(pid, String(key), Number(i), Number(j))));
-  ipcMain.handle('studio-draft-edit-defect', P((pid, key, i, change) => pipeline.editDefect(pid, String(key), Number(i), { summary: String(change?.summary ?? ''), body: String(change?.body ?? '') })));
+  ipcMain.handle('studio-draft-drop-defect', P((pid, key, i) => pipeline.dropDefect(pid, String(key), refOf(i))));
+  ipcMain.handle('studio-draft-restore-defect', P((pid, key, j) => pipeline.restoreDefect(pid, String(key), refOf(j))));
+  ipcMain.handle('studio-draft-drop-defect-attachment', P((pid, key, i, j) => pipeline.dropDefectAttachment(pid, String(key), refOf(i), refOf(j))));
+  ipcMain.handle('studio-draft-edit-defect', P((pid, key, i, change) => pipeline.editDefect(pid, String(key), refOf(i), { summary: change?.summary, body: change?.body })));
   ipcMain.handle('studio-draft-attach-file', P((pid, key, file) => pipeline.attachFile(pid, String(key), String(file ?? ''))));
-  ipcMain.handle('studio-draft-drop-attachment', P((pid, key, i) => pipeline.dropAttachment(pid, String(key), Number(i))));
+  ipcMain.handle('studio-draft-drop-attachment', P((pid, key, i) => pipeline.dropAttachment(pid, String(key), refOf(i))));
   ipcMain.handle('studio-approve', P((pid, key, fingerprint, again) => pipeline.post(pid, String(key), String(fingerprint), { again: Array.isArray(again) ? again.map(String) : [] })));
   ipcMain.handle('studio-retry-post', P((pid, key) => pipeline.retryPost(pid, String(key))));
   ipcMain.handle('studio-recheck', P((pid, key) => pipeline.recheck(pid, String(key))));

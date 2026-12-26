@@ -410,7 +410,13 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const shaped = (pid, from) => { let j = null; try { j = from(stateFile(pid)); } catch { j = null; } j ??= {}; return { on: !!j.on, lastPoll: j.lastPoll ?? null, lastError: j.lastError ?? null, lastErrorKind: j.lastErrorKind ?? null, ...(j.more ? { more: true } : {}), ...(j.doubtful ? { doubtful: j.doubtful } : {}), ...(j.askedIds ? { askedIds: j.askedIds } : {}), tickets: j.tickets ?? {} }; };
   const removed = new Set(); // projects taken out of Test Lab: what was still on its way for one is not written any more
   const save = (pid, st) => { if (removed.has(pid)) return; if (doubtful.has(pid)) st.doubtful = doubtful.get(pid); stateFile(pid).write(st); onChange(pid); };
-  const update = (pid, fn) => { const st = load(pid); fn(st); save(pid, st); return st; };
+  // Every bug of a draft has an id of its own (uid), which it keeps when it is set aside, put back or edited: its place in
+  // the list changes under whoever works on it, the id does not. (Outside the fingerprint: it is not sent.)
+  const bugsIn = (t) => [...(t.draft?.defects ?? []), ...(t.draft?.dropped ?? [])];
+  const nameBugs = (st) => { for (const t of Object.values(st.tickets)) for (const x of bugsIn(t)) x.uid ??= `b${crypto.randomBytes(6).toString('hex')}`; };
+  // where something of a draft is in its list: by what names it (a bug's uid, a file's path), or by its place
+  const placeOf = (list, ref, name) => (typeof ref === 'string' ? (list ?? []).findIndex((x) => x[name] === ref) : ref);
+  const update = (pid, fn) => { const st = load(pid); fn(st); nameBugs(st); save(pid, st); return st; };
   // what is put right for each project when Test Lab starts: one whose file cannot be written does not stop the others, or the window
   const eachProject = (fn) => { for (const p of projects.all().projects) try { fn(p); } catch (err) { console.error('project', p.id, err.message); } };
   const eventsFile = (pid, runId) => path.join(dir, pid, 'runs', `${runId}.jsonl`);
@@ -2153,6 +2159,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (on) return ahead ? `it starts ${after} and ${others}: with auto pick-up on, the ticket queued longest goes first` : `it starts ${alone}`;
     return `it starts ${ahead ? `${after} and ${others} that ${ahead === 1 ? 'was' : 'were'} asked for before it` : alone}, also with auto pick-up off`;
   }
+  // (a draft that an earlier Test Lab wrote: its bugs get their ids)
+  eachProject((p) => { if (Object.values(peek(p.id).tickets).some((t) => bugsIn(t).some((x) => !x.uid))) update(p.id, () => {}); });
   // Posting that was cut off: what had gone out is recorded as sent, the write under way may have arrived, and all the
   // rest waits for the person. Nothing is sent from here, whatever the permissions say.
   eachProject((p) => {
@@ -2179,19 +2187,20 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const timer = setInterval(() => { lookOnline().catch(() => {}); try { tick(); } catch (err) { console.error('tick', err.message); } }, 30_000);
 
   // A change to a waiting draft: the warnings and the fingerprint follow it, so an earlier approval no longer fits.
+  const NO_BUG = 'That bug is no longer in this draft. Nothing was changed.';
   function changeDraft(pid, key, fn) {
-    let out = null; const project = projects.get(pid);
+    let out = null; let why = null; const project = projects.get(pid);
     if (gating.has(`${pid}:${key}`)) return { ok: false, error: "The team's check is reading this draft. Try again in a moment." };
     update(pid, (st) => {
       const t = st.tickets[key];
       if (!t?.draft || t.state !== 'awaiting-approval' || !project) return;
-      if (fn(t.draft) === false) return;
+      const did = fn(t.draft); if (did !== true) { why = did || null; return; }
       delete t.draft.due; // the person has it in hand: it goes when they post it
       t.draft.warnings = t.draft.text ? commentWarnings(t.draft.text, project.practices, t.draft.verdict) : [];
       if (t.draft.doubts?.verdict) t.draft.doubts.verdict = against(t.draft, knownIn(project)); // the line quotes the text as it is now
       markSecrets(project, t.draft); t.draft.sha = draftSha(t.draft); out = t.draft.sha; if (t.draft.gate) t.draft.gate.stale = true;
     });
-    return out ? { ok: true, sha: out } : { ok: false, error: 'This draft is not waiting for approval' };
+    return out ? { ok: true, sha: out } : { ok: false, error: why ?? 'This draft is not waiting for approval' };
   }
 
   // A bug the coordinator proposes, one at a time per ticket. It joins the ticket's approval
@@ -2413,16 +2422,17 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     editDraft(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The comment is empty' }; if (body.length > BODY_MAX) return { ok: false, error: `The comment has ${body.length} characters; Jira takes ${BODY_MAX}. Nothing was changed.` }; return changeDraft(pid, key, (d) => { if (d.text == null) return false; d.text = body; d.edited = true; return true; }); },
     // "don't file" sets a bug aside: it is not sent, and restore puts it back until the draft is sent or closed
     // "don't file" sets a bug aside; "restore" puts it back where it was in the list
-    dropDefect(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.defects?.[i]) return false; (d.dropped ??= []).push({ ...d.defects.splice(i, 1)[0], was: i }); return true; }); },
-    restoreDefect(pid, key, j) { return changeDraft(pid, key, (d) => { if (!d.dropped?.[j]) return false; const { was, ...x } = d.dropped.splice(j, 1)[0]; (d.defects ??= []).splice(Math.min(Number.isInteger(was) ? was : Infinity, d.defects.length), 0, x); return true; }); },
-    dropDefectAttachment(pid, key, i, j) { return changeDraft(pid, key, (d) => { const x = d.defects?.[i]; if (!x?.attachments?.[j]) return false; x.attachments.splice(j, 1); return true; }); },
-    // the owner's own words for a defect before it is filed: its one-line summary and its body
-    editDefect(pid, key, i, { summary, body } = {}) {
-      const sm = String(summary ?? '').trim().replace(/\s+/g, ' '); const bd = String(body ?? '').trim();
-      if (!sm || !bd) return { ok: false, error: 'A bug needs a summary and a body' };
-      if (sm.length > LIMITS.summary) return { ok: false, error: `The summary has ${sm.length} characters; Jira takes ${LIMITS.summary}.` };
-      if (bd.length > BODY_MAX) return { ok: false, error: `The body has ${bd.length} characters; Jira takes ${BODY_MAX}.` };
-      return changeDraft(pid, key, (d) => { const x = d.defects?.[i]; if (!x) return false; x.summary = sm; x.body = bd; x.edited = true; return true; });
+    // (i, j: the bug's uid, as the window sends it, or its place)
+    dropDefect(pid, key, ref) { return changeDraft(pid, key, (d) => { const i = placeOf(d.defects, ref, 'uid'); if (!d.defects?.[i]) return NO_BUG; (d.dropped ??= []).push({ ...d.defects.splice(i, 1)[0], was: i }); return true; }); },
+    restoreDefect(pid, key, ref) { return changeDraft(pid, key, (d) => { const j = placeOf(d.dropped, ref, 'uid'); if (!d.dropped?.[j]) return NO_BUG; const { was, ...x } = d.dropped.splice(j, 1)[0]; (d.defects ??= []).splice(Math.min(Number.isInteger(was) ? was : Infinity, d.defects.length), 0, x); return true; }); },
+    dropDefectAttachment(pid, key, ref, file) { return changeDraft(pid, key, (d) => { const x = d.defects?.[placeOf(d.defects, ref, 'uid')]; const j = placeOf(x?.attachments, file, 'path'); if (!x?.attachments?.[j]) return false; x.attachments.splice(j, 1); return true; }); },
+    // the owner's own words for a defect before it is filed: its one-line summary and its body, or one of them
+    editDefect(pid, key, ref, { summary, body } = {}) {
+      const sm = summary == null ? null : String(summary).trim().replace(/\s+/g, ' '); const bd = body == null ? null : String(body).trim();
+      if (sm === '' || bd === '' || (sm ?? bd) == null) return { ok: false, error: 'A bug needs a summary and a body' };
+      if (sm?.length > LIMITS.summary) return { ok: false, error: `The summary has ${sm.length} characters; Jira takes ${LIMITS.summary}.` };
+      if (bd?.length > BODY_MAX) return { ok: false, error: `The body has ${bd.length} characters; Jira takes ${BODY_MAX}.` };
+      return changeDraft(pid, key, (d) => { const x = d.defects?.[placeOf(d.defects, ref, 'uid')]; if (!x) return NO_BUG; x.summary = sm ?? x.summary; x.body = bd ?? x.body; x.edited = true; return true; });
     },
     // a file the owner adds from the Evidence tab: the same rules as a run's evidence (inside the project or the
     // run's folders, an evidence type, a sane size); it changes the fingerprint like any edit
@@ -2446,7 +2456,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     },
     setMoveNow(pid, key, on) {
       return changeDraft(pid, key, (d) => { const to = d.move ?? d.moveOffered ?? null; if (!to) return false; d.moveOffered = to; d.move = on ? to : null; if (on) delete d.moveBarred; return true; }); },
-    dropAttachment(pid, key, i) { return changeDraft(pid, key, (d) => { if (!d.attachments?.[i]) return false; d.attachments.splice(i, 1); placeFiles(d, key); return true; }); },
+    dropAttachment(pid, key, file) { return changeDraft(pid, key, (d) => { const i = placeOf(d.attachments, file, 'path'); if (!d.attachments?.[i]) return false; d.attachments.splice(i, 1); placeFiles(d, key); return true; }); },
     // "don't post": a draft of the assistant's own bugs puts the ticket back where it was, with its run's draft
     // "don't post": nothing more is sent; bugs already filed from the draft one at a time stay in the ticket's record
     reject(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state !== 'awaiting-approval') return; ok = true;
@@ -2544,7 +2554,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     restoreDraft(pid, key, i = 0) {
       let ok = false;
       update(pid, (st) => {
-        const t = st.tickets[key]; const list = t ? earlierOf(t) : []; const pick = list[Number(i) || 0];
+        const t = st.tickets[key]; const list = t ? earlierOf(t) : []; const pick = list[placeOf(list, i, 'setAsideAt')]; // (i: when it was set aside, or its place)
         if (!pick || beingSent(pid, key) || ['running', 'needs-you', 'posting', 'queued'].includes(t.state)) return;
         const cur = t.draft; const { setAsideAt, why, replacedAt, replacedBy, ...old } = pick;
         t.earlier = list.filter((x) => x !== pick); delete t.draftBefore;
