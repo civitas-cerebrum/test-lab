@@ -335,5 +335,22 @@ function standIn(dir) {
     { const w = await open('s11f', '[fake:slow]'); await wait(300); const f = await file(w); fs.writeFileSync(path.join(w.kit.home, 'fail-list'), ''); fs.rmSync(f); const { job } = w.ticket(K).runs.at(-1); await until(() => w.kit.state(job).state === 'stopped').catch(() => { throw new Error('with no list of sessions nobody looks at the cost'); }); fs.rmSync(path.join(w.kit.home, 'fail-list')); await until(() => w.ticket(K).state === 'paused'); await w.close(); }
     delete process.env.CLAUDE_CONFIG_DIR; jira.close?.(); console.log('s11 with CLAUDE_CONFIG_DIR set a run is followed and stopped at its limit, and the coordinator is found; a run with a limit whose cost cannot be read is stopped, whatever the reason; without a limit it says so');
   }
+  // s12 a file with a byte order mark, or in UTF-16 as Windows PowerShell writes it, is the same file: a verdict, a defect's
+  // record, a request to publish, and what the coordinator asks for; what is kept of it is masked
+  {
+    const mark = '\uFEFF'; const be = (t) => Buffer.from(mark + t, 'utf16le').swap16(); const FORMS = { plain: (t) => Buffer.from(t), 'UTF-8 with a mark': (t) => Buffer.from(mark + t), 'UTF-16': (t) => Buffer.from(mark + t, 'utf16le'), 'UTF-16, the other way round': be };
+    const jira = await require('./jira-stub.js')(); const { world, until } = require('./world.js')(T, () => jira); const K = 'SHOP-101'; const coord = require('../src/coordinator.js'); const { recordOf } = require('../src/product/doubts.js'); const { readRequest } = require('../src/product/publish.js'); let n = 0;
+    for (const [name, as] of Object.entries(FORMS)) {
+      const w = world(`s12${n += 1}`, { notes: '[fake:hand]' }, { jira }); jira.issues[K].fields.status.name = 'Ready for QA'; await w.pipe.poll(w.pid); assert((await w.run(K)).ok); const r = w.ticket(K).runs.at(-1); await until(() => w.kit.state(r.job).tester.step === 'hand');
+      fs.writeFileSync(path.join(w.repo, '.testlab', 'runs', r.id, 'verdict.json'), as(JSON.stringify({ verdict: 'pass', summary: 'Works: 5 €.', comment: 'Works as described: 5 €.', bugs: [], attachments: [], notTested: [] }))); fs.writeFileSync(path.join(w.kit.conf, 'jobs', r.job, 'cue.json'), JSON.stringify([{ end: 'VERDICT: pass', fine: true }]));
+      await until(() => w.ticket(K).state === 'awaiting-approval').catch(() => { throw new Error(`${name}: the verdict is not read (${w.ticket(K).state})`); }); assert.match(w.ticket(K).draft.text, /Works as described: 5 €\./); await w.close();
+      const at = path.join(w.repo, '.achilles', 'defect-confirmations', K); fs.mkdirSync(at, { recursive: true }); fs.writeFileSync(path.join(at, `${K}-D1.json`), as(JSON.stringify({ ticket: K, 'defect-id': `${K}-D1`, verdict: 'bug', actual: 'Total wrong', evidence: [], recordedAt: new Date().toISOString() }))); assert(recordOf({ repo: w.repo, key: K }, 'D1'), `${name}: the defect's record is not read`);
+      const dir = path.join(w.kit.data, 'asked'); fs.mkdirSync(dir); const put = (o) => fs.writeFileSync(path.join(dir, `${K}-1.json`), as(JSON.stringify(o))); const mask = (x) => String(x).split('hunter2-value').join('••••••'); let got = null;
+      put({ ticket: K, action: 'run', note: 'hunter2-value' }); await coord.takeRunRequests(dir, async (k) => { got = k; return { ok: true }; }, 20, mask); assert.equal(got, K, `${name}: a request for a run`); const kept = fs.readFileSync(path.join(dir, 'done', `${K}-1.json`), 'utf8'); assert(/SHOP-101/.test(kept) && !/hunter2/.test(kept.replace(/\0/g, '')), `${name}: kept as ${JSON.stringify(kept)}`);
+      got = null; put({ ticket: K, summary: 'Total wrong' }); await coord.takeProposals(dir, async (k) => { got = k; return { ok: true }; }, 20, mask); assert.equal(got, K, `${name}: a proposed bug`); got = null; put({ ticket: K, action: 'comment', text: 'x' }); await coord.takeJiraRequests(dir, async (k) => { got = k; return { ok: true }; }, { settleMs: 0, calledMs: 0, mask }); assert.equal(got, K, `${name}: a request for Jira`);
+      const f = path.join(dir, 'p.json'); fs.writeFileSync(f, as(JSON.stringify({ kind: 'nonsense' }))); fs.utimesSync(f, 1, 1); assert.match(readRequest(f).reason, /"kind" must be/, `${name}: a request to publish`);
+    }
+    jira.close?.(); console.log(`s12 ${Object.keys(FORMS).join(', ')}: a verdict, a defect's record, a request to publish and the coordinator's requests are read alike`);
+  }
   console.log('all session checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

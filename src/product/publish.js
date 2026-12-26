@@ -25,7 +25,7 @@ function pending(folder, known = []) {
 function readRequest(file, now = Date.now()) {
   let st; try { st = fs.lstatSync(file); } catch { return { wait: true }; }
   if (!st.isFile()) return no('the request is not a plain file'); if (st.size > MAX_SIZE) return no('the request is larger than 16 kB');
-  let r; try { r = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return now - st.mtimeMs < HALF_WRITTEN_MS ? { wait: true } : no('the request is not JSON'); }
+  let r; try { r = require('../text-file').readJsonFile(file); } catch { return now - st.mtimeMs < HALF_WRITTEN_MS ? { wait: true } : no('the request is not JSON'); }
   const fields = r && typeof r === 'object' && !Array.isArray(r) ? Object.hasOwn(FIELDS, r.kind) && FIELDS[r.kind] : null; if (!fields) return no('"kind" must be "push" or "pr"');
   const extra = Object.keys(r).filter((k) => !fields.includes(k)); if (extra.length) return no(`"${extra[0].slice(0, 40)}" is not a field of a ${r.kind} request (they are ${fields.join(', ')}); there is no force, tag or delete`);
   const missing = fields.find((k) => typeof r[k] !== 'string' || !r[k].trim()); if (missing) return no(`"${missing}" is missing`);

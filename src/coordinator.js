@@ -8,7 +8,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path'); const os = require('node:os');
 const { rules: phoneRules } = require('./coordination-files');
-const { claudeDir, jobDir } = require('./claude-home'); const { called } = require('./loop'); const { patient } = require('./product/safe-file');
+const { claudeDir, jobDir } = require('./claude-home'); const { textOf, readTextFile, readJsonFile } = require('./text-file'); const { called } = require('./loop'); const { patient } = require('./product/safe-file');
 
 const READY = 'ready';
 const WATCHING = 'watching';
@@ -260,13 +260,13 @@ function claim(dir, n, { mask, handled = null, refused = () => {} }) {
   const keep = () => { handledHere.add(`${dir}|${id}`); try { handled?.add(id); } catch { /* it is remembered here until the close */ } };
   try {
     const answer = path.join(dir, n.replace(/\.json$/, '.result.json')); if (fs.existsSync(answer) && !fs.statSync(answer).isFile()) throw new Error(`there is a folder where its answer goes (${path.basename(answer)})`);
-    const text = st.isFile() && st.size <= 64_000 ? fs.readFileSync(file, 'utf8') : null; const cut = text ?? (st.isFile() ? readStart(file) : null);
+    const text = st.isFile() && st.size <= 64_000 ? readTextFile(file) : null; const cut = text ?? (st.isFile() ? readStart(file) : null);
     const to = path.join(dir, 'done', String(mask(n))); fs.mkdirSync(path.join(dir, 'done'), { recursive: true }); fs.renameSync(file, to); keep();
     if (cut !== null) try { fs.writeFileSync(to, String(mask(cut))); } catch { fs.rmSync(to, { force: true }); } // written anew with the secrets masked, or not kept
     return { st, text };
   } catch (err) { keep(); const why = `The request ${n} could not be put away (${err.code ?? err.message}), so it was not carried out.`; try { fs.writeFileSync(path.join(dir, n.replace(/\.json$/, '.result.json')), String(mask(JSON.stringify({ at: new Date().toISOString(), ok: false, error: why, message: `Not started: ${why}` }, null, 2)))); } catch { /* the person is told */ } refused(n, why); return null; }
 }
-function readStart(file) { const fd = fs.openSync(file, 'r'); try { const b = Buffer.alloc(64_000); return b.toString('utf8', 0, fs.readSync(fd, b, 0, b.length, 0)); } finally { fs.closeSync(fd); } }
+function readStart(file) { const fd = fs.openSync(file, 'r'); try { const b = Buffer.alloc(64_000); return textOf(b.subarray(0, fs.readSync(fd, b, 0, b.length, 0))); } finally { fs.closeSync(fd); } }
 function answerTo(dir, n, body, mask, refused = () => {}) { try { fs.writeFileSync(path.join(dir, n.replace(/\.json$/, '.result.json')), String(mask(JSON.stringify({ at: new Date().toISOString(), ...body }, null, 2)))); } catch (err) { refused(n, `The request ${n} was handled, but its answer could not be written (${err.code ?? err.message}): ${body.message ?? body.error ?? ''}`); } }
 const taking = new Set(); // files being taken now: filing can outlast a check, and the next check leaves them alone
 async function takeProposals(dir, propose, max = 20, mask = (x) => x, more = {}) {
@@ -301,7 +301,7 @@ async function takeJiraRequests(dir, ask, { settleMs = 5000, calledMs = 10_000, 
   let names = []; try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json') && !taking.has(path.join(dir, n))).slice(0, 1000); } catch { return 0; }
   const files = names.map((name) => {
     const x = { name, age: Infinity, input: null, key: /^([A-Z][A-Z0-9]+-\d+)/.exec(name)?.[1] ?? null };
-    try { const st = fs.lstatSync(path.join(dir, name)); x.age = Math.max(0, Date.now() - Math.max(st.mtimeMs, st.ctimeMs)); if (st.isFile() && st.size <= 64_000) x.input = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { /* not readable, or not whole */ }
+    try { const st = fs.lstatSync(path.join(dir, name)); x.age = Math.max(0, Date.now() - Math.max(st.mtimeMs, st.ctimeMs)); if (st.isFile() && st.size <= 64_000) x.input = readJsonFile(path.join(dir, name)); } catch { /* not readable, or not whole */ }
     x.alone = x.input?.action === 'move' && x.input.text == null; x.keys = [x.key, String(x.input?.ticket ?? '')].filter(Boolean); return x;
   });
   const ready = files.filter((x) => (x.input ? !x.alone || (x.age >= settleMs && !files.some((y) => y !== x && !y.alone && y.keys.some((k) => x.keys.includes(k)))) : x.age >= settleMs)).filter((x) => !x.input || x.age >= calledMs || !proven(x.input.proof) || called(path.join(dir, x.name), x.input));
@@ -388,7 +388,7 @@ const trustRecord = (folder) => { const real = realOf(folder); return gitRoot(re
 // Claude Code keys its project records by path with forward slashes, on Windows too (C:/Users/...)
 const trustKey = (d) => (process.platform === 'win32' ? String(d).replace(/\\/g, '/') : String(d));
 function trusted(configFile, folder) {
-  let j = null; try { j = JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch { return false; }
+  let j = null; try { j = readJsonFile(configFile); } catch { return false; }
   const projects = j?.projects ?? {};
   const yes = (d) => projects[trustKey(d)]?.hasTrustDialogAccepted === true || projects[d]?.hasTrustDialogAccepted === true;
   const home = realOf(os.homedir());
@@ -527,7 +527,7 @@ function allowTrust({ configFile, folder, backupDir, now = new Date(), beforeWri
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let raw = null; try { raw = fs.readFileSync(configFile, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') return { ok: false, error: `Claude Code's settings (${configFile}) could not be read: ${err.message}` }; }
     let j = {};
-    if (raw != null) { try { j = JSON.parse(raw); } catch { return { ok: false, error: `Claude Code's settings (${configFile}) are not valid JSON, so Test Lab left them alone.` }; } }
+    if (raw != null) { try { j = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch { return { ok: false, error: `Claude Code's settings (${configFile}) are not valid JSON, so Test Lab left them alone.` }; } }
     if (!j || typeof j !== 'object' || Array.isArray(j)) return { ok: false, error: `Claude Code's settings (${configFile}) are not what Test Lab expects, so it left them alone.` };
     if (j.projects && typeof j.projects === 'object' && j.projects[trustKey(real)]?.hasTrustDialogAccepted === true) return { ok: true, folder: real, already: true };
     if (raw != null) { // the backup is of what is about to be changed (a second attempt backs up the fresh read)

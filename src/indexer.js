@@ -12,7 +12,7 @@ const legacy = require('./legacy');
 // Sibling checkouts of the workspace are read too: runs often keep their evidence there.
 const fs = require('node:fs');
 const os = require('node:os');
-const { claudeDir } = require('./claude-home');
+const { claudeDir } = require('./claude-home'); const { textOf, readTextFile } = require('./text-file');
 const path = require('node:path');
 const { recordRoots } = require('./checkout');
 
@@ -51,11 +51,11 @@ const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } 
 const list = (p) => { try { return fs.readdirSync(p).filter((n) => !n.endsWith('.tmp')); } catch { return []; } };
 const readText = (p, max = 0) => {
   try {
-    if (!max) return fs.readFileSync(p, 'utf8');
+    if (!max) return readTextFile(p);
     const fd = fs.openSync(p, 'r');
     try {
       const buf = Buffer.alloc(max);
-      return buf.subarray(0, fs.readSync(fd, buf, 0, max, 0)).toString('utf8');
+      return textOf(buf.subarray(0, fs.readSync(fd, buf, 0, max, 0)));
     } finally { fs.closeSync(fd); }
   } catch { return null; }
 };
