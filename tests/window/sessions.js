@@ -296,6 +296,11 @@ module.exports = (win, app) => {
         check(st.open === id0 && st.attached && /the ticket's draft was replaced and waits for your approval\. The earlier draft is kept/.test(said), `the person was moved out of the session, or is not told that the draft was replaced: ${JSON.stringify(st)} ${said}`);
         check(/^✓ finished$/.test(mark) && glyph === '◇', `a session open to talk to is not told apart from a working one: ${mark} / ${glyph}`);
         await js(`window.lab.sessions.stop(${JSON.stringify(id0)})`); await until(async () => !fs.readdirSync(jobsDir).some((id) => id === job && JSON.parse(fs.readFileSync(path.join(jobsDir, id, 'state.json'), 'utf8')).state !== 'stopped') || true, 3000);
+        // stopped after its new verdict, and continued from there: the page stays on this session, under the run it did last
+        { const page = () => js(`JSON.stringify({ open: ss.open, key: document.querySelector('.ss-bar .who b')?.textContent ?? null, state: document.querySelector('[data-ss-state]')?.dataset.ssState ?? null })`).then(JSON.parse);
+          await js('refreshSessions()'); const stopped = await page(); check(stopped.key === 'SHOP-104' && stopped.state === 'finished' && stopped.open !== id0, `stopping the session after its new verdict leaves its page: ${JSON.stringify(stopped)}`);
+          await click('[data-s=session-continue]'); await attached(20000, 'of the session continued again'); const again = await page(); log('f stopped, then continued after a new verdict → the page:', JSON.stringify([stopped, again])); check(again.key === 'SHOP-104' && again.state === 'open', `continuing it leaves its page: ${JSON.stringify(again)}`);
+          await js(`window.lab.sessions.stop(ss.open)`); await js('refreshSessions()'); }
         await js(`openProjectTicket(${JSON.stringify(pid)}, 'SHOP-104')`); await until(`!!document.getElementById('earlier-draft')`, 8000, 'the earlier draft on the ticket');
         const kept = await js(`document.getElementById('earlier-draft').innerText.replace(/\\s+/g, ' ')`); await shot('sessions-earlier-draft');
         await until(`!document.querySelector('[data-s=restore-draft]').disabled`, 8000, 'the way back'); await click('[data-s=restore-draft]');
