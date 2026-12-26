@@ -12,7 +12,7 @@ const lines = (f) => { try { return fs.readFileSync(f, 'utf8').split('\n').filte
 // what the run said last before it asked, from the end of its transcript: { id, text } (not an expert's words)
 function lastSaid(file) {
   let text = ''; try { const size = fs.statSync(file).size; const fd = fs.openSync(file, 'r'); try { const buf = Buffer.alloc(Math.min(size, 400_000)); fs.readSync(fd, buf, 0, buf.length, size - buf.length); text = buf.toString('utf8'); } finally { fs.closeSync(fd); } } catch { return null; }
-  for (const l of text.split('\n').reverse()) { let j; try { j = JSON.parse(l); } catch { continue; } if (j?.type !== 'assistant' || j.isSidechain) continue; const t = (Array.isArray(j.message?.content) ? j.message.content : []).filter((c) => c.type === 'text' && c.text?.trim()).map((c) => c.text.trim()).join('\n'); if (t) return { id: `${j.uuid ?? j.message?.id ?? ''}:${j.timestamp ?? ''}`, text: t }; }
+  for (const l of text.split('\n').reverse()) { let j; try { j = JSON.parse(l); } catch { continue; } if (j?.type !== 'assistant' || j.isSidechain) continue; const t = (Array.isArray(j.message?.content) ? j.message.content : []).filter((c) => c?.type === 'text' && c.text?.trim()).map((c) => c.text.trim()).join('\n'); if (t) return { id: `${j.uuid ?? j.message?.id ?? ''}:${j.timestamp ?? ''}`, text: t }; }
   return null;
 }
 // { answers, entry } or { waits: why }

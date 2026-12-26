@@ -274,7 +274,7 @@ function readDefects(roots, { odd = QUIET } = {}) {
         if (!j) continue;
         // a record kept under a provisional id says what it became: it is that defect, recorded there
         if (typeof j.renumberedTo === 'string' && j.renumberedTo.trim()) continue;
-        const id = word(j['defect-id']) || f.replace(/\.json$/, '');
+        const id = shown(j['defect-id']) ?? f.replace(/\.json$/, '');
         const d = {
           id,
           dirKey: key,
@@ -282,7 +282,8 @@ function readDefects(roots, { odd = QUIET } = {}) {
           verdict: word(j.verdict) ?? 'unknown',
           severity: severityLevel(j.severity),
           title: (word(j.summary) ?? word(j.question) ?? word(j.actual) ?? id).slice(0, 400),
-          recordedAt: when(j.recordedAt) ?? stat(file)?.mtime?.toISOString() ?? null,
+          // (one that is there and is no date stays unknown: the file's own date would pass it off as made in the last run)
+          recordedAt: j.recordedAt == null ? stat(file)?.mtime?.toISOString() ?? null : when(j.recordedAt),
           build: typeof j.build === 'string' ? j.build : typeof j['build-under-test'] === 'string' ? j['build-under-test'] : null,
           run: typeof j.recordedBy?.run === 'string' ? j.recordedBy.run : null,
           renumberedFrom: typeof j.renumbering?.from === 'string' ? j.renumbering.from : null,
@@ -612,7 +613,7 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
     },
     activity,
     // files that are damaged or hold something else than they should: named on the Loop page, as the folder shows them
-    unread: [...unread].map((f) => path.relative(path.dirname(ws), f)).sort(),
+    unread: [...unread].map((f) => { const top = [...roots, ...holds].find((r) => f.startsWith(r + path.sep)); return top ? path.join(path.basename(top), path.relative(top, f)) : f; }).sort(),
     // kept for detail lookups, stripped before the model crosses to the window
     keys: [...new Set([...Object.keys(tickets), ...parentOf.keys(), ...reworks.keys()])],
     _internal: { runs, defects, ticketFiles, parentOf, reworks, moves, pipe, titles },

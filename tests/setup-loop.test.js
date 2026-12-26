@@ -82,6 +82,8 @@ const ok = (what) => console.log('ok  ', what);
       const note = createNotifier({ Notification: null, file: f }); assert.ok(note.prefs(), x); assert.equal(note.setKind('update', false).ok, true, x);
     }
     parseTranscript(['{"type":"assistant","message":{"content":[null,{"type":"tool_use","name":"AskUserQuestion","input":{"questions":[null]}}]}}', '{"type":"user","message":{"content":[null]}}']);
+    const { transcriptEvents, usageInto } = require('../src/product/sessions.js');
+    for (const type of ['assistant', 'user']) for (const content of [[null], [null, { type: 'text', text: 'Done' }], [{ type: 'tool_use', name: 'Bash', input: null }], [{ type: 'tool_result', content: [null] }], null, 5, {}]) for (const isApiErrorMessage of [false, true]) { const l = [JSON.stringify({ type, isApiErrorMessage, message: { content, usage: {} } })]; transcriptEvents(l); usageInto(l, new Map()); parseTranscript(l); }
     for (const x of odd) { put('.achilles/runs/qa-SHOP-1-1/progress.json', { stages: x, experts: x, finished: x, task: x }); put('.achilles/runs/qa-SHOP-1-1/resume.json', { plan: x }); JSON.stringify(co.coordination({ ...buildModel(st, {}), items: [{ status: 'active', runId: 'qa-SHOP-1-1', ticket: 'SHOP-1' }] }, { home: root })); }
     ok('the other files Test Lab reads are checked for their form too');
   } finally { if (own === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = own; fs.rmSync(root, { recursive: true, force: true }); }
