@@ -183,7 +183,9 @@ const projectRulesHtml = (p) => ruleRows(sheetCtx(p));
 async function savePart(p, key, part) {
   const r = await S().savePart({ pid: p.id, part });
   if (r.ok) await loadAppInfo();
-  sheet.said = { [key]: r.ok ? { ok: true, text: 'saved' } : { ok: false, text: `Not saved: ${r.error}` } };
+  // what still waits for its second field keeps its word
+  const waits = Object.fromEntries(Object.entries(sheet.said ?? {}).filter(([k]) => k !== key && k in (sheet.held?.[p.id] ?? {})));
+  sheet.said = { ...waits, [key]: r.ok ? { ok: true, text: 'saved' } : { ok: false, text: `Not saved: ${r.error}` } };
   if (r.ok && typeof loadStudio === 'function') { await loadStudio(); if (!studio.builder) renderStudio(); }
   return r;
 }
@@ -206,7 +208,8 @@ async function partChanged(el) {
     part = { testData: { mode: v } };
   } else if (path === 'practices.testData.seed') { if (!v) { say('A seed command is needed; the last one is kept.'); return renderSheet(); } part = { testData: { mode: 'seed', seed: v } }; }
   else return;
-  const r = await savePart(p, path, part); if (r.ok) sheet.held[p.id] = {}; renderSheet();
+  const r = await savePart(p, path, part); // only what this save was about is done; another choice that waits for its second field goes on waiting
+  if (r.ok) for (const k of Object.keys(hold)) if (k === path || k.split('.').slice(0, 2).join('.') === path.split('.').slice(0, 2).join('.')) { delete hold[k]; if (sheet.said && k !== path) delete sheet.said[k]; } renderSheet();
 }
 
 // Environments and test accounts. Rows being filled in stay here until they are complete; what is complete is saved.
