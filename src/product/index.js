@@ -240,13 +240,17 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   }));
   // Settings → Project: one part of the project, saved as it changes (what may change is in projects.js, patched). A
   // password typed for a test account goes into the vault under the account's own name and is never sent back.
+  // Settings sends its whole list; what it never saw (known), such as an account the setup added since, stays, after the rest
+  const since = (list, known, now, id) => (Array.isArray(known) ? [...list, ...now.filter((x) => !known.includes(id(x)) && !list.some((y) => id(y) === id(x)))] : list);
+  const lately = (p, x) => ({ ...(Array.isArray(x.environments) ? { environments: since(x.environments, x.known, p.environments, (e) => e?.name) } : {}), ...(Array.isArray(x.accounts) ? { accounts: since(x.accounts, x.known, p.accounts, (a) => a?.env) } : {}),
+    ...(x.neverTouch?.name ? { never: [...p.practices.moves.never.filter((n) => n !== String(x.neverTouch.name)), ...(x.neverTouch.on ? [String(x.neverTouch.name)] : [])] } : {}) });
   ipcMain.handle('studio-save-part', safe(({ pid, part = {} }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
     // two of the same name cannot be told apart in a run
     for (const [list, key, what] of [[part.environments, 'name', 'environments'], [part.accounts, 'label', 'test accounts']]) { const seen = new Set(); for (const x of Array.isArray(list) ? list : []) { const n = String(x?.[key] ?? '').trim(); if (n && seen.has(n.toLowerCase())) return { ok: false, error: `Two ${what} are called "${n.slice(0, 60)}". Give one of them another name.` }; seen.add(n.toLowerCase()); } }
     // an account taken back keeps its own password under a name of its own: a newer account may hold the name it had
     if (Array.isArray(part.accounts)) { const env = (a) => String(a?.env ?? '').toUpperCase(); part = { ...part, accounts: part.accounts.map((a) => (a?.restore && part.accounts.some((o) => o !== a && !o?.restore && env(o) && env(o) === env(a)) ? { ...a, env: '' } : a)) }; }
-    const next = patched(p, part);
+    part = { ...part, ...lately(p, part) }; const next = patched(p, part);
     const r = projects.save(next);
     if (!r.ok) return { ok: false, error: (r.problems ?? []).join(' ') || r.error };
     if (Array.isArray(part.accounts)) {
@@ -257,9 +261,9 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     if (part.never) Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {}); // what is picked up changed
     return { ok: true, project: pub(r.project) };
   }));
-  ipcMain.handle('studio-save-queries', safe(({ pid, jql, filters }) => {
+  ipcMain.handle('studio-save-queries', safe(({ pid, jql, filters, known }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
-    const r = projects.save({ ...p, workflow: { ...p.workflow, jql: String(jql ?? '') }, filters: Array.isArray(filters) ? filters : p.filters });
+    const r = projects.save({ ...p, workflow: { ...p.workflow, jql: jql === undefined ? p.workflow.jql : String(jql ?? '') }, filters: Array.isArray(filters) ? since(filters, known, p.filters ?? [], (f) => f?.name) : p.filters });
     if (!r.ok) return { ok: false, error: (r.problems ?? []).join(' ') || r.error };
     onProjectsChanged();
     Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {});

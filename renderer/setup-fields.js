@@ -211,7 +211,7 @@ async function partChanged(el) {
 
 // Environments and test accounts. Rows being filled in stay here until they are complete; what is complete is saved.
 function accessRows(p) {
-  const a = (sheet.access ??= {}); return a[p.id] ??= { env: (p.environments ?? []).map((e) => ({ ...e, stored: { ...e } })), acc: (p.accounts ?? []).map((x) => ({ label: x.label, username: x.username, env: x.env, passwordSet: x.passwordSet, stored: { label: x.label, username: x.username, env: x.env } })), found: null };
+  const a = (sheet.access ??= {}); return a[p.id] ??= { env: (p.environments ?? []).map((e) => ({ ...e, stored: { ...e } })), acc: (p.accounts ?? []).map((x) => ({ label: x.label, username: x.username, env: x.env, passwordSet: x.passwordSet, stored: { label: x.label, username: x.username, env: x.env } })), known: { env: (p.environments ?? []).map((e) => e.name), acc: (p.accounts ?? []).map((x) => x.env) }, found: null };
 }
 // two of the same name cannot be told apart in a run: the one given the name last is asked for another
 const sameName = (r, rows, k) => { const n = (x) => String(x?.[k] ?? '').trim().toLowerCase(); return !!n(r) && n(r.stored) !== n(r) && (rows ?? []).some((o, i) => o !== r && n(o) === n(r) && (n(o.stored) === n(r) || i < rows.indexOf(r))); };
@@ -260,18 +260,20 @@ function offerUndo(u) {
 const freeName = (name, rows, k) => { const has = (n) => rows.some((r) => [r[k], r.stored?.[k]].some((x) => String(x ?? '').trim().toLowerCase() === n.toLowerCase())); if (!name || !has(name)) return name; let i = 2; while (has(`${name} ${i}`)) i += 1; return `${name} ${i}`; };
 // what a row says now, to compare with what was last saved of it
 const typedOf = (r) => JSON.stringify([r.name ?? r.label, r.url ?? r.username].map((x) => String(x ?? '').trim()));
+// known: what this page has seen of the list. One saved elsewhere since is not in it: main keeps that one, and it joins the rows
 async function saveAccess(kind, removed = null) {
   const p = sheetProject(); if (!p) return; const x = accessRows(p); const rows = x[kind]; const bad = (r) => (kind === 'env' ? envProblem(r, rows) : accProblem(r, rows));
   // a row that is incomplete is left out while it is new, and stays as it was stored when it is not: emptying a box loses nothing
   const at = rows.map((_, i) => i).filter((i) => !bad(rows[i]) || rows[i].stored); const ok = at.map((i) => (bad(rows[i]) ? { ...rows[i].stored } : { ...rows[i] }));
   const boxes = kind === 'acc' ? rows.map((_, i) => document.querySelector(`#sheet [data-access="acc:${i}:password"]`)) : [];
   const typed = boxes.map((b) => b?.value ?? '');
-  const part = kind === 'env' ? { environments: ok.map((e) => ({ name: e.name, url: e.url, envFile: e.envFile ?? '' })) } : { accounts: ok.map((a, n) => ({ label: a.label, username: a.username, env: a.env ?? '', password: typed[at[n]], ...(rows[at[n]].restore ? { restore: rows[at[n]].restore } : {}) })), ...(removed ? { removed } : {}) };
+  const part = kind === 'env' ? { environments: ok.map((e) => ({ name: e.name, url: e.url, envFile: e.envFile ?? '' })), known: x.known.env } : { known: x.known.acc, accounts: ok.map((a, n) => ({ label: a.label, username: a.username, env: a.env ?? '', password: typed[at[n]], ...(rows[at[n]].restore ? { restore: rows[at[n]].restore } : {}) })), ...(removed ? { removed } : {}) };
   const sent = at.map((i) => (bad(rows[i]) ? null : typedOf(rows[i]))); const r = await savePart(p, kind, part);
   if (r.ok) (kind === 'acc' ? r.project.accounts : r.project.environments).forEach((a, i) => {
-    const n = at[i]; const row = rows[n]; if (!row) return; const { passwordSet, ...s } = a; row.stored = s; if (sent[i] != null) row.sent = sent[i]; if (row.restore && kind === 'acc' && !passwordSet) row.lostPw = true; delete row.restore;
+    const n = at[i]; const row = rows[n]; const { passwordSet, ...s } = a; if (n === undefined) { rows.push({ ...a, stored: s }); return; } if (!row) return; row.stored = s; if (sent[i] != null) row.sent = sent[i]; if (row.restore && kind === 'acc' && !passwordSet) row.lostPw = true; delete row.restore;
     if (kind === 'acc') { Object.assign(row, { env: a.env, passwordSet }); const box = document.querySelector(`#sheet [data-access="acc:${n}:password"]`); if (box && box.value === typed[n]) { if (typed[n]) delete row.lostPw; box.value = ''; } }
   });
+  if (r.ok) x.known = { env: r.project.environments.map((e) => e.name), acc: r.project.accounts.map((a) => a.env) };
   if (r.ok && rows.some((x) => x.touched && bad(x))) sheet.said = null; // "saved" beside a row that is not would be wrong
   renderSheet();
 }
@@ -310,7 +312,7 @@ document.addEventListener('focusout', (e) => {
 });
 document.addEventListener('click', async (e) => {
   const b = e.target.closest?.('#sheet [data-sheet]'); if (!b) return; const act = b.dataset.sheet; const p = sheetProject();
-  if (act === 'never' && p) { const never = p.practices?.moves?.never ?? []; const n = b.dataset.name; await savePart(p, 'never', { never: never.includes(n) ? never.filter((x) => x !== n) : [...never, n] }); renderSheet(); }
+  if (act === 'never' && p) { const never = p.practices?.moves?.never ?? []; const n = b.dataset.name; await savePart(p, 'never', { neverTouch: { name: n, on: !never.includes(n) } }); renderSheet(); }
   else if (act === 'access-add' && p) { const x = accessRows(p); const kind = b.dataset.kind; x[kind].push(kind === 'env' ? { name: '', url: '' } : { label: '', username: '', env: '' }); sheet.said = null; renderSheet(); document.querySelector(`#sheet [data-access="${kind}:${x[kind].length - 1}:${kind === 'env' ? 'name' : 'label'}"]`)?.focus(); }
   else if (act === 'access-del' && p) {
     const kind = b.dataset.kind; const i = Number(b.dataset.i); const rows = accessRows(p)[kind];

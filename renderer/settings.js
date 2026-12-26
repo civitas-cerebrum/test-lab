@@ -5,14 +5,14 @@
 const sheet = { mode: null, data: null, step: 0, values: {}, target: null, note: null, busy: false, jiraTest: null };
 let ONBOARD_STEPS = ['welcome', 'machine', 'atlassian', 'accounts', 'services', 'finish'];
 
-async function openSettings() { if (sheet.mode === 'settings') return; if (typeof panelGivesWay === 'function') panelGivesWay(); for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, permNote: null, leaves: false, access: null, held: null, said: null, undos: [], statuses: null, statusFail: null, custom: null }); loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); loadCustom(); }
+async function openSettings() { if (sheet.mode === 'settings') return; if (typeof panelGivesWay === 'function') panelGivesWay(); for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, permNote: null, leaves: false, access: null, held: null, said: null, undos: [], statuses: null, statusFail: null, custom: null, projects: null, qedit: null }); /* nothing of the last opening is drawn, or its rows would be kept and saved over what came since */ loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); loadCustom(); }
 // Settings is about the active project (the switcher picks it)
 const sheetProject = () => (sheet.projects ?? []).find((x) => x.id === (typeof studio !== 'undefined' ? studio.pid : null) ?? sheet.studio?.active) ?? (sheet.projects ?? []).find((x) => x.id === sheet.studio?.active) ?? sheet.projects?.[0] ?? null;
 const filterRow = (f) => ({ ...f, stored: { name: f.name, jql: f.jql } });
 const filterProblem = (f) => (!f.name.trim() ? 'Give it a name.' : !f.jql.trim() ? 'Give its query.' : null);
 // what is saved of them: the complete rows; one being emptied stays as it was stored (only "remove" takes a filter away)
 const fullFilters = (e) => e.filters.filter((f) => !filterProblem(f) || f.stored).map((f) => (filterProblem(f) ? f.stored : { name: f.name.trim(), jql: f.jql.trim() }));
-function seedQueries() { sheet.qedit = {}; for (const p of sheet.projects ?? []) sheet.qedit[p.id] = { jql: p.workflow.jql ?? '', filters: (p.filters ?? []).map(filterRow), tests: {} }; }
+function seedQueries() { sheet.qedit = {}; for (const p of sheet.projects ?? []) sheet.qedit[p.id] = { jql: p.workflow.jql ?? '', filters: (p.filters ?? []).map(filterRow), known: (p.filters ?? []).map((f) => f.name), tests: {} }; }
 // the project's statuses and issue types, read from Jira: what its moves, bugs and never-touch list choose from
 // An answer that is none is kept as why, never as "this project has no statuses", and asked again (again: true).
 let statusAsk = 0;
@@ -386,7 +386,7 @@ document.addEventListener('click', async (e) => {
     const pid = b.dataset.pid; const p = sheet.projects.find((x) => x.id === pid); sheet.qedit ??= {};
     const e = sheet.qedit[pid];
     sheet.qnote = null;
-    if (act === 'q-edit') sheet.qedit[pid] = { jql: p.workflow.jql ?? '', filters: (p.filters ?? []).map(filterRow), tests: {} };
+    if (act === 'q-edit') sheet.qedit[pid] = { jql: p.workflow.jql ?? '', filters: (p.filters ?? []).map(filterRow), known: (p.filters ?? []).map((f) => f.name), tests: {} };
     else if (act === 'q-cancel') delete sheet.qedit[pid];
     else if (act === 'q-add') return addFilterRow(pid);
     else if (act === 'q-del') { e.filters.splice(Number(b.dataset.i), 1); e.tests = {}; return saveFilters(pid); }
@@ -395,7 +395,7 @@ document.addEventListener('click', async (e) => {
       const ask = e.tests[k] = { busy: true }; renderSheet();
       const r = await window.lab.studio.jqlTest({ site: p.jira.site, email: p.jira.email, jql }); if (e.tests[k] === ask) e.tests[k] = r; // (tested again since: that answer counts)
     } else if (act === 'q-save') {
-      const r = await window.lab.studio.saveQueries({ pid, jql: e.jql.trim(), filters: fullFilters(e) });
+      const r = await window.lab.studio.saveQueries({ pid, jql: e.jql.trim(), filters: fullFilters(e), known: e.known }); if (r.ok) e.known = r.project.filters.map((f) => f.name);
       e.error = r.ok ? null : r.error; if (r.ok) { sheet.projects = (await window.lab.studio.state()).projects ?? []; sheet.qnote = 'saved'; }
     }
     renderSheet();
@@ -425,7 +425,7 @@ async function saveFilters(pid) {
   const e = sheet.qedit[pid]; const p = sheet.projects.find((x) => x.id === pid); const full = fullFilters(e);
   const same = JSON.stringify(full.map((f) => [f.name, f.jql])) === JSON.stringify((p.filters ?? []).map((f) => [f.name, f.jql]));
   if (!same) {
-    const r = await window.lab.studio.saveQueries({ pid, jql: p.workflow.jql ?? '', filters: full });
+    const r = await window.lab.studio.saveQueries({ pid, filters: full, known: e.known }); if (r.ok) e.known = r.project.filters.map((f) => f.name);
     if (r.ok) { sheet.projects = (await window.lab.studio.state()).projects ?? []; for (const f of e.filters) if (!filterProblem(f)) f.stored = { name: f.name.trim(), jql: f.jql.trim() }; }
     sheet.said = { filters: { ok: r.ok, text: r.ok ? 'saved' : `Not saved: ${r.error}` } };
     if (r.ok) { await loadStudio(); if (!studio.builder) renderStudio(); }
