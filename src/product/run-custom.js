@@ -23,6 +23,18 @@ function neverUsed(text, never = {}) {
   return null;
 }
 
+// Looking for a name in files is not using it. Only the plainest search counts as one: grep or Select-String as the only
+// command (what it reads may come from cat or Get-Content), its search text one plain word or a text in quotes that no shell
+// changes. Answers the command without that text, so the name is still found anywhere else, as in \\\\host\\share; null: not such
+// a search. No option that names a file or starts a program (grep -f, rg --pre), no redirect (/dev/tcp/host), no second command.
+const TEXT = String.raw`('[\x20-\x26\x28-\x7e]+'|"[\x20\x23\x25-\x5b\x5d-\x5f\x61-\x7e]+"|\w[\w.@-]*)`; const FILES = String.raw`(?:\s+[\w.*/~][\w.*/~-]*)`; const PS_FILES = String.raw`(?:\s+(?:-[a-z]+\s+)?[\w.*\\/~][\w.*\\/~:,-]*)`;
+const GREP = new RegExp(String.raw`^\s*(?:cat${FILES}+\s*\|\s*)?[ef]?grep(?:\s+-[rRnNiIlLcowhHsEFPvxq]+)*(?:\s+-e)?\s+${TEXT}(?:${FILES}|\s+-[rRnNiIlLcowhHsEFPvxq]+)*\s*$`);
+const SELECT = new RegExp(String.raw`^\s*(?:(?:get-content|gc|get-childitem|gci)(?:${PS_FILES}|\s+-(?:recurse|file|raw))*\s*\|\s*)?(?:select-string|sls)(?:\s+-path\s+[\w.*\\/~][\w.*\\/~:,-]*|\s+-(?:simplematch|casesensitive|list|quiet|allmatches|notmatch))*(?:\s+-pattern)?\s+${TEXT}(?:\s+-path(?=\s+[^-])|\s+-(?:simplematch|casesensitive|list|quiet|allmatches|notmatch)|\s+[\w.*\\/~][\w.*\\/~:,-]*)*\s*$`, 'i');
+function besideSearch(command, tool) {
+  const m = (tool === 'PowerShell' ? SELECT : GREP).exec(command); if (!m || /[\r\n]/.test(command.trim()) || /^['"]?-/.test(m[1])) return null; // (a text that begins with - is an option)
+  const at = command.indexOf(m[1], command.search(tool === 'PowerShell' ? /\b(select-string|sls)\b/i : /grep\b/)); return command.slice(0, at) + command.slice(at + m[1].length);
+}
+
 // How many calls a command makes to a host: the simple commands in it that start curl or one like it and name the host,
 // each once for every address it gives. A loop counts once; what a script or a test sends is not seen here.
 const CALLERS = /^(curl|wget|http|https|xh|xhs|httpie|iwr|irm|invoke-webrequest|invoke-restmethod|start-bitstransfer)(\.exe)?$/;
@@ -74,7 +86,7 @@ function decide(input, team, { now = Date.now(), dir = '.' } = {}) {
   const note = () => { const r = allowedBy(input, team.allow); if (r) try { fs.appendFileSync(path.join(dir, 'allowed.jsonl'), `${JSON.stringify({ at: new Date(now).toISOString(), rule: r.rule, reason: r.reason, tool, call: String(t.command ?? t.file_path ?? t.url ?? JSON.stringify(t)).slice(0, 2000) })}\n`); } catch { /* the call is not stopped for its log line */ } };
   const url = tool === 'WebFetch' ? String(t.url ?? '') : tool === 'Monitor' && t.ws ? String(t.ws.url ?? '') : null; const command = tool === 'WebFetch' ? null : commandOf(input); // (Monitor runs a command, or listens to an address)
   if (url == null && command == null) { note(); return {}; }
-  const bad = neverUsed([url, command].filter((x) => x != null).join('\n'), team.never);
+  const bad = neverUsed([url, command == null ? null : besideSearch(command, tool) ?? command].filter((x) => x != null).join('\n'), team.never);
   if (bad) return deny(`The team said never to use the ${bad.what} "${bad.value}". Do not try it another way: go on without it, or report that part blocked with this reason.`);
   for (const b of team.budgets ?? []) {
     if (!b.host) continue;
