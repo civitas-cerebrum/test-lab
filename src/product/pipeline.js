@@ -135,13 +135,17 @@ function runTarget(project, t, stage = {}) {
 // What a finished run tested, from its own record: the target it kept when it started and the build it reported. A
 // record from an earlier build has neither; the PR and platform then come from the ticket as the run saw it, and the
 // build is null ("not recorded"), never "latest build".
+// The run is the one the draft came from: an earlier draft brought back, or one whose ticket was run again since, is not
+// about the last run. A draft of the coordinator (bugs only) stands on the draft before it.
+const lastEnded = (t) => [...(t?.runs ?? [])].reverse().find((r) => r.endedAt) ?? null;
+function runOfDraft(t) { const id = t?.draft?.runId ?? t?.draft?.prior?.draft?.runId; return id ? t.runs?.find((r) => r.id === id) ?? { id } : lastEnded(t); }
 function testedOf(project, t) {
-  const run = [...(t?.runs ?? [])].reverse().find((r) => r.endedAt) ?? null; if (!run) return null;
+  const last = lastEnded(t); const run = runOfDraft(t); if (!run) return null;
   const stage = allStages(project ?? {}).find((x) => x.id === (run.stage ?? t.stage)) ?? allStages(project ?? {})[0] ?? {};
   const now = runTarget(project, t, stage); const kept = run.target ?? {};
   // the run's own word first, then the comment it wrote (its header names the PR, the commit and the build)
   const said = buildOf(run.build) ?? buildOf(kept.build && !/^latest build/.test(kept.build) ? kept.build : '') ?? null;
-  const text = String(t?.draft?.text ?? ''); const inText = buildOf(text);
+  const text = String(t?.draft?.text ?? t?.draft?.prior?.draft?.text ?? ''); const inText = buildOf(text);
   const env = kept.env ?? now.env;
   // the market the comment names with the environment ("UK staging"): in its first line (a verdict line), else in its
   // header (the lines before the first section, "Backend: UK staging"), else in the run's summary; never further down
@@ -149,7 +153,7 @@ function testedOf(project, t) {
   const head = [lines.find((l) => l.trim()) ?? '', lines.slice(0, end < 0 ? 8 : end).join('\n'), String(t?.draft?.summary ?? '')];
   const marketRe = env ? new RegExp(`\\b([A-Z]{2,3})\\s+${env.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`) : null;
   const market = marketRe ? head.map((x) => marketRe.exec(x)?.[1]).find(Boolean) ?? null : null;
-  return { pr: kept.pr ?? now.pr ?? said?.pr ?? inText?.pr ?? null, build: said?.text ?? inText?.text ?? null, platform: kept.platform ?? now.platform, env: market ? `${market} ${env}` : env };
+  return { pr: kept.pr ?? now.pr ?? said?.pr ?? inText?.pr ?? null, build: said?.text ?? inText?.text ?? null, platform: kept.platform ?? now.platform, env: market ? `${market} ${env}` : env, ...(last && run.id !== last.id ? { earlier: true } : {}) };
 }
 // The pull request and the commit a run tested, as its verdict names them: its build line, else its comment, its summary.
 const PULL = /^https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/\d+/; const isPull = (u) => PULL.test(String(u ?? ''));
@@ -1882,7 +1886,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // Which one: the run's own words first (the number it names, a link in its comment), then what Jira links.
   async function checkPull(pid, key) {
     const project = projects.get(pid); const t = load(pid).tickets[key]; const d = t?.draft; if (!project || !d) return;
-    const run = [...(t.runs ?? [])].reverse().find((r) => r.endedAt) ?? null; const named = run?.pull ?? pullNamed({ build: run?.build, comment: d.text ?? d.prior?.draft?.text });
+    const run = runOfDraft(t); const named = run?.pull ?? pullNamed({ build: run?.build, comment: d.text ?? d.prior?.draft?.text });
     let r;
     try {
       let urls = [...(t.prs ?? []).map((x) => x?.url), ...named.urls];

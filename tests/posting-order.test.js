@@ -188,5 +188,12 @@ const movedBack = async (L) => { L.jira.issues[KEY].fields.status.name = 'Ready 
     const f = path.join(L.dir, 'state', pid, 'state.json'); const st = JSON.parse(fs.readFileSync(f, 'utf8')); for (const x of st.tickets[KEY].draft.defects) delete x.uid; const { sha } = L.d(); L.pipe.close(); fs.writeFileSync(f, JSON.stringify(st)); L.reopen(); assert(L.d().defects.every((x) => x.uid) && L.d().sha === sha, JSON.stringify(L.d().defects));
     assert((await L.post()).ok); const sent = L.sent(); assert(sent.text.includes('Total not rounded at checkout Typed for the second bug.') && sent.text.includes('Discount code applies twice Steps: apply SAVE10'), sent.text); } finally { L.close(); } });
   assert.deepEqual(failed, [], failed.join('\n')); console.log('O8 a bug of a draft is edited, left out and put back by its own id');
+  // O9 a draft is about the run it came from: brought back after another run, it names its own build and its own pull request
+  await check('an earlier draft brought back', async () => { let n = 0; const L = await lab({ on: false, shape: (v) => { n += 1; v.build = `PR #40${n}, commit abc123${n}`; v.assumptions = [`assumed in run ${n}`]; } }); try { await L.run(); const first = L.t().tested; assert.match(first.build, /abc1231/); L.notes.length = 0;
+    await L.pipe.requeue(L.pid, KEY); assert((await L.pipe.run(L.pid, KEY, { again: true })).ok); await L.told(); assert.match(L.t().tested.build, /abc1232/); assert(!L.t().tested.earlier);
+    assert(L.pipe.restoreDraft(L.pid, KEY, L.t().earlier[0].setAsideAt).ok); const t = L.t(); assert.equal(t.draft.runId, t.runs[0].id); assert.deepEqual(t.tested, { ...first, earlier: true }, `it shows another run's build: ${JSON.stringify(t.tested)}`);
+    // a draft whose run is no longer kept says no build of another one
+    const { testedOf } = require(path.join(APP, 'src', 'product', 'pipeline.js')); const x = testedOf(L.projects.get(L.pid), { ...t, draft: { ...t.draft, text: 'Works.', runId: 'gone' } }); assert.equal(x.build, null, JSON.stringify(x)); } finally { L.close(); } });
+  assert.deepEqual(failed, [], failed.join('\n')); console.log('O9 an earlier draft brought back names the build of its own run');
   fs.rmSync(T, { recursive: true, force: true }); console.log('all posting-order checks passed'); process.exit(0);
 })().catch((err) => { console.error(err.message ?? err); process.exit(1); });

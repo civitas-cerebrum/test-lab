@@ -722,9 +722,9 @@ function willHtml(t) {
 const canRunNow = (t) => !studio.status?.active && !studio.status?.asking && !['running', 'needs-you', 'posting'].includes(t.state);
 // the Will-test row; a run that did not finish has its controls on its recovery card only
 // What a finished run tested, from its own record (the pipeline's t.tested); a build it did not record is said so,
-// else the build the ticket's run folder names
+// else the build the ticket's run folder names (that folder is the last run's: not for a draft of an earlier one)
 function testedHtml(t) {
-  const x = t.tested; const build = x.build ?? buildOf(ddOf(t)?.runs?.find((r) => r.build)?.build)?.text ?? null;
+  const x = t.tested; const build = x.build ?? buildOf(x.earlier ? '' : ddOf(t)?.runs?.find((r) => r.build)?.build)?.text ?? null;
   const parts = [x.pr ? `PR ${x.pr}` : null, build, x.platform, x.env].filter(Boolean);
   return `<span class="will tested">Tested: ${parts.map((p) => `<b>${esc(p)}</b>`).join('<span class="sp"> · </span>')}${build ? '' : '<span class="sp"> · </span><span class="faint">build not recorded</span>'}</span>`;
 }
@@ -888,7 +888,9 @@ function queuedSays(t) {
   return st?.on ? 'It is in the queue and starts by itself when its turn comes.' + at : `It is in the queue, but auto pick-up is off, so it does not start by itself: press ${busy ? `"${askedText(busy, false)}"` : 'Run test'}, or switch auto pick-up on.`;
 }
 // What the last run wrote down with its verdict: what it leaves to the person instead of asking, and what it decided itself
-const runList = (t, field, id, title) => { const l = (t.runs ?? []).at(-1)?.[field] ?? []; return l.length ? `<section class="s-answers" data-${id} aria-label="${title}"><h3>${title} · ${l.length}</h3><ul>${l.map((x) => `<li class="pw">${esc(x)}</li>`).join('')}</ul></section>` : ''; };
+// (of the run the draft on the page came from; before there is one, of the last run)
+const shownRun = (t) => { const id = FINISHED.includes(t.state) ? t.draft?.runId ?? t.draft?.prior?.draft?.runId : null; return id ? t.runs?.find((r) => r.id === id) : t.runs?.at(-1); };
+const runList = (t, field, id, title) => { const l = shownRun(t)?.[field] ?? []; return l.length ? `<section class="s-answers" data-${id} aria-label="${title}"><h3>${title} · ${l.length}</h3><ul>${l.map((x) => `<li class="pw">${esc(x)}</li>`).join('')}</ul></section>` : ''; };
 const decisionsHtml = (t) => runList(t, 'decisions', 'decisions', 'For you to decide'); const assumedHtml = (t) => runList(t, 'assumptions', 'assumed', 'Decided by the run');
 // What Test Lab answered for the person (Settings → Permissions): question, answer and why, newest first
 function answersHtml(t) {
