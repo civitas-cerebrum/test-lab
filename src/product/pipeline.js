@@ -1895,6 +1895,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       if (all.length) x.posted = { url: was?.url ?? link, at: was?.at ?? now(), sha: was?.sha ?? approved, movedTo: was?.movedTo ?? null, auto: was?.auto ?? false, status: was?.status ?? status ?? x.status, writes: [...(was?.writes ?? []), ...all] };
       return;
     }
+    if (x.draft) { if (state === 'posted') x.draft.wasPosted = now(); else delete x.draft.wasPosted; } // (said of it once another draft takes its place)
     // the record shows the whole draft again: what went ahead of the rest is put back where it was
     if (x.draft?.kept) { const k = x.draft.kept; Object.assign(x.draft, { text: x.draft.text ?? k.text ?? null, attachments: [...(k.attachments ?? []), ...(x.draft.attachments ?? [])], move: x.draft.move ?? k.move ?? null, pr: x.draft.pr ?? k.pr ?? null }); delete x.draft.kept; }
     if (early.some((w) => w.before)) { // what was left out because the ticket has it: as after a post in one go
@@ -2736,7 +2737,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       update(pid, (st) => {
         const t = st.tickets[key]; const list = t ? earlierOf(t) : []; const pick = list[placeOf(list, i, 'setAsideAt')]; // (i: when it was set aside, or its place)
         if (!pick || beingSent(pid, key) || ['running', 'needs-you', 'posting', 'queued'].includes(t.state)) return;
-        const cur = t.draft; const { setAsideAt, why, replacedAt, replacedBy, ...old } = pick;
+        const cur = t.draft; const { setAsideAt, why, replacedAt, replacedBy, wasPosted: _p, ...old } = pick;
         t.earlier = list.filter((x) => x !== pick); delete t.draftBefore;
         if (cur) keepDraft(t, 'you brought an earlier draft back');
         t.draft = old; const back = (w) => postRecord.unknown(w) && w.of === old.at && !w.key && w.kind !== 'defect'; for (const w of [...(t.posted?.writes ?? []), ...(t.unsettled ?? [])].filter(back)) { if (w.kind === 'pr-comment' && !old.lost?.length) old.pr ??= old.kept?.pr ?? null; maybeSent(old, w); } /* sent from it without an answer: looked for before it goes again */ t.unsettled = (t.unsettled ?? []).filter((w) => !back(w)); const project = projects.get(pid); if (project) markSecrets(project, t.draft); askMaybe(t, t.draft); t.draft.sha = draftSha(t.draft); t.state = 'awaiting-approval'; t.error = null; delete t.rerunAsked; ok = true;
