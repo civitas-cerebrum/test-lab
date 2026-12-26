@@ -880,7 +880,7 @@ function postedHtml(t, below = false) { // below: under the ticket's state card,
     if (w.kind === 'attachment') {
       const f = files.find((x) => x.name === w.name);
       const i = f?.path ? open.indexOf(f) : -1;
-      return `<div class="pw att">✓ attached ${i >= 0 ? `<a data-list="s-posted" data-i="${i}" title="Open ${esc(w.name)}">${esc(w.name)}</a>` : `${esc(w.name)} <span class="faint">(no longer on disk)</span>`}${w.key ? ` <span class="faint">to ${esc(w.key)}</span>` : ''}${alone}</div>`;
+      return `<div class="pw att">✓ attached ${i >= 0 ? `<button type="button" class="link-btn" data-list="s-posted" data-i="${i}" title="Open ${esc(w.name)}">${esc(w.name)}</button>` : `${esc(w.name)} <span class="faint">(no longer on disk)</span>`}${w.key ? ` <span class="faint">to ${esc(w.key)}</span>` : ''}${alone}</div>`;
     }
     if (w.kind === 'defect') return `<div class="pw bug">✓ bug ${w.url ? `<a class="jira" data-href="${esc(w.url)}">${esc(w.key ?? '')}</a>` : esc(w.key ?? '')} ${esc(w.title ?? '')}${alone}</div>`;
     return `<div class="pw dim">✓ ${esc(w.kind === 'move' ? `moved to "${w.to}"` : w.kind === 'pr-comment' ? 'pull-request comment' : w.kind === 'link' ? `linked ${w.key}` : w.kind)}${w.url ? ` · <a class="jira" data-href="${esc(w.url)}">open</a>` : ''}${alone}</div>`;
@@ -1577,6 +1577,7 @@ document.addEventListener('keydown', (e) => {
   if (!document.querySelector('#overlay .dialog') && sessionsKey(e)) { e.preventDefault(); return; }
   // the preview in place: Esc closes it, ← → step through its list
   if (state.viewer && !e.metaKey && !e.ctrlKey) { if (e.key === 'Escape') { e.preventDefault(); state.viewer = null; showViewer(); return; } if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); stepViewer(e.key === 'ArrowLeft' ? -1 : 1); return; } }
+  if (state.viewer && e.target?.closest?.('#preview, #viewer')) return; // its own buttons and scrolling; no shortcut reaches the page below
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
   if (e.target.id === 's-find' && e.key === 'Enter') { e.preventDefault(); findTickets(e.target.value); return; }
   // Esc in the search: clear it (a second Esc leaves the box)

@@ -223,8 +223,8 @@ function det(key, cls, summary, inner, openByDefault = false) {
 }
 function mediaList(key, files) { state.lists[key] = files; return key; }
 function tile(listKey, i, f) {
-  if (f.kind === 'image') return `<div class="tile" data-list="${esc(listKey)}" data-i="${i}" title="${esc(f.rel ?? f.name)}"><img loading="lazy" decoding="async" src="${esc(fileUrl(f.path))}" alt=""><div class="cap">${esc(f.name)}</div></div>`;
-  return `<div class="tile video" data-list="${esc(listKey)}" data-i="${i}" title="${esc(f.rel ?? f.name)}"><div class="ph">▶</div><div class="cap">${esc(f.name)} · ${bytes(f.size)}</div></div>`;
+  if (f.kind === 'image') return `<button type="button" class="tile" data-list="${esc(listKey)}" data-i="${i}" title="${esc(f.rel ?? f.name)}"><img loading="lazy" decoding="async" src="${esc(fileUrl(f.path))}" alt=""><div class="cap">${esc(f.name)}</div></button>`;
+  return `<button type="button" class="tile video" data-list="${esc(listKey)}" data-i="${i}" title="${esc(f.rel ?? f.name)}"><div class="ph" aria-hidden="true">▶</div><div class="cap">${esc(f.name)} · ${bytes(f.size)}</div></button>`;
 }
 // a picture that cannot be read (empty, cut short, not an image) becomes a file tile: the file glyph and its name,
 // never the browser's broken-image icon; it still opens in the viewer
@@ -236,7 +236,7 @@ document.addEventListener('error', (e) => {
 const KIND_ICON = { video: '▶', image: '▣', doc: '¶', text: '≡', file: '◫', missing: '∅' };
 function fileRow(listKey, i, f) {
   if (!f.path) return `<div class="frow faint"><span class="g">∅</span><span class="nm" style="cursor:default" title="${esc(f.ref)}">${esc(f.name)} (not on disk)</span><span></span><span></span></div>`;
-  return `<div class="frow"><span class="g idle">${KIND_ICON[f.kind] ?? '◫'}</span><span class="nm" data-list="${esc(listKey)}" data-i="${i}" title="${esc(f.path)}">${esc(f.rel ?? f.name)}</span><span class="faint">${f.size != null ? bytes(f.size) : ''}</span><button class="btn" data-reveal="${esc(f.path)}">reveal</button></div>`;
+  return `<div class="frow"><span class="g idle">${KIND_ICON[f.kind] ?? '◫'}</span><button type="button" class="nm" data-list="${esc(listKey)}" data-i="${i}" title="${esc(f.path)}">${esc(f.rel ?? f.name)}</button><span class="faint">${f.size != null ? bytes(f.size) : ''}</span><button class="btn" data-reveal="${esc(f.path)}">reveal</button></div>`;
 }
 function filesBlock(listKey, files, cap = 400) {
   mediaList(listKey, files);
@@ -351,7 +351,7 @@ function tabScenarios(d) {
         ${scenarioSteps(s)}
         ${s.oracle ? `<dt>checks</dt><dd>${esc(s.oracle)}</dd>` : ''}
         ${s.note ? `<dt>source</dt><dd>${esc(s.note)}</dd>` : ''}
-        ${s.spec ? `<dt>spec</dt><dd><a class="path" data-view-path="${esc(s.specPath)}">${esc(s.spec)}</a></dd>` : ''}
+        ${s.spec ? `<dt>spec</dt><dd><button type="button" class="link-btn path" data-view-path="${esc(s.specPath)}">${esc(s.spec)}</button></dd>` : ''}
       </dl>
       ${(s.results ?? []).map((r, i) => {
         const [c2, g2, l2] = resultGlyph(r);
@@ -547,7 +547,7 @@ function docsOf(d) {
 }
 function tabDocs(d) {
   const { ticket, reports, briefs } = docsOf(d);
-  const rows = (key, files) => { mediaList(key, files); return `<div class="box">${files.map((f, i) => `<div class="frow"><span class="g idle">¶</span><span class="nm" data-list="${esc(key)}" data-i="${i}" title="${esc(f.path)}">${esc(f.run ? `${f.run} / ${f.rel}` : `${f.group.split('/').pop()} / ${f.rel}`)}</span><span class="faint">${bytes(f.size)}</span><span class="faint">${esc(ago(f.mtime))}</span></div>`).join('')}</div>`; };
+  const rows = (key, files) => { mediaList(key, files); return `<div class="box">${files.map((f, i) => `<div class="frow"><span class="g idle">¶</span><button type="button" class="nm" data-list="${esc(key)}" data-i="${i}" title="${esc(f.path)}">${esc(f.run ? `${f.run} / ${f.rel}` : `${f.group.split('/').pop()} / ${f.rel}`)}</button><span class="faint">${bytes(f.size)}</span><span class="faint">${esc(ago(f.mtime))}</span></div>`).join('')}</div>`; };
   let html = '';
   if (ticket.length) html += `<div class="sec">TICKET DOCUMENTS · ${ticket.length}</div>${rows('docs:ticket', ticket)}`;
   if (reports.length) html += `<div class="sec">RUN REPORTS · ${reports.length}</div>${rows('docs:reports', reports)}`;
@@ -563,7 +563,7 @@ function tabPosts(d) {
   }).join('')}</table></div>` : '<div class="box dim">Nothing has been posted for this ticket.</div>';
   if (d.drafts.length) {
     mediaList('drafts', d.drafts.map((f) => ({ ...f, kind: 'doc' })));
-    html += `<div class="sec">DRAFTS ON DISK · ${d.drafts.length}</div><div class="box">${d.drafts.map((f, i) => `<div class="frow"><span class="g idle">¶</span><span class="nm" data-list="drafts" data-i="${i}">${esc(f.name)}</span><span></span><span class="faint">${esc(ago(f.mtime))}</span></div>`).join('')}</div>`;
+    html += `<div class="sec">DRAFTS ON DISK · ${d.drafts.length}</div><div class="box">${d.drafts.map((f, i) => `<div class="frow"><span class="g idle">¶</span><button type="button" class="nm" data-list="drafts" data-i="${i}">${esc(f.name)}</button><span></span><span class="faint">${esc(ago(f.mtime))}</span></div>`).join('')}</div>`;
   }
   if (d.answered.length) html += `<div class="sec">QUESTIONS ANSWERED</div><div class="box">${d.answered.map((a) => `<div>${esc(typeof a === 'string' ? a : JSON.stringify(a))}</div>`).join('')}</div>`;
   return html;
@@ -761,25 +761,33 @@ function closeDetail() { state.ticket = null; state.hit = null; state.detail = n
 // On Projects the preview opens in place, over the ticket's panel (#preview, outside the redrawn page, so a playing
 // video survives a redraw); elsewhere the full-window viewer
 function placePreview() {
-  const p = $('#preview'); if (!p || p.hidden) return;
-  const panel = $('#studio #s-panel'); if (!panel || !studio.open) { state.viewer = null; p.hidden = true; p.innerHTML = ''; return; }
+  const p = $('#preview'); if (!p) return; const panel = $('#studio #s-panel'); if (panel) panel.inert = !p.hidden; if (p.hidden) return; // (what the preview covers takes neither Tab nor Enter)
+  if (!panel || !studio.open) { state.viewer = null; p.hidden = true; p.innerHTML = ''; return; }
   const r = panel.getBoundingClientRect(); const top = Math.max(r.top, 0); const bottom = Math.min(r.bottom, innerHeight);
   Object.assign(p.style, { left: `${r.left}px`, top: `${top}px`, width: `${r.width}px`, height: `${Math.max(120, bottom - top)}px` });
 }
 addEventListener('resize', () => placePreview());
 async function showViewer() {
-  const v = state.viewer;
+  const v = state.viewer; const had = document.activeElement; const inside = !!had?.closest?.('#preview, #viewer'); const act = inside ? had.dataset.act : null;
   const inPlace = typeof studio !== 'undefined' && studio.open && !!$('#studio #s-panel');
   const el = inPlace ? $('#preview') : $('#viewer');
   const other = inPlace ? $('#viewer') : $('#preview'); if (other) { other.hidden = true; other.innerHTML = ''; }
-  if (!v) { el.hidden = true; el.innerHTML = ''; return; }
+  if (!v) {
+    el.hidden = true; el.innerHTML = ''; placePreview();
+    // back to what opened it, unless the person is somewhere else already
+    if (inside || had === document.body) { if (opener?.mark && studio.open) refocus($('#studio'), opener.mark); else if (opener?.el?.isConnected) opener.el.focus({ preventScroll: true }); }
+    opener = null; return;
+  }
+  if (!opener) opener = { el: had, mark: focusMark($('#studio')) };
   const f = v.list[v.i];
   el.hidden = false; if (inPlace) placePreview();
   const nav = v.list.length > 1 ? `<button class="btn" data-act="prev">← prev</button><span class="dim">${v.i + 1} / ${v.list.length}</span><button class="btn" data-act="next">next →</button>` : '';
-  el.innerHTML = `<div class="v-head"><span class="nm">${esc(f.name)}</span><span class="pth" title="${esc(f.path)}">${esc(f.path)}</span>${nav}
+  el.innerHTML = `<span tabindex="0" data-edge="last"></span><div class="v-head"><span class="nm" title="${esc(f.name)}">${esc(f.name)}</span><span class="pth" title="${esc(f.path)}">${esc(f.path)}</span>${nav}
       <button class="btn" data-reveal="${esc(f.path)}">reveal</button><button class="btn" data-openpath="${esc(f.path)}">open externally</button><button class="x" style="margin-left:0" data-act="close-viewer">esc ✕</button></div>
-    <div class="v-body" id="vbody"></div>`;
-  if (inPlace) { el.firstElementChild.classList.add('p-head'); const b = el.querySelector('.v-body'); b.id = 'pbody'; b.classList.add('p-body'); placePreview(); }
+    <div class="v-body" id="vbody"></div><span tabindex="0" data-edge="first"></span>`;
+  // the keyboard goes along: into the preview when it opens, and it stays on "next" while stepping
+  if (act) el.querySelector(`[data-act="${act}"]`)?.focus({ preventScroll: true }); if (!el.contains(document.activeElement)) el.focus({ preventScroll: true });
+  if (inPlace) { el.querySelector('.v-head').classList.add('p-head'); const b = el.querySelector('.v-body'); b.id = 'pbody'; b.classList.add('p-body'); placePreview(); }
   const body = el.querySelector('.v-body');
   if (f.kind === 'image') body.innerHTML = `<img src="${esc(fileUrl(f.path))}" alt="">`;
   // the video exactly as a tracker's player shows it: no caption track or .vtt sidecar is added, so a video whose
@@ -802,6 +810,11 @@ async function showViewer() {
     }
   } else body.innerHTML = `<div class="dim" style="text-align:center">Test Lab does not render this file type (${bytes(f.size ?? 0)}).<br><br><button class="btn" data-openpath="${esc(f.path)}">open externally</button> <button class="btn" data-reveal="${esc(f.path)}">reveal in folder</button></div>`;
 }
+let opener = null; // what had the focus when the preview opened
+// Tab stays in the preview: past its last control comes the first one, and the other way round
+document.addEventListener('focusin', (e) => {
+  const to = e.target.dataset?.edge; if (!to) return; const all = [...e.target.parentElement.querySelectorAll('button, a[href], video, [tabindex="0"]:not([data-edge])')]; (to === 'first' ? all[0] : all.at(-1))?.focus();
+});
 function openViewer(list, i) { state.viewer = { list, i }; showViewer(); }
 function stepViewer(n) { const v = state.viewer; if (!v) return; v.i = (v.i + n + v.list.length) % v.list.length; showViewer(); }
 function viewPath(p) { const name = p.split(/[\\/]/).pop(); const ext = name.split('.').pop().toLowerCase(); openViewer([{ path: p, name, kind: ext === 'md' ? 'doc' : ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) ? 'image' : ['mp4', 'webm', 'mov'].includes(ext) ? 'video' : 'text' }], 0); }
