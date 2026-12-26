@@ -161,15 +161,20 @@ async function startEdit() { if (typeof panelGivesWay === 'function') panelGives
 // Choose a tab on the ticket page. From the keyboard the focus follows the tab; from a click the focus stays where the click put it.
 // The run's files for the ticket (scenarios, evidence, bugs, documents), read from disk as the board reads them
 async function fetchDet(key, force = false) {
-  if (!key || (!force && studio.det?.key === key) || studio.detLoading === key) return;
+  if (!key || (!force && studio.det?.key === key)) return;
+  if (studio.detLoading === key) { if (force) studio.detAgain = key; return; } // (asked again while it reads: read once more, a file may have come meanwhile)
   studio.detLoading = key;
   let d = null; try { d = await window.lab.ticket(key); } catch { d = null; }
   if (studio.detLoading === key) studio.detLoading = null;
+  if (studio.detAgain === key) { studio.detAgain = null; setTimeout(() => fetchDet(key, true)); }
   if (studio.sel !== key && studio.foreign?.key !== key) return;
   const sig = JSON.stringify(d);
   if (studio.det?.key === key && studio.det.sig === sig) return;
   studio.det = { key, d, sig }; if (studio.open) renderStudio();
 }
+// the ticket whose page is open: a project's, or one of the loop's that no project has; and its files, read again
+const shownKey = () => studio.foreign?.key ?? studio.sel;
+const readShown = () => fetchDet(shownKey(), true);
 const DET_TABS = ['scenarios', 'evidence', 'bugs', 'docs'];
 // evidence a draft can carry: screenshots and videos first, then logs and documents; never run scratch files
 const evidenceOf = (d) => (d?.files ?? []).filter((f) => !f.foreign && !f.working && !f.runNote && f.owner === d.key);
@@ -239,7 +244,7 @@ function detPanel(tab, t) {
 function setPane(id, { focusTab = false, focusInput = false } = {}) {
   if (studio.pane !== id && state.viewer) { state.viewer = null; showViewer(); }
   studio.pane = id; renderStudio();
-  if (DET_TABS.includes(id) && studio.sel) fetchDet(studio.sel, true);
+  if (DET_TABS.includes(id)) readShown();
   if (focusTab) document.getElementById(`s-tab-${id}`)?.focus();
 }
 // The old board is retired (step 12): leaving Projects goes to the Loop page, which sits beside the same ticket list
@@ -995,7 +1000,7 @@ function overviewHtml(t, active, canRun) {
 // here; those belong to a project). Esc or "back" returns to where it was opened from.
 const FOREIGN_TABS = [['overview', 'Overview'], ['scenarios', 'Scenarios'], ['evidence', 'Evidence'], ['bugs', 'Bugs'], ['docs', 'Docs']];
 // owner: the project its Jira project belongs to, when there is one (and the ticket is not in its list)
-function openForeignTicket(it, owner = null) { studio.foreign = { key: it.ticket, title: it.ticketTitle ?? it.title ?? '', status: it.event?.status ?? null, lane: it.lane, owner: owner?.id ?? null }; studio.pane = 'overview'; studio.open = true; renderStudio(); if (typeof renderSwitcher === 'function') renderSwitcher(); }
+function openForeignTicket(it, owner = null) { studio.foreign = { key: it.ticket, title: it.ticketTitle ?? it.title ?? '', status: it.event?.status ?? null, lane: it.lane, owner: owner?.id ?? null }; studio.pane = 'overview'; studio.open = true; renderStudio(); readShown(); if (typeof renderSwitcher === 'function') renderSwitcher(); }
 function foreignHtml() {
   const f = studio.foreign; const t = { key: f.key, summary: f.title }; const owner = studio.data?.projects.find((p) => p.id === f.owner) ?? null; const site = owner?.jira.site ?? state.model?.jiraSite ?? null;
   const tab = FOREIGN_TABS.some(([id]) => id === studio.pane) ? studio.pane : 'overview';

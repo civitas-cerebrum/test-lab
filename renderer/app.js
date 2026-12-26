@@ -942,7 +942,7 @@ async function load() {
   if (!state.onboarded) { state.onboarded = true; openStudio(); }
   if (state.ticket) await loadDetail(); else renderDetail();
 }
-window.lab.onChanged(() => { load(); if (studio.open && studio.det?.key === studio.sel) fetchDet(studio.sel, true); /* a run's files changed: the counts on the ticket's tabs too */ if (chat.open) refreshCo().then(renderChat); });
+window.lab.onChanged(() => { load(); if (studio.open && studio.det?.key === shownKey()) readShown(); /* a run's files changed: the counts on the ticket's tabs too */ if (chat.open) refreshCo().then(renderChat); });
 window.lab.onJira(async () => { if (state.model) { state.model.jira = (await window.lab.model()).jira; stamp(); } });
 window.lab.onOpenSettings(() => openSettings());
 // the app menu's setup entry: the 3-step setup (the old onboarding sheet only behind the development flag)
