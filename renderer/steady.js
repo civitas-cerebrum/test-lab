@@ -52,7 +52,9 @@ function focusMark(root) {
   const data = [...e.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join('');
   const sel = e.id ? `#${CSS.escape(e.id)}` : `${e.tagName.toLowerCase()}${data}${e.type === 'radio' ? `[value="${CSS.escape(e.value)}"]` : ''}`;
   const box = /^(INPUT|TEXTAREA)$/.test(e.tagName) && typeof e.selectionStart === 'number';
-  return { sel, i: [...root.querySelectorAll(sel)].indexOf(e), text: data || e.id ? null : e.textContent, part: e.closest('.runctl') ? 'run' : e.closest('#pin') ? 'pin' : null, caret: box ? [e.selectionStart, e.selectionEnd, e.selectionDirection] : null, top: e.scrollTop };
+  // a number box tells nobody where its caret is: only whether all of it was selected, as after Tab, can be seen
+  const blind = e.tagName === 'INPUT' && !box && ['number', 'email'].includes(e.type); const all = blind && !!e.value && String(document.getSelection()) === e.value;
+  return { sel, blind: blind ? (all ? 'all' : 'end') : null, i: [...root.querySelectorAll(sel)].indexOf(e), text: data || e.id ? null : e.textContent, part: e.closest('.runctl') ? 'run' : e.closest('#pin') ? 'pin' : null, caret: box ? [e.selectionStart, e.selectionEnd, e.selectionDirection] : null, top: e.scrollTop };
 }
 // give the focus back: to the same control, else to what `instead` answers for it. Only when the redraw took it away.
 function refocus(root, m, instead = null) {
@@ -62,5 +64,6 @@ function refocus(root, m, instead = null) {
   if (!e || e.disabled) { lost.root = root; lost.mark = m; return; }
   if (document.activeElement !== e) e.focus({ preventScroll: true });
   if (same && m.caret) { try { e.setSelectionRange(...m.caret); } catch { /* not a text box */ } e.scrollTop = m.top; }
+  if (same && m.blind) { if (m.blind === 'all') e.select?.(); else { const v = e.value; e.value = ''; e.value = v; } } // (written again, the caret stands after it; focus alone puts it in front, and what is typed next too)
   if (document.activeElement !== e) { lost.root = root; lost.mark = m; } else lost.mark = null;
 }
