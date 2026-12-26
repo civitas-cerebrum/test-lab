@@ -762,7 +762,7 @@ function closeDetail() { state.ticket = null; state.hit = null; state.detail = n
 // video survives a redraw); elsewhere the full-window viewer
 function placePreview() {
   const p = $('#preview'); if (!p) return; const panel = $('#studio #s-panel'); if (panel) panel.inert = !p.hidden; if (p.hidden) return; // (what the preview covers takes neither Tab nor Enter)
-  if (!panel || !studio.open) { state.viewer = null; p.hidden = true; p.innerHTML = ''; return; }
+  if (!panel || !studio.open) { state.viewer = null; opener = null; p.hidden = true; p.innerHTML = ''; return; }
   const r = panel.getBoundingClientRect(); const top = Math.max(r.top, 0); const bottom = Math.min(r.bottom, innerHeight);
   Object.assign(p.style, { left: `${r.left}px`, top: `${top}px`, width: `${r.width}px`, height: `${Math.max(120, bottom - top)}px` });
 }
