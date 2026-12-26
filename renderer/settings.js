@@ -124,10 +124,11 @@ function notificationsHtml() {
   return `<section class="sgroup" id="notify-settings" data-group="notifications"><h3>Notifications</h3>
     <p class="dim">Test Lab tells you when something needs you, once per event; clicking one opens it.</p>
     ${n.kinds.map((k) => `<label class="n-kind"><input type="checkbox" data-notify-kind="${esc(k.id)}" ${k.on ? 'checked' : ''}><span>${esc(k.label)}${k.hint ? ` <span class="faint">· ${esc(k.hint)}</span>` : ''}</span></label>`).join('')}
+    ${n.failed ? `<p class="n-status bad" role="alert" data-notify-failed>${esc(n.failed)}</p>` : ''}
     <div class="frow2"><button class="btn" data-sheet="notify-test" ${n.busy ? 'disabled' : ''}>${n.busy ? 'sending…' : 'send a test notification'}</button>${n.mac || n.win ? `<button class="btn ${off ? 'primary' : ''}" data-sheet="notify-system">${n.mac ? 'open System Settings → Notifications → Test Lab' : 'open Windows Settings → Notifications'}</button>` : ''}</div>
     <p class="n-status ${t ? (t.state === 'shown' ? 'ok' : 'bad') : 'dim'}">${t ? esc(t.text) : `Not tested yet. If notifications never appear, ${n.mac ? 'macOS' : n.win ? 'Windows' : 'the system'} has them off for Test Lab.`}${off && n.mac ? ' Turn on "Allow notifications" for Test Lab in System Settings → Notifications.' : off && n.win ? ' Turn on notifications for Test Lab in Settings → System → Notifications.' : ''}</p></section>`;
 }
-async function loadNotify() { sheet.notify = { ...(await window.lab.notifyPrefs()), test: sheet.notify?.test ?? null }; if (sheet.mode === 'settings') renderSheet(); }
+async function loadNotify() { sheet.notify = { ...(await window.lab.notifyPrefs()), test: sheet.notify?.test ?? null, failed: sheet.notify?.failed ?? null }; if (sheet.mode === 'settings') renderSheet(); }
 
 // The sessions to choose from: attach to one that exists, or have Test Lab start its own
 function sessionsHtml(h) {
@@ -457,8 +458,10 @@ document.addEventListener('input', (ev) => {
 document.addEventListener('change', async (e) => {
   const k = e.target.closest?.('[data-notify-kind]');
   if (!k) return;
-  await window.lab.notifySet(k.dataset.notifyKind, k.checked);
-  await loadNotify();
+  const kind = k.dataset.notifyKind; const on = k.checked; let r; try { r = await window.lab.notifySet(kind, on); } catch (err) { r = { ok: false, error: String(err?.message ?? err) }; }
+  if (sheet.notify) sheet.notify.failed = r?.ok ? null : `Not saved: "${sheet.notify.kinds.find((x) => x.id === kind)?.label ?? kind}" is still ${on ? 'off' : 'on'}. ${r?.error ?? 'Test Lab gave no answer'}`;
+  await loadNotify(); // (the boxes as they are kept, whatever was clicked)
+  document.querySelector(`[data-notify-kind="${kind}"]`)?.focus({ preventScroll: true });
 });
 // a notification was clicked: open what it is about
 // A notification's click brings what it is about to the front: whatever else is open (Settings, the console, the

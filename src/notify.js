@@ -26,7 +26,7 @@ function createNotifier({ Notification, file, onClick = () => {}, setTimer = set
   const setKind = (kind, on) => {
     if (!KINDS.some((k) => k.id === kind)) return { ok: false, error: `No such kind: ${kind}` };
     const j = readPrefs(); j.kinds = { ...(j.kinds ?? {}), [kind]: !!on };
-    fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(j, null, 2));
+    try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(j, null, 2)); } catch (err) { return { ok: false, error: `${file} cannot be written (${err.code ?? err.message})` }; }
     return { ok: true, kinds: prefs() };
   };
   const supported = () => { try { return !!Notification && (typeof Notification.isSupported !== 'function' || Notification.isSupported()); } catch { return false; } };
