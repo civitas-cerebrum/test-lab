@@ -1,7 +1,7 @@
 // What a newcomer changes and undoes: the project's settings one part at a time, a draft's status move, a draft that was
 // not posted, and a run cut by quitting. Pure logic, stand-in Jira, fictional data only. Run: npm test
-const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
-const APP = path.join(__dirname, '..'); const T = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-use-'));
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
+const APP = path.join(__dirname, '..'); const temp = require('./temp.js'); const T = temp('t');
 const { createProjects, patched } = require(`${APP}/src/product/projects.js`);
 const { createPipeline } = require(`${APP}/src/product/pipeline.js`);
 const { sessionKit } = require('./session-kit.js');

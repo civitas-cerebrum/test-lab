@@ -1,7 +1,7 @@
 // The coordinator's exchange with Test Lab: what sessions.json says, and how a run it asks for is answered. The pipeline
 // runs for real against the stand-in Jira and scripted runs (tests/scripted-engine.js), invented data only. Run: npm test
-const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
-const APP = path.join(__dirname, '..'); const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-coord-')));
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
+const APP = path.join(__dirname, '..'); const temp = require('./temp.js'); const T = fs.realpathSync(temp('t'));
 const { createJiraClient } = require(`${APP}/src/product/jira.js`); const { createProjects } = require(`${APP}/src/product/projects.js`);
 const { createPipeline } = require(`${APP}/src/product/pipeline.js`); const { createVault } = require(`${APP}/src/product/vault.js`);
 const { engineDriver, createFakeEngine, quick } = require('./scripted-engine.js'); const coord = require(`${APP}/src/coordinator.js`);

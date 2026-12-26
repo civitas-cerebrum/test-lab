@@ -1,7 +1,7 @@
 const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os'); const crypto = require('node:crypto');
 // "Advanced: plugins and checks": the project-level customisation points. Fictional data only; stand-in commands are node
 // scripts started as `node <script>`. Run: node tests/custom.test.js (part of npm test)
-const APP = path.join(__dirname, '..'); const T = fs.realpathSync(process.env.T || fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-c-')));
+const APP = path.join(__dirname, '..'); const temp = require('./temp.js'); const T = fs.realpathSync(process.env.T || temp('t'));
 const P = require(`${APP}/src/product/projects.js`);
 const S = require(`${APP}/src/product/sessions.js`);
 const PL = require(`${APP}/src/product/pipeline.js`);

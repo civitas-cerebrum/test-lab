@@ -1,13 +1,13 @@
 // What a new person meets first, through the same calls the window makes: the OK runs need for a folder, a Jira token
 // that is missing or refused, an API key without Claude Code, removing a project. Stand-ins only, fictional data.
-const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
 const { sessionKit } = require('./session-kit.js');
 const { setupProduct } = require('../src/product/index.js');
 const coord = require('../src/coordinator.js');
 delete process.env.CLAUDE_CONFIG_DIR;
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const until = async (fn, what, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await wait(40); } throw new Error(`timed out waiting: ${what}`); };
-const T = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-onboarding-')));
+const temp = require('./temp.js'); const T = fs.realpathSync.native(temp('t'));
 
 (async () => {
   const jira = await require('./jira-stub.js')();

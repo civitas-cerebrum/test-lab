@@ -318,7 +318,7 @@ module.exports = (win, app) => {
       // h a code folder Claude Code does not trust: the run is not started, the ticket names the folder and offers the
       // run without it; Claude Code's trust record is not touched
       {
-        const other = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'testlab-untrusted-')); const cfg = fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8');
+        const other = fs.mkdtempSync(path.join(process.env.TEST_LAB_OUTSIDE, 'untrusted-')); const cfg = fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8');
         check(await setProject(`p.notes = 'Team note. [fake:slow]'; p.practices.preMerge = { where: 'local', codeRepos: [${JSON.stringify(other)}] }`), 'the project was not saved');
         await js(`window.lab.studio.poll(${JSON.stringify(pid)})`); const t5 = await ticket('SHOP-105'); const n0 = calls().filter((c) => c.argv.includes('--settings')).length;
         await js(`window.lab.studio.requeue(${JSON.stringify(pid)}, 'SHOP-105')`); const r = await js(`window.lab.studio.run(${JSON.stringify(pid)}, 'SHOP-105')`);

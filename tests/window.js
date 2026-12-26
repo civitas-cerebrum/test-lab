@@ -2,9 +2,20 @@
 // Each step is a harness in tests/window/; they share one fresh user-data folder, in order. Run: npm run test:window
 delete process.env.CLAUDE_CONFIG_DIR; // the app under test gets a home of its own; Claude Code's folder is in it
 const { spawnSync } = require('node:child_process');
-const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+const fs = require('node:fs'); const path = require('node:path');
 const root = path.join(__dirname, '..');
-const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-window-'))); // real path: a session's folder is recorded as one
+const only = process.argv.slice(2); // e.g. node tests/window.js console
+const STEPS = ['studio', 'search', 'jql', 'setup', 'usability', 'onboarding', 'clicks', 'daily', 'settings', 'permissions', 'custom', 'custom-run', 'holds', 'inbox', 'drafts', 'slips', 'auto-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
+// a misspelt step would run nothing and still say that all checks passed
+{ const unknown = only.filter((x) => !STEPS.includes(x)); if (unknown.length) { console.error(`Unknown step: ${unknown.join(', ')}. Steps: ${STEPS.join(', ')}`); process.exit(2); } }
+// a run that passed leaves nothing, its screenshots (shots/) included: TEST_LAB_KEEP=1 keeps them. The steps that make the
+// website's pictures always do
+const temp = require('./temp.js'); if (only.some((x) => x.startsWith('pictures'))) temp.keep();
+const T = fs.realpathSync(temp('t')); // real path: a session's folder is recorded as one
+const outside = fs.realpathSync(temp('outside')); // beside T, which the stand-in Claude Code trusts with all that is in it
+// what the steps launched and has not ended: Ctrl+C ends it before the folder goes
+const running = new Set(); temp.first(() => Promise.all([...running].map((c) => new Promise((r) => { c.once('exit', r); c.kill('SIGKILL'); }))));
+temp.always(path.join(T, 'electron')); const { placesOf } = require('../src/product/run-place.js'); // the bundle clone
 fs.mkdirSync(path.join(T, 'shots'));
 const repo = path.join(T, 'prod1', 'repo'); fs.mkdirSync(repo, { recursive: true });
 fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'web-shop', scripts: { 'db:seed': 'node seed.js' }, devDependencies: { '@playwright/test': '^1.62.0' } }));
@@ -139,13 +150,9 @@ function electronBin() {
   });
   // every other step reads sessions from an empty throwaway folder, never the real ~/.claude/jobs
   const emptyHome = path.join(T, 'home-empty'); fs.mkdirSync(path.join(emptyHome, '.claude', 'jobs'), { recursive: true });
-  const only = process.argv.slice(2); // e.g. node tests/window.js console
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if ((only.includes('coordinator') || only.includes('coordinator-project') || only.includes('coordinator-attached')) && !only.includes('studio')) only.unshift('studio');
   if (['search', 'jql', 'settings', 'console', 'posted', 'permissions', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'auto-run', 'inbox', 'drafts', 'slips'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
-  const STEPS = ['studio', 'search', 'jql', 'setup', 'usability', 'onboarding', 'clicks', 'daily', 'settings', 'permissions', 'custom', 'custom-run', 'holds', 'inbox', 'drafts', 'slips', 'auto-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
-  // a misspelt step would run nothing and still say that all checks passed
-  { const unknown = only.filter((x) => !STEPS.includes(x)); if (unknown.length) { console.error(`Unknown step: ${unknown.join(', ')}. Steps: ${STEPS.join(', ')}`); process.exit(2); } }
   // --use-mock-keychain: a test launch never asks the real macOS keychain (a fresh install's bundle has no access to it,
   // and a hidden window can never answer its prompt); safeStorage still encrypts, with a test key
   // "pictures" and "pictures-setup" are no checks: they make the website's pictures, and run only when named
@@ -216,19 +223,19 @@ function electronBin() {
     let launches = 0;
     const launch = (more = {}) => new Promise((resolve) => {
       const beat = path.join(T, `beat-${step}-${launches += 1}.json`); const t0 = Date.now();
-      const env = { ...process.env, T, TEST_LAB_CONFIG: path.join(T, 'no-config', 'config.json'), TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: (own ?? jira).url, TEST_LAB_HARNESS: path.join(__dirname, 'window', 'watch.js'), TEST_LAB_STEP_FILE: path.join(__dirname, 'window', `${harness}.js`), TEST_LAB_BEAT: beat, TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: tuiBin, TEST_LAB_SESSIONS_HOME: emptyHome,
+      const env = { ...process.env, T, TEST_LAB_OUTSIDE: outside, TEST_LAB_CONFIG: path.join(T, 'no-config', 'config.json'), TEST_LAB_ENGINE: 'fake', TEST_LAB_JIRA_BASE: (own ?? jira).url, TEST_LAB_HARNESS: path.join(__dirname, 'window', 'watch.js'), TEST_LAB_STEP_FILE: path.join(__dirname, 'window', `${harness}.js`), TEST_LAB_BEAT: beat, TEST_LAB_SHOTS: path.join(T, 'shots'), TEST_LAB_USERDATA: path.join(T, 'userdata'), TEST_LAB_PIPELINE_NAME: 'none-here', TEST_LAB_NPM_REGISTRY: 'http://127.0.0.1:9', TEST_LAB_ASSISTANT_BIN: tuiBin, TEST_LAB_SESSIONS_HOME: emptyHome,
         // every launch runs against the stand-in claude, never the real one: a ticket's run is a session of the stand-in,
         // looked at often and moving fast; only the coordinator steps let Test Lab start a coordinator by itself
         TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_CLAUDE_CONFIG: allTrusted, TEST_LAB_CLAUDE_LOG: path.join(T, `claude-${step}.log`), TEST_LAB_LETS_CODE_BIN: standIn('fake-lets-code.js'), TEST_LAB_LETS_CODE_LOG: path.join(T, `lets-code-${step}.log`),
         TEST_LAB_SESSION_POLL_MS: '250', TEST_LAB_FAKE_STEP_MS: '250', TEST_LAB_PANEL_DEFAULT: '0', ...(step.startsWith('coordinator') || step.startsWith('sessions') || step === 'pictures' ? {} : { TEST_LAB_AUTO_COORDINATOR: '0' }), ...extra[step], ...more };
       // Chromium's own files go to the check's folder from the first moment, before the app has read where its data is
-      const child = require('node:child_process').spawn(electron, ['--use-mock-keychain', `--user-data-dir=${env.TEST_LAB_USERDATA}`, root], { env });
+      const child = require('node:child_process').spawn(electron, ['--use-mock-keychain', `--user-data-dir=${env.TEST_LAB_USERDATA}`, root], { env }); running.add(child); temp.always(placesOf(env.TEST_LAB_USERDATA)); // its runs live on when it quits, and so does their folder beside ours
       let out = ''; const take = (d) => { out += String(d).replace(/^\[h\] /gm, `[h] ${((Date.now() - t0) / 1000).toFixed(1)}s `); }; child.stdout.on('data', take); child.stderr.on('data', take); // each line with when it came
       // a step that hangs is ended and fails with what it said so far, instead of holding the computer it runs on
       const mins = Number(process.env.TEST_LAB_STEP_MINUTES) || 12; const which = env.TEST_LAB_QUIT_N ? ` (quit ${env.TEST_LAB_QUIT_N})` : '';
       const dog = setTimeout(() => { out += `\n[h] FAILED ${step}${which} did not end within ${mins} minutes; its last lines are above\n${stillThere(child.pid, env.TEST_LAB_QUIT_TRACE, beat)}`; child.kill('SIGKILL'); setTimeout(() => resolve(out), 5000); }, mins * 60_000);
       // an app that does not end cleanly (an abort while quitting, a crash) fails its step, whatever its checks said
-      child.on('exit', (code, signal) => clearTimeout(dog) ?? resolve(code === 0 ? out : `${out}\n[h] FAILED the app ended with ${signal ?? `code ${code}`}, not cleanly\n`));
+      child.on('exit', (code, signal) => { clearTimeout(dog); running.delete(child); if (!temp.stopping()) resolve(code === 0 ? out : `${out}\n[h] FAILED the app ended with ${signal ?? `code ${code}`}, not cleanly\n`); });
     });
     // sessions-quit: the same quit several times at once (the machine under load is when a terminal's last output
     // used to arrive after the window was gone), each launch with its own data and sessions folder
@@ -241,7 +248,6 @@ function electronBin() {
     if (!lines.length || lines.some((l) => /FAILED|console Uncaught/.test(l))) failed = true;
   }
   jira.close();
-  fs.rmSync(path.join(T, 'electron'), { recursive: true, force: true }); // the bundle clone; the screenshots stay
-  console.log(failed ? 'WINDOW CHECKS FAILED' : `all window checks passed (screenshots in ${path.join(T, 'shots')})`);
+  console.log(failed ? 'WINDOW CHECKS FAILED' : 'all window checks passed');
   process.exit(failed ? 1 : 0);
 })();

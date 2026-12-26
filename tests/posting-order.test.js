@@ -2,8 +2,8 @@
 // main's checks doubt or take for a secret, and the team's own check before posting. For each combination: what the
 // stand-in Jira and GitHub really received by itself, and what they received when the person then pressed Post. Runs are
 // scripted (tests/scripted-engine.js), the team's command is a node script. Fictional data only. Run: npm test
-const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
-const APP = path.join(__dirname, '..'); const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-order-')));
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
+const APP = path.join(__dirname, '..'); const temp = require('./temp.js'); const T = fs.realpathSync(temp('t'));
 const { createJiraClient, adfText } = require(`${APP}/src/product/jira.js`); const { createGithub, createPullState } = require(`${APP}/src/product/github.js`);
 const { createProjects, ACTIONS } = require(`${APP}/src/product/projects.js`); const { createPipeline } = require(`${APP}/src/product/pipeline.js`);
 const { createVault } = require(`${APP}/src/product/vault.js`); const { createApprovals } = require(`${APP}/src/product/approvals.js`); const { createTeam } = require(`${APP}/src/product/team.js`);
@@ -178,5 +178,5 @@ const movedBack = async (L) => { L.jira.issues[KEY].fields.status.name = 'Ready 
     const move = () => L.t().posted.writes.find((w) => w.kind === 'move'); assert(!move().ok && move().retry && /waits for the comment/.test(move().error), JSON.stringify(L.t().posted.writes));
     L.jira.fails.comment = 1; assert((await L.pipe.retryPost(L.pid, KEY)).ok); assert.equal(L.sent().kinds, '-', 'refused again: the move still waits'); assert((await L.pipe.retryPost(L.pid, KEY)).ok); assert.equal(L.sent().kinds, 'comment move'); assert(L.t().posted.writes.every((w) => w.ok) && !L.t().error); assert.equal(L.t().posted.movedTo, 'Rework'); } finally { L.close(); } });
   assert.deepEqual(failed, [], failed.join('\n')); console.log('O7 a comment Jira refused: the move waits for it, by itself and by hand, and Retry sends both in that order');
-  fs.rmSync(T, { recursive: true, force: true }); console.log('all posting-order checks passed'); process.exit(0);
+  console.log('all posting-order checks passed'); process.exit(0);
 })().catch((err) => { console.error(err.message ?? err); process.exit(1); });

@@ -1,9 +1,9 @@
-const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os');
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
 // A run as a Claude Code background session: the command lines, the guard hook, the settings file, the transcript read
 // as events and the cost estimate, against the stand-in `claude` (tests/fake-claude-tui.js). Never a real session.
 // Fictional data only. Run: node tests/sessions.test.js (part of npm test)
 const { spawnSync } = require('node:child_process');
-const APP = path.join(__dirname, '..'); const T = process.env.T || fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-s-'));
+const APP = path.join(__dirname, '..'); const newFolder = require('./temp.js'); const T = process.env.T || newFolder('t');
 const hookFile = `${APP}/src/product/run-hook.js`;
 const { publishes, decide, exportLine, handEnv, NEVER } = require(hookFile);
 const S = require(`${APP}/src/product/sessions.js`);
@@ -43,7 +43,7 @@ function standIn(dir) {
 
   // s1b what an unattended run made itself, and programs' public files: read without a question; all else there still asks
   {
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const { its } = require(hookFile); const os = require('node:os'); const win = process.platform === 'win32';
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const { its } = require(hookFile); const win = process.platform === 'win32';
     const temp = `${base}/temp`; const sid = '8c240205-d89d-481a-9eb5-daeca52e805b'; const other = '11111111-2222-4333-8444-555555555555'; const put = (f, text = 'x') => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); return f; };
     const old = put(`${temp}/old/notes.txt`); const oldFile = put(`${temp}/old.log`); fs.mkdirSync(`${temp}/results-101`); const again = put(`${temp}/shop101-assert/shot.png`); const beside = put(`${temp}/shop101-assert/older.png`); const kit = `${base}/plugins/marketplaces/achilles`; put(`${kit}/skills/a.md`); put(`${base}/plugins/marketplaces/another/b.md`); const mine = `${temp}/shop101-coverage/cart-1/test-failed-1.png`;
     const libs = `${base}/up/node_modules`; put(`${libs}/@example/kit/README.md`); const browsers = `${base}/ms-playwright`; put(`${browsers}/chromium_headless_shell-1260/LICENSE`); put(`${browsers}/mcp-chrome-ab12/Default/Cookies`); const saved = `${base}/claude/projects/-work-shop`; put(`${saved}/${sid}/tool-results/b1.txt`); put(`${saved}/${other}/tool-results/b1.txt`);
@@ -72,7 +72,7 @@ function standIn(dir) {
     for (const tmp of ['/Users/tess', '/Users', '/']) assert.deepEqual(S.madeBy({ cwd: null, roots: [], home: '/Users/tess', user: '/Users/tess', platform: 'linux', env: {}, tmp, P: path.posix }).temp, ['/tmp'], `a temp folder with the home folder in it: ${tmp}`);
     // from the start of a run to the guard's answer, as Claude Code asks it: unattended goes, supervised asks, and a
     // continued run keeps the moment its session began
-    const D = S.createSessionDriver({ bin: () => 'claude', home: () => home, dataDir: data }); const real = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-made-'));
+    const D = S.createSessionDriver({ bin: () => 'claude', home: () => home, dataDir: data }); const real = newFolder('made');
     try {
       for (const [autonomy, want] of [['auto', 'goes'], ['autonomous', 'goes'], ['supervised', 'ask']]) {
         const dir = `${data}/projects/p1/sessions/made-${autonomy}`; assert(D.prepare({ dir, cwd: repo, roots, autonomy }).ok); const conf = () => JSON.parse(fs.readFileSync(`${dir}/hook.json`, 'utf8')); await wait(20);

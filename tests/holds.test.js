@@ -1,8 +1,8 @@
-const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os');
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
 // What must not go out, start or be lost: a ticket that left the pickup filter, a retry beside a quit, a removal or a run, a
 // full disk while posting, damaged data files, a request that cannot be filed away, two projects on one Jira project.
 // Fictional data only, stand-ins for Claude Code and Jira. Run: node tests/holds.test.js [name] (part of npm test)
-const T = fs.realpathSync.native(process.env.T || fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-q-')));
+const temp = require('./temp.js'); const T = fs.realpathSync.native(process.env.T || temp('t'));
 let jira = null; const { world, wait, until } = require('./world.js')(T, () => jira);
 const ALL = { defects: true, comment: true, move: true, pr: true }; const KEY = 'SHOP-101';
 const stateFile = (w) => path.join(w.kit.data, 'projects', w.pid, 'state.json');

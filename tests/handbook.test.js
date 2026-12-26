@@ -1,7 +1,7 @@
 // The coordinator's handbook (src/coordinator-skill): its copy into the coordinator's folder, how a start names it, and
 // that what it says is true: every button, field, file and state it names is looked up in the app. Run: npm test
-const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path'); const vm = require('node:vm');
-const APP = path.join(__dirname, '..'); const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-book-')));
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path'); const vm = require('node:vm');
+const APP = path.join(__dirname, '..'); const temp = require('./temp.js'); const T = fs.realpathSync(temp('t'));
 const { putHandbook, handbookAt, SOURCE, PLUGIN, SKILL } = require('../src/handbook.js'); const coord = require('../src/coordinator.js');
 const failed = []; const check = async (name, fn) => { try { await fn(); console.log(`ok   ${name}`); } catch (err) { failed.push(name); console.log(`FAIL ${name}\n     ${String(err.message ?? err).split('\n').slice(0, 14).join('\n     ')}`); } };
 const read = (...p) => fs.readFileSync(path.join(...p), 'utf8').replace(/\r\n/g, '\n');
@@ -174,7 +174,6 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
     assert.deepEqual(list(SOURCE).filter((f) => !f.endsWith('/') && !/\.md$|^\.claude-plugin\/plugin\.json$/.test(f)), [], 'the handbook holds text only, nothing that runs');
   });
 
-  fs.rmSync(T, { recursive: true, force: true });
   if (failed.length) { console.log(`\n${failed.length} failed: ${failed.join(' · ')}`); process.exit(1); }
   console.log('all handbook checks passed');
 })().catch((err) => { console.error(err); process.exit(1); });

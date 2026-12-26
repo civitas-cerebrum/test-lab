@@ -1,7 +1,7 @@
-const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os');
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
 // Where the team's rules meet the rest: a run request, the folder's OK, a result that cannot be saved, a removed project.
 // Fictional data only, stand-ins for Claude Code, Jira and git. Run: node tests/combined.test.js (part of npm test)
-const T = fs.realpathSync(process.env.T || fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-m-')));
+const temp = require('./temp.js'); const T = fs.realpathSync(process.env.T || temp('t'));
 let jira = null; const { world, wait, until } = require('./world.js')(T, () => jira);
 const CO = require('../src/coordinator.js'); const TEAM = path.join(__dirname, 'fake-team.js');
 const OK = { code: 0 }; const file = (n, v = OK) => { const f = path.join(T, `${n}.json`); fs.writeFileSync(f, JSON.stringify(v)); return f; };

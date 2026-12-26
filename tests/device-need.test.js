@@ -2,7 +2,7 @@
 // capabilities files) and while it runs (the command it is about to give). Invented phones and projects; no real adb.
 const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
 const D = require('../src/product/device.js');
-const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-device-'))); const repo = path.join(T, 'repo');
+const temp = require('./temp.js'); const T = fs.realpathSync(temp('t')); const repo = path.join(T, 'repo');
 const put = (rel, body) => { const f = path.join(repo, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, typeof body === 'string' ? body : JSON.stringify(body)); return f; };
 const A = 'FAKE0PIXEL01'; const B = 'FAKE0PIXEL02'; const I = '00000000-0000000000000FAE';
 (async () => {
@@ -88,5 +88,5 @@ const A = 'FAKE0PIXEL01'; const B = 'FAKE0PIXEL02'; const I = '00000000-00000000
     const was = fs.renameSync; const no = new Map(); fs.renameSync = (from, to) => { const n = no.get(to) ?? 0; if (n < 3) { no.set(to, n + 1); throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' }); } return was(from, to); };
     try { const r = await P.guard(sdir, { tool_input: { command: `adb -s ${A} shell ls` }, cwd: T }); assert.match(r?.deny ?? '', /in use by the QA coordinator/); const files = fs.readdirSync(sdir).filter((n) => n !== 'phones.json' && !n.endsWith('.tmp')); assert.equal(files.length, 1, `Test Lab is not told that the run was refused its phone: ${files}`); assert([...no.keys()].some((f) => f.endsWith(files[0])), 'the refusal was tried'); F.prepare(dir); } finally { fs.renameSync = was; } }
   console.log('D7 a file somebody reads just then is replaced a moment later (Windows): no word to Test Lab or the coordinator is lost');
-  fs.rmSync(T, { recursive: true, force: true }); console.log('all device checks passed');
+  console.log('all device checks passed');
 })().catch((err) => { console.error(err); process.exit(1); });

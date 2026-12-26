@@ -2,9 +2,9 @@
 // off adb, the network, Claude's usage limit) is waited for and continued in the run's own session. The real pipeline and
 // session driver against the stand-in Claude Code (whose commands go through the run's real hooks) and Jira, with invented
 // phones and a stand-in adb. Each check runs by itself: node tests/auto-run.test.js [A4 …]. Run: npm test
-const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path'); const { spawnSync, spawn } = require('node:child_process');
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path'); const { spawnSync, spawn } = require('node:child_process');
 const L = require('../src/device-leases.js'); const { createPhones } = require('../src/product/phones.js'); const { createPlaces } = require('../src/product/run-place.js'); const { findAdb, createAdb } = require('../src/product/device.js'); const { limitTurn, netTurn } = require('../src/product/waits.js');
-const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-auto-'))); let jira = null; let seq = 0; const { world, wait } = require('./world.js')(T, () => jira);
+const temp = require('./temp.js'); const T = fs.realpathSync(process.env.LAB_T ?? temp('t')); let jira = null; let seq = 0; const { world, wait } = require('./world.js')(T, () => jira);
 const until = async (fn, why = 'a condition', ms = process.argv[2] === 'lab-process' ? 120_000 : 20000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await wait(25); } throw new Error(`timed out waiting for ${why}`); };
 const PHONE = 'FAKE0PIXEL01'; const PHONE2 = 'FAKE0PIXEL02'; const WIN = process.platform === 'win32';
 const SUMMARY = { 'SHOP-101': '[Android] Checkout with a saved card', 'SHOP-102': '[Web] Discount codes at checkout', 'SHOP-104': '[Android] Cart badge shows wrong count' };
@@ -87,7 +87,7 @@ const checks = {
     const on = `const fs=require('fs');try{fs.writeFileSync(${JSON.stringify(inside)},'coordinator since '+Date.now(),{flag:'wx'})}catch(e){fs.appendFileSync(${JSON.stringify(log)},'TWO coordinator at '+Date.now()+' '+e.code+'\\n')}setTimeout(()=>{fs.rmSync(${JSON.stringify(inside)},{force:true});fs.appendFileSync(${JSON.stringify(log)},'coordinator\\n')},15)`;
     const go = (args, env) => new Promise((r) => { const c = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env } }); let out = ''; c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { out += d; }); c.on('exit', (code) => r({ code, out })); });
     const co = (async () => { while (!stop) { await go([cmd, 'hold', PHONE, 'SHOP-9', '--', process.execPath, '-e', on]); await wait(200); } })();
-    const all = await Promise.all(Array.from({ length: N }, (_, i) => go([__filename, 'lab-process'], { LAB_COORD: coordDir, LAB_INSIDE: inside, LAB_LOG: log }))); stop = true; await co; for (const l of all) assert.equal(l.code, 0, l.out.slice(-1500));
+    const all = await Promise.all(Array.from({ length: N }, (_, i) => go([__filename, 'lab-process'], { LAB_T: temp('lab'), LAB_COORD: coordDir, LAB_INSIDE: inside, LAB_LOG: log }))); stop = true; await co; for (const l of all) assert.equal(l.code, 0, l.out.slice(-1500));
     const lines = fs.readFileSync(log, 'utf8').trim().split('\n'); assert(!lines.some((x) => /^TWO/.test(x)), `two on one phone: ${lines.join(' ')}`); assert.equal(lines.filter((x) => x === 'run').length, N * 2, lines.join()); assert(lines.includes('coordinator')); assert.deepEqual(JSON.parse(fs.readFileSync(path.join(coordDir, 'device-leases.json'), 'utf8')), {});
   },
   async A34() { // a phone that becomes free: the coordinator is told at once, in a numbered event, with which one and why
@@ -200,9 +200,8 @@ async function labProcess() {
 }
 (async () => {
   jira = await require('./jira-stub.js')();
-  if (process.argv[2] === 'lab-process') { let code = 0; try { await labProcess(); } catch (err) { code = 1; console.error(err.stack); } try { fs.rmSync(T, { recursive: true, force: true, maxRetries: 5 }); } catch { /* Windows may still hold it */ } process.exit(code); }
+  if (process.argv[2] === 'lab-process') { let code = 0; try { await labProcess(); } catch (err) { code = 1; console.error(err.stack); } process.exit(code); }
   const only = process.argv.slice(2); let bad = 0;
   for (const [k, fn] of Object.entries(checks)) { if (only.length && !only.includes(k)) continue; const t = Date.now(); try { await fn(); console.log(`${k} ok (${Math.round((Date.now() - t) / 100) / 10} s)`); } catch (err) { bad += 1; console.error(`${k} FAILED: ${err.stack}`); if (process.env.SHOW) for (const X of labs) console.error(JSON.stringify([X.w.pipe.status(X.pid).tickets.map(({ key, state, deferred, error, asked, runs }) => ({ key, state, deferred, error, asked, runs })), X.lease(), X.told], null, 1)); for (const X of labs) { for (const i of X.kicks) clearInterval(i); try { X.w.pipe.close(); } catch { /* closed */ } } } labs.length = 0; }
-  try { fs.rmSync(T, { recursive: true, force: true, maxRetries: 5 }); } catch { /* Windows may still hold it */ }
   console.log(bad ? `${bad} auto-run checks failed` : 'all auto-run checks passed'); process.exit(bad ? 1 : 0);
 })();

@@ -1,8 +1,8 @@
 // The Jira actions the coordinator asks Test Lab for: a comment or a status move, written as a file in its folder. They go out
 // through the one post, under the project's comment and move permissions. The real pipeline against the stand-in Jira,
 // invented data only. Run: npm test (REQ=<prefix> runs only the checks that start with it)
-const assert = require('node:assert'); const crypto = require('node:crypto'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
-const APP = path.join(__dirname, '..'); const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-req-')));
+const assert = require('node:assert'); const crypto = require('node:crypto'); const fs = require('node:fs'); const path = require('node:path');
+const APP = path.join(__dirname, '..'); const temp = require('./temp.js'); const T = fs.realpathSync(temp('t'));
 const { createPipeline } = require(`${APP}/src/product/pipeline.js`); const { sessionKit } = require('./session-kit.js');
 const { createJiraClient, adfText } = require(`${APP}/src/product/jira.js`); const { createProjects } = require(`${APP}/src/product/projects.js`);
 const { createVault } = require(`${APP}/src/product/vault.js`);
@@ -222,7 +222,7 @@ const PROOF = `tlp_${crypto.randomBytes(24).toString('base64url')}`; // what onl
   await check('17 a run that waits to start or go on: Done is refused, another move waits; plain queued is free', async () => { const L = await lab(ON); const f = `${L.dir}/state/${L.pid}/state.json`; const put = (o) => { L.pipe.close(); const j = JSON.parse(fs.readFileSync(f, 'utf8')); Object.assign(j.tickets[KEY], { state: 'queued', deferred: null, asked: false }, o); fs.writeFileSync(f, JSON.stringify(j)); L.open(); }; const far = new Date(Date.now() + 3600e3).toISOString();
     for (const o of [{ deferred: { cause: 'limit', reason: 'x', until: far, resume: true } }, { deferred: { cause: 'network', reason: 'x', until: far } }, { asked: true, deferred: { reason: 'x', until: far } }]) { put(o); mark(); const r = await L.ask(both('Done')); assert(!r.ok && /waits to start or go on/.test(r.error), JSON.stringify(r)); assert.equal(kinds(), ''); assert.match((await L.ask(move('Rework'))).note, /waits to start or go on/); assert.equal(kinds(), ''); await L.pipe.decideRequest(L.pid, KEY, L.last().id, { approve: false }); }
     put({}); await L.ask(comment()); mark(); assert.equal((await L.ask(both('Rework'))).state, 'done'); assert.equal(L.t().state, 'queued', 'and it is as it was'); L.pipe.close(); });
-  jira.close(); fs.rmSync(T, { recursive: true, force: true });
+  jira.close();
   if (bad.length) throw new Error(`${bad.length} failed: ${bad.join(' | ')}`);
   console.log('all coordinator request checks passed'); process.exit(0);
 })().catch((e) => { console.error('FAILED', e.message ?? e); process.exit(1); });

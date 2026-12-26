@@ -1,7 +1,7 @@
 const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
 // Product mode against a stand-in Jira and the scripted engine. Fictional data only. Run: npm test
 const os = require('node:os');
-const APP = path.join(__dirname, '..'); const T = process.env.T || fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-'));
+const APP = path.join(__dirname, '..'); const temp = require('./temp.js'); const T = process.env.T || temp('t');
 const { createJiraClient, adfText } = require(`${APP}/src/product/jira.js`);
 const { discoverJira, discoverRepo } = require(`${APP}/src/product/discover.js`);
 const { createProjects, triggerJql } = require(`${APP}/src/product/projects.js`);
@@ -180,7 +180,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     // an earlier build's record: attachments by name only, no target or build on the run; the files are found through
     // the draft, one gone from disk says so, and the build is "not recorded" rather than guessed
     const { outFiles, testedOf } = require(`${APP}/src/product/pipeline.js`);
-    const ev = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-old-')); fs.writeFileSync(path.join(ev, 'a.png'), 'x');
+    const ev = temp('old'); fs.writeFileSync(path.join(ev, 'a.png'), 'x');
     const old = { prs: [{ url: 'https://github.com/acme/shop/pull/40217' }], summary: '[Android] Pay', runs: [{ id: 'X-1-a', endedAt: 'x' }],
       draft: { attachments: [{ name: 'a.png', path: path.join(ev, 'a.png') }, { name: 'b.png', path: path.join(ev, 'b.png') }] },
       posted: { writes: [{ kind: 'attachment', ok: true, name: 'a.png' }, { kind: 'attachment', ok: true, name: 'b.png' }, { kind: 'attachment', ok: false, name: 'c.png', error: 'no' }, { kind: 'attachment', ok: true, name: 'nowhere.png' }] } };
@@ -202,7 +202,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     { // 4v the real record's header (an anonymised replica, tests/window/posted-fixture.js): the PR head is "head `<sha>`"
       // in backticks next to the PR; "main, commit <sha>" further down is the baseline, never the build tested; the market
       // is in the header ("Backend: UK staging"), the comment opening with "## QA: KEY", not a verdict line
-      const fx = require(`${APP}/tests/window/posted-fixture.js`); const rec = fx.ticketRecord(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-rec-')));
+      const fx = require(`${APP}/tests/window/posted-fixture.js`); const rec = fx.ticketRecord(temp('rec'));
       assert.equal(buildOf(rec.draft.text)?.sha, fx.HEAD, `the PR head, not the main baseline: ${JSON.stringify(buildOf(rec.draft.text))}`);
       assert.equal(buildOf(`The same tests ran on a main build without this PR (main, commit ${fx.MAIN}) on the same phone.`), null, 'a commit labelled main is never the build tested');
       assert.equal(buildOf('baseline commit 9d0e3a71f, PR head `b7c41d2e`').sha, 'b7c41d2e');
@@ -732,7 +732,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   // 14 Windows: an npm .cmd shim is resolved to the program it wraps, so no shell re-reads the arguments
   {
     const { launcher } = require('../src/winbin');
-    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-win-'));
+    const W = temp('win');
     const npmDir = path.join(W, 'npm'); fs.mkdirSync(path.join(npmDir, 'node_modules', '@anthropic-ai', 'claude-code', 'bin'), { recursive: true });
     const exe = path.join(npmDir, 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe'); fs.writeFileSync(exe, '');
     const js = path.join(npmDir, 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js'); fs.writeFileSync(js, '');
@@ -761,7 +761,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   }
   {
     const { readRuns } = require(`${APP}/src/indexer.js`);
-    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-live-')); const home = path.join(W, 'home');
+    const W = temp('live'); const home = path.join(W, 'home');
     const run = path.join(W, 'ws', '.achilles', 'runs', 'qa-live1'); fs.mkdirSync(path.join(run, 'scratch', 'reuse-run'), { recursive: true });
     const old = '2026-01-01T10:00:00.000Z';
     fs.writeFileSync(path.join(run, 'progress.json'), JSON.stringify({ run: 'qa-live1', task: 'Verify DEMO-1', updatedAt: old, startedAt: old,
@@ -863,7 +863,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     // the start, so nothing is started; the ticket waits in the queue, names the folder, and the person may run without
     // it. Trust is never added without their click.
     {
-      const other = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-other-')); const was = projects.get(pid); const trust = new Set();
+      const other = temp('other'); const was = projects.get(pid); const trust = new Set();
       const sv = projects.save({ ...was, notes: 'Team note.', stages: [{ id: 'pre', name: 'Before merge', purpose: 'pre-merge', statuses: ['In Review'], onPass: null, onFail: null, posts: { comment: true, defects: false, move: false, pr: false } }], practices: { ...was.practices, preMerge: { where: 'local', codeRepos: [other] } } }); assert(sv.ok, JSON.stringify(sv));
       const starts = []; const spy = { ...kit.driver, start: (o) => { starts.push(o.args); return kit.driver.start(o); } };
       const pT = mk({ dir: `${dir}/stateT`, sessions: spy, trustedDir: (d) => trust.has(d) });
@@ -941,7 +941,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     const { draftSha } = require(`${APP}/src/product/pipeline.js`);
     const repo = `${dir}/repo`; const ev = path.join(repo, '.achilles', 'runs', 'qa-main1', 'evidence'); fs.mkdirSync(ev, { recursive: true });
     fs.writeFileSync(path.join(ev, 'main-repro.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
-    const outside = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-outside-')), 'other.png'); fs.writeFileSync(outside, 'x');
+    const outside = path.join(temp('outside'), 'other.png'); fs.writeFileSync(outside, 'x');
     const pv = projects.save({ ...projects.get(pid), id: undefined, name: 'Payments', notes: '', stages: [], agent: { autonomy: 'autonomous' }, workflow: { ...projects.get(pid).workflow, jql: '', posts: { comment: true, defects: true, move: false, pr: false } },
       practices: { ...projects.get(pid).practices, defects: { mode: 'comment', issueType: 'Bug', linkType: 'Relates', labels: ['found by qa'] }, moves: { never: ['Done'], skipLabel: '' }, comments: { maxWords: 0 } } }, { permissions: { comment: true, move: true, pr: true } });
     assert(pv.ok, JSON.stringify(pv.problems)); const P = pv.project.id;
@@ -1124,7 +1124,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   }
   {
     const { specScenarios } = require(`${APP}/src/indexer.js`);
-    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-spec-')); const d = path.join(W, 'tests', 'platform', 'demo-7'); fs.mkdirSync(d, { recursive: true });
+    const W = temp('spec'); const d = path.join(W, 'tests', 'platform', 'demo-7'); fs.mkdirSync(d, { recursive: true });
     fs.writeFileSync(path.join(d, 'demo-7.spec.ts'), "| DEMO-7 | ticket |\ntest('SHOPT-000201 · cancel returns to checkout', async () => {});\ntest('SHOPT-000202 · back returns to checkout', async () => {});\n");
     fs.mkdirSync(path.join(W, 'tests', 'e2e'), { recursive: true }); fs.writeFileSync(path.join(W, 'tests', 'e2e', 'other-1.spec.ts'), "test('SHOPT-000999 · not this ticket', async () => {});\n");
     assert.deepEqual([...specScenarios([W], ['DEMO-7']).keys()].sort(), ['SHOPT-000201', 'SHOPT-000202'], 'device specs one folder down count; the ticket key and other tickets do not');
@@ -1133,7 +1133,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   // ("test env" when none is set); stage records that say env "trunk" or the configured name both count; lane ids stay
   {
     const { buildModel } = require(`${APP}/src/indexer.js`);
-    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-env-')); const P = path.join(W, '.achilles', 'pipeline'); fs.mkdirSync(path.join(P, 'tickets'), { recursive: true });
+    const W = temp('env'); const P = path.join(W, '.achilles', 'pipeline'); fs.mkdirSync(path.join(P, 'tickets'), { recursive: true });
     fs.writeFileSync(path.join(P, 'watch.json'), JSON.stringify({ statuses: { 'DEMO-10': 'In test', 'DEMO-11': 'In trunk', 'DEMO-12': 'In trunk', 'DEMO-13': 'In trunk' } }));
     fs.writeFileSync(path.join(P, 'inbox.jsonl'), ['DEMO-10', 'DEMO-11', 'DEMO-12', 'DEMO-13'].map((key, i) => JSON.stringify({ id: `e${i}`, key })).join('\n'));
     fs.writeFileSync(path.join(P, 'tickets', 'DEMO-10.json'), JSON.stringify({ ticket: 'DEMO-10', stages: [{ stage: '2', env: 'trunk', outcome: 'pass', subtask: 'DEMO-12' }, { stage: '2', env: 'acceptance', outcome: 'pass', subtask: 'DEMO-13' }, { stage: '1', env: 'pr', outcome: 'pass', subtask: 'DEMO-11' }] }));
@@ -1167,7 +1167,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert.equal(buildId('/Downloads/shop-DEV-appUk-debug.apk, versionCode 1720004286'), '1720004286');
     assert.equal(buildId('PR head CI build shop-5.2.0.1720033441-appUk-debug.apk (~/Caches/b7c41d2e.../)'), '1720033441');
     assert.equal(buildId('vc1720033441 / b7c41d2e'), '1720033441');
-    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-build-')); const A = path.join(W, '.achilles');
+    const W = temp('build'); const A = path.join(W, '.achilles');
     const run = (id, at, build) => { const d = path.join(A, 'runs', id); fs.mkdirSync(d, { recursive: true });
       fs.writeFileSync(path.join(d, 'progress.json'), JSON.stringify({ task: 'DEMO-5 verify', startedAt: at, updatedAt: at, stages: [] }));
       fs.writeFileSync(path.join(d, 'resume.json'), JSON.stringify({ ticket: 'DEMO-5', build })); };
@@ -1191,7 +1191,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     // defect's evidence, and its words), D1 and D8 in the comment, D2 and D5 not bugs; the severity is the run's
     const fx = require(`${APP}/tests/window/posted-fixture.js`); const { buildModel, ticketDetail } = require(`${APP}/src/indexer.js`);
     const { bugRows } = require(`${APP}/renderer/bug-rows.js`);
-    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-real-')); fx.seedRepo(W);
+    const W = temp('real'); fx.seedRepo(W);
     const det = ticketDetail(buildModel({ workspace: W, extraRoots: [], configPath: null }, {}), fx.KEY); assert(det, 'ticket detail');
     const rec = Object.fromEntries(det.bugs.map((b) => [b.id.replace(/^.*-(D\d+)$/, '$1'), b]));
     assert.deepEqual(Object.keys(rec).sort(), ['D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8'], 'every defect once, the renumbered record under its new id');
@@ -1243,7 +1243,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     {
       // the remembered coordinator is the coordinator, even when another session in the folder owns a run in flight
       const coordination = require(`${APP}/src/coordination.js`);
-      const JH = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-jobs-')); const WS = path.join(JH, 'ws'); fs.mkdirSync(WS);
+      const JH = temp('jobs'); const WS = path.join(JH, 'ws'); fs.mkdirSync(WS);
       const job = (id, o) => { fs.mkdirSync(path.join(JH, '.claude', 'jobs', id), { recursive: true }); fs.writeFileSync(path.join(JH, '.claude', 'jobs', id, 'state.json'), JSON.stringify({ sessionId: `00000000-0000-4000-8000-${id.padStart(12, '0')}`, cwd: WS, state: 'idle', ...o })); };
       job('aaaa0001', { name: 'QA Loop', state: 'stopped' }); job('bbbb0002', { name: 'other work', fan: [{ label: `node ${require(`${APP}/src/legacy.js`).NAME}.mjs watch` }] });
       const mf = path.join(JH, 'coordinator.json'); fs.writeFileSync(mf, JSON.stringify({ job: 'aaaa0001' }));
@@ -1255,7 +1255,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert.equal(d({ coordinator: { ...stopped, owned: false } }), 'none', "a session Test Lab did not start (the person's own loop) is never continued by Test Lab");
     assert.equal(d({ coordinator: { ...stopped, owned: true } }), 'continue', 'one it started is');
     { const coordination = require(`${APP}/src/coordination.js`);
-      const JH = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-jobs-')); const WS = path.join(JH, 'ws'); fs.mkdirSync(WS);
+      const JH = temp('jobs'); const WS = path.join(JH, 'ws'); fs.mkdirSync(WS);
       const job = (id, o) => { fs.mkdirSync(path.join(JH, '.claude', 'jobs', id), { recursive: true }); fs.writeFileSync(path.join(JH, '.claude', 'jobs', id, 'state.json'), JSON.stringify({ sessionId: `00000000-0000-4000-8000-${id.padStart(12, '0')}`, cwd: WS, ...o })); };
       job('dddd0004', { name: 'QA Loop', state: 'stopped' });
       const mf = path.join(JH, 'coordinator.json'); coordination.rememberIn(mf);
@@ -1288,7 +1288,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert(withReq.at(-1).endsWith('Test Lab relays a request REQ-X') && withReq.includes(W) && /The test-automation checkout, where the ticket watcher runs, is \/work\/checkout/.test(withReq.at(-1)), 'a relayed request rides in the start prompt; the checkout outside the folder is added and named');
     console.log('20b ready prompt: no ticket by itself, delegates, runs tests, improves conventions through the project\'s change process, posts nothing, names the held tickets file');
     const c = { job: 'aaaa1111', name: 'QA Loop', watching: false, state: 'idle', sessionId: stopped.sessionId, cwd: W };
-    const running = new Map([['aaaa1111', { id: 'aaaa1111', state: 'idle' }]]); const home = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-home-'));
+    const running = new Map([['aaaa1111', { id: 'aaaa1111', state: 'idle' }]]); const home = temp('home');
     const h = (o) => loop.health({ model: { loop: {} }, coordinator: c, running, home, ...o });
     assert.equal(h({ mode: 'ready' }).status, 'ready', 'ready mode without a watcher is ready, not a warning');
     assert.equal(h({ mode: 'watching' }).label, 'watcher not running', 'watching mode without a watcher is still a warning');
@@ -1368,7 +1368,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       pipeA.setOn(pid, false); pipeA.close();
     }
     // the folder: where the owner's project memory applies, containing every project
-    const H = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-fold-')); const GH = path.join(H, 'Documents', 'GitHub'); const repoA = path.join(GH, 'payments'); const repoB = path.join(GH, 'shop');
+    const H = temp('fold'); const GH = path.join(H, 'Documents', 'GitHub'); const repoA = path.join(GH, 'payments'); const repoB = path.join(GH, 'shop');
     for (const x of [repoA, repoB]) fs.mkdirSync(x, { recursive: true });
     const mem = (dir) => { const m = path.join(H, '.claude', 'projects', dir.replace(/[^A-Za-z0-9]/g, '-'), 'memory'); fs.mkdirSync(m, { recursive: true }); fs.writeFileSync(path.join(m, 'MEMORY.md'), '- note'); };
     assert.equal(coord.chooseFolder({ workspace: repoA, home: H }), repoA, 'no memory anywhere: the project folder');
@@ -1391,7 +1391,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     // 20h the QA loop as the coordinator sees and drives it: sessions.json says where every ticket stands (no session
     // ids, no secrets), each event is a numbered file the waiting script prints once, and a run request is answered in words
     {
-      const cd2 = coord.prepareCoordDir(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-loop-')));
+      const cd2 = coord.prepareCoordDir(temp('loop'));
       assert.equal(fs.readFileSync(path.join(cd2, 'wait-events.js'), 'utf8'), coord.WAIT_EVENTS, 'the waiting script is put beside the files');
       const stat = { on: true, lastPoll: '2026-12-01T10:00:00Z', tickets: [{ key: 'SHOP-101', summary: 'Checkout', state: 'needs-you', stageName: 'Test' }, { key: 'SHOP-102', summary: 'Badge', state: 'awaiting-approval', stageName: 'Test', draft: { verdict: 'fail' } }] };
       const sess = [{ key: 'SHOP-101', state: 'needs-you', waiting: 'Approve Bash: npx playwright test', startedAt: '2026-12-01T10:01:00Z', cost: 0.5, total: 1.5, id: 'run:p:SHOP-101-x', sessionId: 'not-for-the-file' }];
@@ -1487,7 +1487,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       console.log('20h the QA loop for the coordinator: sessions.json (states, no session ids), numbered events printed once by wait-events.js (newest 200 kept), run requests answered in words and taken once');
     }
     console.log('20g a start needs Claude Code to trust its workspace: read from its record; files exchanged in <workspace>/.testlab; trust recorded only on Allow, for that folder, with a backup');
-    { const c = require(`${APP}/src/coordinator.js`); const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-trust-')); const cfg = path.join(dir, 'claude.json');
+    { const c = require(`${APP}/src/coordinator.js`); const dir = temp('trust'); const cfg = path.join(dir, 'claude.json');
       // a folder as Claude Code keys its record: as is, and on Windows resolved with forward slashes (C:/w/repo)
       const K = (p) => (process.platform === 'win32' ? path.resolve(p).replace(/\\/g, '/') : p);
       assert.equal(c.trusted(cfg, '/x'), false, 'no record: not trusted');
@@ -1504,7 +1504,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       assert(/not signed in/.test(c.explainStart({ error: 'Please log in' }).why));
       // the exchange folder: inside the workspace, created on demand, excluded locally in a git checkout (never in a
       // tracked .gitignore), the old data folder's files moved once
-      const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-ws-')); fs.mkdirSync(path.join(ws, '.git', 'info'), { recursive: true }); fs.writeFileSync(path.join(ws, '.git', 'info', 'exclude'), '# local\n*.log');
+      const ws = temp('ws'); fs.mkdirSync(path.join(ws, '.git', 'info'), { recursive: true }); fs.writeFileSync(path.join(ws, '.git', 'info', 'exclude'), '# local\n*.log');
       const old = path.join(dir, 'data', 'coordination'); fs.mkdirSync(path.join(old, 'requests'), { recursive: true });
       fs.writeFileSync(path.join(old, 'held-by-coordinator.json'), '{"tickets":[{"key":"SHOP-7"}]}'); fs.writeFileSync(path.join(old, 'requests', 'rq-1.json'), '{"id":"rq-1"}');
       assert(!fs.existsSync(path.join(ws, '.testlab')), 'nothing before it is needed');
@@ -1519,7 +1519,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       // trust as Claude Code reads it: a folder inside a git checkout counts only by the checkout root's own entry (a
       // trusted folder above the checkout does not count); a plain folder counts by its own entry or one above it; the
       // home folder's trust is never recorded
-      { const top = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-tr-')); const realTop = fs.realpathSync(top);
+      { const top = temp('tr'); const realTop = fs.realpathSync(top);
         const gitWs = path.join(top, 'git-ws'); fs.mkdirSync(path.join(gitWs, '.git'), { recursive: true }); fs.mkdirSync(path.join(gitWs, 'sub'));
         const plain = path.join(top, 'plain'); fs.mkdirSync(plain);
         const wt = path.join(top, 'worktree'); fs.mkdirSync(wt); fs.writeFileSync(path.join(wt, '.git'), 'gitdir: /elsewhere/.git/worktrees/x');
@@ -1561,7 +1561,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     const shown = []; const timers = [];
     class N { constructor(o) { this.o = o; this.h = {}; } on(e, f) { this.h[e] = f; } show() { shown.push(this); N.after?.(this); } }
     N.isSupported = () => true;
-    const clicks = []; const nf = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tl-nf-')), 'notifications.json');
+    const clicks = []; const nf = path.join(temp('nf'), 'notifications.json');
     const nt = createNotifier({ Notification: N, file: nf, onClick: (t) => clicks.push(t), setTimer: (f, ms) => { timers.push({ f, ms }); return timers.length; }, clearTimer: (i) => { timers[i - 1].f = null; } });
     assert.deepEqual(Object.values(nt.prefs()), nt.kinds.map(() => true), 'every kind on by default');
     assert(nt.event({ kind: 'approval', id: 'p:K-1:abc', title: 'K-1 ready', target: { screen: 'ticket', pid: 'p', key: 'K-1' } }).ok);
@@ -1596,9 +1596,9 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert.equal(startRefusal({ env: { TEST_LAB_ENGINE: 'fake' }, packaged: true }), null, 'a packaged app ignores test variables');
     // the setup step (renamed bundle, own id, terminal helper) is a function, run by npm start and by bin/test-lab.js alike
     const { prepare, BUNDLE_ID } = require(`${APP}/scripts/dev-name.js`);
-    const fakeElectron = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-el-')); const c = path.join(d, 'dist', 'Electron.app', 'Contents'); fs.mkdirSync(path.join(c, 'MacOS'), { recursive: true });
+    const fakeElectron = () => { const d = temp('el'); const c = path.join(d, 'dist', 'Electron.app', 'Contents'); fs.mkdirSync(path.join(c, 'MacOS'), { recursive: true });
       fs.writeFileSync(path.join(c, 'Info.plist'), '<dict>\n\t<key>CFBundleIdentifier</key>\n\t<string>com.github.Electron</string>\n\t<key>CFBundleName</key>\n\t<string>Electron</string>\n</dict>'); fs.writeFileSync(path.join(d, 'path.txt'), 'Electron.app/Contents/MacOS/Electron'); return d; };
-    const fakePty = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-pty-')); const h = path.join(d, 'prebuilds', 'darwin-arm64', 'spawn-helper'); fs.mkdirSync(path.dirname(h), { recursive: true }); fs.writeFileSync(h, ''); fs.chmodSync(h, 0o644); return d; };
+    const fakePty = () => { const d = temp('pty'); const h = path.join(d, 'prebuilds', 'darwin-arm64', 'spawn-helper'); fs.mkdirSync(path.dirname(h), { recursive: true }); fs.writeFileSync(h, ''); fs.chmodSync(h, 0o644); return d; };
     const checkDone = (el, pty) => {
       if (process.platform === 'darwin') {
         const plist = fs.readFileSync(path.join(el, 'dist', 'Test Lab.app', 'Contents', 'Info.plist'), 'utf8');
@@ -1614,7 +1614,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     // 20 the scenarios tab shows each scenario's steps in plain language: as the composing stage wrote them (Achilles
     // TB-I5 `step` / `expected` annotations), else derived from the spec's step captions, else "not recorded"
     const { specScenarios, ticketDetail, buildModel } = require(`${APP}/src/indexer.js`);
-    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-steps-')); const d = path.join(W, 'tests', 'platform', 'demo-8'); fs.mkdirSync(d, { recursive: true });
+    const W = temp('steps'); const d = path.join(W, 'tests', 'platform', 'demo-8'); fs.mkdirSync(d, { recursive: true });
     fs.writeFileSync(path.join(d, 'demo-8.spec.ts'), [
       "test.describe('DEMO-8 checkout', () => {",
       "  test.afterEach(async ({ caption }) => { await caption('Step 9: a hook caption is no step of a test'); });",
@@ -1667,9 +1667,9 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   // 21 the fresh-install check installs into a home of its own: Achilles' install script registers its folder in Claude
   // Code's settings, and that must never be the owner's. A stand-in npm notes the environment it gets and stops there.
   if (process.platform !== 'win32') {
-    const { spawnSync } = require('node:child_process'); const at = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-npm-')); const bin = path.join(at, 'bin'); fs.mkdirSync(bin); const seen = path.join(at, 'seen.json');
+    const { spawnSync } = require('node:child_process'); const at = temp('npm'); const bin = path.join(at, 'bin'); fs.mkdirSync(bin); const seen = path.join(at, 'seen.json');
     fs.writeFileSync(path.join(bin, 'npm'), `#!${process.execPath}\nif (process.argv[2] === 'config') { console.log(${JSON.stringify(path.join(at, 'cache'))}); process.exit(0); }\nrequire('fs').writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args: process.argv.slice(2), home: require('os').homedir(), claude: process.env.CLAUDE_CONFIG_DIR ?? null })); process.exit(1);\n`, { mode: 0o755 });
-    const r = spawnSync(process.execPath, [path.join(__dirname, 'fresh-install.js'), 'studio'], { env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` }, encoding: 'utf8' }); assert.equal(r.status, 1, 'the stand-in npm stops it');
+    const r = spawnSync(process.execPath, [path.join(__dirname, 'fresh-install.js'), 'studio'], { env: { ...process.env, TMPDIR: at, /* it fails here, so it keeps its folder: in ours */ PATH: `${bin}${path.delimiter}${process.env.PATH}` }, encoding: 'utf8' }); assert.equal(r.status, 1, 'the stand-in npm stops it');
     const got = JSON.parse(fs.readFileSync(seen, 'utf8')); const real = os.userInfo().homedir; assert.equal(got.args[0], 'ci');
     const within = (p, root) => { const x = path.relative(root, p); return x === '' || (!x.startsWith('..') && !path.isAbsolute(x)); };
     assert(/testlab-fresh-/.test(got.home) && !within(got.home, path.join(real, '.claude')) && got.home !== real, `npm ci runs in the home ${got.home}`); assert(got.claude && within(got.claude, got.home), `Claude Code's settings of npm ci: ${got.claude}`);

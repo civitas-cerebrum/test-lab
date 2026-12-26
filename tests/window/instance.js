@@ -2,7 +2,7 @@
 // inside a running check, a second copy on the same (test) data folder must hand over to this one and quit, and a
 // launch that sets part of a test setup without its own data folder must refuse to start. Every launch here also
 // gets --user-data-dir on a throwaway folder, so even a broken guard could not reach the owner's real data.
-const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os');
+const fs = require('node:fs'); const path = require('node:path');
 const { spawn } = require('node:child_process');
 module.exports = (win, app) => {
   // a copy this check started that did get running (the guard failed): it stops at once instead of checking again
@@ -10,7 +10,7 @@ module.exports = (win, app) => {
   const log = (...a) => console.log('[h]', ...a);
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const launch = (env, ms = 30000) => new Promise((resolve) => {
-    const safe = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-instance-'));
+    const safe = fs.mkdtempSync(path.join(process.env.T, 'instance-'));
     const child = spawn(process.execPath, ['--use-mock-keychain', app.getAppPath(), `--user-data-dir=${safe}`], { env: { ...env, TEST_LAB_INSTANCE_CHILD: '1' } });
     let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
     const timer = setTimeout(() => child.kill('SIGKILL'), ms);

@@ -1,7 +1,7 @@
 // What Test Lab may do on its own: one permission per action, all off unless the person turned it on. Product mode against
 // the stand-in Jira and scripted runs (tests/scripted-engine.js), invented data only. Run: npm test (after the product checks)
-const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
-const APP = path.join(__dirname, '..'); const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-perm-')));
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
+const APP = path.join(__dirname, '..'); const temp = require('./temp.js'); const T = fs.realpathSync(temp('t'));
 const { createJiraClient, adfText } = require(`${APP}/src/product/jira.js`); const { createGithub, createPullState = () => null } = require(`${APP}/src/product/github.js`);
 const { createProjects, mayAlone, permissionText } = require(`${APP}/src/product/projects.js`);
 const { createPipeline, draftSha } = require(`${APP}/src/product/pipeline.js`);
@@ -661,5 +661,5 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
       n = jira.writes.length; const cut = L.open(kept); t = tk(L, cut); assert.equal(t.state, 'awaiting-approval'); assert.match(t.error, /closed while it was posting/); assert.equal(since(n).length, 0, 'nothing goes by itself'); assert((await cut.post(L.pid, KEY, t.draft.sha)).ok); assert(!kinds(since(n)).some((k) => ['issue', 'comment'].includes(k)), `the comment is found in Jira and not sent twice: ${kinds(since(n))}`); cut.close(); }
     tidy(); console.log('P10 closing Test Lab stops what goes by itself at the next write; the next start says why the rest waits, once, and nothing is lost or sent twice');
   }
-  jira.close(); fs.rmSync(T, { recursive: true, force: true }); console.log('all permission checks passed'); process.exit(0);
+  jira.close(); console.log('all permission checks passed'); process.exit(0);
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });
