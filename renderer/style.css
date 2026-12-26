@@ -842,7 +842,7 @@ body.resizing-x #session-console, body.resizing-y #session-console { pointer-eve
 .s-text > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .s-loops, .s-why { text-align: left; }
 #sheet.page .kvrow > .kv > code:first-child { display: block; padding-top: 6px; }
-#studio .s-cleared[hidden] { display: none; } .s-cleared .link-btn { color: var(--blue); text-decoration: underline; text-underline-offset: 3px; }
+#studio .s-cleared[hidden], #studio .s-unsaved[hidden] { display: none; } #studio .s-unsaved { width: auto; text-align: left; } #s-unsaved .s-msg { padding: 4px 16px; } #s-unsaved .link-btn { color: var(--blue); text-decoration: underline; text-underline-offset: 3px; } .s-cleared .link-btn { color: var(--blue); text-decoration: underline; text-underline-offset: 3px; }
 
 /* Settings → Project → Advanced: plugins and checks */
 #sheet .c-all > summary { cursor: pointer; min-height: 28px; display: flex; align-items: center; color: var(--dim); }

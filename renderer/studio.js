@@ -1031,7 +1031,7 @@ function defectHtml(t, x, i) {
   const sev = x.severity ? `${sevChip(x.severity)} ` : '';
   return `<div class="s-item s-defect" data-defect="${i}" data-uid="${esc(x.uid)}"><span class="grow">${x.by === 'assistant' ? '<span class="chip info" title="The coordinator proposed this bug; it waits for your approval">proposed by the coordinator</span> ' : ''}${sev}<input type="text" class="s-dsum" data-defect-summary="${i}" value="${esc(e?.summary ?? x.summary)}" spellcheck="true" aria-label="Summary of the bug">
     <div class="faint">${where}${origin}${x.edited || e ? ' · edited' : ''}</div>
-    ${x.hold ? `<div class="g warn" style="width:auto">${esc(x.hold)}</div>` : ''}
+    ${x.hold ? `<div class="g warn" style="width:auto">${esc(x.hold)}</div>` : ''}${notSavedHtml(t, x.uid)}
     ${x.attachments?.length ? `<div class="faint">evidence on the new issue:</div>${defectAttachments(x, i)}` : ''}
     <details ${e ? 'open' : ''}><summary class="faint">body</summary><textarea data-defect-body="${i}" rows="10" spellcheck="true">${esc(e?.body ?? x.body)}</textarea><div class="faint">as Jira will show it:</div><div class="md s-preview" data-defect-preview="${i}">${jiraText(e?.body ?? x.body)}</div></details></span><span class="s-dacts"><span class="faint">filed with the post</span><button class="btn" data-s="drop-defect" data-i="${i}" data-uid="${esc(x.uid)}" title="Leave this bug out: it is not filed. It stays listed with restore until the draft is posted or closed.">don't file</button></span></div>`;
 }
@@ -1118,7 +1118,7 @@ function draftHtml(t, d) {
     ${gateHtml(d)}
     ${(t.hold ?? []).map((w) => `<div class="s-warn s-hold" data-hold>${esc(w)}</div>`).join('')}
     ${some && !nothing ? '<div class="s-part">Waits for you</div>' : ''}<div class="dim">${nothing ? (some ? 'Nothing else waits; the button only marks it done.' : 'This stage posts nothing; posting only marks it done.') : `Posting sends what is below to ${esc(t.key)}, exactly as shown.`}</div>
-    ${d.text != null ? `<div class="s-part">Comment</div><div class="md s-preview" id="s-preview" aria-label="The comment as Jira will show it">${jiraText(studio.commentEdits?.[editKey(t)] ?? d.text)}</div><details class="s-edit" data-keep="edit:${esc(t.key)}"${studio.kept[`edit:${t.key}`] || emptied(t) ? ' open' : ''}><summary>Edit the comment</summary><textarea data-draft data-for="${esc(editKey(t))}" ${d.gate?.checking ? 'readonly' : ''} rows="9" spellcheck="true" aria-label="Comment">${esc(studio.commentEdits?.[editKey(t)] ?? d.text)}</textarea><div class="dim">**two stars** make bold, a line that starts with - is a bullet, # is a heading.</div></details>${d.defects?.length ? `<div class="faint">The keys of the new bugs are added at the end ("Bugs filed: …"), once Jira gives them.</div>` : ''}` : ''}
+    ${d.text != null ? `<div class="s-part">Comment</div><div class="md s-preview" id="s-preview" aria-label="The comment as Jira will show it">${jiraText(studio.commentEdits?.[editKey(t)] ?? d.text)}</div><details class="s-edit" data-keep="edit:${esc(t.key)}"${studio.kept[`edit:${t.key}`] || emptied(t) ? ' open' : ''}><summary>Edit the comment</summary><textarea data-draft data-for="${esc(editKey(t))}" ${d.gate?.checking ? 'readonly' : ''} rows="9" spellcheck="true" aria-label="Comment">${esc(studio.commentEdits?.[editKey(t)] ?? d.text)}</textarea><div class="dim">**two stars** make bold, a line that starts with - is a bullet, # is a heading.</div></details>${notSavedHtml(t)}${d.defects?.length ? `<div class="faint">The keys of the new bugs are added at the end ("Bugs filed: …"), once Jira gives them.</div>` : ''}` : ''}
     ${d.dropped?.length ? `<div class="s-part">Not filed · ${d.dropped.length}</div>${d.dropped.map((x, j) => `<div class="s-item s-dropped"><span class="grow faint">${esc(x.summary)}${x.unsure ? '<div class="g warn" style="width:auto">This bug may already be in Jira: no answer came when it was filed. Look there first; restore it only if it is missing.</div>' : ''}</span><span class="faint">${x.unsure ? 'Set aside' : 'Not filed'}</span><span class="faint" aria-hidden="true">·</span><button class="link-btn" data-s="restore-defect" data-j="${j}" data-uid="${esc(x.uid)}" title="Put it back with the bugs filed with the post">restore</button></div>`).join('')}` : ''}
     ${d.defects?.length ? `<div class="s-part">Bugs · ${d.defects.length} filed with the post</div>${d.defects.map((x, i) => defectHtml(t, x, i)).join('')}`
       : d.bugs?.length && !d.filed?.length ? `<div class="dim">Bugs found: ${d.bugs.map((x) => `<b>${esc(x.title)}</b> ${sevChip(x.severity)}${x.build?.same === false ? ' <span class="chip warn" title="Confirmed on another build, not on the build under test">other build</span>' : ''}`).join(' · ')} <span class="faint">(reported in the comment)</span></div>` : ''}
@@ -1194,6 +1194,7 @@ function boardHtml() {
     return `<div class="s-group"${tip ? ` title="${esc(tip)}"` : ''}>${g.title} <span class="n">${g.tickets.length}</span>${g.states[0] === 'queued' && !st.on ? ' <span class="s-gnote">auto pick-up is off: these do not start by themselves</span>' : ''}</div>${g.tickets.map((t) => ticketRowHtml(t, st)).join('')}`;
   }).join('');
   return `${noteHere() ? `<div class="g fail s-msg" style="padding:0 16px">${esc(noteHere())}</div>` : ''}
+    <div id="s-unsaved" role="status">${notSavedElsewhere()}</div>
     <div class="s-cols"><div class="s-list">${findbarHtml(p)}${studio.filter != null ? jiraBlock(`From Jira · ${studio.filterResult?.name ?? (studio.filter === 'sprint' ? 'Sprint' : p.filters?.[studio.filter]?.name ?? '')}`, studio.filterResult)
       : `${list || (studio.q?.trim() ? `<div class="lnote">None of your tickets match "${esc(studio.q.trim())}".</div>` : `<div class="dim" style="padding:12px" role="status">${studio.busy === 'poll' ? 'Looking for tickets in Jira…' : 'Nothing yet.'}</div>`)}${studio.q?.trim() ? (studio.jira == null ? `<button class="hint-row" data-s="ask-jira">↵ Search Jira for "${esc(studio.q.trim())}"</button>` : jiraBlock('From Jira', studio.jira)) : ''}`}</div><div class="s-pane">${studio.view === 'loop' ? loopPageHtml() : ticketPane()}</div></div>`;
 }
@@ -1281,7 +1282,7 @@ window.addEventListener('pagehide', () => { for (const t of studio.status?.ticke
 // before a click acts on anything: what was typed and not saved yet goes into its draft first. Answers what was refused.
 async function flushTyped() {
   const t = ticket(); if (!t) return null; noTimer(studio.pid, t.key); if (!typedIn(t)) return null;
-  const r = await saveTyped(t); await loadStatus(); return r.ok ? null : r;
+  const pid = studio.pid; const r = await saveTyped(t); await loadStatus(); if (!r.ok && t.draft.gate?.checking) typedSoon(pid, t.key); /* (refused only while the check reads it) */ return r.ok ? null : r;
 }
 const SETS_ASIDE = ['again', 'run', 'restore-draft']; // the draft that waits gives way: not while something typed into it cannot be saved
 document.addEventListener('input', (e) => {
@@ -1345,15 +1346,37 @@ function typedParts(t, pid) {
   for (const x of t.draft.defects ?? []) for (const [part, value] of Object.entries(studio.defectEdits[x.uid] ?? {})) out.push({ part, value, is: x[part], send: () => S().editDefect(pid, t.key, x.uid, { [part]: value }), from: () => studio.defectEdits[x.uid], at: part, uid: x.uid });
   return out;
 }
+// What the last save refused, and is still typed so: it is said beside its box, and above the list when another
+// ticket is open, until it is written differently or the draft is gone. Otherwise the person goes on, sure that it is kept.
+const clipLine = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const stillTyped = (x) => (x.uid ? studio.defectEdits[x.uid]?.[x.part] : studio.commentEdits?.[x.at]) === x.value;
+function notSaved() {
+  return Object.values(studio.refusedText ?? {}).flat().filter((x) => { if (!stillTyped(x)) return false; if (x.pid !== studio.pid || !studio.status) return true;
+    const t = studio.status.tickets.find((y) => y.key === x.key); return typedIn(t) && (x.uid ? t.draft.defects?.some((d) => d.uid === x.uid) : editKey(t) === x.at); });
+}
+const notSavedHere = (t, uid = null) => notSaved().filter((x) => x.pid === studio.pid && x.key === t.key && x.uid === uid && (uid || x.value.trim())).map((x) => `Not saved: ${x.error}`).join(' '); // (an emptied comment is said beside the button)
+const notSavedHtml = (t, uid = null) => { const s = notSavedHere(t, uid); return `<div class="g warn s-unsaved" data-unsaved="${esc(uid ?? '')}" role="status"${s ? '' : ' hidden'}>${esc(s)}</div>`; };
+const notSavedElsewhere = () => notSaved().filter((x) => x.pid !== studio.pid || studio.view !== 'tickets' || x.key !== studio.sel).map((x) => `<div class="g warn s-msg">${esc(x.key)}: what you typed for ${esc(x.name)} is not saved. ${esc(x.error)} <button type="button" class="link-btn" data-s="to-unsaved" data-pid="${esc(x.pid)}" data-key="${esc(x.key)}">open ${esc(x.key)}</button></div>`).join('');
+// in place, so nobody's typing is disturbed by a redraw
+function showNotSaved() {
+  const t = ticket(); for (const el of document.querySelectorAll('#studio [data-unsaved]')) { if (!t) break; const s = notSavedHere(t, el.dataset.unsaved || null); if (el.textContent !== s) el.textContent = s; el.hidden = !s; }
+  const all = $('#studio #s-unsaved'); if (all) { const s = notSavedElsewhere(); if (all.innerHTML !== s) all.innerHTML = s; }
+}
 // typing: the boxes are still being typed in: what is saved stays in them as it is, and an empty box waits.
 async function saveTyped(t, pid = studio.pid, { typing = false } = {}) {
-  let sha = t.draft.sha; let bad = null; let lost = null; const saved = [];
+  let sha = t.draft.sha; let bad = null; let lost = null; const saved = []; const refused = []; const at = editKey(t);
   for (const x of typedParts(t, pid)) {
-    if (typing && !x.value.trim()) continue;
-    if (asSaved[x.part](x.value) !== x.is) { const r = await x.send(); if (!r.ok) { bad ??= r; if (x.value.trim()) lost ??= r; continue; } sha = r.sha; saved.push(x); }
+    const no = (error) => refused.push({ pid, key: t.key, at, uid: x.uid ?? null, part: x.part, value: x.value, error: /[.!?]$/.test(error) ? error : `${error}.`, name: x.uid ? `the bug "${clipLine(t.draft.defects.find((d) => d.uid === x.uid)?.summary ?? '', 60)}"` : 'the comment' });
+    if (typing && !x.value.trim()) { if (x.uid) no('A bug needs a summary and a body.'); continue; }
+    if (asSaved[x.part](x.value) !== x.is) {
+      const r = await x.send();
+      if (!r.ok) { bad ??= r; if (x.value.trim()) lost ??= r; no(r.error); continue; }
+      sha = r.sha; saved.push(x);
+    }
     if (typing) continue; const kept = x.from(); if (kept?.[x.at] === x.value) delete kept[x.at]; // (more may have been typed meanwhile)
   }
   for (const [uid, e] of Object.entries(studio.defectEdits)) if (!Object.keys(e).length) delete studio.defectEdits[uid];
+  (studio.refusedText ??= {})[typedId(pid, t.key)] = refused; showNotSaved();
   return bad ? { ok: false, error: bad.error, lost, saved } : { ok: true, sha, saved };
 }
 // after Test this, Add to queue or Remove from queue, Jira's results learn whether the project has the ticket now
@@ -1382,6 +1405,7 @@ document.addEventListener('click', async (e) => {
   const a = btn.dataset.s; const b = studio.builder;
   if (a.startsWith('session') && await sessionsClick(btn)) return;
   if (await attentionClick(a)) return;
+  if (a === 'to-unsaved') return openProjectTicket(btn.dataset.pid, btn.dataset.key);
   if (a === 'close') return closeStudio();
   if (a === 'lost-seen') { try { localStorage.setItem('lostList', studio.data.lost.name); } catch { /* storage off */ } studio.data.lost = null; return renderStudio(); }
   if (a === 'new') return startNew();
