@@ -570,8 +570,8 @@ async function enterStep() {
 }
 async function discover() {
   const b = studio.builder; if (!b) return; b.disc = null; b.discError = null; renderStudio();
-  const r = await S().jiraDiscover({ site: b.jira.site, email: b.jira.email, projectKey: b.projectKey });
-  if (studio.builder !== b) return;
+  const ask = b.discAsked = {}; const r = await S().jiraDiscover({ site: b.jira.site, email: b.jira.email, projectKey: b.projectKey });
+  if (studio.builder !== b || b.discAsked !== ask) return; // closed, or another project was asked for since
   if (!r.ok) { b.discError = r.error; renderStudio(); return; }
   b.disc = r;
   if (!b.id || !b.wf.trigger.length) Object.assign(b.wf, { trigger: [...r.proposal.trigger], types: [...r.proposal.types], onPass: r.proposal.onPass ?? '', onFail: r.proposal.onFail ?? '', assignedTo: r.proposal.assignedTo ?? 'anyone' });
@@ -1406,7 +1406,7 @@ document.addEventListener('click', async (e) => {
     if (a === 'jql-reset') { b.customJql = false; b.wf.jql = ''; b.tests.pickup = null; return renderStudio(); }
     if (a === 'add-filter') { b.filters.push({ name: '', jql: '' }); return renderStudio(); }
     if (a === 'del-filter') { b.filters.splice(Number(btn.dataset.i), 1); b.tests = { pickup: b.tests.pickup }; return renderStudio(); }
-    if (a === 'jql-test') { const w = btn.dataset.which; const jql = w === 'pickup' ? (b.customJql ? b.wf.jql : builtJql(b)) : b.filters[Number(w)]?.jql; b.tests[w] = { busy: true }; renderStudio(); b.tests[w] = await S().jqlTest({ site: b.jira.site, email: b.jira.email, jql }); return renderStudio(); }
+    if (a === 'jql-test') { const w = btn.dataset.which; const jql = w === 'pickup' ? (b.customJql ? b.wf.jql : builtJql(b)) : b.filters[Number(w)]?.jql; const ask = b.tests[w] = { busy: true }; renderStudio(); const r = await S().jqlTest({ site: b.jira.site, email: b.jira.email, jql }); if (b.tests[w] === ask) b.tests[w] = r; return renderStudio(); }
     if (a === 'stage-status' || a === 'never') { const arr = a === 'never' ? b.practices.moves.never : b.stages[Number(btn.dataset.i)].statuses; const n = btn.dataset.name; const i = arr.indexOf(n); if (i >= 0) arr.splice(i, 1); else arr.push(n); studio.note = null; return renderStudio(); }
     if (a === 'add-stage') { let tpl = {}; try { tpl = btn.dataset.tpl ? JSON.parse(btn.dataset.tpl) : {}; } catch { tpl = {}; } b.stages.push(newStage(tpl)); return renderStudio(); }
     if (a === 'del-stage') { b.stages.splice(Number(btn.dataset.i), 1); return renderStudio(); }

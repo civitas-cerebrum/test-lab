@@ -380,8 +380,8 @@ document.addEventListener('click', async (e) => {
     else if (act === 'q-del') { e.filters.splice(Number(b.dataset.i), 1); e.tests = {}; return saveFilters(pid); }
     else if (act === 'q-test') {
       const k = b.dataset.k; const jql = k === 'jql' ? (e.jql.trim() || p.builtJql) : e.filters[Number(k)]?.jql;
-      e.tests[k] = { busy: true }; renderSheet();
-      e.tests[k] = await window.lab.studio.jqlTest({ site: p.jira.site, email: p.jira.email, jql });
+      const ask = e.tests[k] = { busy: true }; renderSheet();
+      const r = await window.lab.studio.jqlTest({ site: p.jira.site, email: p.jira.email, jql }); if (e.tests[k] === ask) e.tests[k] = r; // (tested again since: that answer counts)
     } else if (act === 'q-save') {
       const r = await window.lab.studio.saveQueries({ pid, jql: e.jql.trim(), filters: fullFilters(e) });
       e.error = r.ok ? null : r.error; if (r.ok) { sheet.projects = (await window.lab.studio.state()).projects ?? []; sheet.qnote = 'saved'; }
