@@ -92,7 +92,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // under the window checks nothing is fetched: a stand-in answers from a file of { address: { status, type, body, location } }
   const rulesFetch = dev && process.env.TEST_LAB_HARNESS ? async (url) => { let all = {}; try { all = JSON.parse(require('node:fs').readFileSync(process.env.TEST_LAB_RULES_STUB, 'utf8')); } catch { /* none */ } const a = all[url]; if (!a) throw new Error('no network in a check'); return new Response(a.body ?? null, { status: a.status ?? 200, headers: { 'content-type': a.type ?? 'text/plain', ...(a.location ? { location: a.location } : {}) } }); } : fetch;
   // and nothing is ever pushed or opened: git and gh are the stand-ins a check names, or there are none
-  const publisher = createPublisher(process.env.TEST_LAB_HARNESS ? { bins: dev && process.env.TEST_LAB_GIT_BIN && process.env.TEST_LAB_GH_BIN ? { git: ['node', process.env.TEST_LAB_GIT_BIN], gh: ['node', process.env.TEST_LAB_GH_BIN] } : null } : {});
+  const publisher = createPublisher({ home: path.join(data, 'publishing'), ...(process.env.TEST_LAB_HARNESS ? { bins: dev && process.env.TEST_LAB_GIT_BIN && process.env.TEST_LAB_GH_BIN ? { git: ['node', process.env.TEST_LAB_GIT_BIN], gh: ['node', process.env.TEST_LAB_GH_BIN] } : null } : {}) }); publisher.tidy().catch(() => {});
   const team = createTeam({ dir: data, approvals, publisher, achilles: (c) => achilles.choose(c), workspace, fetchImpl: rulesFetch });
   // with a stand-in Jira (checks) nothing outside is asked
   const pullState = jiraBase && !process.env.TEST_LAB_GITHUB_BASE ? null : createPullState({ token: () => vault.get('github:token') ?? null, gh: jiraBase ? null : runGh });

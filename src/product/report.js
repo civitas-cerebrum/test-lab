@@ -41,7 +41,7 @@ function build({ project, from, to, now, events, tickets = [] }) {
     part('Stopped by the check before posting', of('blocked').map((e) => `${e.key}: ${line(e.why)}`)),
     part('Had to wait', of('waits').map((e) => `${e.key}: ${line(e.why)}`)),
     part('Not started', of('refused').map((e) => `${e.key}: ${line(e.why)}`)),
-    part('Published for runs', of('publish').map((e) => `${e.key}: ${e.ok ? line(e.text) : `refused, ${line(e.asked)}: ${line(e.reason)}`}`)),
+    part('Published for runs', of('publish').map((e) => `${e.key}: ${e.ok ? line(e.text) : `${e.unsure ? 'may have gone through' : 'refused'}, ${line(e.asked)}: ${line(e.reason)}`}`)),
     runs.length || posted.length ? null : 'Nothing was tested in this time.\n'].filter(Boolean).join('\n');
 }
 
