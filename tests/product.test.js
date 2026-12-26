@@ -291,6 +291,11 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert(fs.readFileSync(path.join(rdir, 'shot.png')).equals(bin), 'a binary file was rewritten'); assert.equal(fs.statSync(path.join(rdir, 'clean.txt')).mtimeMs, cleanAt, 'a file with no secret was rewritten');
     assert(!fs.readdirSync(rdir, { recursive: true }).some((f) => /masking/.test(String(f))), 'a working file was left behind');
     console.log('8d a stopped run\'s folder: every text-like file masked by content (no extension, nested, 2.5 MB across a read boundary), binary untouched');
+    // 8e a ticket too long for a Windows command line: its brief goes by a file in the run's folder, masked like the rest
+    { const f = jira.issues['SHOP-101'].fields; const was = f.description; f.description = `Pay with a card. hunter2-fixture ${'It says "paid". '.repeat(1200)}THE END`; const notes = projects.get(pid).notes; assert(projects.save({ ...projects.get(pid), notes: `${'How we work. '.repeat(300)}"""` }).ok); await pS.poll(pid); pS.requeue(pid, 'SHOP-101'); assert((await pS.run(pid, 'SHOP-101')).ok); f.description = was; projects.save({ ...projects.get(pid), notes });
+      const id = pS.status(pid).tickets.find((t) => t.key === 'SHOP-101').runs.at(-1).id; const at = path.join(projects.get(pid).repo, '.testlab', 'runs', id, 'brief.md'); const st = kit.starts().at(-1); assert(st.prompt.length < 2000 && st.prompt.includes(at), `${st.prompt.length} characters on the command line`);
+      const text = fs.readFileSync(at, 'utf8'); assert(/THE END/.test(text) && /End with one line: VERDICT/.test(text) && text.includes('••••••') && !text.includes('hunter2-fixture'), 'the whole brief, masked'); await pS.stop(pid); await until(() => pS.status(pid).tickets.find((t) => t.key === 'SHOP-101').state === 'stopped', 8000);
+      console.log('8e a brief too long for a Windows command line is read from a file in the run\'s folder'); }
     pS.close();
   }
   assert(evText.includes('••••••') && draft3.includes('••••••') && evText.includes('FLAGS_HOST=https://flags.example.test'));

@@ -105,6 +105,16 @@ function testerArgs({ name, model, autonomy, settingsFile, pluginDir = null, plu
     '--name', name,
     prompt];
 }
+// The brief goes in as the last word of a command line, and Windows takes 32,767 characters for the whole line: a long ticket
+// in a project with much written about it does not fit. One that is too long is put in a file of the run's folder and the
+// session is told to read it; what must hold even before it did is in what it is told. The same on every system.
+// beside: the other words of the line that can be long
+const LINE_MAX = 30000; const onLine = (s) => s.length + (s.match(/["\\]/g)?.length ?? 0) + 3; // (a quote gets a backslash there, and so may a backslash)
+function fitBrief(text, { file, outFile, beside = [], max = LINE_MAX }) {
+  if (onLine(text) + beside.reduce((n, x) => n + onLine(String(x)), 1500) <= max) return text;
+  fs.writeFileSync(file, `${text}\n`);
+  return `You verify one Jira ticket for Test Lab, a desktop QA tool. The whole message to you, with the ticket and what to do, is too long for a command line, so it is in a file: read ${file} first, all of it to its last line (in parts, when one read does not show the end), before anything else, and do what it says as if it stood here.\n\nWhat holds from the start: post nothing anywhere and push nothing; only Test Lab posts. Never print, log or write the value of a password or a secret. Write the verdict file at: ${outFile}\nand end with the VERDICT line, both as the file says.`;
+}
 // Continuing a stopped session: no option but the session and what to tell it. Claude Code keeps the options the
 // session was started with; any other option here makes it start a copy under a new id instead.
 const resumeArgs = ({ sessionId, prompt }) => ['--bg', '--resume', sessionId, prompt];
@@ -435,4 +445,4 @@ function streamMask(mask, tailOf, out, holdMs = HOLD_MS, longMs = HOLD_LONG_MS) 
   };
 }
 
-module.exports = { exec, streamMask, createSessionDriver, testerArgs, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally, madeBy };
+module.exports = { exec, streamMask, createSessionDriver, testerArgs, fitBrief, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally, madeBy };

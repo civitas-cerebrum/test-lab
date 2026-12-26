@@ -65,6 +65,15 @@ part('wrapper', 'a claude.cmd that only cmd.exe can start would get the first li
   assert.equal((await S.exec(cmd, ['stop', 'abcdef12'], { cwd: T, env: process.env })).code, 0, 'fixed words still go: a session can be stopped'); assert.deepEqual(got(), ['stop', 'abcdef12']);
 });
 
+part('long', 'a brief of 38,000 characters does not fit on a command line; by its file it starts', async () => {
+  const S = require(`${APP}/src/product/sessions.js`); const dir = path.join(T, 'long'); fs.mkdirSync(dir); const out = path.join(dir, 'got.json'); fs.writeFileSync(path.join(dir, 'real.js'), `require('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify(process.argv.slice(2))); console.log('backgrounded · abcdef12 · x');`);
+  const cmd = path.join(dir, 'claude.cmd'); fs.writeFileSync(cmd, '@node "%~dp0\\real.js" %*\r\n'); const brief = `Ticket SHOP-101\n${'He says "paid". '.repeat(2400)}\nTHE END`; const args = (prompt) => S.testerArgs({ name: 'SHOP-101 · Test', model: 'claude-opus-5-5', autonomy: 'auto', settingsFile: path.join(dir, 'settings.json'), prompt });
+  const old = await S.exec(cmd, args(brief), { cwd: T, env: process.env }); assert.equal(old.code, -1); assert.match(old.out, /ENAMETOOLONG/); console.log(`     on the command line: ${old.out}`);
+  const file = path.join(dir, 'brief.md'); const now = S.fitBrief(brief, { file, outFile: path.join(dir, 'verdict.json') }); const r = await S.exec(cmd, args(now), { cwd: T, env: process.env }); assert.equal(r.code, 0, r.out); assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).at(-1), now); assert.equal(fs.readFileSync(file, 'utf8'), `${brief}\n`);
+  // and the longest one that is not put in a file does fit
+  const edge = 'x'.repeat(28400); assert.equal(S.fitBrief(edge, { file, outFile: 'v.json' }), edge); assert.equal((await S.exec(cmd, args(edge), { cwd: T, env: process.env })).code, 0);
+});
+
 (async () => {
   let failed = 0;
   for (const { id, name, fn } of parts) { try { await fn(); console.log(`ok   ${id}: ${name}`); } catch (err) { failed += 1; console.log(`FAIL ${id}: ${name}\n${err.stack}`); } }
