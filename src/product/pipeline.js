@@ -1712,7 +1712,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // The person looked. There: this draft's bugs may be that one, so each says it and none goes by itself. Not there: the
   // draft's bugs are what they are, and the earlier one is listed with those not filed, to be put back if it is missing here.
   function settleMaybe(x, id, there) {
-    const m = (x.maybeFiled ?? []).find((y) => y.id === id); const d = x.draft; if (!m) return 'That was answered already. Nothing was changed.';
+    const m = (x.maybeFiled ?? []).find((y) => y.id === id); const d = x.draft; if (!m) return answered(x, id, there); answers(x, id, there);
     x.maybeFiled = x.maybeFiled.filter((y) => y !== m); for (const e of [d, ...(x.earlier ?? [])]) { if (there && e?.dropped) e.dropped = e.dropped.filter((y) => y.uid !== m.id); for (const y of e?.dropped ?? []) if (y.uid === m.id) delete y.unsure; }
     for (const w of [...(x.posted?.writes ?? []), ...(x.posted?.early ?? [])]) if (w.kind === 'defect' && postRecord.unknown(w) && sameTitle(w.title, m.title)) settled(w, there);
     if (there) (x.filedBugs ??= []).push({ title: m.title, said: true });
@@ -1725,6 +1725,9 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (!there && !m.bug?.body && !(d.defects ?? []).some((y) => sameTitle(y.summary, m.title))) d.notes = [...(d.notes ?? []), `"${m.title}" is not in Jira, as you said, and its text is not kept here. File it by hand if this draft does not have it.`];
     askMaybe(x, d); return true;
   }
+  // A second click with the same answer (a double click) is no error; another answer than the first is.
+  const answers = (x, id, there) => { x.answers = [...(x.answers ?? []).filter((a) => a.id !== id), { id, there }].slice(-20); };
+  const answered = (x, id, there) => ((x.answers ?? []).some((a) => a.id === id && a.there === there) ? true : 'That was answered already. Nothing was changed.');
   const PR_NOTE = /^The comment on \S+ may have arrived although no answer came\./;
   // the draft waits, and nothing of it is unknown any more: its error does not say so any longer
   const calm = (x) => { if (x.state !== 'awaiting-approval' || !x.error || postRecord.draftParts(x.draft).some(postRecord.unknown)) return; const l = x.error.split('; ').filter((s) => !/may have arrived|may be in Jira|was not sent again/.test(s)); x.error = l.join('; ') || null; };
@@ -1752,13 +1755,13 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     const early = x.posted?.early ?? []; for (const w of [...(x.posted?.writes ?? []), ...early]) if (is(w)) { const was = { ...w }; hit ??= was; settled(w, there); if (w.kind !== 'defect' && !there && ((!w.key && over(was)) || (w.kind === 'comment' && !w.text))) Object.assign(w, { settled: true, retry: false, error: 'it is not there, as you said' }); /* (another draft's words are not sent any more) */ const e = kept(was.of); if (e && !(e === d && x.state === 'posted')) inDraft(e, was); }
     for (const w of (x.unsettled ?? []).filter(is)) { hit ??= w; x.unsettled = x.unsettled.filter((y) => y !== w); if (there && x.posted) (x.posted.writes ??= []).push(settled({ ...w }, true)); const e = kept(w.of); if (e) inDraft(e, w); }
     if (!hit && x.state === 'rejected' && d) { const w = postRecord.ticketParts(x).find(is); if (w) { hit = w; inDraft(d, w); } }
-    if (!hit) return 'That was answered already. Nothing was changed.';
+    if (!hit) return answered(x, id, there); answers(x, id, there);
     if (there && hit.kind === 'defect') x.maybeFiled = (x.maybeFiled ?? []).filter((m) => !sameTitle(m.title, hit.title));
     if (there && hit.kind === 'move' && (!hit.of || hit.of === d?.at)) { movedBy(x, [{ kind: 'move', ok: true, to: hit.to }]); if (x.posted && !waits) x.posted.movedTo = x.posted.status = hit.to; }
     if (x.posted && ['posted', 'rejected'].includes(x.state)) x.error = failNote(x.posted.writes); calm(x);
     return true;
   }
-  const likeThat = (y, title) => { const why = `An earlier bug of this ticket, "${title}", is in Jira, as you said. This one may be the same.`; const at = y.secret ?? y; const k = y.secret ? 'was' : 'hold'; if (!at[k]?.includes(why)) at[k] = [at[k], why].filter(Boolean).join(' '); };
+  const likeThat = (y, title) => { const why = sameTitle(y.summary, title) ? 'A bug with this title is in Jira already, as you said.' : `An earlier bug of this ticket, "${title}", is in Jira, as you said. This one may be the same.`; const at = y.secret ?? y; const k = y.secret ? 'was' : 'hold'; if (!at[k]?.includes(why)) at[k] = [at[k], why].filter(Boolean).join(' '); };
   // the bug this defect was filed as, by any run or stage of the ticket or for the coordinator: by its id, else (filed
   // without one) by what the defect's record says
   const filedUnder = (t, n, record) => {
@@ -1779,7 +1782,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (!d || d.by === 'assistant' && !d.defects?.length) return [];
     const sent = (t.sent ?? (t.posted?.writes ?? []).filter((w) => w.ok && !w.key && w.kind !== 'defect').map((w) => ({ ...w, at: t.posted.at }))).filter((w) => Date.parse(w.at) > Date.parse(d.at));
     const last = (kind, same) => sent.filter((w) => w.kind === kind && same(w)).at(-1); const out = []; const add = (id, w) => { if (w) out.push({ id, w: { ...w, ok: true, before: true } }); };
-    for (const x of d.defects ?? []) { const b = filedBefore(t, x.summary); if (b?.key) add(`bug:${x.summary}`, { kind: 'defect', key: b.key, title: x.summary, ...(b.url ? { url: b.url } : {}) }); }
+    for (const x of d.defects ?? []) { const b = filedBefore(t, x.summary); if (b?.key || b?.said) add(`bug:${x.summary}`, { kind: 'defect', ...(b.key ? { key: b.key } : { said: true }), title: x.summary, ...(b.url ? { url: b.url } : {}) }); }
     if (d.text != null) add('comment', last('comment', (w) => w.text == null || w.text.trim() === d.text.trim()));
     for (const a of d.attachments ?? []) add(`file:${a.path}`, last('attachment', (w) => w.path === a.path));
     if (d.move) add('move', last('move', (w) => w.to === d.move)); if (d.pr) add('pr', last('pr-comment', (w) => w.text == null || w.text === d.pr.text));
@@ -1794,7 +1797,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // The parts that went out leave the draft (it holds only what still waits) and are listed on it as done: bugs in
   // "filed", the rest in "done", with their content in "kept" for the record.
   function fold(x, writes) {
-    const d = x.draft; const own = (k) => writes.filter((w) => w.key === k && w.kind !== 'defect');
+    const d = x.draft; const own = (k) => (k ? writes.filter((w) => w.key === k && w.kind !== 'defect') : []);
     remember(x, writes);
     for (const w of writes.filter((y) => y.ok)) {
       if (w.kind === 'defect') {
@@ -2498,7 +2501,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const co = autoOf(project); const line = lineOf(project, st, co ? false : !!st.on); let known = null; const knownOnce = () => (known ??= knownIn(project, { shown: true })); const doubt = inDoubt(pid, st); const near = nearOf(pid); // each worked out once for all tickets
       return { on: co ? co.on : !!st.on, auto: co, ...(team && hasRules(project) ? { ...(project.customOpen ? { notConfirmed: openText(project.customOpen) } : {}), quiet: team.quiet(project), gated: isGated(project), asking: asking.get(pid) ?? null } : {}), lastPoll: st.lastPoll, lastError: st.lastError, lastErrorKind: st.lastErrorKind, ...(doubt ? { doubtful: doubt.text } : {}), ...(stateFile(pid).stuck() ? { unreadable: file(pid) } : {}), ...(st.more ? { more: PICKUP_MAX } : {}), trust: project ? trustOf(project, st) : null, active: activeOf(slot),
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
-        tickets: Object.values(st.tickets).map((t) => ({ ...t, ...(line.includes(t.key) ? { place: line.indexOf(t.key) + 1 } : {}), ...(t.deferred && forQuiet(t) && !quietOf(project) ? { deferred: undefined } : {}), earlier: earlierOf(t), draftBefore: undefined, sent: undefined, maybeFiled: undefined, maybe: (t.maybeFiled ?? []).filter((m) => m.id && !filedBefore(t, m.title)).map((m) => ({ id: m.id, title: m.title })), ...(brief ? {} : { ...((l) => (l.length ? { has: l.map(({ id, w }) => ({ id, kind: w.kind, key: w.key, url: w.url, at: w.at })) } : {}))(t.state === 'awaiting-approval' ? hasAlready(t, t.draft) : []), target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && [...FINISHED_STATES, 'posting'].includes(t.state) ? testedOf(project, t) : null, out: outFiles(t) }), ...(slot?.stopped && !slot.done && slot.key === t.key ? { stopping: slot.stopped } : {}), hold: holdSaid(project, t, knownOnce, doubt), waits: waitsSaid(project, t, knownOnce, doubt), ...(brief ? {} : recovery(pid, t)), ...waitsForOk(project, t), ...heldNow(pid, t, near), ...postedElsewhere(pid, t, co ? co.on : !!st.on, near), ...((x) => (x && (x.why === 'unsure' ? t.state === 'posted' : t.state === 'queued') && staysPut(t) ? { decide: x.text, decideWhy: x.why } : {}))(turnOf(t)), ...(unsaved(slot) && slot.key === t.key ? { notSaved: true, error: unsavedSaid(slot) } : {}), ...([...adrift].some((x) => x.sent && x.pid === pid && x.key === t.key) ? { notSaved: true, error: SENT_UNSAVED } : {}), ...([...talks.values()].some((x) => x.verdictUnsaved && x.pid === pid && x.key === t.key) ? { notSaved: true, error: `The new verdict of its reopened session could not be saved yet${TRIED}` } : {}) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
+        tickets: Object.values(st.tickets).map((t) => ({ ...t, ...(line.includes(t.key) ? { place: line.indexOf(t.key) + 1 } : {}), ...(t.deferred && forQuiet(t) && !quietOf(project) ? { deferred: undefined } : {}), earlier: earlierOf(t), draftBefore: undefined, sent: undefined, maybeFiled: undefined, maybe: (t.maybeFiled ?? []).filter((m) => m.id && !filedBefore(t, m.title)).map((m) => ({ id: m.id, title: m.title })), ...(brief ? {} : { ...((l) => (l.length ? { has: l.map(({ id, w }) => ({ id, kind: w.kind, key: w.key, said: w.said, url: w.url, at: w.at })) } : {}))(t.state === 'awaiting-approval' ? hasAlready(t, t.draft) : []), target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && [...FINISHED_STATES, 'posting'].includes(t.state) ? testedOf(project, t) : null, out: outFiles(t) }), ...(slot?.stopped && !slot.done && slot.key === t.key ? { stopping: slot.stopped } : {}), hold: holdSaid(project, t, knownOnce, doubt), waits: waitsSaid(project, t, knownOnce, doubt), ...(brief ? {} : recovery(pid, t)), ...waitsForOk(project, t), ...heldNow(pid, t, near), ...postedElsewhere(pid, t, co ? co.on : !!st.on, near), ...((x) => (x && (x.why === 'unsure' ? t.state === 'posted' : t.state === 'queued') && staysPut(t) ? { decide: x.text, decideWhy: x.why } : {}))(turnOf(t)), ...(unsaved(slot) && slot.key === t.key ? { notSaved: true, error: unsavedSaid(slot) } : {}), ...([...adrift].some((x) => x.sent && x.pid === pid && x.key === t.key) ? { notSaved: true, error: SENT_UNSAVED } : {}), ...([...talks.values()].some((x) => x.verdictUnsaved && x.pid === pid && x.key === t.key) ? { notSaved: true, error: `The new verdict of its reopened session could not be saved yet${TRIED}` } : {}) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
     // Why this project cannot be removed now, everything at once: its sessions that work, and what of it is being posted.
     inUse(pid) {

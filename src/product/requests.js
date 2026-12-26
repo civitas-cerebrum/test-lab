@@ -206,10 +206,11 @@ function createRequests(d) {
   // The person looked at a part that had no answer: it is there, or it is not and may be sent with the next click.
   function settle(pid, key, id, part, there) {
     return inLine(`${pid}:${key}`, () => {
-      const r = recOf(pid, key, id); const w = r && r.state !== 'sending' ? triedParts(r.draft).find((y) => idOf({ ...y, of: r.id }) === part) : null; if (!w) return { ok: false, error: 'That was answered already. Nothing was changed.' };
+      const r = recOf(pid, key, id); const w = r && r.state !== 'sending' ? triedParts(r.draft).find((y) => idOf({ ...y, of: r.id }) === part) : null; if (!w) return r?.answers?.some((a) => a.id === part && a.there === there) ? { ok: true } : { ok: false, error: 'That was answered already. Nothing was changed.' }; // (a double click is no error)
       if (!FREE.includes(load(pid).tickets[key].state)) return { ok: false, error: `${key} is in use at this moment. Try again when that is done.` };
       if (there) { const { unsure: _u, tried: _t, retry: _r, error: _e, text: _x, ...own } = w; noted(pid, key, id, [{ ...own, ok: true, said: true, note: 'you looked: it is there' }]); }
       else change(pid, key, id, (x) => { if (w.kind === 'attachment') delete x.draft.tried.files[w.path]; else delete x.draft.tried[w.kind]; });
+      change(pid, key, id, (x) => { x.answers = [...(x.answers ?? []), { id: part, there }].slice(-20); });
       tell(pid, recOf(pid, key, id)); return { ok: true };
     });
   }
