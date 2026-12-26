@@ -77,7 +77,7 @@ function consoleBar() {
   const say = !con.attached && con.note && con.note !== 'opening…' ? con.note : '';
   // while attached: the one-line warning a tester's terminal has too, and what became of a paste
   const warn = con.attached && con.secrets ? 'Terminal output is live; secrets a command prints may show here.' : '';
-  const lines = [say ? `<span class="dim">${esc(say)}</span>` : '', warn ? `<span class="dim" id="con-secrets">${esc(warn)}</span>` : '', con.paste ? `<span class="g fail" id="con-paste" role="status">${esc(con.paste)}</span>` : ''].filter(Boolean);
+  const lines = [say ? `<span class="dim" role="status">${esc(say)}</span><button type="button" class="btn" data-chat="attach">Open terminal again</button>` : '', warn ? `<span class="dim" id="con-secrets">${esc(warn)}</span>` : '', con.paste ? `<span class="g fail" id="con-paste" role="status">${esc(con.paste)}</span>` : ''].filter(Boolean);
   const was = bar.hidden; bar.hidden = !lines.length; bar.innerHTML = lines.join('');
   if (was !== bar.hidden) requestAnimationFrame(() => { try { con.fit.fit(); } catch { /* not laid out */ } });
 }
@@ -293,7 +293,7 @@ document.addEventListener('click', async (e) => {
   e.preventDefault(); e.stopPropagation();
   const act = b.dataset.chat;
   if (act === 'close') closeChat();
-  else if (act === 'attach') attachConsole();
+  else if (act === 'attach') { con.tries = 0; chat.quiet = false; attachConsole(); } // (asked for: the keyboard goes to it)
   else if (act === 'allow-ask') { chat.allow = { busy: false, error: null }; renderAllow(); }
   else if (act === 'not-now') { chat.allow = null; renderAllow(); await window.lab.coordinatorNotNow(); }
   else if (act === 'allow') {
