@@ -24,9 +24,8 @@ function oddTicket(key, t) {
   if (!plain(t)) return 'the whole record'; if (t.key !== key) return 'key'; if (!STATES.includes(t.state)) return 'state';
   const f = all(t, ['summary', 'status', 'type', 'error', 'stage', 'stageName', 'queuedAt'], text) ?? (Array.isArray(t.runs) ? null : 'runs') ?? all(t, ['runs', 'history', 'requests', 'earlier', 'filedBugs', 'sent', 'maybeFiled', 'unsettled', 'answers'], records) ?? all(t, ['posted', 'sending', 'shelved', 'deferred'], record);
   if (f) return f; const id = t.runs.find((r) => typeof r.id !== 'string'); if (id) return 'runs.id';
-  if (['awaiting-approval', 'posting'].includes(t.state) && !plain(t.draft)) return 'draft';
   for (const h of t.history ?? []) if (!records(h.bugs)) return 'history.bugs';
-  for (const r of t.requests ?? []) { if (typeof r.id !== 'string') return 'requests.id'; const g = oddWrites(r, 'requests') ?? oddDraft(r.draft, 'requests.draft'); if (g) return g; if (!plain(r.draft)) return 'requests.draft'; }
+  for (const r of t.requests ?? []) { if (typeof r.id !== 'string') return 'requests.id'; const g = oddWrites(r, 'requests') ?? oddDraft(r.draft, 'requests.draft'); if (g) return g; if (['waiting', 'sending'].includes(r.state) && !plain(r.draft)) return 'requests.draft'; } // (one that was refused unread never had one)
   return oddWrites(t.posted, 'posted') ?? (records(t.posted?.early) ? null : 'posted.early') ?? oddWrites(t.sending, 'sending') ?? oddDraft(t.draft, 'draft') ?? oddDraft(t.shelved, 'shelved') ?? oddDraft(t.draftBefore, 'draftBefore') ?? (t.earlier ?? []).reduce((was, d) => was ?? oddDraft(d, 'earlier'), null);
 }
 // The list without the odd tickets: { j, odd: [{ name, field }] }, or null when there is none
