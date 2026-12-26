@@ -288,6 +288,17 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
     assert(secretsIn(`${'`a` '.repeat(150)} See ${F.escaped(PW)}`, known, { as: 'github' }).length, 'past what is read as Markdown');
     assert(!/pass/.test(hideSecrets(`Login ${F.escaped(PW)}`, known)), 'a line that quotes it'); const { contradicts } = require('../src/product/doubts.js'); assert(contradicts('Signing in works. The discount **fa**ils.', 'pass'), 'a failing word with a part in bold');
   });
+  await check('q28b a ticket removed from the queue stays removed: a second time too, also when no check had found it yet, and in a stage of its own', async () => {
+    const AUTO = { ...PLAIN, stages: [{ id: 'merge', name: 'Before merge', purpose: 'test', statuses: ['In Review'], types: [], jql: '', onPass: 'Tested', onFail: 'Rework', here: true }] };
+    for (const [n, found, at] of [['found', true, 'Ready for QA'], ['by-hand', false, 'Ready for QA'], ['stage', false, 'In Review']]) {
+      await fresh(); if (!found) status('To Do'); const w = world(`q28b${n}`, AUTO); w.may(ALL); await w.pipe.poll(w.pid); const writes = jira.writes.length;
+      if (found) { assert(w.pipe.dequeue(w.pid, KEY).ok); await w.pipe.poll(w.pid); assert.equal(w.ticket(KEY).state, 'removed', `${n}: the first time`); }
+      assert((await w.pipe.enqueue(w.pid, KEY)).ok); assert(w.pipe.dequeue(w.pid, KEY).ok); status(at); w.pipe.setOn(w.pid, true);
+      for (let i = 0; i < 2; i += 1) { assert((await w.pipe.poll(w.pid)).ok); await wait(100); assert.equal(w.ticket(KEY)?.state, 'removed', `${n}: check ${i + 1}`); }
+      assert.equal(w.ticket(KEY).stage, at === 'In Review' ? 'merge' : 'main', n); assert.equal(w.ticket(KEY).runs.length, 0, n); assert(!jira.writes.slice(writes).some((x) => JSON.stringify(x).includes(KEY)), n); w.pipe.setOn(w.pid, false);
+      assert((await w.pipe.enqueue(w.pid, KEY)).ok); assert.equal(w.ticket(KEY).state, 'queued', 'and it can be put back'); await w.close();
+    }
+  });
   await check('q29 a ticket handed back between two checks of Jira is tested again, once; the search alone, a move that was not made or not confirmed, and a status inside the filter never do that', async () => {
     const say = { lag: null, down: false }; const opts = { pipeline: { jiraFor: (p) => { const c = require('../src/product/jira.js').createJiraClient({ ...p.jira, token: 'stub-token', baseUrl: jira.url }); return { ...c, statusHistory: async (k) => { if (say.down) throw new Error('Jira did not answer in time'); return { ...(await c.statusHistory(k)), ...say.history }; }, upTo: async (...a) => { const r = await c.upTo(...a); if (say.lag && !r.issues.some((x) => x.key === KEY)) r.issues.push({ ...(await c.issue(KEY)), status: say.lag }); return r; } }; } } };
     const posted = async (n, over = PLAIN) => { await fresh(); Object.assign(say, { lag: null, down: false, history: null }); const w = world(`q29${n}`, over, opts); w.may(ALL); await w.pipe.poll(w.pid); await w.run(KEY); await w.settled(KEY); await until(() => w.ticket(KEY).state === 'posted'); return w; };

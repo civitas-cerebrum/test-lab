@@ -624,13 +624,13 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     // a ticket Jira does not have is said as that, whichever way it was asked for
     for (const r of [await pD.enqueue(pid, 'SHOP-999'), await pD.run(pid, 'SHOP-999')]) assert(!r.ok && /^Jira has no ticket SHOP-999\b/.test(r.error), `an unknown ticket: ${JSON.stringify(r)}`);
     assert(tk9('SHOP-104').target && tk9('SHOP-104').target.env, `the target is known before a run: ${JSON.stringify(tk9('SHOP-104').target)}`);
-    { // remove from the queue: a ticket queued by hand and never run is gone again; one that ran keeps its record, out of the queue;
+    { // remove from the queue: the ticket keeps its record, out of the queue, whether it ran or not;
       // the poll does not put either back; a ticket that is not queued is not touched
       assert.equal(typeof pD.dequeue, 'function');
       assert((await pD.enqueue(pid, 'SHOP-107')).ok); assert.equal(tk9('SHOP-107').state, 'queued');
-      assert(pD.dequeue(pid, 'SHOP-107').ok); assert.equal(tk9('SHOP-107'), undefined, 'a hand-queued, never-run ticket is gone');
+      assert(pD.dequeue(pid, 'SHOP-107').ok); assert.equal(tk9('SHOP-107').state, 'removed', 'a hand-queued, never-run ticket is remembered as removed');
       assert.equal(pD.dequeue(pid, 'SHOP-107').ok, false, 'nothing to remove twice');
-      await pD.poll(pid); assert.equal(tk9('SHOP-107'), undefined, 'a Jira check does not bring it back');
+      await pD.poll(pid); assert.equal(tk9('SHOP-107').state, 'removed', 'a Jira check does not bring it back');
       // one that ran is kept, as removed from the queue by you (not "out of scope": it still matches the query); a Jira
       // check keeps it there, in the query or out of it; ▶ or the clock brings it back
       assert((await pD.enqueue(pid, 'SHOP-105')).ok); const st9 = path.join(dir, 'state9');

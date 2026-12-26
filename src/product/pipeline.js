@@ -958,6 +958,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         Object.assign(t, { summary: i.summary, type: i.type, assignee: i.assignee }); seenIn(t, i.status);
         t.outside = false; // the pickup filter brings it
         t.history ??= [];
+        if (t.state === 'removed' && t.byHand) Object.assign(t, { stage: stage.id, stageName: stage.name }); delete t.byHand;
         if ((t.stage ?? 'main') !== stage.id) {
           // the ticket moved on to another stage: what the last stage found travels with it
           if (IN_HAND.includes(t.state) || beingSent(pid, t.key)) continue;
@@ -2483,9 +2484,10 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       update(pid, (st) => { const t = st.tickets[key]; if (!t || IN_HAND.includes(t.state)) return; press(t); setTurn(t, null); const { state } = t; t.asked = true; t.askedAt = now(); t.askedAgain = !goesOn && !!t.runs?.length; if (state !== 'queued') { t.queuedAt = now(); t.manual = true; t.error = null; if (goesOn) t.deferred = { reason: 'Another ticket runs.', until: now(), at: now(), since: now(), resume: true }; else delete t.deferred; } t.state = 'queued'; ok = true; });
       if (ok) tick(); return ok ? { ok: true, queued: true } : { ok: false, error: 'That ticket is already in hand' };
     },
-    // remove from the queue (the waiting slot only, never a run): a ticket queued by hand that never ran is forgotten; one
-    // with a past keeps its record (how often it ran by itself too) and leaves the queue, as one that left the status does (a Jira check does not requeue it)
-    dequeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state === 'posted' && turnOf(t)) { setTurn(t, null); t.movedOut = null; ok = true; return; } if (t?.state !== 'queued' || live.get(pid)?.key === key || starting.get(pid) === key) return; if (t.deferred?.resume) { t.state = 'stopped'; t.error = 'Stopped by you.'; setTurn(t, null); delete t.asked; delete t.pressed; delete t.deferred; } /* its run was cut off: it can still be continued */ else if (!t.runs?.length && t.manual) delete st.tickets[key]; else { t.state = 'removed'; t.manual = false; setTurn(t, null); delete t.asked; delete t.pressed; delete t.deferred; } ok = true; }); return ok ? { ok: true } : { ok: false, error: 'That ticket is not waiting in the queue' }; },
+    // remove from the queue (the waiting slot only, never a run): the ticket always keeps its record, or the next Jira check
+    // would take one the filter finds for a new one, test it and post. It leaves the queue and a Jira check does not requeue it.
+    // byHand: no check had found it, so its stage was only assumed; the first one that does find it sets the stage, no more
+    dequeue(pid, key) { let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state === 'posted' && turnOf(t)) { setTurn(t, null); t.movedOut = null; ok = true; return; } if (t?.state !== 'queued' || live.get(pid)?.key === key || starting.get(pid) === key) return; if (t.deferred?.resume) { t.state = 'stopped'; t.error = 'Stopped by you.'; setTurn(t, null); delete t.asked; delete t.pressed; delete t.deferred; } /* its run was cut off: it can still be continued */ else { if (t.manual && t.outside !== false) t.byHand = true; t.state = 'removed'; t.manual = false; setTurn(t, null); delete t.asked; delete t.pressed; delete t.deferred; } ok = true; }); return ok ? { ok: true } : { ok: false, error: 'That ticket is not waiting in the queue' }; },
     // A run the coordinator asks for, under the project's own rules. What a Run click in the window would not offer is
     // refused in words: a ticket in a status the team said Test Lab never touches, one that is in hand, one already
     // tested (unless "rerun"), one whose draft waits for approval (unless the request says to discard it; the draft is
