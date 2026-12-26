@@ -8,7 +8,7 @@ const { permissionText } = require('./product/projects');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pkgDir } = require('./pkgdir');
-const { launcher } = require('./winbin');
+const { launchWith, cmdSplits } = require('./winbin');
 const { Readable } = require('node:stream');
 const { recordRoots } = require('./checkout');
 const { buildModel, emptyModel, ticketDetail, publicModel, loadSettings } = require('./indexer');
@@ -171,8 +171,7 @@ async function openSession(sender, key, { cols = 100, rows = 30 } = {}) {
   if (!/^[a-f0-9]{6,12}$/.test(s.job) || !((await quiet(loop.listSessions(s.bin))) ?? []).some((x) => x.id === s.job)) return { ok: false, error: 'Claude Code no longer lists this session.' };
   if (leavingApp) return { ok: false, error: LEAVING }; closeSession(key); // (opened twice, or a quit, while Claude Code was being asked: a terminal nobody closes keeps the app from ending)
   let pty;
-  const l = launcher(s.bin);
-  try { pty = guardPty(loadPty().spawn(l.file, [...l.pre, 'attach', s.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } })); }
+  try { const l = launchWith(s.bin, ['attach', s.job]); pty = guardPty(loadPty().spawn(l.file, [...l.pre, 'attach', s.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } })); }
   catch (err) { return { ok: false, error: `The terminal could not start: ${String(err.message ?? err).slice(0, 200)}` }; }
   const mine = { pty, job: s.job, tail: '', subs: [] };
   sessionTerms.set(key, mine);
@@ -190,8 +189,7 @@ async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   if (!/^[a-f0-9]{6,12}$/.test(co.job) || !((await quiet(loop.listSessions(claudeBin))) ?? []).some((s) => s.id === co.job)) return { ok: false, error: 'The coordinator session is not in Claude Code\'s list of sessions' };
   if (leavingApp) return { ok: false, error: LEAVING }; closeConsole(); // (as above)
   let pty;
-  const l = launcher(claudeBin);
-  try { pty = guardPty(loadPty().spawn(l.file, [...l.pre, 'attach', co.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } })); }
+  try { const l = launchWith(claudeBin, ['attach', co.job]); pty = guardPty(loadPty().spawn(l.file, [...l.pre, 'attach', co.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } })); }
   catch (err) { return { ok: false, error: `The terminal could not start: ${String(err.message ?? err).slice(0, 200)}` }; }
   const mine = { pty, job: co.job, subs: [] };
   term = mine;
@@ -939,6 +937,7 @@ app.whenReady().then(() => {
     closeConsole();
     const claude = findBin('claude', process.env.TEST_LAB_CLAUDE_BIN);
     const stub = !app.isPackaged ? process.env.TEST_LAB_TERMINAL_BIN : null;
+    if (process.platform === 'win32' && cmdSplits(claude)) return { ok: false, error: `A terminal cannot be opened for ${claude}: Windows would take a part of its folder's name as a command. Use the panel here.` };
     if (!stub && process.env.TEST_LAB_HARNESS) return { ok: false, error: 'No terminal under the window checks.' };
     const q = (x) => `'${String(x).replace(/'/g, `'\\''`)}'`;
     // Windows will not spawn a .cmd or .bat directly (Node refuses since its 2024 fix): those go through cmd.exe

@@ -83,6 +83,16 @@ part('wrapper', 'a claude.cmd that only cmd.exe can start would get the first li
   assert.equal((await S.exec(cmd, ['stop', 'abcdef12'], { cwd: T, env: process.env })).code, 0, 'fixed words still go: a session can be stopped'); assert.deepEqual(got(), ['stop', 'abcdef12']);
 });
 
+part('folder', 'a claude.cmd in a folder called R&D: cmd.exe starts something else; now nothing is started, and "R & D" works', async () => {
+  const { claudeStatus } = require(`${APP}/src/product/claude.js`); const at = path.join(T, 'amp'); const hit = path.join(at, 'hit.txt'); const body = '@echo off\r\necho 2.1.400 (Claude Code)\r\n';
+  for (const d of ['R&D', 'R & D']) { fs.mkdirSync(path.join(at, d), { recursive: true }); fs.writeFileSync(path.join(at, d, 'claude.cmd'), body); }
+  const other = path.join(at, 'cwd'); fs.mkdirSync(path.join(other, 'D'), { recursive: true }); fs.writeFileSync(path.join(other, 'D', 'claude.cmd'), `@echo off\r\necho other> "${hit}"\r\n`);
+  // as it was
+  spawnSync(process.env.ComSpec, ['/d', '/s', '/c', 'call', path.join(at, 'R&D', 'claude.cmd'), '--version'], { cwd: other, encoding: 'utf8', timeout: 30000 }); assert(fs.existsSync(hit), 'cmd.exe read the path whole after all'); fs.rmSync(hit);
+  const was = process.cwd(); process.chdir(other); try { assert.equal((await claudeStatus(path.join(at, 'R&D', 'claude.cmd'))).problem, 'start'); } finally { process.chdir(was); } assert(!fs.existsSync(hit), 'the other program was started');
+  assert.equal((await claudeStatus(path.join(at, 'R & D', 'claude.cmd'))).version, '2.1.400');
+});
+
 part('long', 'a brief of 38,000 characters does not fit on a command line; by its file it starts', async () => {
   const S = require(`${APP}/src/product/sessions.js`); const dir = path.join(T, 'long'); fs.mkdirSync(dir); const out = path.join(dir, 'got.json'); fs.writeFileSync(path.join(dir, 'real.js'), `require('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify(process.argv.slice(2))); console.log('backgrounded · abcdef12 · x');`);
   const cmd = path.join(dir, 'claude.cmd'); fs.writeFileSync(cmd, '@node "%~dp0\\real.js" %*\r\n'); const brief = `Ticket SHOP-101\n${'He says "paid". '.repeat(2400)}\nTHE END`; const args = (prompt) => S.testerArgs({ name: 'SHOP-101 · Test', model: 'claude-opus-5-5', autonomy: 'auto', settingsFile: path.join(dir, 'settings.json'), prompt });

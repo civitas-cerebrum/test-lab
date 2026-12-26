@@ -5,13 +5,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
-const { launcher } = require('../winbin');
+const { launchWith } = require('../winbin');
 
 const run = (bin, args, ms = 10000) => new Promise((resolve) => {
   // a file that is no program (a broken download, one for another processor, a script on Windows) makes execFile throw
   // instead of calling back: that is an answer too, "did not start"
   try {
-    const l = launcher(bin);
+    const l = launchWith(bin, args);
     execFile(l.file, [...l.pre, ...args], { timeout: ms, env: { ...process.env, NO_COLOR: '1' }, maxBuffer: 1024 * 1024 }, (err, out) => resolve({ ok: !err, out: String(out ?? '') }));
   } catch { resolve({ ok: false, out: '' }); }
 });

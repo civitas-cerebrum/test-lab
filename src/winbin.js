@@ -40,10 +40,15 @@ function launcher(bin, { platform = process.platform } = {}) {
   // (call: a line that begins with a quote loses it there, and with it a folder whose name has a space)
   return { file: process.env.ComSpec || 'cmd.exe', pre: ['/d', '/s', '/c', 'call', bin], kind: 'shell', noNode: !!target };
 }
+// Whether cmd.exe would take this path apart. Node puts quotes around it only when it has a space, and "R&D\claude.cmd"
+// without them starts "D\claude.cmd"; ^ and %NAME% are read inside quotes too.
+const cmdSplits = (p) => /\^|%[^%]+%/.test(p) || (!/\s/.test(p) && /[&,;=]/.test(p));
 // The same for a program that is given these arguments: cmd.exe reads them again. It ends at the first line break, and takes
 // & | % and quotes as its own, so text from a ticket would be cut off or run. Fixed words may pass; for anything else this throws.
 function launchWith(bin, args, opts) {
-  const l = launcher(bin, opts); if (l.kind !== 'shell' || args.every((a) => /^[\w.:=@/\\+-]+$/.test(a))) return l;
+  const l = launcher(bin, opts); if (l.kind !== 'shell') return l;
+  if (cmdSplits(bin)) throw new Error(`${bin} can only be started through cmd.exe, which would take a part of its folder's name as a command. So nothing was started. Install it in a folder without & , ; = ^ or % in its name, then try again.`);
+  if (args.every((a) => /^[\w.:=@/\\+-]+$/.test(a))) return l;
   throw new Error(l.noNode ? `${bin} runs with Node.js, which was not found on this computer. Install Node.js, or put its folder on the PATH, then try again.`
     : `${bin} can only be started through cmd.exe, which would cut off what Test Lab says after its first line and could run parts of a ticket's text as commands. So nothing was started. Install the program itself (for Claude Code: claude.com/code), or put the folder of its own .exe first on the PATH, then try again.`);
 }
@@ -61,4 +66,4 @@ function gitBash({ env = process.env, files = [], exists = fs.existsSync } = {})
   return roots.flatMap((r) => [P.join(r, 'bin', 'bash.exe'), P.join(r, 'usr', 'bin', 'bash.exe')]).find(has) ?? null;
 }
 
-module.exports = { launcher, launchWith, program, onPath, gitBash };
+module.exports = { launcher, launchWith, cmdSplits, program, onPath, gitBash };

@@ -28,6 +28,13 @@ const own = (name) => { const V = `${name.toUpperCase()}_CLI_JS`; return [':: Cr
   for (const text of ['Verify SHOP-101\nand more', 'A & B', '100%PATH%', 'say "x"', 'two words', 'a|b', 'a^b', '']) assert.throws(() => W.launchWith(cmd, ['--bg', text], win), /only be started through cmd\.exe.*nothing was started.*claude\.com\/code/s, JSON.stringify(text));
   put('only/node_modules/x/cli.js'); const noNode = put('only/x.cmd', '@node "%~dp0\\node_modules\\x\\cli.js" %*\r\n'); const was = process.env.PATH; process.env.PATH = T;
   try { assert.throws(() => W.launchWith(noNode, ['two words'], win), /runs with Node\.js, which was not found/); } finally { process.env.PATH = was; }
+  // the launcher's own path is read by cmd.exe too: quoted only when it has a space
+  const body = '@echo off\r\nversion-manager run claude %*\r\n'; for (const d of ['R&D', 'a,b', '100%PATH%', 'x^y z']) assert.throws(() => W.launchWith(put(`${d}/claude.cmd`, body), ['--version'], win), /part of its folder's name as a command.*nothing was started/, d);
+  for (const d of ['R & D', 'QA work', '100% done']) assert.equal(W.launchWith(put(`${d}/claude.cmd`, body), ['--version'], win).kind, 'shell', d);
+  // one that names its script does not go through cmd.exe, whatever its folder is called
+  put('R&D/node_modules/c/cli.exe'); assert.equal(W.launchWith(put('R&D/named.cmd', '@"%~dp0\\node_modules\\c\\cli.exe" %*\r\n'), ['--version'], win).kind, 'direct');
+  // nobody starts a program past this
+  for (const f of ['main', 'loop', 'product/claude', 'product/sessions']) assert(!/\blauncher\b/.test(fs.readFileSync(path.join(__dirname, `../src/${f}.js`), 'utf8').replace(/\/\/.*$/gm, '')), `${f}.js starts a program without looking at its arguments`);
   assert.equal(W.launchWith('/usr/local/bin/claude', ['two words\n&'], { platform: 'darwin' }).kind, 'direct');
   console.log('w2 where only cmd.exe could start it, nothing with a ticket\'s text is started, and it says what to do');
 }

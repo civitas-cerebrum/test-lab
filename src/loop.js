@@ -2,7 +2,7 @@
 // whether it is up, stuck or waiting for a person, and the commands that start, stop and restart it.
 // Reads only the session's transcript and job files. It never touches the daemon's sockets or keys.
 const fs = require('node:fs');
-const { launcher, launchWith } = require('./winbin');
+const { launchWith } = require('./winbin');
 const { SHELL_TOOLS } = require('./product/run-hook');
 const { copyOf } = require('./product/sessions');
 const os = require('node:os');
@@ -304,7 +304,7 @@ async function sendToCoordinator({ bin = 'lets-code', claudeBin = 'claude', sess
   if (body.length > 4000) return { ok: false, error: 'The message is too long (4,000 characters at most)' };
   const pid = ((await listSessions(claudeBin)) ?? []).find((a) => a.sessionId === sessionId)?.pid ?? null;
   if (!Number.isInteger(pid)) return { ok: false, error: 'The coordinator session is not running right now' };
-  const missing = await new Promise((res) => { try { const l = launcher(bin); const c = spawn(l.file, [...l.pre, '--version'], { stdio: 'ignore' }); c.on('error', (e) => res(e.code === 'ENOENT')); c.on('close', () => res(false)); } catch { res(true); } });
+  const missing = await new Promise((res) => { try { const l = launchWith(bin, ['--version']); const c = spawn(l.file, [...l.pre, '--version'], { stdio: 'ignore' }); c.on('error', (e) => res(e.code === 'ENOENT')); c.on('close', () => res(false)); } catch { res(true); } });
   if (missing) return { ok: false, error: 'The session channel (lets-code) is not installed on this machine' };
   const r = await run(bin, ['message', `claude:${pid}`, '--wait', String(waitSeconds), '--', body], { timeoutMs: (waitSeconds + 15) * 1000 });
   return r.code === 0 ? { ok: true, note: r.out.slice(0, 300) } : { ok: false, error: r.out.slice(0, 300) || `lets-code stopped with code ${r.code}` };
