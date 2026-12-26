@@ -191,7 +191,8 @@ function run(bin, args, { cwd, timeoutMs = 30000 } = {}) {
     let out = '';
     let child;
     try { const l = launcher(bin); child = spawn(l.file, [...l.pre, ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { return resolve({ code: -1, out: e.message }); }
-    const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } }, timeoutMs);
+    // (answered here too: a program it started can keep its output open after it is killed, and `close` then never comes)
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } resolve({ code: -1, late: true, out: 'Claude Code did not answer in time' }); }, timeoutMs);
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out: e.code === 'ENOENT' ? 'Claude Code is not installed on this machine' : String(e.message) }); });
     child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
     child.on('close', (code) => { clearTimeout(timer); resolve({ code, out: out.trim() }); });
@@ -262,13 +263,25 @@ async function continueSession({ claudeBin, coordinator: c, args, waits = COPY_W
   return { ok: false, copy: true, error: `Claude Code still counts ${name} as running, so each try to continue it opened a second session. Test Lab stopped those at once; the conversation of ${name} is kept.`, next: 'Wait a minute, then start it again.' };
 }
 // cwd: the folder a new coordinator runs in (the workspace, or a folder that contains it).
-async function control({ action, claudeBin, workspace, cwd = workspace, job, coordinator = null, args, waits = null, runs = [] }) {
+// A start that was not answered in time may have started its session all the same: the one session of that name in that
+// folder that was not there before. Watched as the coordinator, or the next start would find a loop nobody knows.
+async function startedLate(claudeBin, before, line, cwd) {
+  const name = line[line.indexOf('--name') + 1]; const real = (p) => { try { return fs.realpathSync.native(p); } catch { return p; } };
+  for (let i = 0; i < 3; i += 1) {
+    if (i) await new Promise((res) => setTimeout(res, 1000));
+    const fresh = ((await listSessions(claudeBin)) ?? []).filter((s) => s.name === name && s.cwd && real(s.cwd) === real(cwd) && !before.some((x) => x.id === s.id));
+    if (fresh.length) return fresh.length === 1 ? fresh[0].id : null;
+  }
+  return null;
+}
+async function control({ action, claudeBin, workspace, cwd = workspace, job, coordinator = null, args, waits = null, runs = [], timeoutMs = 60000 }) {
   const ok = (r, done) => (r.code === 0 ? { ok: true, note: clip(r.out, 400) || done, job: printedJob(r.out) } : { ok: false, error: clip(r.out, 400) || `claude stopped with code ${r.code}` });
   if (action === 'start') {
-    const d = startDecision({ live: workspace ? await listSessions(claudeBin) : [], coordinator, workspace, cwd, runs });
+    const live = workspace ? await listSessions(claudeBin) : []; const d = startDecision({ live, coordinator, workspace, cwd, runs });
     if (d.do === 'refuse') return { ok: false, error: d.error };
     if (d.do === 'continue') return continueSession({ claudeBin, coordinator, args: args(coordinator), ...(waits ? { waits } : {}) });
-    return ok(await run(claudeBin, args(null), { cwd, timeoutMs: 60000 }), 'Started.');
+    const line = args(null); const r = await run(claudeBin, line, { cwd, timeoutMs }); const late = r.late ? await startedLate(claudeBin, live, line, cwd) : null;
+    return late ? { ok: true, note: 'Started; Claude Code took long to answer.', job: late } : ok(r, 'Started.');
   }
   if (!/^[a-f0-9]{6,12}$/.test(String(job ?? ''))) return { ok: false, error: 'No coordinator session to act on' };
   if (!((await listSessions(claudeBin)) ?? []).some((s) => s.id === job)) return { ok: false, error: 'That session is not in Claude Code\'s list any more' };

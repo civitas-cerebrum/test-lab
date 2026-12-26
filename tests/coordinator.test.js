@@ -136,6 +136,13 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
     assert.equal(loop.startDecision({ ...o, live: [run, own], runs: [run.id] }).do, 'refuse', 'a loop beside the run'); assert.equal(auto([run, own], [run.id]), 'none');
     const L = lab(); await L.pipe.poll(L.pid); assert((await L.pipe.run(L.pid, 'SHOP-101')).ok); const { job } = L.t('SHOP-101').runs[0]; assert(job && L.pipe.runJobs().includes(job), 'the pipeline does not say which sessions are its own'); await L.pipe.stop(L.pid); assert(L.pipe.runJobs().includes(job)); L.pipe.close();
   });
+  await check('a start that is not answered in time ends with an error, also while a program of it lives; a session it did start is the coordinator', async () => {
+    const loop = require(`${APP}/src/loop.js`); const bin = require('./stand-in.js')('fake-claude-tui.js', path.join(T, 'bin-late')); const home = path.join(T, 'late'); fs.mkdirSync(path.join(home, '.claude', 'jobs'), { recursive: true }); Object.assign(process.env, { TEST_LAB_SESSIONS_HOME: home });
+    const ids = () => fs.readdirSync(path.join(home, '.claude', 'jobs')); const go = () => Promise.race([loop.control({ action: 'start', claudeBin: bin, workspace: T, cwd: T, args: () => coord.startArgs({ cwd: T, heldFile: path.join(T, 'h.json') }), timeoutMs: 2500 }), wait(9000).then(() => 'no answer at all')]); const late = (o) => fs.writeFileSync(path.join(home, 'late-start'), JSON.stringify({ ms: 12_000, child: true, ...o }));
+    late({ session: false }); const a = await go(); assert(a.ok === false && /did not answer in time/.test(a.error), JSON.stringify(a)); assert.deepEqual(ids(), []);
+    late({}); const b = await go(); assert(b.ok && ids().length === 1 && b.job === ids()[0], JSON.stringify([b, ids()]));
+    delete process.env.TEST_LAB_SESSIONS_HOME;
+  });
   await check('where an attached session picks up the tickets, the answer does not promise a start', async () => {
     const L = lab({ auto: { by: 'coordinator', name: 'My loop', on: true } }); await L.pipe.poll(L.pid); assert((await L.pipe.run(L.pid, 'SHOP-101')).ok);
     const r = await L.ask('SHOP-103'); assert(r.queued && /My loop/.test(r.message) && !/it starts (when|after)/.test(r.message), JSON.stringify(r)); await L.pipe.stop(L.pid); await wait(700); assert.equal(L.pipe.status(L.pid).active, null, 'nothing starts it'); L.pipe.close();

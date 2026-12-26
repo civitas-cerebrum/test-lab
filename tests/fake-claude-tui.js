@@ -226,6 +226,12 @@ if (cmd === 'agents') {
   process.stdout.write(JSON.stringify(all().map((x) => ({ id: x.id, st: x.st.tester ? advance(x.id) : x.st })).filter((x) => x.st.state !== 'stopped').map((x) => ({ id: x.id, pid: process.pid, kind: 'background', name: x.st.name, state: x.st.state, ...(x.st.status ? { status: x.st.status, waitingFor: x.st.waitingFor ?? null } : {}), cwd: x.st.cwd, sessionId: x.st.sessionId, ...(x.st.startedAt ? { startedAt: x.st.startedAt } : {}) }))));
   process.exit(0);
 }
+// a file "late-start", { ms, session, child }, taken by one start: it answers only after so many ms (killed before that, as
+// a rule); session: false: no session is started; child: a program of its own keeps the output open for as long
+const lateFile = path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'late-start'); let late = null;
+if (argv.includes('--bg') && fs.existsSync(lateFile)) { late = JSON.parse(fs.readFileSync(lateFile, 'utf8')); fs.rmSync(lateFile); if (late.child) require('node:child_process').spawn(process.execPath, ['-e', `setTimeout(() => {}, ${late.ms})`], { stdio: 'inherit', detached: true, windowsHide: true }).unref(); }
+const slowly = () => { if (late) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, late.ms); };
+if (late?.session === false) { slowly(); process.exit(1); }
 if (argv.includes('--bg')) {
   const prompt = argv.at(-1);
   if (config) {
@@ -258,7 +264,7 @@ if (argv.includes('--bg')) {
       fs.writeFileSync(cf, String(left - 1)); const id = crypto.randomBytes(4).toString('hex'); write(id, { ...had.st, sessionId: crypto.randomUUID(), state: 'idle', fan, updatedAt: new Date().toISOString() });
       process.stdout.write(`note: session ${had.id} is already running in the background, so this started a copy as ${id}\nbackgrounded · ${id} · ${had.st.name}\n`); process.exit(0);
     }
-    if (had && had.st.state === 'stopped' && had.st.tester) { resumeTester(had.id, had.st, prompt); process.stdout.write(`note: woke session ${had.id} with its saved options (--add-dir, --name, --model, --permission-mode, --settings).\nbackgrounded · ${had.id} · ${had.st.name}\n`); process.exit(0); }
+    if (had && had.st.state === 'stopped' && had.st.tester) { resumeTester(had.id, had.st, prompt); slowly(); process.stdout.write(`note: woke session ${had.id} with its saved options (--add-dir, --name, --model, --permission-mode, --settings).\nbackgrounded · ${had.id} · ${had.st.name}\n`); process.exit(0); }
     if (had && had.st.state === 'stopped') { write(had.id, { ...had.st, state: 'idle', fan, updatedAt: new Date().toISOString() }); process.stdout.write(`Continued ${had.id}\n`); process.exit(0); }
     // a live session continued again: a copy, as Claude Code does
     const id = crypto.randomBytes(4).toString('hex');
@@ -266,10 +272,10 @@ if (argv.includes('--bg')) {
     process.stdout.write(`Session ${sid} is running; started a copy as ${id}\n`); process.exit(0);
   }
   const n = argv.indexOf('--name');
-  if (argv.includes('--settings')) { const sid = crypto.randomUUID(); const id = sid.slice(0, 8); startTester(id, sid, prompt); process.stdout.write(`backgrounded · ${id} · ${n >= 0 ? argv[n + 1] : ''}\n  claude attach ${id}   open it\n`); process.exit(0); }
+  if (argv.includes('--settings')) { const sid = crypto.randomUUID(); const id = sid.slice(0, 8); startTester(id, sid, prompt); slowly(); process.stdout.write(`backgrounded · ${id} · ${n >= 0 ? argv[n + 1] : ''}\n  claude attach ${id}   open it\n`); process.exit(0); }
   const id = crypto.randomBytes(4).toString('hex');
   write(id, { sessionId: crypto.randomUUID(), cwd: process.cwd(), name: n >= 0 ? argv[n + 1] : null, state: 'idle', fan, updatedAt: new Date().toISOString() });
-  process.stdout.write(`Started ${id} in the background. claude attach ${id}\n`);
+  slowly(); process.stdout.write(`Started ${id} in the background. claude attach ${id}\n`);
   process.exit(0);
 }
 if (cmd === 'stop' && fs.existsSync(path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'fail-stop'))) { process.stderr.write('Error: could not stop it\n'); process.exit(1); }
