@@ -14,7 +14,7 @@
 // turn. A waiting session is answered by a key typed in `attach` (or the file "answer" in its job folder). It runs the
 // settings file's own hooks the way Claude Code does (SessionStart with CLAUDE_ENV_FILE, PreToolUse before a command),
 // and writes a transcript with usage. Markers in the brief: [fake:fail] [fake:leak] [fake:quote] [fake:path] [fake:stall] (ends
-// its turn without a verdict) [fake:slow] (keeps working) [fake:spend] (records a large usage) [fake:push] (tries to
+// its turn without a verdict) [fake:slow] (keeps working) [fake:spend] (records a large usage) [fake:mute] (records none) [fake:push] (tries to
 // publish) [fake:hand] (driven by the check: what the file cue.json in its job folder lists, one after the other, before and
 // after it is continued: { bash } { ask: 'input needed' } { say } { question: {…} } { work } { end: '<API Error …>' } { verdict: {…} }; the answers go to cue.out).
 // TEST_LAB_FAKE_STEP_MS: how long each working step lasts (default 150).
@@ -56,7 +56,7 @@ const transcriptOf = (st) => path.join(conf, 'projects', realCwd(st.cwd).replace
 let seq = 0;
 function say(st, type, content, more = {}) {
   const f = transcriptOf(st); fs.mkdirSync(path.dirname(f), { recursive: true });
-  const message = type === 'assistant' ? { id: `msg_${st.sessionId.slice(0, 6)}_${Date.now()}_${seq += 1}`, role: 'assistant', model: st.tester.model, content, stop_reason: more.stop ?? (content.some((c) => c.type === 'tool_use') ? 'tool_use' : 'end_turn'), usage: more.usage ?? { input_tokens: 1200, output_tokens: 300, cache_creation_input_tokens: 0, cache_read_input_tokens: 4000 } } : { role: 'user', content };
+  const message = type === 'assistant' ? { id: `msg_${st.sessionId.slice(0, 6)}_${Date.now()}_${seq += 1}`, role: 'assistant', model: st.tester.model, content, stop_reason: more.stop ?? (content.some((c) => c.type === 'tool_use') ? 'tool_use' : 'end_turn'), usage: /\[fake:mute\]/.test(st.tester.prompt) ? undefined : more.usage ?? { input_tokens: 1200, output_tokens: 300, cache_creation_input_tokens: 0, cache_read_input_tokens: 4000 } } : { role: 'user', content };
   fs.appendFileSync(f, `${JSON.stringify({ type, timestamp: new Date().toISOString(), sessionId: st.sessionId, message, ...(more.origin ? { origin: more.origin } : {}), ...(more.apiError ? { isApiErrorMessage: true } : {}) })}\n`);
 }
 const text = (t) => [{ type: 'text', text: t }];
