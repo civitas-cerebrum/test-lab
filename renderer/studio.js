@@ -74,7 +74,7 @@ function freshBuilder(from = null) {
 // The one way to another project (or straight to a ticket): of the project before, its list, its search, its filter and its
 // texts, nothing stays on the page. What was typed into its drafts is kept, and saved by its own timer.
 function showProject(pid, sel = null) {
-  if (studio.pid !== pid) Object.assign(studio, { status: null, events: [], q: '', jira: null, filter: null, filterResult: null, det: null, detLoading: null, texts: {}, next: null });
+  if (studio.pid !== pid) Object.assign(studio, { busy: studio.busyOf?.[pid]?.name ?? null, status: null, events: [], q: '', jira: null, filter: null, filterResult: null, det: null, detLoading: null, texts: {}, next: null });
   Object.assign(studio, { pid, sel, eventsRun: undefined });
 }
 async function loadStudio() {
@@ -261,7 +261,7 @@ function loopPageHtml() {
   const lanes = state.model?.lanes ?? []; const env = lanes.find((l) => l.id === '2')?.name ?? 'test env';
   if (!lanes.length) return `<div class="s-loop"><h2>Loop</h2><div class="dim intro">${esc(state.model?.error ?? 'Reading the loop…')}</div></div>`;
   return `<div class="s-loop"><h2>Loop</h2><div class="dim intro">Where auto pick-up puts each ticket (lanes named after the project's test environment, <b>${esc(env)}</b>: <button type="button" class="link-btn" data-s="env-change">change</button>). Click a key to open it; each ticket page also names its lane.</div>
-    ${studio.status ? `<div class="dim" id="loop-auto"><b>Auto pick-up ${studio.status.on ? 'on' : 'off'}.</b> ${esc(autoLine(studio.status))}</div>` : ''}${studio.note ? `<div class="g fail s-msg" style="width:auto">${esc(studio.note)}</div>` : ''}
+    ${studio.status ? `<div class="dim" id="loop-auto"><b>Auto pick-up ${studio.status.on ? 'on' : 'off'}.</b> ${esc(autoLine(studio.status))}</div>` : ''}${noteOwn() ? `<div class="g fail s-msg" style="width:auto">${esc(studio.note)}</div>` : ''}
     <div class="sec">Lanes</div>${lanes.map((l) => { const ks = loopKeys(l.id); return `<div class="loop-row ${studio.loopLane === l.id ? 'on' : ''}" data-lane="${esc(l.id)}"><span><span class="ln">${esc(l.name)}</span><div class="lh faint">${esc(l.hint ?? '')}</div></span><span class="lc ${ks.length ? '' : 'faint'}">${ks.length}</span><span class="lk">${ks.map((k) => `<button type="button" class="link-btn" data-s="loop-key" data-open-key="${esc(k)}">${esc(k)}</button>${((a) => (a ? ` <span class="g warn loop-now" style="width:auto">● ${a.subtask && a.subtask !== k ? `${esc(a.subtask)} ` : ''}in progress</span>` : ''))(loopActive(l.id, k))}`).join(' ')}</span></div>`; }).join('')}
     <div class="week"><div class="sec">This week</div><div class="dim">${weekLine()}</div></div></div>`;
 }
@@ -1401,13 +1401,27 @@ async function refreshFound() {
   for (const r of [studio.jira, studio.filterResult]) if (r?.ok) for (const t of r.tickets) { if (known.has(t.key)) t.known = known.get(t.key); else delete t.known; } // one taken out of the queue is the project's no longer
   renderStudio();
 }
-// What did not work. About a ticket (key): said on that ticket's page only, with its key; else wherever the person is.
-const say = (text, key = null) => { studio.note = !text ? null : !key || text.startsWith(key) ? text : `${key}: ${text}`; studio.noteFor = text ? key : null; };
-const noteHere = () => (studio.note && (!studio.noteFor || (studio.view === 'tickets' && studio.noteFor === studio.sel)) ? studio.note : null);
-// another ticket is opened: what was said here has been read; what belongs to another ticket waits for it
-const readNote = () => { if (!studio.noteFor || studio.noteFor === studio.sel) say(null); };
+// What did not work, in the project it was asked in and nowhere else (two projects can have the same ticket). About the
+// ticket that was open (key): on that ticket's page only, with its key; else wherever the person is in that project.
+// noted: what `say` wrote last, and where it belongs. (The setup and others write studio.note themselves: that is for everywhere.)
+const say = (text, key = null, pid = studio.pid) => { studio.note = !text ? null : !key || text.startsWith(key) ? text : `${key}: ${text}`; studio.noted = { note: studio.note, key: text ? key : null, pid }; };
+const notedOf = () => (studio.note && studio.noted?.note === studio.note ? studio.noted : null);
+const noteOwn = () => (studio.note && (notedOf()?.pid ?? studio.pid) === studio.pid ? studio.note : null);
+const noteHere = () => (noteOwn() && (!notedOf()?.key || (studio.view === 'tickets' && notedOf().key === studio.sel)) ? studio.note : null);
+// another ticket is opened, or something is done with one: what was said here has been read; what belongs to another ticket, or project, waits for it
+const readNote = (key = studio.sel) => { const n = notedOf(); if (!n || (n.pid === studio.pid && (!n.key || n.key === studio.sel || n.key === key))) say(null); };
 const typing = () => !!document.activeElement?.matches?.('input, textarea, select, [contenteditable=true]'); // the keyboard stays where it is
-async function act(name, fn, key = null) { studio.busy = name; say(null); renderStudio(); const r = await fn(); if (studio.busy === name) studio.busy = null; if (r?.deferred) await loadStatus(); /* it waits: its page says for what, as long as it is so. A note would stay after it */ if (r && r.ok === false && !(r.deferred && studio.status?.tickets.find((t) => t.key === key)?.deferred)) say(r.error ?? 'That did not work.', key === studio.sel || studio.status?.tickets.some((t) => t.key === key) ? key : null); await loadStatus(); renderStudio(); return r; }
+// What is being done, and what came of it, belongs to the project it was asked in: another one may be open by the time it is done.
+async function act(name, fn, key = null) {
+  const pid = studio.pid; const open = key != null && key === studio.sel; const mine = (studio.busyOf ??= {})[pid] = { name };
+  studio.busy = name; readNote(key); renderStudio(); const r = await fn();
+  if (studio.busyOf[pid] === mine) { delete studio.busyOf[pid]; if (studio.pid === pid && studio.busy === name) studio.busy = null; }
+  if (r?.deferred) await loadStatus(); // it waits: its page says for what, as long as it is so. A note would stay after it
+  const of = studio.pid === pid ? studio.status?.tickets.find((t) => t.key === key) : null;
+  // a button of the list, pressed without opening the ticket: said right there, with the ticket's key
+  if (r && r.ok === false && !(r.deferred && of?.deferred)) { const why = r.error ?? 'That did not work.'; say(!open && of && !why.startsWith(key) ? `${key}: ${why}` : why, open ? key : null, pid); }
+  await loadStatus(); renderStudio(); return r;
+}
 
 document.addEventListener('click', async (e) => {
   const link = e.target.closest('#studio .jira[data-href]');
