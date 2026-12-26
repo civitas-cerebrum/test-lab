@@ -748,7 +748,17 @@ function createWindow() {
   if (HARNESS) require(path.resolve(process.env.TEST_LAB_HARNESS))(win, app, () => product);
 }
 
+// The start broke off: a window all the same, with the reason. Nothing else of Test Lab runs behind it.
+function startFailed(err) {
+  console.error('start:', err); if (win && !win.isDestroyed()) return; const esc = (x) => String(x).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+  win = new BrowserWindow({ show: !HARNESS, paintWhenInitiallyHidden: true, width: 760, height: 420, backgroundColor: '#0b0d10', title: 'Test Lab', webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); win.on('closed', () => { win = null; app.quit(); });
+  win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><html lang="en"><title>Test Lab</title><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><body style="background:#0b0d10;color:#d7dbe0;font:14px/1.6 system-ui,sans-serif;padding:24px 32px"><h1 style="font-size:18px">Test Lab could not start</h1><p>Nothing is tested or posted. The reason:</p><pre style="white-space:pre-wrap;color:#e8a07c">${esc(err?.message ?? err)}</pre><p>Close Test Lab and start it again. If it stays like this, its data is in this folder; keep a copy of it before you change anything there:</p><pre style="white-space:pre-wrap">${esc(app.getPath('userData'))}</pre></body></html>`)}`);
+  if (HARNESS) require(path.resolve(process.env.TEST_LAB_HARNESS))(win, app, () => product);
+}
+
 app.whenReady().then(() => {
+  if (HARNESS && process.env.TEST_LAB_FAIL_START) throw new Error(process.env.TEST_LAB_FAIL_START); // (a start that breaks off, for the window checks)
   // From source, show the app icon in the Dock; a built app carries it in its bundle.
   if (process.platform === 'darwin' && !app.isPackaged && !HARNESS) { try { app.dock.setIcon(path.join(__dirname, '..', 'build', 'icon.png')); } catch { /* no icon file */ } }
   if (!app.isPackaged && process.env.TEST_LAB_COORDINATOR_JOB) forceCoordinator(process.env.TEST_LAB_COORDINATOR_JOB);
@@ -962,7 +972,7 @@ app.whenReady().then(() => {
 
   createWindow();
   app.on('activate', () => { if (!win) createWindow(); });
-});
+}).catch(startFailed);
 
 // Quitting closes Test Lab's terminals, not the sessions behind them: a ticket's session keeps testing in Claude Code
 // and is found again at the next start. With a run in flight the question says exactly that, so nobody thinks a quit
