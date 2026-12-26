@@ -428,7 +428,7 @@ function addFilterRow(pid) {
   sheet.said = null; renderSheet(); const box = document.querySelector(`#sheet [data-q="${CSS.escape(pid)}:f${i}:name"]`); box?.scrollIntoView({ block: 'center' }); box?.focus();
 }
 // what this page has seen of the filters now; one saved elsewhere meanwhile comes after the rest and joins the rows
-function filtersNow(e, full, r) { e.filters.push(...r.project.filters.slice(full.length).map(filterRow)); e.known = r.project.filters.map((f) => f.name); }
+function filtersNow(e, full, r) { const gone = r.gone ?? []; if (gone.length) e.filters = e.filters.filter((f) => !gone.includes(String(f.stored?.name ?? f.name).trim())); e.filters.push(...r.project.filters.slice(full.length - gone.length).map(filterRow)); e.known = r.project.filters.map((f) => f.name); }
 let filtersTurn = Promise.resolve(); // (one after another, as the environments and accounts)
 function saveFilters(pid) { const e = sheet.qedit[pid]; const mine = filtersTurn.then(() => saveFilterRows(pid, e)); filtersTurn = mine.catch(() => {}); return saving(mine); }
 async function saveFilterRows(pid, e) {
@@ -437,7 +437,7 @@ async function saveFilterRows(pid, e) {
   if (!same) {
     const r = await window.lab.studio.saveQueries({ pid, filters: full, known: e.known }); if (r.ok) filtersNow(e, full, r);
     if (r.ok) { sheet.projects = (await window.lab.studio.state()).projects ?? []; for (const f of e.filters) if (!filterProblem(f)) f.stored = { name: f.name.trim(), jql: f.jql.trim() }; }
-    sheet.said = { filters: { ok: r.ok, text: r.ok ? 'saved' : `Not saved: ${r.error}` } };
+    sheet.said = { filters: { ok: r.ok, text: r.ok ? (r.gone?.length ? `Saved, but without ${r.gone.map((n) => `"${n}"`).join(', ')}: removed elsewhere while this page was open` : 'saved') : `Not saved: ${r.error}` } };
     if (r.ok) { await loadStudio(); if (!studio.builder) renderStudio(); }
   }
   renderSheet();

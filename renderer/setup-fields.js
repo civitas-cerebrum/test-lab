@@ -278,14 +278,20 @@ async function saveRows(p, x, kind, removed) {
   const boxes = kind === 'acc' ? rows.map((_, i) => document.querySelector(`#sheet [data-access="acc:${i}:password"]`)) : [];
   const typed = boxes.map((b) => b?.value ?? '');
   const part = kind === 'env' ? { environments: ok.map((e) => ({ name: e.name, url: e.url, envFile: e.envFile ?? '' })), known: x.known.env } : { known: x.known.acc, accounts: ok.map((a, n) => ({ label: a.label, username: a.username, env: a.env ?? '', password: typed[at[n]], ...(rows[at[n]].restore ? { restore: rows[at[n]].restore } : {}) })), ...(removed ? { removed } : {}) };
-  const mine = at.map((i) => rows[i]); // (a row may be taken away while the answer is on its way: it is found again by itself, not by its place)
+  let mine = at.map((i) => rows[i]); // (a row may be taken away while the answer is on its way: it is found again by itself, not by its place)
   const sent = at.map((i) => (bad(rows[i]) ? null : typedOf(rows[i]))); const r = await savePart(p, kind, part);
+  // taken away elsewhere since this page read the list: it was not saved again, and leaves the page, which says so
+  if (r.ok && r.gone?.length) {
+    const out = mine.filter((m) => !m.restore && r.gone.includes(kind === 'env' ? String(m.stored?.name ?? m.name ?? '').trim() : m.env)); const kept = mine.map((m, n) => n).filter((n) => !out.includes(mine[n]));
+    for (const m of out) { const n = rows.indexOf(m); if (n >= 0) rows.splice(n, 1); } for (const l of [at, sent]) l.splice(0, l.length, ...kept.map((n) => l[n])); mine = kept.map((n) => mine[n]);
+    sheet.said = { ...sheet.said, [kind]: { ok: false, text: `Saved, but without ${out.map((m) => `"${m.name ?? m.label}"`).join(', ')}: removed elsewhere while this page was open. Add ${out.length > 1 ? 'them' : 'it'} again if ${out.length > 1 ? 'they are' : 'it is'} still needed.` } };
+  }
   if (r.ok) (kind === 'acc' ? r.project.accounts : r.project.environments).forEach((a, i) => {
     const row = mine[i]; const { passwordSet, ...s } = a; if (!row) { rows.push({ ...a, stored: s }); return; } const n = rows.indexOf(row); if (n < 0) return; const pw = typed[at[i]]; row.stored = s; if (sent[i] != null) row.sent = sent[i]; if (row.restore && kind === 'acc' && !passwordSet) row.lostPw = true; delete row.restore;
     if (kind === 'acc') { Object.assign(row, { env: a.env, passwordSet }); const box = document.querySelector(`#sheet [data-access="acc:${n}:password"]`); if (box && box.value === pw) { if (pw) delete row.lostPw; box.value = ''; } }
   });
   if (r.ok) x.known = { env: r.project.environments.map((e) => e.name), acc: r.project.accounts.map((a) => a.env) };
-  if (r.ok && rows.some((x) => x.touched && bad(x))) sheet.said = null; // "saved" beside a row that is not would be wrong
+  if (r.ok && !r.gone?.length && rows.some((x) => x.touched && bad(x))) sheet.said = null; // "saved" beside a row that is not would be wrong
   renderSheet();
 }
 
