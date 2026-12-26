@@ -422,8 +422,10 @@ function addFilterRow(pid) {
   let i = e.filters.findIndex((f) => !f.name.trim() && !f.jql.trim()); if (i < 0) i = e.filters.push({ name: '', jql: '' }) - 1;
   sheet.said = null; renderSheet(); const box = document.querySelector(`#sheet [data-q="${CSS.escape(pid)}:f${i}:name"]`); box?.scrollIntoView({ block: 'center' }); box?.focus();
 }
-async function saveFilters(pid) {
-  const e = sheet.qedit[pid]; const p = sheet.projects.find((x) => x.id === pid); const full = fullFilters(e);
+let filtersTurn = Promise.resolve(); // (one after another, as the environments and accounts)
+function saveFilters(pid) { const e = sheet.qedit[pid]; const mine = filtersTurn.then(() => saveFilterRows(pid, e)); filtersTurn = mine.catch(() => {}); return saving(mine); }
+async function saveFilterRows(pid, e) {
+  const p = sheet.projects.find((x) => x.id === pid); const full = fullFilters(e);
   const same = JSON.stringify(full.map((f) => [f.name, f.jql])) === JSON.stringify((p.filters ?? []).map((f) => [f.name, f.jql]));
   if (!same) {
     const r = await window.lab.studio.saveQueries({ pid, filters: full, known: e.known }); if (r.ok) e.known = r.project.filters.map((f) => f.name);

@@ -264,8 +264,14 @@ const freeName = (name, rows, k) => { const has = (n) => rows.some((r) => [r[k],
 // what a row says now, to compare with what was last saved of it
 const typedOf = (r) => JSON.stringify([r.name ?? r.label, r.url ?? r.username].map((x) => String(x ?? '').trim()));
 // known: what this page has seen of the list. One saved elsewhere since is not in it: main keeps that one, and it joins the rows
-async function saveAccess(kind, removed = null) {
-  const p = sheetProject(); if (!p) return; const x = accessRows(p); const rows = x[kind]; const bad = (r) => (kind === 'env' ? envProblem(r, rows) : accProblem(r, rows));
+// (one save after another, each made up when its turn comes: one sent before the last answer would not know what that one saved)
+let accessTurn = Promise.resolve();
+function saveAccess(kind, removed = null) {
+  const p = sheetProject(); if (!p) return Promise.resolve(); const x = accessRows(p);
+  const mine = accessTurn.then(() => saveRows(p, x, kind, removed)); accessTurn = mine.catch(() => {}); return saving(mine);
+}
+async function saveRows(p, x, kind, removed) {
+  const rows = x[kind]; const bad = (r) => (kind === 'env' ? envProblem(r, rows) : accProblem(r, rows));
   // a row that is incomplete is left out while it is new, and stays as it was stored when it is not: emptying a box loses nothing
   const at = rows.map((_, i) => i).filter((i) => !bad(rows[i]) || rows[i].stored); const ok = at.map((i) => (bad(rows[i]) ? { ...rows[i].stored } : { ...rows[i] }));
   const boxes = kind === 'acc' ? rows.map((_, i) => document.querySelector(`#sheet [data-access="acc:${i}:password"]`)) : [];
