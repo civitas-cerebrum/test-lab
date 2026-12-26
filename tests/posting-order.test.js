@@ -195,5 +195,18 @@ const movedBack = async (L) => { L.jira.issues[KEY].fields.status.name = 'Ready 
     // a draft whose run is no longer kept says no build of another one
     const { testedOf } = require(path.join(APP, 'src', 'product', 'pipeline.js')); const x = testedOf(L.projects.get(L.pid), { ...t, draft: { ...t.draft, text: 'Works.', runId: 'gone' } }); assert.equal(x.build, null, JSON.stringify(x)); } finally { L.close(); } });
   assert.deepEqual(failed, [], failed.join('\n')); console.log('O9 an earlier draft brought back names the build of its own run');
+  // O10 posted by hand and Jira did not take a bug: the bug waits in the draft with its text and the next press sends only what
+  // is left; a bug that may have arrived is set aside, never filed a second time. first: what the first press sent, then: the second
+  const REST = 'comment attachment move pr-comment'; const noTwice = (L) => { const l = L.jira.writes.map((w) => `${w.kind} ${w.summary ?? w.name ?? w.to ?? ''}`); assert.equal(new Set(l).size, l.length, `sent twice: ${l}`); };
+  for (const [name, act, first, then, bugs, aside] of [
+    ['one of two bugs refused', (j) => { j.fails.issue = 1; }, `issue ${REST}`, 'issue', 1, 0], ['both refused', (j) => { j.fails.issue = 2; }, REST, 'issue issue', 2, 0], ['a bug and the file refused', (j) => { j.fails.issue = 1; j.fails.attach = 1; }, 'issue comment move pr-comment', 'issue attachment', 1, 0],
+    ['a bug and the comment refused', (j) => { j.fails.issue = 1; j.fails.comment = 1; }, 'issue attachment pr-comment', 'issue comment move', 1, 0], ['both bugs and the comment refused', (j) => { j.fails.issue = 2; j.fails.comment = 1; }, '-', `issue issue ${REST}`, 2, 0],
+    ['no answer to one bug', (j) => { j.lost.issue = 1; }, `issue issue ${REST}`, '-', 0, 1], ['no answer to the only bug, and the comment refused', (j) => { j.lost.issue = 1; j.fails.comment = 1; }, 'issue', REST, 0, 1]]) await check(name, async () => { const only = /only bug/.test(name); const L = await lab({ on: false, shape: only ? () => {} : twoBugs }); try {
+    await L.run(); act(L.jira);
+    const r = await L.post(); assert.equal(L.sent().kinds, first, JSON.stringify(r)); assert.equal(L.t().state, 'awaiting-approval', `it cannot be tried again: ${L.t().state}, ${JSON.stringify(L.t().posted?.writes?.filter((w) => !w.ok))}`); assert(L.t().error); assert.equal(L.d().defects.length, bugs); assert.equal((L.d().dropped ?? []).filter((x) => x.unsure).length, aside); assert(L.d().defects.every((x) => x.body && x.uid));
+    L.reopen(); if (bugs) assert(L.pipe.editDefect(L.pid, KEY, L.d().defects[0].uid, { body: 'Written again before the second try.' }).ok); const again = await L.post(); assert(again.ok, again.error); const s = L.sent(); assert.equal(s.kinds, then); if (bugs) assert(s.text.includes('Written again before the second try.')); assert.equal(L.t().state, 'posted'); assert(!L.t().error, L.t().error); noTwice(L); assert.equal(L.jira.issues[KEY].fields.status.name, 'Rework');
+    const all = L.t().posted.writes.filter((w) => w.ok).map((w) => w.kind); assert.equal(all.filter((k) => k === 'comment').length, 1, 'the record holds the whole post'); assert.equal(all.filter((k) => k === 'defect').length, (only ? 1 : 2) - aside);
+  } finally { L.close(); } });
+  assert.deepEqual(failed, [], failed.join('\n')); console.log('O10 a bug Jira refused at a post by hand waits in the draft and goes with the next press; one that may have arrived is set aside; nothing goes twice');
   fs.rmSync(T, { recursive: true, force: true }); console.log('all posting-order checks passed'); process.exit(0);
 })().catch((err) => { console.error(err.message ?? err); process.exit(1); });

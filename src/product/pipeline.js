@@ -1616,7 +1616,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     const list = made.map((w) => `${w.key} (${w.title})`).join(', ');
     return /\n\nBugs filed: [^\n]+$/.test(text) ? `${text}, ${list}` : `${text}\n\nBugs filed: ${list}`;
   };
-  const failNote = (writes) => { const failed = writes.filter((w) => !w.ok); return failed.length ? failed.map((w) => `${w.kind}${w.kind === 'link' ? ` of ${w.key}` : ''}${w.title ? ` "${w.title}"` : w.to ? ` to "${w.to}"` : w.name ? ` ${w.name}` : ''}: ${w.error}`).join('; ') : null; };
+  const failNote = (writes) => { const failed = writes.filter((w) => !w.ok); return failed.length ? failed.map((w) => `${w.kind === 'defect' ? 'bug' : w.kind}${w.kind === 'link' ? ` of ${w.key}` : ''}${w.title ? ` "${w.title}"` : w.to ? ` to "${w.to}"` : w.name ? ` ${w.name}` : ''}: ${w.error}`).join('; ') : null; };
   // every bug filed from a ticket, whatever happened to the draft it came from: { title, key }
   const sameTitle = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
   const filedBefore = (t, title) => (t.filedBugs ?? []).find((b) => sameTitle(b.title, title)) ?? (t.posted?.writes ?? []).find((w) => w.kind === 'defect' && w.ok && sameTitle(w.title, title)) ?? (t.history ?? []).flatMap((h) => h.bugs ?? []).find((b) => b.key && sameTitle(b.title, title)) ?? null;
@@ -2033,7 +2033,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         pass(err);
         const lost = err.unsure ? { unsure: true, tried: err.tried ?? now() } : {}; const before = err.tried && was.text !== text ? { was: was.text } : {}; // a look that failed: what may be there is that earlier try's text
         // nothing went yet: the draft goes back as it was; bugs already filed: the comment waits for Retry posting
-        if (!auto && !writes.some((w) => w.ok)) { update(pid, (st) => { const x = st.tickets[key]; delete x.sending; if (err.unsure) maybeSent(x.draft, { kind: 'comment', text, ...before, at: err.tried ?? now() }); x.state = 'awaiting-approval'; x.error = `Not posted: ${saidError(err)}`; }); postFailed(pid, key, `Not posted: ${saidError(err)}`); return { ok: false, told: true, error: err.message }; }
+        if (!auto && !writes.some((w) => w.ok)) { update(pid, (st) => { const x = st.tickets[key]; delete x.sending; for (const w of writes) if (w.kind === 'defect' && w.unsure) maybeSent(x.draft, w); /* (never filed a second time by the next press) */ if (err.unsure) maybeSent(x.draft, { kind: 'comment', text, ...before, at: err.tried ?? now() }); x.draft.sha = draftSha(x.draft); x.state = 'awaiting-approval'; x.error = `Not posted: ${saidError(err)}`; }); postFailed(pid, key, `Not posted: ${saidError(err)}`); return { ok: false, told: true, error: err.message }; }
         writes.unshift({ kind: 'comment', ok: false, retry: true, text, ...before, ...lost, error: saidError(err) });
       }
       doing(null);
@@ -2071,8 +2071,9 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     const kept = record(pid, key, () => update(pid, (st) => {
       const x = st.tickets[key]; if (x?.state !== 'posting') return; delete x.sending; movedBy(x, writes);
       if (left && x.draft) { if (!left.unsure) { x.outside = true; if (left.status) seenIn(x, left.status); } x.draft.left = left.why; }
-      if (auto || d.asked) {
-        // what went is done; what was refused, what is not allowed and what depends on either waits for the person
+      if (auto || d.asked || (unfiled.length && !(x.draft?.by === 'assistant' && x.draft.prior))) {
+        // what went is done; what was refused, what is not allowed and what depends on either waits for the person. By hand
+        // too when a bug is among it: Retry posting has no text for a bug, the draft does (to send as it is, or changed)
         for (const y of x.draft.defects ?? []) { const z = d.defects.find((q) => q.summary === y.summary); if (z?.hold) y.hold = z.hold; if (z?.secret) y.secret = z.secret; }
         if (d.secrets?.length) x.draft.secrets = d.secrets;
         fold(x, writes);
