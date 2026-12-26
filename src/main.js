@@ -929,19 +929,20 @@ app.whenReady().then(() => {
 // stops the run (or that Test Lab is needed for it to go on; only the posting of its result waits for Test Lab).
 // The window checks never see a native dialog; they set their own answer (global.testLabAskQuit), or none and the app
 // just quits.
-// Something typed in Settings and not saved is said in the same question (one question, whatever applies): a quit
+// Something typed in Settings or in a draft and not saved is said in the same question (one question, whatever applies): a quit
 // must not drop it without a word, the way no other way out of Settings does.
 function unsavedInWindow() {
   if (!win || win.isDestroyed()) return Promise.resolve([]);
-  return Promise.race([win.webContents.executeJavaScript('typeof unsavedAtQuit === "function" ? unsavedAtQuit() : []', true).catch(() => []), new Promise((r) => setTimeout(() => r([]), 1500))]).then((l) => (Array.isArray(l) ? l.map(String) : []));
+  return Promise.race([win.webContents.executeJavaScript('typeof unsavedAtQuit === "function" ? unsavedAtQuit() : []', true).catch(() => []), new Promise((r) => setTimeout(() => r([]), 1500))]).then((l) => (Array.isArray(l) ? l.map((x) => ({ draft: !!x?.draft, text: String(x?.text ?? x) })) : []));
 }
 function mayQuit(unsaved = []) {
   const runs = product?.inFlight?.() ?? []; const posts = product?.sending?.() ?? []; if (!runs.length && !unsaved.length && !posts.length) return true;
   const keys = runs.map((r) => r.key).join(', '); const many = runs.length > 1; const waits = runs.filter((r) => r.waiting).map((r) => r.key);
   const about = `${many ? 'Their sessions keep' : 'Its session keeps'} running in Claude Code and ${many ? 'go' : 'goes'} on testing while Test Lab is closed. Nothing is posted meanwhile: ${many ? 'the results are' : 'the result is'} read, and limits are watched again, when you open Test Lab.${waits.length ? ` ${waits.join(', ')} ${waits.length > 1 ? 'need' : 'needs'} your answer and will wait for it.` : ''} To stop ${many ? 'a run' : 'the run'}, press Stop on its ticket first.`;
-  const lost = unsaved.length ? `Not saved in Settings, and dropped by quitting:\n${unsaved.join('\n')}` : '';
+  const typed = [['Settings', unsaved.filter((x) => !x.draft)], ['a draft', unsaved.filter((x) => x.draft)]].filter(([, l]) => l.length); const where = `${typed.map(([w]) => w).join(' and ')} ${typed.length > 1 ? 'hold' : 'holds'} something not saved`;
+  const lost = typed.map(([w, l]) => `Not saved in ${w}, and dropped by quitting:\n${l.map((x) => x.text).join('\n')}`).join('\n\n');
   const cut = posts.length ? `${posts.join(', ')}: what has gone out stays in Jira. The rest is not sent; it waits for you when you open Test Lab.` : '';
-  const message = posts.length ? `${posts.join(', ')} ${posts.length > 1 ? 'are' : 'is'} being posted${runs.length ? `, and ${keys} ${many ? 'are' : 'is'} being tested` : ''}${unsaved.length ? ', and Settings holds something not saved' : ''}. Quit Test Lab?` : !runs.length ? 'Quit without saving?' : `${keys} ${many ? 'are' : 'is'} being tested${unsaved.length ? ', and Settings holds something not saved' : ''}. Quit Test Lab?`;
+  const message = posts.length ? `${posts.join(', ')} ${posts.length > 1 ? 'are' : 'is'} being posted${runs.length ? `, and ${keys} ${many ? 'are' : 'is'} being tested` : ''}${unsaved.length ? `, and ${where}` : ''}. Quit Test Lab?` : !runs.length ? 'Quit without saving?' : `${keys} ${many ? 'are' : 'is'} being tested${unsaved.length ? `, and ${where}` : ''}. Quit Test Lab?`;
   const detail = [cut, lost, runs.length ? about : ''].filter(Boolean).join('\n\n');
   const quit = posts.length && !unsaved.length && !runs.length ? 'Quit, leave the rest' : !runs.length ? 'Quit, drop it' : unsaved.length ? 'Quit: drop it, sessions keep running' : 'Quit, sessions keep running';
   if (HARNESS) return global.testLabAskQuit ? !!global.testLabAskQuit({ message, detail, buttons: [unsaved.length ? 'Keep editing' : 'Stay', quit] }) : true;

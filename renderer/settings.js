@@ -43,12 +43,14 @@ function unsavedIn(p) {
 }
 // Quitting asks main, and main asks here what Settings holds unsaved (a line each), to say it in its one question.
 // As on every way out, the box being typed in is done first, so what saves by itself is saved and not listed.
+// The drafts of the tickets come first: what is typed there is saved, and only what cannot be is listed.
 async function unsavedAtQuit() {
-  if (sheet.mode !== 'settings') return [];
+  const drafts = (await draftsAtQuit().catch(() => [])).map((text) => ({ draft: true, text }));
+  if (sheet.mode !== 'settings') return drafts;
   const el = $('#sheet'); const mark = focusMark(el); if (el.contains(document.activeElement)) document.activeElement.blur();
   while (saves.size) await Promise.allSettled([...saves]);
   const p = sheetProject(); const list = p ? unsavedIn(p) : []; refocus(el, mark);
-  return list.map(([what, name, why]) => `${what}${name ? ` "${name}"` : ''}: not saved. ${why}`);
+  return [...drafts, ...list.map(([what, name, why]) => ({ text: `${what}${name ? ` "${name}"` : ''}: not saved. ${why}` }))];
 }
 // The one way out of Settings: what is not saved is said first, never dropped without a word. Answers whether it closed.
 async function leaveSheet() {

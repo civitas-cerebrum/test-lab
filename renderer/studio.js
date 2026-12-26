@@ -67,7 +67,7 @@ async function loadStudio() {
 async function loadStatus() {
   if (!studio.pid) { studio.status = null; return; }
   const r = await S().status(studio.pid);
-  if (r.ok) studio.status = r;
+  if (r.ok) { dropSaved(r); studio.status = r; }
   const t = ticket();
   const run = t?.runs?.at(-1)?.id ?? null;
   if (run !== studio.eventsRun) { studio.eventsRun = run; studio.events = run ? (await S().events(studio.pid, run)).events ?? [] : []; }
@@ -1215,31 +1215,47 @@ function renderStudio() {
 }
 
 /* ---------- events ---------- */
-// What is typed into a draft's comment is saved into the draft a moment after the last key (not only when it is posted
-// or set aside), so it is still there after a run again and comes back with the draft. The box keeps what was typed.
+// What is typed into a draft (its comment, a bug) is saved into it a moment after the last key, not only when it is posted
+// or set aside: it is still there after a quit or a run again, and comes back with the draft. The box keeps what was typed.
+// While something else is busy, or the team's check reads the draft, it is tried again.
+const typedId = (pid, key) => `${pid}:${key}`;
+const noTimer = (pid, key) => { clearTimeout(studio.typedTimers[typedId(pid, key)]); delete studio.typedTimers[typedId(pid, key)]; };
+const typedIn = (t) => !!t?.draft && t.state === 'awaiting-approval' && (studio.commentEdits?.[editKey(t)] != null || (t.draft.defects ?? []).some((x) => studio.defectEdits[x.uid]));
 function typedSoon(pid, key) {
-  clearTimeout(studio.typedTimers[key]);
-  studio.typedTimers[key] = setTimeout(async () => {
-    delete studio.typedTimers[key];
-    const t = studio.pid === pid ? studio.status?.tickets.find((x) => x.key === key) : null; const typed = t?.draft ? studio.commentEdits?.[editKey(t)] : null;
-    if (typed == null || !typed.trim() || typed.trim() === t.draft.text || t.state !== 'awaiting-approval' || studio.busy) return;
-    const r = await S().draftEdit(pid, key, typed); if (r?.ok) await loadStatus(); // (no redraw: the person is typing)
-  }, 700);
+  (studio.typedPids ??= new Set()).add(pid); noTimer(pid, key);
+  studio.typedTimers[typedId(pid, key)] = setTimeout(() => { delete studio.typedTimers[typedId(pid, key)]; saveSoon(pid, key).catch(() => {}); }, 700);
 }
+async function saveSoon(pid, key) {
+  const now = () => (studio.pid === pid ? studio.status?.tickets.find((x) => x.key === key) : null); const later = (t) => !!t?.draft && (t.state === 'posting' || !!t.draft.gate?.checking);
+  if (studio.busy || later(now())) return typedSoon(pid, key);
+  const t = now(); if (!typedIn(t)) return;
+  const r = await saveTyped(t, pid, { typing: true }); if (r.ok && !r.saved.length) return;
+  await loadStatus(); // (no redraw: the person is typing)
+  // what is saved now is no edit any more once the draft says something else there (the team's check may change it)
+  for (const x of r.saved) if (x.uid && studio.defectEdits[x.uid]?.[x.part] === x.value) (studio.savedAs ??= {})[`${x.uid}:${x.part}`] = asSaved[x.part](x.value);
+  if (!r.ok && later(now())) typedSoon(pid, key);
+}
+function dropSaved(st) { for (const t of st.tickets) for (const x of t.draft?.defects ?? []) for (const [part, value] of Object.entries(studio.defectEdits[x.uid] ?? {})) { const id = `${x.uid}:${part}`; const was = studio.savedAs?.[id]; if (was != null && was === asSaved[part](value) && was !== x[part]) { delete studio.defectEdits[x.uid][part]; delete studio.savedAs[id]; } } }
+// Quitting: what is typed goes into its drafts first, in every project it was typed in. Answers what cannot be saved, a line each.
+async function draftsAtQuit() {
+  const out = []; for (const pid of studio.typedPids ?? []) { const st = await S().status(pid); if (!st?.ok) continue;
+    for (const t of st.tickets) if (typedIn(t)) { noTimer(pid, t.key); const r = await saveTyped(t, pid); if (r.lost) out.push(`${t.key}: ${r.lost.error}`); } }
+  if (studio.status) await loadStatus(); return out;
+}
+// the window closes without that question: sent without waiting for the answers
+window.addEventListener('pagehide', () => { for (const t of studio.status?.tickets ?? []) if (typedIn(t)) for (const x of typedParts(t, studio.pid)) if (x.value.trim() && asSaved[x.part](x.value) !== x.is) x.send(); });
 // before a click acts on anything: what was typed and not saved yet goes into its draft first. Answers what was refused.
 async function flushTyped() {
-  const t = ticket(); if (!t?.draft || t.state !== 'awaiting-approval') return null;
-  clearTimeout(studio.typedTimers[t.key]); delete studio.typedTimers[t.key];
-  if (studio.commentEdits?.[editKey(t)] == null && !(t.draft.defects ?? []).some((x) => studio.defectEdits[x.uid])) return null;
+  const t = ticket(); if (!t) return null; noTimer(studio.pid, t.key); if (!typedIn(t)) return null;
   const r = await saveTyped(t); await loadStatus(); return r.ok ? null : r;
 }
 const SETS_ASIDE = ['again', 'run', 'restore-draft']; // the draft that waits gives way: not while something typed into it cannot be saved
 document.addEventListener('input', (e) => {
   // typing in the search filters your own tickets at once; Jira is asked only on Enter
   if (e.target?.id === 's-find' && e.target.closest('#studio')) { studio.q = e.target.value; studio.jira = null; const at = caretOf(e.target); renderStudio(); const n = $('#s-find'); if (n) { n.focus(); restoreCaret(n, at); } return; }
-  // a defect being edited: kept until approval, so a redraw (a live run updates the view) does not lose it
+  // a defect being edited: saved a moment later, and kept here until then, so a redraw (a live run updates the view) does not lose it
   const card = e.target?.dataset?.defectSummary != null || e.target?.dataset?.defectBody != null ? e.target.closest('#studio [data-uid]') : null;
-  if (card) { const part = e.target.dataset.defectSummary != null ? 'summary' : 'body'; (studio.defectEdits[card.dataset.uid] ??= {})[part] = e.target.value; const see = card.querySelector('[data-defect-preview]'); if (see && part === 'body') see.innerHTML = jiraText(e.target.value); }
+  if (card) { const part = e.target.dataset.defectSummary != null ? 'summary' : 'body'; (studio.defectEdits[card.dataset.uid] ??= {})[part] = e.target.value; delete studio.savedAs?.[`${card.dataset.uid}:${part}`]; const of = studio.status?.tickets.find((t) => t.draft?.defects?.some((x) => x.uid === card.dataset.uid)); if (of) typedSoon(studio.pid, of.key); const see = card.querySelector('[data-defect-preview]'); if (see && part === 'body') see.innerHTML = jiraText(e.target.value); }
   if (e.target?.dataset?.draft != null && e.target.closest('#studio')) { const t = ticket(); (studio.commentEdits ??= {})[e.target.dataset.for] = e.target.value; /* (the box's own ticket: another one may be chosen and not drawn yet) */ if (t?.draft && editKey(t) === e.target.dataset.for) { const see = $('#s-preview'); if (see) see.innerHTML = jiraText(e.target.value); typedSoon(studio.pid, t.key); const none = emptied(t); const b = $('#studio [data-s=approve]'); if (b && !studio.busy) { b.disabled = none; b.textContent = none ? 'Nothing to post yet' : postLabel(t.draft); } const say = $('#studio .s-cleared'); if (say) say.hidden = !none; } } // in place: no redraw while typing
   const path = e.target.dataset?.b;
   if (path && studio.builder && quickSetup() && /^jira\./.test(path) && studio.builder.jira.error) { studio.builder.jira.error = null; $('#studio .s-jiraerr')?.remove(); }
@@ -1292,17 +1308,19 @@ const asSaved = { comment: (v) => v.trim(), summary: (v) => v.trim().replace(/\s
 function typedParts(t, pid) {
   const at = editKey(t); const box = $('#studio [data-draft]'); const text = (box?.dataset.for === at ? box.value : null) ?? studio.commentEdits?.[at]; const out = []; // (the box on screen may still be another ticket's)
   if (text != null && t.draft.text != null) out.push({ part: 'comment', value: text, is: t.draft.text, send: () => S().draftEdit(pid, t.key, text), from: () => studio.commentEdits, at });
-  for (const x of t.draft.defects ?? []) for (const [part, value] of Object.entries(studio.defectEdits[x.uid] ?? {})) out.push({ part, value, is: x[part], send: () => S().editDefect(pid, t.key, x.uid, { [part]: value }), from: () => studio.defectEdits[x.uid], at: part });
+  for (const x of t.draft.defects ?? []) for (const [part, value] of Object.entries(studio.defectEdits[x.uid] ?? {})) out.push({ part, value, is: x[part], send: () => S().editDefect(pid, t.key, x.uid, { [part]: value }), from: () => studio.defectEdits[x.uid], at: part, uid: x.uid });
   return out;
 }
-async function saveTyped(t, pid = studio.pid) {
-  let sha = t.draft.sha; let bad = null; let lost = null;
+// typing: the boxes are still being typed in: what is saved stays in them as it is, and an empty box waits.
+async function saveTyped(t, pid = studio.pid, { typing = false } = {}) {
+  let sha = t.draft.sha; let bad = null; let lost = null; const saved = [];
   for (const x of typedParts(t, pid)) {
-    if (asSaved[x.part](x.value) !== x.is) { const r = await x.send(); if (!r.ok) { bad ??= r; if (x.value.trim()) lost ??= r; continue; } sha = r.sha; }
-    const kept = x.from(); if (kept?.[x.at] === x.value) delete kept[x.at]; // (more may have been typed meanwhile)
+    if (typing && !x.value.trim()) continue;
+    if (asSaved[x.part](x.value) !== x.is) { const r = await x.send(); if (!r.ok) { bad ??= r; if (x.value.trim()) lost ??= r; continue; } sha = r.sha; saved.push(x); }
+    if (typing) continue; const kept = x.from(); if (kept?.[x.at] === x.value) delete kept[x.at]; // (more may have been typed meanwhile)
   }
   for (const [uid, e] of Object.entries(studio.defectEdits)) if (!Object.keys(e).length) delete studio.defectEdits[uid];
-  return bad ? { ok: false, error: bad.error, lost } : { ok: true, sha };
+  return bad ? { ok: false, error: bad.error, lost, saved } : { ok: true, sha, saved };
 }
 // after Test this, Add to queue or Remove from queue, Jira's results learn whether the project has the ticket now
 async function refreshFound() {
