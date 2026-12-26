@@ -5,7 +5,7 @@
 const sheet = { mode: null, data: null, step: 0, values: {}, target: null, note: null, busy: false, jiraTest: null };
 let ONBOARD_STEPS = ['welcome', 'machine', 'atlassian', 'accounts', 'services', 'finish'];
 
-async function openSettings() { if (sheet.mode === 'settings') return; if (typeof panelGivesWay === 'function') panelGivesWay(); for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, permNote: null, leaves: false, access: null, held: null, said: null, undos: [], statuses: null, custom: null }); loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); loadCustom(); }
+async function openSettings() { if (sheet.mode === 'settings') return; if (typeof panelGivesWay === 'function') panelGivesWay(); for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, permNote: null, leaves: false, access: null, held: null, said: null, undos: [], statuses: null, statusFail: null, custom: null }); loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); loadCustom(); }
 // Settings is about the active project (the switcher picks it)
 const sheetProject = () => (sheet.projects ?? []).find((x) => x.id === (typeof studio !== 'undefined' ? studio.pid : null) ?? sheet.studio?.active) ?? (sheet.projects ?? []).find((x) => x.id === sheet.studio?.active) ?? sheet.projects?.[0] ?? null;
 const filterRow = (f) => ({ ...f, stored: { name: f.name, jql: f.jql } });
@@ -14,10 +14,14 @@ const filterProblem = (f) => (!f.name.trim() ? 'Give it a name.' : !f.jql.trim()
 const fullFilters = (e) => e.filters.filter((f) => !filterProblem(f) || f.stored).map((f) => (filterProblem(f) ? f.stored : { name: f.name.trim(), jql: f.jql.trim() }));
 function seedQueries() { sheet.qedit = {}; for (const p of sheet.projects ?? []) sheet.qedit[p.id] = { jql: p.workflow.jql ?? '', filters: (p.filters ?? []).map(filterRow), tests: {} }; }
 // the project's statuses and issue types, read from Jira: what its moves, bugs and never-touch list choose from
-async function loadStatuses() {
-  const p = sheetProject(); if (!p || sheet.statuses?.[p.id]) return;
-  const r = await window.lab.studio.jiraDiscover({ site: p.jira.site, email: p.jira.email, projectKey: p.jira.projectKey }).catch(() => null);
-  (sheet.statuses ??= {})[p.id] = (r?.statuses ?? []).map((x) => x.name ?? x).filter(Boolean); (sheet.disc ??= {})[p.id] = r?.ok ? r : null;
+// An answer that is none is kept as why, never as "this project has no statuses", and asked again (again: true).
+let statusAsk = 0;
+async function loadStatuses(again = false) {
+  const p = sheetProject(); if (!p || (!again && sheet.statuses?.[p.id])) return; const ask = statusAsk += 1; if (again) { (sheet.statusFail ??= {})[p.id] = null; renderSheet(); }
+  const r = await window.lab.studio.jiraDiscover({ site: p.jira.site, email: p.jira.email, projectKey: p.jira.projectKey }).catch((err) => ({ ok: false, error: err.message }));
+  if (ask !== statusAsk) return; // asked again since: that answer counts
+  (sheet.statusFail ??= {})[p.id] = r?.ok ? null : r?.error || 'no answer';
+  (sheet.statuses ??= {})[p.id] = r?.ok ? (r.statuses ?? []).map((x) => x.name ?? x).filter(Boolean) : null; (sheet.disc ??= {})[p.id] = r?.ok ? r : null;
   if (sheet.mode === 'settings') renderSheet();
 }
 async function loadAppInfo() { const st = await window.lab.studio.state(); sheet.projects = st.projects ?? []; sheet.studio = st; sheet.app = await window.lab.appInfo(); }
@@ -343,6 +347,7 @@ document.addEventListener('click', async (e) => {
     sheet.jira = r.ok ? { me: r.me } : { error: r.error }; renderSheet();
     if (r.ok) await jiraSignedIn(p.id);
   }
+  else if (act === 'statuses-again') await loadStatuses(true);
   else if (act === 'project-remove') await removeProject((sheet.projects ?? []).find((x) => x.id === b.dataset.pid));
   else if (act === 'run-setup') {
     const p = (sheet.projects ?? []).find((x) => x.id === b.dataset.pid); if (!p) return;

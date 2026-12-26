@@ -15,7 +15,7 @@ module.exports = function startJira() {
   // refusals on demand: the next n attachment uploads or moves fail (product checks set them; window checks GET /__fail)
   // (429: not done, for sure). lost.<what>: the write is done but its answer never arrives (the connection is cut)
   // odd.<what>: the write is done and the answer is this, once: a status (500), 'cut' (it breaks off), 'page' (a proxy's), '{}'
-  const fails = { attach: 0, transition: 0, comment: 0, issue: 0, search: 0, link: 0, myself: 0 }; const lost = { issue: 0, comment: 0, transition: 0, attach: 0, pr: 0, link: 0 }; const odd = {}; let refusal = 429;
+  const fails = { attach: 0, transition: 0, comment: 0, issue: 0, search: 0, link: 0, myself: 0, statuses: 0 }; const lost = { issue: 0, comment: 0, transition: 0, attach: 0, pr: 0, link: 0 }; const odd = {}; let refusal = 429;
   const slow = { comment: 0 }; /* the next comment is written only after so many ms, whether or not anybody still waits for the answer */ const attached = {}; let onWrite = null; let onLink = null; // onWrite(kind): a check acts in the middle of a post (awaited before the answer)
   const srv = http.createServer((req, res) => {
     const parts = []; req.on('data', (d) => { parts.push(d); }); req.on('end', async () => {
@@ -51,6 +51,7 @@ module.exports = function startJira() {
         if (nobody.as === 'header') res.setHeader('x-seraph-loginreason', 'AUTHENTICATED_FAILED');
         return nobody.as === '400' ? send(400, { errorMessages: ["The value 'SHOP' does not exist for the field 'project'."] }) : send(200, { issues: nobody.as === 'header' ? [{ key: 'SHOP-900', fields: { summary: 'Open to everybody' } }] : [], values: [] });
       }
+      if (fails.statuses > 0 && /\/statuses$/.test(p)) { fails.statuses -= 1; return send(503, { errorMessages: ['Jira is busy. Try again later.'] }); }
       if (p === '/rest/api/3/myself' && fails.myself > 0) { fails.myself -= 1; return send(503, { errorMessages: ['Jira is busy. Try again later.'] }); }
       if (p === '/rest/api/3/myself') return send(200, { accountId: 'u1', displayName: 'Tess Tester', emailAddress: 'qa@example.test' });
       if (p === '/rest/api/3/project/search') {

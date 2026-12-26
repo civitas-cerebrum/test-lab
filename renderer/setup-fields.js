@@ -53,7 +53,7 @@ function ruleRows(c) {
   const never = c.get('practices.moves.never') ?? []; const data = c.get('practices.testData.mode');
   // a status tickets are picked up in or moved to cannot be one Test Lab never touches: it is not offered
   const names = [...new Set([...(c.statuses ?? []), ...never])].filter((n) => never.includes(n) || !c.used.includes(n));
-  return `${moveRow(c, 'wf.onPass', 'After it passes, move to')}${moveRow(c, 'wf.onFail', 'After it fails, move to')}${circlesOf(c.stages).map((w) => `<div class="g warn s-circle" style="width:auto;text-align:left">${esc(w)}</div>`).join('')}
+  return `${c.unread ? `<div class="g warn" id="statuses-unread" style="width:auto;text-align:left" role="alert">The statuses and issue types could not be read from Jira, so only what is saved can be chosen here: ${esc(c.unread)} <button type="button" class="btn" data-sheet="statuses-again">try again</button></div>` : ''}${moveRow(c, 'wf.onPass', 'After it passes, move to')}${moveRow(c, 'wf.onFail', 'After it fails, move to')}${circlesOf(c.stages).map((w) => `<div class="g warn s-circle" style="width:auto;text-align:left">${esc(w)}</div>`).join('')}
     ${c.row('Report a bug', c.sel('practices.defects.mode', BUG_STYLES))}
     ${mode !== 'comment' ? c.row('Issue type for bugs', c.sel('practices.defects.issueType', withStored(types, type), type ? null : 'choose…'), !types.length && c.types ? `This Jira project has no ${mode === 'subtask' ? 'sub-task' : 'issue'} types to choose from.` : '') : ''}
     ${c.row('Never touch tickets in', c.chips(names, never), 'Test Lab never picks up, comments on or moves these. Click to add or remove.')}
@@ -170,10 +170,10 @@ const sheetCtx = (p) => ({
   row: (l, i, h) => { const path = rowPath; rowPath = null; return kv(l, `<span class="frow2">${i}${said(path)}</span>${h ? `<div class="faint">${h}</div>` : ''}`); },
   sel: (path, o, empty = null) => { rowPath = path; return sheetSel(path, o, held(p, path), empty); }, get: (path) => (path === 'practices.moves.never' ? p.practices?.moves?.never ?? [] : held(p, path)),
   text: (path, ph) => { rowPath = path; return `<input type="text" data-part="${path}" value="${esc(held(p, path))}" placeholder="${esc(ph)}" aria-label="${esc(PART_LABEL[path])}" spellcheck="false" style="width:260px">`; },
-  chips: (names, picked) => { rowPath = 'never'; return `<span class="s-flow">${names.map((n) => `<button type="button" class="s-status ${picked.includes(n) ? 'on' : ''}" data-sheet="never" data-name="${esc(n)}" aria-pressed="${picked.includes(n)}">${esc(n)}</button>`).join('') || `<span class="dim">${sheetDisc(p) ? 'no other statuses' : 'reading the statuses…'}</span>`}</span>`; },
+  chips: (names, picked) => { rowPath = 'never'; return `<span class="s-flow">${names.map((n) => `<button type="button" class="s-status ${picked.includes(n) ? 'on' : ''}" data-sheet="never" data-name="${esc(n)}" aria-pressed="${picked.includes(n)}">${esc(n)}</button>`).join('') || `<span class="dim">${sheetDisc(p) ? 'no other statuses' : sheet.statusFail?.[p.id] ? 'the statuses could not be read' : 'reading the statuses…'}</span>`}</span>`; },
   stages: [{ id: 'main', name: p.workflow.name || 'Test', statuses: p.workflow.trigger ?? [], jql: p.workflow.jql, onPass: held(p, 'wf.onPass'), onFail: held(p, 'wf.onFail'), posts: p.workflow.posts }, ...(p.stages ?? [])],
   picked: pickedIn({ statuses: p.workflow.trigger, jql: p.workflow.jql }),
-  statuses: sheet.statuses?.[p.id] ?? null, types: sheetDisc(p)?.types ?? null,
+  unread: sheet.statusFail?.[p.id] ?? null, statuses: sheet.statuses?.[p.id] ?? null, types: sheetDisc(p)?.types ?? null,
   used: [...(p.workflow.trigger ?? []), p.workflow.onPass, p.workflow.onFail, ...(p.stages ?? []).flatMap((s) => [...s.statuses, s.onPass, s.onFail])].filter(Boolean),
 });
 const projectRunHtml = (p) => runRows(sheetCtx(p));
@@ -198,7 +198,7 @@ async function partChanged(el) {
     // the type chosen for each way of reporting is kept, as in the setup: looking at another way and back changes nothing
     const mem = (sheet.bugTypeOf ??= {})[p.id] ??= {}; const was = held(p, path); if (was !== 'comment' && held(p, 'practices.defects.issueType')) mem[was] = held(p, 'practices.defects.issueType');
     const type = v === 'comment' ? undefined : bugTypes(sheetDisc(p)?.types, v).includes(mem[v]) ? mem[v] : guessType(sheetDisc(p)?.types, v);
-    if (type === '') { hold[path] = v; hold['practices.defects.issueType'] = ''; say('Choose the issue type below; it is saved then.'); return renderSheet(); }
+    if (type === '') { hold[path] = v; hold['practices.defects.issueType'] = ''; say(sheetDisc(p) ? 'Choose the issue type below; it is saved then.' : sheet.statusFail?.[p.id] ? 'The issue types could not be read from Jira. Try again above, then choose one; it is saved then.' : 'The issue types are still being read. Choose one below once they are here; it is saved then.'); return renderSheet(); }
     part = { defects: { mode: v, ...(type ? { issueType: type } : {}) } };
   } else if (path === 'practices.defects.issueType') { if (!v) return; part = { defects: { mode: held(p, 'practices.defects.mode'), issueType: v } }; }
   else if (path === 'practices.testData.mode') {
