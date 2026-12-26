@@ -401,6 +401,22 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
     return r;
   } finally { ensuring = false; }
 }
+// Restart of the session Test Lab started: it is stopped and continued in its own conversation, as Start does, so it gets a
+// new proof for what it asks for. Claude Code's own restart gives a session no message, and so no proof; that one is kept for a
+// session of the person's own, which gets neither from Test Lab.
+let restarting = false;
+async function restartCoordinator(c) {
+  if (ensuring) return { ok: false, error: 'Test Lab is already starting the coordinator' };
+  restarting = true;
+  try {
+    ensuring = true; // (no start of its own in between)
+    try {
+      const s = await loop.control({ action: 'stop', claudeBin: claudeBin(), job: c.job }); if (!s.ok) return s;
+      for (let i = 0; i < 20 && (await loop.listSessions(claudeBin()))?.some((x) => x.id === c.job); i += 1) await new Promise((r) => setTimeout(r, 500)); // (it is listed until it has ended)
+    } finally { ensuring = false; }
+    const r = await startCoordinator(c); return r.ok ? { ...r, note: 'Restarted.' } : { ...r, error: `The coordinator was stopped, and could not be started again: ${r.error}` };
+  } finally { restarting = false; }
+}
 async function ensureCoordinator(list, force = false, check = true) {
   if (!AUTO_ALLOWED() || !prefs || ensuring) return;
   // waiting for the owner to let Claude Code use a folder: no start is tried until Claude Code's record says it may.
@@ -824,6 +840,7 @@ app.whenReady().then(() => {
       // a restart loads what the session was started with, so the handbook is put right first
       const book = action === 'restart' && co?.cwd ? prepareHandbook(co.cwd, { owned: co.owned !== false }) : null;
       if (book && !book.ok && book.left) r = { ok: false, error: `${loop.called(co.name)} was not restarted: something in ${book.dir} could not be removed (${book.error}), and it may load it.` };
+      else if (action === 'restart' && co?.sessionId && co.owned === true) r = await restartCoordinator(co);
       else r = await loop.control({ action: String(action), claudeBin: claudeBin(), workspace: loopWorkspace(), job: co?.job ?? null, coordinator: co });
       // stopped from Test Lab: it stays stopped until the person starts it again
       if (r.ok && action === 'stop') prefs.set({ stoppedByUser: true });
