@@ -975,20 +975,21 @@ function overviewHtml(t, active, canRun) {
     ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${answersHtml(t)}${assumedHtml(t)}
     ${outcome}${outcome ? ticketTextHtml(t) : ''}`; // what came of it first, then the ticket's own text
 }
-// A ticket in the loop's lanes that no project owns: the same ticket page, read-only (no runs or posts
+// A ticket in the loop's lanes that no project has in its list: the same ticket page, read-only (no runs or posts
 // here; those belong to a project). Esc or "back" returns to where it was opened from.
 const FOREIGN_TABS = [['overview', 'Overview'], ['scenarios', 'Scenarios'], ['evidence', 'Evidence'], ['bugs', 'Bugs'], ['docs', 'Docs']];
-function openForeignTicket(it) { studio.foreign = { key: it.ticket, title: it.title ?? '', status: it.event?.status ?? null, lane: it.lane }; studio.pane = 'overview'; studio.open = true; renderStudio(); if (typeof renderSwitcher === 'function') renderSwitcher(); }
+// owner: the project its Jira project belongs to, when there is one (and the ticket is not in its list)
+function openForeignTicket(it, owner = null) { studio.foreign = { key: it.ticket, title: it.ticketTitle ?? it.title ?? '', status: it.event?.status ?? null, lane: it.lane, owner: owner?.id ?? null }; studio.pane = 'overview'; studio.open = true; renderStudio(); if (typeof renderSwitcher === 'function') renderSwitcher(); }
 function foreignHtml() {
-  const f = studio.foreign; const t = { key: f.key, summary: f.title };
+  const f = studio.foreign; const t = { key: f.key, summary: f.title }; const owner = studio.data?.projects.find((p) => p.id === f.owner) ?? null; const site = owner?.jira.site ?? state.model?.jiraSite ?? null;
   const tab = FOREIGN_TABS.some(([id]) => id === studio.pane) ? studio.pane : 'overview';
   if (studio.det?.key !== f.key) fetchDet(f.key);
   const dd = studio.det?.key === f.key ? studio.det.d : null;
   const tabBtn = ([id, name]) => `<button role="tab" id="s-tab-${id}" aria-controls="s-panel" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" data-tab="${id}" data-s="pane" data-pane="${id}" class="${tab === id ? 'on' : ''}">${name}</button>`;
-  const body = tab === 'overview' ? `<div class="s-note">${esc(dd?.summary ?? f.title ?? '')}<div class="dim">Test Lab follows this ticket in the loop's lanes. To run, post or ask about it, add its Jira project as a project.</div></div>`
+  const body = tab === 'overview' ? `<div class="s-note">${esc(dd?.summary ?? f.title ?? '')}<div class="dim">Test Lab follows this ticket in the loop's lanes. ${owner ? `${esc(owner.name)} does not have it in its ticket list. To run it there, search for its key in that list.` : 'To run, post or ask about it, add its Jira project as a project.'}</div></div>`
     : tab === 'bugs' ? (dd?.bugs?.length || dd?.reworks?.length ? tabBugs(dd) : '<div class="dim">No bugs recorded.</div>') : detPanel(tab, t);
-  return `<div class="s-ticket-page s-foreign"><div class="s-thead"><button type="button" class="btn" data-s="foreign-back" aria-label="Back">← back</button> <a class="jira" data-href="${esc(browse(f.key))}">${esc(f.key)}</a> <b>${esc(f.title)}</b>
-      <div class="dim">No project runs this ticket${f.status ? ` · Jira status ${esc(f.status)}` : ''}${laneLinkHtml(f.key)}</div></div>
+  return `<div class="s-ticket-page s-foreign"><div class="s-thead"><button type="button" class="btn" data-s="foreign-back" aria-label="Back">← back</button> ${site ? `<a class="jira" data-href="https://${esc(site)}/browse/${esc(f.key)}">${esc(f.key)}</a>` : `<span>${esc(f.key)}</span>`} <b>${esc(f.title)}</b>
+      <div class="dim">${owner ? `Not in the ticket list of ${esc(owner.name)}` : 'No project runs this ticket'}${f.status ? ` · Jira status ${esc(f.status)}` : ''}${laneLinkHtml(f.key)}</div></div>
     <div class="tabrow"><div class="tabs" role="tablist" aria-label="${esc(f.key)}">${FOREIGN_TABS.map(tabBtn).join('')}</div></div>
     <div role="tabpanel" id="s-panel" class="s-panel" aria-labelledby="s-tab-${tab}" tabindex="0">${body}</div></div>`;
 }

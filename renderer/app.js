@@ -186,11 +186,15 @@ function renderBoard() {
 
 // The Loop: read-only. Every lane with its hint and count, its tickets (keys open the ticket page) and one "this
 // week" line. j/k move between keys, Enter opens; the board and its list are gone (step 12).
-function loopOwner(key) { const k = String(key ?? '').split('-')[0]; return (typeof studio !== 'undefined' ? studio.data?.projects ?? [] : []).find((p) => p.jira?.projectKey === k) ?? null; }
-function openLoopTicket(itemId) {
+// the projects of its Jira project, the chosen one first
+function loopOwners(key) { const k = String(key ?? '').split('-')[0]; return (studio.data?.projects ?? []).filter((p) => p.jira?.projectKey === k).sort((a, b) => Number(b.id === studio.pid) - Number(a.id === studio.pid)); }
+// The loop tests tickets that no pickup query found: only a project that has the ticket in its list has a page for it.
+// Any other opens read-only, and the chosen project stays.
+async function openLoopTicket(itemId) {
   const it = state.model.items.find((i) => i.id === itemId); if (!it) return;
-  const owner = loopOwner(it.ticket);
-  if (owner && typeof openProjectTicket === 'function') openProjectTicket(owner.id, it.ticket); else openForeignTicket(it);
+  const owners = loopOwners(it.ticket); const ask = studio.opening = {};
+  for (const p of owners) { const r = await S().status(p.id).catch(() => null); if (studio.opening !== ask) return; if (r?.ok && r.tickets.some((t) => t.key === it.ticket)) return openProjectTicket(p.id, it.ticket); }
+  openForeignTicket(it, owners[0] ?? null);
 }
 function renderLanes() {
   const items = visible({ ignoreLane: true });

@@ -24,6 +24,13 @@ module.exports = (win, app) => {
       await js('window.lab.refresh()'); await loop(); await until(`!!document.querySelector('#studio .s-loop [data-open-key="OPS-7"]')`);
       const said = await js(`document.querySelector('#loop-unread')?.innerText.replace(/\\s+/g, ' ') ?? ''`); await shot('1-loop'); log('l1 the Loop with damaged files:', said);
       check(/^2 files of the loop are damaged or not in the form Test Lab expects, so something may be missing here: .*log\.jsonl, .*SHOP-104\.json$/.test(said), `the files that could not be read are not named: ${said}`);
+      // OPS is a project's, but OPS-7 is not in its list: its own page, in words that are true, and Web shop stays chosen
+      await key('OPS-7'); await until(`!!document.querySelector('#studio .s-foreign')`, 5000).catch(() => {}); const p1 = await page(); await shot('2-not-in-list'); log('l2 a ticket in no list:', JSON.stringify(p1));
+      check(p1.pid === shop && /OPS-7 Orders list/.test(p1.head) && /Not in the ticket list of Mobile app/.test(p1.head) && !/No project runs/.test(p1.head) && p1.link === 'https://mobile.atlassian.net/browse/OPS-7', `the page of a loop ticket that is not in its project's list: ${JSON.stringify(p1)}`);
+      check(/Mobile app does not have it in its ticket list\. To run it there, search for its key in that list\./.test(p1.text), `what to do is not said: ${p1.text}`);
+      // a key that is in a list opens there, also when that is another project's
+      await loop(); await key('SHOP-101'); await until(`studio.sel === 'SHOP-101' && !studio.foreign && !!document.querySelector('#studio .s-thead')`); const p6 = await page(); check(p6.pid === shop && /SHOP-101/.test(p6.head), p6);
+      await js(`(async () => { showProject(${JSON.stringify(ops)}); await loadStatus(); renderStudio(); })()`); await loop(); await key('SHOP-101'); await until(`studio.pid === ${JSON.stringify(shop)} && studio.sel === 'SHOP-101'`); log('l6 a ticket of the other project opens in it'); await wait(200); check(/SHOP-101/.test((await page()).head), 'its page is not shown');
       log('loop-page ok');
     } catch (err) { log('FAILED', err.message); await shot('failed').catch(() => {}); }
     app.exit(0);
