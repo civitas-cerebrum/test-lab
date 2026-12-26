@@ -7,7 +7,7 @@
   // A post of which something did not arrive and can be tried again: neither "ready to post" nor "posted". A draft that was
   // given back to be read once more, or a ticket the team's rules keep where it is, is no failure.
   const canRetry = (w) => !w.ok && w.retry && !(w.kind === 'pr-comment' && w.unsure) && !/^not moved: /.test(w.error ?? '');
-  const postFailed = (t) => !t?.notSaved && (t?.state === 'posted' ? (t.posted?.writes ?? []).some(canRetry) : t?.state === 'awaiting-approval' && !!t.error && !gateWaits(t) && !/^Not posted yet|^move to "[^"]*": not moved: /.test(t.error));
+  const postFailed = (t) => !t?.notSaved && (t?.state === 'posted' ? (t.posted?.writes ?? []).some(canRetry) : t?.state === 'awaiting-approval' && !!t.error && t.error !== t.checkSaid && !gateWaits(t) && !/^Not posted yet|^move to "[^"]*": not moved: /.test(t.error));
   // it goes no further without the person: a question, what could not be saved, a ticket another project has posted already or
   // that came back in a way Test Lab does not start a run for by itself (decideWhy)
   const needsMe = (t) => t?.state === 'needs-you' || !!t?.notSaved || !!t?.decide;

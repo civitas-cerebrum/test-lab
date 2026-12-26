@@ -1207,7 +1207,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         const t = load(pid).tickets[key]; if (t?.state !== 'awaiting-approval' || !t.draft) return null;
         update(pid, (st) => { const d = st.tickets[key].draft; d.gate = { ...d.gate, checking: true }; delete d.gate.stale; });
         const r = await askGate(project, t, t.draft, {}); let took = false; if (closed) throw new Error(CLOSING); // stopped with Test Lab: no answer, not a no
-        update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft?.sha === t.draft.sha) { takeGate(project, x, r); took = true; } else if (x?.draft?.gate) { delete x.draft.gate.checking; x.draft.gate.stale = true; } });
+        update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft?.sha === t.draft.sha) { takeGate(project, x, r); took = true; if (r.ok && !holdsOf(x.draft.gate).length && x.error && x.error === x.checkSaid) { x.error = null; delete x.checkSaid; } } else if (x?.draft?.gate) { delete x.draft.gate.checking; x.draft.gate.stale = true; } });
         if (took) { if (!r.ok) notify({ kind: 'gate-blocked', id: `${id}:gate:${Date.now()}`, target: { screen: 'ticket', pid, key }, title: `${key}: the team's check stopped the draft`, body: r.error }); return r; }
       }
       return null;
@@ -2062,7 +2062,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     };
     let moved = null; let outside = t.outside !== false; const goes = (part) => !auto || (!closed && aloneNow(pid, d, { only, sent: writes, outside }).includes(part));
     const alone = (part) => (auto ? { auto: ALONE[part] } : {});
-    const giveBack = (error) => { update(pid, (st) => { const x = st.tickets[key]; if (!x) return; delete x.sending; x.state = 'awaiting-approval'; x.error = error; }); postFailed(pid, key, error); return { ok: false, told: true, error }; };
+    // byCheck: the team's check said so, and its next yes takes it back
+    const giveBack = (error, byCheck = false) => { update(pid, (st) => { const x = st.tickets[key]; if (!x) return; delete x.sending; x.state = 'awaiting-approval'; x.error = error; if (byCheck) x.checkSaid = error; else delete x.checkSaid; }); postFailed(pid, key, error); return { ok: false, told: true, error }; };
     // the team's never-touch rules hold at the moment of posting, not only when the ticket was picked up
     let now_;
     try { now_ = await jira.issue(key); } catch (err) { return giveBack(`Could not re-read ${key}: ${err.message}`); }
@@ -2075,10 +2076,10 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const g = await askGate(project, t, d, { from: now_.status }); if (closed && !auto) return giveBack(`Not posted: ${CLOSING}`);
       if (!closed) {
       update(pid, (st) => { const x = st.tickets[key]; if (g.changed) takeGate(project, x, g); else x.draft.gate = g.gate; });
-      if (!g.ok) { notify({ kind: 'gate-blocked', id: `${pid}:${key}:gate:${Date.now()}`, target: { screen: 'ticket', pid, key }, title: `${key}: the team's check stopped the draft`, body: g.error }); return giveBack(`Not posted: ${g.error}`); }
+      if (!g.ok) { notify({ kind: 'gate-blocked', id: `${pid}:${key}:gate:${Date.now()}`, target: { screen: 'ticket', pid, key }, title: `${key}: the team's check stopped the draft`, body: g.error }); return giveBack(`Not posted: ${g.error}`, true); }
       if (g.changed) return giveBack("Not posted yet: the team's check changed what would be sent. Read the draft again, then post it.");
       // a reason to look first that was not on the page yet: said now, and the next press sends it
-      const fresh = auto ? [] : holdsOf(g.gate).filter((h) => !holdsOf(d.gate).includes(h)); if (fresh.length) return giveBack(`Not posted yet: the team's check asks you to look first: ${fresh.join('; ')}. Post it again if it may go.`);
+      const fresh = auto ? [] : holdsOf(g.gate).filter((h) => !holdsOf(d.gate).includes(h)); if (fresh.length) return giveBack(`Not posted yet: the team's check asks you to look first: ${fresh.join('; ')}. Post it again if it may go.`, true);
       d.gate = g.gate; outside = peek(pid).tickets[key]?.outside !== false;
       // the check took its time: the ticket is read again, and what goes is looked through for secrets as it is now
       try { now_ = await jira.issue(key); } catch (err) { return giveBack(`Could not re-read ${key}: ${err.message}`); }
