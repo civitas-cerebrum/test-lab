@@ -5,7 +5,7 @@
 const sheet = { mode: null, data: null, step: 0, values: {}, target: null, note: null, busy: false, jiraTest: null };
 let ONBOARD_STEPS = ['welcome', 'machine', 'atlassian', 'accounts', 'services', 'finish'];
 
-async function openSettings() { if (sheet.mode === 'settings') return; if (typeof panelGivesWay === 'function') panelGivesWay(); for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, jira: null, qnote: null, permNote: null, leaves: false, access: null, held: null, said: null, undos: [], statuses: null, statusFail: null, custom: null, projects: null, qedit: null }); /* nothing of the last opening is drawn, or its rows would be kept and saved over what came since */ loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); loadCustom(); }
+async function openSettings() { if (sheet.mode === 'settings') return; if (typeof panelGivesWay === 'function') panelGivesWay(); for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, envFail: false, jira: null, qnote: null, permNote: null, leaves: false, access: null, held: null, said: null, undos: [], statuses: null, statusFail: null, custom: null, projects: null, qedit: null }); /* nothing of the last opening is drawn, or its rows would be kept and saved over what came since */ loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); loadCustom(); }
 // Settings is about the active project (the switcher picks it)
 const sheetProject = () => (sheet.projects ?? []).find((x) => x.id === (typeof studio !== 'undefined' ? studio.pid : null) ?? sheet.studio?.active) ?? (sheet.projects ?? []).find((x) => x.id === sheet.studio?.active) ?? sheet.projects?.[0] ?? null;
 const filterRow = (f) => ({ ...f, stored: { name: f.name, jql: f.jql } });
@@ -40,7 +40,9 @@ function unsavedIn(p) {
   for (const r of x.env) row('The environment', r.name.trim() || r.stored?.name, envProblem(r, x.env), r.stored || any(r.name, r.url), saved(r));
   x.acc.forEach((r, i) => { const pw = box(`[data-access="acc:${i}:password"]`); row('The account', r.label.trim() || r.stored?.label, accProblem(r, x.acc), r.stored || pw || any(r.label, r.username), saved(r) && !pw); });
   out.push(...customUnsaved(p));
-  const h = sheet.held?.[p.id] ?? {}; if ('practices.defects.mode' in h) out.push(['How bugs are reported', '', 'Choose the issue type for bugs.']); if ('practices.testData.mode' in h) out.push(['The test data choice', '', 'Give the seed command.']);
+  const h = sheet.held?.[p.id] ?? {}; const no = (k) => sheet.said?.[k]?.text?.replace(/^Not saved: /, '') ?? 'It could not be saved.';
+  if ('notes' in h) out.push(['What you tell every run', '', no('notes')]); if ('practices.testData.seed' in h && !('practices.testData.mode' in h)) out.push(['The seed command', '', no('practices.testData.seed')]);
+  if (sheet.envFail) out.push(['The test environment name', sheet.envEdit, sheet.envNote]); if ('practices.defects.mode' in h) out.push(['How bugs are reported', '', 'Choose the issue type for bugs.']); if ('practices.testData.mode' in h) out.push(['The test data choice', '', 'Give the seed command.']);
   if ((sheet.data?.groups ?? []).some((g) => g.fields.some((f) => { const v = String(sheet.values?.[f.id] ?? '').trim(); return v && v !== String(f.value ?? '').trim(); }))) out.push(['Something in the QA loop workspace\'s own files', '', 'It is saved with "save" there.']);
   if (box('[data-sheet-jira-token]')) out.push(['The new Jira token', '', 'It is saved with "sign in again".']); if (box('[data-sheet-claude-key]')) out.push(['The Claude API key', '', 'It is saved with "check and save".']);
   return out;
@@ -184,7 +186,7 @@ function projectHtml() {
   const v = sheet.envEdit ?? p.testEnv ?? '';
   return `<section class="sgroup" data-group="project"><h3>Project</h3>
     ${kv('Project folder', `<code>${esc(p.repo ?? '')}</code>`)}
-    ${kv('<label for="sheet-env">Test environment name</label>', `<span class="frow2"><input id="sheet-env" type="text" data-sheet-env="${esc(p.id)}" value="${esc(v)}" placeholder="${esc(first)}" maxlength="40" spellcheck="false" style="width:220px">${sheet.envNote ? `<span class="dim">${esc(sheet.envNote)}</span>` : ''}</span>
+    ${kv('<label for="sheet-env">Test environment name</label>', `<span class="frow2"><input id="sheet-env" type="text" data-sheet-env="${esc(p.id)}" value="${esc(v)}" placeholder="${esc(first)}" maxlength="40" spellcheck="false" style="width:220px">${sheet.envNote ? `<span class="${sheet.envFail ? 'g fail' : 'dim'}" style="width:auto">${esc(sheet.envNote)}</span>` : ''}</span>
       <div class="faint">Where merged work is confirmed.${hasLoop() ? ` Names the Loop's lanes ("Rework on ${esc(v.trim() || first)}");` : ''} Empty: the first environment's name.</div>`)}
     ${kv('Check Jira every', `<span class="frow2">${sheetSel('wf.pollMinutes', withStored(POLL_EVERY, p.workflow.pollMinutes, (n) => `${n} minutes`), p.workflow.pollMinutes)}${said('wf.pollMinutes')}</span>`)}
     <h4>Every run</h4>${projectRunHtml(p)}${notesHtml(p)}
@@ -192,7 +194,7 @@ function projectHtml() {
     ${accessHtml(p)}${customHtml(p)}${removeHtml(p)}</section>`;
 }
 // what every run of the project is told besides the ticket (the project's own notes; asked for in the long setup too)
-const notesHtml = (p) => `<div class="kvrow" id="sheet-notes-row"><label class="dim" for="sheet-notes">Tell every run</label><div class="kv"><textarea id="sheet-notes" data-part="notes" rows="3" maxlength="4000" placeholder="e.g. Feature flags are switched in the admin panel; staging resets every night">${esc(p.notes ?? '')}</textarea><span class="frow2"><span class="faint">Anything the agent should know. Each run gets it with its ticket.</span>${said('notes')}</span></div></div>`;
+const notesHtml = (p) => `<div class="kvrow" id="sheet-notes-row"><label class="dim" for="sheet-notes">Tell every run</label><div class="kv"><textarea id="sheet-notes" data-part="notes" rows="3" maxlength="4000" placeholder="e.g. Feature flags are switched in the admin panel; staging resets every night">${esc(held(p, 'notes'))}</textarea><span class="frow2"><span class="faint">Anything the agent should know. Each run gets it with its ticket.</span>${said('notes')}</span></div></div>`;
 // Settings → Permissions: what this project lets Test Lab do without asking, one switch each, saved at once
 function permissionsHtml() {
   const p = sheetProject(); if (!p) return '';
@@ -413,7 +415,7 @@ document.addEventListener('click', async (e) => {
 
 async function saveEnvName(el) {
   const r = await window.lab.studio.saveTestEnv({ pid: el.dataset.sheetEnv, name: el.value });
-  sheet.envEdit = null; sheet.envNote = r.ok ? 'saved' : r.error;
+  sheet.envEdit = r.ok ? null : el.value; sheet.envFail = !r.ok; sheet.envNote = r.ok ? 'saved' : `Not saved: ${r.error}`; // (what was typed stays)
   if (r.ok) sheet.projects = (await window.lab.studio.state()).projects ?? [];
   renderSheet();
 }

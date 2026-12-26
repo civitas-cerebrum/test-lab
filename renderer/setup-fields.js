@@ -209,6 +209,7 @@ async function partChanged(el) {
   } else if (path === 'practices.testData.seed') { if (!v) { say('A seed command is needed; the last one is kept.'); return renderSheet(); } part = { testData: { mode: 'seed', seed: v } }; }
   else return;
   const r = await savePart(p, path, part); // only what this save was about is done; another choice that waits for its second field goes on waiting
+  if (!r.ok && el.matches('textarea, input')) hold[path] = v; // what was typed stays in its box, beside the reason
   if (r.ok) for (const k of Object.keys(hold)) if (k === path || k.split('.').slice(0, 2).join('.') === path.split('.').slice(0, 2).join('.')) { delete hold[k]; if (sheet.said && k !== path) delete sheet.said[k]; } renderSheet();
 }
 
@@ -312,6 +313,12 @@ document.addEventListener('change', async (e) => {
   if (t.matches?.('[data-part]')) return saving(partChanged(t));
   if (t.matches?.('[data-access]')) { const [kind, i] = t.dataset.access.split(':'); const rows = accessRows(sheetProject())[kind]; const row = rows[Number(i)]; if (row && !(kind === 'env' ? envProblem(row, rows) : accProblem(row, rows))) return saving(saveAccess(kind)); return; }
   if (t.matches?.('[data-engine-mode]')) { await S().engine({ mode: t.value }); await loadAppInfo(); if (studio.builder) await loadStudio(); renderSheet(); if (studio.builder) renderStudio(); }
+});
+// typed text that could not be saved is tried again when its box is left once more: the folder may be back
+document.addEventListener('focusout', (e) => {
+  if (sheet.drawing || sheet.mode !== 'settings') return; const t = e.target; const p = sheetProject(); if (!p) return;
+  if (t.matches?.('textarea[data-part], input[data-part]') && sheet.held?.[p.id]?.[t.dataset.part] === t.value.trim()) saving(partChanged(t));
+  else if (t.matches?.('[data-sheet-env]') && sheet.envFail && sheet.envEdit === t.value) saving(saveEnvName(t));
 });
 // leaving a row that is not complete says what it still needs (not while its next box is being filled in)
 document.addEventListener('focusout', (e) => {
