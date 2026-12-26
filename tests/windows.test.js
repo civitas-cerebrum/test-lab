@@ -30,6 +30,18 @@ part('bash', 'without Git Bash the hooks of a run cannot start, and the run says
   // as it was: Claude Code without Git Bash runs this line in PowerShell
   const old = ps(pre, { input }); assert(old.status !== 0 || !/deny/.test(old.stdout), 'PowerShell runs the hook line after all'); console.log(`     in PowerShell: ${String(old.stderr || old.stdout).trim().split('\n')[0].slice(0, 160)}`);
   const run = (line, more = {}) => spawnSync(bash, ['-c', line], { encoding: 'utf8', timeout: 60000, ...more }); assert.match(run(pre, { input }).stdout, /"deny"/, 'Git Bash runs it');
+  // the session cannot push: Claude Code's own rules for it, and the hook as those settings start it, asked for each tool, in every way of working
+  for (const autonomy of ['supervised', 'auto', 'autonomous']) {
+    const at = path.join(data, `s ${autonomy}`); const p = D.prepare({ dir: at, cwd: repo, roots: [repo], autonomy }); assert(p.ok, p.error); const set = JSON.parse(fs.readFileSync(p.settingsFile, 'utf8'));
+    for (const rule of ['git push', 'gh pr create', 'gh pr merge', 'gh pr comment', 'gh issue', 'gh release', 'gh api', 'npm publish']) assert(set.permissions.deny.includes(`Bash(${rule}:*)`), `${autonomy}: no rule against ${rule}`);
+    assert.equal(set.env.CLAUDE_CODE_USE_POWERSHELL_TOOL, '0'); const line = set.hooks.PreToolUse[0].hooks[0].command; const matcher = new RegExp(`^(${set.hooks.PreToolUse[0].matcher})$`);
+    for (const tool_name of ['Bash', 'PowerShell', 'Monitor']) {
+      assert(matcher.test(tool_name)); const say = (command) => { const r = run(line, { input: JSON.stringify({ tool_name, tool_input: { command }, cwd: repo }) }); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout || '{}').hookSpecificOutput?.permissionDecision ?? 'goes'; };
+      for (const c of ['git push origin main', 'git -C . push', '"C:/Program Files/Git/cmd/git.exe" --no-pager push', 'npm publish']) assert.equal(say(tool_name === 'PowerShell' && c.startsWith('"') ? `& ${c}` : c), 'deny', `${autonomy}, ${tool_name}: ${c}`);
+      assert.equal(say('git status'), 'goes', `${autonomy}, ${tool_name}: git status`);
+    }
+  }
+  console.log('     no push: refused by the rules and by the hook, for Bash, PowerShell and Monitor, supervised, auto and autonomous');
   // the values, through the real start hook and back out of Bash; a program started from there has them too, PowerShell included
   const values = { SHOPPER_PASSWORD: "it's-101", APP_URL: 'https://shop.example.test/a?b=1&c=2', ODD: 'p\'a$s`w\\o"rd %PATH% !', SHARE: 'C:\\work\\x' }; fs.writeFileSync(path.join(dir, 'secrets.json'), JSON.stringify(values)); const file = path.join(T, 'env.sh');
   const env = run(s.hooks.SessionStart[0].hooks[0].command, { env: { ...process.env, CLAUDE_ENV_FILE: file } }); assert.equal(env.status, 0, env.stderr); assert.match(env.stdout, /Bash tool only, .*APP_URL, ODD, SHARE\./);
