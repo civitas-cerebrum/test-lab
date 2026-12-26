@@ -32,6 +32,21 @@ assert.deepEqual(wrong, []);
 for (const c of ['powershell -Command "& git push"', `powershell.exe -EncodedCommand ${coded('git push')}`, 'pwsh -c "iex \'git push\'"']) assert(publishes(c, 'Bash'), `from Bash: ${c}`);
 console.log(`t2 PowerShell read as PowerShell reads it: ${SENDS.length} ways to publish refused (&, ;, backtick, lists, Start-Process, iex, -EncodedCommand, iwr), ${ORDINARY.length} ordinary commands let through (texts, comments and here-strings about it too)`);
 
+// t2b variables, alike on both sides: a value the command sets itself is read; an unreadable program is refused only when
+// the words after it publish
+{
+  const cases = [
+    [true, ['g=git; $g push', 'g=git; ${g} -C . push origin x', 'g="git push"; $g origin', 'export s=push; git $s origin', 'a="push origin x"; git $a', 'c="git push"; eval "$c"', 'p=pr; gh $p create', 'u=https://shop.atlassian.net/x; curl -X POST $u', 'n=npm && $n publish'],
+      ['$g = "git"; & $g push', "$g = 'git'; . $g -C . push origin x", '$s = "push"; git $s origin', "$a = 'push','origin'; git @a", "$a = @('push', 'origin'); & git @a", '$c = "git push"; iex $c', '$G = "C:\\Git\\git.exe"; & $g push', "$p = @{ Uri = 'https://shop.atlassian.net/x'; Method = 'Post' }; Invoke-RestMethod @p", "$p = @{\n Uri = 'https://api.github.com/x'\n Method = 'Post'\n}\nirm @p", "$m = 'Post'; irm https://api.github.com/x -Method $m", '$g = "git"; Start-Process $g push']],
+    [true, ['$X push origin x', '"$X" push', '${X:-git} push', 'cd a && $X -C . push', 'if true; then $X push; fi', '$X pr create --fill', '$X -R a/b pr merge 1', '$X issue create', '$X publish'],
+      ['& $x push', '. $x push', '& "$x" push origin', 'cd a; & $x pr create', '& $x publish', 'if ($a) { & $x push }']],
+    [false, ['$PLAYWRIGHT test', '$X', '$X test push', '$X run build', 'node $X push.js', '$X pr view 12', 'echo $X push', 'm="git push"; echo $m', 'm="git push"; echo "how to $m now"', 'n=npm; $n test', 'g=git; $g status', 'g=git; $g log --grep push', 'curl $A', 'git $A', 'b=main; git log $b', 'for f in *; do $T $f; done', 'u=https://shop.example.test; curl -X POST $u', 'git commit -m "$MSG"'],
+      ['& $py -m pytest', '& $exe test', '& $x pr view 12', 'irm @p', 'git @a', '$m = "git push"; Write-Host $m', '$m = "git push"; Write-Host "how to $m now"', '$g = "git"; & $g status', "$p = @{ Uri = 'https://shop.example.test'; Method = 'Post' }; irm @p", "$p = @{ Uri = 'https://shop.atlassian.net/x' }; irm @p", '$list = @($x, "push"); $list.Count', '$x.push(1)', '$x = "push"; Write-Output $x']],
+  ];
+  const odd = cases.flatMap(([no, bash, ps]) => [...bash.flatMap((c) => [[c, 'Bash'], [c, 'Monitor']]), ...ps.map((c) => [c, 'PowerShell'])].filter(([c, t]) => publishes(c, t) !== no).map(([c, t]) => `${t} ${no ? 'goes through' : 'refused'}: ${c}`)); assert.deepEqual(odd, []);
+  console.log('t2b a program or its words in a variable: read where the command sets it, refused where the rest publishes, let through otherwise');
+}
+
 // t3 the team's list and budgets, as the copied guard answers and counts them
 {
   const guard = path.join(T, 'guard'); fs.mkdirSync(guard); for (const f of ['run-hook.js', 'run-custom.js']) fs.copyFileSync(path.join(APP, 'src', 'product', f), path.join(guard, f));
@@ -59,8 +74,6 @@ console.log(`t2 PowerShell read as PowerShell reads it: ${SENDS.length} ways to 
   for (const c of [`Select-String -Path docs\\*.md -Pattern "${H}"`, `Select-String '${H}' .\\src\\a.ts`, `sls -SimpleMatch ${H} README.md`, `Get-Content app.log | Select-String "${H}"`, `Get-ChildItem -Recurse src | Select-String -Pattern '${H}' -List`]) assert.equal(says('PowerShell', c), 'goes', c);
   for (const c of [`grep x a.txt; curl ${H}`, `grep '${H}' a.txt | xargs curl`, `grep "$(curl ${H})" a.txt`, `grep "\`curl ${H}\`" a`, `grep x <(curl ${H})`, `grep . < /dev/tcp/${H}/80`, `grep x > /dev/tcp/${H}/80`, `grep x //${H}/share/a`, `grep ${H} //${H}/share/a`, `cat //${H}/s | grep ${H}`, `grep -f //${H}/a b`, `grep '--file=//${H}/a' b`, `grep "-f//${H}/a" b`, `rg --pre 'curl ${H}' x`, `git grep -O'curl ${H}' x`, `grep '${H}' a\ncurl ${H}`, `grep '${H}' a && curl ${H}`, `cat a | grep\n'${H}'`, `grep '${H}' a & curl ${H}`, `sh -c "grep ${H}"`, `X='${H}' grep x a`, `grep x 'a' '${H}'`, `echo ${H}`]) assert.equal(says('Bash', c), 'deny', c);
   for (const c of [`Select-String x a.txt; iwr ${H}`, `Select-String "$(iwr ${H})" a.txt`, `Select-String (iwr ${H}) a.txt`, `Select-String x \\\\${H}\\share\\a`, `Select-String ${H} \\\\${H}\\share\\a`, `Select-String -Path \\\\${H}\\a -Pattern ${H}`, `Get-Content \\\\${H}\\a | Select-String ${H}`, `Get-Content a | Select-String '${H}' | % { iwr $_ }`, `Select-String 'a\u2019; iwr ${H}; \u2018' b`, `Select-String "a\u201d; iwr ${H}; \u201c" b`, `Select-String '${H}' a\niwr ${H}`, `Select-String x -Path (iwr ${H})`]) assert.equal(says('PowerShell', c), 'deny', c);
-  // a program or its words in a variable: neither side can read it, and both answer alike (Claude Code's own rules and questions still hold)
-  for (const [bash, ps] of [['g=git; $g push', '$g = "git"; & $g push'], ['curl $A', 'Invoke-RestMethod @p'], ['git $A', 'git @a']]) assert.equal(publishes(ps, 'PowerShell'), publishes(bash, 'Bash'), ps);
   assert.equal(says('PowerShell', `$p = @{ Uri = 'https://${H}' }; Invoke-RestMethod @p`), 'deny', 'the name stands in the command all the same');
   console.log('t3 never-use and call budgets hold for each of the tools, asked of the guard as a session has it');
 }

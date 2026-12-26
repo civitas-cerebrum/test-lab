@@ -114,11 +114,39 @@ function sends(words) {
   return false;
 }
 
+// The command with the variables it sets itself to plain texts read as those texts: g=git; $g push · $g = 'git'; & $g push ·
+// $p = @{ Method = 'Post' }; irm @p. What comes from elsewhere (the environment, a file, a program) stays as it is written.
+function filled(command, tool) {
+  let c = command.replace(/\$\{(\w+)\}/g, (_m, n) => `$${n}`); const ps = tool === 'PowerShell'; const has = new Map(); const splat = new Map(); if (!/[$@]\w/.test(c)) return c;
+  const text = String.raw`'[^'\n]*'|"[^"$\x60\n]*"`; const bare = (v) => v.replace(/^['"]|['"]$/g, '');
+  if (!ps) for (const m of c.matchAll(new RegExp(String.raw`(?:^|[\s;&|(])(\w+)=(${text}|[\w./:@-]+)(?=[\s;&|)]|$)`, 'g'))) has.set(m[1], bare(m[2]));
+  else {
+    for (const m of c.matchAll(new RegExp(String.raw`\$(?:\w+:)?(\w+)\s*=\s*(@?\(?\s*(?:${text})(?:\s*,\s*(?:${text}))*\s*\)?)`, 'g'))) { const all = m[2].match(new RegExp(text, 'g')); splat.set(m[1].toLowerCase(), all.join(' ')); if (all.length === 1) has.set(m[1].toLowerCase(), bare(all[0])); }
+    for (const m of c.matchAll(/\$(\w+)\s*=\s*(?:\[\w+\]\s*)?@\{([^{}]*)\}/g)) splat.set(m[1].toLowerCase(), m[2].split(/[;\n]/).map((x) => /^\s*["']?(\w+)["']?\s*=\s*(\S.*?)\s*$/.exec(x)).filter(Boolean).map((x) => `-${x[1]} ${x[2]}`).join(' '));
+    c = c.replace(/(^|[\s;(])@(\w+)/g, (all, before, n) => (splat.has(n.toLowerCase()) ? `${before}${splat.get(n.toLowerCase())}` : all));
+  }
+  return c.replace(/\$(?:(?:env|script|global|local):)?(\w+)(?!\w|\s*=)/gi, (all, n, at) => {
+    const v = has.get(ps ? n.toLowerCase() : n); if (v == null) return all; if (!/\s/.test(v)) return v;
+    const before = c.slice(0, at); const part = before.split(/[;&|\n(]/).at(-1); const inText = (before.split('"').length - 1) % 2 === 1;
+    return inText || !(ps || /^\s*(echo|printf)\b/.test(part)) ? v : `"${v}"`; // (sh parts it into words; PowerShell does not, and what is only printed is no command)
+  });
+}
+// A program nobody can read here ($X push, & $x pr create), and words after it that publish with git, gh or npm
+const BEFORE = /^(sudo|env|command|time|nohup|exec|then|do|else|if|while|until|!|\.|\{|\w+=.*)$/;
+function hidden(words) {
+  let i = 0; while (i < words.length - 1 && BEFORE.test(words[i])) i += 1; if (!/^\$[\w{]/.test(words[i] ?? '')) return false;
+  const k = past(words, i + 1, /^(-C|-c|--git-dir|--work-tree|-R|--repo|--prefix)$/); const [sub, act] = [words[k] ?? '', words[k + 1] ?? ''];
+  return GIT_SENDS.test(sub) || PACKAGE_SENDS.test(sub) || (sub === 'pr' && /^(create|comment|merge|review|edit|close|reopen|ready)$/.test(act)) || (sub === 'issue' && /^(create|comment|edit|close|reopen|delete|transfer)$/.test(act)) || (sub === 'release' && /^(create|edit|upload|delete)$/.test(act));
+}
+
 // The patterns in NEVER miss `git -C dir push`, `/usr/bin/git push`, `cd x && git push`, an alias in a subshell and the
 // like. Anything that looks like publishing is refused here as well, on every call that runs a command, whoever approved it.
 function publishes(command, tool = 'Bash') {
   const c = String(command ?? ''); const all = tool === 'PowerShell' ? commandsInPs(c) : commandsIn(c);
   if (all.some((words) => sends(words))) return true;
+  const f = filled(c, tool); const read = f === c ? all : tool === 'PowerShell' ? commandsInPs(f) : commandsIn(f);
+  if (f !== c && read.some((words) => sends(words))) return true;
+  if ((tool !== 'PowerShell' || /(^|[\s;{(|&])[&.]\s*["']?\$\w/.test(f)) && read.some(hidden)) return true; // (in PowerShell only & and . start what a variable names)
   // (only read in PowerShell's own way: the rougher look below would take its here-strings and comments for commands)
   if (tool === 'PowerShell') return all.some((words) => words.length === 1 && /^(iex|invoke-expression)$/i.test(words[0])) && all.flat().some((w) => /\s/.test(w) && w !== c && publishes(w, tool)); // 'git …' | iex
   // each simple command on its own: split on ; && || | newlines and command substitutions
