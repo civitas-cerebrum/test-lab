@@ -8,7 +8,7 @@ const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover');
 const { createSearch } = require('./search.js');
 const { createPipeline } = require('./pipeline');
-const { createSessionDriver } = require('./sessions'); const { createPhones } = require('./phones'); const { createPlaces } = require('./run-place'); const { createAdb, findAdb } = require('./device');
+const { createSessionDriver } = require('./sessions'); const { claudeConfigFile } = require('../claude-home'); const { createPhones } = require('./phones'); const { createPlaces } = require('./run-place'); const { createAdb, findAdb } = require('./device');
 const { createGithub, createPullState, runGh } = require('./github');
 const { createAchilles } = require('./achilles');
 const { widenPath, claudeStatus, versionOf } = require('./claude');
@@ -79,7 +79,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const envMs = (name) => (dev && Number(process.env[name]) > 0 ? Number(process.env[name]) : null);
   const timing = { ...(envMs('TEST_LAB_AGAIN_MS') ? { againMs: envMs('TEST_LAB_AGAIN_MS'), backoff: [envMs('TEST_LAB_AGAIN_MS')] } : {}), ...(envMs('TEST_LAB_SESSION_POLL_MS') ? { pollMs: envMs('TEST_LAB_SESSION_POLL_MS'), goneEveryMs: 100, landedMs: 300 } : {}), ...(envMs('TEST_LAB_STALL_MS') ? { stallMs: envMs('TEST_LAB_STALL_MS') } : {}), ...(envMs('TEST_LAB_MAX_WORK_MS') ? { maxWorkMs: envMs('TEST_LAB_MAX_WORK_MS') } : {}), ...(envMs('TEST_LAB_NEED_DELAY_MS') ? { needDelayMs: envMs('TEST_LAB_NEED_DELAY_MS') } : {}) };
   // Claude Code's own settings, the file main.js reads and the person's Allow writes
-  const claudeConfig = () => (dev && process.env.TEST_LAB_CLAUDE_CONFIG) || path.join(process.env.CLAUDE_CONFIG_DIR || require('node:os').homedir(), '.claude.json');
+  const claudeConfig = () => (dev && process.env.TEST_LAB_CLAUDE_CONFIG) || claudeConfigFile();
   // asked at every look at a project: read again only when the file changed (or after two seconds: a folder can become a checkout)
   const trustMemo = new Map(); const trustedNow = (d) => {
     let mark = ''; try { const s = require('node:fs').statSync(claudeConfig()); mark = `${s.mtimeMs}:${s.size}:${s.ino}`; } catch { /* no file: nothing is trusted */ }
@@ -314,23 +314,28 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   }));
   ipcMain.handle('studio-poll', P((pid) => pipeline.poll(pid)));
   ipcMain.handle('studio-confirm-damage', P((pid) => pipeline.confirmDamage(pid)));
-  ipcMain.handle('studio-on', P((pid, on) => {
+  ipcMain.handle('studio-on', P((pid, on, told = null) => {
+    // told: the attached session the person was shown the message for (null: none). Whoever stands for the switch now may
+    // be another one than the window showed; then nothing is switched and nothing sent (main asks the same before it sends)
+    if (told && pipeline.auto(pid)?.job !== told) return { ok: false, error: 'Another session or Test Lab itself picks up the tickets here now, so nothing was switched and nothing was sent. Press the switch again.' };
     // one switch: where the coordinator works this project's tickets, auto pick-up is that session's ticket watcher
-    if (setAutoRunner && pipeline.auto(pid)) { pipeline.setOn(pid, false); return setAutoRunner(!!on); }
+    if (setAutoRunner && pipeline.auto(pid)) { pipeline.setOn(pid, false); return setAutoRunner(!!on, told); }
     if (on && !canRun()) return { ok: false, error: whyNot() };
     return pipeline.setOn(pid, !!on); }));
   ipcMain.handle('studio-run', P((pid, key, opts) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.run(pid, String(key), { again: opts?.again === true, withoutUntrusted: opts?.withoutUntrusted === true }); }));
-  ipcMain.handle('studio-restore-draft', P((pid, key, i) => pipeline.restoreDraft(pid, String(key), Number(i) || 0)));
+  ipcMain.handle('studio-restore-draft', P((pid, key, i) => pipeline.restoreDraft(pid, String(key), refOf(i ?? 0))));
   ipcMain.handle('studio-stop', P((pid, key) => pipeline.stop(pid, key == null ? null : String(key))));
   ipcMain.handle('studio-pause', P((pid) => pipeline.pause(pid)));
   ipcMain.handle('studio-events', P((pid, runId) => ({ ok: true, events: pipeline.events(pid, runId) })));
+  // what names a bug, a file or an earlier draft (its uid, its path, when it was set aside); a number is its place
+  const refOf = (v) => (typeof v === 'string' ? v : Number(v));
   ipcMain.handle('studio-draft-edit', P((pid, key, text) => pipeline.editDraft(pid, String(key), text)));
-  ipcMain.handle('studio-draft-drop-defect', P((pid, key, i) => pipeline.dropDefect(pid, String(key), Number(i))));
-  ipcMain.handle('studio-draft-restore-defect', P((pid, key, j) => pipeline.restoreDefect(pid, String(key), Number(j))));
-  ipcMain.handle('studio-draft-drop-defect-attachment', P((pid, key, i, j) => pipeline.dropDefectAttachment(pid, String(key), Number(i), Number(j))));
-  ipcMain.handle('studio-draft-edit-defect', P((pid, key, i, change) => pipeline.editDefect(pid, String(key), Number(i), { summary: String(change?.summary ?? ''), body: String(change?.body ?? '') })));
+  ipcMain.handle('studio-draft-drop-defect', P((pid, key, i) => pipeline.dropDefect(pid, String(key), refOf(i))));
+  ipcMain.handle('studio-draft-restore-defect', P((pid, key, j) => pipeline.restoreDefect(pid, String(key), refOf(j))));
+  ipcMain.handle('studio-draft-drop-defect-attachment', P((pid, key, i, j) => pipeline.dropDefectAttachment(pid, String(key), refOf(i), refOf(j))));
+  ipcMain.handle('studio-draft-edit-defect', P((pid, key, i, change) => pipeline.editDefect(pid, String(key), refOf(i), { summary: change?.summary, body: change?.body })));
   ipcMain.handle('studio-draft-attach-file', P((pid, key, file) => pipeline.attachFile(pid, String(key), String(file ?? ''))));
-  ipcMain.handle('studio-draft-drop-attachment', P((pid, key, i) => pipeline.dropAttachment(pid, String(key), Number(i))));
+  ipcMain.handle('studio-draft-drop-attachment', P((pid, key, i) => pipeline.dropAttachment(pid, String(key), refOf(i))));
   ipcMain.handle('studio-approve', P((pid, key, fingerprint, again) => pipeline.post(pid, String(key), String(fingerprint), { again: Array.isArray(again) ? again.map(String) : [] })));
   ipcMain.handle('studio-retry-post', P((pid, key) => pipeline.retryPost(pid, String(key))));
   ipcMain.handle('studio-recheck', P((pid, key) => pipeline.recheck(pid, String(key))));

@@ -10,7 +10,7 @@ const { spawn } = require('node:child_process');
 
 const json = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
-const projectDir = (cwd, home) => path.join(home, '.claude', 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
+const { jobDir, projectDir } = require('./claude-home');
 
 // The last part of a file, whole lines only. Transcripts run to tens of megabytes; they are never read whole.
 function tailLines(file, bytes) {
@@ -158,7 +158,7 @@ function health({ model, coordinator, events = [], running = null, now = Date.no
   // Claude Code's own list of live sessions decides whether it is up; the job file can be stale.
   const live = running?.get?.(coordinator.job) ?? null; // Claude Code's own, freshest word on the session
   if (running && !running.has(coordinator.job)) return { status: 'down', stopped: true, label: 'stopped', reason: `${called(coordinator.name)} is stopped. Its conversation is kept and it can be continued.`, detail: coordinator.detail, at: coordinator.updatedAt };
-  const timeline = tailLines(path.join(home, '.claude', 'jobs', coordinator.job, 'timeline.jsonl'), 20_000);
+  const timeline = tailLines(path.join(jobDir(coordinator.job, home), 'timeline.jsonl'), 20_000);
   let last = null;
   for (const l of (timeline?.lines ?? []).reverse()) { try { last = JSON.parse(l); break; } catch { /* a cut line */ } }
   // The list of live sessions is asked only now and then; the job file changes at once. A session that is active and
@@ -191,7 +191,8 @@ function run(bin, args, { cwd, timeoutMs = 30000 } = {}) {
     let out = '';
     let child;
     try { const l = launcher(bin); child = spawn(l.file, [...l.pre, ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { return resolve({ code: -1, out: e.message }); }
-    const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } }, timeoutMs);
+    // (answered here too: a program it started can keep its output open after it is killed, and `close` then never comes)
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } resolve({ code: -1, late: true, out: 'Claude Code did not answer in time' }); }, timeoutMs);
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out: e.code === 'ENOENT' ? 'Claude Code is not installed on this machine' : String(e.message) }); });
     child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
     child.on('close', (code) => { clearTimeout(timer); resolve({ code, out: out.trim() }); });
@@ -217,13 +218,15 @@ const printedJob = (out) => [...String(out ?? '').matchAll(/(?<![\w-])([a-f0-9]{
 // Test Lab's own session is called "QA Loop" in Claude Code; Test Lab's texts call it the coordinator. A session the
 // person attached keeps the name they gave it.
 const called = (name, own = 'The coordinator') => (!name || name === 'QA Loop' ? own : name);
-function startDecision({ live, coordinator = null, workspace, cwd = workspace }) {
+// runs: the ids of the sessions Test Lab started for tickets. They are named after the ticket and its stage, so a project
+// called QAS or a stage called QA must not make one look like a loop.
+function startDecision({ live, coordinator = null, workspace, cwd = workspace, runs = [] }) {
   if (!workspace) return { do: 'refuse', error: 'Choose the test-automation checkout in Settings first' };
   if (!live) return { do: 'refuse', error: 'Claude Code did not give its list of sessions, so Test Lab cannot tell whether a loop is already running. Nothing was started.' };
   if (coordinator && live.some((s) => s.id === coordinator.job)) return { do: 'refuse', error: `${called(coordinator.name)} is already running` };
   if (coordinator?.sessionId && /^[a-f0-9-]{36}$/.test(coordinator.sessionId)) return { do: 'continue' };
-  const near = [...new Set([...sessionsNear(live, workspace), ...sessionsNear(live, cwd), ...live.filter((s) => cwd && s.cwd && s.cwd.startsWith(cwd + path.sep))])].filter((s) => /qa|loop|pipeline/i.test(s.name ?? ''));
-  if (near.length) return { do: 'refuse', error: `A loop session already exists here (${near.map((s) => `${s.name} · ${s.state}`).join(', ')}). Open it in the coordinator's panel instead of starting a second one: two loops would claim and post twice.` };
+  const near = [...new Set([...sessionsNear(live, workspace), ...sessionsNear(live, cwd), ...live.filter((s) => cwd && s.cwd && s.cwd.startsWith(cwd + path.sep))])].filter((s) => /qa|loop|pipeline/i.test(s.name ?? '') && !runs.includes(s.id));
+  if (near.length) return { do: 'refuse', error: `A loop session already exists here (${near.map((s) => `${s.name} · ${s.state}`).join(', ')}), and two loops would claim and post twice.`, next: 'Attach it with "use another session…" in Settings → Coordinator, or stop it and press try again.' };
   return { do: 'start' };
 }
 // Continuing a session that Claude Code still counts as running starts a copy of it: a second coordinator. The session
@@ -260,13 +263,25 @@ async function continueSession({ claudeBin, coordinator: c, args, waits = COPY_W
   return { ok: false, copy: true, error: `Claude Code still counts ${name} as running, so each try to continue it opened a second session. Test Lab stopped those at once; the conversation of ${name} is kept.`, next: 'Wait a minute, then start it again.' };
 }
 // cwd: the folder a new coordinator runs in (the workspace, or a folder that contains it).
-async function control({ action, claudeBin, workspace, cwd = workspace, job, coordinator = null, args, waits = null }) {
+// A start that was not answered in time may have started its session all the same: the one session of that name in that
+// folder that was not there before. Watched as the coordinator, or the next start would find a loop nobody knows.
+async function startedLate(claudeBin, before, line, cwd) {
+  const name = line[line.indexOf('--name') + 1]; const real = (p) => { try { return fs.realpathSync.native(p); } catch { return p; } };
+  for (let i = 0; i < 3; i += 1) {
+    if (i) await new Promise((res) => setTimeout(res, 1000));
+    const fresh = ((await listSessions(claudeBin)) ?? []).filter((s) => s.name === name && s.cwd && real(s.cwd) === real(cwd) && !before.some((x) => x.id === s.id));
+    if (fresh.length) return fresh.length === 1 ? fresh[0].id : null;
+  }
+  return null;
+}
+async function control({ action, claudeBin, workspace, cwd = workspace, job, coordinator = null, args, waits = null, runs = [], timeoutMs = 60000 }) {
   const ok = (r, done) => (r.code === 0 ? { ok: true, note: clip(r.out, 400) || done, job: printedJob(r.out) } : { ok: false, error: clip(r.out, 400) || `claude stopped with code ${r.code}` });
   if (action === 'start') {
-    const d = startDecision({ live: workspace ? await listSessions(claudeBin) : [], coordinator, workspace, cwd });
-    if (d.do === 'refuse') return { ok: false, error: d.error };
+    const live = workspace ? await listSessions(claudeBin) : []; const d = startDecision({ live, coordinator, workspace, cwd, runs });
+    if (d.do === 'refuse') return { ok: false, own: true, error: d.error, ...(d.next ? { next: d.next } : {}) }; // own: Test Lab's word; Claude Code was not asked
     if (d.do === 'continue') return continueSession({ claudeBin, coordinator, args: args(coordinator), ...(waits ? { waits } : {}) });
-    return ok(await run(claudeBin, args(null), { cwd, timeoutMs: 60000 }), 'Started.');
+    const line = args(null); const r = await run(claudeBin, line, { cwd, timeoutMs }); const late = r.late ? await startedLate(claudeBin, live, line, cwd) : null;
+    return late ? { ok: true, note: 'Started; Claude Code took long to answer.', job: late } : ok(r, 'Started.');
   }
   if (!/^[a-f0-9]{6,12}$/.test(String(job ?? ''))) return { ok: false, error: 'No coordinator session to act on' };
   if (!((await listSessions(claudeBin)) ?? []).some((s) => s.id === job)) return { ok: false, error: 'That session is not in Claude Code\'s list any more' };

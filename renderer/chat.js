@@ -106,12 +106,12 @@ async function coordControl(action) {
     : action === 'restart' ? [`<h3>Restart ${name}?</h3><div class="dim">Claude Code restarts the session on the installed version, with its conversation. The restarted session waits; commands it had started keep running.</div>`, [['no', 'Back'], ['yes', 'Restart', 'primary']]]
       : [`<h3>${info?.resume ? 'Continue the coordinator?' : 'Start the coordinator?'}</h3><div class="dim">${info?.resume ? 'Its Claude Code session goes on, with its conversation.' : 'Test Lab starts a Claude Code session for it.'} It uses your Claude plan or API key while it works. No second one is started while one runs.</div><details class="dim"><summary>details</summary>Runs <code>${esc(info?.command ?? 'claude')}</code>${info?.workspace ? ` in ${esc(info.workspace)}` : ''}</details>`, [['no', 'Back'], ['yes', info?.resume ? 'Continue' : 'Start', 'primary']]];
   if (await confirmDialog(ask[0], ask[1]) !== 'yes') return;
-  chat.acting = true;
-  const r = await window.lab.loopControl(action);
+  chat.acting = true; chat.togNote = null; drawCoordinator();
+  const r = await window.lab.loopControl(action).catch((err) => ({ ok: false, error: err.message }));
   chat.acting = false;
   chat.togNote = r.ok ? null : `Not done: ${r.error}`;
   if (r.ok) { con.attached = false; con.note = null; chat.startInfo = null; }
-  setTimeout(async () => { await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat(); }, r.ok ? 1500 : 0);
+  setTimeout(async () => { await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat(); drawCoordinator(); }, r.ok ? 1500 : 0);
   if (chat.open) renderChat();
 }
 
@@ -154,7 +154,7 @@ async function refreshHealth() {
   if (before !== `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}` && state.model && typeof renderLoop === 'function') renderLoop();
   const waiting = waitingRows(chat.health);
   if (waiting.join() !== (state.waiting ?? []).join()) { state.waiting = waiting; if (typeof renderList === 'function') renderList(); }
-  renderPill();
+  renderPill(); drawCoordinator();
 }
 // the coordinator's pill in the header
 function renderPill() {
@@ -302,7 +302,9 @@ document.addEventListener('click', async (e) => {
     chat.allow = r.ok ? null : { busy: false, error: r.error }; renderAllow();
     await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat();
   }
-  else if (act === 'retry') { b.disabled = true; await window.lab.coordinatorRetry(); await Promise.all([refreshCo(), refreshHealth()]); renderChat(); }
+  else if (act === 'retry') { // (the same failure again draws nothing new, so the button is given back here)
+    b.disabled = true; try { chat.togNote = null; await window.lab.coordinatorRetry(); await Promise.all([refreshCo(), refreshHealth()]); renderChat(); } finally { b.disabled = false; }
+  }
   else if (act === 'detach') detachConsole();
   else if (act === 'redraw') redrawConsole();
   else if (act === 'open-project') { if (typeof openProjectTicket === 'function') openProjectTicket(b.dataset.pid, b.dataset.key || null); }
@@ -327,15 +329,16 @@ document.addEventListener('click', async (e) => {
     b.disabled = true;
     const r = act === 'own-session' ? await window.lab.coordinatorOwn() : await window.lab.coordinatorAttach(b.dataset.job);
     chat.togNote = r.ok ? (r.note ?? null) : `Not changed: ${r.error}`; if (r.ok) { chat.sessions = null; chat.startInfo = null; con.attached = false; }
-    await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat(); if (sheet.mode === 'settings') renderSheet();
+    await Promise.all([refreshCo(), refreshHealth(), loadStatus()]); if (studio.open) renderStudio(); else renderStatus(); // (the switch in the header may stand for that session now)
+    if (chat.open) renderChat(); if (sheet.mode === 'settings') renderSheet();
   }
-  else if (act === 'open-console') { if (sheet.mode && !await leaveSheet()) return; openChat(); }
+  else if (act === 'open-console') { if (sheet.mode && !await leaveSheet()) return; openCoordinator(); }
 });
 
 
 // the terminal's own buttons sit outside #chat
 window.lab.onLoopHealth(async () => { await refreshHealth(); if (chat.open) renderChat(); });
-window.lab.onOpenLoop(async () => { await refreshHealth(); openChat(); });
+window.lab.onOpenLoop(async () => { await refreshHealth(); openCoordinator(); });
 setInterval(() => { const was = coordStopped(); refreshHealth().then(() => { if (chat.open && was !== coordStopped()) renderChat(); panelByDefault(); }); }, 8000);
 setTimeout(panelByDefault, 1200);
 refreshHealth();

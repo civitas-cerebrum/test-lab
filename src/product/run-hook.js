@@ -225,9 +225,10 @@ function mayMean(word, protect, cwd) {
 }
 // A folder above what is shut: 'in' is one that has little else of interest to a run (from the hidden folder down:
 // .testlab, .claude), 'above' one outside the run's own folders (the home folder, say). null: not above it, or the project's
+// top: the folder Claude Code keeps all its files in, which is not hidden when CLAUDE_CONFIG_DIR moved it
 function parentOf(dir, protect, cwd, roots) {
   const d = low(realish(dir, cwd)); const at = d.endsWith(path.sep) ? d : d + path.sep; let found = null;
-  for (const x of shutOf(protect)) { const tree = low(realish(x.tree, cwd)); if (!tree.startsWith(at)) continue; if (tree.slice(at.length - 1).split(path.sep).slice(1, -1).some((n) => n.startsWith('.'))) found ??= 'above'; else if (tree.split(path.sep).slice(0, -1).some((n) => n.startsWith('.'))) return 'in'; }
+  for (const x of shutOf(protect)) { const tree = low(realish(x.tree, cwd)); if (!tree.startsWith(at)) continue; const top = x.top ? low(realish(x.top, cwd)) : null; if (top && (d === top || d.startsWith(top + path.sep))) return 'in'; if (top?.startsWith(at)) found ??= 'above'; if (tree.slice(at.length - 1).split(path.sep).slice(1, -1).some((n) => n.startsWith('.'))) found ??= 'above'; else if (tree.split(path.sep).slice(0, -1).some((n) => n.startsWith('.'))) return 'in'; }
   return found === 'above' && (roots ?? []).length && !outside(dir, roots, cwd) ? null : found;
 }
 const LISTS = /^(ls|dir|cd|pushd|popd|test|\[|\[\[|mkdir|stat|du|echo|printf|pwd|dirname|basename|realpath|readlink|file|tree|git|for|export|set-location|get-location|test-path)$/;
@@ -246,7 +247,7 @@ const named = (text, protect, cwd) => { const c = low(text.replace(/\\+/g, '/').
 function touches(command, protect, cwd, { roots = null, since = 0 } = {}, depth = 0) {
   if (!shutOf(protect).length || depth > 3) return null; if (inShut('.', protect, cwd)) return 'named'; const home = require('node:os').homedir();
   let line = String(command ?? ''); if (named(line, protect, cwd)) return 'named';
-  line = line.replace(/\$(HOME\b|\{HOME\}|env:USERPROFILE\b|env:HOME\b)/gi, () => home); const vars = new Map();
+  line = line.replace(/\$(HOME\b|\{HOME\}|env:USERPROFILE\b|env:HOME\b)/gi, () => home); const top = shutOf(protect).find((x) => x.top)?.top; if (top) line = line.replace(/\$(CLAUDE_CONFIG_DIR\b|\{CLAUDE_CONFIG_DIR\}|env:CLAUDE_CONFIG_DIR\b)/gi, () => top); const vars = new Map();
   for (const m of line.matchAll(/(?:^|[\s;&(])\$?([A-Za-z_]\w*)\s?=\s?("[^"$`]*"|'[^']*'|[^\s;&|)$`"']+)/g)) vars.set(m[1], m[2].replace(/^["']|["']$/g, ''));
   for (let i = 0; i < 3 && vars.size; i += 1) line = line.replace(/\$\{(\w+)\}|\$(\w+)/g, (all, a, b) => vars.get(a ?? b) ?? all); if (named(line, protect, cwd)) return 'named';
   let out = null; const say = (x) => { if (x === 'named' || !out) out = x; };
@@ -313,11 +314,15 @@ function handEnv(dir, envFile) {
   return { ok: true, count: lines.length };
 }
 
+// Which session this is, for Test Lab: Claude Code may answer a start too late, or while Test Lab is closed. The first one
+// after a start counts (Test Lab removes the file before each).
+function sayWho(dir) { const id = JSON.parse(readStdin()).session_id; if (/^[a-f0-9-]{36}$/.test(id)) fs.writeFileSync(path.join(dir, 'session.json'), JSON.stringify({ sessionId: id, at: Date.now() }), { flag: 'wx' }); }
+
 function readStdin() { try { return fs.readFileSync(0, 'utf8'); } catch { return ''; } }
 
 if (require.main === module) {
   const [mode, dir] = process.argv.slice(2);
-  if (mode === 'env') { try { handEnv(String(dir ?? ''), process.env.CLAUDE_ENV_FILE); } catch { /* the run goes on without them and says so */ } process.exit(0); }
+  if (mode === 'env') { try { handEnv(String(dir ?? ''), process.env.CLAUDE_ENV_FILE); } catch { /* the run goes on without them and says so */ } try { sayWho(String(dir ?? '')); } catch { /* known already, or found by its job */ } process.exit(0); }
   if (mode === 'pre') {
     let input = null; try { input = JSON.parse(readStdin()); } catch { input = null; }
     let held = {}; try { held = JSON.parse(fs.readFileSync(path.join(String(dir ?? ''), 'hook.json'), 'utf8')) ?? {}; } catch { held = {}; }

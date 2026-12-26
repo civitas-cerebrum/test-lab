@@ -21,7 +21,7 @@ const handbooks = require('./handbook'); // the coordinator's handbook, copied b
 const legacy = require('./legacy');
 const { ticketReach } = require('./product/ticket');
 const os = require('node:os');
-const loop = require('./loop');
+const loop = require('./loop'); const { claudeConfigFile } = require('./claude-home');
 
 app.setName('Test Lab');
 if (!app.isPackaged && process.env.TEST_LAB_USERDATA) app.setPath('userData', process.env.TEST_LAB_USERDATA);
@@ -302,7 +302,7 @@ async function watchHealth() {
 let prefs = null; // coordinator-settings.json
 let legacyCoordDir = null; // <data>/coordination: where the exchange files used to be; moved once into the workspace
 let startProblem = null; // why the last start could not happen: { kind: 'trust' | 'failed', folder, why, next }
-const claudeConfig = () => (!app.isPackaged && process.env.TEST_LAB_CLAUDE_CONFIG) || path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json');
+const claudeConfig = () => (!app.isPackaged && process.env.TEST_LAB_CLAUDE_CONFIG) || claudeConfigFile();
 let ensuring = false; let ensureFailedAt = 0; let ensureWhy = null; let ensureKey = null; let continueFailed = null; // the job whose continue failed
 // (and a window check that is not about the coordinator says so, so that none is started beside what it checks)
 const AUTO_ALLOWED = () => !HARNESS || (!!process.env.TEST_LAB_CLAUDE_BIN && process.env.TEST_LAB_AUTO_COORDINATOR !== '0');
@@ -356,6 +356,8 @@ function prepareHandbook(cwd, { owned = true } = {}) {
   if (handbookProblem) notifier?.event({ kind: 'coordinator', id: `handbook:${book.error}`, target: { screen: 'coordinator' }, title: 'The coordinator has no handbook', body: handbookProblem });
   return book;
 }
+// the sessions Test Lab started for tickets, in every project: none of them is a coordinator
+const runJobs = () => product?.pipeline.runJobs() ?? [];
 // Start (no coordinator) or continue (a stopped one). Shared by the button and the automatic start, so two never overlap.
 // check: skip a start Claude Code's record says it would refuse. "try again" passes false: Claude Code itself decides.
 async function startCoordinator(c, request = null, { check = true } = {}) {
@@ -379,7 +381,7 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
   }
   ensuring = true; let handed = false; const proof = c?.owned === false ? null : proofsOf().next(); // one the person attached never gets one: what it asks for waits for their click
   try {
-    const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, job: c?.job ?? null, coordinator: c, args: (stopped) => { handed = true; return argsFor(stopped, request, book.ok ? book : null, proof?.value); } });
+    const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, runs: runJobs(), job: c?.job ?? null, coordinator: c, args: (stopped) => { handed = true; return argsFor(stopped, request, book.ok ? book : null, proof?.value); } });
     if (r.ok && handed) proof?.keep(); // one that already ran keeps the proof it has
     if (r.ok && r.job && !c) remember({ job: r.job, name: coord.NAME }, { owned: true });
     if (r.ok) startProblem = null;
@@ -389,10 +391,10 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
       return { ...r, error: `${r.error} ${r.next}` };
     } else if (/ is already running$/.test(r.error ?? '')) return r; // one loop at a time: not a start problem to show
     else {
-      const named = /trust/i.test(r.error ?? '') ? need.find((f) => String(r.error).includes(f)) ?? ws : null;
+      const named = !r.own && /trust/i.test(r.error ?? '') ? need.find((f) => String(r.error).includes(f)) ?? ws : null;
       // refused by Claude Code itself: held until the owner presses try again, whatever the record says
       // refused by Claude Code as not trusted: the same question (Allow) for the folder it named, one this start needs
-      startProblem = { ...coord.explainStart({ folder: named, workspace: ws, error: r.error }), refused: true, ...(named ? { allow: true, recordAt: coord.trustRecord(named) } : {}) };
+      startProblem = { ...coord.explainStart({ folder: named, workspace: ws, error: r.error, own: r.own, next: r.next }), refused: true, ...(named ? { allow: true, recordAt: coord.trustRecord(named) } : {}) };
       if (named && path.resolve(named) !== path.resolve(ws)) Object.assign(startProblem, { why: `Claude Code refused to start: it does not trust ${named}, which the coordinator needs.`, next: 'Press "let it use the folder…" and Allow: Test Lab records your OK in Claude Code\'s settings for that folder only and starts the coordinator.' });
       return { ...r, trust: named, error: `${startProblem.why} ${startProblem.next}` };
     }
@@ -409,8 +411,8 @@ async function ensureCoordinator(list, force = false, check = true) {
     startProblem = null; force = true;
   }
   const c = coordination(model).coordinator;
-  if (force) { ensureFailedAt = 0; ensureKey = coord.decide({ prefs: prefs.read(), live: list, coordinator: c, workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, noContinue: !!c && continueFailed === c.job }).key ?? null; }
-  const d = coord.decide({ prefs: prefs.read(), live: list, coordinator: c, workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, busy: ensuring, failedAt: ensureFailedAt, previous: ensureKey, noContinue: !!c && continueFailed === c.job });
+  if (force) { ensureFailedAt = 0; ensureKey = coord.decide({ prefs: prefs.read(), live: list, coordinator: c, workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, runs: runJobs(), noContinue: !!c && continueFailed === c.job }).key ?? null; }
+  const d = coord.decide({ prefs: prefs.read(), live: list, coordinator: c, workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, runs: runJobs(), busy: ensuring, failedAt: ensureFailedAt, previous: ensureKey, noContinue: !!c && continueFailed === c.job });
   ensureWhy = d.why; ensureKey = d.key ?? null;
   if (d.action === 'none') return;
   const r = await startCoordinator(d.action === 'continue' ? c : null, null, { check });
@@ -450,11 +452,13 @@ function tellAuto() {
 }
 // An attached session (started outside Test Lab) is never stopped, continued or given Test Lab's prompt by the switch:
 // it is asked, once per click, in its own conversation, and the switch then shows what it does.
-async function askAttached(c, on, list) {
+// told: the session whose message the person was shown and agreed to; no other is ever sent one
+async function askAttached(c, on, list, told = null) {
   const who = loop.called(c.name);
   if (!list.some((x) => x.id === c.job)) return on ? { ok: false, error: `${who} is stopped. Start it in its panel first, or let Test Lab start its own session in Settings → Coordinator.` } : { ok: true, note: `${who} is stopped, so nothing watches Jira.` };
   if (legacy.present && !!c.watching === on) { setAsked(null); return { ok: true, note: on ? `${who} already watches Jira.` : `${who} is not watching Jira.` }; }
   if (asked && asked.job === c.job && asked.on === on && Date.now() - asked.at < 60e3) return { ok: true, note: `${who} was asked a moment ago.` };
+  if (told !== c.job) return { ok: false, error: `${who} picks up the tickets here now, and you have not seen the message it would get. Nothing was sent: press the switch again.` };
   const r = await loop.sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: c.sessionId, text: coord.askWatcher(on) });
   if (!r.ok) return { ok: false, error: `${who} could not be asked: ${r.error}. Tell it in its panel instead: "${on ? 'start' : 'stop'} the QA pipeline".` };
   setAsked({ job: c.job, on, at: Date.now() });
@@ -497,14 +501,14 @@ async function startOwn() {
   prefs.set({ stoppedByUser: false, keepRunning: true }); afterSwitch();
   return { ok: true, note: 'Test Lab started its own coordinator.' };
 }
-async function setWatcher(on) { coSeen = { at: 0, c: null }; const r = await switchWatcher(on); coSeen = { at: 0, c: null }; tellAuto(); return r; }
-async function switchWatcher(on) {
+async function setWatcher(on, told = null) { coSeen = { at: 0, c: null }; const r = await switchWatcher(on, told); coSeen = { at: 0, c: null }; tellAuto(); return r; }
+async function switchWatcher(on, told) {
   const want = !!on;
   const co = coordination(model);
   const c = co.coordinator;
   const list = await loop.listSessions(claudeBin());
   if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so the watcher was not switched.' };
-  if (c && c.owned === false) return askAttached(c, want, list);
+  if (c && c.owned === false) return askAttached(c, want, list, told);
   // Test Lab's own coordinator runs no ticket watcher: for it the switch is Test Lab's own auto pick-up (product/index.js)
   return { ok: false, error: 'Auto pick-up is Test Lab\'s own: the coordinator picks up no tickets itself.' };
 }
@@ -875,7 +879,15 @@ app.whenReady().then(() => {
     const url = process.platform === 'win32' ? 'ms-settings:notifications' : 'x-apple.systempreferences:com.apple.Notifications-Settings.extension';
     return desk.openExternal(url).then(() => ({ ok: true }), (err) => ({ ok: false, error: err.message }));
   });
-  ipcMain.handle('coordinator-retry', async () => { startProblem = null; ensureFailedAt = 0; continueFailed = null; await ensureNow({ check: false }); return { ok: true }; });
+  // a click of the person, so what holds back only the automatic start (Keep running off, a refusal a moment ago) does not
+  // hold: it starts as Start in Settings does, and the reason shown stays until that start says another one or works
+  ipcMain.handle('coordinator-retry', async () => {
+    continueFailed = null; ensureKey = null; const c = coordination(model).coordinator; const r = await startCoordinator(c, null, { check: false });
+    if (r.ok) prefs.set({ stoppedByUser: false }); if (r.ok || / is already running$/.test(r.error ?? '')) { startProblem = null; ensureFailedAt = 0; }
+    else if (c?.sessionId && !r.trust && !r.copy && !r.own) { continueFailed = c.job; ensureFailedAt = 0; } // it cannot be continued: "Keep running" starts a new one, as after a try of its own
+    else ensureFailedAt = Date.now();
+    await watchHealth(); setTimeout(() => { refresh(true); watchHealth(); win?.webContents.send('loop-health'); }, 1500); return { ok: r.ok, error: r.error ?? null };
+  });
   ipcMain.handle('coordinator-keep', (_e, on) => {
     // switching it on is the person asking for a coordinator, so an earlier stop no longer holds
     prefs.set(on ? { keepRunning: true, stoppedByUser: false } : { keepRunning: false });
@@ -929,19 +941,20 @@ app.whenReady().then(() => {
 // stops the run (or that Test Lab is needed for it to go on; only the posting of its result waits for Test Lab).
 // The window checks never see a native dialog; they set their own answer (global.testLabAskQuit), or none and the app
 // just quits.
-// Something typed in Settings and not saved is said in the same question (one question, whatever applies): a quit
+// Something typed in Settings or in a draft and not saved is said in the same question (one question, whatever applies): a quit
 // must not drop it without a word, the way no other way out of Settings does.
 function unsavedInWindow() {
   if (!win || win.isDestroyed()) return Promise.resolve([]);
-  return Promise.race([win.webContents.executeJavaScript('typeof unsavedAtQuit === "function" ? unsavedAtQuit() : []', true).catch(() => []), new Promise((r) => setTimeout(() => r([]), 1500))]).then((l) => (Array.isArray(l) ? l.map(String) : []));
+  return Promise.race([win.webContents.executeJavaScript('typeof unsavedAtQuit === "function" ? unsavedAtQuit() : []', true).catch(() => []), new Promise((r) => setTimeout(() => r([]), 1500))]).then((l) => (Array.isArray(l) ? l.map((x) => ({ draft: !!x?.draft, text: String(x?.text ?? x) })) : []));
 }
 function mayQuit(unsaved = []) {
   const runs = product?.inFlight?.() ?? []; const posts = product?.sending?.() ?? []; if (!runs.length && !unsaved.length && !posts.length) return true;
   const keys = runs.map((r) => r.key).join(', '); const many = runs.length > 1; const waits = runs.filter((r) => r.waiting).map((r) => r.key);
   const about = `${many ? 'Their sessions keep' : 'Its session keeps'} running in Claude Code and ${many ? 'go' : 'goes'} on testing while Test Lab is closed. Nothing is posted meanwhile: ${many ? 'the results are' : 'the result is'} read, and limits are watched again, when you open Test Lab.${waits.length ? ` ${waits.join(', ')} ${waits.length > 1 ? 'need' : 'needs'} your answer and will wait for it.` : ''} To stop ${many ? 'a run' : 'the run'}, press Stop on its ticket first.`;
-  const lost = unsaved.length ? `Not saved in Settings, and dropped by quitting:\n${unsaved.join('\n')}` : '';
+  const typed = [['Settings', unsaved.filter((x) => !x.draft)], ['a draft', unsaved.filter((x) => x.draft)]].filter(([, l]) => l.length); const where = `${typed.map(([w]) => w).join(' and ')} ${typed.length > 1 ? 'hold' : 'holds'} something not saved`;
+  const lost = typed.map(([w, l]) => `Not saved in ${w}, and dropped by quitting:\n${l.map((x) => x.text).join('\n')}`).join('\n\n');
   const cut = posts.length ? `${posts.join(', ')}: what has gone out stays in Jira. The rest is not sent; it waits for you when you open Test Lab.` : '';
-  const message = posts.length ? `${posts.join(', ')} ${posts.length > 1 ? 'are' : 'is'} being posted${runs.length ? `, and ${keys} ${many ? 'are' : 'is'} being tested` : ''}${unsaved.length ? ', and Settings holds something not saved' : ''}. Quit Test Lab?` : !runs.length ? 'Quit without saving?' : `${keys} ${many ? 'are' : 'is'} being tested${unsaved.length ? ', and Settings holds something not saved' : ''}. Quit Test Lab?`;
+  const message = posts.length ? `${posts.join(', ')} ${posts.length > 1 ? 'are' : 'is'} being posted${runs.length ? `, and ${keys} ${many ? 'are' : 'is'} being tested` : ''}${unsaved.length ? `, and ${where}` : ''}. Quit Test Lab?` : !runs.length ? 'Quit without saving?' : `${keys} ${many ? 'are' : 'is'} being tested${unsaved.length ? `, and ${where}` : ''}. Quit Test Lab?`;
   const detail = [cut, lost, runs.length ? about : ''].filter(Boolean).join('\n\n');
   const quit = posts.length && !unsaved.length && !runs.length ? 'Quit, leave the rest' : !runs.length ? 'Quit, drop it' : unsaved.length ? 'Quit: drop it, sessions keep running' : 'Quit, sessions keep running';
   if (HARNESS) return global.testLabAskQuit ? !!global.testLabAskQuit({ message, detail, buttons: [unsaved.length ? 'Keep editing' : 'Stay', quit] }) : true;

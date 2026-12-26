@@ -23,7 +23,7 @@ const fs = require('node:fs'); const path = require('node:path'); const crypto =
 const argv = process.argv.slice(2);
 const [cmd, job] = argv;
 const forced = process.env.TEST_LAB_COORDINATOR_JOB;
-const jobs = path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', '.claude', 'jobs');
+const conf = process.env.CLAUDE_CONFIG_DIR || path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', '.claude'); const jobs = path.join(conf, 'jobs'); // (as Claude Code: the variable moves all of it)
 // (Windows refuses for a moment while the file is being replaced: that is not a session that is gone)
 const read = (id) => { for (let i = 0; ; i += 1) { try { return JSON.parse(fs.readFileSync(path.join(jobs, id, 'state.json'), 'utf8')); } catch (err) { if (i > 40 || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code)) return null; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); } } };
 const replace = (from, to) => { for (let i = 0; ; i += 1) { try { fs.renameSync(from, to); return; } catch (err) { if (i > 40) throw err; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); } } }; // (Windows refuses while someone reads it)
@@ -52,7 +52,7 @@ const home = process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent';
 // as Claude Code names it: after the real path of the folder it runs in (a link resolved, a Windows short name such
 // as RUNNER~1 written out), every character that is no letter or digit turned into "-"
 const realCwd = (d) => { try { return fs.realpathSync.native(d); } catch { return path.resolve(d); } };
-const transcriptOf = (st) => path.join(home, '.claude', 'projects', realCwd(st.cwd).replace(/[^A-Za-z0-9]/g, '-'), `${st.sessionId}.jsonl`);
+const transcriptOf = (st) => path.join(conf, 'projects', realCwd(st.cwd).replace(/[^A-Za-z0-9]/g, '-'), `${st.sessionId}.jsonl`);
 let seq = 0;
 function say(st, type, content, more = {}) {
   const f = transcriptOf(st); fs.mkdirSync(path.dirname(f), { recursive: true });
@@ -226,6 +226,12 @@ if (cmd === 'agents') {
   process.stdout.write(JSON.stringify(all().map((x) => ({ id: x.id, st: x.st.tester ? advance(x.id) : x.st })).filter((x) => x.st.state !== 'stopped').map((x) => ({ id: x.id, pid: process.pid, kind: 'background', name: x.st.name, state: x.st.state, ...(x.st.status ? { status: x.st.status, waitingFor: x.st.waitingFor ?? null } : {}), cwd: x.st.cwd, sessionId: x.st.sessionId, ...(x.st.startedAt ? { startedAt: x.st.startedAt } : {}) }))));
   process.exit(0);
 }
+// a file "late-start", { ms, session, child }, taken by one start: it answers only after so many ms (killed before that, as
+// a rule); session: false: no session is started; child: a program of its own keeps the output open for as long
+const lateFile = path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'late-start'); let late = null;
+if (argv.includes('--bg') && fs.existsSync(lateFile)) { late = JSON.parse(fs.readFileSync(lateFile, 'utf8')); fs.rmSync(lateFile); if (late.child) require('node:child_process').spawn(process.execPath, ['-e', `setTimeout(() => {}, ${late.ms})`], { stdio: 'inherit', detached: true, windowsHide: true }).unref(); }
+const slowly = () => { if (late) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, late.ms); };
+if (late?.session === false) { slowly(); process.exit(1); }
 if (argv.includes('--bg')) {
   const prompt = argv.at(-1);
   if (config) {
@@ -238,7 +244,7 @@ if (argv.includes('--bg')) {
     if (fs.existsSync(path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'refuse-trust'))) { process.stderr.write(`Error: ${process.cwd()} is not trusted. Start claude there once and accept the trust prompt.\n`); process.exit(1); }
   }
   const failFile = path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'fail-start');
-  if (fs.existsSync(failFile)) { process.stderr.write(fs.readFileSync(failFile, 'utf8')); process.exit(1); }
+  if (fs.existsSync(failFile)) { const text = fs.readFileSync(failFile, 'utf8'); const only = text.startsWith('resume only\n'); if (!only || argv.includes('--resume')) { process.stderr.write(only ? text.slice(12) : text); process.exit(1); } } // ("resume only" on its first line: a new start works)
   // the watching prompt makes the session run the pipeline's watcher, which Test Lab sees in the session's fan
   const fan = /mode: watching/.test(prompt) ? [{ label: `node ${process.env.TEST_LAB_PIPELINE_NAME ?? 'qa-pipeline'}.mjs watch` }] : [];
   const r = argv.indexOf('--resume');
@@ -258,7 +264,7 @@ if (argv.includes('--bg')) {
       fs.writeFileSync(cf, String(left - 1)); const id = crypto.randomBytes(4).toString('hex'); write(id, { ...had.st, sessionId: crypto.randomUUID(), state: 'idle', fan, updatedAt: new Date().toISOString() });
       process.stdout.write(`note: session ${had.id} is already running in the background, so this started a copy as ${id}\nbackgrounded · ${id} · ${had.st.name}\n`); process.exit(0);
     }
-    if (had && had.st.state === 'stopped' && had.st.tester) { resumeTester(had.id, had.st, prompt); process.stdout.write(`note: woke session ${had.id} with its saved options (--add-dir, --name, --model, --permission-mode, --settings).\nbackgrounded · ${had.id} · ${had.st.name}\n`); process.exit(0); }
+    if (had && had.st.state === 'stopped' && had.st.tester) { resumeTester(had.id, had.st, prompt); slowly(); process.stdout.write(`note: woke session ${had.id} with its saved options (--add-dir, --name, --model, --permission-mode, --settings).\nbackgrounded · ${had.id} · ${had.st.name}\n`); process.exit(0); }
     if (had && had.st.state === 'stopped') { write(had.id, { ...had.st, state: 'idle', fan, updatedAt: new Date().toISOString() }); process.stdout.write(`Continued ${had.id}\n`); process.exit(0); }
     // a live session continued again: a copy, as Claude Code does
     const id = crypto.randomBytes(4).toString('hex');
@@ -266,10 +272,10 @@ if (argv.includes('--bg')) {
     process.stdout.write(`Session ${sid} is running; started a copy as ${id}\n`); process.exit(0);
   }
   const n = argv.indexOf('--name');
-  if (argv.includes('--settings')) { const sid = crypto.randomUUID(); const id = sid.slice(0, 8); startTester(id, sid, prompt); process.stdout.write(`backgrounded · ${id} · ${n >= 0 ? argv[n + 1] : ''}\n  claude attach ${id}   open it\n`); process.exit(0); }
+  if (argv.includes('--settings')) { const sid = crypto.randomUUID(); const id = sid.slice(0, 8); startTester(id, sid, prompt); slowly(); process.stdout.write(`backgrounded · ${id} · ${n >= 0 ? argv[n + 1] : ''}\n  claude attach ${id}   open it\n`); process.exit(0); }
   const id = crypto.randomBytes(4).toString('hex');
   write(id, { sessionId: crypto.randomUUID(), cwd: process.cwd(), name: n >= 0 ? argv[n + 1] : null, state: 'idle', fan, updatedAt: new Date().toISOString() });
-  process.stdout.write(`Started ${id} in the background. claude attach ${id}\n`);
+  slowly(); process.stdout.write(`Started ${id} in the background. claude attach ${id}\n`);
   process.exit(0);
 }
 if (cmd === 'stop' && fs.existsSync(path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'fail-stop'))) { process.stderr.write('Error: could not stop it\n'); process.exit(1); }

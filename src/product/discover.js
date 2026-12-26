@@ -6,7 +6,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 const exists = (p) => { try { fs.accessSync(p); return true; } catch { return false; } };
-const text = (p, max = 200_000) => { try { return fs.readFileSync(p, 'utf8').slice(0, max); } catch { return null; } };
+const text = (p, max = 200_000) => { try { return require('../text-file').readTextFile(p).slice(0, max); } catch { return null; } };
 const names = (p) => { try { return fs.readdirSync(p); } catch { return []; } };
 
 const first = (list, patterns) => { for (const re of patterns) { const hit = list.find((s) => re.test(s)); if (hit) return hit; } return null; };

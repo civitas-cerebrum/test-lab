@@ -60,7 +60,7 @@ let jira = null; const { world, BASE, plainStorage, sealFor } = require('./world
       assert.deepEqual(Object.keys(settings), ['permissions', 'hooks']); assert.equal(settings.hooks.PreToolUse.length, 1); assert.equal(settings.hooks.PreToolUse[0].matcher, 'Bash|PowerShell|Monitor|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit'); assert.equal(settings.hooks.PreToolUse[0].hooks.length, 1);
       same(file('settings.json'), '1dbba42ad20ea09fc77aa1b912fc89e3fc89f50d84fc1ac75c4b735a2905f16e', 'the settings file as written');
       assert.deepEqual(JSON.parse(file('hook.json')).roots.slice(0, 2), ['<repo>', '/plugins/achilles']); assert.deepEqual(Object.keys(JSON.parse(file('hook.json'))), ['roots', 'protect', 'made'], 'the guard configuration holds nothing but the folders, Test Lab\'s own files and where a run finds what it made itself');
-      assert.deepEqual(fs.readdirSync(run.sdir).sort(), ['hook.json', 'settings.json'], 'nothing else beside the session');
+      assert.deepEqual(fs.readdirSync(run.sdir).filter((f) => f !== 'session.json').sort(), ['hook.json', 'settings.json'], 'nothing else beside the session');
       assert.deepEqual(fs.readdirSync(path.join(w.kit.data, 'guard')), ['run-hook.js'], 'one guard script');
       assert.deepEqual(fs.readdirSync(path.join(w.repo, '.testlab', 'runs', run.id)).sort(), ['step-1.png', 'verdict.json'], 'nothing else in the run\'s folder');
       assert.deepEqual(Object.keys(run).sort(), RUN_KEYS, 'what is recorded of the run');

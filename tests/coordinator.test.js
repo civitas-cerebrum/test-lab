@@ -1,5 +1,6 @@
 // The coordinator's exchange with Test Lab: what sessions.json says, and how a run it asks for is answered. The pipeline
 // runs for real against the stand-in Jira and scripted runs (tests/scripted-engine.js), invented data only. Run: npm test
+delete process.env.CLAUDE_CONFIG_DIR; // the checks have a Claude Code folder of their own, whoever runs them
 const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
 const APP = path.join(__dirname, '..'); const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-coord-')));
 const { createJiraClient } = require(`${APP}/src/product/jira.js`); const { createProjects } = require(`${APP}/src/product/projects.js`);
@@ -128,6 +129,20 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
       }
     }
     delete process.env.TEST_LAB_SESSIONS_HOME; delete process.env.TEST_LAB_CLAUDE_LOG;
+  });
+  await check('a ticket\'s run is no loop, whatever its project or stage is called: the first coordinator starts beside it', async () => {
+    const loop = require(`${APP}/src/loop.js`); const run = { id: 'abab1212', name: 'QAS-101 · Test', state: 'working', cwd: '/w' }; const own = { ...run, id: 'cdcd3434', name: 'QA Loop' }; const o = { coordinator: null, workspace: '/w', cwd: '/w' };
+    const auto = (live, runs) => { const a = { ...o, prefs: { keepRunning: true }, live, runs }; const first = coord.decide(a); return first.key ? coord.decide({ ...a, previous: first.key }).action : first.action; };
+    for (const name of ['QAS-101 · Test', 'SHOP-101 · QA']) { const live = [{ ...run, name }]; assert.equal(loop.startDecision({ ...o, live, runs: [run.id] }).do, 'start', name); assert.equal(auto(live, [run.id]), 'start', name); assert.equal(loop.startDecision({ ...o, live, runs: [] }).do, 'refuse', 'a session of that name Test Lab did not start still counts'); }
+    assert.equal(loop.startDecision({ ...o, live: [run, own], runs: [run.id] }).do, 'refuse', 'a loop beside the run'); assert.equal(auto([run, own], [run.id]), 'none');
+    const L = lab(); await L.pipe.poll(L.pid); assert((await L.pipe.run(L.pid, 'SHOP-101')).ok); const { job } = L.t('SHOP-101').runs[0]; assert(job && L.pipe.runJobs().includes(job), 'the pipeline does not say which sessions are its own'); await L.pipe.stop(L.pid); assert(L.pipe.runJobs().includes(job)); L.pipe.close();
+  });
+  await check('a start that is not answered in time ends with an error, also while a program of it lives; a session it did start is the coordinator', async () => {
+    const loop = require(`${APP}/src/loop.js`); const bin = require('./stand-in.js')('fake-claude-tui.js', path.join(T, 'bin-late')); const home = path.join(T, 'late'); fs.mkdirSync(path.join(home, '.claude', 'jobs'), { recursive: true }); Object.assign(process.env, { TEST_LAB_SESSIONS_HOME: home });
+    const ids = () => fs.readdirSync(path.join(home, '.claude', 'jobs')); const go = () => Promise.race([loop.control({ action: 'start', claudeBin: bin, workspace: T, cwd: T, args: () => coord.startArgs({ cwd: T, heldFile: path.join(T, 'h.json') }), timeoutMs: 2500 }), wait(9000).then(() => 'no answer at all')]); const late = (o) => fs.writeFileSync(path.join(home, 'late-start'), JSON.stringify({ ms: 12_000, child: true, ...o }));
+    late({ session: false }); const a = await go(); assert(a.ok === false && /did not answer in time/.test(a.error), JSON.stringify(a)); assert.deepEqual(ids(), []);
+    late({}); const b = await go(); assert(b.ok && ids().length === 1 && b.job === ids()[0], JSON.stringify([b, ids()]));
+    delete process.env.TEST_LAB_SESSIONS_HOME;
   });
   await check('where an attached session picks up the tickets, the answer does not promise a start', async () => {
     const L = lab({ auto: { by: 'coordinator', name: 'My loop', on: true } }); await L.pipe.poll(L.pid); assert((await L.pipe.run(L.pid, 'SHOP-101')).ok);

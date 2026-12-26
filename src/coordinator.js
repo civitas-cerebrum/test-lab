@@ -8,7 +8,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path'); const os = require('node:os');
 const { rules: phoneRules } = require('./coordination-files');
-const { called } = require('./loop'); const { patient } = require('./product/safe-file');
+const { claudeDir, jobDir } = require('./claude-home'); const { textOf, readTextFile, readJsonFile } = require('./text-file'); const { called } = require('./loop'); const { patient } = require('./product/safe-file');
 
 const READY = 'ready';
 const WATCHING = 'watching';
@@ -133,7 +133,7 @@ function startArgs({ stopped = null, mode = READY, cwd, checkout = null, folders
 //   previous    the key of the last decision: a start or continue is made only when two checks in a row agree, so a
 //               coordinator that is restarting (or Test Lab itself, starting up) is not taken for a missing one
 //   noContinue  continuing the remembered coordinator failed (its conversation may be gone): start a new one instead
-function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = false, failedAt = 0, previous = null, noContinue = false, now = Date.now() }) {
+function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = false, failedAt = 0, previous = null, noContinue = false, runs = [], now = Date.now() }) {
   const none = (why) => ({ action: 'none', why });
   const twice = (d) => { const key = `${d.action}:${coordinator?.job ?? ''}`; return previous === key ? { ...d, key } : { action: 'none', why: 'checking again before acting', key }; };
   if (!prefs?.keepRunning) return none('off');
@@ -147,8 +147,9 @@ function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = f
   if (failedAt && now - failedAt < 10 * 60e3) return none('failed recently');
   if (!noContinue && coordinator?.sessionId && SESSION_ID.test(coordinator.sessionId)) return twice({ action: 'continue', why: `continue ${coordinator.name ?? coordinator.job}` });
   if (!workspace) return none('no folder');
-  // a loop-like session in, above or inside the folders it would serve: open it, do not start a second one
-  const near = live.filter((s) => s.cwd && /qa|loop|pipeline/i.test(s.name ?? '') && [workspace, cwd].some((f) => f && (inside(f, s.cwd) || inside(s.cwd, f))));
+  // a loop-like session in, above or inside the folders it would serve: open it, do not start a second one (runs: the
+  // sessions Test Lab started for tickets, whatever their names)
+  const near = live.filter((s) => s.cwd && !runs.includes(s.id) && /qa|loop|pipeline/i.test(s.name ?? '') && [workspace, cwd].some((f) => f && (inside(f, s.cwd) || inside(s.cwd, f))));
   if (near.length) return none(`a loop session already exists (${near.map((s) => s.name).join(', ')})`);
   return twice({ action: 'start', why: 'none running' });
 }
@@ -216,7 +217,7 @@ function coordinatorHold(co, key) {
 // folder, so the coordinator runs in the folder that holds the projects: from the folder all of them share, the
 // highest folder below the home folder that has Claude Code memory or a CLAUDE.md, else the shared folder itself.
 // override (coordinator-settings.json "folder") wins when it contains the projects.
-function chooseFolder({ workspace, folders = [], home, claudeHome = path.join(home, '.claude'), override = null, exists = fs.existsSync }) {
+function chooseFolder({ workspace, folders = [], home, claudeHome = claudeDir(home), override = null, exists = fs.existsSync }) {
   const all = [workspace, ...folders].filter(Boolean).map((f) => path.resolve(f));
   if (!all.length) return null;
   if (override && all.every((f) => inside(f, path.resolve(override)))) return path.resolve(override);
@@ -259,13 +260,13 @@ function claim(dir, n, { mask, handled = null, refused = () => {} }) {
   const keep = () => { handledHere.add(`${dir}|${id}`); try { handled?.add(id); } catch { /* it is remembered here until the close */ } };
   try {
     const answer = path.join(dir, n.replace(/\.json$/, '.result.json')); if (fs.existsSync(answer) && !fs.statSync(answer).isFile()) throw new Error(`there is a folder where its answer goes (${path.basename(answer)})`);
-    const text = st.isFile() && st.size <= 64_000 ? fs.readFileSync(file, 'utf8') : null; const cut = text ?? (st.isFile() ? readStart(file) : null);
+    const text = st.isFile() && st.size <= 64_000 ? readTextFile(file) : null; const cut = text ?? (st.isFile() ? readStart(file) : null);
     const to = path.join(dir, 'done', String(mask(n))); fs.mkdirSync(path.join(dir, 'done'), { recursive: true }); fs.renameSync(file, to); keep();
     if (cut !== null) try { fs.writeFileSync(to, String(mask(cut))); } catch { fs.rmSync(to, { force: true }); } // written anew with the secrets masked, or not kept
     return { st, text };
   } catch (err) { keep(); const why = `The request ${n} could not be put away (${err.code ?? err.message}), so it was not carried out.`; try { fs.writeFileSync(path.join(dir, n.replace(/\.json$/, '.result.json')), String(mask(JSON.stringify({ at: new Date().toISOString(), ok: false, error: why, message: `Not started: ${why}` }, null, 2)))); } catch { /* the person is told */ } refused(n, why); return null; }
 }
-function readStart(file) { const fd = fs.openSync(file, 'r'); try { const b = Buffer.alloc(64_000); return b.toString('utf8', 0, fs.readSync(fd, b, 0, b.length, 0)); } finally { fs.closeSync(fd); } }
+function readStart(file) { const fd = fs.openSync(file, 'r'); try { const b = Buffer.alloc(64_000); return textOf(b.subarray(0, fs.readSync(fd, b, 0, b.length, 0))); } finally { fs.closeSync(fd); } }
 function answerTo(dir, n, body, mask, refused = () => {}) { try { fs.writeFileSync(path.join(dir, n.replace(/\.json$/, '.result.json')), String(mask(JSON.stringify({ at: new Date().toISOString(), ...body }, null, 2)))); } catch (err) { refused(n, `The request ${n} was handled, but its answer could not be written (${err.code ?? err.message}): ${body.message ?? body.error ?? ''}`); } }
 const taking = new Set(); // files being taken now: filing can outlast a check, and the next check leaves them alone
 async function takeProposals(dir, propose, max = 20, mask = (x) => x, more = {}) {
@@ -300,7 +301,7 @@ async function takeJiraRequests(dir, ask, { settleMs = 5000, calledMs = 10_000, 
   let names = []; try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json') && !taking.has(path.join(dir, n))).slice(0, 1000); } catch { return 0; }
   const files = names.map((name) => {
     const x = { name, age: Infinity, input: null, key: /^([A-Z][A-Z0-9]+-\d+)/.exec(name)?.[1] ?? null };
-    try { const st = fs.lstatSync(path.join(dir, name)); x.age = Math.max(0, Date.now() - Math.max(st.mtimeMs, st.ctimeMs)); if (st.isFile() && st.size <= 64_000) x.input = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { /* not readable, or not whole */ }
+    try { const st = fs.lstatSync(path.join(dir, name)); x.age = Math.max(0, Date.now() - Math.max(st.mtimeMs, st.ctimeMs)); if (st.isFile() && st.size <= 64_000) x.input = readJsonFile(path.join(dir, name)); } catch { /* not readable, or not whole */ }
     x.alone = x.input?.action === 'move' && x.input.text == null; x.keys = [x.key, String(x.input?.ticket ?? '')].filter(Boolean); return x;
   });
   const ready = files.filter((x) => (x.input ? !x.alone || (x.age >= settleMs && !files.some((y) => y !== x && !y.alone && y.keys.some((k) => x.keys.includes(k)))) : x.age >= settleMs)).filter((x) => !x.input || x.age >= calledMs || !proven(x.input.proof) || called(path.join(dir, x.name), x.input));
@@ -356,7 +357,7 @@ const jiraRequestText = (dir) => `A Jira comment or status move the owner asks f
 
 // what no run reads, writes in or names: the folder of requests, and the record of the coordinator's session (its start
 // message has the proof), also as Claude Code keeps it for the job
-const privateOf = ({ dir = null, coordinator: c = null, home, projectDir }) => [dir && path.join(dir, 'jira-requests'), ...(c?.sessionId && c.cwd ? ['.jsonl', ''].map((x) => path.join(projectDir(c.cwd, home), `${c.sessionId}${x}`)) : []), c?.job ? path.join(home, '.claude', 'jobs', c.job) : null].filter(Boolean).map((tree) => ({ tree, shut: true }));
+const privateOf = ({ dir = null, coordinator: c = null, home, projectDir }) => [...(dir ? [{ tree: path.join(dir, 'jira-requests'), shut: true }] : []), ...[...(c?.sessionId && c.cwd ? ['.jsonl', ''].map((x) => path.join(projectDir(c.cwd, home), `${c.sessionId}${x}`)) : []), ...(c?.job ? [jobDir(c.job, home)] : [])].map((tree) => ({ tree, shut: true, top: claudeDir(home) }))];
 function writePermissions(dir, projects) { // [{ name, projectKey, text, may: { defects, comment, move, pr } }]
   const file = path.join(dir, 'permissions.json');
   const body = JSON.stringify({ note: 'What Test Lab may do in Jira and GitHub without the owner\'s approval, per project, as set by the owner in Settings → Permissions. For information only: Test Lab writes this file and never reads it.', jiraRequests: jiraRequestText(path.join(dir, 'jira-requests')), projects }, null, 2);
@@ -387,7 +388,7 @@ const trustRecord = (folder) => { const real = realOf(folder); return gitRoot(re
 // Claude Code keys its project records by path with forward slashes, on Windows too (C:/Users/...)
 const trustKey = (d) => (process.platform === 'win32' ? String(d).replace(/\\/g, '/') : String(d));
 function trusted(configFile, folder) {
-  let j = null; try { j = JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch { return false; }
+  let j = null; try { j = readJsonFile(configFile); } catch { return false; }
   const projects = j?.projects ?? {};
   const yes = (d) => projects[trustKey(d)]?.hasTrustDialogAccepted === true || projects[d]?.hasTrustDialogAccepted === true;
   const home = realOf(os.homedir());
@@ -526,7 +527,7 @@ function allowTrust({ configFile, folder, backupDir, now = new Date(), beforeWri
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let raw = null; try { raw = fs.readFileSync(configFile, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') return { ok: false, error: `Claude Code's settings (${configFile}) could not be read: ${err.message}` }; }
     let j = {};
-    if (raw != null) { try { j = JSON.parse(raw); } catch { return { ok: false, error: `Claude Code's settings (${configFile}) are not valid JSON, so Test Lab left them alone.` }; } }
+    if (raw != null) { try { j = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch { return { ok: false, error: `Claude Code's settings (${configFile}) are not valid JSON, so Test Lab left them alone.` }; } }
     if (!j || typeof j !== 'object' || Array.isArray(j)) return { ok: false, error: `Claude Code's settings (${configFile}) are not what Test Lab expects, so it left them alone.` };
     if (j.projects && typeof j.projects === 'object' && j.projects[trustKey(real)]?.hasTrustDialogAccepted === true) return { ok: true, folder: real, already: true };
     if (raw != null) { // the backup is of what is about to be changed (a second attempt backs up the fresh read)
@@ -557,7 +558,9 @@ function foldersOf(args, cwd) {
   return [...new Set(out.filter(Boolean))];
 }
 // Why a start failed, in plain words, and what to do next.
-function explainStart({ folder = null, workspace = null, error = '' }) {
+// own: Test Lab itself did not start it, and Claude Code was never asked
+function explainStart({ folder = null, workspace = null, error = '', own = false, next = null }) {
+  if (own) return { kind: 'failed', why: `Test Lab did not start one: ${error}`, next: next ?? 'Then press try again.' };
   if (folder) {
     const own = workspace && path.resolve(folder) === path.resolve(workspace);
     return { kind: 'trust', folder, why: own ? `The coordinator works in ${folder}, and Claude Code has not been told yet that you trust that folder.` : `Claude Code does not trust ${folder} yet.`,
