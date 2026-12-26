@@ -1450,10 +1450,13 @@ document.addEventListener('click', async (e) => {
   if (a === 'enqueue') { const r = await act('enqueue', () => S().enqueue(pid, btn.dataset.key ?? studio.sel), btn.dataset.key ?? studio.sel); if (r?.ok !== false) { await loadStatus(); await refreshFound(); } return; }
   if (a === 'poll') return act('poll', () => S().poll(pid));
   if (a === 'toggle') {
+    // who stands for the switch is read now: a session attached a moment ago is asked in its own words, and only after
+    // the person saw them. told: the attached session they agreed to message; main sends to no other
+    await loadStatus(); if (studio.pid !== pid || !studio.status) return; const told = () => { const x = studio.status.auto; return x?.owned === false && x.job && localStorage.getItem(`attachedAsk:${x.job}`) ? x.job : null; };
     // the first time it is switched on for a project (Test Lab's own runner): what it will do, and how results are posted
     if (!studio.status.on && !studio.status.auto && !localStorage.getItem(`autoPickupAsked:${pid}`)) {
       const c = await confirmAutoPickup(pid); if (!c) return;
-      await act('toggle', () => S().on(pid, true));
+      await act('toggle', () => S().on(pid, true, null));
       // asked only once it is on; a switch that was refused leaves the permissions as they were
       if (studio.status?.on) localStorage.setItem(`autoPickupAsked:${pid}`, '1');
       else if (c.was) { const note = studio.note; await S().savePermission({ pid, permissions: c.was }); await loadStudio(); studio.note = note; renderStudio(); }
@@ -1467,9 +1470,9 @@ document.addEventListener('click', async (e) => {
       const yes = await confirmDialog(`<h3>Ask ${esc(au.name)} to ${on ? 'start' : 'stop'} its ticket watcher?</h3><div id="attached-ask">This sends one message to ${esc(au.name)} asking it to ${on ? 'start' : 'stop'} its ticket watcher. Test Lab does not test tickets itself while ${esc(au.name)} does.</div><div class="s-part">The message</div><pre class="ask-text" id="attached-ask-text">${esc(text)}</pre><div class="faint">Asked once for this session: later clicks on the switch send their message at once.</div>`, [['no', 'Not now'], ['send', 'Send the message', 'primary']]);
       if (yes !== 'send') return;
       localStorage.setItem(`attachedAsk:${au.job}`, '1');
-      return act('toggle', () => S().on(pid, on));
+      return act('toggle', () => S().on(pid, on, au.job));
     }
-    return act('toggle', () => S().on(pid, !studio.status.on));
+    { const on = !studio.status.on; const job = told(); return act('toggle', () => S().on(pid, on, job)); }
   }
   if (a === 'foreign-back') { studio.foreign = null; studio.pane = 'overview'; return showLoop(); }
   if (a === 'tools') { studio.showTools = !studio.showTools; return renderStudio(); }

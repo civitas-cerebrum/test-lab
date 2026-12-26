@@ -452,11 +452,13 @@ function tellAuto() {
 }
 // An attached session (started outside Test Lab) is never stopped, continued or given Test Lab's prompt by the switch:
 // it is asked, once per click, in its own conversation, and the switch then shows what it does.
-async function askAttached(c, on, list) {
+// told: the session whose message the person was shown and agreed to; no other is ever sent one
+async function askAttached(c, on, list, told = null) {
   const who = loop.called(c.name);
   if (!list.some((x) => x.id === c.job)) return on ? { ok: false, error: `${who} is stopped. Start it in its panel first, or let Test Lab start its own session in Settings → Coordinator.` } : { ok: true, note: `${who} is stopped, so nothing watches Jira.` };
   if (legacy.present && !!c.watching === on) { setAsked(null); return { ok: true, note: on ? `${who} already watches Jira.` : `${who} is not watching Jira.` }; }
   if (asked && asked.job === c.job && asked.on === on && Date.now() - asked.at < 60e3) return { ok: true, note: `${who} was asked a moment ago.` };
+  if (told !== c.job) return { ok: false, error: `${who} picks up the tickets here now, and you have not seen the message it would get. Nothing was sent: press the switch again.` };
   const r = await loop.sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: c.sessionId, text: coord.askWatcher(on) });
   if (!r.ok) return { ok: false, error: `${who} could not be asked: ${r.error}. Tell it in its panel instead: "${on ? 'start' : 'stop'} the QA pipeline".` };
   setAsked({ job: c.job, on, at: Date.now() });
@@ -499,14 +501,14 @@ async function startOwn() {
   prefs.set({ stoppedByUser: false, keepRunning: true }); afterSwitch();
   return { ok: true, note: 'Test Lab started its own coordinator.' };
 }
-async function setWatcher(on) { coSeen = { at: 0, c: null }; const r = await switchWatcher(on); coSeen = { at: 0, c: null }; tellAuto(); return r; }
-async function switchWatcher(on) {
+async function setWatcher(on, told = null) { coSeen = { at: 0, c: null }; const r = await switchWatcher(on, told); coSeen = { at: 0, c: null }; tellAuto(); return r; }
+async function switchWatcher(on, told) {
   const want = !!on;
   const co = coordination(model);
   const c = co.coordinator;
   const list = await loop.listSessions(claudeBin());
   if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so the watcher was not switched.' };
-  if (c && c.owned === false) return askAttached(c, want, list);
+  if (c && c.owned === false) return askAttached(c, want, list, told);
   // Test Lab's own coordinator runs no ticket watcher: for it the switch is Test Lab's own auto pick-up (product/index.js)
   return { ok: false, error: 'Auto pick-up is Test Lab\'s own: the coordinator picks up no tickets itself.' };
 }

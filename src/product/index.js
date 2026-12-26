@@ -314,9 +314,12 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   }));
   ipcMain.handle('studio-poll', P((pid) => pipeline.poll(pid)));
   ipcMain.handle('studio-confirm-damage', P((pid) => pipeline.confirmDamage(pid)));
-  ipcMain.handle('studio-on', P((pid, on) => {
+  ipcMain.handle('studio-on', P((pid, on, told = null) => {
+    // told: the attached session the person was shown the message for (null: none). Whoever stands for the switch now may
+    // be another one than the window showed; then nothing is switched and nothing sent (main asks the same before it sends)
+    if (told && pipeline.auto(pid)?.job !== told) return { ok: false, error: 'Another session or Test Lab itself picks up the tickets here now, so nothing was switched and nothing was sent. Press the switch again.' };
     // one switch: where the coordinator works this project's tickets, auto pick-up is that session's ticket watcher
-    if (setAutoRunner && pipeline.auto(pid)) { pipeline.setOn(pid, false); return setAutoRunner(!!on); }
+    if (setAutoRunner && pipeline.auto(pid)) { pipeline.setOn(pid, false); return setAutoRunner(!!on, told); }
     if (on && !canRun()) return { ok: false, error: whyNot() };
     return pipeline.setOn(pid, !!on); }));
   ipcMain.handle('studio-run', P((pid, key, opts) => { if (!canRun()) return { ok: false, error: whyNot() }; if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; return pipeline.run(pid, String(key), { again: opts?.again === true, withoutUntrusted: opts?.withoutUntrusted === true }); }));

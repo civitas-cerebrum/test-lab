@@ -329,7 +329,8 @@ document.addEventListener('click', async (e) => {
     b.disabled = true;
     const r = act === 'own-session' ? await window.lab.coordinatorOwn() : await window.lab.coordinatorAttach(b.dataset.job);
     chat.togNote = r.ok ? (r.note ?? null) : `Not changed: ${r.error}`; if (r.ok) { chat.sessions = null; chat.startInfo = null; con.attached = false; }
-    await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat(); if (sheet.mode === 'settings') renderSheet();
+    await Promise.all([refreshCo(), refreshHealth(), loadStatus()]); if (studio.open) renderStudio(); else renderStatus(); // (the switch in the header may stand for that session now)
+    if (chat.open) renderChat(); if (sheet.mode === 'settings') renderSheet();
   }
   else if (act === 'open-console') { if (sheet.mode && !await leaveSheet()) return; openChat(); }
 });

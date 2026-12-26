@@ -231,6 +231,9 @@ module.exports = (win, app, product) => {
         await js("document.querySelector('#coord-sessions').scrollIntoView({ block: 'center' })"); await wait(200); await shot('coordinator-sessions');
         await js(`document.querySelector('#sheet [data-job=${J}]').click()`);
         await until(async () => note().job === J && (await js("document.querySelector('#coord-kind')?.innerText ?? ''")).startsWith('Attached'), 8000, 'attached');
+        // at once, before anything else tells the window: the switch asks about that session, and nothing goes to it unseen
+        await flip(); await until(() => js("!!document.querySelector('#overlay .dialog')"), 8000, 'a question'); const first = await js("document.querySelector('#overlay .dialog').innerText.replace(/\\s+/g, ' ')"); check(await js("!!document.querySelector('#overlay #attached-ask')"), `right after attaching, the switch asks about something else: ${first.slice(0, 200)}`); await js("document.querySelector('#overlay [data-dlg=no]').click()"); await wait(300);
+        const unseen = await js(`S().on(${JSON.stringify(pid)}, true)`); log('b1c the switch right after attaching:', first.slice(0, 80), '| without having seen the message:', JSON.stringify(unseen)); check(unseen.ok === false && /have not seen the message/.test(unseen.error) && !asks().length, 'a message nobody was shown was sent');
         await shot('coordinator-attached-settings');
         log('b1 attached:', JSON.stringify({ job: note().job, owned: note().owned }), '| done to sessions:', acted().join(', ') || 'nothing');
         check(note().owned === false && !acted().length, 'attaching touched a session, or took it for Test Lab\'s own');
