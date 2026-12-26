@@ -223,6 +223,15 @@ module.exports = (win, app, product) => {
         const pid = await until(() => js('window.lab.studio.state().then((s) => s.projects[0]?.id ?? null)'), 8000, 'a project');
         const status = () => js(`window.lab.studio.status(${JSON.stringify(pid)})`);
         win.setContentSize(1480, 900); for (let i = 0; i < 40 && (await js('innerWidth')) !== 1480; i++) await wait(50); await js(`window.dispatchEvent(new Event('resize'))`); await wait(300);
+        // b0 "My loop" works here, so Test Lab starts no second one: said as Test Lab's own word, in the open Settings and on
+        // Projects, kept by "try again" (which starts nothing either), and each link to the coordinator leads somewhere
+        { const sec = () => js("document.querySelector('#sheet [data-group=coordinator]')?.innerText.replace(/\\s+/g, ' ') ?? ''"); const banner = () => js("document.querySelector('#studio #coord-ask')?.innerText.replace(/\\s+/g, ' ') ?? ''"); const says = /Test Lab did not start one: A loop session already exists here \((My loop|QA login checks) .*use another session/;
+          for (const name of ['QA login checks', 'My loop']) { setJob({ name }); await wait(900); await js('openSettings()'); await until(() => js("!!document.querySelector('#sheet [data-group=coordinator] [data-chat=start]')"), 8000, 'the start button'); await js("document.querySelector('#sheet [data-group=coordinator] [data-chat=start]').click()"); await until(() => js("!!document.querySelector('#overlay .dialog [data-dlg=yes]')"), 4000, 'the question'); await js("document.querySelector('#overlay .dialog [data-dlg=yes]').click()");
+            await until(async () => new RegExp(name).test(await sec()), 5000, `Settings to say why nothing was started for ${name}`); const s = await sec(); check(says.test(s) && !/Claude Code refused|not signed in/.test(s), `Test Lab's own refusal is shown as another's: ${s}`); await js('closeSheet()'); }
+          await js('(async () => { if (!studio.open) await openStudio(); studio.view = "tickets"; await refreshHealth(); renderStudio(); })()'); await until(async () => says.test(await banner()), 5000, 'the reason on Projects'); await shot('coordinator-own-refusal');
+          await js("document.querySelector('#studio #coord-ask [data-chat=retry]').click()"); await wait(1800); const kept = await banner(); check(says.test(kept) && !acted().length, `"try again" takes the reason away, or starts one: ${kept}`);
+          const leads = {}; for (const [what, go] of [['see why', "document.querySelector('#status [data-act=coord-ok]')"], ['the banner', "document.querySelector('#studio #coord-ask [data-act=console]')"], ['Sessions', "document.querySelector('.ss-co [data-act=console]')"]]) { if (what === 'Sessions') { await js('showSessions()'); await wait(500); } await js(`(${go}).click()`); await wait(900); leads[what] = await js("sheet.mode === 'settings' && document.querySelector('#sheet [data-group=coordinator]').contains(document.activeElement)"); await js('closeSheet()'); }
+          log('b0 not started beside My loop:', kept.slice(0, 260), '| links lead to it:', JSON.stringify(leads)); check(Object.values(leads).every(Boolean), `a link to the coordinator does nothing: ${JSON.stringify(leads)}`); await js("(async () => { studio.view = 'tickets'; await openStudio(); })()"); }
         // b1 Settings → Coordinator lists the sessions in the project's folders; attach changes only which one is used
         await js('openSettings()'); await until(() => js("!!document.querySelector('#sheet [data-chat=sessions]')"), 8000, 'Settings → Coordinator');
         await js("document.querySelector('#sheet [data-chat=sessions]').click()");
@@ -410,6 +419,7 @@ module.exports = (win, app, product) => {
         await until(() => js("!!document.querySelector('#overlay .dialog [data-dlg=yes]')"), 4000, 'the start confirmation');
         await js("document.querySelector('#overlay .dialog [data-dlg=yes]').click()"); await wait(2500);
         log('r1b Settings:', none.slice(0, 60), '| start → attempts:', bgs().length);
+        { const said = await js("document.querySelector('#sheet [data-group=coordinator]').innerText.replace(/\\s+/g, ' ')"); log('r1c the refusal in the open Settings:', said.slice(0, 260)); check(/Not done: .*you trust that folder/.test(said), `Settings, left open, does not say that the start was refused: ${said}`); }
         check(/None yet/.test(none) && bgs().length === 2, `the Settings start is not exactly one attempt: ${bgs().length}`);
         await js('closeSheet()');
         await js('openChat()'); await wait(600); await js('(async () => { await refreshHealth(); renderChat(); })()');
@@ -430,6 +440,11 @@ module.exports = (win, app, product) => {
         await until(async () => (await health()).status === 'ready', 8000, 'ready after try again');
         log('r4 accepted → ready | attempts:', bgs().length, '| sessions:', jobs().length);
         check(bgs().length === 4 && jobs().length === 1, 'not one coordinator after try again');
+        // r5 a good start from Settings shows there too, and the old refusal goes
+        for (const j of jobs()) { await js('window.lab.loopControl("stop")'); await wait(800); fs.rmSync(path.join(jobsDir, j), { recursive: true, force: true }); } fs.rmSync(path.join(data, 'coordinator.json'), { force: true });
+        await until(async () => !(await health()).coordinator, 8000, 'no session any more'); await js('openSettings()'); await js("chat.togNote = 'Not done: an old refusal'; refreshHealth()"); await until(() => js("!!document.querySelector('#sheet [data-group=coordinator] [data-chat=start]')"), 8000, 'the start button again');
+        await js("document.querySelector('#sheet [data-group=coordinator] [data-chat=start]').click()"); await until(() => js("!!document.querySelector('#overlay .dialog [data-dlg=yes]')"), 4000, 'the start confirmation'); await js("document.querySelector('#overlay .dialog [data-dlg=yes]').click()");
+        await until(async () => { const x = await js("document.querySelector('#sheet [data-group=coordinator]').innerText"); return !/None yet|Starting|old refusal/.test(x) && /Started by Test Lab/.test(x); }, 9000, 'Settings, left open, to show the coordinator it started'); await js('closeSheet()');
       } else if (which === 'project') {
         // a project is configured and the coordinator cannot start yet: the ask is not hidden behind the project's own
         // status. It shows in the header line and on Projects without opening the console, and in the console banner

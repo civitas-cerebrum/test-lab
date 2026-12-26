@@ -139,13 +139,25 @@ function coordinatorHtml() {
   const co = h.coordinator; const w = typeof coordWord === 'function' ? coordWord(h) : null;
   const tog = (act, on, label, tip) => `<button type="button" class="toggle ${on ? 'on' : ''}" data-chat="${act}" data-on="${on ? '0' : '1'}" aria-pressed="${on ? 'true' : 'false'}" aria-label="${esc(label)}" title="${esc(tip)}"><span class="sw"></span>${on ? 'on' : 'off'}</button>`;
   return `<section class="sgroup" data-group="coordinator"><h3>Coordinator</h3>
-    <div class="kvrow"><span class="dim">Session</span><span>${co ? `${esc(co.name ?? 'QA Loop')} · Claude Code session ${esc(co.job ?? '')} · ${esc(w?.[1].replace(/^\S+ coordinator /, '') ?? '')} <button type="button" class="link-btn" data-chat="open-console">open its panel</button>` : 'None yet <button type="button" class="btn" data-chat="start">start the coordinator</button>'}
+    <div class="kvrow"><span class="dim">Session</span><span>${co ? `${esc(co.name ?? 'QA Loop')} · Claude Code session ${esc(co.job ?? '')} · ${esc(w?.[1].replace(/^\S+ coordinator /, '') ?? '')} <button type="button" class="link-btn" data-chat="open-console">open its panel</button>` : chat.acting || h.own?.label === 'starting' ? '<span role="status">Starting…</span>' : 'None yet <button type="button" class="btn" data-chat="start">start the coordinator</button>'}
       ${co ? `<div class="faint" id="coord-kind">${h.attached ? 'Attached: started outside Test Lab. It keeps its own instructions; Test Lab never restarts it or changes them.' : 'Started by Test Lab, with Test Lab\'s instructions.'}</div>` : ''}
       <button type="button" class="link-btn" data-chat="sessions" aria-expanded="${!!chat.sessions}">${chat.sessions ? 'close the list' : 'use another session…'}</button>${chat.sessions ? sessionsHtml(h) : ''}</span></div>
     <div class="kvrow"><span class="dim">Keep running</span>${tog('keep', h.keepRunning !== false, 'Keep a coordinator running', 'Test Lab starts the coordinator when it opens and keeps it running')}</div>
     ${h.handbook ? `<div class="s-warn" id="coord-handbook-set">${esc(h.handbook)}</div>` : ''}
-    ${typeof chat !== 'undefined' && chat.togNote ? `<div class="dim">${esc(chat.togNote)}</div>` : ''}
+    ${chat.togNote ? `<div class="${/^Not /.test(chat.togNote) ? 's-warn' : 'dim'}" id="coord-note" role="status">${esc(chat.togNote)}</div>` : ''}
+    ${h.problem && !(chat.togNote ?? '').includes(h.problem.why) ? `<div class="s-warn" id="coord-problem" role="status">The coordinator could not start. ${esc(h.problem.why)} ${esc(h.problem.next ?? '')}</div>` : ''}${canAllow(h) ? '<button type="button" class="btn" data-chat="allow-ask">let it use the folder…</button>' : ''}
     <p class="dim">Its panel shows that session's own terminal. Start, stop and restart are at the top of it.</p></section>`;
+}
+// The coordinator's section alone, when its state changed while Settings is open: what is typed elsewhere stays untouched
+function drawCoordinator() {
+  if (sheet.mode !== 'settings') return; const el = document.querySelector('#sheet [data-group=coordinator]'); const html = coordinatorHtml(); if (!el || !html) return;
+  const t = document.createElement('template'); t.innerHTML = html; const now = t.content.firstElementChild; if (now.isEqualNode(el)) return;
+  const at = el.contains(document.activeElement) ? document.activeElement.dataset.chat : null; el.replaceWith(now); if (at) (now.querySelector(`[data-chat="${at}"]`) ?? now.querySelector('button'))?.focus({ preventScroll: true });
+}
+// The coordinator's panel; without a session there is none to show, so its place in Settings, with why and the start button
+async function openCoordinator() {
+  if (await openChat()) return; await openSettings(); drawCoordinator();
+  const el = document.querySelector('#sheet [data-group=coordinator]'); if (!el) return; el.scrollIntoView({ block: 'start' }); el.querySelector('[data-chat=start], [data-chat=allow-ask], button')?.focus({ preventScroll: true });
 }
 // The Settings page (the prototype's): Jira, Project, Permissions, Coordinator, App. The QA loop workspace's own files
 // (accounts, tokens, the pipeline's Jira) stay under an "advanced" fold when that workspace is set up the old way.
@@ -454,5 +466,5 @@ window.lab.onNotificationOpen(async (t) => {
   else if (t?.screen === 'session' && typeof openSessionOf === 'function') openSessionOf(t.pid, t.key, t.runId ?? null);
   else if (t?.screen === 'settings') openSettings();
   else if (t?.screen === 'studio' && typeof openStudio === 'function') openStudio();
-  else if ((t?.screen === 'console' || t?.screen === 'coordinator') && typeof openChat === 'function') { await refreshHealth(); openChat(); }
+  else if ((t?.screen === 'console' || t?.screen === 'coordinator') && typeof openChat === 'function') { await refreshHealth(); openCoordinator(); }
 });

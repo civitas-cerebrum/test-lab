@@ -33,7 +33,7 @@ function coordStatusHtml() {
 // The status line's coordinator link: Test Lab's own trust dialog for a trust ask it can answer, else the console with the reason
 async function openCoordinatorAsk() {
   if (typeof canAllow === 'function' && canAllow(chat.health)) { chat.allow = { busy: false, error: null }; renderAllow(); return; }
-  await openChat();
+  await openCoordinator();
 }
 // Who auto pick-up is, in one sentence: the coordinator session, or Test Lab's own runner
 function autoLine(st) {

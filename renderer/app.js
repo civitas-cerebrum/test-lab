@@ -849,7 +849,7 @@ document.addEventListener('click', (e) => {
     else if (act === 'ready' || act === 'requests') openOldest(act);
     else if (act === 'coord-ok') openCoordinatorAsk();
     else if (act === 'studio') { panelGivesWay(); studio.view = 'tickets'; studio.foreign = null; openStudio(); }
-    else if (act === 'console' || act === 'health') { if (chat.open && !el.classList.contains('ss-row') && !(act === 'health' && coordWord()?.[0] === 'need')) closeChat(); else openChat(); } // the Sessions list's row only ever opens it; so does the pill while a question waits
+    else if (act === 'console' || act === 'health') { if (chat.open && !el.classList.contains('ss-row') && !(act === 'health' && coordWord()?.[0] === 'need')) closeChat(); else openCoordinator(); } // the Sessions list's row only ever opens it; so does the pill while a question waits
     else if (act === 'open-project') { if (typeof openProjectTicket === 'function') openProjectTicket(el.dataset.pid, el.dataset.key); }
     else if (act === 'open-session') openSessionOf(el.dataset.pid, el.dataset.key);
     else if (act === 'unrouted') { state.showUnrouted = !state.showUnrouted; renderMain(); }
