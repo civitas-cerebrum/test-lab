@@ -652,7 +652,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   }
   // ends the session of a slot, then does what follows from that
   async function endSlot(slot, because, then, delayMs = 0) {
-    const out = await stopNow(slot.job); if (slot.done) return { ok: true };
+    slot.closing = (slot.closing ?? 0) + 1; let out; try { out = await stopNow(slot.job); } finally { slot.closing -= 1; } if (slot.done) return { ok: true };
     if (out.ok) { if (out.blind) lookAgain(slot, because); then(); return { ok: true }; }
     staysUp(slot, out, because, () => endSlot(slot, because, then, delayMs), then, delayMs); onChange(slot.pid); return { ok: false, error: NOT_STOPPED(out) };
   }
@@ -817,6 +817,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       return slot.talk ? talkVerdict(slot, cut) : end(slot, { stop: phase !== 'gone', cut });
     }
     if (phase === 'gone') {
+      if (slot.closing) return; // it is being stopped just now: who stops it closes its run, with the reason
       slot.goneLooks = (slot.goneLooks ?? 0) + 1; if (slot.goneLooks < 2) return;
       if (slot.unstopped && slot.then) return slot.then(); // it could not be stopped, and has ended by itself: what waited for that is done now
       if (slot.talk) return endTalk(slot, slot.how);

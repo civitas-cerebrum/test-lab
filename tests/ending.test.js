@@ -67,6 +67,13 @@ const shut = async (w) => { await w.close(); jira.close(); };
     }
     console.log(`ok   ${name}: a stop that fails, one with no list either, one that works the second time, and a session that ends by itself`);
   }
+  if (!only || only === 'slow') { // the session is gone from the list before "claude stop" answers: the run ends with the reason it was stopped for, not as one that broke off
+    for (const name of ['limit', 'time', 'cut off', 'stop', 'pause', 'finished']) {
+      const c = CALLERS[name]; const w = await open(c); const { stop } = w.kit.driver; w.kit.driver.stop = async (job) => { const r = await stop(job); await wait(600); return r; }; const job = await c.make(w); const act = name === 'finished' ? cue(w, job, [{ verdict: true }]) : c.act(w, job); await act;
+      await until(() => !up(w, job)); await until(() => !w.pipe.status(w.pid).active); await wait(700); const t = w.ticket(K); assert(t.state === c.then && !/ended before it wrote/.test(t.error ?? ''), `${name}, slow: ${t.state}, ${t.error}`); assert.equal(w.told.filter((e) => /did not finish/.test(e.title)).length, 0, name); await shut(w);
+    }
+    console.log('ok   slow: a stop that takes a while keeps its reason');
+  }
   if (!only || only === 'blind') {
     // Claude Code says that it stopped it, and gives no list: it counts as ended, and is looked for in the next list
     const w = await open({}); const job = await started(w); const { stop, list } = w.kit.driver; w.kit.driver.stop = async () => { w.kit.driver.list = async () => null; return { ok: true }; }; assert((await w.pipe.stop(w.pid)).ok); assert.equal(w.ticket(K).state, 'stopped'); assert(!entry(w).live);
