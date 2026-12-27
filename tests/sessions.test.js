@@ -96,6 +96,13 @@ function standIn(dir) {
   assert.equal(hook('pre', { tool_name: 'Bash', tool_input: { command: 'git status' } }).stdout, '{}');
   assert.equal(JSON.parse(hook('pre', { tool_name: 'Read', tool_input: { file_path: `${base}/other/notes.txt` }, cwd: repo }).stdout).hookSpecificOutput.permissionDecision, 'ask');
   assert.equal(JSON.parse(hook('pre', 'not json').stdout).hookSpecificOutput.permissionDecision, 'ask', 'a call the guard cannot read is not waved through');
+  { // rules that cannot be read refuse, whatever the call is; and while they are written anew the guard never sees a file without them
+    const file = `${sdir}/hook.json`; const were = fs.readFileSync(file, 'utf8');
+    for (const [n, body] of [['empty', ''], ['cut off', were.slice(0, 12)], ['not rules', '[]'], ['no folders', '{}'], ['gone', null]]) { if (body === null) fs.rmSync(file); else fs.writeFileSync(file, body); for (const c of [{ tool_name: 'Read', tool_input: { file_path: `${base}/other/notes.txt` }, cwd: repo }, { tool_name: 'Bash', tool_input: { command: 'git status' }, cwd: repo }]) { const o = JSON.parse(hook('pre', c).stdout).hookSpecificOutput; assert.equal(o?.permissionDecision, 'deny', `${n}: ${c.tool_name} goes`); assert.match(o.permissionDecisionReason, /rules for this run could not be read/); } }
+    fs.writeFileSync(file, were); const W = S.createSessionDriver({ bin: () => 'claude', home: () => home, dataDir: data }); const seen = []; const look = (f) => { if (String(f) === file) seen.push(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : 'gone'); };
+    const real = { writeFileSync: fs.writeFileSync, openSync: fs.openSync }; const cut = (f) => { if (String(f) === file) { real.writeFileSync(file, ''); look(f); } }; fs.writeFileSync = (f, ...a) => { cut(f); return real.writeFileSync(f, ...a); }; try { W.setRoots(sdir, roots); assert(W.setShut(sdir, [])); } finally { Object.assign(fs, real); } assert.deepEqual(seen, [], 'the rules were empty while they were written'); assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).roots, [...new Set(roots.filter(Boolean))]); assert(!fs.existsSync(`${file}.tmp`));
+    fs.writeFileSync(file, were); console.log('s2b rules the guard cannot read refuse every call, and a rewrite of them is never seen half done');
+  }
   // the secrets: from Test Lab's file into the session's env file, quoted so the shell reads every character as it is
   const secret = { ADMIN_PASSWORD: "p'a$s`w\\o\"rd !", APP_URL: 'https://staging.shop.example.test', 'BAD NAME': 'x', MULTI: 'a\nb' };
   fs.writeFileSync(`${sdir}/secrets.json`, JSON.stringify(secret)); const envFile = `${base}/env.sh`; fs.writeFileSync(envFile, '');

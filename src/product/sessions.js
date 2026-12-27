@@ -301,9 +301,11 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   // protect: Test Lab's own files, which no session edits (run-hook.js, own)
   // made: what else it reads without a question, unless it is supervised (run-hook.js, its); decided at a start, kept after it
   const heldOf = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'hook.json'), 'utf8')) ?? {}; } catch { return {}; } };
-  const setRoots = (dir, roots, protect = [], made = heldOf(dir).made) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'hook.json'), JSON.stringify({ roots: [...new Set(roots.filter(Boolean))], protect: [...protect, { tree: path.join(dataDir, 'guard') }], ...(made ? { made } : {}) }, null, 1)); };
+  // (written beside it and put in its place: a call the guard decides meanwhile reads the old rules or the new ones, never none)
+  const putRules = (dir, rules) => { const file = path.join(dir, 'hook.json'); fs.writeFileSync(`${file}.tmp`, JSON.stringify(rules, null, 1)); patient(() => fs.renameSync(`${file}.tmp`, file)); };
+  const setRoots = (dir, roots, protect = [], made = heldOf(dir).made) => { fs.mkdirSync(dir, { recursive: true }); putRules(dir, { roots: [...new Set(roots.filter(Boolean))], protect: [...protect, { tree: path.join(dataDir, 'guard') }], ...(made ? { made } : {}) }); };
   // what no run touches (run-hook.js, touches) can change while it goes on: the coordinator may be started anew
-  const setShut = (dir, list) => { const file = path.join(dir, 'hook.json'); const h = heldOf(dir); if (!h.roots) return false; fs.writeFileSync(`${file}.tmp`, JSON.stringify({ ...h, protect: [...(h.protect ?? []).filter((x) => !x?.shut), ...list] }, null, 1)); patient(() => fs.renameSync(`${file}.tmp`, file)); return true; };
+  const setShut = (dir, list) => { const h = heldOf(dir); if (!h.roots) return false; putRules(dir, { ...h, protect: [...(h.protect ?? []).filter((x) => !x?.shut), ...list] }); return true; };
   // where Claude Code keeps a session's own files (large tool results it spills to disk and reads back)
   const ownFiles = ({ cwd, sessionId }) => path.join(projectDir(cwd, home()), sessionId);
   // Written once per session and kept at the same path: a continued session reads the path it was started with.
