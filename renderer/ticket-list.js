@@ -9,7 +9,7 @@
   // "ready to post" nor "posted". A draft that was given back to be read once more, or a ticket the team's rules keep where
   // it is, is no failure.
   const canRetry = (w) => open(w) && !!w.retry && !(w.kind === 'pr-comment' && unknown(w)) && !ruled(w);
-  const unknownIn = (t) => (t?.state === 'posting' ? [] : ticketParts(t).filter(unknown));
+  const unknownIn = (t) => (!t || t.state === 'posting' ? [] : ticketParts(t).filter(unknown)); // (no ticket: a session may be on the page before its ticket's list has come)
   // what an earlier post of the ticket did not get through, and nobody has sent or left out since
   const keptIn = (t) => (t?.state === 'posting' ? [] : (t?.unsettled ?? []).filter(kept));
   const postFailed = (t) => !t?.notSaved && (['posted', 'rejected'].includes(t?.state) ? (t.state === 'posted' && (t.posted?.writes ?? []).some(canRetry)) || unknownIn(t).length > 0 || keptIn(t).length > 0 : t?.state === 'awaiting-approval' && !!t.error && t.error !== t.checkSaid && !gateWaits(t) && !/^Not posted yet|^move to "[^"]*": not moved: /.test(t.error));
