@@ -635,7 +635,7 @@ function walk(dir, out, seen, limit, depth = 0) {
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
   for (const e of entries) {
     if (out.length >= limit) return;
-    if (e.name === 'node_modules' || e.name === '.git' || e.name.endsWith('.tmp') || /^\.env($|\.)/.test(e.name)) continue;
+    if (e.name === 'node_modules' || e.name === '.git' || e.name.endsWith('.tmp') || /^\.env($|\.)/i.test(e.name)) continue;
     const p = path.join(dir, e.name);
     if (e.isDirectory()) walk(p, out, seen, limit, depth + 1);
     else if (e.isFile()) {

@@ -129,9 +129,9 @@ function jiraCredentials(env = process.env) {
 // Files the window must never be served, wherever they sit.
 function isSecretFile(file, env = process.env) {
   const base = path.basename(file);
-  if (/^\.env($|\.)/.test(base) || /\.(pem|key|p12)$/i.test(base) || base === 'jira-token') return true;
+  if (/^\.env($|\.)/i.test(base) || /\.(pem|key|p12)$/i.test(base) || /^jira-token$/i.test(base)) return true; // (capitals or not: on most computers it is the same file)
   const p = paths(env);
-  return [p.qa, p.tokenFile].some((s) => s && path.resolve(s) === path.resolve(file));
+  return [p.qa, p.tokenFile].some((s) => s && path.resolve(s).toLowerCase() === path.resolve(file).toLowerCase());
 }
 
 // Checkouts that could hold the test env files: the workspace first.

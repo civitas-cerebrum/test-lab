@@ -533,6 +533,11 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
       for (const x of [[403, { 'x-ratelimit-remaining': '4999' }, 'Resource not accessible by personal access token'], [401, {}, 'Bad credentials']]) assert.equal(await ask(...x), 'GitHub refused the token for that repository');
     } finally { server.close(); }
   });
+  await check('q53 a secrets file is known as one however its name is written', async () => {
+    // (a settings file of its own: the computer's own one is never read here)
+    const { isSecretFile } = require('../src/settings.js'); const { envKey } = require('../src/legacy.js'); const dir = path.join(T, 'q53'); fs.mkdirSync(dir, { recursive: true }); const own = path.join(dir, 'My-Own'); fs.writeFileSync(path.join(dir, 'env'), `JIRA_API_TOKEN_FILE=${own}\n`); const env = { [envKey('ENV')]: path.join(dir, 'env') }; const is = (f) => isSecretFile(path.join(dir, f), env);
+    for (const f of ['.env', '.ENV', '.Env.Staging', 'jira-token', 'Jira-Token', 'server.PEM', 'My-Own', 'my-own']) assert(is(f), f); for (const f of ['environment.md', 'jira-tokens.md', 'my.env.png', 'my-own.md']) assert(!is(f), f);
+  });
   await check('q28 what the app looks at often is read once, not once per ticket, and is not to be changed', async () => {
     const seed = (n, by = 0) => Object.fromEntries(Array.from({ length: n }, (_, i) => { const key = `SHOP-${3000 + i}`; const state = ['posted', 'awaiting-approval', 'queued', 'failed'][(i + by) % 4]; return [key, { key, summary: `Old ${i}`, status: 'Ready for QA', type: 'Bug', stage: 'main', state, outside: false, queuedAt: new Date(i * 1000).toISOString(), history: [], runs: state === 'queued' ? [] : [{ id: `${key}-r`, startedAt: '2026-12-01T10:00:00.000Z', endedAt: '2026-12-01T10:10:00.000Z', stage: 'main', target: {}, sessionId: `s-${i}`, job: `j${i}` }], ...(state === 'posted' ? { posted: { text: 't', at: '2026-12-01T10:00:00.000Z', writes: [{ kind: 'comment', ok: true }] } } : state === 'awaiting-approval' ? { draft: { text: '✗ Failed: x', verdict: 'fail', defects: [], attachments: [], warnings: ['The comment has 300 words; the limit is 200.'], secrets: ['The comment has what looks like a secret: x.'], runId: `${key}-r`, sha: 'x', at: '2026-12-01T10:00:00.000Z' } } : {}) }]; }));
     const reads = async (n) => {
