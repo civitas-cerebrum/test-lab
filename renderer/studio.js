@@ -774,7 +774,7 @@ function laneLinkHtml(key) {
 function willHtml(t) {
   const x = t.target ?? {};
   const parts = [x.pr ? `PR ${x.pr}` : null, x.build ? (/^latest/.test(x.build) ? x.build : `build ${x.build}`) : null, x.platform, x.env].filter(Boolean);
-  return `<span class="will">Will test: ${parts.map((p) => `<b>${esc(p)}</b>`).join('<span class="sp"> · </span>')}${x.envGone ? `<span class="sp"> · </span><span class="g warn" id="env-gone" style="width:auto">no environment "${esc(x.envGone)}" any more: nothing starts until Settings → Project has one</span>` : ''}</span>`;
+  return `<span class="will">Will test: ${parts.map((p) => `<b>${esc(p)}</b>`).join('<span class="sp"> · </span>')}${x.envGone ? `<span class="sp"> · </span><span class="g warn" id="env-gone" style="width:auto">no environment "${esc(x.envGone)}" any more: nothing starts until Settings → Project has one</span>` : ''}${x.envOpen ? `<span class="faint" id="env-open"> (the stage "${esc(t.stageName ?? 'Test')}" names no environment, so the run is given all ${x.envOpen}; choose one in Settings → Project)</span>` : ''}</span>`;
 }
 const canRunNow = (t) => !studio.status?.active && !studio.status?.asking && !['running', 'needs-you', 'posting'].includes(t.state);
 // the Will-test row; a run that did not finish has its controls on its recovery card only

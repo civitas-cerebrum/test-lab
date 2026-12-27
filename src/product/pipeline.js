@@ -130,8 +130,11 @@ function runTarget(project, t, stage = {}) {
   const pr = (t?.prs ?? []).map((x) => /\/pull\/(\d+)/.exec(String(x?.url ?? ''))?.[1]).find(Boolean);
   const tag = /^\s*\[([A-Za-z]+)\]/.exec(String(t?.summary ?? ''))?.[1]?.toLowerCase();
   const gone = goneEnv(project, stage);
-  const env = gone ? null : String(stage?.environment ?? '').trim() || project?.environments?.find((e) => e?.name)?.name || 'test env'; // the environment the run uses, not the lanes' display name
-  return { pr: pr ? `#${pr}` : null, build: t?.build ? String(t.build) : pr ? `latest build of PR #${pr}` : 'latest build', platform: PLATFORMS[tag] ?? null, env, ...(gone ? { envGone: gone } : {}) };
+  // the environment the run uses, not the lanes' display name. A stage that names none leaves it to the run, which is given
+  // all of them: then all are named (envOpen: how many), never only the first
+  const all = (project?.environments ?? []).map((e) => e?.name).filter(Boolean); const own = String(stage?.environment ?? '').trim(); const open = !own && all.length > 1 ? all.length : 0;
+  const env = gone ? null : own || all.join(', ') || 'test env';
+  return { pr: pr ? `#${pr}` : null, build: t?.build ? String(t.build) : pr ? `latest build of PR #${pr}` : 'latest build', platform: PLATFORMS[tag] ?? null, env, ...(gone ? { envGone: gone } : {}), ...(open ? { envOpen: open } : {}) };
 }
 // What a finished run tested, from its own record: the target it kept when it started and the build it reported. A
 // record from an earlier build has neither; the PR and platform then come from the ticket as the run saw it, and the

@@ -207,7 +207,7 @@ async function partChanged(el) {
     if (v === 'seed' && !held(p, 'practices.testData.seed')) { hold[path] = v; say('Give the command below; it is saved then.'); return renderSheet(); }
     part = { testData: { mode: v } };
   } else if (path === 'practices.testData.seed') { if (!v) { say('A seed command is needed; the last one is kept.'); return renderSheet(); } part = { testData: { mode: 'seed', seed: v } }; }
-  else if (path.startsWith('stageEnv.')) { if (!v) return; part = { stageEnvironment: { id: path.slice(9), environment: v } }; }
+  else if (path.startsWith('stageEnv.')) { if (!v && el.closest('[data-env-gone]')) return; part = { stageEnvironment: { id: path.slice(9), environment: v } }; }
   else return;
   const r = await savePart(p, path, part); // only what this save was about is done; another choice that waits for its second field goes on waiting
   if (!r.ok && el.matches('textarea, input')) hold[path] = v; // what was typed stays in its box, beside the reason
@@ -238,11 +238,17 @@ async function loadFound() {
 }
 // The stages by the environment they test on: Settings has no other place that names it. One that names an environment the
 // project does not have starts no run, so it is said here, with the choice of another.
-const stageEnvs = (p) => [{ id: 'main', name: p.workflow?.name || 'Test', environment: p.workflow?.environment }, ...(p.stages ?? [])].filter((s) => s.environment);
+const everyStage = (p) => [{ id: 'main', name: p.workflow?.name || 'Test', environment: p.workflow?.environment }, ...(p.stages ?? [])];
+const stageEnvs = (p) => everyStage(p).filter((s) => s.environment);
 const testsOn = (p, name) => stageEnvs(p).filter((s) => name && s.environment === name).map((s) => s.name);
 function lostEnvs(p) {
   const names = (p.environments ?? []).map((e) => e.name);
   return stageEnvs(p).filter((s) => !names.includes(s.environment)).map((s) => `<div class="g warn s-why" data-env-gone="${esc(s.id)}" style="width:auto;text-align:left" role="alert">The stage "${esc(s.name)}" tests on "${esc(s.environment)}", which is not in this list, so its runs do not start. Add it again${names.length ? `, or choose another for this stage: <span class="sel"><select data-part="stageEnv.${esc(s.id)}" aria-label="Environment of the stage ${esc(s.name)}"><option value="" selected>choose…</option>${names.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select>${icon('chevron')}</span>` : '.'}</div>`).join('');
+}
+// With more than one environment: which of them each stage tests on. One that names none is given all, the live one too.
+function stageEnvHtml(p) {
+  const names = (p.environments ?? []).map((e) => e.name); if (names.length < 2) return '';
+  return everyStage(p).filter((s) => !s.environment || names.includes(s.environment)).map((s) => `<div class="s-row" data-stage-env="${esc(s.id)}"><span>The stage "${esc(s.name)}" tests on</span><span class="sel"><select data-part="stageEnv.${esc(s.id)}" aria-label="Environment of the stage ${esc(s.name)}"><option value="" ${s.environment ? '' : 'selected'}>no fixed one: a run is given all ${names.length}</option>${names.map((n) => `<option value="${esc(n)}" ${n === s.environment ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>${icon('chevron')}</span></div>`).join('');
 }
 function accessHtml(p) {
   const x = accessRows(p); const found = foundInFolder(p); const fromFiles = p.practices?.credentials?.source === 'repo-env';
@@ -251,7 +257,7 @@ function accessHtml(p) {
   const tell = (r, k) => (r.renamed && String(r[k]).trim() === r.backAs ? `<div class="dim s-back">Another one is called "${esc(r.renamed)}" now, so this one came back as "${esc(r[k])}".</div>` : '') + (r.lostPw ? '<div class="g warn s-why" style="width:auto">Its password could not be brought back. Type it again.</div>' : '');
   const offer = (kind) => found.map((f, i) => [f, i]).filter(([f]) => f.kind === kind).map(([f, i]) => `<span class="frow2"><span class="dim">Found in the folder: <b>${esc(f.name)}</b>${f.url ? ` · ${esc(f.url)}` : ''}${f.file ? ` <span class="faint">(${esc(f.file)})</span>` : ''}</span><button type="button" class="btn" data-sheet="access-found" data-i="${i}">add it</button></span>`).join('');
   return `<h4 id="sheet-access">Environments and test accounts</h4>
-    ${kv('Environments', `${x.env.map((e, i) => `<div><div class="s-row">${inp('env', i, 'name', e.name, 'name, e.g. staging')}${inp('env', i, 'url', e.url, 'https://staging.example.com', 'wide')}<button type="button" class="btn" data-sheet="access-del" data-kind="env" data-i="${i}" aria-label="Remove ${esc(e.name || 'this environment')}">remove</button></div>${why(e.touched && envProblem(e, x.env))}${tell(e, 'name')}</div>`).join('')}${undoLine(p, 'env')}${lostEnvs(p)}${offer('env')}
+    ${kv('Environments', `${x.env.map((e, i) => `<div><div class="s-row">${inp('env', i, 'name', e.name, 'name, e.g. staging')}${inp('env', i, 'url', e.url, 'https://staging.example.com', 'wide')}<button type="button" class="btn" data-sheet="access-del" data-kind="env" data-i="${i}" aria-label="Remove ${esc(e.name || 'this environment')}">remove</button></div>${why(e.touched && envProblem(e, x.env))}${tell(e, 'name')}</div>`).join('')}${undoLine(p, 'env')}${lostEnvs(p)}${stageEnvHtml(p)}${offer('env')}
       <span class="frow2"><button type="button" class="btn" data-sheet="access-add" data-kind="env">+ environment</button>${said('env')}</span>
       <div class="faint">Where runs test. With none, a run asks you.</div>`)}
     ${kv('Test accounts', `${x.acc.map((a, i) => `<div><div class="s-row">${inp('acc', i, 'label', a.label, 'name, e.g. Admin')}${inp('acc', i, 'username', a.username, 'user name or e-mail', 'wide')}${inp('acc', i, 'password', '', a.passwordSet ? 'password saved' : 'password', '', 'password')}<button type="button" class="btn" data-sheet="access-del" data-kind="acc" data-i="${i}" aria-label="Remove ${esc(a.label || 'this account')}">remove</button></div>${why(a.touched && accProblem(a, x.acc))}${tell(a, 'label')}</div>`).join('')}${undoLine(p, 'acc')}${offer('acc')}

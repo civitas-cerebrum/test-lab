@@ -629,7 +629,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   {
     const { runTarget } = require(`${APP}/src/product/pipeline.js`);
     const proj = { environments: [{ name: 'UK staging', url: 'https://staging.example.test' }, { name: 'NL staging', url: 'https://nl.example.test' }] };
-    assert.deepEqual(runTarget(proj, { summary: '[Android] Clean up legacy WalletPay', prs: [{ url: 'https://github.com/shop/app/pull/40217' }] }, {}), { pr: '#40217', build: 'latest build of PR #40217', platform: 'Android', env: 'UK staging' });
+    assert.deepEqual(runTarget(proj, { summary: '[Android] Clean up legacy WalletPay', prs: [{ url: 'https://github.com/shop/app/pull/40217' }] }, {}), { pr: '#40217', build: 'latest build of PR #40217', platform: 'Android', env: 'UK staging, NL staging', envOpen: 2 }, 'a stage that names none is given all: all are named');
     assert.deepEqual(runTarget({ environments: [] }, { summary: 'Checkout with a saved card' }, {}), { pr: null, build: 'latest build', platform: null, env: 'test env' });
     assert.equal(runTarget(proj, { summary: '[iOS] x', build: '5.2.0.1720033441' }, { environment: 'NL staging' }).build, '5.2.0.1720033441', 'a known build is named');
     assert.equal(runTarget(proj, { summary: '[web] x' }, { environment: 'NL staging' }).env, 'NL staging', 'the stage\'s environment wins');

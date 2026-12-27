@@ -329,8 +329,8 @@ function patched(p, x = {}) {
   if (x.notes !== undefined) out.notes = x.notes;
   if (Array.isArray(x.never)) out.practices.moves.never = x.never;
   if (Array.isArray(x.environments)) { out.environments = x.environments; follow(out, renamedOf(p.environments, x.environments)); }
-  // another environment for a stage: { id, environment }, one the project has
-  if (x.stageEnvironment) { const { id, environment } = x.stageEnvironment; const name = String(environment ?? ''); if (out.environments.some((e) => e?.name === name)) follow(out, null, (s) => (s === id ? name : null)); }
+  // another environment for a stage: { id, environment }, one the project has, or '' for none of its own (the run is given all)
+  if (x.stageEnvironment) { const { id, environment } = x.stageEnvironment; const name = String(environment ?? ''); if (!name || out.environments.some((e) => e?.name === name)) follow(out, null, (s) => (s === id ? name : null)); }
   if (Array.isArray(x.accounts)) out.accounts = nameAccounts(x.accounts);
   return out;
 }
