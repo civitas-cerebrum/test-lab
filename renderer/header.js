@@ -5,7 +5,7 @@
 document.getElementById('help').innerHTML = icon('help');
 document.getElementById('gear').innerHTML = icon('gear');
 
-const SHORTCUTS = [['/', 'find a ticket'], ['j k  ↓ ↑', 'next / previous ticket'], ['1–6', 'ticket tabs'], ['s', 'sessions'], ['Ctrl+]', 'leave a session\'s terminal for the list'], ['← →  Home End', 'move in the tab row'], ['r', 'go to the run button; Enter presses it'], ['c', 'Coordinator'], [',', 'Settings'], ['Esc', 'close or clear'], ['?', 'these shortcuts']];
+const SHORTCUTS = [['/', 'find a ticket'], ['j k  ↓ ↑', 'next / previous ticket'], ['1–6', 'ticket tabs'], ['s', 'sessions'], ['Ctrl+]', 'leave a terminal'], ['← →  Home End', 'move in the tab row'], ['r', 'go to the run button; Enter presses it'], ['c', 'Coordinator'], [',', 'Settings'], ['Esc', 'close or clear'], ['?', 'these shortcuts']];
 function toggleHelp(open = document.getElementById('help-pop').hidden) {
   const pop = document.getElementById('help-pop');
   if (open) pop.innerHTML = `<b>Shortcuts</b>${SHORTCUTS.map(([k, what]) => `<div class="kr"><span>${esc(what)}</span><span>${k.split('  ').map((x) => `<kbd>${esc(x)}</kbd>`).join(' ')}</span></div>`).join('')}`;
@@ -14,7 +14,7 @@ function toggleHelp(open = document.getElementById('help-pop').hidden) {
 }
 // first in line for the keyboard (registered before the views' own handlers): ? and Esc for the popover
 document.addEventListener('keydown', (e) => {
-  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '') || e.target?.closest?.('#chat-console, #session-console');
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '') && !deadTerm(e.target);
   if (e.key === '?' && !typing && !e.metaKey && !e.ctrlKey) { e.preventDefault(); e.stopImmediatePropagation(); toggleHelp(); return; }
   if (e.key === 'Escape' && !document.getElementById('help-pop').hidden) { e.preventDefault(); e.stopImmediatePropagation(); toggleHelp(false); }
 }, true);

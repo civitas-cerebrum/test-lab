@@ -1679,14 +1679,14 @@ document.addEventListener('keydown', (e) => {
   if (!studio.open) return;
   if (document.querySelector('#sheet:not([hidden])')) return;
   // the console (and its terminal) keeps its own keyboard while it is open over Projects
-  if (e.target?.closest?.('#chat, #chat-console, #session-console')) return;
+  if (e.target?.closest?.('#chat, #session-console') || inTerm(e.target)) return;
   e.stopPropagation();
   // the Sessions page: j / k, Enter and Esc are its own; s opens it from anywhere in Projects
   if (!document.querySelector('#overlay .dialog') && sessionsKey(e)) { e.preventDefault(); return; }
   // the preview in place: Esc closes it, ← → step through its list
   if (state.viewer && !e.metaKey && !e.ctrlKey) { if (e.key === 'Escape') { e.preventDefault(); state.viewer = null; showViewer(); return; } if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); stepViewer(e.key === 'ArrowLeft' ? -1 : 1); return; } }
   if (state.viewer && e.target?.closest?.('#preview, #viewer')) return; // its own buttons and scrolling; no shortcut reaches the page below
-  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) && !deadTerm(e.target);
   if (e.target.id === 's-find' && e.key === 'Enter') { e.preventDefault(); findTickets(e.target.value); return; }
   // Esc in the search: clear it (a second Esc leaves the box)
   if (e.target.id === 's-find' && e.key === 'Escape') { e.preventDefault(); if (e.target.value || studio.jira) { studio.q = ''; studio.jira = null; renderStudio(); $('#s-find')?.focus(); } else e.target.blur(); return; }

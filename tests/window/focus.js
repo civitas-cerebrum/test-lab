@@ -33,6 +33,14 @@ module.exports = (win, app) => {
         await js(`openChat()`); await wait(200); check(await on() === "the coordinator's terminal", `asked for, the terminal has no keyboard: ${await on()}`);
         await click('#s-find'); await js('detachConsole().then(attachConsole)'); await until('con.attached'); await wait(300); check(/s-find/.test(await on()), `the terminal takes the keyboard out of the search box: ${await on()}`);
       });
+
+      await section("a stopped coordinator's terminal", async () => {
+        const into = async () => { await js(`(() => { if (!chat.open) return openChat().then(() => con.term.focus()); con.term.focus(); })()`); await until(`!!document.activeElement.closest('#chat-console')`); };
+        await into(); await js(`(() => { const o = { key: ']', code: 'BracketRight', ctrlKey: true, bubbles: true, cancelable: true }; document.activeElement.dispatchEvent(new KeyboardEvent('keydown', o)); })()`); const left = await on(); check(/close/.test(left), `Ctrl+] does not leave the running coordinator's terminal: ${left}`);
+        await click('#chat [data-chat=stop]'); await answer('yes'); await until(`coordStopped() && !con.attached && !!document.querySelector('#chat .c-start')`, 20000); await wait(500); const did = {};
+        await into(); await key('Tab'); did.Tab = await on(); await into(); await key('s'); await wait(300); did.s = await js(`studio.view`); await js(`(() => { studio.view = 'tickets'; renderStudio(); })()`); await into(); await key(','); await wait(500); did[','] = await js(`sheet.mode`); await js('closeSheet()'); await into(); await key('Escape'); await wait(300); did.Esc = [await js('chat.open'), await on()];
+        log('f2 the stopped terminal:', JSON.stringify(did)); check(did.Tab !== "the coordinator's terminal" && did.s === 'sessions' && did[','] === 'settings' && did.Esc[0] === false && /^#health/.test(did.Esc[1]), `no key leaves the stopped terminal: ${JSON.stringify(did)}`); await shot('2-stopped');
+      });
       log('focus ok');
     } catch (err) { log('FAILED', err.message); await shot('failed').catch(() => {}); }
     app.exit(0);

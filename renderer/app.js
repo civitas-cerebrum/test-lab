@@ -909,7 +909,7 @@ $('#search')?.addEventListener('input', (e) => { state.query = e.target.value; r
 document.addEventListener('keydown', (e) => {
   const typing = !!$('#search') && document.activeElement === $('#search');
   if (sheet.mode) { if (e.key === 'Escape' && !document.querySelector('#overlay .dialog')) leaveSheet(); return; }
-  if (!typing && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName ?? '')) return;
+  if (!typing && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName ?? '') && !deadTerm(document.activeElement)) return;
   if (e.key === 'Escape') {
     if (state.viewer) { state.viewer = null; showViewer(); } else if (typing) { $('#search').blur(); if (state.query) { state.query = ''; $('#search').value = ''; renderSide(); renderMain(); } } else if (state.ticket) closeDetail();
     return;

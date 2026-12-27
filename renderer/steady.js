@@ -40,6 +40,10 @@ const PRESSED_BY_KEY = 'button, summary, a, [role=button], input[type=checkbox],
 window.addEventListener('keyup', (e) => { if (steady.by === 'key' && (e.key === ' ' || e.key === 'Enter')) setTimeout(letGo, 0); }, true);
 window.addEventListener('keydown', (e) => { if (e.key === 'Tab' && !e.isComposing) { hold('tab'); setTimeout(letGo, 0); } else if ((e.key === ' ' || e.key === 'Enter') && e.target?.matches?.(PRESSED_BY_KEY)) hold('key'); else if (steady.by === 'press') { steady.by = null; setTimeout(letGo, 0); } }, true);
 
+// Every key in a terminal is its session's. One that is attached to nothing (a stopped coordinator's, kept to be read) is a
+// part of the page like any other: Tab and Esc leave it, and the page's shortcuts work.
+const deadTerm = (e) => !!e?.closest?.('#chat-console') && !con.attached;
+const inTerm = (e) => !!e?.closest?.('#chat-console, #session-console') && !deadTerm(e);
 // A terminal takes the keyboard by itself only when the person has it nowhere else: not under Settings, a question or a
 // preview, and not out of a box they are writing in (a session can come up long after it was asked for).
 function termFocus(term) {

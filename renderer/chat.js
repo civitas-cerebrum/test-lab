@@ -47,6 +47,8 @@ function placeConsole() {
     con.fit = new window.FitAddon.FitAddon();
     con.term.loadAddon(con.fit);
     con.term.open($('#chat-console .term-in'));
+    // Ctrl+] leaves it, as it leaves a session's terminal: for the panel's own buttons
+    con.term.attachCustomKeyEventHandler((e) => { if (!con.attached) return false; if (e.type === 'keydown' && e.ctrlKey && !e.altKey && !e.metaKey && (e.key === ']' || e.code === 'BracketRight')) { e.preventDefault(); $('#chat [data-chat=close]')?.focus(); return false; } return true; });
     con.term.onData((d) => { if (con.attached) window.lab.consoleInput(d); });
     con.term.onResize(() => { con.moved = true; sendSize({ why: 'resized' }); });
     window.lab.onConsoleData((d) => { con.term.write(d); con.drew?.(); });
@@ -207,7 +209,7 @@ function renderChat() {
       ${stopped ? '' : ibtn('popout', 'Open in its own window', 'data-chat="popout"')}${stopped ? '' : ibtn('restart', 'Restart coordinator', 'data-chat="restart"')}${stopped ? '' : ibtn('stop', 'Stop coordinator', 'data-chat="stop"', 'danger')}${ibtn('close', 'Close the panel (the session keeps running)', 'data-chat="close"')}</div>
       <span class="dim c-sub" title="${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}">${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}${modeText}</span></div>
     <div class="c-edge" data-resize="width" title="Drag to resize the panel · double-click to reset"></div>
-    ${needsLine(h) ? `<div class="c-needs" title="${esc(needsLine(h))}"><b class="k">The coordinator asks:</b> ${esc(needsLine(h))}</div>` : ''}${chat.health?.handbook ? `<div class="c-note dim" id="coord-handbook">${esc(chat.health.handbook)}</div>` : ''}${chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : ''}<div class="c-log con"></div>${start || `<div class="c-hint dim" id="c-ask">Ask me how the testing is going, or why something waits.</div><div class="c-hint dim">Every key goes to the session, as in a terminal: Esc or Ctrl+C interrupts it, / opens its commands. Closing leaves it running.</div>`}`;
+    ${needsLine(h) ? `<div class="c-needs" title="${esc(needsLine(h))}"><b class="k">The coordinator asks:</b> ${esc(needsLine(h))}</div>` : ''}${chat.health?.handbook ? `<div class="c-note dim" id="coord-handbook">${esc(chat.health.handbook)}</div>` : ''}${chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : ''}<div class="c-log con"></div>${start || `<div class="c-hint dim" id="c-ask">Ask me how the testing is going, or why something waits.</div><div class="c-hint dim">Every key goes to the session, as in a terminal: Esc or Ctrl+C interrupts it, / opens its commands. Ctrl+] leaves the terminal. Closing leaves it running.</div>`}`;
   });
   placeConsole();
   if (stopped && !chat.startInfo) window.lab.loopStartInfo().then((i) => { chat.startInfo = i; if (chat.open) renderChat(); });
@@ -283,13 +285,13 @@ async function panelByDefault() {
 }
 // an overlaid panel makes room when the person goes to a ticket or a session (it is not remembered as closed)
 function panelGivesWay() { if (chat.open && !docks()) closeChat({ remember: false }); }
-function closeChat({ remember = true } = {}) { if (remember) rememberPanel(false); chat.open = false; chat.act = null; chat.startInfo = null; con.tries = 0; if (con.attached) detachConsole(); renderChat(); }
+function closeChat({ remember = true } = {}) { const had = !!document.activeElement?.closest?.('#chat, #chat-console'); if (remember) rememberPanel(false); chat.open = false; chat.act = null; chat.startInfo = null; con.tries = 0; if (con.attached) detachConsole(); renderChat(); if (had) $('#health')?.focus({ preventScroll: true }); } // (what opens it again)
 
 document.addEventListener('keydown', (e) => {
-  if (e.target.closest?.('#chat-console, #session-console')) return; // a terminal gets every key: Esc there belongs to its session
+  if (inTerm(e.target)) return; // a terminal gets every key: Esc there belongs to its session
   // Esc closes a panel that lies over the page; one docked beside it is part of the page, and Esc there is the page's
   // own (the search box, a dialog, back from a session). Inside the panel Esc closes it either way.
-  if (e.key === 'Escape' && chat.open && !sheet.mode && !state.viewer && !document.querySelector('#overlay .dialog') && (!docks() || e.target.closest?.('#chat'))) { e.preventDefault(); e.stopPropagation(); closeChat(); }
+  if (e.key === 'Escape' && chat.open && !sheet.mode && !state.viewer && !document.querySelector('#overlay .dialog') && (!docks() || e.target.closest?.('#chat, #chat-console'))) { e.preventDefault(); e.stopPropagation(); closeChat(); }
 }, true);
 document.addEventListener('click', async (e) => {
   const b = e.target.closest?.('[data-chat]');
