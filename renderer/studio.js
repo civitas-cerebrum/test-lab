@@ -88,7 +88,7 @@ function showProject(pid, sel = null) {
 async function loadStudio() {
   const r = await S().state();
   if (!r.ok) { studio.note = r.error; return; }
-  studio.data = r;
+  studio.data = r; if (/^Claude is not ready/.test(studio.note ?? '') && !claudeNotReady()) studio.note = null;
   if (!studio.pid || !r.projects.some((p) => p.id === studio.pid)) showProject(r.active);
   if (studio.pid) await loadStatus();
 }

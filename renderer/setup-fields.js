@@ -85,6 +85,8 @@ async function checkReady(again = false) {
   studio.prereqs = { busy: true };
   if (again) { renderStudio(); await S().engine({ recheck: true }); await loadStudio(); }
   studio.prereqs = await S().prereqs().catch(() => ({})); renderStudio();
+  // git may be there now: what the folder was said to be without it is read again (its addresses and accounts stay as they are)
+  const b = studio.builder; const had = b?.repoInfo; if (again && had?.ok) { const r = await S().repoDiscover(b.repo).catch(() => null); if (r?.ok && b.repoInfo === had) { b.repoInfo = r; renderStudio(); } }
 }
 const outLink = (url, label) => `<a class="jira" data-href="${esc(url)}">${esc(label)}</a>`;
 function readyHtml() {
