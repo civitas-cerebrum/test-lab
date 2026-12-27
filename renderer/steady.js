@@ -62,6 +62,13 @@ const PRESSED_BY_KEY = 'button, summary, a, [role=button], input[type=checkbox],
 window.addEventListener('keyup', (e) => { if (steady.by === 'key' && (e.key === ' ' || e.key === 'Enter')) setTimeout(letGo, 0); }, true);
 window.addEventListener('keydown', (e) => { if (e.key === 'Tab' && !e.isComposing) { hold('tab'); setTimeout(letGo, 0); } else if ((e.key === ' ' || e.key === 'Enter') && e.target?.matches?.(PRESSED_BY_KEY)) hold('key'); else if (steady.by === 'press') { steady.by = null; setTimeout(letGo, 0); } }, true);
 
+// A word typed at a closed dropdown is one choice: a box drawn anew has forgotten its first letters, and "live2" stopped at
+// "live". So a redraw waits as long as the browser waits for the next letter (a second), or until another key or a press.
+window.addEventListener('keydown', (e) => {
+  if (e.target?.tagName !== 'SELECT') return; const letter = e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey;
+  if (letter && (!steady.by || steady.by === 'word')) { hold('word'); clearTimeout(steady.timer); steady.timer = setTimeout(letGo, 1000); } else if (!letter && steady.by === 'word') { steady.by = null; setTimeout(letGo, 0); }
+}, true);
+
 // The focused control of a part of the page, as something that can be found again after a redraw: its id, or its data
 // attributes and which of those it is; the caret of a box goes with it. When the last redraw had to let the focus go
 // (a button is disabled while it works), that one is still looked for.

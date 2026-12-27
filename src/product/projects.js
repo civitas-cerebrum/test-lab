@@ -81,6 +81,7 @@ function asTickets(p, types) {
 // stages have. Such a stage gets an id worked out from what stands there, the same at every read, so that its tickets stay its
 // own until a save writes it down; the order of the stages plays no part in it.
 const fits = (id) => typeof id === 'string' && /^[a-z0-9]{2,12}$/.test(id) && id !== 'main';
+const worked = (id) => /^s[0-9a-f]{11}$/.test(String(id)); // such an id (one made in the setup is shorter)
 function steadyIds(rows) {
   const used = new Set(); const out = rows.map((x) => (x && typeof x === 'object' ? x : {})); const left = out.filter((x) => !(fits(x.id) && !used.has(x.id) && used.add(x.id))); if (!left.length) return out;
   const said = (x) => (x.id == null || String(x.id) === '' ? null : String(x.id)); const name = (x) => String(x.name ?? '').trim();
@@ -448,4 +449,4 @@ function stageJql(p, st) {
 // what the lanes, hints and messages call the project's test environment
 const testEnvName = (p) => String(p?.testEnv ?? '').trim() || p?.environments?.find((e) => e?.name)?.name || 'test env';
 
-module.exports = { asTickets, testEnvName, goneEnv, asksJira, renamedOf, follow, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, strayToken, unusedTokens, siteOf, emailOf, allStages, stageJql, cleanPractices, jqlProblem, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, permissionText };
+module.exports = { asTickets, testEnvName, goneEnv, worked, asksJira, renamedOf, follow, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, strayToken, unusedTokens, siteOf, emailOf, allStages, stageJql, cleanPractices, jqlProblem, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, permissionText };
