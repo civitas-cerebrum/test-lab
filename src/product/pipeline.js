@@ -548,13 +548,17 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     for (const a of fresh) emit(slot, { at: a.at, kind: 'note', agent: null, text: `Answered for you: ${a.list.map((x) => `${x.question} → ${x.answer}`).join(' · ')}` });
   }
   const collect = (slot) => { try { collectAnswers(slot); } catch { /* the next look */ } if (team && slot.sdir && projects.get(slot.pid)?.custom) try { team.collect(slot.sdir, { pid: slot.pid, key: slot.key, run: slot.runId, mask: slot.mask }); } catch { /* it is read at the next look */ } };
+  const waitId = (slot, text) => `${slot.runId}:${sha(text)}`; const STALLED = 'Its turn ended without a result: open its session to see why and tell it what to do, or stop it.';
   function setWaiting(slot, text, delayMs = T.needDelayMs) {
-    const id = `${slot.runId}:${sha(text)}`;
-    slot.waiting = { id, text, since: now() };
+    slot.waiting = { id: waitId(slot, text), text, since: now() };
     if (!slot.talk) update(slot.pid, (st) => { const t = st.tickets[slot.key]; if (t && (t.state === 'running' || t.state === 'needs-you')) { t.state = 'needs-you'; t.waiting = { text, since: slot.waiting.since, runId: slot.runId }; } });
+    tellNeeds(slot, delayMs); if (slot.talk) onChange(slot.pid);
+  }
+  // (also for one that waited already when Test Lab was closed, once its session is seen to wait still)
+  function tellNeeds(slot, delayMs) {
+    const { id, text } = slot.waiting; delete slot.waiting.again;
     emit(slot, { at: now(), kind: 'note', agent: null, text: `Needs you: ${text}` });
     notify({ kind: 'needs-you', id, target: { screen: 'session', pid: slot.pid, key: slot.key, runId: slot.runId }, delayMs, still: () => slot.waiting?.id === id && !slot.done, title: `${slot.key} needs you`, body: `${text} Open its session to answer.` });
-    if (slot.talk) onChange(slot.pid);
   }
   function clearWaiting(slot) {
     slot.waiting = null;
@@ -726,14 +730,14 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (phase === 'working') { slot.worked = (slot.worked ?? 0) + (slot.seenAt - t0); if (slot.worked - (slot.workedSaved ?? 0) >= T.workSaveMs) keepWorked(slot); }
     if (await tooDear(slot, project, phase === 'working' ? slot.seenAt - t0 : 0)) return;
     if ((slot.worked ?? 0) >= T.maxWorkMs) return limit(slot, `Stopped after ${span(T.maxWorkMs)} of work without a verdict. ▶ continues it for another ${span(T.maxWorkMs)}.`, 'it reached its time limit');
-    if (phase === 'waiting') { slot.idleSince = null; const text = S.waitText(s, sessions.needsOf(slot.job)); if (slot.waiting?.text !== text) setWaiting(slot, text); return; }
+    if (phase === 'waiting') { slot.idleSince = null; const text = S.waitText(s, sessions.needsOf(slot.job)); if (slot.waiting?.text !== text) setWaiting(slot, text); else if (slot.waiting.again) tellNeeds(slot, T.needDelayMs); return; }
     if (phase === 'working') { slot.idleSince = null; if (slot.waiting) clearWaiting(slot); return; }
     if (!slot.talk && brokeForNow(slot)) return;
     // its turn is over and no verdict is there. Nothing is typed into it for the person: after a while the ticket says so.
     slot.idleSince ??= Date.now();
-    if (slot.waiting && !slot.waiting.stall) clearWaiting(slot);
+    if (slot.waiting && !slot.waiting.stall) clearWaiting(slot); else if (slot.waiting?.again) tellNeeds(slot, 0);
     if (slot.talk) { if (Date.now() - slot.idleSince >= T.talkIdleMs) await stopTalk(slot); return; } // (when Claude Code does not stop it, it stays open here and the next look tries again)
-    if (!slot.waiting && Date.now() - slot.idleSince >= T.stallMs) { setWaiting(slot, 'Its turn ended without a result: open its session to see why and tell it what to do, or stop it.', 0); slot.waiting.stall = true; }
+    if (!slot.waiting && Date.now() - slot.idleSince >= T.stallMs) { setWaiting(slot, STALLED, 0); slot.waiting.stall = true; }
   }
 
   // ── what a run can be without for a while: its phone, the network, Claude (waits.js, phones.js) ──
@@ -1009,7 +1013,9 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
           try { fs.rmSync(eventsFile(p.id, r.id), { force: true }); } catch { /* read again below */ }
           const slot = { pid: p.id, key: t.key, repo: r.repo ?? p.repo, runId: r.id, job: r.job ?? null, sessionId: r.sessionId ?? null, sdir: r.sdir, ...(r.job ? {} : { seek: { since: Date.parse(r.startedAt) || 0, until: Date.now() + T.seekMs, from: r.from ?? 0, base: r.base ?? null, resumed: !!r.resumedFrom } }), outFile: path.join(runDir(homeOf(p, r), r.id), 'verdict.json'), mask: maskFor(p.id, p), waiting: null, adopted: true, plugins: r.plugins ?? [], achillesDir: r.achillesDir ?? null, first: validVerdict(firstFile(p.id, r.id)), at: Date.parse(r.startedAt) || Date.now() };
           slot.askedIds = !!slot.first; slot.reader = r.job && r.sessionId ? sessions.reader({ cwd: r.repo ?? p.repo, sessionId: r.sessionId, from: r.from ?? 0 }) : null; slot.base = r.base ?? 0; slot.before = r.before ?? 0; slot.worked = slot.workedSaved = Number(r.worked) || 0; slot.allow = null; // the limit is read at the first look (the sign-in mode is not known this early)
-          live.set(p.id, slot); t.state = 'running'; delete t.waiting;
+          // what it waited for when Test Lab closed stands until the first look says otherwise
+          const w = t.state === 'needs-you' && t.waiting?.runId === r.id && t.waiting.text ? t.waiting : null; if (w) slot.waiting = { id: waitId(slot, w.text), text: w.text, since: w.since, again: true, ...(w.text === STALLED ? { stall: true } : {}) };
+          live.set(p.id, slot); if (!w) { t.state = 'running'; delete t.waiting; }
           continue;
         }
         t.state = 'interrupted'; t.error = 'Test Lab was closed while this ran.'; delete t.waiting; cut.push(t);
