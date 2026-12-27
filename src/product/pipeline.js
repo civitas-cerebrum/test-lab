@@ -132,7 +132,15 @@ const envsOf = (project, stage) => { const own = String(stage?.environment ?? ''
 // verdict would count for somewhere else. A new name for the same address is no other place, and one more to choose from
 // takes nothing away. (An environment the project does not have any more is said by envGone. A run of an earlier version
 // kept the names only: it is another place for certain when that name is still there and the stage tests on another.)
+const previewIs = (url, at) => new RegExp(`^${String(url).split(/\{(?:number|branch)\}/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+')}$`).test(String(at).replace(/ \(\{branch\}: .*\)$/, ''));
+// (the same before the merge: a run started on the pull request's preview, or on this computer, and what is set there now)
+function mergeMoved(project, stage, run) {
+  const old = run.target; if (stage.lost || !['preview', 'local'].includes(old?.place)) return null; const now = runTarget(project, null, stage); const url = project.practices?.preMerge?.previewUrl;
+  if (now.place === old.place && (old.place === 'local' || !old.at || previewIs(url, old.at))) return null;
+  const say = (x) => (x.place === 'preview' ? `the preview ${x.at ?? 'of its pull request'}` : x.env); return { on: say(old), to: say(now), why: `it was started on ${say(old)}, and this stage now tests on ${say(now)}` };
+}
 function placeMoved(project, stage, run) {
+  { const x = run && project && !goneEnv(project, stage) ? mergeMoved(project, stage, run) : null; if (x) return x; }
   if (!run || !project || goneEnv(project, stage)) return null; const now = envsOf(project, stage); const old = run.target; const place = (u) => String(u).replace(/\/+$/, '');
   const given = run.envs ?? (old?.env ? (old.envOpen ? old.env.split(', ') : [old.env]).filter((n) => project.environments.some((e) => e.name === n)).map((name) => ({ name })) : []); if (!run.envs && !given.length) return null;
   const same = (a, b) => (a.url === undefined ? a.name === b.name : place(a.url) === place(b.url) && (a.envFile ?? '') === (b.envFile ?? '')); const lost = given.filter((g) => !now.some((n) => same(g, n))); if (given.length ? !lost.length : !now.length) return null;
@@ -147,8 +155,15 @@ const placesOf = (l) => (l ?? []).map((e) => e.url).filter(Boolean).join(', ') |
 // Unknown parts get a plain fallback ("latest build of PR #…", "test env"), never a guess dressed as a fact.
 const FINISHED_STATES = ['awaiting-approval', 'posted', 'rejected']; // a run finished and drafted (what it tested is its own record)
 const PLATFORMS = { android: 'Android', ios: 'iOS', web: 'Web', desktop: 'Desktop', api: 'API' };
+// The preview address of a pull request. A branch whose name cannot stand in an address as it is ("feature/x": each team
+// turns it into something else) is named beside it
+function previewAt(url, pr, branch) {
+  const at = pr ? url.replace(/\{number\}/g, pr) : url; if (!branch || !at.includes('{branch}')) return at;
+  return /^[A-Za-z0-9-]+$/.test(branch) ? at.replace(/\{branch\}/g, branch) : `${at.split(' (')[0]} ({branch}: ${branch})`;
+}
 function runTarget(project, t, stage = {}) {
   const pr = (t?.prs ?? []).map((x) => /\/pull\/(\d+)/.exec(String(x?.url ?? ''))?.[1]).find(Boolean);
+  const branch = (t?.prs ?? []).find((x) => /\/pull\/\d+/.test(String(x?.url ?? '')))?.branch ?? null;
   const tag = /^\s*\[([A-Za-z]+)\]/.exec(String(t?.summary ?? ''))?.[1]?.toLowerCase();
   const gone = goneEnv(project, stage);
   // the environment the run uses, not the lanes' display name. A stage that names none leaves it to the run, which is given
@@ -156,7 +171,7 @@ function runTarget(project, t, stage = {}) {
   const all = (project?.environments ?? []).map((e) => e?.name).filter(Boolean); const own = String(stage?.environment ?? '').trim(); const open = !own && all.length > 1 ? all.length : 0;
   // before the merge a run is told to test elsewhere: on the pull request's preview, on this computer, or, when neither is set and the stage names no environment, where the person says
   const pm = ((x) => (x && (x.where !== 'none' || !own) ? x : null))(!gone && stage?.purpose === 'pre-merge' ? project?.practices?.preMerge : null); const url = pm?.where === 'preview' ? pm.previewUrl : null;
-  if (pm) return { pr: pr ? `#${pr}` : null, build: t?.build ? String(t.build) : pr ? `latest build of PR #${pr}` : 'latest build', platform: PLATFORMS[tag] ?? null, place: pm.where, env: pm.where === 'preview' ? 'the preview of its pull request' : pm.where === 'local' ? 'this computer' : 'where you say (the run asks)', ...(url ? { at: pr ? url.replace(/\{number\}/g, pr) : url } : {}) };
+  if (pm) return { pr: pr ? `#${pr}` : null, build: t?.build ? String(t.build) : pr ? `latest build of PR #${pr}` : 'latest build', platform: PLATFORMS[tag] ?? null, place: pm.where, env: pm.where === 'preview' ? 'the preview of its pull request' : pm.where === 'local' ? 'this computer' : 'where you say (the run asks)', ...(url ? { at: previewAt(url, pr, branch) } : {}) };
   const env = gone ? null : own || all.join(', ') || 'test env';
   const plans = stage?.purpose === 'prepare'; // a planning run tests nothing, wherever its stage points
   return { ...(plans ? { plans } : {}), pr: pr ? `#${pr}` : null, build: t?.build ? String(t.build) : pr ? `latest build of PR #${pr}` : 'latest build', platform: PLATFORMS[tag] ?? null, env, ...(gone ? { envGone: gone } : {}), ...(open ? { envOpen: open } : {}) };
@@ -186,7 +201,7 @@ function testedOf(project, t) {
   const head = [lines.find((l) => l.trim()) ?? '', lines.slice(0, end < 0 ? 8 : end).join('\n'), String(t?.draft?.summary ?? '')];
   const marketRe = env ? new RegExp(`\\b([A-Z]{2,3})\\s+${env.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`) : null;
   const market = marketRe ? head.map((x) => marketRe.exec(x)?.[1]).find(Boolean) ?? null : null;
-  return { ...(kept.plans || now.plans ? { plans: true } : {}), pr: kept.pr ?? now.pr ?? said?.pr ?? inText?.pr ?? null, build: said?.text ?? inText?.text ?? null, platform: kept.platform ?? now.platform, env: market ? `${market} ${env}` : env, ...(kept.place ? (kept.at ? { at: kept.pr ? kept.at : kept.at.replace(/\{number\}/g, (now.pr ?? said?.pr ?? inText?.pr ?? '{number}').replace(/^#/, '')) } : {}) : run.envs?.length ? { at: placesOf(run.envs) } : {}), ...(!kept.place && run.envs === null ? { atUnknown: true } : {}), ...(last && run.id !== last.id ? { earlier: true } : {}) };
+  return { ...(kept.plans || now.plans ? { plans: true } : {}), pr: kept.pr ?? now.pr ?? said?.pr ?? inText?.pr ?? null, build: said?.text ?? inText?.text ?? null, platform: kept.platform ?? now.platform, env: kept.place === 'none' ? 'where you said during the run' : market ? `${market} ${env}` : env, ...(kept.place ? (kept.at ? { at: kept.pr ? kept.at : kept.at.replace(/\{number\}/g, (now.pr ?? said?.pr ?? inText?.pr ?? '{number}').replace(/^#/, '')) } : {}) : run.envs?.length ? { at: placesOf(run.envs) } : {}), ...(!kept.place && run.envs === null ? { atUnknown: true } : {}), ...(last && run.id !== last.id ? { earlier: true } : {}) };
 }
 // The pull request and the commit a run tested, as its verdict names them: its build line, else its comment, its summary.
 const PULL = /^https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/\d+/; const isPull = (u) => PULL.test(String(u ?? ''));
