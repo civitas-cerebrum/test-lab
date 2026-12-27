@@ -80,5 +80,16 @@ function lab(name, edit = () => {}, over = {}, pipeline = {}) {
     // projects without an id of their own keep the one they are known by when another is removed
     const v = lab('e2', (p, all) => { all.projects.unshift({ ...structuredClone(p), name: 'A' }, { ...structuredClone(p), name: 'B' }); delete all.projects[0].id; delete all.projects[1].id; }); const id = v.projects.all().projects.find((p) => p.name === 'B').id; v.projects.remove(v.projects.all().projects.find((p) => p.name === 'A').id); assert.deepStrictEqual(v.projects.all().projects.map((p) => p.name), ['B', 'Web shop']); assert.equal(v.projects.all().projects.find((p) => p.name === 'B').id, id); await v.close();
   });
+  await check('6 a run before the merge names the place it is told to test at, and its stage, from the queue to the post (LAB-D275)', async () => {
+    const url = 'https://pr-{number}.preview.example.test'; for (const [where, env, place, own = 'staging'] of [['preview', /^the preview of its pull request$/, /^https:\/\/pr-(\{number\}|\d+)\.preview\.example\.test$/], ['local', /^this computer$/, null], ['none', /^where you say \(the run asks\)$/, null, '']]) {
+      at(KEY, 'In Review'); const w = lab(`f${where}`, (p) => { p.stages = [stage({ id: 'pre', environment: own })]; p.practices.preMerge = { where, previewUrl: where === 'preview' ? url : '', codeRepos: [], start: '' }; }); await w.poll();
+      const says = (t0, how) => { const t = ['awaiting-approval', 'posted'].includes(t0.state) ? { target: t0.tested } : t0; assert.match(t.target.env, env, `${where}, ${how}: ${JSON.stringify(t.target)}`); if (place) assert.match(t.target.at ?? '', place, how); else assert(!t.target.at, `${how}: ${t.target.at}`); assert(!/staging/.test(JSON.stringify(t.target)), how); assert(!t.target.envOpen); };
+      says(w.ticket(KEY), 'queued'); await w.go(); says(w.ticket(KEY), 'its draft'); w.restart(); says(w.ticket(KEY), 'after a restart'); assert(w.ticket(KEY).runs.at(-1).envs, 'the environments it was given stay on its record'); const r = await w.post(); assert(r.ok, r.error); says(w.ticket(KEY), 'posted'); await w.close();
+    }
+  });
+  await check('7 a planning run is never said to have tested anything, also after its stage was taken out (LAB-D313)', async () => {
+    at(KEY, 'In Review'); const w = lab('g1', (p) => { p.stages = [stage({ id: 'plan1', name: 'Plan the test', purpose: 'prepare', onPass: null, onFail: null, posts: { comment: false, defects: false, move: false, pr: false } })]; }); await w.poll(); assert.equal(w.ticket(KEY).target.plans, true); await w.go(); assert.equal(w.ticket(KEY).tested.plans, true); const r = await w.post(); assert(r.ok, r.error); assert.equal(w.ticket(KEY).tested.plans, true, 'marked done');
+    w.hand((p) => { p.stages = []; }); assert.equal(w.ticket(KEY).tested.plans, true, 'its stage was taken out'); at(OTHER, 'Ready for QA'); await w.poll(); await w.go(OTHER); assert(!w.ticket(OTHER).tested.plans); await w.close();
+  });
   jira?.close(); if (bad.length) { console.log(`FAILED: ${bad.length} stage file checks`); process.exit(1); } console.log('all stage file checks passed'); process.exit(0);
 })();

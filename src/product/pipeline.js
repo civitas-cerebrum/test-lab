@@ -154,8 +154,12 @@ function runTarget(project, t, stage = {}) {
   // the environment the run uses, not the lanes' display name. A stage that names none leaves it to the run, which is given
   // all of them: then all are named (envOpen: how many), never only the first
   const all = (project?.environments ?? []).map((e) => e?.name).filter(Boolean); const own = String(stage?.environment ?? '').trim(); const open = !own && all.length > 1 ? all.length : 0;
+  // before the merge a run is told to test elsewhere: on the pull request's preview, on this computer, or, when neither is set and the stage names no environment, where the person says
+  const pm = ((x) => (x && (x.where !== 'none' || !own) ? x : null))(!gone && stage?.purpose === 'pre-merge' ? project?.practices?.preMerge : null); const url = pm?.where === 'preview' ? pm.previewUrl : null;
+  if (pm) return { pr: pr ? `#${pr}` : null, build: t?.build ? String(t.build) : pr ? `latest build of PR #${pr}` : 'latest build', platform: PLATFORMS[tag] ?? null, place: pm.where, env: pm.where === 'preview' ? 'the preview of its pull request' : pm.where === 'local' ? 'this computer' : 'where you say (the run asks)', ...(url ? { at: pr ? url.replace(/\{number\}/g, pr) : url } : {}) };
   const env = gone ? null : own || all.join(', ') || 'test env';
-  return { pr: pr ? `#${pr}` : null, build: t?.build ? String(t.build) : pr ? `latest build of PR #${pr}` : 'latest build', platform: PLATFORMS[tag] ?? null, env, ...(gone ? { envGone: gone } : {}), ...(open ? { envOpen: open } : {}) };
+  const plans = stage?.purpose === 'prepare'; // a planning run tests nothing, wherever its stage points
+  return { ...(plans ? { plans } : {}), pr: pr ? `#${pr}` : null, build: t?.build ? String(t.build) : pr ? `latest build of PR #${pr}` : 'latest build', platform: PLATFORMS[tag] ?? null, env, ...(gone ? { envGone: gone } : {}), ...(open ? { envOpen: open } : {}) };
 }
 // What a finished run tested, from its own record: the target it kept when it started and the build it reported. A
 // record from an earlier build has neither; the PR and platform then come from the ticket as the run saw it, and the
@@ -164,8 +168,10 @@ function runTarget(project, t, stage = {}) {
 // about the last run. A draft of the coordinator (bugs only) stands on the draft before it.
 const lastEnded = (t) => [...(t?.runs ?? [])].reverse().find((r) => r.endedAt) ?? null;
 function runOfDraft(t) { const id = t?.draft?.runId ?? t?.draft?.prior?.draft?.runId; return id ? t.runs?.find((r) => r.id === id) ?? { id } : lastEnded(t); }
+// the address of the place a run tested at: of the environments it was given, or, before the merge, the preview's
+const placeAt = (r) => (r.target?.place ? r.target.at ?? null : placesOf(r.envs));
 // where a run tests, from its record: for the run that goes on in its session, and the page while it does
-const startedOn = (r) => (r?.target?.env ? { env: r.target.env, envGone: undefined, envOpen: r.target.envOpen, at: placesOf(r.envs) } : {});
+const startedOn = (r) => (r?.target?.env ? { env: r.target.env, envGone: undefined, envOpen: r.target.envOpen, place: r.target.place, at: placeAt(r), ...(r.target.plans ? { plans: true } : {}) } : {});
 function testedOf(project, t) {
   const last = lastEnded(t); const run = runOfDraft(t); if (!run) return null;
   const stage = allStages(project ?? {}).find((x) => x.id === (run.stage ?? t.stage ?? 'main')) ?? {}; // (one that was taken out says nothing about it; never the main one)
@@ -180,7 +186,7 @@ function testedOf(project, t) {
   const head = [lines.find((l) => l.trim()) ?? '', lines.slice(0, end < 0 ? 8 : end).join('\n'), String(t?.draft?.summary ?? '')];
   const marketRe = env ? new RegExp(`\\b([A-Z]{2,3})\\s+${env.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`) : null;
   const market = marketRe ? head.map((x) => marketRe.exec(x)?.[1]).find(Boolean) ?? null : null;
-  return { pr: kept.pr ?? now.pr ?? said?.pr ?? inText?.pr ?? null, build: said?.text ?? inText?.text ?? null, platform: kept.platform ?? now.platform, env: market ? `${market} ${env}` : env, ...(run.envs?.length ? { at: placesOf(run.envs) } : {}), ...(run.envs === null ? { atUnknown: true } : {}), ...(last && run.id !== last.id ? { earlier: true } : {}) };
+  return { ...(kept.plans || now.plans ? { plans: true } : {}), pr: kept.pr ?? now.pr ?? said?.pr ?? inText?.pr ?? null, build: said?.text ?? inText?.text ?? null, platform: kept.platform ?? now.platform, env: market ? `${market} ${env}` : env, ...(kept.place ? (kept.at ? { at: kept.pr ? kept.at : kept.at.replace(/\{number\}/g, (now.pr ?? said?.pr ?? inText?.pr ?? '{number}').replace(/^#/, '')) } : {}) : run.envs?.length ? { at: placesOf(run.envs) } : {}), ...(!kept.place && run.envs === null ? { atUnknown: true } : {}), ...(last && run.id !== last.id ? { earlier: true } : {}) };
 }
 // The pull request and the commit a run tested, as its verdict names them: its build line, else its comment, its summary.
 const PULL = /^https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/\d+/; const isPull = (u) => PULL.test(String(u ?? ''));
@@ -1753,6 +1759,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // Whether Jira still brings this ticket with the query of its stage, asked right before something of it goes out by
   // itself: what was seen at the last look may be minutes old. null: it does. unsure: Jira could not say.
   async function leftFilter(jira, project, key, stage) {
+    if (stage.lost) return { unsure: true, why: `the stage "${stage.name}" is not in the project any more` };
     try {
       const i = await jira.issue(key); const hit = (await jira.search(`(${stageJql(project, stage).replace(/\s+ORDER BY[\s\S]*$/i, '')}) AND key = "${key}"`, 5, { fresh: [i.id] })).find((x) => x.key === key);
       if (hit && hit.status === i.status) return null;
@@ -1768,7 +1775,6 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const movedBy = (x, writes) => { const m = writes.filter((w) => w.kind === 'move' && w.ok && !w.before).at(-1); if (m) { x.ownMove = m.to; x.status = m.to; x.movedOut = { to: m.to, ...(m.toId ? { toId: m.toId } : {}), ...(m.since ? { since: m.since } : {}), ...(m.inside ? { inside: true } : {}), ...(x.draft?.asked ? { asked: true } : {}) }; } return m ?? null; };
   // movedOut: the same move, kept for one question: was the ticket handed back since? A check of Jira may see nothing of it
   // in between. It is gone (null) once the ticket is work again, so that one hand-back is one run, over a restart too. since:
-    if (stage.lost) return { unsure: true, why: `the stage "${stage.name}" is not in the project any more` };
   // when the ticket had last changed right before the move, on Jira's clock. A post from before this was kept says it itself.
   const movedOut = (t) => {
     if (t.movedOut !== undefined) return t.movedOut; const p = t.posted; const m = p?.movedTo && ofLastRun(t, p.at) ? (p.writes ?? []).findLast((w) => w.kind === 'move' && w.ok && !w.before && w.to === p.movedTo) : null;
