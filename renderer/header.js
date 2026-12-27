@@ -59,7 +59,7 @@ function renderStatus() {
   if (!p || !st) { const html = [co, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); sw.hidden = true; fitStatus(el, html, html.replace(/>[^<]*<\/button>/, coordProblem() ? '>Coordinator needs your OK…</button>' : '>No coordinator: why…</button>')); renderSwitcher(); return; }
   sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on); sw.title = `Auto pick-up: ${autoLine(st)}${st.on && !st.auto ? ` Results: ${postsWord(p)}.` : ''}`;
   const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
-  const need = st.tickets.filter(needsMe).length + projectAsks().filter((x) => x.count).length; const held = st.tickets.filter((t) => ['stopped by the check', 'look first'].includes(groupOf(t))).length; const failed = st.tickets.filter((t) => groupOf(t) === 'posting failed').length; const ready = st.tickets.filter((t) => groupOf(t) === 'awaiting-approval').length; const running = st.tickets.filter((t) => ['running', 'posting'].includes(t.state) && !needsMe(t)).length; const paused = n('paused'); const wants = st.tickets.reduce((k, t) => k + requestsWaiting(t).length, 0);
+  const need = st.tickets.filter(needsMe).length + projectAsks().filter((x) => x.count).length; const held = st.tickets.filter((t) => ['stopped by the check', 'look first'].includes(groupOf(t))).length; const failed = st.tickets.filter(leftOver).length; const ready = st.tickets.filter((t) => groupOf(t) === 'awaiting-approval').length; const running = st.tickets.filter((t) => ['running', 'posting'].includes(t.state) && !needsMe(t)).length; const paused = n('paused'); const wants = st.tickets.reduce((k, t) => k + requestsWaiting(t).length, 0);
   // level 0: in full · 1: short words · 2: without the Jira check · 3: without "Auto pick-up on" (the switch
   // beside the line shows it) · 4: what needs you and the coordinator's problem, then "…" · 5: without the "…" ·
   // 6: the problem as one word (its tooltip says what it is) · 7: without it, when the pill beside the line says it
@@ -115,8 +115,8 @@ function renderSwitcher() {
   for (const b of document.querySelectorAll('#top .navtab')) { if (b.dataset.act === 'loop') b.hidden = !hasLoop(); b.classList.toggle('on', b.dataset.act === tab); if (b.dataset.act === 'sessions') { const n = (typeof ss !== 'undefined' ? ss.list : []).filter((x) => x.state === 'needs-you').length; b.dataset.n = n || ''; b.title = n ? `${n} session${n === 1 ? ' needs' : 's need'} you (s)` : 'Every session Test Lab started for a ticket (s)'; } }
   if (!d?.projects?.length || studio.builder) { el.innerHTML = ''; el.dataset.html = ''; return; } // cleared: the next draw puts it back
   const html = `<span class="sel"><select data-s-change="project" aria-label="Project">${d.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === studio.pid ? 'selected' : ''}>${esc(p.name || p.jira.projectKey)}</option>`).join('')}<option disabled>──────</option><option value="__edit">Edit this project's setup…</option><option value="__new">+ New project…</option></select>${icon('chevron')}</span>`;
-  if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
-  const sel = el.querySelector('select'); if (sel) { sel.value = studio.pid ?? sel.value; sizeSwitcher(sel); }
+  if (el.dataset.html !== html) { const mark = focusMark(el); byKeys.redraw = true; try { el.innerHTML = html; } finally { byKeys.redraw = false; } el.dataset.html = html; const s = el.querySelector('select'); if (s) s.value = studio.pid ?? s.value; refocus(el, mark); }
+  const sel = el.querySelector('select'); if (sel) { if (byKeys.choice?.el !== sel) sel.value = studio.pid ?? sel.value; sizeSwitcher(sel); }
 }
 // "needs you" in the status line: the first ticket that needs you, with its question in view and under the keyboard,
 // from wherever the person is (Loop, Sessions, another tab of the ticket, the setup)
@@ -126,7 +126,7 @@ async function openNeeds(what = null) {
   // the one that has waited longest; pressed again on its page, the next one
   const list = what === 'failed' || what === 'rules' ? [] : groupsOf(all).find((g) => g.states[0] === 'needs-you')?.tickets ?? []; const t = nextOf(list, hereOn());
   if (!t && what !== 'failed' && st?.notConfirmed) { await openSettings(); document.querySelector('#sheet-custom')?.scrollIntoView({ block: 'start' }); return; }
-  return openTicketAsk(t ?? nextOf(all.filter(postFailed), hereOn()));
+  return openTicketAsk(t ?? nextOf(all.filter(leftOver), hereOn()));
 }
 // the ticket whose card is on the screen now
 const hereOn = () => (studio.open && studio.view === 'tickets' && !studio.foreign && !studio.builder && studio.pane === 'overview' && !(typeof sheet !== 'undefined' && sheet.mode) ? studio.sel : null);

@@ -217,7 +217,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     if (typeof githubToken === 'string' && githubToken.trim()) vault.set('github:token', githubToken.trim());
     onProjectsChanged();
     // an edit can change what each stage picks up: check Jira now, so tickets the old queries queued are skipped
-    if (before) Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {});
+    if (before) { Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {}); pipeline.retryWaiting(r.project.id); }
     return { ok: true, project: pub(r.project), ...(r.warnings ? { warnings: r.warnings } : {}) };
   }));
   // Settings edits only the queries: the pickup query (empty = built from the workflow) and the saved filters.
@@ -271,6 +271,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     }
     onProjectsChanged();
     if (part.never) Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {}); // what is picked up changed
+    if (part.environments || part.stageEnvironment) pipeline.retryWaiting(r.project.id); // a ticket may have waited for its environment
     return { ok: true, project: pub(r.project), ...(gone.length ? { gone } : {}) };
   }));
   ipcMain.handle('studio-save-queries', safe(({ pid, jql, filters, known }) => {
@@ -360,12 +361,14 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-draft-attach-file', P((pid, key, file) => pipeline.attachFile(pid, String(key), String(file ?? ''))));
   ipcMain.handle('studio-draft-drop-attachment', P((pid, key, i) => pipeline.dropAttachment(pid, String(key), refOf(i))));
   ipcMain.handle('studio-approve', P((pid, key, fingerprint, again) => pipeline.post(pid, String(key), String(fingerprint), { again: Array.isArray(again) ? again.map(String) : [] })));
-  ipcMain.handle('studio-retry-post', P((pid, key) => pipeline.retryPost(pid, String(key))));
+  ipcMain.handle('studio-retry-post', P((pid, key, of) => pipeline.retryPost(pid, String(key), typeof of === 'string' ? of : null)));
+  ipcMain.handle('studio-leave-kept', P((pid, key, of) => pipeline.leaveKept(pid, String(key), String(of))));
   ipcMain.handle('studio-recheck', P((pid, key) => pipeline.recheck(pid, String(key))));
   // a comment or a move the coordinator asked for: sha is what the person was shown, to the status the button named
   ipcMain.handle('studio-request-decide', P((pid, key, id, d) => pipeline.decideRequest(pid, String(key), String(id), { approve: d?.approve === true, sha: d?.sha ?? null, to: d?.to ?? null })));
   ipcMain.handle('studio-reject', P((pid, key) => pipeline.reject(pid, String(key))));
   ipcMain.handle('studio-reopen', P((pid, key, what) => pipeline.reopen(pid, String(key), what === 'bugs' ? 'bugs' : 'draft')));
+  ipcMain.handle('studio-draft-stage', P((pid, key, id) => pipeline.setDraftStage(pid, String(key), String(id))));
   ipcMain.handle('studio-draft-move', P((pid, key, on) => pipeline.setMove(pid, String(key), !!on)));
   // the ticket's own description, read from Jira when the ticket is opened (read-only, kept nowhere)
   ipcMain.handle('studio-ticket-text', P(async (pid, key) => { if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; const i = await jiraFor(projects.get(pid)).issue(String(key)); return { ok: true, text: i.description ?? '' }; }));

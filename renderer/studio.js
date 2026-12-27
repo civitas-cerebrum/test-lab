@@ -515,6 +515,8 @@ function practicesStep() {
   const b = studio.builder; const D = b.disc; const R = b.repoInfo?.ok ? b.repoInfo : null; const pr = b.practices;
   const statusNames = D?.statuses.map((x) => x.name) ?? [];
   const envNames = b.environments.map((e) => e.name).filter(Boolean);
+  // one that is not there any more stays the choice until another is made: "any" would be every environment, the live one too
+  const envOf = (path) => { const now = getPath(b, path); const gone = now && !envNames.includes(now); return envNames.length || gone ? field('Environment', select(path, [...(gone ? [[now, `${now} (not there any more: no run starts)`]] : []), ...envNames], { empty: 'any of the project\'s environments' })) : ''; };
   const chips = (kind, i, picked) => `<div class="filters">${statusNames.map((n) => `<button class="${picked.includes(n) ? 'on' : ''}" data-s="${kind}" data-i="${i}" data-name="${esc(n)}">${esc(n)}</button>`).join('')}</div>`;
   const used = new Set(b.stages.map((x) => x.purpose));
   const sugg = (D?.stageSuggestions ?? []).filter((x) => !used.has(x.purpose));
@@ -525,7 +527,7 @@ function practicesStep() {
       ${field('When it fails, move to', select(`stages.${i}.onFail`, statusNames, { empty: 'leave it where it is' }))}
       <div class="s-row">May send: ${Object.entries(POSTS_LABEL).map(([k, l]) => chk(`stages.${i}.posts.${k}`, l)).join('')}</div>
       ${field('Runs on', select(`stages.${i}.here`, [['true', 'this computer'], ['false', 'a teammate\'s computer (Test Lab here leaves it alone)']]))}
-      ${envNames.length ? field('Environment', select(`stages.${i}.environment`, envNames, { empty: 'any of the project\'s environments' })) : ''}
+      ${envOf(`stages.${i}.environment`)}
       ${field('What the agent should do here', `<input type="text" data-b="stages.${i}.instructions" value="${esc(st.instructions)}" placeholder="e.g. re-test each Rework sub-task on staging and close the loop on it">`)}</div>`;
   return `<h2>How you work</h2>
     <p>Every team tests a little differently: when testing starts, how a bug is reported, which tickets are off limits, where test data comes from. Test Lab proposes answers from what it read in Jira and the repository; correct what is wrong. A run is told all of this, and Test Lab itself enforces what it posts and moves.</p>
@@ -534,7 +536,7 @@ function practicesStep() {
     <p class="dim">A stage is one point in your workflow where testing happens. Most teams have one; some also test before the merge, confirm fixes on a shared environment, or sign the ticket off. Test Lab checks each stage's statuses; a ticket that moves on to the next stage carries what the earlier ones found.</p>
     <div class="s-stage"><div class="s-row"><input type="text" data-b="wf.name" value="${esc(b.wf.name ?? 'Test')}" style="width:220px"><span class="dim">${esc(PURPOSE_LABEL.test)} · picks up ${b.wf.trigger.map((x) => `"${esc(x)}"`).join(' or ') || 'your query'} (set on the Workflow step)</span></div>
       <div class="s-row">May send: ${Object.entries(POSTS_LABEL).map(([k, l]) => chk(`wf.posts.${k}`, l)).join('')}</div>
-      ${envNames.length ? field('Environment', select('wf.environment', envNames, { empty: 'any of the project\'s environments' })) : ''}</div>
+      ${envOf('wf.environment')}</div>
     ${b.stages.map(stageCard).join('')}
     ${sugg.map((x) => `<div class="s-msg dim">Suggested: <b>${esc(x.name)}</b>. ${esc(x.reason)} <button class="btn" data-s="add-stage" data-tpl="${esc(JSON.stringify(x))}">+ add it</button></div>`).join('')}
     <div class="frow2"><button class="btn" data-s="add-stage" data-tpl="">+ add a stage</button></div>
@@ -749,16 +751,16 @@ function playHtml(t, active, canRun, attrs = (act) => `data-s="${act}"`) {
   // the first run is the one a newcomer has to find: its button says so; the other controls are icons
   const first = () => `<button type="button" class="btn primary run-first" ${attrs('run')} title="${esc(`Test Lab tests the ticket and drafts what to post. ${thenSays()}`)}">${icon('play')}Run test</button>`;
   // another ticket runs: ▶ puts this one next, and the queue keeps that promise with auto pick-up on or off
-  const after = studio.status?.active?.key; const resume = t.state === 'paused' ? !!t.runs?.some((r) => r.sessionId) : DIDNT.includes(t.state) ? !!t.resumable : !!t.deferred?.resume;
+  const after = studio.status?.active?.key; const resume = t.state === 'paused' ? !!t.runs?.some((r) => r.sessionId) && !t.envMoved : DIDNT.includes(t.state) ? !!t.resumable : !!t.deferred?.resume;
   const take = () => (t.state === 'queued' ? b('queued', resume ? 'Do not continue it' : 'Remove from queue', 'dequeue') : '');
-  const later = () => (attrs('x') !== 'data-s="x"' || !after || after === t.key || t.decide || !['queued', 'removed', 'skipped', ...DIDNT, ...(resume ? ['paused'] : [])].includes(t.state) ? '' : (t.asked ? '' : `<button type="button" class="btn primary run-after" ${attrs('run-after')} title="${esc(`It ${resume ? 'continues where it stopped' : 'is tested'} by itself when ${after} is done, with auto pick-up on or off`)}">${icon('play')}${esc(askedText(after, resume, t.state === 'paused'))}</button>`) + (t.asked ? take() : ''));
+  const later = () => (attrs('x') !== 'data-s="x"' || !after || after === t.key || t.decide || !['queued', 'removed', 'skipped', ...DIDNT, ...(resume || t.envMoved ? ['paused'] : [])].includes(t.state) ? '' : (t.asked ? '' : `<button type="button" class="btn primary run-after" ${attrs('run-after')} title="${esc(`It ${resume ? 'continues where it stopped' : 'is tested'} by itself when ${after} is done, with auto pick-up on or off`)}">${icon('play')}${esc(askedText(after, resume, t.state === 'paused'))}</button>`) + (t.asked ? take() : ''));
   let out = '';
   if (t.stopping) out = ''; // it is on its way: a second press would change nothing
   else if (active) out = b('pause', 'Pause', 'pause') + b('stop', 'Stop', 'stop', 'danger');
-  else if (t.state === 'paused') out = (canRun ? b('play', 'Resume', 'resume', 'primary') : later()) + b('stop', 'Stop', 'stop', 'danger');
+  else if (t.state === 'paused') out = (!canRun ? later() : t.envMoved ? b('replay', 'Start over', attrs('x') === 'data-s="x"' ? 'start-over' : 'run', 'primary') : b('play', 'Resume', 'resume', 'primary')) + b('stop', 'Stop', 'stop', 'danger');
   else if (!canRun) out = later();
   else if (FINISHED.includes(t.state)) out = attrs('x') === 'data-s="x"' ? `<button type="button" class="btn run-first" ${attrs('again')} aria-label="Run again" title="The same scenarios, on the latest build">${icon('play')}Run again</button>` : b('play', 'Run again', 'again');
-  else if (DIDNT.includes(t.state)) out = (t.runs?.some((r) => r.sessionId) ? b('play', 'Continue', 'resume', 'primary') : '') + b('replay', 'Start over', 'run');
+  else if (DIDNT.includes(t.state)) out = (t.runs?.some((r) => r.sessionId) && !t.envMoved ? b('play', 'Continue', 'resume', 'primary') : '') + b('replay', 'Start over', 'run');
   else out = first() + (t.state === 'removed' ? b('queue', 'Add to queue', 'enqueue') : '');
   return out ? `<span class="runctl" role="group" aria-label="Run controls">${out}</span>` : '';
 }
@@ -772,7 +774,7 @@ function laneLinkHtml(key) {
 function willHtml(t) {
   const x = t.target ?? {};
   const parts = [x.pr ? `PR ${x.pr}` : null, x.build ? (/^latest/.test(x.build) ? x.build : `build ${x.build}`) : null, x.platform, x.env].filter(Boolean);
-  return `<span class="will">Will test: ${parts.map((p) => `<b>${esc(p)}</b>`).join('<span class="sp"> · </span>')}</span>`;
+  return `<span class="will">${t.envMoved && t.state === 'paused' ? 'Was testing' : 'Will test'}: ${parts.map((p) => `<b>${esc(p)}</b>`).join('<span class="sp"> · </span>')}${x.at ? ` <span class="faint" data-at>${esc(x.at)}</span>` : ''}${x.envGone ? `<span class="sp"> · </span><span class="g warn" id="env-gone" style="width:auto">no environment "${esc(x.envGone)}" any more: nothing starts until Settings → Project has one</span>` : ''}${x.envOpen ? `<span class="faint" id="env-open"> (the stage "${esc(t.stageName ?? 'Test')}" names no environment, so the run is given all ${x.envOpen}; choose one in Settings → Project)</span>` : ''}</span>`;
 }
 const canRunNow = (t) => !studio.status?.active && !studio.status?.asking && !['running', 'needs-you', 'posting'].includes(t.state);
 // the Will-test row; a run that did not finish has its controls on its recovery card only
@@ -781,13 +783,13 @@ const canRunNow = (t) => !studio.status?.active && !studio.status?.asking && !['
 function testedHtml(t) {
   const x = t.tested; const build = x.build ?? buildOf(x.earlier ? '' : ddOf(t)?.runs?.find((r) => r.build)?.build)?.text ?? null;
   const parts = [x.pr ? `PR ${x.pr}` : null, build, x.platform, x.env].filter(Boolean);
-  return `<span class="will tested">Tested: ${parts.map((p) => `<b>${esc(p)}</b>`).join('<span class="sp"> · </span>')}${build ? '' : '<span class="sp"> · </span><span class="faint">build not recorded</span>'}</span>`;
+  return `<span class="will tested">Tested: ${parts.map((p) => `<b>${esc(p)}</b>`).join('<span class="sp"> · </span>')}${x.at ? ` <span class="faint" data-at>${esc(x.at)}</span>` : x.atUnknown ? ' <span class="faint" data-at>address not known</span>' : ''}${build ? '' : '<span class="sp"> · </span><span class="faint">build not recorded</span>'}</span>`;
 }
 function runRowHtml(t, active, canRun) {
   // a code folder of the project the run's session was not given (it is not there, or Claude Code does not trust it):
   // named here, on the ticket, since what was tested was tested without it
   const notGiven = (t.notGiven ?? []).length ? `<div class="s-msg g warn" id="not-given">This run's session was not given ${t.notGiven.map((x) => `<b>${esc(x.dir)}</b> (${esc(x.why)})`).join(', ')}. ${t.notGiven.some((x) => /exist/.test(x.why)) ? 'Put the folder back at that path: Test Lab has no screen that changes it at the moment.' : ''}</div>` : '';
-  return `<div class="runrow" data-runrow>${t.tested && !active && (FINISHED.includes(t.state) || t.state === 'posting') ? testedHtml(t) : willHtml(t)}<span class="grow"></span>${DIDNT.includes(t.state) && !active ? '' : playHtml(t, active, canRun)}</div>${notGiven}${unusedLine(t)}`;
+  return `<div class="runrow" data-runrow>${t.tested && !active && (FINISHED.includes(t.state) || t.state === 'posting') ? testedHtml(t) : willHtml(t)}<span class="grow"></span>${DIDNT.includes(t.state) && !active ? '' : playHtml(t, active, canRun)}</div>${t.envMoved ? `<div class="s-msg ${active ? 'dim' : 'g warn'}" id="env-moved" role="status">${esc(t.envMoved)}</div>` : ''}${t.envUnsure ? `<div class="s-msg dim" id="env-unsure" role="status">${esc(t.envUnsure)}</div>` : ''}${notGiven}${unusedLine(t)}`;
 }
 // The ticket page: key, title and one status line, then the tab row at the top. Overview is the default tab: the
 // "Will test" line with the run controls and the one state card (#pin) the ticket's state calls for.
@@ -845,7 +847,7 @@ function bugsHtml(t, bugs) {
 }
 // Drafts whose place another one took (by a new run, a new verdict, or by bringing another one back) are kept, newest first:
 // one line each, above the ticket's card, with the way back.
-const EARLIER_WHY = { 'the ticket was handed back': 'The ticket was handed back', 'a new run started': 'A new run started', 'its session wrote a new verdict': 'Its session wrote a new verdict', 'you brought an earlier draft back': 'You brought an earlier draft back', 'a new run': 'A new run started', 'a new verdict from its session': 'Its session wrote a new verdict' };
+const EARLIER_WHY = { 'the ticket moved on to another stage': 'The ticket moved on to another stage', 'the ticket was handed back': 'The ticket was handed back', 'a new run started': 'A new run started', 'its session wrote a new verdict': 'Its session wrote a new verdict', 'you brought an earlier draft back': 'You brought an earlier draft back', 'a new run': 'A new run started', 'a new verdict from its session': 'Its session wrote a new verdict' };
 function earlierDraftHtml(t) {
   const list = t.earlier ?? []; if (!list.length) return '';
   const busy = ['running', 'needs-you', 'posting', 'queued'].includes(t.state);
@@ -863,8 +865,8 @@ function pinHtml(t, active) {
   if (t.state === 'needs-you') return `<section class="pin q" id="pin" tabindex="-1" data-pin="question">${waitingHtml(t, active)}</section>`;
   if (d && t.state === 'awaiting-approval') return `<section class="pin" id="pin" tabindex="-1" data-pin="draft">${draftHtml(t, d)}</section>`;
   // stopped by a limit (spending, or hours of work), not by the person: the reason and the amount, in the run's own words
-  if (t.state === 'paused' && cutSays(t)) return `<section class="pin q" id="pin" tabindex="-1" data-pin="limit"><div class="pin-h"><span class="what warn">${cutSays(t)}</span><span class="aside">its session kept</span></div><div>${esc(t.error ?? '')}</div><div class="dim">Nothing runs on this ticket until you continue it; other tickets and auto pick-up carry on.${t.limit ? ' The limits are in <button type="button" class="link-btn" data-s="open-project-settings">Settings → Project</button>.' : ''}</div></section>`;
-  if (t.state === 'paused') return '<section class="pin q" id="pin" tabindex="-1" data-pin="paused"><div class="pin-h"><span class="what warn">Paused</span><span class="aside">at a safe point, its session kept</span></div><div>Held between two steps of the run. Nothing runs on this ticket until you resume; other tickets and auto pick-up carry on.</div></section>';
+  if (t.state === 'paused' && cutSays(t)) return `<section class="pin q" id="pin" tabindex="-1" data-pin="limit"><div class="pin-h"><span class="what warn">${cutSays(t)}</span><span class="aside">its session kept</span></div><div>${esc(t.error ?? '')}</div><div class="dim">Nothing runs on this ticket until you ${t.envMoved ? 'start it over' : 'continue it'}; other tickets and auto pick-up carry on.${t.limit ? ' The limits are in <button type="button" class="link-btn" data-s="open-project-settings">Settings → Project</button>.' : ''}</div></section>`;
+  if (t.state === 'paused') return `<section class="pin q" id="pin" tabindex="-1" data-pin="paused"><div class="pin-h"><span class="what warn">Paused</span><span class="aside">at a safe point, its session kept</span></div><div>Held between two steps of the run. Nothing runs on this ticket until you ${t.envMoved ? 'start it over' : 'resume'}; other tickets and auto pick-up carry on.</div></section>`;
   if (t.state === 'rejected' && d) return `${notPostedHtml(t)}${(t.posted?.writes ?? []).some((w) => !postRecord.unknown(w)) ? postedHtml(t) : ''}`;
   if (t.state === 'posting') return postingHtml(t);
   // a ticket posted before whose later run did not finish: how to go on comes first, what was posted stays below it
@@ -899,6 +901,19 @@ function unknownHtml(t) {
   if (t.state === 'posting') return ''; const waits = t.state === 'awaiting-approval'; const l = postRecord.ticketParts(t).filter((w) => postRecord.unknown(w) && !(waits && w.kind === 'defect'));
   return l.map((w) => { const name = postRecord.nameOf(w); const at = w.kind === 'pr-comment' ? 'on the pull request' : w.kind === 'move' ? 'done' : 'in Jira'; const looks = w.kind !== 'defect' && w.kind !== 'pr-comment' && (w.retry || (waits && !w.of));
     return `<div class="s-gate" data-unknown="${esc(postRecord.idOf(w))}" role="group" aria-label="${esc(`${name} may be ${at}`)}"><b>${esc(`${name[0].toUpperCase()}${name.slice(1)} may already be ${at}.`)}</b> No answer came when ${w.asked ? 'the coordinator\'s request was sent' : 'it was sent'}${w.of && !w.asked && t.draft?.at !== w.of ? ', from an earlier draft' : ''}. ${looks ? 'Test Lab looks for it before it sends it again. If you have looked, say what is there:' : 'Look there, then say what you see:'}<div class="frow2"><button type="button" class="btn" data-s="maybe-there" data-id="${esc(postRecord.idOf(w))}">It is there</button><button type="button" class="btn" data-s="maybe-not" data-id="${esc(postRecord.idOf(w))}">It is not there</button></div></div>`; }).join('');
+}
+// What an earlier post did not get through: it stays here, with the way to send it, until it went or the person leaves it out
+function keptHtml(t) {
+  if (t.state === 'posting') return ''; const l = [...keptIn(t), ...(t.unsettled ?? []).filter((w) => postRecord.unknown(w) && canRetry(w))]; const wait = ['running', 'needs-you', 'paused', 'awaiting-approval'].includes(t.state) ? 'It can go once the run is over and its draft is posted or closed' : null; const busy = studio.busy === 'retry';
+  return [...new Set(l.map((w) => w.of))].map((of) => { const own = l.filter((w) => w.of === of); const stage = own[0].stageName; const left = own.some(postRecord.kept); const head = left ? 'Not sent from an earlier post' : 'Not known whether it was sent, from an earlier post';
+    return `<div class="s-warn" data-kept="${esc(of)}" role="group" aria-label="${head}"><b>${head}${stage ? ` (${esc(stage)})` : ''}:</b>${own.map((w) => ` ${esc(postRecord.nameOf(w))}: ${esc(String(w.error ?? 'no reason given').replace(/[.\s]+$/, ''))}.`).join('')}<div class="frow2">${own.some(canRetry) ? `<button type="button" class="btn primary" data-s="retry-post" data-of="${esc(of)}" ${busy || wait ? 'disabled' : ''} title="${wait ?? 'Sends only what is named here; what went through is not sent again'}">${busy ? 'retrying…' : 'Retry posting'}</button>` : ''}${left ? `<button type="button" class="btn" data-s="leave-kept" data-of="${esc(of)}" ${busy ? 'disabled' : ''} title="It is not sent and not shown any more">Leave it out</button>` : ''}</div></div>`; }).join('');
+}
+// What a run wrote at a stage that posts no comment, such as the plan and the questions of one that prepares the test: this
+// run's, and that of the stages before
+function unsentHtml(t) {
+  const d = t.draft; const own = d?.unsent ? [{ name: d.stageName ?? 'this stage', text: d.unsent, own: true }] : []; const told = (t.history ?? []).filter((h) => h.text && h.of !== d?.at).reverse(); const before = (t.earlier ?? []).find((e) => e.unsent && !(t.history ?? []).some((h) => h.of === e.at));
+  const l = [...own, ...(before && !own.length ? [{ name: before.stageName ?? 'Test', text: before.unsent, at: before.at }] : []), ...told]; // (before: handed back within its stage)
+  return l.map((h) => `<section class="s-outcome" data-unsent><h3>${esc(h.name)} <span class="faint">not sent to Jira</span></h3>${h.own ? `<div class="md">${jiraText(h.text)}</div>` : `<details data-keep="unsent:${esc(t.key)}:${esc(h.at)}"${studio.kept[`unsent:${t.key}:${h.at}`] ? ' open' : ''}><summary>What its run wrote ${esc(agoShort(h.at))}</summary><div class="md">${jiraText(h.text)}</div></details>`}</section>`).join('');
 }
 // A post that did not get through, in one line on top: why, what went and what did not, and the button that tries again
 function postFailedHtml(writes, button, why = null, rest = true, failed = false) { // rest: something is left to send; failed: a draft that was refused, whatever its parts say
@@ -1000,9 +1015,9 @@ function overviewHtml(t, active, canRun) {
   // after a post: the next draft, with the keyboard on it; the page itself stays, so the person sees that it went out
   const next = studio.next === t.key && t.state === 'posted' ? nextOf(readyList(), null) : null;
   const line = next ? `<button type="button" class="s-nextd" data-s="next-draft" data-key="${esc(next.key)}">${esc(t.key)} posted · next: <b>${esc(next.key)}</b> ›</button>` : '';
-  return `${line}${runRowHtml(t, active, canRun)}${requestsHtml(t)}${unknownHtml(t)}${pin}${published}${shelvedHtml(t)}${extra}${outcome ? '' : ticketTextHtml(t)}
+  return `${line}${runRowHtml(t, active, canRun)}${requestsHtml(t)}${unknownHtml(t)}${keptHtml(t)}${pin}${published}${shelvedHtml(t)}${extra}${outcome ? '' : ticketTextHtml(t)}
     ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${answersHtml(t)}${assumedHtml(t)}
-    ${outcome}${outcome ? ticketTextHtml(t) : ''}`; // what came of it first, then the ticket's own text
+    ${outcome}${unsentHtml(t)}${outcome ? ticketTextHtml(t) : ''}`; // what came of it first, then the ticket's own text
 }
 // A ticket in the loop's lanes that no project has in its list: the same ticket page, read-only (no runs or posts
 // here; those belong to a project). Esc or "back" returns to where it was opened from.
@@ -1034,7 +1049,7 @@ function nowHtml(tickets) {
   const row = (say) => (t) => `<button type="button" class="s-nowrow" data-s="select" data-key="${esc(t.key)}"><b>${esc(t.key)}</b><span class="sum">${esc(t.summary)}</span><span class="dim">${esc(say(t))}</span></button>`; const rows = (l, say) => l.map(row(say));
   const wants = askingFirst(tickets).flatMap((t) => requestsWaiting(t).map((r) => row(() => wantsText(r).replace(/^The coordinator asks to /, ''))(t)));
   const waiting = [['first', 'Before the tickets', asks.filter((x) => !x.count).map(askRow)], // (these have a place of their own in the header, without a number)
-    ['needs', 'Needs you', [...asks.filter((x) => x.count).map(askRow), ...rows(of('needs-you'), stateLabel)]], ['failed', 'Posting failed', rows(of('posting failed'), stateLabel)],
+    ['needs', 'Needs you', [...asks.filter((x) => x.count).map(askRow), ...rows(of('needs-you'), stateLabel)]], ['failed', 'Posting failed', [...rows(of('posting failed'), stateLabel), ...rows(tickets.filter((t) => leftOver(t) && groupOf(t) !== 'posting failed'), (t) => `${stateLabel(t)}, part of an earlier post is open`)]],
     ['held', "Held by the team's check", rows(of('stopped by the check', 'look first'), stateLabel)], ['ready', 'Ready to post', rows(of('awaiting-approval'), (t) => agoShort(sinceOf(t)))], ['requests', 'The coordinator asks', wants]].filter(([, , l]) => l.length);
   const parts = [...(waiting.length ? waiting : [['needs', 'Needs you', [], 'Nothing waits for you.']]),
     ['running', 'Running', rows(of('running'), (t) => (t.state === 'posting' ? 'posting' : agoShort(t.runs?.at(-1)?.startedAt).replace(/^(.*) ago$/, 'started $1 ago'))), 'Nothing is running.'],
@@ -1188,7 +1203,8 @@ function draftHtml(t, d) {
     ${d.attachments?.length ? `<div class="s-part">Attachments · ${d.attachments.length}</div>${draftAttachments(d)}` : ''}
     ${d.move || d.moveOffered ? `<div class="s-part">Status</div><label class="s-chk s-move"><input type="checkbox" data-draft-move ${d.move ? 'checked' : ''}> <span>Move ${esc(t.key)} to <b>${esc(d.move ?? d.moveOffered)}</b></span></label>${d.moveBarred && !d.move ? `<div class="g warn" data-barred style="width:auto">${esc(t.key)} is not moved: ${esc(d.moveBarred)}.</div>` : ''}` : ''}
     ${d.pr ? prHtml(t, d) : d.prDropped ? `<div class="s-part">Pull request</div><div class="s-item s-dropped"><span class="grow faint">Comment on ${esc(d.prDropped.url)}</span><span class="faint">Left out</span><span class="faint" aria-hidden="true">·</span><button class="link-btn" data-s="restore-pr" title="Send it with the post after all">restore</button></div>` : ''}
-    <div class="frow2 s-postrow"><button class="btn primary" data-s="approve" ${studio.busy === 'approve' || emptied(t) || mustSay(d) || d.gate?.checking ? 'disabled' : ''}>${studio.busy === 'approve' ? 'posting…' : mustSay(d) ? 'Answer the question above first' : d.gate?.checking ? 'being checked…' : emptied(t) ? 'Nothing to post yet' : esc(postLabel(freshOf(t, d)))}</button><button class="btn" data-s="reject" title="Nothing is sent. The draft is kept and can be reopened.">Don't post</button><span class="s-cleared g warn" role="status" style="width:auto"${emptied(t) ? '' : ' hidden'}>The comment is empty. Write it, or <button type="button" class="link-btn" data-s="text-back">put the draft's text back</button>.</span></div></div>`;
+    ${t.stageGone ? `<div class="g warn s-msg" id="stage-gone" style="width:auto;text-align:left" role="alert">The stage "${esc(t.stageGone)}" of this draft was removed from the project, so it is not posted by another stage's rules. It counts for <span class="sel"><select data-draft-stage aria-label="The stage this draft counts for"><option value="" selected>choose a stage…</option>${(studio.status?.stages ?? []).map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select>${icon('chevron')}</span>, or put it aside with "Don't post".</div>` : ''}
+    <div class="frow2 s-postrow"><button class="btn primary" data-s="approve" ${t.stageGone || studio.busy === 'approve' || emptied(t) || mustSay(d) || d.gate?.checking ? 'disabled' : ''}>${studio.busy === 'approve' ? 'posting…' : t.stageGone ? 'Choose its stage first' : mustSay(d) ? 'Answer the question above first' : d.gate?.checking ? 'being checked…' : emptied(t) ? 'Nothing to post yet' : esc(postLabel(freshOf(t, d)))}</button><button class="btn" data-s="reject" title="Nothing is sent. The draft is kept and can be reopened.">Don't post</button><span class="s-cleared g warn" role="status" style="width:auto"${emptied(t) ? '' : ' hidden'}>The comment is empty. Write it, or <button type="button" class="link-btn" data-s="text-back">put the draft's text back</button>.</span></div></div>`;
 }
 // the search's words marked in a text
 function hl(text) {
@@ -1222,7 +1238,7 @@ function jiraBlock(title, r, inFilter = false) {
       if (t.known === 'removed') return `<div class="jkrow" data-key="${esc(t.key)}">${open}<span class="acts" role="group" aria-label="${esc(t.key)}">${ibtn('play', 'Test this', `data-s="test-this" data-key="${esc(t.key)}"`, 'primary')}${ibtn('queue', 'Add to queue', `data-s="enqueue" data-key="${esc(t.key)}"`)}</span></div>`;
       return open; }
     const x = t.target ?? {};
-    const will = [x.pr ? `PR ${x.pr}` : x.build, x.platform, x.env].filter(Boolean).join(' · ');
+    const will = [x.pr ? `PR ${x.pr}` : x.build, x.platform, x.env ?? (x.envGone ? `no environment "${x.envGone}" any more, so it does not start` : null)].filter(Boolean).join(' · ');
     return `<div class="jrow" data-key="${esc(t.key)}"><div style="min-width:0"><span class="k">${hl(t.key)}</span> <span class="chip">${esc(t.status ?? '')}</span><span class="tt">${hl(t.summary)}</span>
       <div class="sub">Will test ${esc(will || x.build || 'the latest build')}${running ? ` · ${studio.status.on ? 'starts after' : 'waits in the queue:'} ${esc(running)}${studio.status.on ? '' : ' is running and auto pick-up is off'}` : ''}</div></div>
       <div class="acts" role="group" aria-label="${esc(t.key)}">${ibtn('play', 'Test this', `data-s="test-this" data-key="${esc(t.key)}"`, 'primary')}${ibtn('queue', 'Add to queue', `data-s="enqueue" data-key="${esc(t.key)}"`)}</div></div>`;
@@ -1371,6 +1387,7 @@ document.addEventListener('change', async (e) => {
   if (e.target.dataset?.sChange === 'project' && e.target.value === '__edit') { e.target.value = studio.pid; return startEdit(); }
   if (e.target.dataset?.sChange === 'project' && e.target.value === '__new') { e.target.value = studio.pid; return startNew(); }
   if (e.target.dataset?.sChange === 'project') { if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; const to = e.target.value; showProject(to); renderStudio(); await S().setActive(to); await loadStatus(); renderStudio(); return; }
+  if (e.target.dataset?.draftStage != null) { const t = ticket(); const id = e.target.value; if (!t || !id) return; return act('drop', async () => { const s = await saveTyped(t); return s.ok ? S().draftStage(studio.pid, t.key, id) : s; }); }
   if (e.target.dataset?.draftMove != null) { const t = ticket(); if (!t) return; const on = e.target.checked; return act('drop', async () => { const s = await saveTyped(t); return s.ok ? S().draftMove(studio.pid, t.key, on) : s; }); }
   const path = e.target.dataset?.b;
   if (!path || !studio.builder) return;
@@ -1603,7 +1620,8 @@ document.addEventListener('click', async (e) => {
     const r = (t.requests ?? []).find((x) => x.id === btn.dataset.id); if (!r || studio.busy === `req:${r.id}`) return;
     return act(`req:${r.id}`, () => S().decideRequest(pid, t.key, r.id, a === 'request-yes' ? { approve: true, sha: r.sha, to: r.to ?? null } : { approve: false }), t.key);
   }
-  if (a === 'retry-post') { if (studio.busy === 'retry') return; return act('retry', () => S().retryPost(pid, t.key), t.key); }
+  if (a === 'retry-post') { if (studio.busy === 'retry') return; return act('retry', () => S().retryPost(pid, t.key, btn.dataset.of), t.key); }
+  if (a === 'leave-kept') return act('drop', () => S().leaveKept(pid, t.key, btn.dataset.of), t.key);
   if (a === 'run') { const r = await withOk(pid, t.key, {}, () => act('run', async () => { if (t.state !== 'queued') await S().requeue(pid, t.key); return S().run(pid, t.key); }, t.key)); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }
   if (a === 'stop') {
     const running = studio.status.active?.key === t.key;

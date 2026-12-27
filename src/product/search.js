@@ -3,16 +3,18 @@
 // of it would test. Searching only reads: it never queues or starts anything.
 'use strict';
 
-const { runTarget } = require('./pipeline.js');
+const { runTarget } = require('./pipeline.js'); const { allStages } = require('./projects.js');
 
 const SIGN_IN = 'Jira needs you to sign in again.';
 const LIST_MAX = 500; const WORDS_MAX = 50; // more than that is said (`more`), so nobody takes the first ones for all
 const q = (s) => `"${String(s).replace(/["\\]/g, ' ')}"`;
 
 function createSearch({ projects, pipeline, jiraFor }) {
+  // the stage that would test it: the one it is in, else the one whose status it has, else the first (as a run by hand does)
+  const stageFor = (project, k, t) => { const all = allStages(project); return all.find((s) => k && s.id === (k.stage ?? 'main')) ?? all.find((s) => (s.statuses ?? []).includes(t.status)) ?? all[0]; };
   const mark = (pid, project, tickets) => {
     const known = new Map((pipeline.status(pid)?.tickets ?? []).map((t) => [t.key, t]));
-    return tickets.map((t) => { const k = known.get(t.key); return { ...t, known: k && k.state !== 'skipped' ? k.state : null, target: runTarget(project, { ...k, ...t }, {}) }; });
+    return tickets.map((t) => { const k = known.get(t.key); return { ...t, known: k && k.state !== 'skipped' ? k.state : null, target: runTarget(project, { ...k, ...t }, stageFor(project, k, t)) }; });
   };
   // an expired or refused sign-in reads as "sign in again", never as an empty list
   const failed = (err) => {

@@ -36,6 +36,7 @@ function unsavedIn(p) {
   const row = (what, name, problem, begun, same) => { if (problem ? begun : !same) out.push([what, name, problem ?? 'It could not be saved.']); };
   if (e && e.jql.trim() !== (p.workflow.jql ?? '').trim()) out.push(['The pickup query', '', 'It is saved with "save the query".']);
   for (const f of e?.filters ?? []) row('The filter', f.name.trim() || f.stored?.name, filterProblem(f), f.stored || any(f.name, f.jql), f.stored && f.stored.name === f.name.trim() && f.stored.jql === f.jql.trim());
+  for (const s of stageEnvs(p)) { const to = envPick(p, s); if (to) out.push([`${to}, chosen for the stage`, s.name, `It is saved with "Test on ${to}".`]); }
   const saved = (r) => r.stored && [r.sent, typedOf(r.stored)].includes(typedOf(r));
   for (const r of x.env) row('The environment', r.name.trim() || r.stored?.name, envProblem(r, x.env), r.stored || any(r.name, r.url), saved(r));
   x.acc.forEach((r, i) => { const pw = box(`[data-access="acc:${i}:password"]`); row('The account', r.label.trim() || r.stored?.label, accProblem(r, x.acc), r.stored || pw || any(r.label, r.username), saved(r) && !pw); });
@@ -53,7 +54,7 @@ function unsavedIn(p) {
 async function unsavedAtQuit() {
   const drafts = (await draftsAtQuit().catch(() => [])).map((text) => ({ draft: true, text }));
   if (sheet.mode !== 'settings') return drafts;
-  const el = $('#sheet'); const mark = focusMark(el); if (el.contains(document.activeElement)) document.activeElement.blur();
+  const el = $('#sheet'); const mark = focusMark(el); if (el.contains(document.activeElement)) document.activeElement.blur(); if (el.contains(byKeys.choice?.el ?? null)) takeChoice(); // (behind another window, blur tells nobody)
   while (saves.size) await Promise.allSettled([...saves]);
   const p = sheetProject(); const list = p ? unsavedIn(p) : []; refocus(el, mark);
   return [...drafts, ...list.map(([what, name, why]) => ({ text: `${what}${name ? ` "${name}"` : ''}: not saved. ${why}` }))];
@@ -65,7 +66,7 @@ async function leaveSheet() {
   sheet.leaving = true;
   try {
     // leaving with the keyboard: the box being typed in is done, and what it holds is saved like after a click elsewhere
-    const el = $('#sheet'); const mark = focusMark(el); if (el.contains(document.activeElement)) document.activeElement.blur();
+    const el = $('#sheet'); const mark = focusMark(el); if (el.contains(document.activeElement)) document.activeElement.blur(); if (el.contains(byKeys.choice?.el ?? null)) takeChoice();
     while (saves.size) await Promise.allSettled([...saves]);
     const p = sheetProject(); const list = p ? unsavedIn(p) : [];
     if (list.length && await confirmDialog(`<h3>Close without saving?</h3>${list.map(([what, name, why]) => `<div>${what}${name ? ` "${esc(name)}"` : ''}: not saved. ${esc(why)}</div>`).join('')}`, [['close', 'Close, drop it', 'danger'], ['stay', 'Keep editing', 'primary']]) !== 'close') { refocus(el, mark); return false; }

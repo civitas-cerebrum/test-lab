@@ -192,7 +192,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert(sent.length && sent.every((w) => w.path && fs.existsSync(w.path)), `an attachment write keeps its file: ${JSON.stringify(sent)}`);
     assert.deepEqual(t.out.map((f) => [f.name, f.gone]), sent.map((w) => [w.name, false]), JSON.stringify(t.out));
     assert(started.prompt.includes('"build" (the build that was tested'), 'the run is asked which build it tested');
-    assert.deepEqual(t.tested, { pr: null, build: 'build 4242424 (abc1234)', platform: null, env: 'staging' }, JSON.stringify(t.tested));
+    assert.deepEqual(t.tested, { pr: null, build: 'build 4242424 (abc1234)', platform: null, env: 'staging', at: 'https://staging.shop.example.test' }, JSON.stringify(t.tested));
     const r = t.runs.at(-1); assert.equal(r.build, 'build 4242424 (abc1234)'); assert.equal(r.target.env, 'staging');
     // an earlier build's record: attachments by name only, no target or build on the run; the files are found through
     // the draft, one gone from disk says so, and the build is "not recorded" rather than guessed
@@ -629,7 +629,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   {
     const { runTarget } = require(`${APP}/src/product/pipeline.js`);
     const proj = { environments: [{ name: 'UK staging', url: 'https://staging.example.test' }, { name: 'NL staging', url: 'https://nl.example.test' }] };
-    assert.deepEqual(runTarget(proj, { summary: '[Android] Clean up legacy WalletPay', prs: [{ url: 'https://github.com/shop/app/pull/40217' }] }, {}), { pr: '#40217', build: 'latest build of PR #40217', platform: 'Android', env: 'UK staging' });
+    assert.deepEqual(runTarget(proj, { summary: '[Android] Clean up legacy WalletPay', prs: [{ url: 'https://github.com/shop/app/pull/40217' }] }, {}), { pr: '#40217', build: 'latest build of PR #40217', platform: 'Android', env: 'UK staging, NL staging', envOpen: 2 }, 'a stage that names none is given all: all are named');
     assert.deepEqual(runTarget({ environments: [] }, { summary: 'Checkout with a saved card' }, {}), { pr: null, build: 'latest build', platform: null, env: 'test env' });
     assert.equal(runTarget(proj, { summary: '[iOS] x', build: '5.2.0.1720033441' }, { environment: 'NL staging' }).build, '5.2.0.1720033441', 'a known build is named');
     assert.equal(runTarget(proj, { summary: '[web] x' }, { environment: 'NL staging' }).env, 'NL staging', 'the stage\'s environment wins');
@@ -1136,7 +1136,8 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     // 21e the Evidence tab attaches a file to the draft and removes it: each changes the fingerprint, nothing is sent,
     // and the same rules as a run's evidence hold (inside the project, an evidence type)
     {
-      const r0 = await tool.handler(bug); assert(!r0.isError, r0.text);
+      { const was = await tool.handler(bug); assert(!was.isError && /already filed as SHOP-\d+/.test(was.text), `under the title it had before the person changed it: ${was.text}`); assert.equal(t20().state, 'posted'); }
+      const r0 = await tool.handler({ ...bug, summary: 'The badge counts removed items' }); assert(!r0.isError, r0.text);
       const wA = jira.writes.length; const sha0 = t20().draft.sha; const n0 = t20().draft.attachments.length;
       const good = path.join(ev, 'main-repro.png'); const xml = path.join(ev, 'trace.xml'); fs.writeFileSync(xml, '<x/>');
       assert.equal(typeof pB.attachFile, 'function', 'the pipeline attaches a file to the draft');

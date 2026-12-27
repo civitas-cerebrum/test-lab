@@ -328,10 +328,27 @@ function patched(p, x = {}) {
   if (x.testData) for (const k of ['mode', 'seed']) if (x.testData[k] !== undefined) out.practices.testData[k] = x.testData[k];
   if (x.notes !== undefined) out.notes = x.notes;
   if (Array.isArray(x.never)) out.practices.moves.never = x.never;
-  if (Array.isArray(x.environments)) out.environments = x.environments;
+  if (Array.isArray(x.environments)) { out.environments = x.environments; follow(out, renamedOf(p.environments, x.environments)); }
+  // another environment for a stage: { id, environment }, one the project has, or '' for none of its own (the run is given all)
+  if (x.stageEnvironment) { const { id, environment } = x.stageEnvironment; const name = String(environment ?? ''); if (!name || out.environments.some((e) => e?.name === name)) follow(out, null, (s) => (s === id ? name : null)); }
   if (Array.isArray(x.accounts)) out.accounts = nameAccounts(x.accounts);
   return out;
 }
+// Environments given another name in this save: each row says the name it is stored under (was). old -> new, all at once, so
+// that two which swap names do not end up as one.
+function renamedOf(before, after) {
+  const name = (e) => String(e?.name ?? '').trim(); const had = new Set((before ?? []).map(name)); const out = new Map();
+  for (const e of after ?? []) { const was = String(e?.was ?? '').trim(); if (was && name(e) && was !== name(e) && had.has(was)) out.set(was, name(e)); }
+  return out;
+}
+// the stages go along: a stage names its environment, and a name nobody has any more is no environment (goneEnv)
+function follow(p, renamed, choose = () => null) {
+  const to = (id, now) => choose(id) ?? renamed?.get(String(now ?? '').trim()) ?? now;
+  p.workflow = { ...p.workflow, environment: to('main', p.workflow?.environment) }; if (Array.isArray(p.stages)) p.stages = p.stages.map((s) => ({ ...s, environment: to(s.id, s.environment) }));
+}
+// The environment a stage names and the project does not have (any more), or null. Such a stage tests nowhere: never on the
+// others, among which may be the live one. A stage that names none leaves it to the run, as the setup says.
+const goneEnv = (p, stage) => { const n = String(stage?.environment ?? '').trim(); return n && !(p?.environments ?? []).some((e) => e?.name === n) ? n : null; };
 const envName = (v) => String(v ?? '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').replace(/^(?=\d)/, 'ACCOUNT_').slice(0, 36);
 function nameAccounts(list) {
   const used = new Set(list.map((a) => envName(a?.env)).filter(Boolean)); const seen = new Set();
@@ -401,4 +418,4 @@ function stageJql(p, st) {
 // what the lanes, hints and messages call the project's test environment
 const testEnvName = (p) => String(p?.testEnv ?? '').trim() || p?.environments?.find((e) => e?.name)?.name || 'test env';
 
-module.exports = { asTickets, testEnvName, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, strayToken, unusedTokens, siteOf, emailOf, allStages, stageJql, cleanPractices, jqlProblem, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, permissionText };
+module.exports = { asTickets, testEnvName, goneEnv, renamedOf, follow, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, strayToken, unusedTokens, siteOf, emailOf, allStages, stageJql, cleanPractices, jqlProblem, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, permissionText };
