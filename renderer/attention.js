@@ -9,6 +9,7 @@ function coordWaitsToo() { const pr = typeof coordProblem === 'function' ? coord
 const folderWords = (fs) => `${fs.length === 1 ? 'the folder' : `${fs.length} folders`}`;
 const folderCodes = (fs) => fs.map((f) => `<code>${esc(f.dir)}</code>`).join(' and ');
 const HOME_WORDS = 'Claude Code never keeps this OK for your home folder. Choose a project folder inside it: "Edit this project\'s setup…" in the project menu.';
+const homeOnly = (fs) => fs.some((f) => f.home); // no OK can be given for one of these: another folder is needed
 // Test Lab's own question. Only Allow records anything: the person's OK, in Claude Code's settings, for the folders shown.
 async function allowRuns(pid, key = null, folders = runsNeed()) {
   if (!folders.length) return true;
@@ -42,12 +43,12 @@ function runsAskHtml() {
   const fs = runsNeed(); if (!fs.length || studio.builder || studio.view === 'sessions') return '';
   const both = coordWaitsToo(); const n = (studio.status.tickets ?? []).filter((t) => t.needsOk).length;
   const home = fs.some((f) => f.home);
-  return `<div class="s-note need coord-ask" id="runs-ask" role="status"><div class="ca-text"><b>${both ? 'Runs and the coordinator need your OK.' : 'Runs need your OK.'}</b> ${home ? esc(HOME_WORDS) : `Claude Code asks before it works in a folder. ${fs.some((f) => f.own) ? 'Every test runs' : 'These tests read code'} in ${folderCodes(fs)}.`} ${fs.some((f) => f.own) ? 'Until then no test starts' : 'Until then they do not start; other tests do'}${n ? `; ${n === 1 ? '1 ticket waits' : `${n} tickets wait`} in the queue` : ''}.</div>${home ? '' : `<span class="frow2"><button type="button" class="btn primary" data-s="allow-runs">let runs use ${folderWords(fs)}…</button></span>`}</div>`;
+  return `<div class="s-note need coord-ask" id="runs-ask" role="status"><div class="ca-text"><b>${home ? 'Runs need another project folder.' : both ? 'Runs and the coordinator need your OK.' : 'Runs need your OK.'}</b> ${home ? esc(HOME_WORDS) : `Claude Code asks before it works in a folder. ${fs.some((f) => f.own) ? 'Every test runs' : 'These tests read code'} in ${folderCodes(fs)}.`} ${fs.some((f) => f.own) ? 'Until then no test starts' : 'Until then they do not start; other tests do'}${n ? `; ${n === 1 ? '1 ticket waits' : `${n} tickets wait`} in the queue` : ''}.</div>${home ? '' : `<span class="frow2"><button type="button" class="btn primary" data-s="allow-runs">let runs use ${folderWords(fs)}…</button></span>`}</div>`;
 }
 // on the ticket that waits
 function needsOkHtml(t) {
   const fs = runsNeed().filter((f) => t.needsOk.includes(f.dir)); const own = fs.some((f) => f.own); const home = fs.some((f) => f.home);
-  return `<section class="pin q" id="pin" tabindex="-1" data-pin="ok"><div class="pin-h"><span class="what warn">Waits for your OK</span><span class="aside">nothing was started; it stays in the queue</span></div>
+  return `<section class="pin q" id="pin" tabindex="-1" data-pin="ok"><div class="pin-h"><span class="what warn">${home ? 'Needs another folder' : 'Waits for your OK'}</span><span class="aside">nothing was started; it stays in the queue</span></div>
     <div>${home ? esc(HOME_WORDS) : `Claude Code has not been told that it may work in ${folderCodes(fs)}${own ? '' : ', a code folder this project\'s runs read'}.`}</div>
     <div class="frow2">${home ? '' : `<button type="button" class="btn primary" data-s="allow-runs">let runs use ${folderWords(fs)}…</button>`}${own ? '' : `<button type="button" class="btn" data-s="run-without" title="Starts the run without ${esc(t.needsOk.join(', '))}. The session cannot read that folder; nothing about Claude Code's trust is changed.">Run without that folder</button>`}</div></section>`;
 }
@@ -85,7 +86,8 @@ function projectAsks() {
   if (st.unreadable) add('Test Lab', "This project's list of tickets cannot be read", 'see what to do', 'data-act="needs" data-what="damage"', true);
   else if (st.doubtful) add('Test Lab', 'A data file was damaged: nothing goes on by itself until you confirm', 'read and confirm', 'data-act="needs" data-what="damage"', true);
   if (st.notConfirmed) add('Test Lab', `No run starts and nothing is posted: ${st.notConfirmed}`, 'open Settings', 'data-act="needs" data-what="rules"', true);
-  const fs = runsNeed(); if (fs.length) add('Runs', `Claude Code needs your OK for ${folderWords(fs)}`, 'give the OK', 'data-s="allow-runs"');
+  const fs = runsNeed(); if (homeOnly(fs)) add('Runs', 'They cannot work in your home folder: another project folder is needed', 'choose it', 'data-s="other-folder"');
+  else if (fs.length) add('Runs', `Claude Code needs your OK for ${folderWords(fs)}`, 'give the OK', 'data-s="allow-runs"');
   const x = jiraTrouble(st); if (x) add('Jira', x.b, x.retry ? 'try again' : 'put it right', `data-s="${x.s}"`);
   const pr = typeof coordProblem === 'function' ? coordProblem() : null; const asked = typeof coordWord === 'function' && coordWord()?.[0] === 'need';
   if (pr && !coordWaitsToo()) add('Coordinator', pr.kind === 'trust' ? 'It needs your OK for the folder it works in' : 'It could not start', 'see why', 'data-act="coord-ok"');
@@ -99,6 +101,7 @@ async function openJiraToken() {
 }
 async function attentionClick(a) {
   if (a === 'allow-runs') { const t = ticket(); await allowRuns(studio.pid, t?.needsOk ? t.key : null); return true; }
+  if (a === 'other-folder') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit(); const box = document.querySelector('#studio [data-b="repo"]'); box?.focus(); box?.scrollIntoView({ block: 'center' }); return true; }
   if (a === 'confirm-damage') { const r = await S().confirmDamage(studio.pid); if (!r?.ok) studio.note = r?.error ?? 'That did not work.'; await loadStatus(); renderStudio(); return true; }
   if (a === 'jira-signin') { await openJiraToken(); return true; }
   if (a === 'jira-site') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit(); document.querySelector('#studio [data-b="jira.site"]')?.focus(); return true; }

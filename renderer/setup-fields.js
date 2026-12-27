@@ -152,8 +152,11 @@ function folderHtml(b) {
   const offers = more.map((u, i) => `<div class="frow2 s-offer"><span>This folder names another address: <b>${esc(u)}</b>${R.urlFiles?.[u] ? ` <span class="faint">(from ${esc(R.urlFiles[u])})</span>` : ''}</span><button type="button" class="btn" data-s="env-offer" data-i="${i}">add it</button></div>`).join('');
   return `<div class="dim s-msg" id="s-found">${kept}${kept && (env.length || acc.length) ? ' ' : ''}${env.length ? `Test environment${env.length === 1 ? '' : 's'}: ${env.map((e) => `<b>${esc(e.name)}</b> · ${esc(e.url)}${R.urlFiles?.[e.url] ? ` <span class="faint">(from ${esc(R.urlFiles[e.url])})</span>` : ''}`).join(', ')}.` : own.length ? '' : `No test environment address was found in the folder; a run asks you which to use, or add one in ${where} after this.`}
       ${acc.length ? `Test accounts named there: ${acc.map((a) => `<b>${esc(a.label)}</b>`).join(', ')}; ${b.id ? `their sign-ins are in ${where}.` : `give their user names and passwords in ${where} after this.`}` : ''}</div>${offers}
-    ${R.isGit ? '' : `<div class="s-warn">${studio.prereqs && !studio.prereqs.busy && !studio.prereqs.git ? 'git was not found on this computer' : 'This folder is not a git repository'}. Test Lab can still test the running application and keep its tests here, but a run cannot read what a ticket changed in the code, compare with the version before the change, or commit the tests it writes.</div>`}`;
+    ${R.home ? `<div class="s-warn" id="s-home">${esc(homeSaid(R, b.repo))}</div>` : R.isGit ? '' : `<div class="s-warn">${studio.prereqs && !studio.prereqs.busy && !studio.prereqs.git ? 'git was not found on this computer' : 'This folder is not a git repository'}. Test Lab can still test the running application and keep its tests here, but a run cannot read what a ticket changed in the code, compare with the version before the change, or commit the tests it writes.</div>`}`;
 }
+
+// the home folder can never be a project's folder: said where it is chosen, not at the first run
+const homeSaid = (R, repo) => `Runs cannot work in ${R.isGit && R.dir !== R.homeDir ? `${repo}: its git repository is your home folder` : 'your home folder'}. Claude Code never keeps your OK for it. Choose the folder of your application or its tests${R.isGit && R.dir !== R.homeDir ? ', with a git repository of its own' : ' inside it'}.`;
 
 /* ---------- Settings → Project ---------- */
 const sheetDisc = (p) => sheet.disc?.[p.id] ?? null;

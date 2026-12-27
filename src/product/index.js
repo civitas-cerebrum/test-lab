@@ -190,7 +190,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     const [node, npm, git] = await Promise.all([ask('node'), ask('npm'), ask('git')]);
     return { ok: true, node, npm, git };
   }));
-  ipcMain.handle('studio-repo-discover', safe((dir) => discoverRepo(String(dir ?? ''))));
+  ipcMain.handle('studio-repo-discover', safe((dir) => { const r = discoverRepo(String(dir ?? '')); return r.ok ? { ...r, home: atHome(r.dir), homeDir: homeDir() } : r; }));
   // the password of an account that is gone goes with it: a later account of the same name must not inherit it
   // "undo" beside it brings the account back with its password: for that short while the password is kept here, in memory
   const removedPw = new Map(); const UNDO_KEEPS = 60_000; const heldKey = (pid, id) => `${pid}:${String(id).slice(0, 40)}`;
@@ -317,7 +317,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-set-active', safe((id) => { projects.setActive(String(id)); onProjectsChanged(); return { ok: true }; }));
   // the folders runs need the person's OK for, with where Claude Code keeps it (a checkout's root) and whether it can be kept at all
   const homeDir = () => { try { return require('node:fs').realpathSync(require('node:os').homedir()); } catch { return require('node:os').homedir(); } };
-  const folderInfo = (pid, dirs) => dirs.map((dir) => ({ dir, record: coord.trustRecord(dir), home: coord.trustRecord(dir) === homeDir(), own: dir === projects.get(pid)?.repo }));
+  const atHome = (dir) => coord.trustRecord(dir) === homeDir(); // Claude Code keeps no OK for the home folder, nor for one whose git repository is the home folder
+  const folderInfo = (pid, dirs) => dirs.map((dir) => ({ dir, record: coord.trustRecord(dir), home: atHome(dir), own: dir === projects.get(pid)?.repo }));
   // a token that is not there is known without asking Jira, also when nothing asks (auto pick-up off)
   const noToken = (pid) => { const p = projects.get(pid); if (!p || tokenFor(p.jira.site, p.jira.email)) return {}; const no = noTokenOf(p.jira.site, p.jira.email); return { lastError: no.error, lastErrorKind: no.kind }; };
   const statusOf = (pid, how) => ({ ...pipeline.status(pid, how), ...noToken(pid) }); // for the window and for the coordinator's file: both are told the same
