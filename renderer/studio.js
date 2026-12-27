@@ -53,7 +53,8 @@ function takeSaved(b, now) {
   Object.assign(b, next); Object.assign(b.jira, at); b.start = now;
 }
 // the setup is closed without saving: what it stored on the way (a Jira token) goes, unless a project uses it
-function leaveSetup() { if (!studio.builder) return; studio.builder = null; S().setupLeft().catch(() => {}); }
+// (what was connected in it may have saved a project's token: the header and the banner are read again)
+function leaveSetup() { if (!studio.builder) return; studio.builder = null; S().setupLeft().catch(() => {}).then(loadStatus).then(() => { if (studio.open) renderStudio(); else renderStatus(); }).catch(() => {}); }
 function newBuilder(from = null) {
   const b = freshBuilder(from); b.rulesOf = projectAt(b); b.start = builtOf(b); // (which Jira project its statuses and rules were set for: setup-project.js)
   b.propose = { wf: !from || !from.workflow.trigger.length, practices: !from?.practices }; return b;
@@ -92,11 +93,16 @@ async function loadStudio() {
   if (!studio.pid || !r.projects.some((p) => p.id === studio.pid)) showProject(r.active);
   if (studio.pid) await loadStatus();
 }
+// Jira takes the sign-in again: what was said while it did not is over, and what could not be read is read now
+function signedInAgain() {
+  if (/Jira refused the sign-in|No Jira token/.test(studio.note ?? '')) studio.note = null;
+  for (const [k, x] of Object.entries(studio.texts ?? {})) if (x?.error) { if (k === studio.sel) fetchText(k); else delete studio.texts[k]; }
+}
 async function loadStatus() {
   if (!studio.pid) { studio.status = null; return; }
   const pid = studio.pid; const r = await S().status(pid);
   if (studio.pid !== pid) return; // (another project was opened meanwhile: this answer is not about what is on screen)
-  if (r.ok) { dropSaved(r); studio.status = r; }
+  if (r.ok) { const was = jiraTrouble(studio.status)?.s; dropSaved(r); studio.status = r; if (was === 'jira-signin' && !jiraTrouble(r)) signedInAgain(); }
   const t = ticket();
   const run = t?.runs?.at(-1)?.id ?? null;
   if (run !== studio.eventsRun) { studio.eventsRun = run; const events = run ? (await S().events(pid, run)).events ?? [] : []; if (studio.pid === pid && studio.eventsRun === run) studio.events = events; }
