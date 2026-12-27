@@ -359,7 +359,7 @@ function builderStep() {
     ${field('Site', text('jira.site', 'yourteam.atlassian.net'))}${field('E-mail', text('jira.email', 'you@company.com'))}
     ${field('API token', `${text('jira.token', b.jira.me ? 'saved · leave empty to keep it' : 'paste the token', 'password')}<button class="btn" data-s="jira-connect" ${b.jira.busy ? 'disabled' : ''}>${b.jira.busy ? 'connecting…' : 'connect'}</button>`)}
     ${b.jira.error ? `<div class="g fail s-msg">${esc(b.jira.error)}</div>` : ''}
-    ${b.jira.me ? `<div class="g pass s-msg">Signed in as ${esc(b.jira.me.name)}.${b.jira.fromPipeline ? ' <span class="dim">Using the Jira token the QA pipeline already has on this computer; nothing was copied.</span>' : ''}</div>${field('Project to test', select('projectKey', b.jira.projects.map((p) => [p.key, `${p.key} · ${p.name}`]), { empty: 'choose a project…' }))}` : ''}`;
+    ${b.jira.me ? `<div class="g pass s-msg">Signed in as ${esc(b.jira.me.name)}.${b.jira.fromPipeline ? ' <span class="dim">Using the Jira token the QA pipeline already has on this computer; nothing was copied.</span>' : ''}</div>${field('Project to test', select('projectKey', b.jira.projects.map((p) => [p.key, `${p.key} · ${p.name}`]), { empty: b.jira.projects.length ? 'choose a project…' : 'no project to choose' }))}${noProjects(b) && !b.jira.error ? `<div class="g warn s-msg" id="s-noprojects" role="status">${esc(noProjects(b))}</div>` : ''}` : ''}`;
   if (step === 'workflow') {
     if (b.discError) return `<h2>Workflow</h2><div class="g fail s-msg">${esc(b.discError)}</div><div class="frow2"><button class="btn" data-s="discover">try again</button></div>`;
     if (!b.disc) return '<h2>Workflow</h2><p class="dim">Reading the project\'s statuses, issue types, people and recent tickets…</p>';
@@ -660,10 +660,13 @@ async function lookInFolder(b) {
   }
   renderStudio();
 }
+const noProjects = (b) => (b.jira.me && b.jira.projects?.length === 0 ? `Jira shows ${b.jira.me.name} no project. Ask your Jira administrator for access to one, then connect again.` : '');
+const noStatuses = (b) => (b.disc && !b.disc.statuses.length ? `Jira shows no statuses for ${b.projectKey}. Ask your Jira administrator whether you may see its workflow, or choose another project.` : '');
 function canLeave() {
   const b = studio.builder; const step = BUILD_STEPS[b.step]; const d = studio.data ?? {};
   if (step === 'claude' && !d.demo && !d.canRun) return d.engine?.mode === 'api-key' ? 'Check and save a Claude API key, or choose Claude Code.' : 'Claude Code needs to be installed and signed in (see above), or choose an API key.';
-  if (step === 'jira' && (!b.jira.me || !b.projectKey)) return b.jira.me ? 'Choose the project to test.' : 'Connect to Jira to continue.';
+  if (step === 'jira' && (!b.jira.me || !b.projectKey)) return b.jira.me ? noProjects(b) || 'Choose the project to test.' : 'Connect to Jira to continue.';
+  if (['workflow', 'pick'].includes(step) && noStatuses(b) && !b.wf.trigger.length && !(b.customJql && b.wf.jql.trim())) return noStatuses(b);
   if (step === 'workflow' && !b.wf.trigger.length && !(b.customJql && b.wf.jql.trim())) return 'Click the status where tickets wait for a tester, or write your own pickup query.';
   if (step === 'workflow') { const st = allBuilderStages(b)[0]; for (const to of [st.onPass, st.onFail]) if (to && b.practices.moves.never.includes(to)) return `"${st.name || 'A stage'}" would move a ${to === st.onPass ? 'passed' : 'failed'} ticket to "${to}", which is on the never-touch list (Test Lab never moves tickets into it). Choose the status a ${to === st.onPass ? 'tested' : 'failed'} ticket goes to before it is closed, or "leave it where it is". Take "${to}" off the never-touch list (How you work) only if Test Lab should close tickets.`; }
   if (step === 'project' && !b.repo) return 'Choose the project folder.';

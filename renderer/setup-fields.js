@@ -114,7 +114,7 @@ function projectOptions(b) {
   const opt = (p) => `<option value="${esc(p.key)}" ${p.key === b.projectKey ? 'selected' : ''}>${esc(`${p.key} · ${p.name}`)}</option>`;
   const recent = words.length ? [] : (b.jira.recent ?? []).map((k) => all.find((p) => p.key === k)).filter(Boolean);
   const chosen = all.find((p) => p.key === b.projectKey); const rest = hit.filter((p) => !recent.includes(p));
-  const empty = `<option value="">${words.length ? (hit.length ? `${hit.length} match${hit.length === 1 ? '' : 'es'}: choose…` : 'no project matches') : 'choose a project…'}</option>`;
+  const empty = `<option value="">${words.length ? (hit.length ? `${hit.length} match${hit.length === 1 ? '' : 'es'}: choose…` : 'no project matches') : all.length ? 'choose a project…' : 'no project to choose'}</option>`;
   return { hit, html: `${empty}${chosen && !hit.includes(chosen) ? opt(chosen) : ''}${recent.length ? `<optgroup label="Worked in lately">${recent.map(opt).join('')}</optgroup><optgroup label="All projects">${rest.map(opt).join('')}</optgroup>` : rest.map(opt).join('')}` };
 }
 function quickJiraHtml(b) {
@@ -126,7 +126,7 @@ function quickJiraHtml(b) {
     ${field('API token', text('jira.token', j.me ? 'saved · leave empty to keep it' : 'paste the token', 'password'), `${outLink('https://id.atlassian.com/manage-profile/security/api-tokens', 'Create a token at Atlassian ↗')} Test Lab signs in to Jira as you. The token stays in this computer's keychain.`)}
     ${j.error ? `<div class="g fail s-msg s-jiraerr" role="alert">${esc(j.error)}</div>` : ''}
     ${j.me ? `<div class="g pass s-msg">Signed in as ${esc(j.me.name)}.${j.fromPipeline ? ' <span class="dim">Using the Jira token the QA pipeline already has on this computer; nothing was copied.</span>' : ''}</div>
-      ${field('Project to test', `${long ? `<input type="text" class="s-pfind" data-project-find value="${esc(j.find ?? '')}" placeholder="find: name or key" aria-label="Narrow the project list" autocomplete="off" spellcheck="false">` : ''}<span class="sel"><select data-b="projectKey" data-rerender="1" aria-label="Project to test">${projectOptions(b).html}</select>${icon('chevron')}</span>`)}` : ''}`;
+      ${field('Project to test', `${long ? `<input type="text" class="s-pfind" data-project-find value="${esc(j.find ?? '')}" placeholder="find: name or key" aria-label="Narrow the project list" autocomplete="off" spellcheck="false">` : ''}<span class="sel"><select data-b="projectKey" data-rerender="1" aria-label="Project to test">${projectOptions(b).html}</select>${icon('chevron')}</span>`)}${noProjects(b) && !j.error ? `<div class="g warn s-msg" id="s-noprojects" role="status">${esc(noProjects(b))}</div>` : ''}` : ''}`;
 }
 // "connect": the first empty box is named and gets the cursor; an empty token uses the one saved for this site and e-mail
 async function connectJira(b) {
