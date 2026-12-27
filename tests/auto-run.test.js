@@ -48,6 +48,11 @@ const checks = {
       X.w.reopen(); await until(() => entry()?.unstopped); const c = X.lease().heartbeat; await until(() => X.lease()?.heartbeat > c, 'kept after a restart'); assert.equal(X.holder(), s.id);
       Object.assign(X.kit.driver, { stop, list }); await until(() => X.holder() !== s.id, 'its phone let go when it has ended'); assert(!s.live()); await X.close();
     }
+    { // another project here does not get its phone either
+      const X = lab({ only: ['SHOP-101', 'SHOP-104'] }); await X.w.pipe.poll(X.pid); assert((await X.w.pipe.run(X.pid, 'SHOP-101')).ok); const s = await X.run('SHOP-101'); const { stop } = X.kit.driver; X.kit.driver.stop = async (j) => (j === s.job ? { ok: false, error: 'Error: could not stop it' } : stop(j)); assert(!(await X.w.pipe.stop(X.pid)).ok); assert(X.w.pipe.goOn(X.pid, s.id).ok);
+      const { id, ...was } = X.w.projects.get(X.pid); const near = X.w.projects.save({ ...was, name: 'Second shop' }).project.id; assert(near && near !== id); await X.w.pipe.poll(near); const r = await X.w.pipe.run(near, 'SHOP-104'); assert(!r.ok && r.deferred && /in use/.test(r.error), `two projects: ${JSON.stringify(r)}`); assert.equal(X.holder(), s.id);
+      X.kit.driver.stop = stop; await until(() => X.holder() !== s.id, 'its phone let go'); await X.w.pipe.stop(near); await X.close();
+    }
     for (const closed of [false, true]) { // its project is removed too: the phone stays with the session until that has ended, also when it ends while Test Lab is closed
       const X = lab({ only: ['SHOP-101'] }); await X.w.pipe.poll(X.pid); assert((await X.w.pipe.run(X.pid, 'SHOP-101')).ok); const s = await X.run('SHOP-101'); const { stop } = X.kit.driver; X.kit.driver.stop = async () => ({ ok: false, error: 'Error: could not stop it' }); assert(!(await X.w.pipe.stop(X.pid)).ok); assert(X.w.pipe.goOn(X.pid, s.id).ok);
       const h = X.w.pipe.handOver(X.pid); assert(h.ok, h.error); X.w.projects.remove(X.pid); assert(X.w.pipe.forget(X.pid).ok); const kept = async (when) => { const b = X.lease()?.heartbeat; await until(() => X.lease()?.heartbeat > b, `project removed, ${when}: its phone is kept`); assert.equal(X.holder(), s.id, when); }; await kept('at once');

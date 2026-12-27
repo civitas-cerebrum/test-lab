@@ -741,11 +741,16 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // One session on a ticket: whatever starts it again waits for the end of the one it had, also when the person went on without
   // waiting. That frees the project for its other tickets only.
   // (one that the person only talks to is no such session; one of those that was told to stop, and did not, is)
-  const ownLeft = (pid, key) => [...talks.values()].find((x) => x.pid === pid && x.key === key && !x.done && (x.holds || x.unstopped || x.again || x.stopped)) ?? orphanFor(pid, key);
+  const mustGo = (x) => !x.done && !!(x.holds || x.unstopped || x.again || x.stopped);
+  // the same ticket in another project of that Jira project: its session there counts too
+  const nearLeft = (pid, key) => { const l = [...talks.values()].filter((x) => x.key === key && x.pid !== pid && mustGo(x)); if (!l.length) return null; const p = projects.get(pid); return (p && l.find((x) => { const q = projects.get(x.pid); return q && sameJira(q, p); })) ?? null; };
+  const leftHere = (pid, key) => [...talks.values()].find((x) => x.pid === pid && x.key === key && mustGo(x)) ?? null;
+  const ownLeft = (pid, key) => leftHere(pid, key) ?? orphanFor(pid, key) ?? nearLeft(pid, key);
   const OWN_LEFT = (key) => `The session ${key} had before could not be stopped yet, so ${key} is not run again: two sessions never work on one ticket.`;
   const CLOSED_IT = 'Did you close it yourself? Then say so on its page under Sessions.';
-  async function endParked(pid, key, because) {
-    for (let x; (x = ownLeft(pid, key));) { const out = await (x.gone ? endOrphan(x) : stopTalk(x, null, because)); if (!out.ok) return { ...out, error: `${out.error} ${CLOSED_IT}` }; if (!x.done) return { ok: false, error: OWN_LEFT(key) }; }
+  // start: the ticket is about to be run here, so one of another project counts too; else only what this project left is ended
+  async function endParked(pid, key, because, { start = false } = {}) {
+    for (let x; (x = (start ? ownLeft : leftHere)(pid, key));) { const out = await (x.gone ? endOrphan(x) : stopTalk(x, null, because)); if (!out.ok) return { ...out, error: `${out.error} ${CLOSED_IT}` }; if (!x.done) return { ok: false, error: OWN_LEFT(key) }; }
     const r = [...(peek(pid).tickets[key]?.runs ?? [])].reverse().find((x) => x.job && x.sessionId && x.sdir); if (!r || (r.verdict && !r.leaving)) return { ok: true };
     const own = slotOf(pid, r.sessionId); if (own) return !own.talk ? { ok: true } : stopTalk(own, null, because); if (r.closedByHand) return { ok: true };
     const l = await sessions.list(); if (l && S.phaseOf(l.find((x) => x.id === r.job)) === 'gone') return { ok: true };
@@ -1886,7 +1891,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     let project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
     { // the session of the run before has ended first, also when it is started over: two never work on one ticket
-      const x = await endParked(pid, key, 'its ticket is run again'); if (!x.ok) return closed ? { ok: false, error: `The run did not start: ${CLOSING}` } : { ok: false, held: true, error: `${key} is not run again yet. ${x.error}` }; }
+      const x = await endParked(pid, key, 'its ticket is run again', { start: true }); if (!x.ok) return closed ? { ok: false, error: `The run did not start: ${CLOSING}` } : { ok: false, held: true, error: `${key} is not run again yet. ${x.error}` }; }
     { const t = peek(pid).tickets[key]; if (!again && t?.state === 'queued' && t.deferred?.resume) resume = true; // it was cut off: it continues, whoever starts it
       if (resume && t && stageOfTicket(project, t).lost) return notStarted(pid, key, { error: `The stage "${t.stageName ?? t.stage}" of this run was removed from the project, so it is not continued as another one. Start it over instead.` }, true, { byQueue, withoutUntrusted });
       const away = resume && t && movedAway(project, stageOf(project, t.stage ?? 'main'), sessionOf(t)); if (away) return notStarted(pid, key, away, true, { byQueue, withoutUntrusted });
@@ -3194,6 +3199,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const t = load(pid).tickets[r.key];
       const left = ownLeft(pid, r.key); if (left) return Promise.resolve({ ok: false, error: `${OWN_LEFT(r.key)} ${CLOSED_IT}` });
       { const s = slotOf(pid, r.sessionId); if (s) return Promise.resolve(s.unstopped ? { ok: false, error: `Its session still runs, and has to stop: ${s.waiting?.text ?? 'Claude Code did not stop it.'}` } : { ok: true, already: true }); }
+      // (a run that is starting is not on the ticket yet, which is still "queued": the start has seen to it that this session ended)
+      if (!r.verdict && (starting.get(pid) === r.key || live.get(pid)?.key === r.key)) return Promise.resolve({ ok: false, error: `A run of ${r.key} is under way, and two sessions never work on one ticket. Open that run under Sessions.` });
       if (lastRun(t)?.id === runId && ['paused', 'failed', 'interrupted', 'stopped'].includes(t.state)) return run(pid, r.key, { resume: true });
       return talk(pid, r.key, runId);
     },
