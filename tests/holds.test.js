@@ -473,5 +473,12 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
     };
     const few = await reads(8); const more = await reads(80); assert.deepEqual(more, few, `reads at 80 tickets ${JSON.stringify(more)}, at 8 ${JSON.stringify(few)}`); assert(few.status <= 20, JSON.stringify(few)); console.log('     data files read or taken apart, at 8 and at 80 tickets:', JSON.stringify(few));
   });
+  await check('q36 a draft the person changed is kept however many runs come after it; of the others the last six are', async () => {
+    const { typedIn } = require('../renderer/post-record.js');
+    for (const what of ['comment', 'bug']) {
+      const w = world(`q36${what}`, BUGS); await draft(w); assert(!typedIn(w.ticket(KEY).draft), 'nobody changed it'); const x = w.ticket(KEY).draft; const own = 'Changed by hand'; const r = what === 'bug' ? w.pipe.editDefect(w.pid, KEY, x.defects[0].uid, { body: own }) : w.pipe.editDraft(w.pid, KEY, own); assert(r.ok, r.error); assert(typedIn(w.ticket(KEY).draft));
+      for (let i = 0; i < 8; i += 1) { const g = await w.run(KEY, { again: true }); assert(g.ok, g.error); await w.settled(KEY); } const l = w.ticket(KEY).earlier; assert.equal(l.length, 7, what); assert.equal(l.filter(typedIn).length, 1); const mine = l.at(-1); assert(JSON.stringify(what === 'bug' ? mine.defects : mine.text).includes(own)); assert(w.pipe.restoreDraft(w.pid, KEY, mine.setAsideAt).ok); assert(typedIn(w.ticket(KEY).draft)); assert.equal(w.ticket(KEY).earlier.length, 6); await w.close(); await fresh();
+    }
+  });
   jira?.close(); console.log('all checks of what waits passed'); process.exit(0); // (the pipelines' timers)
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });
