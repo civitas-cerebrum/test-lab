@@ -152,7 +152,9 @@ async function refreshHealth() {
   chat.health = await window.lab.loopStatus();
   // the open panel says what the pill says: a question that came or went is drawn at once
   if (chat.open && (book !== (chat.health?.handbook ?? null) || said !== panelSays())) renderChat();
-  if (typeof onCoordHealth === 'function') onCoordHealth();
+  // an open Settings page too, with the list of sessions there: read again while it is on the screen
+  const list = chat.sessions; if (list && typeof sheet !== 'undefined' && sheet.mode === 'settings') { const now = await window.lab.coordinatorSessions().catch(() => null); if (now && chat.sessions === list) chat.sessions = now; }
+  drawCoordinator(); if (typeof onCoordHealth === 'function') onCoordHealth();
   if (before !== `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}` && state.model && typeof renderLoop === 'function') renderLoop();
   const waiting = waitingRows(chat.health);
   if (waiting.join() !== (state.waiting ?? []).join()) { state.waiting = waiting; if (typeof renderList === 'function') renderList(); }
