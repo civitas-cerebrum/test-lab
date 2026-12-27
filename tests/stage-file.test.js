@@ -1,0 +1,52 @@
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
+// The project file as somebody wrote it by hand: a stage whose id does not fit, one without a status, a ninth one, values this
+// Test Lab does not know. Each stage is tested as itself, one that cannot be asked holds up no other, and nothing is lost from
+// the file. Fictional data only, stand-ins for Claude Code and Jira. Run: node tests/stage-file.test.js [name]
+const temp = require('./temp.js'); const T = fs.realpathSync.native(process.env.T || temp('t'));
+let jira = null; const { world, until } = require('./world.js')(T, () => jira); const P = require('../src/product/projects.js');
+const { engineDriver, quick } = require('./scripted-engine.js'); const { createJiraClient } = require('../src/product/jira.js'); const { sessionsBody } = require('../src/coordinator.js');
+const KEY = 'SHOP-102'; const OTHER = 'SHOP-101'; const at = (key, s) => { jira.issues[key].fields.status.name = s; }; const now_ = (key = KEY) => jira.issues[key].fields.status.name;
+const only = process.argv[2]; const bad = []; const check = async (name, fn) => { if (only && !name.startsWith(only)) return; jira?.close(); jira = await require('./jira-stub.js')(); for (const k of ['SHOP-101', 'SHOP-104', 'SHOP-107']) at(k, 'To Do'); at(KEY, 'To Do'); try { await fn(); console.log(`ok   ${name}`); } catch (err) { bad.push(name); console.log(`FAILED ${name}: ${err.stack}`); } };
+const stage = (over) => ({ name: 'Before merge', purpose: 'pre-merge', statuses: ['In Review'], types: [], jql: '', onPass: 'Ready for QA', onFail: 'Rework', here: true, posts: { comment: true, defects: true, move: true, pr: false }, ...over });
+const PASS = { verdict: 'pass', summary: 'Works as described.', comment: '✓ Passed: works as described.', bugs: [], attachments: [], build: 'build 4242424 (abc1234)' };
+// a project whose file is then written by hand. edit(p): what the hand does to it
+function lab(name, edit = () => {}, over = {}, pipeline = {}) {
+  const prompts = []; const engine = { start({ prompt, onTurnEnd }) { const out = /verdict file at:?\s*(\S+verdict\.json)/i.exec(prompt)[1]; prompts.push(prompt); fs.writeFileSync(out, JSON.stringify(PASS)); return { done: onTurnEnd({ ok: true, subtype: 'success', cost: 0, text: '' }).then(() => ({ ok: true })), send() {}, answer() {}, pending: () => [], finish() {}, async stop() {} }; } };
+  const w = world(name, { agent: { autonomy: 'autonomous' }, ...over }, { pipeline: { sessions: engineDriver(engine), timing: quick, ...pipeline } }); const file = path.join(w.kit.data, 'projects.json');
+  w.prompts = prompts; w.file = () => JSON.parse(fs.readFileSync(file, 'utf8')).projects.find((p) => p.id === w.pid); w.copy = () => { const f = fs.readdirSync(w.kit.data).find((x) => /^projects\.json\..*(bak|copy)|^projects\.json\.bak|^\.?projects.*bak/.test(x)); assert(f, `no copy among ${fs.readdirSync(w.kit.data)}`); return JSON.parse(fs.readFileSync(path.join(w.kit.data, f), 'utf8')).projects.find((p) => p.id === w.pid); };
+  w.hand = (fn) => { w.pipe.close(); const j = JSON.parse(fs.readFileSync(file, 'utf8')); fn(j.projects.find((p) => p.id === w.pid), j); fs.writeFileSync(file, JSON.stringify(j, null, 2)); w.restart(); }; w.hand(edit);
+  w.edit = (key, fn) => { w.pipe.close(); const f = path.join(w.kit.data, 'projects', w.pid, 'state.json'); const j = JSON.parse(fs.readFileSync(f, 'utf8')); fn(j.tickets[key]); fs.writeFileSync(f, JSON.stringify(j)); w.reopen(); };
+  w.poll = async () => { const r = await w.pipe.poll(w.pid); assert(r.ok, r.error); return w.pipe.status(w.pid); }; w.set = (x) => w.projects.save(P.patched(w.projects.get(w.pid), x)); // as Settings saves one part
+  w.go = async (key = KEY) => { const r = await w.run(key); assert(r.ok, r.error); await w.settled(key); await until(() => w.ticket(key).state === 'awaiting-approval' && !w.ticket(key).draft.due); return w.ticket(key).draft; };
+  w.post = async (key = KEY) => { let r = await w.pipe.post(w.pid, key, w.ticket(key).draft.sha); if (!r.ok && /Post it again if it may go\.$/.test(r.error)) r = await w.pipe.post(w.pid, key, w.ticket(key).draft.sha); return r; };
+  return w;
+}
+
+(async () => {
+  await check('1 a stage whose id does not fit is tested as itself and moves the ticket as it says, after more checks of Jira and a restart too (LAB-D272)', async () => {
+    let n = 0; for (const id of ['pre-merge', undefined, '', 'main', 'P', 7, 'Pre', null]) {
+      const what = `the id ${JSON.stringify(id)}`; at(KEY, 'In Review'); const w = lab(`a${n += 1}`, (p) => { const s = stage({ id }); if (id === undefined) delete s.id; p.stages = [s]; }); await w.poll(); const own = w.ticket(KEY).stage; assert.match(own, /^[a-z0-9]{2,12}$/, what); assert.notEqual(own, 'main');
+      w.restart(); await w.poll(); assert.equal(w.ticket(KEY).stage, own, `${what}: another one at the next read`); assert.equal(w.ticket(KEY).stageName, 'Before merge');
+      const d = await w.go(); assert.match(w.prompts.at(-1), /Stage: Before merge\./, what); assert.deepStrictEqual([d.stage, d.move], [own, 'Ready for QA'], what); const r = await w.post(); assert(r.ok, r.error); assert.equal(now_(), 'Ready for QA', what);
+      assert(w.set({ agent: { budgetUsd: 30 } }).ok); assert.equal(w.file().stages[0].id, own, `${what}: kept at the next save`); assert.equal(w.projects.get(w.pid).stages[0].id, own); await w.close();
+    }
+  });
+  await check('2 two stages with one id, or without one, are two stages, whatever their order; one that is made in the setup never takes the id of one that was removed', async () => {
+    const two = (a, b) => [stage({ id: a, name: 'Before merge' }), stage({ id: b, name: 'Translations', statuses: ['Translated'] })];
+    for (const [i, [a, b]] of [['pre', 'pre'], [undefined, undefined], ['pre-merge', 'pre-merge'], ['x y', 'pre']].entries()) {
+      const w = lab(`b${i}`, (p) => { p.stages = two(a, b); }); const ids = () => Object.fromEntries(w.projects.get(w.pid).stages.map((s) => [s.name, s.id])); const was = ids(); assert.equal(new Set(Object.values(was)).size, 2, JSON.stringify(was)); assert.deepStrictEqual(ids(), was);
+      if (a !== 'pre') { w.hand((p) => { p.stages.reverse(); }); assert.deepStrictEqual(ids(), was, 'the order says nothing'); } await w.close();
+    }
+    const w = lab('b9', (p) => { p.stages = [stage({ id: undefined, name: 'Twin' }), stage({ id: undefined, name: 'Twin', statuses: ['Translated'] })]; }); assert.equal(new Set(w.projects.get(w.pid).stages.map((s) => s.id)).size, 2);
+    const p = w.projects.get(w.pid); const old = p.stages[0].id; assert(w.projects.save({ ...p, stages: [] }).ok); const r = w.projects.save({ ...w.projects.get(w.pid), stages: [stage({ name: 'Twin' })] }); assert(r.ok, r.problems?.join()); assert.notEqual(r.project.stages[0].id, old); assert.equal(w.projects.get(w.pid).stages[0].id, r.project.stages[0].id); await w.close();
+  });
+  await check('3 a ticket whose stage is not known starts nothing, posts nothing and moves nothing, and says so', async () => {
+    at(KEY, 'In Review'); const w = lab('c1', (p) => { p.stages = [stage({ id: 'pre' })]; }); await w.poll(); await w.go(); const n = jira.writes.length; const lose = (key) => w.edit(key, (t) => { t.stage = 'zz9'; t.stageName = 'Sign-off'; if (t.draft) { t.draft.stage = 'zz9'; t.draft.stageName = 'Sign-off'; } });
+    lose(KEY); let r = await w.post(); assert(!r.ok && /the stage "Sign-off" of this draft was removed/.test(r.error), JSON.stringify(r)); assert.equal(jira.writes.length, n); assert.equal(now_(), 'In Review');
+    at(KEY, 'Somewhere'); const p0 = w.prompts.length; w.edit(KEY, (t) => { t.state = 'failed'; delete t.draft; }); r = await w.run(KEY); assert(!r.ok && /stage "Sign-off" of SHOP-102 was removed/.test(r.error), JSON.stringify(r)); assert.equal(w.prompts.length, p0); await w.close();
+    // taken out while its start is under way: not started as the main test
+    at(KEY, 'In Review'); let cut = () => {}; const v = lab('c2', (p) => { p.stages = [stage({ id: 'pre' })]; }, {}, { jiraFor: (p) => { const j = createJiraClient({ ...p.jira, token: 'stub-token', baseUrl: jira.url }); const { issue } = j; return Object.assign(j, { issue: async (...a) => { const i = await issue.apply(j, a); cut(); return i; } }); } });
+    await v.poll(); cut = () => { cut = () => {}; assert(v.projects.save({ ...v.projects.get(v.pid), stages: [] }).ok); }; r = await v.run(KEY); assert(!r.ok && /stage "Before merge" of SHOP-102 is not in the project any more/.test(r.error), JSON.stringify(r)); assert.equal(v.prompts.length, 0); assert.equal(now_(), 'In Review'); await v.close();
+  });
+  jira?.close(); if (bad.length) { console.log(`FAILED: ${bad.length} stage file checks`); process.exit(1); } console.log('all stage file checks passed'); process.exit(0);
+})();

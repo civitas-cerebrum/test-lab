@@ -77,10 +77,25 @@ function asTickets(p, types) {
   return { ok: true, project: { ...p, workflow: some ? p.workflow : { ...p.workflow, posts: { ...p.workflow.posts, defects: true } }, practices: { ...p.practices, defects: { ...d, mode: at.subtask ? 'subtask' : 'issue', issueType: at.type } } } };
 }
 
+// A stage's id as this Test Lab keeps it. In a file written by hand it can be one that does not fit, none, or one that two
+// stages have. Such a stage gets an id worked out from what stands there, the same at every read, so that its tickets stay its
+// own until a save writes it down; the order of the stages plays no part in it.
+const fits = (id) => typeof id === 'string' && /^[a-z0-9]{2,12}$/.test(id) && id !== 'main';
+function steadyIds(rows) {
+  const used = new Set(); const out = rows.map((x) => (x && typeof x === 'object' ? x : {})); const left = out.filter((x) => !(fits(x.id) && !used.has(x.id) && used.add(x.id))); if (!left.length) return out;
+  const said = (x) => (x.id == null || String(x.id) === '' ? null : String(x.id)); const name = (x) => String(x.name ?? '').trim();
+  const keys = [(x) => (said(x) === null ? null : [said(x)]), (x) => [said(x), name(x)], (x) => [said(x), name(x), x.statuses ?? null, x.jql ?? null]].map((f) => (x) => { const k = f(x); return k && JSON.stringify(k); });
+  const own = new Map(); for (const x of left) { const k = keys.map((f) => f(x) && left.filter((y) => f(y) === f(x)).length === 1 && f(x)).find(Boolean) || keys[2](x); let id; let n = 0; do id = `s${crypto.createHash('sha256').update(n ? `${k} ${n}` : k).digest('hex').slice(0, 11)}`; while (used.has(id) && (n += 1)); used.add(id); own.set(x, id); }
+  return out.map((x) => (own.has(x) ? { ...x, id: own.get(x) } : x));
+}
+// whether Jira can be asked for this stage's tickets: it has a status or a query of its own
+const asksJira = (st) => !!(st.jql || st.statuses?.length); const noQuery = (st) => `Stage "${st.name}": choose the status it picks tickets up in, or write its query`;
+
+// (one without an id is new, made in the setup: never the id of one that was taken out, whose tickets and drafts it would get)
 function cleanStage(x, i) {
   const purpose = pick(x?.purpose, PURPOSES, 'custom'); const of = `Stage "${String(x?.name ?? '').trim().slice(0, 60) || i + 2}"`;
   return {
-    id: /^[a-z0-9]{2,12}$/.test(x?.id ?? '') && x.id !== 'main' ? x.id : `s${i + 1}${crypto.randomBytes(2).toString('hex')}`,
+    id: fits(x?.id) ? x.id : `s${i + 1}${crypto.randomBytes(2).toString('hex')}`,
     name: str(x?.name, 60, 'The name of a stage') || `Stage ${i + 2}`, purpose,
     statuses: names(x?.statuses, 10, `${of}, its statuses`), types: names(x?.types, 20, `${of}, its issue types`), subtasks: !!x?.subtasks,
     jql: str(x?.jql, JQL_MAX, `The query of ${of.replace(/^S/, 's')}`), onPass: str(x?.onPass, 80) || null, onFail: str(x?.onFail, 80) || null,
@@ -196,7 +211,7 @@ function problems(p) {
 // open: the team's rules in the file are not the ones the person confirmed (below); null when they are.
 const idOf = (p, i) => p.id ?? `p${i + 1}`;
 function filled(p, i, permissions, open = null, unread = null) {
-  let out; try { out = clean(p, { id: idOf(p, i), createdAt: p.createdAt ?? '' }, permissions); } catch { const { posting, ...workflow } = p.workflow ?? {}; return { ...p, workflow: { ...workflow, permissions }, ...(open ? { customOpen: open } : {}), ...(unread ? { permissionsUnread: unread } : {}) }; }
+  let out; try { out = clean(Array.isArray(p.stages) ? { ...p, stages: steadyIds(p.stages) } : p, { id: idOf(p, i), createdAt: p.createdAt ?? '' }, permissions); } catch { const { posting, ...workflow } = p.workflow ?? {}; return { ...p, workflow: { ...workflow, permissions }, ...(open ? { customOpen: open } : {}), ...(unread ? { permissionsUnread: unread } : {}) }; }
   if (open) out.customOpen = open; if (unread) out.permissionsUnread = unread;
   const had = p.agent?.model; if (had != null && had !== out.agent.model) out.defaulted = { model: String(had).slice(0, 80) };
   return out;

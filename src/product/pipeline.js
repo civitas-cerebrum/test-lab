@@ -168,7 +168,7 @@ function runOfDraft(t) { const id = t?.draft?.runId ?? t?.draft?.prior?.draft?.r
 const startedOn = (r) => (r?.target?.env ? { env: r.target.env, envGone: undefined, envOpen: r.target.envOpen, at: placesOf(r.envs) } : {});
 function testedOf(project, t) {
   const last = lastEnded(t); const run = runOfDraft(t); if (!run) return null;
-  const stage = allStages(project ?? {}).find((x) => x.id === (run.stage ?? t.stage)) ?? allStages(project ?? {})[0] ?? {};
+  const stage = allStages(project ?? {}).find((x) => x.id === (run.stage ?? t.stage ?? 'main')) ?? {}; // (one that was taken out says nothing about it; never the main one)
   const now = runTarget(project, t, stage); const kept = run.target ?? {};
   // the run's own word first, then the comment it wrote (its header names the PR, the commit and the build)
   const said = buildOf(run.build) ?? buildOf(kept.build && !/^latest build/.test(kept.build) ? kept.build : '') ?? null;
@@ -470,7 +470,11 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // what is put right for each project when Test Lab starts: one whose file cannot be written does not stop the others, or the window
   const eachProject = (fn) => { for (const p of projects.all().projects) try { fn(p); } catch (err) { console.error('project', p.id, err.message); } };
   const eventsFile = (pid, runId) => path.join(dir, pid, 'runs', `${runId}.jsonl`);
-  const stageOf = (project, id) => allStages(project).find((s) => s.id === id) ?? allStages(project)[0];
+  // A stage the project does not have (any more) is never taken for another one, the main one least of all: it finds no ticket,
+  // starts nothing and moves nothing (lost). What a run of it had found is kept, and waits for the person.
+  const stageOf = (project, id, name = null) => allStages(project).find((s) => s.id === id) ?? { id, name: name ?? id, purpose: 'custom', statuses: [], types: [], subtasks: false, jql: '', posts: { comment: true, defects: true, move: false, pr: true }, onPass: null, onFail: null, here: true, environment: '', instructions: '', lost: true };
+  const stageOfTicket = (project, t) => stageOf(project, t?.stage ?? 'main', t?.stageName);
+  const stageLost = (stage, key) => (stage.lost ? { error: `The stage "${stage.name}" of ${key} is not in the project any more, so nothing was started.` } : null);
 
   // ── a run is a Claude Code background session (src/product/sessions.js) ──
   // Test Lab starts it, looks at it every few seconds (Claude Code's own list of sessions, the verdict file, the
@@ -1435,7 +1439,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const decide = listed(v.ownerDecisions, 600); if (decide.length && run) run.decisions = decide;
       if (decide.length && v.verdict !== 'fail') changed.push(`The run leaves ${decide.length === 1 ? 'a decision' : `${decide.length} decisions`} to you: ${decide.map((x) => clip(x, 200)).join(' · ')}`);
       // its stage was taken out while it ran: everything it found is kept, no move is offered, and nothing goes out by itself
-      const lostNow = !allStages(project).some((s) => s.id === (t.stage ?? 'main')); const stage = lostNow ? { id: t.stage, name: t.stageName ?? t.stage, purpose: 'custom', posts: { comment: true, defects: true, move: false, pr: true }, onPass: null, onFail: null } : stageOf(project, t.stage ?? 'main'); const pr = project.practices;
+      const stage = stageOfTicket(project, t); const lostNow = !!stage.lost; const pr = project.practices;
       const bugs = (Array.isArray(v.bugs) ? v.bugs : []).map((b) => ({ title: clip(b?.title, 200), severity: clip(b?.severity, 20), body: clip(b?.body ?? b?.steps, 4000), ...(typeof b?.id === 'string' && /^[\w-]{1,40}$/.test(b.id.trim()) ? { id: b.id.trim() } : {}) })).filter((b) => b.title);
       // what the run left open, and what it left open on Test Lab's own answer: in every comment, by Test Lab, and held when the verdict does not name it
       const chain = chainOf(t, runId); const gaps = gapsOf((t.answers ?? []).filter((x) => chain.has(x.runId)), v, `${t.summary ?? ''}\n${(run?.sdir && lessOf(run.sdir)?.issue) || ''}`, (x) => hideSecrets(x, known)); changed.push(...gaps.holds);
@@ -1570,7 +1574,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     let project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
     { const t = peek(pid).tickets[key]; if (!again && t?.state === 'queued' && t.deferred?.resume) resume = true; // it was cut off: it continues, whoever starts it
-      if (resume && t && !allStages(project).some((x) => x.id === (t.stage ?? 'main'))) return notStarted(pid, key, { error: `The stage "${t.stageName ?? t.stage}" of this run was removed from the project, so it is not continued as another one. Start it over instead.` }, true, { byQueue, withoutUntrusted });
+      if (resume && t && stageOfTicket(project, t).lost) return notStarted(pid, key, { error: `The stage "${t.stageName ?? t.stage}" of this run was removed from the project, so it is not continued as another one. Start it over instead.` }, true, { byQueue, withoutUntrusted });
       const away = resume && t && movedAway(project, stageOf(project, t.stage ?? 'main'), sessionOf(t)); if (away) return notStarted(pid, key, away, true, { byQueue, withoutUntrusted });
       const no = t && await cannotYet(project, t, stageOf(project, t.stage ?? 'main'), byQueue, resume); if (no) return closed ? { ok: false, error: `The run did not start: ${CLOSING}` } : notStarted(pid, key, no, resume, { byQueue, withoutUntrusted }); }
     let jira; let issue;
@@ -1581,7 +1585,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     const at = resume ? null : await placed(pid, project, key, issue.status); if (closed) return { ok: false, error: `The run did not start: ${CLOSING}` };
     if (at?.no) return notStarted(pid, key, { error: at.no, ...(at.back ? { back: true } : {}), ...(at.later ? { later: { reason: at.no, until: new Date(Date.now() + 60e3).toISOString() } } : {}) }, false, { byQueue, withoutUntrusted });
     const known = load(pid).tickets[key];
-    const stage = (known ? null : at?.stage) ?? stageOf(project, known?.stage ?? 'main'); { const gone = envGone(project, stage, resume); if (gone) return notStarted(pid, key, gone, resume, { byQueue, withoutUntrusted }); } const off = jira.clockAhead?.() ?? 0;
+    const stage = (known ? null : at?.stage) ?? stageOfTicket(project, known); { const gone = stageLost(stage, key) ?? envGone(project, stage, resume); if (gone) return notStarted(pid, key, gone, resume, { byQueue, withoutUntrusted }); } const off = jira.clockAhead?.() ?? 0;
     // the one place a run starts in: what no person pressed and nobody asked for goes no further than the limit
     if (by === 'queue' && !resume && known && (turnOf(known) || countOf(known, off).over)) {
       let told = null; update(pid, (st) => { const t = st.tickets[key]; if (tooOften(t, off)) told = t; }); if (told) tellTurn(pid, told); setTimeout(() => tick(), 50).unref?.();
@@ -1625,7 +1629,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     // the run's own folder (its verdict and evidence) is inside the project, where the session may write without a
     // question; the session's settings and the guard stay in Test Lab's data folder, where it may not
     const outDir = runDir(project, runId);
-    { const p = projects.get(pid) ?? project; const gone = folderGone(project) ?? envGone(project, stage, !!before) ?? envGone(p, stageOf(p, stage.id), !!before) ?? movedAway(p, stageOf(p, stage.id), before); if (gone) { await desk?.letGo('the run did not start'); return notStarted(pid, key, gone, !!before, { byQueue, withoutUntrusted }); } }
+    { const p = projects.get(pid) ?? project; const gone = folderGone(project) ?? stageLost(stageOf(p, stage.id, stage.name), key) ?? envGone(project, stage, !!before) ?? envGone(p, stageOf(p, stage.id), !!before) ?? movedAway(p, stageOf(p, stage.id), before); if (gone) { await desk?.letGo('the run did not start'); return notStarted(pid, key, gone, !!before, { byQueue, withoutUntrusted }); } }
     fs.mkdirSync(outDir, { recursive: true }); S.excludeLocally(project.repo); fs.mkdirSync(path.dirname(eventsFile(pid, runId)), { recursive: true });
     const outFile = path.join(outDir, 'verdict.json');
     const slot = { pid, key, repo: project.repo, runId, job: null, sessionId: before?.sessionId ?? null, sdir, outFile, mask: maskFor(pid, project), waiting: null, base: 0, allow: 0, reader: null, first: null, at: Date.now(), plugins: before ? before.plugins ?? [] : x?.plugins?.map((p) => p.dir) ?? [], achillesDir: before ? before.achillesDir ?? null : x?.achilles?.dir ?? pluginDir() };
@@ -1755,6 +1759,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const movedBy = (x, writes) => { const m = writes.filter((w) => w.kind === 'move' && w.ok && !w.before).at(-1); if (m) { x.ownMove = m.to; x.status = m.to; x.movedOut = { to: m.to, ...(m.toId ? { toId: m.toId } : {}), ...(m.since ? { since: m.since } : {}), ...(m.inside ? { inside: true } : {}), ...(x.draft?.asked ? { asked: true } : {}) }; } return m ?? null; };
   // movedOut: the same move, kept for one question: was the ticket handed back since? A check of Jira may see nothing of it
   // in between. It is gone (null) once the ticket is work again, so that one hand-back is one run, over a restart too. since:
+    if (stage.lost) return { unsure: true, why: `the stage "${stage.name}" is not in the project any more` };
   // when the ticket had last changed right before the move, on Jira's clock. A post from before this was kept says it itself.
   const movedOut = (t) => {
     if (t.movedOut !== undefined) return t.movedOut; const p = t.posted; const m = p?.movedTo && ofLastRun(t, p.at) ? (p.writes ?? []).findLast((w) => w.kind === 'move' && w.ok && !w.before && w.to === p.movedTo) : null;
@@ -2122,7 +2127,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // the next run while this one works, of why it cannot go on once it stopped.
   function placeNow(pid, project, t) {
     const r = t.runs?.at(-1); if (!project || !r) return {}; const works = ['running', 'needs-you'].includes(t.state); const stays = t.state === 'paused' || (t.state === 'queued' && !!t.deferred?.resume); if (!works && !stays && !DIDNT_STATES.includes(t.state)) return {};
-    if (!allStages(project).some((y) => y.id === (t.stage ?? 'main'))) return works || stays ? { target: { ...runTarget(project, t), ...startedOn(r) } } : {}; // (its stage was removed: that is said by itself)
+    if (stageOfTicket(project, t).lost) return works || stays ? { target: { ...runTarget(project, t), ...startedOn(r) } } : {}; // (its stage was removed: that is said by itself)
     const stage = stageOf(project, t.stage ?? 'main'); const gone = goneEnv(project, stage); const x = placeMoved(project, stage, works ? r : sessionOf(t)); const target = works || stays ? { ...runTarget(project, t, stage), ...startedOn(r), ...(gone && !works ? { envGone: gone } : {}) } : null;
     const says = works ? (x ? `This run goes on where it was started, on ${x.on}. The next run of this stage tests on ${x.to}.` : gone ? `This run goes on where it was started. The next one needs an environment: the project has no "${gone}" any more (Settings → Project → Environments).` : null) : x ? `This run cannot be continued: ${x.why}. Start it over to test there.` : null;
     const old = !(works ? r : sessionOf(t))?.envs && !x && !!sessionOf(t);
