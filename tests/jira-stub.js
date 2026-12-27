@@ -93,6 +93,8 @@ module.exports = function startJira() {
       }
       if (p === '/rest/api/3/search/jql') {
         const jql = u.searchParams.get('jql') ?? ''; jqls.push(jql);
+        if (/status in \(\s*\)/.test(jql)) return send(400, { errorMessages: ["Error in the JQL Query: Expecting either a value, list or function but got ')'."] }); // as Jira answers a stage without a status
+        { const no = jql.match(/"(Gone status[^"]*)"/); if (no) return send(400, { errorMessages: [`The value '${no[1]}' does not exist for the field 'status'.`] }); } // a status nobody has in Jira any more
         if (fails.search > 0 && /summary ~|linkedIssues/.test(jql)) { fails.search -= 1; return send(400, { errorMessages: ['The search is not available.'] }); }
         let list = Object.values(issues);
         if (/statusCategory != Done/.test(jql)) list = list.filter((i) => i.fields.status.name !== 'Done');

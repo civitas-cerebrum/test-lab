@@ -13,7 +13,7 @@ const besideRepo = (repo, key) => (repo ? recordRoots(repo).slice(1).map((r) => 
 const { siftTickets, mendTickets } = require('./ticket-shape'); const { parsed } = require('../shape'); const S = require('./sessions'); const { readJsonFile } = require('../text-file');
 const { customOf } = require('./custom'); const hasRules = (p) => !!(p?.custom || p?.customOpen); /* rules, or ones that were there and are not confirmed gone */ const { carryYes, holdsOf, openText } = require('./gate');
 const { pending: pendingRequests, answer: answerRequest, readRequest, what, MAX_REQUESTS } = require('./publish');
-const { tokenName, siteOf, allStages, goneEnv, stageJql, mayAlone, routineOn, permissionText, ACTIONS } = require('./projects');
+const { tokenName, siteOf, allStages, goneEnv, asksJira, stageJql, mayAlone, routineOn, permissionText, ACTIONS } = require('./projects');
 const { adfText, markdownToAdf } = require('./jira');
 const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, saysOtherwise, contradicts, duplicateDoubt, recordOf, tellsOf, unreadSaid } = require('./doubts');
 const { secretsIn, secretsInFile, envSecrets, hideSecrets, everySpelling, IN_TIME } = require('./secrets');
@@ -154,8 +154,12 @@ function runTarget(project, t, stage = {}) {
   // the environment the run uses, not the lanes' display name. A stage that names none leaves it to the run, which is given
   // all of them: then all are named (envOpen: how many), never only the first
   const all = (project?.environments ?? []).map((e) => e?.name).filter(Boolean); const own = String(stage?.environment ?? '').trim(); const open = !own && all.length > 1 ? all.length : 0;
+  // before the merge a run is told to test elsewhere: on the pull request's preview, on this computer, or, when neither is set and the stage names no environment, where the person says
+  const pm = ((x) => (x && (x.where !== 'none' || !own) ? x : null))(!gone && stage?.purpose === 'pre-merge' ? project?.practices?.preMerge : null); const url = pm?.where === 'preview' ? pm.previewUrl : null;
+  if (pm) return { pr: pr ? `#${pr}` : null, build: t?.build ? String(t.build) : pr ? `latest build of PR #${pr}` : 'latest build', platform: PLATFORMS[tag] ?? null, place: pm.where, env: pm.where === 'preview' ? 'the preview of its pull request' : pm.where === 'local' ? 'this computer' : 'where you say (the run asks)', ...(url ? { at: pr ? url.replace(/\{number\}/g, pr) : url } : {}) };
   const env = gone ? null : own || all.join(', ') || 'test env';
-  return { pr: pr ? `#${pr}` : null, build: t?.build ? String(t.build) : pr ? `latest build of PR #${pr}` : 'latest build', platform: PLATFORMS[tag] ?? null, env, ...(gone ? { envGone: gone } : {}), ...(open ? { envOpen: open } : {}) };
+  const plans = stage?.purpose === 'prepare'; // a planning run tests nothing, wherever its stage points
+  return { ...(plans ? { plans } : {}), pr: pr ? `#${pr}` : null, build: t?.build ? String(t.build) : pr ? `latest build of PR #${pr}` : 'latest build', platform: PLATFORMS[tag] ?? null, env, ...(gone ? { envGone: gone } : {}), ...(open ? { envOpen: open } : {}) };
 }
 // What a finished run tested, from its own record: the target it kept when it started and the build it reported. A
 // record from an earlier build has neither; the PR and platform then come from the ticket as the run saw it, and the
@@ -164,11 +168,13 @@ function runTarget(project, t, stage = {}) {
 // about the last run. A draft of the coordinator (bugs only) stands on the draft before it.
 const lastEnded = (t) => [...(t?.runs ?? [])].reverse().find((r) => r.endedAt) ?? null;
 function runOfDraft(t) { const id = t?.draft?.runId ?? t?.draft?.prior?.draft?.runId; return id ? t.runs?.find((r) => r.id === id) ?? { id } : lastEnded(t); }
+// the address of the place a run tested at: of the environments it was given, or, before the merge, the preview's
+const placeAt = (r) => (r.target?.place ? r.target.at ?? null : placesOf(r.envs));
 // where a run tests, from its record: for the run that goes on in its session, and the page while it does
-const startedOn = (r) => (r?.target?.env ? { env: r.target.env, envGone: undefined, envOpen: r.target.envOpen, at: placesOf(r.envs) } : {});
+const startedOn = (r) => (r?.target?.env ? { env: r.target.env, envGone: undefined, envOpen: r.target.envOpen, place: r.target.place, at: placeAt(r), ...(r.target.plans ? { plans: true } : {}) } : {});
 function testedOf(project, t) {
   const last = lastEnded(t); const run = runOfDraft(t); if (!run) return null;
-  const stage = allStages(project ?? {}).find((x) => x.id === (run.stage ?? t.stage)) ?? allStages(project ?? {})[0] ?? {};
+  const stage = allStages(project ?? {}).find((x) => x.id === (run.stage ?? t.stage ?? 'main')) ?? {}; // (one that was taken out says nothing about it; never the main one)
   const now = runTarget(project, t, stage); const kept = run.target ?? {};
   // the run's own word first, then the comment it wrote (its header names the PR, the commit and the build)
   const said = buildOf(run.build) ?? buildOf(kept.build && !/^latest build/.test(kept.build) ? kept.build : '') ?? null;
@@ -180,7 +186,7 @@ function testedOf(project, t) {
   const head = [lines.find((l) => l.trim()) ?? '', lines.slice(0, end < 0 ? 8 : end).join('\n'), String(t?.draft?.summary ?? '')];
   const marketRe = env ? new RegExp(`\\b([A-Z]{2,3})\\s+${env.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`) : null;
   const market = marketRe ? head.map((x) => marketRe.exec(x)?.[1]).find(Boolean) ?? null : null;
-  return { pr: kept.pr ?? now.pr ?? said?.pr ?? inText?.pr ?? null, build: said?.text ?? inText?.text ?? null, platform: kept.platform ?? now.platform, env: market ? `${market} ${env}` : env, ...(run.envs?.length ? { at: placesOf(run.envs) } : {}), ...(run.envs === null ? { atUnknown: true } : {}), ...(last && run.id !== last.id ? { earlier: true } : {}) };
+  return { ...(kept.plans || now.plans ? { plans: true } : {}), pr: kept.pr ?? now.pr ?? said?.pr ?? inText?.pr ?? null, build: said?.text ?? inText?.text ?? null, platform: kept.platform ?? now.platform, env: market ? `${market} ${env}` : env, ...(kept.place ? (kept.at ? { at: kept.pr ? kept.at : kept.at.replace(/\{number\}/g, (now.pr ?? said?.pr ?? inText?.pr ?? '{number}').replace(/^#/, '')) } : {}) : run.envs?.length ? { at: placesOf(run.envs) } : {}), ...(!kept.place && run.envs === null ? { atUnknown: true } : {}), ...(last && run.id !== last.id ? { earlier: true } : {}) };
 }
 // The pull request and the commit a run tested, as its verdict names them: its build line, else its comment, its summary.
 const PULL = /^https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/\d+/; const isPull = (u) => PULL.test(String(u ?? ''));
@@ -460,7 +466,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // filed says whose key it is: a stage's bug that it knows under another title, and another id, has none.
   const wrongKey = (t, b) => { if (!b?.key) return false; const f = (t.filedBugs ?? []).find((x) => x.key === b.key); return !!f && ![f.title, f.runTitle].some((x) => sameTitle(x, b.title)) && !(defectNo(b.defect) && defectNo(b.defect) === defectNo(f.defect)); };
   const rightKeys = (tickets) => { for (const [k, t] of Object.entries(tickets)) if (Array.isArray(t?.history) && t.history.some((h) => (Array.isArray(h?.bugs) ? h.bugs : []).some((b) => wrongKey(t, b)))) tickets = { ...tickets, [k]: { ...t, history: t.history.map((h) => (Array.isArray(h?.bugs) ? { ...h, bugs: h.bugs.map((b) => (wrongKey(t, b) ? { ...b, key: null, wasKey: b.key } : b)) } : h)) } }; return tickets; };
-  const shaped = (pid, from) => { let j = null; try { j = from(stateFile(pid)); } catch { j = null; } j ??= {}; return { on: !!j.on, lastPoll: j.lastPoll ?? null, lastError: j.lastError ?? null, lastErrorKind: j.lastErrorKind ?? null, ...(j.more ? { more: true } : {}), ...(j.doubtful ? { doubtful: j.doubtful } : {}), ...(j.askedIds ? { askedIds: j.askedIds } : {}), tickets: rightKeys(apart(j.tickets ?? {})) }; };
+  const shaped = (pid, from) => { let j = null; try { j = from(stateFile(pid)); } catch { j = null; } j ??= {}; return { on: !!j.on, lastPoll: j.lastPoll ?? null, lastError: j.lastError ?? null, lastErrorKind: j.lastErrorKind ?? null, ...(j.more ? { more: true } : {}), ...(Array.isArray(j.stagesAside) && j.stagesAside.length ? { stagesAside: j.stagesAside } : {}), ...(j.doubtful ? { doubtful: j.doubtful } : {}), ...(j.askedIds ? { askedIds: j.askedIds } : {}), tickets: rightKeys(apart(j.tickets ?? {})) }; };
   const removed = new Set(); // projects taken out of Test Lab: what was still on its way for one is not written any more
   const save = (pid, st) => { if (removed.has(pid)) return; if (doubtful.has(pid)) st.doubtful = doubtful.get(pid); stateFile(pid).write(st); onChange(pid); };
   // Every bug of a draft has an id of its own (uid), which it keeps when it is set aside, put back or edited: its place in
@@ -473,7 +479,11 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // what is put right for each project when Test Lab starts: one whose file cannot be written does not stop the others, or the window
   const eachProject = (fn) => { for (const p of projects.all().projects) try { fn(p); } catch (err) { console.error('project', p.id, err.message); } };
   const eventsFile = (pid, runId) => path.join(dir, pid, 'runs', `${runId}.jsonl`);
-  const stageOf = (project, id) => allStages(project).find((s) => s.id === id) ?? allStages(project)[0];
+  // A stage the project does not have (any more) is never taken for another one, the main one least of all: it finds no ticket,
+  // starts nothing and moves nothing (lost). What a run of it had found is kept, and waits for the person.
+  const stageOf = (project, id, name = null) => allStages(project).find((s) => s.id === id) ?? { id, name: name ?? id, purpose: 'custom', statuses: [], types: [], subtasks: false, jql: '', posts: { comment: true, defects: true, move: false, pr: true }, onPass: null, onFail: null, here: true, environment: '', instructions: '', lost: true };
+  const stageOfTicket = (project, t) => stageOf(project, t?.stage ?? 'main', t?.stageName);
+  const stageLost = (stage, key) => (stage.lost ? { error: `The stage "${stage.name}" of ${key} is not in the project any more, so nothing was started.` } : null);
 
   // ── a run is a Claude Code background session (src/product/sessions.js) ──
   // Test Lab starts it, looks at it every few seconds (Claude Code's own list of sessions, the verdict file, the
@@ -1079,7 +1089,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
 
   // the queries a poll asks with: when they change while Jira answers (a query saved in Settings), the answer is
   // stale and the poll asks again, so an old query's late answer never re-queues what the new one leaves
-  const pollQueries = (project) => JSON.stringify(allStages(project).filter((x) => x.here).map((x) => stageJql(project, x)));
+  const pollQueries = (project) => JSON.stringify(allStages(project).filter((x) => x.here).map((x) => (asksJira(x) ? stageJql(project, x) : `none: ${x.id}`)));
   // project id -> before when auto pick-up does not ask Jira again: a check failed, or is on
   // its way. A minute later, or when Jira said (its quotas start anew every hour, so never longer than that). The
   // person's own check asks at once.
@@ -1118,15 +1128,24 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (!project) return { ok: false, error: 'No such project' };
     const asked = pollQueries(project);
     // each stage this computer runs, in order; the first stage whose query finds a ticket takes it
+    // aside: the stages that could not be asked, and why. One of them holds up no other, but where Jira refused its query
+    // nobody knows what it would have taken: a ticket that may be its own is left as it is (unsure), not given to a later stage
+    const aside = []; const refused_ = []; const unsure = new Set();
     const found = new Map(); let more = false; // more: Jira has others beyond what was read
     let ahead = 0; const turns = []; // turns: the tickets that wait for the person from this check on
     const told = new Map(); // what the tickets themselves said, for those that would be tested again: the search alone can be a minute old
     try {
       const jira = jiraFor(project); // (no token stored is an answer the header shows too, like a refused one)
-      for (const stage of allStages(project).filter((x) => x.here)) {
-        const r = jira.upTo ? await jira.upTo(stageJql(project, stage), PICKUP_MAX) : { issues: await jira.search(stageJql(project, stage), 50) };
-        more ||= !!r.more; for (const i of r.issues) if (!found.has(i.key)) found.set(i.key, { i, stage });
+      let asks = 0; for (const stage of allStages(project).filter((x) => x.here)) {
+        if (!asksJira(stage)) { aside.push({ id: stage.id, name: stage.name, why: 'It has no status and no query, so no ticket comes in for it. Give it a status under "statuses" in projects.json (in Test Lab\'s data folder, with Test Lab closed), or take the stage out there.' }); continue; }
+        let r; try { r = jira.upTo ? await jira.upTo(stageJql(project, stage), PICKUP_MAX) : { issues: await jira.search(stageJql(project, stage), 50) }; asks += 1; } catch (err) {
+          if (!/^Jira answered 400/.test(err.message)) throw err; refused_.push({ stage, err }); // (no sign-in, no connection, too many requests: that is all of them)
+          aside.push({ id: stage.id, name: stage.name, refused: true, why: `Jira refused its query (${clip(String(err.message ?? err), 300)}), so no ticket comes in for it${stage.jql ? '. New tickets of the stages after it wait too, as they may be its own' : ''}. Correct the ${stage.jql ? 'query' : 'status'}.` }); continue;
+        }
+        more ||= !!r.more; for (const i of r.issues) if (!found.has(i.key)) { if (refused_.some(({ stage: x }) => x.jql || x.statuses.some((s) => s.toLowerCase() === String(i.status).toLowerCase()))) unsure.add(i.key); else found.set(i.key, { i, stage }); }
       }
+      if (!asks && refused_.length) { const { stage, err } = refused_[0]; throw allStages(project).length > 1 ? Object.assign(new Error(`The stage "${stage.name}": ${err.message}`), { kind: err.kind }) : err; }
+      if (!asks && aside.length) throw new Error(aside.map((x) => `The stage "${x.name}": ${x.why}`).join(' '));
       const st = peek(pid);
       for (const { i, stage } of found.values()) {
         const t = st.tickets[i.key]; if (!t || IN_HAND.includes(t.state) || beingSent(pid, i.key)) continue; const other = (t.stage ?? 'main') !== stage.id; const run = t.runs?.at(-1)?.id;
@@ -1148,7 +1167,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     const current = projects.get(pid); if (!current) return { ok: false, error: 'No such project' };
     if (pollQueries(current) !== asked) return again > 0 ? poll(pid, again - 1) : { ok: false, error: 'The pickup query kept changing; not polled.' };
     update(pid, (st) => {
-      notBefore.delete(pid); st.lastPoll = now(); st.lastError = null; st.lastErrorKind = null; if (more) st.more = true; else delete st.more;
+      notBefore.delete(pid); st.lastPoll = now(); st.lastError = null; st.lastErrorKind = null; if (more) st.more = true; else delete st.more; if (aside.length) st.stagesAside = aside; else delete st.stagesAside;
       for (const { i, stage } of found.values()) {
         const t = st.tickets[i.key];
         if (!t) { st.tickets[i.key] = { key: i.key, summary: i.summary, status: i.status, type: i.type, assignee: i.assignee, stage: stage.id, stageName: stage.name, state: 'queued', queuedAt: now(), runs: [], history: [], outside: false }; continue; }
@@ -1182,7 +1201,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         t.away = false;
       }
       // (not among the first ones of a longer list: that says nothing about it)
-      if (!more) for (const t of Object.values(st.tickets)) if (!found.has(t.key)) { t.away = true; t.outside = true; if (t.state === 'queued' && !t.manual && !t.deferred?.resume) t.state = 'skipped'; if (turnOf(t)?.why === 'unsure') setTurn(t, null); }
+      if (!more) for (const t of Object.values(st.tickets)) if (!found.has(t.key) && !unsure.has(t.key) && !aside.some((x) => x.id === (t.stage ?? 'main'))) { t.away = true; t.outside = true; if (t.state === 'queued' && !t.manual && !t.deferred?.resume) t.state = 'skipped'; if (turnOf(t)?.why === 'unsure') setTurn(t, null); }
       // what an earlier version posted has had its first check now: from here on a hand-back of it is one like any other
       if (!more) for (const t of Object.values(st.tickets)) if (t.state === 'posted' && fromBefore(t) && !told.get(t.key)?.stale && !told.get(t.key)?.unsure) { t.movedOut = movedOut(t); t.looked = true; }
     });
@@ -1454,7 +1473,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const decide = listed(v.ownerDecisions, 600); if (decide.length && run) run.decisions = decide;
       if (decide.length && v.verdict !== 'fail') changed.push(`The run leaves ${decide.length === 1 ? 'a decision' : `${decide.length} decisions`} to you: ${decide.map((x) => clip(x, 200)).join(' · ')}`);
       // its stage was taken out while it ran: everything it found is kept, no move is offered, and nothing goes out by itself
-      const lostNow = !allStages(project).some((s) => s.id === (t.stage ?? 'main')); const stage = lostNow ? { id: t.stage, name: t.stageName ?? t.stage, purpose: 'custom', posts: { comment: true, defects: true, move: false, pr: true }, onPass: null, onFail: null } : stageOf(project, t.stage ?? 'main'); const pr = project.practices;
+      const stage = stageOfTicket(project, t); const lostNow = !!stage.lost; const pr = project.practices;
       const bugs = (Array.isArray(v.bugs) ? v.bugs : []).map((b) => ({ title: clip(b?.title, 200), severity: clip(b?.severity, 20), body: clip(b?.body ?? b?.steps, 4000), ...(typeof b?.id === 'string' && /^[\w-]{1,40}$/.test(b.id.trim()) ? { id: b.id.trim() } : {}) })).filter((b) => b.title);
       // what the run left open, and what it left open on Test Lab's own answer: in every comment, by Test Lab, and held when the verdict does not name it
       const chain = chainOf(t, runId); const gaps = gapsOf((t.answers ?? []).filter((x) => chain.has(x.runId)), v, `${t.summary ?? ''}\n${(run?.sdir && lessOf(run.sdir)?.issue) || ''}`, (x) => hideSecrets(x, known)); changed.push(...gaps.holds);
@@ -1632,7 +1651,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     let project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
     { const t = peek(pid).tickets[key]; if (!again && t?.state === 'queued' && t.deferred?.resume) resume = true; // it was cut off: it continues, whoever starts it
-      if (resume && t && !allStages(project).some((x) => x.id === (t.stage ?? 'main'))) return notStarted(pid, key, { error: `The stage "${t.stageName ?? t.stage}" of this run was removed from the project, so it is not continued as another one. Start it over instead.` }, true, { byQueue, withoutUntrusted });
+      if (resume && t && stageOfTicket(project, t).lost) return notStarted(pid, key, { error: `The stage "${t.stageName ?? t.stage}" of this run was removed from the project, so it is not continued as another one. Start it over instead.` }, true, { byQueue, withoutUntrusted });
       const away = resume && t && movedAway(project, stageOf(project, t.stage ?? 'main'), sessionOf(t)); if (away) return notStarted(pid, key, away, true, { byQueue, withoutUntrusted });
       const no = t && await cannotYet(project, t, stageOf(project, t.stage ?? 'main'), byQueue, resume); if (no) return closed ? { ok: false, error: `The run did not start: ${CLOSING}` } : notStarted(pid, key, no, resume, { byQueue, withoutUntrusted }); }
     let jira; let issue;
@@ -1645,7 +1664,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     const known = load(pid).tickets[key];
     // nothing of it could be posted: said before the run, whoever starts it (a session that was cut off still goes on)
     { const no = resume ? null : untouchable(project.practices, key, issue); if (no) return notStarted(pid, key, { error: `${no} Nothing of it could be posted, so it is not tested.`, back: true }, false, { byQueue, withoutUntrusted }); }
-    const stage = (known ? null : at?.stage) ?? stageOf(project, known?.stage ?? 'main'); { const gone = envGone(project, stage, resume); if (gone) return notStarted(pid, key, gone, resume, { byQueue, withoutUntrusted }); } const off = jira.clockAhead?.() ?? 0;
+    const stage = (known ? null : at?.stage) ?? stageOfTicket(project, known); { const gone = stageLost(stage, key) ?? envGone(project, stage, resume); if (gone) return notStarted(pid, key, gone, resume, { byQueue, withoutUntrusted }); } const off = jira.clockAhead?.() ?? 0;
     // the one place a run starts in: what no person pressed and nobody asked for goes no further than the limit
     if (by === 'queue' && !resume && known && (turnOf(known) || countOf(known, off).over)) {
       let told = null; update(pid, (st) => { const t = st.tickets[key]; if (tooOften(t, off)) told = t; }); if (told) tellTurn(pid, told); setTimeout(() => tick(), 50).unref?.();
@@ -1689,7 +1708,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     // the run's own folder (its verdict and evidence) is inside the project, where the session may write without a
     // question; the session's settings and the guard stay in Test Lab's data folder, where it may not
     const outDir = runDir(project, runId);
-    { const p = projects.get(pid) ?? project; const gone = folderGone(project) ?? envGone(project, stage, !!before) ?? envGone(p, stageOf(p, stage.id), !!before) ?? movedAway(p, stageOf(p, stage.id), before); if (gone) { await desk?.letGo('the run did not start'); return notStarted(pid, key, gone, !!before, { byQueue, withoutUntrusted }); } }
+    { const p = projects.get(pid) ?? project; const gone = folderGone(project) ?? stageLost(stageOf(p, stage.id, stage.name), key) ?? envGone(project, stage, !!before) ?? envGone(p, stageOf(p, stage.id), !!before) ?? movedAway(p, stageOf(p, stage.id), before); if (gone) { await desk?.letGo('the run did not start'); return notStarted(pid, key, gone, !!before, { byQueue, withoutUntrusted }); } }
     fs.mkdirSync(outDir, { recursive: true }); S.excludeLocally(project.repo); fs.mkdirSync(path.dirname(eventsFile(pid, runId)), { recursive: true });
     const outFile = path.join(outDir, 'verdict.json');
     const slot = { pid, key, repo: project.repo, runId, job: null, sessionId: before?.sessionId ?? null, sdir, outFile, mask: maskFor(pid, project), waiting: null, base: 0, allow: 0, reader: null, first: null, at: Date.now(), plugins: before ? before.plugins ?? [] : x?.plugins?.map((p) => p.dir) ?? [], achillesDir: before ? before.achillesDir ?? null : x?.achilles?.dir ?? pluginDir() };
@@ -1804,6 +1823,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // Whether Jira still brings this ticket with the query of its stage, asked right before something of it goes out by
   // itself: what was seen at the last look may be minutes old. null: it does. unsure: Jira could not say.
   async function leftFilter(jira, project, key, stage) {
+    if (stage.lost) return { unsure: true, why: `the stage "${stage.name}" is not in the project any more` };
     try {
       const i = await jira.issue(key); const hit = (await jira.search(`(${stageJql(project, stage).replace(/\s+ORDER BY[\s\S]*$/i, '')}) AND key = "${key}"`, 5, { fresh: [i.id] })).find((x) => x.key === key);
       if (hit && hit.status === i.status) return null;
@@ -1869,7 +1889,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // { stage } whose filter brings it, { not: true }, or { unsure: why }
   async function inFilter(project, key) {
     let unsure = null; const jira = jiraFor(project);
-    for (const stage of allStages(project).filter((x) => x.here)) { const l = await leftFilter(jira, project, key, stage); if (!l) return { stage }; if (l.unsure) unsure ??= l.why; }
+    for (const stage of allStages(project).filter((x) => x.here && asksJira(x))) { const l = await leftFilter(jira, project, key, stage); if (!l) return { stage }; if (l.unsure) unsure ??= l.why; }
     return unsure ? { unsure } : { not: true };
   }
   // The stage a ticket belongs to when a run of it is asked for, and what is known of it may be older than its status in Jira:
@@ -1878,7 +1898,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   async function placed(pid, project, key, status) {
     const all = allStages(project); const t = peek(pid).tickets[key]; const lost = !!t && !all.some((x) => x.id === (t.stage ?? 'main')); const bare = !t || !(t.runs?.length || t.draft || t.posted || t.history?.length);
     // (a check of Jira never looks at a teammate's stages, so nothing here says that a ticket is in one of them now)
-    const mates = all.filter((s) => !s.here);
+    const mates = all.filter((s) => !s.here && asksJira(s));
     if ((all.length < 2 && !lost) || (t && (IN_HAND.includes(t.state) || (!lost && !mates.length && t.status === status && !(bare && t.outside))))) return null;
     let at = await inFilter(project, key); const jira = jiraFor(project);
     if (!at.stage) for (const x of mates) { const l = await leftFilter(jira, project, key, x); if (!l) return { no: `${key} is in "${status}", which belongs to the stage "${x.name}". That stage runs on a teammate's computer, so it is not tested here.`, back: true }; if (l.unsure) at = { unsure: at.unsure ?? l.why }; }
@@ -2186,7 +2206,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // the next run while this one works, of why it cannot go on once it stopped.
   function placeNow(pid, project, t) {
     const r = t.runs?.at(-1); if (!project || !r) return {}; const works = ['running', 'needs-you'].includes(t.state); const stays = t.state === 'paused' || (t.state === 'queued' && !!t.deferred?.resume); if (!works && !stays && !DIDNT_STATES.includes(t.state)) return {};
-    if (!allStages(project).some((y) => y.id === (t.stage ?? 'main'))) return works || stays ? { target: { ...runTarget(project, t), ...startedOn(r) } } : {}; // (its stage was removed: that is said by itself)
+    if (stageOfTicket(project, t).lost) return works || stays ? { target: { ...runTarget(project, t), ...startedOn(r) } } : {}; // (its stage was removed: that is said by itself)
     const stage = stageOf(project, t.stage ?? 'main'); const gone = goneEnv(project, stage); const x = placeMoved(project, stage, works ? r : sessionOf(t)); const target = works || stays ? { ...runTarget(project, t, stage), ...startedOn(r), ...(gone && !works ? { envGone: gone } : {}) } : null;
     const says = works ? (x ? `This run goes on where it was started, on ${x.on}. The next run of this stage tests on ${x.to}.` : gone ? `This run goes on where it was started. The next one needs an environment: the project has no "${gone}" any more (Settings → Project → Environments).` : null) : x ? goesNot(x) : null;
     const old = !(works ? r : sessionOf(t))?.envs && !x && !!sessionOf(t);
@@ -2813,7 +2833,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const st = peek(pid); const slot = live.get(pid); const project = projects.get(pid);
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, removed: 7, skipped: 8 };
       const co = autoOf(project); const line = lineOf(project, st, co ? false : !!st.on); let known = null; const knownOnce = () => (known ??= knownIn(project, { shown: true })); const doubt = inDoubt(pid, st); const near = nearOf(pid); // each worked out once for all tickets
-      return { on: co ? co.on : !!st.on, auto: co, ...(team && hasRules(project) ? { ...(project.customOpen ? { notConfirmed: openText(project.customOpen) } : {}), quiet: team.quiet(project), gated: isGated(project), asking: asking.get(pid) ?? null } : {}), lastPoll: st.lastPoll, lastError: st.lastError, lastErrorKind: st.lastErrorKind, ...(doubt ? { doubtful: doubt.text } : {}), ...(stateFile(pid).stuck() ? { unreadable: file(pid) } : {}), ...(st.more ? { more: PICKUP_MAX } : {}), trust: project ? trustOf(project, st) : null, active: activeOf(slot), ...(fullNow() ? { limit: { text: limitText(full), held: !!full.held } } : {}),
+      return { on: co ? co.on : !!st.on, auto: co, ...(team && hasRules(project) ? { ...(project.customOpen ? { notConfirmed: openText(project.customOpen) } : {}), quiet: team.quiet(project), gated: isGated(project), asking: asking.get(pid) ?? null } : {}), lastPoll: st.lastPoll, lastError: st.lastError, lastErrorKind: st.lastErrorKind, ...(doubt ? { doubtful: doubt.text } : {}), ...(stateFile(pid).stuck() ? { unreadable: file(pid) } : {}), ...(st.more ? { more: PICKUP_MAX } : {}), ...((l) => (l.length ? { stagesAside: l } : {}))((st.stagesAside ?? []).filter((x) => project && allStages(project).some((s) => s.id === x.id && (x.refused || !asksJira(s))))), trust: project ? trustOf(project, st) : null, active: activeOf(slot), ...(fullNow() ? { limit: { text: limitText(full), held: !!full.held } } : {}),
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
         tickets: Object.values(st.tickets).map((t) => ({ ...t, ...(line.includes(t.key) ? { place: line.indexOf(t.key) + 1 } : {}), ...(t.deferred && forQuiet(t) && !quietOf(project) ? { deferred: undefined } : {}), ...(((l) => (l ? { stageGone: l } : {}))(t.state === 'awaiting-approval' ? draftLost(project, t.draft, t) : null)), earlier: earlierOf(t), draftBefore: undefined, sent: undefined, cost: t.runs?.length ? totalOf(t, t.runs.at(-1), slotFor(pid, t.runs.at(-1))) : null, maybeFiled: undefined, maybe: (t.maybeFiled ?? []).filter((m) => m.id && !filedBefore(t, m.title)).map((m) => ({ id: m.id, title: m.title })), ...(brief ? {} : { ...((l) => (l.length ? { has: l.map(({ id, w }) => ({ id, kind: w.kind, key: w.key, said: w.said, url: w.url, at: w.at })) } : {}))(t.state === 'awaiting-approval' ? hasAlready(t, t.draft) : []), target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && [...FINISHED_STATES, 'posting'].includes(t.state) ? testedOf(project, t) : null, out: outFiles(t) }), ...(slot?.stopped && !slot.done && slot.key === t.key ? { stopping: slot.stopped } : {}), hold: holdSaid(project, t, knownOnce, doubt), waits: waitsSaid(project, t, knownOnce, doubt), ...(brief ? {} : recovery(pid, t, project)), ...(brief ? {} : placeNow(pid, project, t)), ...waitsForOk(project, t), ...heldNow(pid, t, near), ...postedElsewhere(pid, t, co ? co.on : !!st.on, near), ...((x) => (x && (x.why === 'unsure' ? t.state === 'posted' : t.state === 'queued') && staysPut(t) ? { decide: x.text, decideWhy: x.why } : {}))(turnOf(t)), ...(unsaved(slot) && slot.key === t.key ? { notSaved: true, error: unsavedSaid(slot) } : {}), ...([...adrift].some((x) => x.sent && x.pid === pid && x.key === t.key) ? { notSaved: true, error: SENT_UNSAVED } : {}), ...([...talks.values()].some((x) => x.verdictUnsaved && x.pid === pid && x.key === t.key) ? { notSaved: true, error: `The new verdict of its reopened session could not be saved yet${TRIED}` } : {}) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },

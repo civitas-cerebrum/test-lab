@@ -151,7 +151,7 @@ function createRequests(d) {
       try { issue = await jira.issue(key); } catch (err) { return no(`Jira could not be asked about ${key}: ${err.message}. Ask again later, with a new id.`); }
       if (issue.key !== key) { const now_ = issue.key; issue = null; return no(`Jira has ${key} as ${now_} now.`); }
       const stop = forbidden(project, r, issue); if (stop) return no(stop);
-      const t = load(pid).tickets[key]; const stage = stageOf(project, t?.stage ?? 'main'); const hand = busy(pid, key);
+      const t = load(pid).tickets[key]; const stage = stageOf(project, t?.stage ?? 'main', t?.stageName); const hand = busy(pid, key); if (stage.lost) r.hold.push(`The stage "${stage.name}" of ${key} is not in the project any more, so this waits for you.`);
       if (mv) {
         let way; let old; try { way = await wayTo(jira, r); old = await movedSince(jira, r); } catch (err) { return no(`Jira could not be asked for the moves of ${key}: ${err.message}. Ask again later, with a new id.`); }
         if (old) return no(old); if (!way) return no(noWay(r));
