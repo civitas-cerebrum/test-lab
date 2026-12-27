@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('lab', {
   steps: (dir) => ipcRenderer.invoke('steps', dir),
   refresh: () => ipcRenderer.invoke('refresh'),
   readText: (path) => ipcRenderer.invoke('read-text', path),
+  noFile: (path) => ipcRenderer.invoke('no-file', path),
   reveal: (path) => ipcRenderer.invoke('reveal', path),
   openPath: (path) => ipcRenderer.invoke('open-path', path),
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
