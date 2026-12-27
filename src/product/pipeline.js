@@ -2845,9 +2845,10 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const project = projects.get(pid); const s = project && allStages(project).find((x) => x.id === id); if (!s) return { ok: false, error: 'That stage is not in the project any more. Choose another.' };
       return changeDraft(pid, key, (d, t) => {
         if (!draftLost(project, d, t)) return 'This draft has its stage already.';
-        d.stage = s.id; d.stageName = s.name; t.stage = s.id; t.stageName = s.name; delete d.moveOffered; delete d.moveBarred;
-        const to = s.posts.move ? (d.verdict === 'pass' ? s.onPass : d.verdict === 'fail' ? s.onFail : null) : null; d.move = to && !project.practices.moves.never.includes(to) ? to : null;
-        if (!s.posts.comment) d.text = null; if (!s.posts.pr && d.pr) { d.prDropped = d.pr; d.pr = null; } if (!s.posts.defects && d.defects?.length) { (d.dropped ??= []).push(...d.defects); d.defects = []; }
+        d.stage = s.id; d.stageName = s.name; delete d.moveOffered; delete d.moveBarred;
+        if (!allStages(project).some((x) => x.id === (t.stage ?? 'main'))) { t.stage = s.id; t.stageName = s.name; } // (a ticket that has gone on to a stage that is there stays in it, and this draft moves nothing: restoreDraft)
+        const to = s.posts.move && !d.stays ? (d.verdict === 'pass' ? s.onPass : d.verdict === 'fail' ? s.onFail : null) : null; d.move = to && !project.practices.moves.never.includes(to) ? to : null;
+        if (!s.posts.comment) { if (d.text) d.unsent ??= d.text; d.text = null; } if (!s.posts.pr && d.pr) { d.prDropped = d.pr; d.pr = null; } if (!s.posts.defects && d.defects?.length) { (d.dropped ??= []).push(...d.defects); d.defects = []; }
         if (d.text == null && !d.defects?.length) d.attachments = [];
         return true;
       });
