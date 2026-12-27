@@ -163,6 +163,8 @@ module.exports = (win, app) => {
         await js(`(() => { document.querySelector('#studio .s-list [data-s=test-this]').click(); studio.pid = ${JSON.stringify(B)}; })()`); await wait(900); const wrong = slow.calls.filter((c) => /enqueue|studio-run/.test(c[0]) && c[1] !== A); log('9e "Test this" and a switch:', JSON.stringify(slow.calls.filter((c) => c[0] !== 'studio-status'))); say(!wrong.length, `"Test this" ran in the wrong project: ${JSON.stringify(wrong)}`);
         for (const ch of Object.keys(real)) { ipcMain.removeHandler(ch); ipcMain.handle(ch, real[ch]); }
         await go(A); await wait(300); await js(`S().projectRemove(${JSON.stringify(B)})`); await js(`(async () => { await S().setActive(${JSON.stringify(A)}); await loadStudio(); renderStudio(); })()`); check(!bad.length, bad.join(' | ')); }
+      // (Done is put back among the statuses never touched: the steps after this one share the project)
+      await js(`S().savePart({ pid: studio.pid, part: { neverTouch: { name: 'Done', on: true } } }).then(() => loadStudio()).then(() => renderStudio())`); check(await js(`project().practices.moves.never.includes('Done')`), 'Done was not put back');
     } catch (err) { log('FAILED', err.stack ?? err); }
     app.quit();
   });

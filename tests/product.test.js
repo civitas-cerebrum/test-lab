@@ -450,7 +450,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     pA.close();
     assert((await kit.driver.list()).some((x) => x.id === first.job), 'closing Test Lab stops no session');
     const told7 = []; const pA2 = mk({ dir: `${dir}/state7`, notify: (n) => told7.push(n) });
-    assert.equal(tk7(pA2).state, 'running', 'found again, not marked as cut off');
+    assert.equal(tk7(pA2).state, 'needs-you', 'found again, not marked as cut off, and still waiting for its answer');
     const done7 = await until(answered(pA2, 'SHOP-104'), 8000);
     assert.equal(done7.runs.at(-1).id, first.id, 'the same run finished; no second one'); assert(!told7.some((n) => n.kind === 'unfinished'));
     { const ev = pA2.events(pid, first.id); assert.equal(ev.filter((e) => e.kind === 'you' && e.system).length, 1, 'its events are read again once, not twice'); assert(ev.some((e) => e.kind === 'turn' && /VERDICT/.test(e.text))); }
