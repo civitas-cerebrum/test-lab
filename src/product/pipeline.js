@@ -1657,14 +1657,17 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const markBy = (t, at) => { if (!at) return; if (at.stage?.id === (t.stage ?? 'main')) { t.outside = false; t.manual = false; } else if (at.unsure) delete t.outside; };
   // The person approves what they read. That the ticket has meanwhile left the filter, or changed its status, is said once;
   // the next press sends. own: the statuses Test Lab's own move may have brought it to.
-  // a refusal names the status Jira gave: the head of the ticket's page says the same
-  const seenNow = (pid, key, status) => { if (status && peek(pid).tickets[key]?.status !== status) update(pid, (st) => { const x = st.tickets[key]; if (x) seenIn(x, status); }); };
+  // a refusal names the status Jira gave: the head of the ticket's page says the same. cameFrom: where the ticket was before
+  // that; back there, it is where the person knew it, and nothing is asked. It holds only while nothing else was seen since
+  const known = (x) => (x.cameFrom && x.cameFrom.at === x.status ? x.cameFrom.from : null);
+  const seenNow = (pid, key, status) => { if (status && peek(pid).tickets[key]?.status !== status) update(pid, (st) => { const x = st.tickets[key]; if (!x) return; const from = known(x) ?? x.status; seenIn(x, status); x.cameFrom = { from, at: status }; }); };
   async function movedSince(pid, key, stage, own = []) {
     const project = projects.get(pid); const t = load(pid).tickets[key]; if (!project || !t) return null; const jira = jiraFor(project);
     let i; try { i = await jira.issue(key); } catch { return null; } // (the post reads it again, and says what is wrong)
     if (own.includes(i.status)) return null;
     if (untouchable(project.practices, key, i)) { seenNow(pid, key, i.status); return null; } // (never touched: the post refuses it itself; the page says where the ticket is)
     const other = !!t.status && i.status !== t.status; const left = t.outside === false ? await leftFilter(jira, project, key, stage) : null; const gone = !!left && !left.unsure;
+    if (other && !gone && i.status === known(t)) { update(pid, (st) => { const x = st.tickets[key]; if (x) seenIn(x, i.status); }); return null; }
     if (!other && !gone) return null;
     update(pid, (st) => { const x = st.tickets[key]; if (!x) return; seenIn(x, i.status); if (gone) x.outside = true; });
     return `${other ? `${key} is in "${i.status}" now; it was in "${t.status}" when Test Lab last looked.` : `${key} is no longer in the pickup filter.`}${other && gone ? ' It is no longer in the pickup filter.' : ''}`;
