@@ -78,7 +78,7 @@ function appHtml() {
   return `<section class="sgroup" data-group="app"><h3>App</h3>
     <div class="kvrow"><span class="dim">Version</span><span>${esc(v)}</span></div>
     ${engineHtml()}
-    ${a ? `<div class="kvrow"><span class="dim">Achilles</span><span>${esc(a.version)}${a.needsApp ? ' <span class="g warn">a newer one needs a Test Lab update</span>' : ''}</span><button type="button" class="toggle ${a.auto ? 'on' : ''}" data-sheet="achilles-auto" aria-pressed="${a.auto ? 'true' : 'false'}" title="Achilles is checked for a newer release each time Test Lab starts"><span class="sw" aria-hidden="true"></span>auto-update</button></div>` : ''}${privacyHtml()}</section>`;
+    ${a ? `<div class="kvrow"><span class="dim">Achilles</span><span>${esc(a.version)}${a.needsApp ? ' <span class="g warn">a newer one needs a Test Lab update</span>' : ''}</span><button type="button" class="toggle ${a.auto ? 'on' : ''}" data-sheet="achilles-auto" aria-pressed="${a.auto ? 'true' : 'false'}" title="Achilles is checked for a newer release each time Test Lab starts"><span class="sw" aria-hidden="true"></span>auto-update</button></div>${a.unsure ? `<div class="warnline" role="alert" data-achilles-unsure>${esc(a.unsure)}. The npm registry is not asked for a newer Achilles until you switch auto-update on.</div>` : ''}${sheet.autoFail ? `<div class="g fail" style="width:auto;text-align:left" role="alert" data-achilles-failed>${esc(sheet.autoFail)}</div>` : ''}` : ''}${privacyHtml()}</section>`;
 }
 async function reloadSheet() { sheet.data = await window.lab.settings(sheet.target); sheet.target = sheet.data.target; ONBOARD_STEPS = ['welcome', ...sheet.data.groups.map((g) => g.id), 'finish']; renderSheet(); }
 
@@ -124,6 +124,7 @@ function notificationsHtml() {
   const off = t && t.state !== 'shown';
   return `<section class="sgroup" id="notify-settings" data-group="notifications"><h3>Notifications</h3>
     <p class="dim">Test Lab tells you when something needs you, once per event; clicking one opens it.</p>
+    ${n.unsure ? `<p class="n-status bad" role="alert" data-notify-unsure>${esc(n.unsure)}: every kind counts as on. Choose again what you want to be told.</p>` : ''}
     ${n.kinds.map((k) => `<label class="n-kind"><input type="checkbox" data-notify-kind="${esc(k.id)}" ${k.on ? 'checked' : ''}><span>${esc(k.label)}${k.hint ? ` <span class="faint">· ${esc(k.hint)}</span>` : ''}</span></label>`).join('')}
     ${n.failed ? `<p class="n-status bad" role="alert" data-notify-failed>${esc(n.failed)}</p>` : ''}
     <div class="frow2"><button class="btn" data-sheet="notify-test" ${n.busy ? 'disabled' : ''}>${n.busy ? 'sending…' : 'send a test notification'}</button>${n.mac || n.win ? `<button class="btn ${off ? 'primary' : ''}" data-sheet="notify-system">${n.mac ? 'open System Settings → Notifications → Test Lab' : 'open Windows Settings → Notifications'}</button>` : ''}</div>
@@ -373,7 +374,7 @@ document.addEventListener('click', async (e) => {
     await openSetup(p);
   }
   else if (act === 'leaves') { sheet.leaves = !sheet.leaves; renderSheet(); }
-  else if (act === 'achilles-auto') { const on = !sheet.studio?.achilles?.auto; await window.lab.studio.achillesAuto(on); if (on) await window.lab.studio.achillesCheck(); await loadAppInfo(); renderSheet(); }
+  else if (act === 'achilles-auto') { const on = !sheet.studio?.achilles?.auto; const r = await window.lab.studio.achillesAuto(on); sheet.autoFail = r?.ok ? null : `Not saved: ${r?.error ?? 'Test Lab gave no answer'}`; if (on && r?.ok) await window.lab.studio.achillesCheck(); await loadAppInfo(); renderSheet(); }
   else if (act === 'onboarding') openOnboarding();
   else if (act === 'notify-test') { sheet.notify.busy = true; renderSheet(); const r = await window.lab.notifyTest(); sheet.notify.busy = false; sheet.notify.test = r; renderSheet(); }
   else if (act === 'notify-system') await window.lab.notifyOpenSystem();

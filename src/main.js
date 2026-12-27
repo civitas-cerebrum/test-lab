@@ -913,7 +913,7 @@ app.whenReady().then(() => {
   ipcMain.handle('coordinator-ask-text', (_e, on) => coord.askWatcher(!!on));
   ipcMain.handle('coordinator-not-now', () => { prefs.set({ trustNotNow: { at: new Date().toISOString(), folder: coordWorkspace() } }); return { ok: true }; });
   // Settings → Notifications
-  ipcMain.handle('notify-prefs', () => ({ kinds: notifier.kinds.map((k) => ({ ...k, on: notifier.prefs()[k.id] })), mac: process.platform === 'darwin', win: process.platform === 'win32' }));
+  ipcMain.handle('notify-prefs', () => ({ kinds: notifier.kinds.map((k) => ({ ...k, on: notifier.prefs()[k.id] })), unsure: notifier.unsure(), mac: process.platform === 'darwin', win: process.platform === 'win32' }));
   ipcMain.handle('notify-set', (_e, kind, on) => notifier.setKind(String(kind), !!on));
   ipcMain.handle('notify-test', () => notifier.test());
   ipcMain.handle('notify-open-system', () => {

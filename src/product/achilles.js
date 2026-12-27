@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const crypto = require('node:crypto');
+const { createChoices } = require('../choices');
 
 const PACKAGE = '@civitas-cerebrum/achilles';
 const REGISTRY = 'https://registry.npmjs.org';
@@ -43,6 +44,9 @@ function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = 
   const bundled = json(path.join(bundledDir, 'package.json')) ?? { version: '0.0.0', dependencies: {} };
   const stateFile = path.join(dataDir, 'current.json');
   let last = { checkedAt: null, note: null };
+  // Whether the registry is asked at the start. A choice that is lost or cannot be read now is not taken for a yes.
+  const choices = createChoices({ file: path.join(dataDir, 'settings.json'), what: 'The Achilles settings' });
+  const auto = () => { const j = choices.read(); return !choices.note() && j.auto !== false; };
 
   function current() {
     const st = json(stateFile);
@@ -132,7 +136,7 @@ function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = 
   }
 
   fs.mkdirSync(dataDir, { recursive: true });
-  return { current, update, choose, status: () => ({ ...current(), ...last, bundled: bundled.version }) };
+  return { current, update, choose, auto, setAuto: (on) => { choices.write({ auto: !!on }); }, status: () => ({ ...current(), ...last, bundled: bundled.version, auto: auto(), unsure: choices.note() }) };
 }
 
 module.exports = { createAchilles, untar, PACKAGE };
