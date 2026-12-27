@@ -38,14 +38,15 @@ const checks = {
     }
     const X = lab({ only: ['SHOP-101'] }); await X.w.pipe.poll(X.pid); fs.writeFileSync(path.join(X.kit.home, 'fail-start'), 'no session today'); assert(!(await X.w.pipe.run(X.pid, 'SHOP-101')).ok); await until(() => !X.holder(), 'a start that fails'); await X.close();
   },
-  async A1b() { // a session that could not be stopped may still use its phone: no other run gets it, also when the person goes on without waiting, or Test Lab starts again
-    for (const what of ['verdict', 'stop']) {
-      const X = lab({ only: ['SHOP-101', 'SHOP-104'] }); await X.w.pipe.poll(X.pid); assert((await X.w.pipe.run(X.pid, 'SHOP-101')).ok); const s = await X.run('SHOP-101'); const { stop } = X.kit.driver; X.kit.driver.stop = async () => ({ ok: false, error: 'Error: could not stop it' });
-      if (what === 'verdict') await s.pass(); else assert(!(await X.w.pipe.stop(X.pid)).ok); const entry = () => X.w.pipe.sessions(X.pid).find((x) => x.key === 'SHOP-101'); await until(() => entry()?.unstopped, 'the word that it was not stopped');
+  async A1b() { // a session that could not be stopped may still use its phone: no other run gets it, also when the person goes on without waiting, or Test Lab starts again. After its verdict, and listed as idle, it lets the phone go
+    { const X = lab({ only: ['SHOP-101', 'SHOP-104'] }); await X.on(); const s = await X.run('SHOP-101'); const { stop } = X.kit.driver; X.kit.driver.stop = async (j) => (j === s.job ? { ok: false, error: 'Error: could not stop it' } : stop(j)); await s.pass(); const n = await X.run('SHOP-104'); assert(s.live() && n.live()); assert.equal(X.holder(), n.id, 'the next run has the phone'); X.kit.driver.stop = stop; await until(() => !s.live()); assert.equal(X.holder(), n.id, 'and keeps it when the first one ends'); await X.close(); }
+    for (const what of ['no list', 'stop']) {
+      const X = lab({ only: ['SHOP-101', 'SHOP-104'] }); await X.w.pipe.poll(X.pid); assert((await X.w.pipe.run(X.pid, 'SHOP-101')).ok); const s = await X.run('SHOP-101'); const { stop } = X.kit.driver; const { list } = X.kit.driver; X.kit.driver.stop = async () => { if (what === 'no list') X.kit.driver.list = async () => null; return { ok: false, error: 'Error: could not stop it' }; };
+      if (what === 'no list') await s.pass(); else assert(!(await X.w.pipe.stop(X.pid)).ok); const entry = () => X.w.pipe.sessions(X.pid).find((x) => x.key === 'SHOP-101'); await until(() => entry()?.unstopped, 'the word that it was not stopped');
       const b = X.lease().heartbeat; await until(() => X.lease()?.heartbeat > b, `${what}: its phone is kept`); assert.equal(X.holder(), s.id); const g = X.w.pipe.goOn(X.pid, entry().id.split(':').at(-1)); assert(g.ok, g.error);
       await wait(500); assert.equal(X.holder(), s.id, `${what}: gone on without it, its phone is still its own`); const r = await X.w.pipe.run(X.pid, 'SHOP-104'); assert(!r.ok && r.deferred && /in use/.test(r.error), JSON.stringify(r)); assert.equal(X.starts('SHOP-104'), 0); assert(!X.released.length, JSON.stringify(X.released));
       X.w.reopen(); await until(() => entry()?.unstopped); const c = X.lease().heartbeat; await until(() => X.lease()?.heartbeat > c, 'kept after a restart'); assert.equal(X.holder(), s.id);
-      X.kit.driver.stop = stop; await until(() => X.holder() !== s.id, 'its phone let go when it has ended'); assert(!s.live()); await X.close();
+      Object.assign(X.kit.driver, { stop, list }); await until(() => X.holder() !== s.id, 'its phone let go when it has ended'); assert(!s.live()); await X.close();
     }
   },
   async A2() { // a phone somebody else has: the ticket stays queued with the reason, one that needs none goes ahead
