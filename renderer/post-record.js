@@ -15,6 +15,9 @@
   // a decision of the team's rules, not a failure: the ticket stays where it is until a person sees to it
   const ruled = (w) => stateOf(w) === 'refused' && (w.rule ?? /^not moved: /.test(w.error ?? ''));
   const open = (w) => !['done', 'settled'].includes(stateOf(w)); const unknown = (w) => stateOf(w) === 'unknown';
+  // it is known not to be there, and still stands open: Retry posting can send it, or (a pull-request comment without a
+  // token) a person sees to it
+  const kept = (w) => open(w) && !unknown(w) && !ruled(w) && (!!w.retry || w.kind === 'pr-comment');
   // the same part, however often it was tried; of: the draft (or the coordinator's request) it belongs to
   const partOf = (w) => [w.kind, w.key, w.path, w.to, w.kind === 'pr-comment' ? '' : w.url, w.kind === 'defect' ? String(w.title ?? '').trim().toLowerCase() : ''].map((x) => x ?? '').join('|');
   const idOf = (w) => `${partOf(w)}|${w.of ?? ''}`;
@@ -67,6 +70,6 @@
   const notDone = (ws) => ws.filter(open).map((w) => (unknown(w) ? `${upper(nameOf(w))}: not known whether it is there. ${line(w)}.` : `${upper(nameOf(w))} was not sent${line(w) ? `: ${line(w)}` : ' yet'}.`));
   // the title of the notification about a post that did not go through whole
   const title = (key, ws) => { const bad = ws.filter(open); return `${key}: ${bad.length && bad.every(ruled) ? 'the ticket was not moved' : bad.length && bad.every((w) => ruled(w) || ['waits', 'not tried'].includes(stateOf(w))) ? 'part of the post still waits' : 'posting failed'}`; };
-  const api = { stateOf, ruled, open, unknown, partOf, idOf, lostBug, lostBugs, triedParts, barred, draftParts, ticketParts, ofDraft, words, told, nameOf, notDone, title };
+  const api = { stateOf, ruled, open, unknown, kept, partOf, idOf, lostBug, lostBugs, triedParts, barred, draftParts, ticketParts, ofDraft, words, told, nameOf, notDone, title };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.postRecord = api;
 })(this);

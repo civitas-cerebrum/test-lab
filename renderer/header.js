@@ -59,7 +59,7 @@ function renderStatus() {
   if (!p || !st) { const html = [co, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); sw.hidden = true; fitStatus(el, html, html.replace(/>[^<]*<\/button>/, coordProblem() ? '>Coordinator needs your OK…</button>' : '>No coordinator: why…</button>')); renderSwitcher(); return; }
   sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on); sw.title = `Auto pick-up: ${autoLine(st)}${st.on && !st.auto ? ` Results: ${postsWord(p)}.` : ''}`;
   const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
-  const need = st.tickets.filter(needsMe).length + projectAsks().filter((x) => x.count).length; const held = st.tickets.filter((t) => ['stopped by the check', 'look first'].includes(groupOf(t))).length; const failed = st.tickets.filter((t) => groupOf(t) === 'posting failed').length; const ready = st.tickets.filter((t) => groupOf(t) === 'awaiting-approval').length; const running = st.tickets.filter((t) => ['running', 'posting'].includes(t.state) && !needsMe(t)).length; const paused = n('paused'); const wants = st.tickets.reduce((k, t) => k + requestsWaiting(t).length, 0);
+  const need = st.tickets.filter(needsMe).length + projectAsks().filter((x) => x.count).length; const held = st.tickets.filter((t) => ['stopped by the check', 'look first'].includes(groupOf(t))).length; const failed = st.tickets.filter(leftOver).length; const ready = st.tickets.filter((t) => groupOf(t) === 'awaiting-approval').length; const running = st.tickets.filter((t) => ['running', 'posting'].includes(t.state) && !needsMe(t)).length; const paused = n('paused'); const wants = st.tickets.reduce((k, t) => k + requestsWaiting(t).length, 0);
   // level 0: in full · 1: short words · 2: without the Jira check · 3: without "Auto pick-up on" (the switch
   // beside the line shows it) · 4: what needs you and the coordinator's problem, then "…" · 5: without the "…" ·
   // 6: the problem as one word (its tooltip says what it is) · 7: without it, when the pill beside the line says it
@@ -126,7 +126,7 @@ async function openNeeds(what = null) {
   // the one that has waited longest; pressed again on its page, the next one
   const list = what === 'failed' || what === 'rules' ? [] : groupsOf(all).find((g) => g.states[0] === 'needs-you')?.tickets ?? []; const t = nextOf(list, hereOn());
   if (!t && what !== 'failed' && st?.notConfirmed) { await openSettings(); document.querySelector('#sheet-custom')?.scrollIntoView({ block: 'start' }); return; }
-  return openTicketAsk(t ?? nextOf(all.filter(postFailed), hereOn()));
+  return openTicketAsk(t ?? nextOf(all.filter(leftOver), hereOn()));
 }
 // the ticket whose card is on the screen now
 const hereOn = () => (studio.open && studio.view === 'tickets' && !studio.foreign && !studio.builder && studio.pane === 'overview' && !(typeof sheet !== 'undefined' && sheet.mode) ? studio.sel : null);

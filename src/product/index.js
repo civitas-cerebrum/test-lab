@@ -361,7 +361,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-draft-attach-file', P((pid, key, file) => pipeline.attachFile(pid, String(key), String(file ?? ''))));
   ipcMain.handle('studio-draft-drop-attachment', P((pid, key, i) => pipeline.dropAttachment(pid, String(key), refOf(i))));
   ipcMain.handle('studio-approve', P((pid, key, fingerprint, again) => pipeline.post(pid, String(key), String(fingerprint), { again: Array.isArray(again) ? again.map(String) : [] })));
-  ipcMain.handle('studio-retry-post', P((pid, key) => pipeline.retryPost(pid, String(key))));
+  ipcMain.handle('studio-retry-post', P((pid, key, of) => pipeline.retryPost(pid, String(key), typeof of === 'string' ? of : null)));
+  ipcMain.handle('studio-leave-kept', P((pid, key, of) => pipeline.leaveKept(pid, String(key), String(of))));
   ipcMain.handle('studio-recheck', P((pid, key) => pipeline.recheck(pid, String(key))));
   // a comment or a move the coordinator asked for: sha is what the person was shown, to the status the button named
   ipcMain.handle('studio-request-decide', P((pid, key, id, d) => pipeline.decideRequest(pid, String(key), String(id), { approve: d?.approve === true, sha: d?.sha ?? null, to: d?.to ?? null })));
