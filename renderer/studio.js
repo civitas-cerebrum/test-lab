@@ -845,7 +845,7 @@ function bugsHtml(t, bugs) {
 }
 // Drafts whose place another one took (by a new run, a new verdict, or by bringing another one back) are kept, newest first:
 // one line each, above the ticket's card, with the way back.
-const EARLIER_WHY = { 'the ticket was handed back': 'The ticket was handed back', 'a new run started': 'A new run started', 'its session wrote a new verdict': 'Its session wrote a new verdict', 'you brought an earlier draft back': 'You brought an earlier draft back', 'a new run': 'A new run started', 'a new verdict from its session': 'Its session wrote a new verdict' };
+const EARLIER_WHY = { 'the ticket moved on to another stage': 'The ticket moved on to another stage', 'the ticket was handed back': 'The ticket was handed back', 'a new run started': 'A new run started', 'its session wrote a new verdict': 'Its session wrote a new verdict', 'you brought an earlier draft back': 'You brought an earlier draft back', 'a new run': 'A new run started', 'a new verdict from its session': 'Its session wrote a new verdict' };
 function earlierDraftHtml(t) {
   const list = t.earlier ?? []; if (!list.length) return '';
   const busy = ['running', 'needs-you', 'posting', 'queued'].includes(t.state);
@@ -899,6 +899,19 @@ function unknownHtml(t) {
   if (t.state === 'posting') return ''; const waits = t.state === 'awaiting-approval'; const l = postRecord.ticketParts(t).filter((w) => postRecord.unknown(w) && !(waits && w.kind === 'defect'));
   return l.map((w) => { const name = postRecord.nameOf(w); const at = w.kind === 'pr-comment' ? 'on the pull request' : w.kind === 'move' ? 'done' : 'in Jira'; const looks = w.kind !== 'defect' && w.kind !== 'pr-comment' && (w.retry || (waits && !w.of));
     return `<div class="s-gate" data-unknown="${esc(postRecord.idOf(w))}" role="group" aria-label="${esc(`${name} may be ${at}`)}"><b>${esc(`${name[0].toUpperCase()}${name.slice(1)} may already be ${at}.`)}</b> No answer came when ${w.asked ? 'the coordinator\'s request was sent' : 'it was sent'}${w.of && !w.asked && t.draft?.at !== w.of ? ', from an earlier draft' : ''}. ${looks ? 'Test Lab looks for it before it sends it again. If you have looked, say what is there:' : 'Look there, then say what you see:'}<div class="frow2"><button type="button" class="btn" data-s="maybe-there" data-id="${esc(postRecord.idOf(w))}">It is there</button><button type="button" class="btn" data-s="maybe-not" data-id="${esc(postRecord.idOf(w))}">It is not there</button></div></div>`; }).join('');
+}
+// What an earlier post did not get through: it stays here, with the way to send it, until it went or the person leaves it out
+function keptHtml(t) {
+  if (t.state === 'posting') return ''; const l = [...keptIn(t), ...(t.unsettled ?? []).filter((w) => postRecord.unknown(w) && canRetry(w))]; const wait = ['running', 'needs-you', 'paused', 'awaiting-approval'].includes(t.state) ? 'It can go once the run is over and its draft is posted or closed' : null; const busy = studio.busy === 'retry';
+  return [...new Set(l.map((w) => w.of))].map((of) => { const own = l.filter((w) => w.of === of); const stage = own[0].stageName; const left = own.some(postRecord.kept); const head = left ? 'Not sent from an earlier post' : 'Not known whether it was sent, from an earlier post';
+    return `<div class="s-warn" data-kept="${esc(of)}" role="group" aria-label="${head}"><b>${head}${stage ? ` (${esc(stage)})` : ''}:</b>${own.map((w) => ` ${esc(postRecord.nameOf(w))}: ${esc(String(w.error ?? 'no reason given').replace(/[.\s]+$/, ''))}.`).join('')}<div class="frow2">${own.some(canRetry) ? `<button type="button" class="btn primary" data-s="retry-post" data-of="${esc(of)}" ${busy || wait ? 'disabled' : ''} title="${wait ?? 'Sends only what is named here; what went through is not sent again'}">${busy ? 'retrying…' : 'Retry posting'}</button>` : ''}${left ? `<button type="button" class="btn" data-s="leave-kept" data-of="${esc(of)}" ${busy ? 'disabled' : ''} title="It is not sent and not shown any more">Leave it out</button>` : ''}</div></div>`; }).join('');
+}
+// What a run wrote at a stage that posts no comment, such as the plan and the questions of one that prepares the test: this
+// run's, and that of the stages before
+function unsentHtml(t) {
+  const d = t.draft; const own = d?.unsent ? [{ name: d.stageName ?? 'this stage', text: d.unsent, own: true }] : []; const told = (t.history ?? []).filter((h) => h.text && h.of !== d?.at).reverse(); const before = (t.earlier ?? []).find((e) => e.unsent && !(t.history ?? []).some((h) => h.of === e.at));
+  const l = [...own, ...(before && !own.length ? [{ name: before.stageName ?? 'Test', text: before.unsent, at: before.at }] : []), ...told]; // (before: handed back within its stage)
+  return l.map((h) => `<section class="s-outcome" data-unsent><h3>${esc(h.name)} <span class="faint">not sent to Jira</span></h3>${h.own ? `<div class="md">${jiraText(h.text)}</div>` : `<details data-keep="unsent:${esc(t.key)}:${esc(h.at)}"${studio.kept[`unsent:${t.key}:${h.at}`] ? ' open' : ''}><summary>What its run wrote ${esc(agoShort(h.at))}</summary><div class="md">${jiraText(h.text)}</div></details>`}</section>`).join('');
 }
 // A post that did not get through, in one line on top: why, what went and what did not, and the button that tries again
 function postFailedHtml(writes, button, why = null, rest = true, failed = false) { // rest: something is left to send; failed: a draft that was refused, whatever its parts say
@@ -1000,9 +1013,9 @@ function overviewHtml(t, active, canRun) {
   // after a post: the next draft, with the keyboard on it; the page itself stays, so the person sees that it went out
   const next = studio.next === t.key && t.state === 'posted' ? nextOf(readyList(), null) : null;
   const line = next ? `<button type="button" class="s-nextd" data-s="next-draft" data-key="${esc(next.key)}">${esc(t.key)} posted · next: <b>${esc(next.key)}</b> ›</button>` : '';
-  return `${line}${runRowHtml(t, active, canRun)}${requestsHtml(t)}${unknownHtml(t)}${pin}${published}${shelvedHtml(t)}${extra}${outcome ? '' : ticketTextHtml(t)}
+  return `${line}${runRowHtml(t, active, canRun)}${requestsHtml(t)}${unknownHtml(t)}${keptHtml(t)}${pin}${published}${shelvedHtml(t)}${extra}${outcome ? '' : ticketTextHtml(t)}
     ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${answersHtml(t)}${assumedHtml(t)}
-    ${outcome}${outcome ? ticketTextHtml(t) : ''}`; // what came of it first, then the ticket's own text
+    ${outcome}${unsentHtml(t)}${outcome ? ticketTextHtml(t) : ''}`; // what came of it first, then the ticket's own text
 }
 // A ticket in the loop's lanes that no project has in its list: the same ticket page, read-only (no runs or posts
 // here; those belong to a project). Esc or "back" returns to where it was opened from.
@@ -1034,7 +1047,7 @@ function nowHtml(tickets) {
   const row = (say) => (t) => `<button type="button" class="s-nowrow" data-s="select" data-key="${esc(t.key)}"><b>${esc(t.key)}</b><span class="sum">${esc(t.summary)}</span><span class="dim">${esc(say(t))}</span></button>`; const rows = (l, say) => l.map(row(say));
   const wants = askingFirst(tickets).flatMap((t) => requestsWaiting(t).map((r) => row(() => wantsText(r).replace(/^The coordinator asks to /, ''))(t)));
   const waiting = [['first', 'Before the tickets', asks.filter((x) => !x.count).map(askRow)], // (these have a place of their own in the header, without a number)
-    ['needs', 'Needs you', [...asks.filter((x) => x.count).map(askRow), ...rows(of('needs-you'), stateLabel)]], ['failed', 'Posting failed', rows(of('posting failed'), stateLabel)],
+    ['needs', 'Needs you', [...asks.filter((x) => x.count).map(askRow), ...rows(of('needs-you'), stateLabel)]], ['failed', 'Posting failed', [...rows(of('posting failed'), stateLabel), ...rows(tickets.filter((t) => leftOver(t) && groupOf(t) !== 'posting failed'), (t) => `${stateLabel(t)}, part of an earlier post is open`)]],
     ['held', "Held by the team's check", rows(of('stopped by the check', 'look first'), stateLabel)], ['ready', 'Ready to post', rows(of('awaiting-approval'), (t) => agoShort(sinceOf(t)))], ['requests', 'The coordinator asks', wants]].filter(([, , l]) => l.length);
   const parts = [...(waiting.length ? waiting : [['needs', 'Needs you', [], 'Nothing waits for you.']]),
     ['running', 'Running', rows(of('running'), (t) => (t.state === 'posting' ? 'posting' : agoShort(t.runs?.at(-1)?.startedAt).replace(/^(.*) ago$/, 'started $1 ago'))), 'Nothing is running.'],
@@ -1603,7 +1616,8 @@ document.addEventListener('click', async (e) => {
     const r = (t.requests ?? []).find((x) => x.id === btn.dataset.id); if (!r || studio.busy === `req:${r.id}`) return;
     return act(`req:${r.id}`, () => S().decideRequest(pid, t.key, r.id, a === 'request-yes' ? { approve: true, sha: r.sha, to: r.to ?? null } : { approve: false }), t.key);
   }
-  if (a === 'retry-post') { if (studio.busy === 'retry') return; return act('retry', () => S().retryPost(pid, t.key), t.key); }
+  if (a === 'retry-post') { if (studio.busy === 'retry') return; return act('retry', () => S().retryPost(pid, t.key, btn.dataset.of), t.key); }
+  if (a === 'leave-kept') return act('drop', () => S().leaveKept(pid, t.key, btn.dataset.of), t.key);
   if (a === 'run') { const r = await withOk(pid, t.key, {}, () => act('run', async () => { if (t.state !== 'queued') await S().requeue(pid, t.key); return S().run(pid, t.key); }, t.key)); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }
   if (a === 'stop') {
     const running = studio.status.active?.key === t.key;

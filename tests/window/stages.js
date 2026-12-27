@@ -1,0 +1,41 @@
+// Driven by tests/window.js, two starts of Test Lab on the same data; fictional data only. A ticket goes through three
+// stages with real presses: what the planning wrote is on its page, and a file Jira refused in the second stage is still
+// there, with the way to send it, when the third one has taken the ticket and Test Lab was closed in between.
+const fs = require('node:fs'); const path = require('node:path');
+module.exports = (win, app) => {
+  const repo = `${process.env.T}/prod1/repo`; const again = !!process.env.TEST_LAB_STAGES_AGAIN; const h = require('./real.js')(win); const { wait, js, until, click, text } = h; const KEY = 'SHOP-102';
+  const log = (...a) => console.log('[h]', ...a); const must = (ok, why) => { if (!ok) throw new Error(why); };
+  const shot = async (name) => { await wait(150); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `stages-${name}.png`), (await win.webContents.capturePage()).toPNG()); };
+  const jira = (q, body) => fetch(`${process.env.TEST_LAB_JIRA_BASE}${q}`, body ? { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Basic ${Buffer.from('qa@example.test:stub-token').toString('base64')}` }, body: JSON.stringify(body) } : {}); const writes = async () => (await (await jira('/__writes')).json()).map((x) => x.kind);
+  const jobs = path.join(process.env.TEST_LAB_SESSIONS_HOME, '.claude', 'jobs');
+  const answer = () => { for (const j of fs.readdirSync(jobs)) { try { const st = JSON.parse(fs.readFileSync(path.join(jobs, j, 'state.json'), 'utf8')); if (st.tester && st.state === 'blocked' && !fs.existsSync(path.join(jobs, j, 'answer'))) fs.writeFileSync(path.join(jobs, j, 'answer'), 'yes'); } catch { /* being written */ } } };
+  let done = false; app.on('will-quit', () => { if (!done) log('FAILED Test Lab quit before the checks were through'); });
+  win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
+  win.webContents.once('did-finish-load', async () => {
+    try {
+      await h.start(); win.setContentSize(1400, 900); await until(`typeof studio !== 'undefined' && studio.open && !!studio.data`, 40000);
+      const row = `.s-ticket[data-key="${KEY}"]`; const pid = () => js('studio.pid'); const see = async () => { await js('loadStatus().then(() => { renderStudio(); renderStatus(); })'); await wait(200); };
+      const show = async () => { await js(`openProjectTicket(${JSON.stringify(await pid())}, '${KEY}')`); await wait(300); };
+      const reach = async (state) => { const t = Date.now(); for (;;) { await js('loadStatus()'); if (await js(`studio.status.tickets.find((x) => x.key === '${KEY}')?.state`) === state) return see(); answer(); must(Date.now() - t < 60000, `${KEY} is not ${state}: ${JSON.stringify(await js(`(() => { const x = studio.status.tickets.find((y) => y.key === '${KEY}'); return x && { state: x.state, error: x.error, stage: x.stageName }; })()`))}`); await wait(200); } };
+      const poll = async () => { must(await js(`S().poll(studio.pid).then((r) => r.ok)`), 'Jira was not checked'); await see(); }; const stage = () => js(`ticket()?.stageName`);
+      if (!again) {
+        const site = { site: 'shop.atlassian.net', email: 'qa@example.test' }; must(await js(`S().jiraConnect(${JSON.stringify({ ...site, token: 'stub-token' })}).then((r) => r.ok)`), 'the stand-in Jira did not take the token'); const st = (id, name, purpose, from, onPass, posts) => ({ id, name, purpose, statuses: [from], types: [], jql: '', onPass, onFail: null, here: true, posts: { comment: posts, defects: false, move: posts, pr: false } });
+        const r = await js(`(async () => { const r = await S().saveProject({ project: ${JSON.stringify({ name: 'Web shop', repo, jira: { ...site, projectKey: 'SHOP' }, workflow: { trigger: ['Ready for QA'], types: [], pollMinutes: 15, onPass: 'Tested', onFail: 'Rework' }, stages: [st('plan', 'Plan the test', 'prepare', 'Planned', null, false), st('pre', 'Before merge', 'test', 'Rework', 'Ready for QA', true)], environments: [{ name: 'staging', url: 'https://staging.shop.example.test' }], agent: { autonomy: 'autonomous' } })} }); if (r.ok) { studio.builder = null; await loadStudio(); showProject(r.project.id); await loadStatus(); renderStudio(); } return r; })()`); must(r.ok, JSON.stringify(r)); await poll();
+        await show(); must(await stage() === 'Plan the test', `the first stage: ${await stage()}`); await js(`S().run(studio.pid, '${KEY}')`); await reach('awaiting-approval'); await show(); const plan = await text('#studio [data-unsent]'); must(/Plan the test not sent to Jira/i.test(plan) && /Checked the happy path and two refusals/.test(plan), `what the planning wrote: ${plan || 'nothing'}`); await shot('plan'); log('s1 what the planning wrote is on the page, and says it is not in Jira');
+        await js(`S().approve(studio.pid, '${KEY}', ticket().draft.sha)`); await reach('posted'); must(!(await writes()).length, 'the planning wrote to Jira'); await jira(`/rest/api/3/issue/${KEY}/transitions`, { transition: { id: '41' } }); await poll(); await show(); must(await stage() === 'Before merge', `the second stage: ${await stage()}`);
+        must(await js(`!!document.querySelector('#studio [data-unsent] details:not([open])')`), 'the plan is not there for the second stage'); await click('#studio [data-unsent] summary'); await wait(200); must(/two refusals/.test(await text('#studio [data-unsent]')), 'the plan does not open'); await js('renderStudio()'); must(await js(`document.querySelector('#studio [data-unsent] details').open`), 'it closes when the page is drawn again');
+        await js(`S().run(studio.pid, '${KEY}')`); await reach('awaiting-approval'); await show(); await jira('/__fail?attach=1'); await click('#studio [data-s=approve]'); await click('#overlay [data-dlg=post]'); await reach('posted'); must(await js(`!!document.querySelector('#studio [data-s=retry-post]:not([data-of])')`), 'the refused file has no Retry in its own stage');
+        await poll(); await show(); must(await stage() === 'Test', `the third stage: ${await stage()}`);
+      } else { await until(`studio.status?.tickets?.length > 0`, 20000); await show(); }
+      const said = async (when) => {
+        const t = await text('#studio [data-kept]'); must(/^Not sent from an earlier post \(Before merge\): the file step-1\.png: Jira refused the attachment/.test(t), `${when}, the page: ${t || 'nothing'}`); must(await js(`ticket().state === 'queued' && document.querySelector('${row}').closest('.s-group, section, div') && /Not sent \\(Before merge\\): Jira refused/.test(document.querySelector('${row}').innerText)`), `${when}, the row: ${await text(row)}`); must(await js(`!document.querySelector('#studio [data-kept] [data-s=retry-post]').disabled`), `${when}: Retry cannot be pressed`);
+        must(/1 posting failed/i.test(await text('#status')), `${when}, the header: ${await text('#status')}`); await js(`(() => { studio.sel = null; renderStudio(); })()`); await wait(150); must(/SHOP-102.*queued, part of an earlier post is open/.test(await text('[data-now=failed]')), `${when}, the start page: ${await text('.s-now') || 'nothing'}`); await click('#status [data-what=failed]'); await wait(300); must(await js(`studio.sel === '${KEY}' && !!document.querySelector('#studio [data-kept]')`), `${when}: the header does not lead to it`);
+      };
+      await said(again ? 'after a restart' : 'taken by the next stage'); await shot(again ? 'again' : 'kept'); log(again ? 's3 after a restart it is still there' : 's2 the next stage took the ticket: the refused file, its reason and Retry stay');
+      if (again) {
+        const n = (await writes()).length; await click('#studio [data-kept] [data-s=retry-post]'); await until(`!document.querySelector('#studio [data-kept]')`, 15000); must((await writes()).slice(n).join() === 'attachment', `sent: ${(await writes()).slice(n).join() || 'nothing'}`); must(await js(`ticket().state === 'queued'`), 'it left the line'); must(!/Not sent/.test(await text(row)), `the row: ${await text(row)}`); log('s4 Retry sends that file, once, and the ticket keeps its place'); log('all checks over the stages passed');
+      }
+      done = true; app.quit();
+    } catch (e) { await shot('failed').catch(() => {}); done = true; log('FAILED', e.stack ?? String(e)); app.exit(1); }
+  });
+};

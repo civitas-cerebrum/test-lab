@@ -2,7 +2,7 @@
 // in, their order, how long one waits, why it waits, and its dot. Loaded by the window (a plain script) and by the
 // checks (CommonJS).
 (function (root) {
-  const { open, unknown, ruled, ticketParts } = typeof module !== 'undefined' && module.exports ? require('./post-record.js') : root.postRecord;
+  const { open, unknown, kept, ruled, ticketParts } = typeof module !== 'undefined' && module.exports ? require('./post-record.js') : root.postRecord;
   // a draft the team's own check stopped, or wants a person to look at first, is not "ready to post"
   const gateWaits = (t) => { const g = t?.state === 'awaiting-approval' ? t.draft?.gate : null; return !g || g.stale || g.checking ? null : g.blocked ? 'stopped by the check' : g.hold ? 'look first' : null; };
   // A post of which something did not arrive and can be tried again, or may have arrived without anybody knowing: neither
@@ -10,7 +10,9 @@
   // it is, is no failure.
   const canRetry = (w) => open(w) && !!w.retry && !(w.kind === 'pr-comment' && unknown(w)) && !ruled(w);
   const unknownIn = (t) => (t?.state === 'posting' ? [] : ticketParts(t).filter(unknown));
-  const postFailed = (t) => !t?.notSaved && (['posted', 'rejected'].includes(t?.state) ? (t.state === 'posted' && (t.posted?.writes ?? []).some(canRetry)) || unknownIn(t).length > 0 : t?.state === 'awaiting-approval' && !!t.error && t.error !== t.checkSaid && !gateWaits(t) && !/^Not posted yet|^move to "[^"]*": not moved: /.test(t.error));
+  // what an earlier post of the ticket did not get through, and nobody has sent or left out since
+  const keptIn = (t) => (t?.state === 'posting' ? [] : (t?.unsettled ?? []).filter(kept));
+  const postFailed = (t) => !t?.notSaved && (['posted', 'rejected'].includes(t?.state) ? (t.state === 'posted' && (t.posted?.writes ?? []).some(canRetry)) || unknownIn(t).length > 0 || keptIn(t).length > 0 : t?.state === 'awaiting-approval' && !!t.error && t.error !== t.checkSaid && !gateWaits(t) && !/^Not posted yet|^move to "[^"]*": not moved: /.test(t.error));
   // it goes no further without the person: a question, what could not be saved, a ticket another project has posted already or
   // that came back in a way Test Lab does not start a run for by itself (decideWhy)
   const needsMe = (t) => t?.state === 'needs-you' || !!t?.notSaved || !!t?.decide;
@@ -18,7 +20,11 @@
   // what the coordinator asked for in Jira and is not over: it waits for the person whatever the ticket's own run does
   const requestsWaiting = (t) => (t?.requests ?? []).filter((r) => r.state === 'waiting' || r.state === 'sending');
   // it waits for the person: a question, a draft, a post that did not get through, something the coordinator asks for
-  const waitsForMe = (t) => needsMe(t) || t?.state === 'awaiting-approval' || postFailed(t) || requestsWaiting(t).length > 0;
+  // (of a post before this one, whatever the ticket does meanwhile)
+  const stillOpen = (t) => [...keptIn(t), ...unknownIn(t)];
+  // counted with the posts that failed, also while the ticket waits for its next run or has it (an unanswered part of a draft that waits is asked about there)
+  const leftOver = (t) => groupOf(t) === 'posting failed' || (t?.state === 'awaiting-approval' ? keptIn(t) : stillOpen(t)).length > 0;
+  const waitsForMe = (t) => needsMe(t) || t?.state === 'awaiting-approval' || postFailed(t) || requestsWaiting(t).length > 0 || stillOpen(t).length > 0;
 
   const GROUPS = [
     { title: 'NEEDS YOU', states: ['needs-you'], order: 'oldest' }, { title: 'POSTING FAILED', states: ['posting failed'], order: 'oldest' }, { title: "STOPPED BY THE TEAM'S CHECK", states: ['stopped by the check'], order: 'oldest' }, { title: 'LOOK FIRST', states: ['look first'], order: 'oldest' },
@@ -54,10 +60,10 @@
   const wantsText = (r) => `The coordinator asks to ${r.action === 'move' ? 'move it' : r.action === 'both' ? 'comment and move it' : 'comment'}${r.action === 'comment' ? '' : ` to ${r.to}`}`;
   // Why a ticket waits for the person, in one line for its row; '' when there is nothing beyond its group
   function reasonOf(t) {
-    const own = t.notSaved ? [t.error] : t.decide ? [t.decide] : t.state === 'needs-you' ? [t.waiting?.text ?? 'The run asks something.'] : t.state === 'awaiting-approval' ? draftReasons(t) : postFailed(t) ? [failedText(t)] : [];
+    const own = t.notSaved ? [t.error] : t.decide ? [t.decide] : t.state === 'needs-you' ? [t.waiting?.text ?? 'The run asks something.'] : t.state === 'awaiting-approval' ? draftReasons(t) : postFailed(t) || stillOpen(t).length ? [failedText(t)] : [];
     const l = [...own.filter(Boolean), ...requestsWaiting(t).map(wantsText)]; return l.length ? more(l[0], l.length) : '';
   }
-  const failedText = (t) => { const w = (t.state === 'posted' ? t.posted?.writes ?? [] : []).find((x) => canRetry(x) && !unknown(x)); return w ? `Not sent: ${w.error ?? 'no reason given'}` : `It may be there: ${unknownIn(t)[0].error ?? 'no answer came'}`; };
+  const failedText = (t) => { const w = (t.state === 'posted' ? t.posted?.writes ?? [] : []).find((x) => canRetry(x) && !unknown(x)); const l = w ? null : keptIn(t)[0]; const at = l?.stageName && l.stageName !== t.stageName ? ` (${l.stageName})` : ''; return w || l ? `Not sent${at}: ${(w ?? l).error ?? 'no reason given'}` : `It may be there: ${unknownIn(t)[0].error ?? 'no answer came'}`; };
   function draftReasons(t) { const g = t.draft?.gate; const w = t.draft?.warnings ?? []; const gate = gateWaits(t) ? [g.blocked ? `${g.blocked.what}: ${g.blocked.why}` : g.hold] : []; const l = [...(postFailed(t) ? [t.error] : []), ...gate, ...w, ...(t.hold ?? []).filter((x) => !w.length || !/^The checks flagged/.test(x))]; return l.length ? l : t.error ? [t.error] : []; }
   const DOT = { 'needs-you': 'warn', 'awaiting-approval': 'warn', running: 'run', posting: 'run', failed: 'fail', interrupted: 'fail' };
   // a posted ticket's dot is its verdict's: red for a fail, never green because it was posted
@@ -65,7 +71,7 @@
   const nth = (n) => `${n}${[11, 12, 13].includes(n % 100) ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
   // ▶ on a ticket while another one runs
   const askedText = (after, resume, paused) => `${paused ? 'Resume' : resume ? 'Continue' : 'Run'} after ${after}`;
-  const api = { GROUPS, gateWaits, canRetry, unknownIn, postFailed, needsMe, groupOf, waitsForMe, sinceOf, shortAge, groupsOf, nextOf, requestsWaiting, askingFirst, wantsText, reasonOf, dotOf, nth, askedText };
+  const api = { GROUPS, gateWaits, canRetry, keptIn, leftOver, unknownIn, postFailed, needsMe, groupOf, waitsForMe, sinceOf, shortAge, groupsOf, nextOf, requestsWaiting, askingFirst, wantsText, reasonOf, dotOf, nth, askedText };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else Object.assign(root, api);
 })(this);
