@@ -612,6 +612,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // finish: what closes a start that came to nothing (startRun), instead of a run that ended.
   function end(slot, how = {}) {
     if (slot.done || (closed && !slot.stopped && !slot.finish)) return;
+    if (slot.stopped && slot.job && !slot.finish) how = STOPPED(slot.stopped); // (the person's stop counts over one that was under way for another reason)
     slot.ending ??= how; slot.done = true;
     try { if (!slot.finish) wrapUp(slot, slot.ending); settle(slot); if (slot.finish) slot.finish(); else close(slot, slot.ending); if (slot.owed?.length) adrift.add(slot); } catch (err) { if (live.get(slot.pid) !== slot) throw err; slot.done = false; if (!slot.endFailed) { slot.endFailed = true; console.error(`${slot.key}: the end of its run could not be saved yet (${err.code ?? err.message}); trying again`); try { onChange(slot.pid); } catch { /* the next look says it */ } } }
   }
@@ -719,7 +720,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   async function limit(slot, why, cut) {
     await endSlot(slot, cut, () => {
       if (slot.talk) finishTalk(slot, cut, { why: why.replace(/ ▶ [\s\S]*$/, ''), limit: true }); else end(slot, { failure: why, paused: !!slot.sessionId, cut });
-      notify({ kind: 'unfinished', id: `${slot.runId}:limit:${Date.now()}`, target: { screen: 'ticket', pid: slot.pid, key: slot.key }, title: `${slot.key}: ${cut === 'its phone was lost' ? 'stopped, its phone was lost' : 'stopped at a limit'}`, body: why });
+      if (!slot.stopped) notify({ kind: 'unfinished', id: `${slot.runId}:limit:${Date.now()}`, target: { screen: 'ticket', pid: slot.pid, key: slot.key }, title: `${slot.key}: ${cut === 'its phone was lost' ? 'stopped, its phone was lost' : 'stopped at a limit'}`, body: why });
     });
   }
   // What the run asks Test Lab to publish (src/product/publish.js): only for a live run of a project that allows some, one
@@ -859,6 +860,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (slot.done || slot.stopped || slot.cutting || slot.ending) return; slot.cutting = true;
     if (!ownAuto(slot.pid)) { await limit(slot, `Stopped: ${why.reason} ▶ continues it.`, 'its phone was lost'); slot.cutting = false; return; }
     const x = await endSlot(slot, why.cause === 'network' ? 'it lost its connection to Claude' : why.cause === 'limit' ? 'the usage limit of Claude is reached' : 'its phone was lost', () => {
+      if (slot.stopped) return end(slot); // (the person stopped it meanwhile: it does not go on by itself)
       const t = peek(slot.pid).tickets[slot.key]; const had = t?.tried ?? {};
       const n = why.cause === 'network' ? (Date.now() - slot.at < T.steadyMs ? had.n ?? 0 : 0) + 1 : had.n ?? 0;
       // a phone that went from under the run (not one somebody else has): so often in a row, it is no use trying

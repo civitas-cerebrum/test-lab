@@ -74,6 +74,13 @@ const shut = async (w) => { await w.close(); jira.close(); };
     }
     console.log('ok   slow: a stop that takes a while keeps its reason');
   }
+  if (!only || only === 'person') { // the person says stop, or pause, while Test Lab is stopping the run for a reason of its own: theirs counts, so it does not go on by itself
+    for (const name of ['limit', 'cut off']) for (const how of ['stop', 'pause']) {
+      const c = CALLERS[name]; const w = await open(c); const { stop } = w.kit.driver; let asked = 0; w.kit.driver.stop = async (job) => { asked += 1; await wait(400); return stop(job); }; const job = await c.make(w); c.act(w, job); await until(() => asked); const n = w.told.length; assert((await w.pipe[how](w.pid)).ok, name); await until(() => !up(w, job)); await until(() => !w.pipe.status(w.pid).active); await wait(500);
+      const t = w.ticket(K); assert.equal(t.state, how === 'stop' ? 'stopped' : 'paused', `${name}, ${how}: ${t.state}, ${t.error}`); assert(!t.deferred && !/limit|connection/.test(t.error ?? ''), JSON.stringify([t.deferred, t.error])); assert.equal(w.told.slice(n).filter((e) => /limit/.test(e.title)).length, 0, 'told as stopped at a limit'); await shut(w);
+    }
+    console.log('ok   person: their stop counts over the one that is under way');
+  }
   if (!only || only === 'blind') {
     // Claude Code says that it stopped it, and gives no list: it counts as ended, and is looked for in the next list
     const w = await open({}); const job = await started(w); const { stop, list } = w.kit.driver; w.kit.driver.stop = async () => { w.kit.driver.list = async () => null; return { ok: true }; }; assert((await w.pipe.stop(w.pid)).ok); assert.equal(w.ticket(K).state, 'stopped'); assert(!entry(w).live);
