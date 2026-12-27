@@ -1492,7 +1492,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       assert(fs.existsSync(path.join(RD, 'done', 'SHOP-101-a.json')) && !fs.existsSync(path.join(RD, 'SHOP-101-a.json')) && (await coord.takeRunRequests(RD, () => { throw new Error('taken twice'); })) === 0, 'a request is taken once');
       // what is kept of a request (done/) and its answer have the projects' secrets masked: the request is the coordinator's own text
       { const mask = (x) => String(x).split('hunter2').join('••••••'); fs.writeFileSync(path.join(RD, 'SHOP-104-c.json'), JSON.stringify({ ticket: 'SHOP-104', action: 'run', note: 'log in with hunter2 first' })); fs.writeFileSync(path.join(RD, 'odd.json'), 'hunter2 {');
-        await coord.takeRunRequests(RD, async () => ({ ok: false, error: 'The note says hunter2.' }), 20, mask);
+        await coord.takeRunRequests(RD, async () => ({ ok: false, error: 'The note says hunter2.' }), 20, mask, { settleMs: 0 });
         const kept = fs.readFileSync(path.join(RD, 'done', 'SHOP-104-c.json'), 'utf8'); const all = ['done/SHOP-104-c.json', 'done/odd.json', 'SHOP-104-c.result.json', 'odd.result.json'].map((f) => fs.readFileSync(path.join(RD, f), 'utf8')).join('\n');
         assert(!all.includes('hunter2') && JSON.parse(kept).note === 'log in with •••••• first' && JSON.parse(kept).ticket === 'SHOP-104' && !fs.existsSync(path.join(RD, 'SHOP-104-c.json')), `a handled request is kept with a secret in it: ${all}`); }
       console.log('20h the QA loop for the coordinator: sessions.json (states, no session ids), numbered events printed once by wait-events.js (newest 200 kept), run requests answered in words and taken once');
