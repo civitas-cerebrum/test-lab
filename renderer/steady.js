@@ -54,7 +54,7 @@ function focusMark(root) {
   const box = /^(INPUT|TEXTAREA)$/.test(e.tagName) && typeof e.selectionStart === 'number';
   // a number box tells nobody where its caret is: only whether all of it was selected, as after Tab, can be seen
   const blind = e.tagName === 'INPUT' && !box && ['number', 'email'].includes(e.type); const all = blind && !!e.value && String(document.getSelection()) === e.value;
-  return { sel, blind: blind ? (all ? 'all' : 'end') : null, i: [...root.querySelectorAll(sel)].indexOf(e), text: data || e.id ? null : e.textContent, part: e.closest('.runctl') ? 'run' : e.closest('#pin') ? 'pin' : null, caret: box ? [e.selectionStart, e.selectionEnd, e.selectionDirection] : null, top: e.scrollTop };
+  return { sel, blind: blind ? (all ? 'all' : 'end') : null, i: [...root.querySelectorAll(sel)].indexOf(e), text: data || e.id ? null : e.textContent, row: e.closest('.jkrow')?.dataset.key ?? null, part: e.closest('.runctl') ? 'run' : e.closest('#pin') ? 'pin' : null, caret: box ? [e.selectionStart, e.selectionEnd, e.selectionDirection] : null, top: e.scrollTop };
 }
 // give the focus back: to the same control, else to what `instead` answers for it. Only when the redraw took it away.
 function refocus(root, m, instead = null) {

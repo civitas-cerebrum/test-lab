@@ -1324,7 +1324,9 @@ function restoreCaret(el, c) {
 
 // where the keyboard goes when a redraw took its control away: from a run control to the one now in its place; from the
 // card (a question answered, a draft posted) to the card itself, else the ticket in the list
-const focusNext = (m) => (m.part === 'run' ? $('#studio .runctl button') : null) ?? (m.part ? $('#studio #pin') ?? $('#studio .s-ticket.on') : null);
+// (a row of Jira's: the button that stands in the pressed one's place, else the row itself)
+const rowNext = (key) => { const row = `#studio .jkrow[data-key="${CSS.escape(key)}"]`; return [...document.querySelectorAll(`${row} .acts button`)].at(-1) ?? $(`#studio .jknown[data-key="${CSS.escape(key)}"]`); };
+const focusNext = (m) => (m.row ? rowNext(m.row) : null) ?? (m.part === 'run' ? $('#studio .runctl button') : null) ?? (m.part ? $('#studio #pin') ?? $('#studio .s-ticket.on') : null);
 // a new screen starts at its first box: the setup's step, or the ticket list after the setup
 function landFocus() {
   const step = $('#studio .s-step'); const seen = (x) => !x.disabled && x.checkVisibility();
