@@ -316,12 +316,12 @@ async function takeProposals(dir, propose, max = 20, mask = (x) => x, { settleMs
       try {
         if (!st.isFile()) throw new Error('A proposal is one file with JSON in it; this is a folder.');
         if (st.size > 64_000) throw new Error('The proposal is over 64 kB.');
-        const input = JSON.parse(text);
+        let input; try { input = JSON.parse(text); } catch { throw new Error('The proposal is not valid JSON.'); }
         const key = String(input?.ticket ?? '');
         if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
         const { ticket, ...bug } = input;
         const out = (await propose(key, bug, { madeAt: st.mtime.toISOString(), ...(resumed ? { resumed } : {}) })) ?? { ok: false, error: 'Not proposed' }; return { ...out, message: proposalAnswer(key, out) };
-      } catch (err) { return { ok: false, error: String(err.message ?? err).slice(0, 300) }; }
+      } catch (err) { const out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; return { ...out, message: proposalAnswer('', out) }; }
     });
   } finally { for (const x of list) taking.delete(path.join(dir, x.name)); }
   return list.length;
@@ -349,7 +349,7 @@ async function takeJiraRequests(dir, ask, { settleMs = 5000, calledMs = 10_000, 
         if (!st.isFile()) throw new Error('Not a file.'); if (st.size > 64_000) throw new Error('The request is over 64 kB.');
         let input; try { input = JSON.parse(text); } catch { throw new Error('It is not valid JSON.'); } const key = String(input?.ticket ?? ''); if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
         const { ticket, proof, ...rest } = input; return (await ask(key, rest, { madeAt: new Date(Math.min(st.mtimeMs, st.ctimeMs)).toISOString(), file: n, proven: proven(proof), called: called(path.join(dir, n), input) })) ?? { ok: false, error: 'Not taken' }; // (a file's own date can be set to anything, the time it was put there cannot)
-      } catch (err) { const out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; try { unread(n, out.error); } catch { /* only said */ } return out; }
+      } catch (err) { const out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; try { unread(n, out.error); } catch { /* only said */ } return { ...out, message: `Not asked for: ${out.error}` }; }
     }); }
   } finally { for (const x of order) taking.delete(path.join(dir, x.name)); }
   return order.length;
