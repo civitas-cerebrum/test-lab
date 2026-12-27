@@ -71,7 +71,7 @@ function renderStatus() {
     if (homeOnly(asks)) parts.push(`<button type="button" class="link-btn need" data-s="other-folder" title="Runs cannot work in your home folder, and no test starts there. Click to choose another project folder.">${level >= 6 ? 'Runs: folder…' : short ? 'Runs need another folder…' : 'Runs need another project folder…'}</button>`);
     else if (asks.length) parts.push(`<button type="button" class="link-btn need" data-s="allow-runs" title="${esc(`Claude Code has not been told that runs may work in ${asks.map((f) => f.dir).join(' and ')}. ${asks.some((f) => f.own) ? 'No test starts' : 'The tests that read it do not start'} until you give the OK.`)}">${level >= 6 ? 'Runs: OK…' : `${both && !short ? 'Runs and coordinator need your OK…' : short ? 'Runs need your OK…' : `Runs need your OK — let them use ${folderWords(asks)}…`}`}</button>`);
     // a Jira that cannot be read is said at every width: without it the line would look healthy
-    if (trouble) parts.push(studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn warn" data-s="${trouble.s}" title="${esc(jiraTroubleTitle(st, trouble))}">${esc(level >= 6 ? 'Jira !' : short ? trouble.short : trouble.words)}</button>`);
+    if (trouble) parts.push(isBusy('poll') ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn warn" data-s="${trouble.s}" title="${esc(jiraTroubleTitle(st, trouble))}">${esc(level >= 6 ? 'Jira !' : short ? trouble.short : trouble.words)}</button>`);
     // a post that failed is counted beside the questions; where the line is short, with them
     const all = level >= 4 ? need + failed : need;
     if (all) parts.push(`<a data-act="needs" class="need" title="The one that waits longest; again for the next">${all === 1 ? '1 needs you' : `${all} need you`}</a>`);
@@ -82,7 +82,7 @@ function renderStatus() {
     if (held) parts.push(`<span${short ? ' title="held by the team\'s check"' : ''}>${held} ${short ? 'held' : "held by the team's check"}</span>`);
     if (running) parts.push(`<span>${running} running</span>`);
     if (paused) parts.push(`<span class="paused">${paused} paused</span>`);
-    if (level < 2 && !trouble) parts.push(short ? (studio.busy === 'poll' ? '<span class="faint">Jira…</span>' : '<button type="button" class="link-btn" data-s="poll" title="Jira: click to check now">Jira</button>') : studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn" data-s="poll" title="${esc(`${st.lastPoll ? `Jira checked ${ago(st.lastPoll)}. ` : ''}Click to check Jira now`)}">${st.lastPoll ? `Jira ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);
+    if (level < 2 && !trouble) parts.push(short ? (isBusy('poll') ? '<span class="faint">Jira…</span>' : '<button type="button" class="link-btn" data-s="poll" title="Jira: click to check now">Jira</button>') : isBusy('poll') ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn" data-s="poll" title="${esc(`${st.lastPoll ? `Jira checked ${ago(st.lastPoll)}. ` : ''}Click to check Jira now`)}">${st.lastPoll ? `Jira ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);
     return parts.join('<span class="sep" aria-hidden="true"> · </span>');
   };
   fitStatus(el, line(0), line(1), line(2), line(3), line(4), line(5), line(6), line(7));
