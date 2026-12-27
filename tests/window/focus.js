@@ -42,6 +42,11 @@ module.exports = (win, app) => {
         await open('SHOP-101'); await js(`document.querySelector('#studio .s-ticket.on').focus()`); const opened = () => global.testLabOpened ?? []; const n = opened().length; let found = null; for (let i = 0; i < 60 && !found; i += 1) { await key('Tab'); if (await js(`document.activeElement?.matches('.jira[data-href]')`)) found = await on(); } await key('Enter'); await wait(200); log('f3 Tab reaches:', found, '| Enter opens:', JSON.stringify(opened().slice(n)));
         check(/SHOP-101/.test(found ?? '') && opened().length === n + 1 && /SHOP-101/.test(opened().at(-1)), `the ticket's key is not reached with Tab, or Enter does not open it: ${found}`); });
 
+      await section('a preview from a scrolled page', async () => {
+        await js(`(() => { studio.view = 'tickets'; renderStudio(); })()`); await open('SHOP-101'); const f = path.join(repo, 'note.txt'); fs.writeFileSync(f, 'the total is 37.00'); await js(`(() => { const p = document.querySelector('#studio .s-pane'); document.querySelector('#s-panel').style.minHeight = '1600px'; p.scrollTop = 500; openViewer([{ path: ${JSON.stringify(f)}, name: 'note.txt', kind: 'text', size: 18 }], 0); })()`); await wait(400);
+        const m = await js(`(() => { const r = (s) => document.querySelector(s).getBoundingClientRect(); return { scrolled: document.querySelector('#studio .s-pane').scrollTop, header: r('#top').bottom, top: r('#preview').top, bottom: r('#preview').bottom, high: innerHeight }; })()`); log('f5 the preview:', JSON.stringify(m)); await shot('5-preview'); check(m.scrolled > 0 && m.top >= m.header && m.bottom <= m.high, `the preview covers the header, or leaves the window: ${JSON.stringify(m)}`); await js(`(() => { state.viewer = null; showViewer(); })()`);
+      });
+
       await section('a terminal comes up behind Settings', async () => {
         await until(`con.attached || (chat.open || openChat(), false)`, 40000); await until(`!chat.quiet || (chat.quiet = false, true)`); const sent = () => { try { return fs.readFileSync(KEYS, 'utf8'); } catch { return ''; } };
         await js('detachConsole()'); await click('#gear'); await until(`!!document.querySelector('#sheet:not([hidden]) [data-group=coordinator]')`); const before = await on(); await js('attachConsole()'); await until('con.attached'); await wait(500); const after = await on();
