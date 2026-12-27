@@ -25,6 +25,16 @@ assert.equal(shortAge(sinceOf({ state: 'queued', queuedAt: ago(500), decide: 'x'
 // the groups a state alone does not tell: a ticket to decide about, a post that failed, the team's check
 assert.deepEqual(groupsOf([{ key: 'A', state: 'queued', decide: 'It came back again.' }, { key: 'B', state: 'posted', posted: { at: ago(1), writes: [{ kind: 'move', ok: false, retry: true, error: 'busy' }] } }, { key: 'C', state: 'awaiting-approval', draft: { gate: { blocked: { what: 'the comment', why: 'no build' } } } }, { key: 'D', state: 'awaiting-approval', draft: { gate: { hold: 'a price' } } }]).map((x) => [x.title, x.tickets.length]), [['NEEDS YOU', 1], ['POSTING FAILED', 1], ["STOPPED BY THE TEAM'S CHECK", 1], ['LOOK FIRST', 1]]);
 
+// a post of which nothing arrived is no post, whether it can be tried again or not; a move the team's rules keep back is no failure
+{ const { groupOf } = require('../renderer/ticket-list.js'); const pr = (o) => ({ kind: 'pr-comment', ok: false, url: 'u', error: 'No GitHub token is saved', retry: false, ...o }); const t = (...writes) => ({ key: 'P', state: 'posted', posted: { at: ago(1), writes } });
+  assert.equal(groupOf(t(pr())), 'posting failed'); assert.match(reasonOf(t(pr())), /^Not sent: No GitHub token is saved/); assert.equal(groupOf(t()), 'posted'); assert.equal(groupOf(t(pr(), { kind: 'comment', ok: true })), 'posted'); assert.equal(groupOf(t({ kind: 'move', ok: false, to: 'Done', rule: true, error: 'not a move this stage may make' })), 'posted'); }
+
+// all of what is not done may be there: that is asked, it is no failure; one part that was refused, and it is
+{ const { groupOf, postFailed } = require('../renderer/ticket-list.js'); const lost = { kind: 'pr-comment', ok: false, url: 'u', unsure: true, retry: false, error: 'GitHub could not be reached.' }; const t = (...writes) => ({ key: 'P', state: 'posted', draft: { verdict: 'fail' }, posted: { at: ago(1), writes } });
+  assert.equal(groupOf(t({ kind: 'comment', ok: true }, lost)), 'may have arrived'); assert.equal(dotOf(t(lost)), 'warn'); assert(waitsForMe(t(lost)) && postFailed(t(lost))); assert.match(reasonOf(t(lost)), /^It may be there: GitHub/);
+  assert.equal(groupOf(t(lost, { kind: 'move', ok: false, to: 'Rework', retry: true, error: 'busy' })), 'posting failed'); assert.equal(groupsOf([t(lost)]).map((g) => g.title).join(), 'MAY HAVE ARRIVED');
+  const { title } = require('../renderer/post-record.js'); assert.equal(title('P', [lost]), 'P: part of the post may have arrived'); assert.equal(title('P', [lost, { kind: 'move', ok: false, error: 'busy' }]), 'P: posting failed'); }
+
 // the setup and Settings both changed a project (renderer/merge.js): each side's change is kept, also inside a list
 { const { merge3 } = require('../renderer/merge.js'); const acc = (env, label, password = '') => ({ label, username: 'x', env, password }); const was = { notes: 'a', limit: 20, never: ['Done'], accounts: [acc('A', 'One'), acc('B', 'Two')], stages: [{ id: 's1', name: 'Merge' }] };
   const mine = { ...was, notes: 'mine', never: ['Done', 'To Do'], accounts: [acc('A', 'One', 'typed'), acc('B', 'Two'), acc('', 'New here')] }; const stored = { ...was, limit: 30, never: ['Closed', 'Done'], accounts: [acc('A', 'Renamed'), acc('C', 'New there')], stages: [] };

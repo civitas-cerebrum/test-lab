@@ -1080,6 +1080,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     // Jira refuses one of two: the filed one leaves the queue, the refused one stays for another try, nothing is lost
     assert(!(await tool.handler({ ...bug, summary: 'Filed fine', evidence: [path.join(ev, 'main-repro.png')] })).isError); assert(!(await tool.handler({ ...bug, summary: 'Refused [stub:refuse]', evidence: [] })).isError);
     assert(pB.dropDefectAttachment(P, 'SHOP-104', 0, 0).ok && t20().draft.defects[0].attachments.length === 0, 'one evidence file can be left off');
+    { const x = () => t20().draft.defects[0]; const off = x().unattached; assert.equal(off.length, 1, 'and stays listed on the bug'); assert(pB.attachToDefect(P, 'SHOP-104', x().uid, off[0].path).ok); assert.deepEqual([x().attachments.map((a) => a.path), x().unattached], [[off[0].path], []], 'put back on that bug'); assert(!pB.attachToDefect(P, 'SHOP-104', x().uid, off[0].path).ok, 'twice'); assert(!pB.attachToDefect(P, 'SHOP-104', 'no such bug', off[0].path).ok); assert(pB.dropDefectAttachment(P, 'SHOP-104', x().uid, off[0].path).ok); }
     const part = await pB.post(P, 'SHOP-104', t20().draft.sha); assert(part.ok);
     tk = t20(); assert.equal(tk.state, 'awaiting-approval', 'the refused bug still waits'); assert.deepEqual(tk.draft.defects.map((y) => y.summary), ['Refused [stub:refuse]']); assert(/Not filed/.test(tk.error) && /Component/.test(tk.error), tk.error);
     assert(tk.posted.writes.some((y) => y.kind === 'defect' && y.ok && y.title === 'Filed fine' && y.by === 'assistant'));
@@ -1348,7 +1349,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     line({ detail: 'one by one please', text: '' });
     assert.equal(q({ tempo: 'active' }).status, 'ready', 'an answered question still counts as waiting while the session works on'); assert.equal(q({ tempo: 'active' }).label, 'ready · working');
     assert.equal(q({ tempo: 'active', needs: 'answer: Which one?' }).status, 'needs-you', 'a question of an active session is lost');
-    assert.deepEqual([q({ tempo: 'blocked', needs: 'answer: Which one?' }).status, q({ tempo: 'blocked', needs: 'answer: Which one?' }).reason], ['needs-you', 'answer: Which one?']);
+    assert.deepEqual([q({ tempo: 'blocked', needs: 'answer: Which one?' }).status, q({ tempo: 'blocked', needs: 'answer: Which one?' }).reason], ['needs-you', 'Which one?'], 'the word Claude Code puts before a question is said after "The coordinator asks:"');
     for (const w of [null, 'input needed', 'permission prompt', 'something new']) { const r = q({ tempo: 'blocked' }, w); assert.equal(r.status, 'needs-you'); assert(!/one by one/.test(r.reason) && /terminal below/.test(r.reason), `the person's own message is shown as the question: ${r.reason}`); }
     line({ detail: 'awaiting your yes to file it', text: 'May I file it?' }); assert.equal(q({}).reason, 'awaiting your yes to file it', 'the session\'s own line is lost');
     // an old timeline line is no silence while the conversation goes on, and a long step is no warning

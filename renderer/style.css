@@ -427,7 +427,7 @@ body.docked #chat { box-shadow: none; }
 /* the ticket pane scrolls as a whole: a long approval draft, the posted block and the log or chat below can be taller
    than the window, and "hidden" let only focus (the chat box after an answer) move it, never the wheel */
 .s-pane { min-height: 0; display: flex; flex-direction: column; padding: 12px 18px; gap: 10px; overflow-y: auto; }
-.s-pane > * { flex-shrink: 0; } .s-pane > .s-log { flex: 1 0 320px; max-height: 70vh; }
+.s-foreign { padding: 12px 18px; } .s-pane > * { flex-shrink: 0; } .s-pane > .s-log { flex: 1 0 320px; max-height: 70vh; }
 .s-thead { overflow-wrap: anywhere; } .s-empty { padding: 30px; max-width: 560px; }
 .s-req, .s-draft { border: 1px solid var(--accent); border-radius: 6px; padding: 10px 14px; background: color-mix(in srgb, var(--accent) 8%, transparent); overflow-wrap: anywhere; }
 .s-req .q { margin-top: 6px; } .s-req .tx { margin: 4px 0; }
@@ -634,7 +634,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .s-dacts { display: flex; gap: 8px; align-items: center; }
 .s-dropped { display: flex; gap: 6px; align-items: center; }
 .t-card-sum { margin-bottom: 4px; }
-#coord-ask, #runs-ask, #jira-ask { margin: 10px 16px 0; flex: none; border-color: color-mix(in srgb, var(--yellow) 60%, var(--line)); }
+#coord-ask, #coord-ask-handbook, #runs-ask, #jira-ask, #damage-ask, #more-ask { margin: 10px 16px 0; flex: none; }
+#coord-ask, #runs-ask, #jira-ask, #damage-ask { border-color: color-mix(in srgb, var(--yellow) 60%, var(--line)); }
 #coord-ask .frow2 { display: flex; gap: 8px; margin-top: 8px; }
 .dialog .cd-path { display: block; overflow-wrap: anywhere; padding: 6px 0; }
 .s-gnote { letter-spacing: 0; color: var(--faint); margin-left: 6px; }
@@ -732,6 +733,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 #sheet.page .s-head h2 { margin: 0; font-size: 15px; }
 #sheet.page .s-body { overflow: visible; padding: 0; }
 #sheet.page .kvrow { align-items: flex-start; padding: 6px 0; }
+#sheet.page .kvrow .link-btn { color: var(--blue); }
 #sheet.page .kvrow > .dim:first-child { width: 190px; white-space: nowrap; padding-top: 6px; }
 #sheet.page .kvrow > .kv { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 #sheet.page .kvrow > .kv > .frow2 { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

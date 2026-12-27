@@ -966,6 +966,10 @@ module.exports = (win, app, getProduct = () => null) => {
         await js(`document.querySelector('#studio .s-loop [data-open-key="OPS-7"]').click()`); await wait(600);
         const foreign = JSON.parse(await js(`JSON.stringify({ studio: studio.open, head: document.querySelector('#studio .s-thead')?.innerText.replace(/\\s+/g, ' ') ?? '', tabs: [...document.querySelectorAll('#studio [role=tab]')].map((b) => b.dataset.tab), side: !document.querySelector('#detail').hidden, run: !!document.querySelector('#studio .runctl') })`));
         await shot('13-foreign-ticket');
+        // the page stands in from the edge, and the arrows and the numbers know its five tabs
+        { const left = await js(`Math.round(document.querySelector('#studio [data-s=foreign-back]').getBoundingClientRect().left)`); await js(`document.querySelector('#studio [data-tab=overview]').click()`); await wait(150); await js(`document.querySelector('#studio [data-tab=overview]').focus()`); const on = () => js(`document.querySelector('#studio [role=tab][aria-selected=true]')?.dataset.tab`); const seen = [];
+          for (const k of ['ArrowRight', 'ArrowLeft', 'ArrowLeft', 'ArrowRight', '2', '5', '6', '1']) { await key(k); await wait(120); seen.push(await on()); } log('4b left edge:', left, '| → ← ← → 2 5 6 1:', seen.join(' '));
+          if (left < 12 || seen.join() !== 'scenarios,overview,docs,overview,scenarios,docs,docs,overview') throw new Error(`the page of a ticket no project owns: ${left} px, ${seen}`); }
         log('4 a ticket no project owns:', JSON.stringify(foreign));
         if (!foreign.studio || !/OPS-7/.test(foreign.head) || !/No project runs this ticket/.test(foreign.head) || foreign.side || foreign.run || JSON.stringify(foreign.tabs) !== JSON.stringify(['overview', 'scenarios', 'evidence', 'bugs', 'docs'])) throw new Error(`a ticket no project owns does not open in the ticket page: ${JSON.stringify(foreign)}`);
         await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`); await wait(300);
