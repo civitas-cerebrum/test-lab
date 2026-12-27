@@ -855,7 +855,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       if (slot.closing) return; // it is being stopped just now: who stops it closes its run, with the reason
       slot.goneLooks = (slot.goneLooks ?? 0) + 1; if (slot.goneLooks < 2) return;
       if (slot.unstopped && slot.then) return slot.then(); // it could not be stopped, and has ended by itself: what waited for that is done now
-      if (slot.talk) return endTalk(slot, slot.how);
+      if (slot.talk) return endTalk(slot, slot.how ?? { why: 'Its session has ended; Test Lab did not stop it.' });
       return end(slot, { failure: 'The session ended before it wrote a verdict. ▶ continues it where it stopped.' });
     }
     slot.goneLooks = 0;
