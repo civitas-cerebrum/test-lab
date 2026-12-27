@@ -1214,18 +1214,19 @@ function jiraBlock(title, r, inFilter = false) {
   if (r.signIn) return `${head()}<div class="lnote err">Jira needs you to sign in again. <a data-s="sign-in">Sign in (Settings)</a></div>`;
   if (!r.ok) return `${head()}<div class="lnote err">${esc(r.error ?? 'Jira did not answer.')}</div>`;
   const typed = String(studio.q ?? '').trim(); const list = inFilter && typed ? r.tickets.filter(matches) : r.tickets; const first = `the first ${r.tickets.length}`;
-  const running = studio.status?.active?.key ?? null;
+  const running = studio.status?.active?.key ?? null; const never = project()?.practices?.moves?.never ?? [];
+  const neverOf = (t) => (never.includes(t.status) ? `Not tested here: the team said Test Lab never touches "${t.status}" (Settings → Project)` : null);
   const rows = list.map((t) => {
     // a ticket you have opens; one waiting in the queue keeps the queue slot: the filled clock takes it out again
     if (t.known) { const open = `<button class="jknown" data-s="select" data-key="${esc(t.key)}"><span style="min-width:0"><span class="k">${hl(t.key)}</span> <span class="chip">${esc(t.status ?? '')}</span><span class="tt">${hl(t.summary)}</span></span><span class="side"${STATE_TIP[t.known] ? ` title="${esc(STATE_TIP[t.known])}"` : ''}>in ${esc(GROUP_NAME[t.known] ?? t.known)} ›</span></button>`; if (t.known === 'queued') return `<div class="jkrow" data-key="${esc(t.key)}">${open}<span class="acts">${ibtn('queued', 'Remove from queue', `data-s="dequeue" data-key="${esc(t.key)}"`)}</span></div>`;
       // one you removed from the queue comes back with ▶ or the clock
-      if (t.known === 'removed') return `<div class="jkrow" data-key="${esc(t.key)}">${open}<span class="acts" role="group" aria-label="${esc(t.key)}">${ibtn('play', 'Test this', `data-s="test-this" data-key="${esc(t.key)}"`, 'primary')}${ibtn('queue', 'Add to queue', `data-s="enqueue" data-key="${esc(t.key)}"`)}</span></div>`;
+      if (t.known === 'removed' && !neverOf(t)) return `<div class="jkrow" data-key="${esc(t.key)}">${open}<span class="acts" role="group" aria-label="${esc(t.key)}">${ibtn('play', 'Test this', `data-s="test-this" data-key="${esc(t.key)}"`, 'primary')}${ibtn('queue', 'Add to queue', `data-s="enqueue" data-key="${esc(t.key)}"`)}</span></div>`;
       return open; }
     const x = t.target ?? {};
     const will = [x.pr ? `PR ${x.pr}` : x.build, x.platform, x.env].filter(Boolean).join(' · ');
     return `<div class="jrow" data-key="${esc(t.key)}"><div style="min-width:0"><span class="k">${hl(t.key)}</span> <span class="chip">${esc(t.status ?? '')}</span><span class="tt">${hl(t.summary)}</span>
-      <div class="sub">Will test ${esc(will || x.build || 'the latest build')}${running ? ` · ${studio.status.on ? 'starts after' : 'waits in the queue:'} ${esc(running)}${studio.status.on ? '' : ' is running and auto pick-up is off'}` : ''}</div></div>
-      <div class="acts" role="group" aria-label="${esc(t.key)}">${ibtn('play', 'Test this', `data-s="test-this" data-key="${esc(t.key)}"`, 'primary')}${ibtn('queue', 'Add to queue', `data-s="enqueue" data-key="${esc(t.key)}"`)}</div></div>`;
+      <div class="sub"${neverOf(t) ? ' data-never' : ''}>${neverOf(t) ? esc(neverOf(t)) : `Will test ${esc(will || x.build || 'the latest build')}${running ? ` · ${studio.status.on ? 'starts after' : 'waits in the queue:'} ${esc(running)}${studio.status.on ? '' : ' is running and auto pick-up is off'}` : ''}`}</div></div>
+      ${neverOf(t) ? '</div>' : `<div class="acts" role="group" aria-label="${esc(t.key)}">${ibtn('play', 'Test this', `data-s="test-this" data-key="${esc(t.key)}"`, 'primary')}${ibtn('queue', 'Add to queue', `data-s="enqueue" data-key="${esc(t.key)}"`)}</div></div>`}`;
   }).join('');
   const note = `${r.note ? `<div class="lnote">${esc(r.note)}</div>` : ''}${r.more ? `<div class="lnote" data-more>${inFilter ? `These are ${first} tickets; Jira has more. ${typed ? 'Only these were looked through: press Enter to search Jira.' : 'Type a key or words and press Enter to find the others.'}` : `These are ${first} Jira found; there are more. Type more words, or a key.`}</div>` : ''}`;
   // (what was looked through is only this list, not the whole project)

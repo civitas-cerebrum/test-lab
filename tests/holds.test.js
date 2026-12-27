@@ -564,5 +564,11 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
     const was = process.env.PATH; const none = path.join(T, 'q42-none'); fs.mkdirSync(path.join(none, '.git'), { recursive: true }); process.env.PATH = ''; try { own(none); } finally { process.env.PATH = was; } assert.match(fs.readFileSync(path.join(none, '.git', 'info', 'exclude'), 'utf8'), /^\/\.testlab\/$/m, 'without git, a plain checkout as before');
     const bare = path.join(T, 'q42-bare'); fs.mkdirSync(bare); own(bare); assert.deepEqual(fs.readdirSync(bare), []);
   });
+  await check('q43 a ticket nothing can be posted on is not tested, whoever asks: a status the team never touches, the label that keeps it out', async () => {
+    const w = world('q43', { ...PLAIN, practices: { moves: { never: ['Done'], skipLabel: 'no-qa' } } }); await w.pipe.poll(w.pid); const none = () => assert.equal(w.kit.starts().length, 0); const label = (l) => { jira.issues[KEY].fields.labels = l; };
+    status('Done', 'SHOP-104'); let r = await w.pipe.enqueue(w.pid, 'SHOP-104'); assert(!r.ok && /"Done", which the team said Test Lab never touches.*not tested/.test(r.error), JSON.stringify(r)); assert(!w.ticket('SHOP-104'), 'it is not taken');
+    for (const [what, set, says] of [['the status', () => status('Done'), /never touches/], ['the label', () => { status('Ready for QA'); label(['no-qa']); }, /label "no-qa"/]]) { set(); r = await w.pipe.enqueue(w.pid, KEY); assert(!r.ok && says.test(r.error), `${what}: ${JSON.stringify(r)}`); r = await w.run(KEY); assert(!r.ok && says.test(r.error), `${what}: ${JSON.stringify(r)}`); none(); if (what === 'the status') assert.match(w.ticket(KEY).error, says, 'the queued ticket says why'); }
+    label([]); r = await w.run(KEY, { again: true }); assert(r.ok, JSON.stringify(r)); status('Done'); await w.pipe.stop(w.pid); await until(() => w.ticket(KEY).state === 'stopped'); r = await w.run(KEY, { resume: true }); assert(r.ok, `one that was cut off goes on: ${JSON.stringify(r)}`); await w.close();
+  });
   jira?.close(); console.log('all checks of what waits passed'); process.exit(0); // (the pipelines' timers)
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });
