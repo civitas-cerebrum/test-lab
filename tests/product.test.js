@@ -454,6 +454,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     await until(answered(pB, 'SHOP-104'), 8000);
     assert.equal(tk7(pB).runs.at(-1).job, cut.job, 'the same session, not a copy');
     { const ev = pB.events(pid, tk7(pB).runs.at(-1).id); assert(ev.length && !ev.some((e) => e.kind === 'tool' && /delegate_qa/.test(e.tool)), 'the continued run shows its own part of the session, not the earlier run again'); }
+    { const last = tk7(pB).runs.at(-1).id; const all = pB.wholeEvents(pid, last); assert.deepEqual(all, [...pB.events(pid, cut.id), ...pB.events(pid, last)], 'the whole run: what it did before it was cut off, then the rest'); assert(all.some((e) => e.kind === 'tool' && /delegate_qa/.test(e.tool))); assert.deepEqual(pB.wholeEvents(pid, '../../x'), []); const { plainSteps: steps7, stageBlocks: blocks7 } = require(`${APP}/renderer/activity.js`); const setup = blocks7(steps7(all, { state: 'running' })).find((b) => /^Setup/.test(b.label)); assert.equal(setup.label, 'Setup: started the run, resumed it'); }
     const runs7 = pB.status(pid).tickets.find((t) => t.key === 'SHOP-104').runs;
     assert.equal(runs7.at(-1).resumedFrom, cut.id);
     assert.equal((await pB.resume(pid, 'SHOP-102')).ok, false, 'nothing to resume');

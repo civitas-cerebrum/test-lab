@@ -9,7 +9,7 @@
   function stepOf(e) {
     if (!KNOWN.has(e.kind)) return 'Working on the ticket';
     if (e.kind === 'you') return e.system ? 'Started the run' : `You: ${clip(e.text, 80)}`;
-    if (e.kind === 'status') return /started|resumed/i.test(e.text ?? '') && !e.live ? 'Started the run' : null;
+    if (e.kind === 'status') return e.live ? null : /resumed/i.test(e.text ?? '') ? 'Resumed the run' : /started/i.test(e.text ?? '') ? 'Started the run' : null;
     if (e.kind === 'error') return 'Something went wrong';
     const text = `${e.text ?? ''}`; const agent = String(e.agent ?? '');
     if (e.kind === 'task' || e.kind === 'tool') {
@@ -31,7 +31,7 @@
     const phase = (label) => String(label ?? '').replace(/, \d+ of \d+$/, '');
     for (const e of events ?? []) {
       if (e.kind === 'turn') { turn.push(e); continue; }
-      const label = stepOf(e); const last = steps.at(-1);
+      const last = steps.at(-1); let label = stepOf(e); if (label === 'Started the run' && last?.label === 'Resumed the run') label = null; // (the message a continued session is given)
       // a phase that starts again right after itself stays one row, counted (count is a field: the label stays plain)
       if (label && last && phase(last.label) === label) { if (label !== 'Started the run') last.count += 1; last.raw.push(...turn, e); } // (a session's start and its status line are one start)
       else if (label) steps.push({ label, at: e.at ?? null, raw: [...turn, e], count: 1 });
@@ -52,7 +52,7 @@
   // report), and a stage is one row however often the run went back to it, in the order the stages first appear; the
   // row names its phases with their counts ("Testing: run ×12, review ×9"). Your messages and problems are blocks too;
   // finished / didn't finish stays the last row. Each block keeps its phases (steps) and every event (raw).
-  const STAGES = [['Started the run', 'Setup', 'started the run'], ['Reading the change', 'Scenarios', 'reading the change'], ['Planning the tests', 'Scenarios', 'planning the tests'],
+  const STAGES = [['Started the run', 'Setup', 'started the run'], ['Resumed the run', 'Setup', 'resumed it'], ['Reading the change', 'Scenarios', 'reading the change'], ['Planning the tests', 'Scenarios', 'planning the tests'],
     ['Getting the build ready', 'Build', 'getting the build ready'], ['Running the tests', 'Testing', 'run'], ['Reviewing the results', 'Testing', 'review'],
     ['Checking suspected bugs', 'Bug checks', 'checking suspected bugs'], ['Writing the report', 'Report', 'writing the report'], ['Something went wrong', 'Problems', 'something went wrong']];
   function stageBlocks(steps) {

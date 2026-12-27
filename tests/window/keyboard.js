@@ -59,6 +59,13 @@ module.exports = (win, app) => {
         say({ ok: true, text: 'Newer words.' }); await open('SHOP-102'); await open('SHOP-104'); const again = await shows(/Newer words/); log('d2 opened again:', await words()); check(again, 'opened again the ticket keeps its old description');
         say({ ok: false, error: 'Jira could not be reached.' }); await open('SHOP-102'); await open('SHOP-104'); await shows(/out of date/); const old = await words(); log('d3 Jira does not answer:', old); await shot('3-description'); check(/may be out of date/.test(old) && /Newer words/.test(old), `nothing says that the text may be old: ${old}`);
       });
+      await section('activity', async () => {
+        const jobs = path.join(process.env.TEST_LAB_SESSIONS_HOME, '.claude', 'jobs'); const hand = async () => { const t0 = Date.now(); for (;;) { const id = (await ticket('SHOP-102')).runs.at(-1)?.job; try { if (JSON.parse(fs.readFileSync(path.join(jobs, id, 'state.json'), 'utf8')).tester.step === 'hand') return id; } catch { /* being written */ } if (Date.now() - t0 > 20000) throw new Error('the session does not wait for its cue'); await wait(100); } };
+        const activity = async (re) => { await click('#studio [data-pane=activity]'); const t0 = Date.now(); let said = ''; while (Date.now() - t0 < 6000) { said = await text('#studio #s-panel'); if (re.test(said)) break; await wait(100); } return said; };
+        await open('SHOP-102'); await click('#studio .runctl [data-s=run]'); await state('SHOP-102', 'running'); fs.writeFileSync(path.join(jobs, await hand(), 'cue.json'), JSON.stringify([{ bash: 'npx playwright test checkout' }])); const before = await activity(/Testing: run/); check(/Testing: run/.test(before), `the test is not in the activity: ${before}`);
+        await click('#studio [data-pane=overview]'); await click('#studio .runctl [data-s=pause]'); await state('SHOP-102', 'paused'); await until(`!!document.querySelector('#studio .runctl [data-s=resume]')`); await wait(600); await click('#studio .runctl [data-s=resume]'); await state('SHOP-102', 'running'); await until(`!!document.querySelector('#studio .runctl [data-s=pause]')`); await hand();
+        const after = await activity(/resumed it.*Testing/); log('a1 before the pause:', before, '| after Resume:', after); await shot('4-activity'); check(/started the run, resumed it (?!×)/.test(after) && /Testing: run/.test(after), `after Resume the activity from before the pause is gone, or the resume is not said: ${after}`); await click('#studio [data-pane=overview]');
+      });
       log('keyboard ok');
     } catch (err) { log('FAILED', err.message); await shot('failed').catch(() => {}); }
     app.exit(0);

@@ -2523,6 +2523,9 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     setOn(pid, on) { update(pid, (st) => { st.on = !!on; }); if (on) limitAgain(); if (on) tick(); return { ok: true }; },
     events(pid, runId) { if (!/^[A-Z][A-Z0-9]+-\d+-[a-z0-9]+$/.test(String(runId))) return []; try { return eventsIn(eventsFile(pid, runId)); } catch { return []; } },
 
+    // the whole run a person thinks of: a continued one begins with what the runs before it did, each in its own file
+    wholeEvents(pid, runId) { const key = String(runId).replace(/-[a-z0-9]+$/, ''); return [...chainOf(peek(pid).tickets[key], runId)].reverse().flatMap((id) => this.events(pid, id)); },
+
     // stop: the running ticket's run, or (with a key) a paused ticket, which then can no longer be continued
     async stop(pid, key = null) {
       const slot = live.get(pid);
