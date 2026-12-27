@@ -2270,7 +2270,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         done.push([i, out]); if (!shut) outs.push(out); if (!record(pid, key, () => { for (const [n, o] of done) put(n, o); })) { shut ??= SENT_UNSAVED; break; }
       }
       if (removed.has(pid) || !projects.get(pid)) return { ok: false, sent, error: `Not sent: ${stop()}.` };
-      const all = () => update(pid, (st) => { const x = st.tickets[key]; if (old || !x?.posted) return; const m = movedBy(x, outs); if (m) x.posted.movedTo = x.posted.status = m.to; x.error = failNote(x.posted.writes); });
+      const all = () => update(pid, (st) => { const x = st.tickets[key]; if (old || !x?.posted) return; const m = movedBy(x, outs); if (m) x.posted.movedTo = x.posted.status = m.to; x.posted.url ??= outs.find((w) => w.kind === 'comment' && w.ok)?.url ?? null; x.error = failNote(x.posted.writes); });
       if (shut !== SENT_UNSAVED) record(pid, key, all);
       if (sent) noteposted(pid, key, outs, { retry: true });
       const left = listOf(peek(pid).tickets[key]).filter(postRecord.open).length;
