@@ -108,7 +108,7 @@ async function loadStatus() {
   if (!studio.pid) { studio.status = null; return; }
   const pid = studio.pid; const r = await S().status(pid);
   if (studio.pid !== pid) return; // (another project was opened meanwhile: this answer is not about what is on screen)
-  if (r.ok) { dropSaved(r); studio.status = r; }
+  if (r.ok) { dropSaved(r); studio.status = r; knownRows(); }
   const t = ticket();
   const run = t?.runs?.at(-1)?.id ?? null;
   if (run !== studio.eventsRun) { studio.eventsRun = run; const events = run ? (await S().events(pid, run)).events ?? [] : []; if (studio.pid === pid && studio.eventsRun === run) studio.events = events; }
@@ -1503,13 +1503,12 @@ async function saveTyped(t, pid = studio.pid, { typing = false } = {}) {
   (studio.refusedText ??= {})[typedId(pid, t.key)] = refused; showNotSaved();
   return bad ? { ok: false, error: bad.error, lost, saved } : { ok: true, sha, saved };
 }
-// after Test this, Add to queue or Remove from queue, Jira's results learn whether the project has the ticket now
-async function refreshFound() {
-  await loadStatus();
+// Jira's results say where the project has each ticket now, whatever changed it: a press on the row, or the ticket itself
+function knownRows() {
   const known = new Map((studio.status?.tickets ?? []).map((t) => [t.key, t.state]));
   for (const r of [studio.jira, studio.filterResult]) if (r?.ok) for (const t of r.tickets) { if (known.has(t.key)) t.known = known.get(t.key); else delete t.known; } // one taken out of the queue is the project's no longer
-  renderStudio();
 }
+async function refreshFound() { await loadStatus(); renderStudio(); }
 // What did not work, in the project it was asked in and nowhere else (two projects can have the same ticket). About the
 // ticket that was open (key): on that ticket's page only, with its key; else wherever the person is in that project.
 // noted: what `say` wrote last, and where it belongs. (The setup and others write studio.note themselves: that is for everywhere.)
