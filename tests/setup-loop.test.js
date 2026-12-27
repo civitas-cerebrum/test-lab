@@ -124,6 +124,12 @@ const ok = (what) => console.log('ok  ', what);
     const n = require('../src/notify.js').createNotifier({ Notification: null, file: f }); assert.match(held(() => n.setKind('update', false)).error, /nothing was saved/); assert.equal(real(f, 'utf8'), was);
     const c = require('../src/coordinator.js').createPrefs(f); assert.equal(c.read().stoppedByUser, true); held(() => { assert.equal(c.read().stoppedByUser, true, 'stopped by the person stays so'); c.set({ asked: 1 }); }); assert.equal(real(f, 'utf8'), was); assert.equal(n.setKind('update', false).ok, true);
     ok('the choices in a file that cannot be read now are not lost');
+    // the coordinator's: a damaged file is no "never stopped"
+    { const C = require('../src/coordinator.js'); const p = path.join(root, 'coordinator-settings.json'); const open = () => C.createPrefs(p); const starts = (x) => { const o = { prefs: x, live: [], coordinator: null, workspace: root }; return C.decide({ ...o, previous: C.decide(o).key ?? null }).action; }; assert.notEqual(starts(open().read()), 'none', 'it would start one'); open().set({ stoppedByUser: true, folder: root }); const half = () => fs.writeFileSync(p, fs.readFileSync(p, 'utf8').slice(0, 20));
+      for (let i = 0; i < 2; i += 1) { half(); const x = open().read(); assert.deepEqual([x.stoppedByUser, x.folder, x.unread], [true, root, undefined], 'its last good copy counts'); assert.equal(starts(x), 'none'); }
+      for (const bad of ['{"keep', '', '[]']) { fs.writeFileSync(p, bad); fs.rmSync(`${p}.bak`, { force: true }); for (let i = 0; i < 2; i += 1) { const x = open().read(); assert.equal(x.stoppedByUser, true, `without a copy: not started (${bad})`); assert.match(x.unread, /damaged and are kept as coordinator-settings\.json\.broken-/); assert.equal(starts(x), 'none'); } }
+      { const c = open(); c.set({ asked: 1 }); assert(c.read().unread, 'another choice does not settle it'); c.set({ stoppedByUser: false }); assert.equal(c.read().unread, undefined); assert.notEqual(starts(open().read()), 'none'); } const undo = require('./unreadable.js')(p); try { const x = open().read(); assert.equal(starts(x), 'none'); assert.match(x.unread, /cannot be read \(E\w+\)/); } finally { undo(); } assert.notEqual(starts(open().read()), 'none', 'readable again: as it says');
+      ok('a damaged file of choices does not start the coordinator'); }
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 // ---- a run's words are read in the app's own process: a long piece without a space must not stop it ----

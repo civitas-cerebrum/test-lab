@@ -19,25 +19,27 @@ const SESSION_ID = /^[a-f0-9-]{36}$/;
 //   keepRunning    Test Lab starts or continues the coordinator whenever none runs (on by default)
 //   stoppedByUser  the person stopped it from Test Lab: it is not started again until they start it
 const DEFAULTS = { keepRunning: true, stoppedByUser: false };
+//   unread         why it is not known whether the person had stopped it: the file was damaged, or cannot be read now. It
+//                  counts as stopped then, and the person is told; starting it settles that
 function createPrefs(file) {
   // (an older build's `watcher` choice no longer exists: it is not read, and a file that still holds it is written
   // again without it, so the file says nothing the app does not do)
   // One that is there and cannot be read now is not taken for none: the choices stay as last known, and nothing is written over it.
-  let last = {}; const held = () => { try { fs.readFileSync(file); return false; } catch (err) { return err.code !== 'ENOENT'; } };
+  // A damaged one is put aside, and its last good copy takes its place (src/product/safe-file.js).
+  let last = null; const held = () => { try { fs.readFileSync(file); return null; } catch (err) { return err.code === 'ENOENT' ? null : err.code ?? 'error'; } };
+  const safe = require('./product/safe-file').createSafeFile({ file, what: "the coordinator's settings", space: 2 }); let lost = null; safe.heard((e) => { if (!e.restored) lost = e; });
+  const unsure = (unread) => ({ ...DEFAULTS, stoppedByUser: true, unread }); const save = (x) => { try { fs.mkdirSync(path.dirname(file), { recursive: true }); safe.write(x); } catch { /* next time */ } };
   const read = () => {
-    if (held()) return { ...DEFAULTS, ...last };
-    try {
-      const all = JSON.parse(fs.readFileSync(file, 'utf8')); const { watcher, ...kept } = all; last = kept;
-      if ('watcher' in all) { try { fs.writeFileSync(file, JSON.stringify(kept, null, 2)); } catch { /* next time */ } }
-      return { ...DEFAULTS, ...kept };
-    } catch { return { ...DEFAULTS }; }
+    const no = held(); if (no) return last ? { ...DEFAULTS, ...last } : unsure(`${file} cannot be read (${no})`);
+    let all = null; try { all = safe.read(); } catch { /* as if it could not be read */ }
+    if (!all && lost) { all = unsure(lost.aside ? `its settings were damaged and are kept as ${lost.aside}` : `${file} is damaged`); lost = null; save(all); }
+    if (!all) return last?.unread ? { ...DEFAULTS, ...last } : { ...DEFAULTS };
+    const { watcher, ...kept } = all; if ('watcher' in all) save(kept); last = kept; return { ...DEFAULTS, ...kept };
   };
   return {
     read,
     set(patch) {
-      const next = { ...read(), ...patch, at: new Date().toISOString() }; last = next; if (held()) return next;
-      try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(next, null, 2)); } catch { /* next time */ }
-      return next;
+      const next = { ...read(), ...patch, at: new Date().toISOString() }; if ('stoppedByUser' in patch) delete next.unread; last = next; if (!held()) save(next); return next;
     },
   };
 }
@@ -140,7 +142,7 @@ function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = f
   const none = (why) => ({ action: 'none', why });
   const twice = (d) => { const key = `${d.action}:${coordinator?.job ?? ''}`; return previous === key ? { ...d, key } : { action: 'none', why: 'checking again before acting', key }; };
   if (!prefs?.keepRunning) return none('off');
-  if (prefs.stoppedByUser) return none('stopped by you');
+  if (prefs.unread) return none(prefs.unread); if (prefs.stoppedByUser) return none('stopped by you');
   if (busy) return none('starting');
   if (!live) return none('no session list');
   if (coordinator && live.some((s) => s.id === coordinator.job)) return none('running');
