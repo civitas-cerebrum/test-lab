@@ -161,7 +161,7 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
   });
   await check('its examples are accepted as written', async () => {
     const blocks = (k) => [...all.matchAll(new RegExp(`\`\`\`json ${k}\\n([\\s\\S]*?)\`\`\``, 'g'))].map((m) => m[1]); const dir = path.join(T, 'x'); fs.mkdirSync(dir);
-    const asked = []; assert.equal(blocks('run-request').length, 2); blocks('run-request').forEach((b, i) => fs.writeFileSync(path.join(dir, `SHOP-101-${i}.json`), b)); await coord.takeRunRequests(dir, async (k, o) => { asked.push([k, o]); return { ok: true }; });
+    const asked = []; assert.equal(blocks('run-request').length, 2); blocks('run-request').forEach((b, i) => fs.writeFileSync(path.join(dir, `SHOP-101-${i}.json`), b)); await coord.takeRunRequests(dir, async (k, { req, ...o }) => { assert(req, 'which request it is'); asked.push([k, o]); return { ok: true }; });
     assert.deepEqual(asked, [['SHOP-101', { action: 'run', discardDraft: false }], ['SHOP-101', { action: 'rerun', discardDraft: true }]]);
     const pd = path.join(T, 'p'); fs.mkdirSync(pd); const got = []; const [bug] = blocks('proposal'); fs.writeFileSync(path.join(pd, 'SHOP-101-a.json'), bug); await coord.takeProposals(pd, async (k, b) => { got.push([k, b]); return { ok: true }; }); assert.equal(got[0][0], 'SHOP-101');
     const jd = path.join(T, 'j'); fs.mkdirSync(jd); const sent = []; const [jr] = blocks('jira-request'); fs.writeFileSync(path.join(jd, 'SHOP-101-1.json'), jr); await coord.takeJiraRequests(jd, async (k, b) => { sent.push([k, Object.keys(b).join()]); return { ok: true }; }, { settleMs: 0 }); assert.deepEqual(sent, [['SHOP-101', 'id,at,action,text,attachments,move']]);

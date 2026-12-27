@@ -591,8 +591,8 @@ const maskOwn = (x) => { try { return product?.pipeline?.maskAny(x) ?? x; } catc
 let handledFile = null; const HANDLED_MAX = 500;
 const requestsOnce = () => { handledFile ??= require('./product/safe-file').createSafeFile({ file: path.join(app.getPath('userData'), 'requests-handled.json'), what: 'the record of handled requests' });
   const list = () => { const l = handledFile.read()?.handled; return Array.isArray(l) ? l : []; };
-  return { handled: { has: (id) => list().includes(id), add: (id) => handledFile.write({ handled: [...list(), id].slice(-HANDLED_MAX) }) }, refused: (name, why) => notifier?.event({ kind: 'coordinator', always: true, id: `request:${name}:${why}`, target: { screen: 'console' }, title: 'A request of the coordinator was not carried out as asked', body: maskOwn(why) }) }; };
-async function takeRunRequests() { const d = coordDir(); if (!d || takingRuns) return; takingRuns = true; try { await coord.takeRunRequests(path.join(d, 'run-requests'), runFor, 20, maskOwn, requestsOnce()); } catch { /* next tick */ } finally { takingRuns = false; } }
+  return { handled: { has: (id) => list().includes(id), add: (id) => handledFile.write({ handled: [...list(), id].slice(-HANDLED_MAX) }) }, refused: (name, why) => notifier?.event({ kind: 'coordinator', always: true, id: `request:${name}:${why}`, target: { screen: 'console' }, title: 'A request of the coordinator was not carried out as asked', body: maskOwn(why) }), closing: () => leavingApp !== null }; };
+async function takeRunRequests() { const d = coordDir(); if (!d || !product?.pipeline || takingRuns) return; takingRuns = true; try { await coord.takeRunRequests(path.join(d, 'run-requests'), runFor, 20, maskOwn, requestsOnce()); } catch { /* next tick */ } finally { takingRuns = false; } }
 // A comment or a status move the coordinator asks for: only on a ticket of a project's Jira project, known here or not. It is
 // checked and sent by the pipeline (src/product/requests.js); the outcome is written beside the request, again when the owner decides.
 const JIRA_REQUESTS = 'jira-requests'; let proofs = null; const proofsOf = () => (proofs ??= coord.createProofs({ get: (k) => product?.vault.get(k) ?? null, set: (k, v) => product.vault.set(k, v) }));
@@ -604,7 +604,7 @@ async function askJira(key, input, when) {
 const jiraAnswer = ({ file, ...out }) => { const d = coordDir(); return !file || (!!d && coord.writeResult(path.join(d, JIRA_REQUESTS), file, out, maskOwn)); };
 const calledNow = (file, input) => { const c = coordinatorNow(); return !!c?.sessionId && !!c.cwd && coord.calledBy({ transcript: path.join(projectDir(c.cwd, (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir()), `${c.sessionId}.jsonl`), tail: loop.tailLines, file, input }); }; // held against the coordinator's own record
 function takeJiraRequests() { const d = coordDir(); if (d && product) coord.takeJiraRequests(path.join(d, JIRA_REQUESTS), askJira, { mask: maskOwn, ...requestsOnce(), proven: (p) => proofsOf().ok(p), called: calledNow, unread: (name, error) => product.pipeline.requestUnread(name, error) }).catch(() => { /* next tick */ }); }
-function takeProposals() { const d = coordDir(); if (d) { coord.takeProposals(path.join(d, 'proposals'), proposeFor, 20, maskOwn, requestsOnce()).catch(() => { /* next tick */ }); } }
+function takeProposals() { const d = coordDir(); if (d && product?.pipeline) { coord.takeProposals(path.join(d, 'proposals'), proposeFor, 20, maskOwn, requestsOnce()).catch(() => { /* next tick */ }); } }
 
 // Only files under the roots the model reads are ever served or opened, and never a secrets file.
 function allowed(p) {
