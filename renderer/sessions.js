@@ -73,7 +73,7 @@ function stermEnsure() {
   // opened again only by the person
   // what became of a paste (too long, queued, finished in the background): said in the session's header lines
   window.lab.sessions.onNote((key, text) => { if (!text) { if (ss.paste?.id !== key) return; ss.paste = null; clearTimeout(ss.pasteTimer); if (studio.view === 'sessions') renderStudio(); return; } ss.paste = { id: key, text }; clearTimeout(ss.pasteTimer); ss.pasteTimer = setTimeout(() => { ss.paste = null; if (studio.view === 'sessions') renderStudio(); }, 30e3); if (studio.view === 'sessions') renderStudio(); });
-  window.lab.sessions.onExit((key, info = {}) => { if (key === sterm.key) { sterm.attached = false; sterm.key = null; ss.closed = { id: key, line: info.last || null }; refreshSessions().then(() => document.querySelector('#studio [data-s="session-reattach"]')?.focus()); } });
+  window.lab.sessions.onExit((key, info = {}) => { if (key === sterm.key) { sterm.attached = false; sterm.key = null; ss.closed = { id: key, line: info.last || null }; refreshSessions().then(() => termFocus(document.querySelector('#studio [data-s="session-reattach"]'))); } });
   new ResizeObserver(() => { if (!host.hidden) { try { sterm.fit.fit(); } catch { /* not laid out yet */ } } }).observe(host);
 }
 async function stermDetach() { if (sterm.key) { const k = sterm.key; sterm.key = null; sterm.attached = false; await window.lab.sessions.close(k); } }
@@ -100,12 +100,11 @@ function placeSessionTerm() {
   Object.assign(host.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
   try { sterm.fit.fit(); } catch { /* not laid out yet */ }
   // opened (a row, Enter, a ticket's link, a notification): the keyboard is the session's from the first key
-  const mayFocus = () => !document.querySelector('#overlay .dialog') && !document.querySelector('#sheet:not([hidden])');
   if (!sterm.shown) {
-    sterm.shown = true; if (mayFocus()) sterm.term.focus();
+    sterm.shown = true; termFocus(sterm.term);
     // after "Continue": the second half of a double click lands on the button's place when the terminal is already
     // up, and takes the keyboard to the page. Half a second on, a keyboard that is nowhere is the session's again.
-    if (Date.now() - (ss.continuedAt ?? 0) < 20e3) { ss.continuedAt = 0; setTimeout(() => { if (sterm.shown && document.activeElement === document.body && mayFocus()) sterm.term.focus(); }, 500); }
+    if (Date.now() - (ss.continuedAt ?? 0) < 20e3) { ss.continuedAt = 0; setTimeout(() => { if (sterm.shown && document.activeElement === document.body) termFocus(sterm.term); }, 500); }
   }
 }
 window.addEventListener('resize', () => placeSessionTerm());

@@ -56,7 +56,7 @@ function placeConsole() {
   }
   try { con.fit.fit(); } catch { /* not laid out yet */ }
   consoleBar();
-  if (con.attached && back) { if (!chat.quiet) con.term.focus(); sendSize({ repaint: true, wait: 150, why: 'shown' }); }
+  if (con.attached && back) { if (!chat.quiet) termFocus(con.term); sendSize({ repaint: true, wait: 150, why: 'shown' }); }
 }
 // Back to the window after at least a second away, or to the console after it was hidden: have the session repaint
 // what it shows. A quick click elsewhere and back repaints nothing.
@@ -91,7 +91,7 @@ async function attachConsole() {
   consoleBar();
   // Claude Code's list of sessions can fail to answer once (a busy machine): tried again a few times while the panel is open
   if (r.ok) con.tries = 0; else if ((con.tries = (con.tries ?? 0) + 1) <= 3) setTimeout(() => { if (chat.open && !con.attached && !$('#chat .c-start')) attachConsole(); }, 2000);
-  if (r.ok) { con.sent = null; try { con.fit.fit(); } catch { /* not laid out */ } setTimeout(() => sendSize({ repaint: true }), 400); if (!chat.quiet) con.term.focus(); }
+  if (r.ok) { con.sent = null; try { con.fit.fit(); } catch { /* not laid out */ } setTimeout(() => sendSize({ repaint: true }), 400); if (!chat.quiet) termFocus(con.term); }
 }
 async function detachConsole() { if (con.attached) { con.attached = false; await window.lab.consoleClose(); con.note = 'Detached. The session keeps running.'; consoleBar(); } }
 
@@ -267,7 +267,7 @@ const rememberPanel = (open) => { try { localStorage.setItem(PANEL_KEY, open ? '
 // quiet: opened by Test Lab itself (at start), so it does not take the keyboard from where the person is
 async function openChat({ quiet = false } = {}) {
   // already open (it is by default): asked for again, the keyboard goes to the coordinator's console
-  if (chat.open && !quiet) { chat.quiet = false; rememberPanel(true); if (con.attached) con.term?.focus(); else renderChat(); return true; }
+  if (chat.open && !quiet) { chat.quiet = false; rememberPanel(true); if (con.attached) termFocus(con.term); else renderChat(); return true; }
   await Promise.all([refreshCo(), refreshHealth()]); if (!hasJob()) return false; chat.quiet = quiet; chat.open = true; if (!quiet) rememberPanel(true); renderChat(); return true;
 }
 // The coordinator is where the owner checks how the testing goes: once there is one, its panel is open unless the

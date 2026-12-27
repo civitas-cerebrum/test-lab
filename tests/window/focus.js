@@ -1,0 +1,40 @@
+// Driven by tests/window.js; fictional data only. Where the keyboard is: after an action that takes its own button away,
+// beside a terminal, at the links Test Lab opens itself. Real keys and clicks, sessions of the stand-in Claude Code, a
+// data folder and a Jira of its own. Every check is made, also after one that failed.
+const fs = require('node:fs'); const path = require('node:path');
+module.exports = (win, app) => {
+  const T = process.env.T; const repo = `${T}/focus-repo`; const KEYS = process.env.TEST_LAB_TUI_KEYS; const real = require('./real.js')(win); const { wait, js, until, click, key, type, text } = real;
+  const log = (...a) => console.log('[h]', ...a); const check = (ok, msg) => { if (!ok) log('FAILED', msg); };
+  const shot = async (name) => { await wait(150); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `focus-${name}.png`), (await win.webContents.capturePage()).toPNG()); };
+  const section = async (name, fn) => { try { await fn(); log(name, 'done'); } catch (err) { log('FAILED', `${name}: ${err.message}`); await shot(`failed-${name.replace(/\W+/g, '-')}`).catch(() => {}); } };
+  // what has the keyboard, in words: the terminal, nothing, or the control
+  const on = () => js(`(() => { const a = document.activeElement; if (!a || a === document.body) return 'nothing'; if (a.closest('#chat-console')) return "the coordinator's terminal"; if (a.closest('#session-console')) return "a session's terminal"; return [a.id && '#' + a.id, a.closest('[data-key]')?.dataset.key, a.dataset.s ?? a.dataset.chat, (a.getAttribute('aria-label') || a.textContent).trim().replace(/\\s+/g, ' ').slice(0, 40)].filter(Boolean).join(' | '); })()`);
+  const press = async (sel) => { await until(`(() => { const e = [...document.querySelectorAll(${JSON.stringify(sel)})].find((x) => x.checkVisibility() && !x.disabled); e?.focus(); return !!e && document.activeElement === e; })()`); await key('Enter'); };
+  const answer = async (v) => { await until(`!!document.querySelector('#overlay [data-dlg="${v}"]')`); await js(`document.querySelector('#overlay [data-dlg="${v}"]').focus()`); await key('Enter'); };
+  win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
+  win.webContents.once('did-finish-load', async () => {
+    try {
+      fs.mkdirSync(repo, { recursive: true }); await real.start(); win.setContentSize(1480, 860); await until(`!!studio.data`, 40000);
+      const made = await js(`(async () => { const c = await S().jiraConnect({ site: 'shop.atlassian.net', email: 'qa@example.test', token: 'stub-token' }); if (!c.ok) return c; return S().saveProject({ project: { name: 'Web shop', notes: '', repo: ${JSON.stringify(repo)}, jira: { site: 'shop.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: { trigger: ['Ready for QA'], types: [], onPass: 'Tested', onFail: 'Rework' }, agent: { autonomy: 'autonomous' } } }); })()`);
+      if (!made.ok) throw new Error(`no project: ${JSON.stringify(made).slice(0, 300)}`);
+      const pid = await js(`(async () => { studio.builder = null; await loadStudio(); renderStudio(); return studio.data.projects[0].id; })()`);
+      const ticket = (k) => js(`S().status(${JSON.stringify(pid)}).then((s) => s.tickets.find((t) => t.key === ${JSON.stringify(k)}) ?? null)`);
+      const state = async (k, want, ms = 20000) => { const t0 = Date.now(); for (;;) { const t = await ticket(k); if (t?.state === want) return t; if (Date.now() - t0 > ms) throw new Error(`${k} is ${t?.state}, not ${want}`); await wait(120); } };
+      const open = async (k) => { await click(`#studio .s-ticket[data-key="${k}"]`); await until(`studio.sel === ${JSON.stringify(k)} && studio.drawn === ${JSON.stringify(k)}`); };
+      const notes = (v) => js(`(async () => { const p = studio.data.projects[0]; const r = await S().saveProject({ project: { ...p, notes: ${JSON.stringify(v)} } }); await loadStudio(); return r.ok; })()`);
+      await js(`(async () => { await S().poll(${JSON.stringify(pid)}); await loadStatus(); renderStudio(); })()`); await until(`!!document.querySelector('.s-ticket[data-key="SHOP-101"]')`);
+
+      await section('a terminal comes up behind Settings', async () => {
+        await until(`con.attached || (chat.open || openChat(), false)`, 40000); await until(`!chat.quiet || (chat.quiet = false, true)`); const sent = () => { try { return fs.readFileSync(KEYS, 'utf8'); } catch { return ''; } };
+        await js('detachConsole()'); await click('#gear'); await until(`!!document.querySelector('#sheet:not([hidden]) [data-group=coordinator]')`); const before = await on(); await js('attachConsole()'); await until('con.attached'); await wait(500); const after = await on();
+        for (const k of ['z', 'q']) await key(k); await key('Escape'); await until(`document.querySelector('#sheet').hidden`, 3000).catch(() => {}); const open_ = await js(`!document.querySelector('#sheet').hidden`);
+        log('f1 behind Settings:', before, '→', after, '| Esc leaves Settings', open_ ? 'open' : 'closed'); check(after === before && !open_ && !/zq/.test(sent()), `the terminal behind Settings took the keyboard: ${after}`); if (open_) await js('closeSheet()');
+        // asked for, it takes it as before; out of a box that is written in it does not
+        await js(`openChat()`); await wait(200); check(await on() === "the coordinator's terminal", `asked for, the terminal has no keyboard: ${await on()}`);
+        await click('#s-find'); await js('detachConsole().then(attachConsole)'); await until('con.attached'); await wait(300); check(/s-find/.test(await on()), `the terminal takes the keyboard out of the search box: ${await on()}`);
+      });
+      log('focus ok');
+    } catch (err) { log('FAILED', err.message); await shot('failed').catch(() => {}); }
+    app.exit(0);
+  });
+};
