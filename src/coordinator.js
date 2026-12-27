@@ -270,7 +270,7 @@ function toTake(dir, max) {
 }
 function claim(dir, n, { mask, handled = null, refused = () => {}, resumed = false }) {
   const file = path.join(dir, n); const at = path.join(dir, UNDER_WAY, n); const textAt = (f, st) => (st.isFile() && st.size <= 64_000 ? readTextFile(f) : null);
-  if (resumed) { try { const st = fs.lstatSync(at); return { st, text: textAt(at, st), resumed, id: `${n}:${st.mtimeMs}` }; } catch (err) { // not readable now: the next look, and the person is told once
+  if (resumed) { try { const st = fs.lstatSync(at); return { st, text: textAt(at, st), resumed, id: `${n}:${st.mtimeMs}`, cutOff: !!handled?.has(`${path.basename(dir)}/${n}:${st.mtimeMs}:${st.size}`) }; /* cutOff: Test Lab took this one up itself; a file put there by somebody else is not known */ } catch (err) { // not readable now: the next look, and the person is told once
     if (err.code !== 'ENOENT' && !toldHere.has(at)) { toldHere.add(at); refused(n, `The request ${n} cannot be read (${err.code ?? err.message}), so it is not carried out yet. Test Lab keeps trying. It lies in ${path.dirname(at)}.`); } return null; } }
   let st; try { st = fs.lstatSync(file); } catch { return null; }
   const id = `${path.basename(dir)}/${n}:${st.mtimeMs}:${st.size}`; if (handledHere.has(`${dir}|${id}`) || handled?.has(id)) return null;
@@ -343,11 +343,11 @@ async function takeJiraRequests(dir, ask, { settleMs = 5000, calledMs = 10_000, 
   const order = [...ready.filter((x) => !x.alone), ...ready.filter((x) => x.alone)].slice(0, max); const bare = (x) => mask(String(x).replace(PROOFS, 'taken out')); // the proof is kept nowhere
   for (const x of order) taking.add(path.join(dir, x.name));
   try {
-    for (const x of order) { const n = x.name; await carryOut(dir, x, { ...more, mask: bare, again: true }, async ({ st, text }) => {
+    for (const x of order) { const n = x.name; await carryOut(dir, x, { ...more, mask: bare, again: true }, async ({ st, text, cutOff = false }) => {
       try {
         if (!st.isFile()) throw new Error('Not a file.'); if (st.size > 64_000) throw new Error('The request is over 64 kB.');
         let input; try { input = JSON.parse(text); } catch { throw new Error('It is not valid JSON.'); } const key = String(input?.ticket ?? ''); if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
-        const { ticket, proof, ...rest } = input; return (await ask(key, rest, { madeAt: new Date(Math.min(st.mtimeMs, st.ctimeMs)).toISOString(), file: n, proven: proven(proof), called: called(path.join(dir, n), input) })) ?? { ok: false, error: 'Not taken' }; // (a file's own date can be set to anything, the time it was put there cannot)
+        const { ticket, proof, ...rest } = input; return (await ask(key, rest, { madeAt: new Date(Math.min(st.mtimeMs, st.ctimeMs)).toISOString(), file: n, proven: proven(proof), called: called(path.join(dir, n), input), cutOff })) ?? { ok: false, error: 'Not taken' }; // (a file's own date can be set to anything, the time it was put there cannot)
       } catch (err) { const out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; try { unread(n, out.error); } catch { /* only said */ } return { ...out, message: `Not asked for: ${out.error}` }; }
     }); }
   } finally { for (const x of order) taking.delete(path.join(dir, x.name)); }
