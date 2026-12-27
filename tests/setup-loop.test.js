@@ -75,6 +75,8 @@ const ok = (what) => console.log('ok  ', what);
     fs.utimesSync(path.join(ws, '.achilles/pipeline/tickets/SHOP-2.json'), new Date(), new Date()); assert.equal(look().unread.length, 2, 'a file being written this moment is not called damaged');
     const none = publicModel(emptyModel('why')); assert.ok(none.lanes.length && Array.isArray(none.items) && none.tickets && none.loop && none.error === 'why', 'the window has a model also when nothing could be read');
     ok(`the loop's model stands ${n} damaged files`);
+    // a pipeline in the folder beside the project is not this project's: no Loop for it
+    { const side = path.join(root, 'side'); for (const d of ['web-shop/.git', 'web-shop/.achilles/runs', 'other-app/.achilles/pipeline/tickets']) fs.mkdirSync(path.join(side, d), { recursive: true }); const has = (d) => buildModel({ ...st, workspace: path.join(side, d) }, {}).pipeline; assert.deepEqual([has('web-shop'), has('other-app')], [false, true], 'a project has the Loop of the folder beside it'); }
     { put('.achilles/pipeline/moves.md', `| T | F | To | R | Rc | At |\n|---|---|---|---|---|---|\n| SHOP-2 | In test | Tested | r | c | ${day(1)} |\n`); const x = look(); assert.equal(x.tickets['SHOP-2'].signedOff.at, day(1)); assert(x.loop.filed.some((f) => f.key === 'SHOP-11' && f.parent === 'SHOP-1' && f.at === day(1)), JSON.stringify(x.loop.filed)); }
     // evidence is read from docs/evidence/<KEY> also when the loop has no record of the ticket, or there is no loop at all
     put('docs/evidence/SHOP-8/proof.png', 'x'); const plainWs = path.join(root, 'plain', 'shop'); fs.mkdirSync(path.join(plainWs, 'docs', 'evidence', 'SHOP-8'), { recursive: true }); fs.writeFileSync(path.join(plainWs, 'docs', 'evidence', 'SHOP-8', 'proof.png'), 'x');

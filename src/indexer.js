@@ -347,8 +347,8 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
   const onTestEnv = (e) => !!e && (e === 'trunk' || String(e).toLowerCase() === env.toLowerCase());
   const jiraBase = site ? `https://${site}/browse/` : null;
   const holds = ws ? recordRoots(ws).filter((r) => exists(path.join(r, '.achilles'))) : []; const pipe = ws ? path.join(holds.find((r) => exists(path.join(r, '.achilles', 'pipeline'))) ?? ws, '.achilles', 'pipeline') : null;
-  // pipeline: a team's own QA pipeline works in one of these folders (without one there is no loop to show)
-  const base = { lanes: lanesFor(env), testEnv: env, roots, pipeline: [...roots, ...holds].some((r) => exists(path.join(r, '.achilles', 'pipeline'))), workspace: ws, jiraSite: site, settings: { configPath: settings.configPath }, generatedAt: new Date().toISOString() };
+  // pipeline: this folder (or the checkout its records are in) has a QA pipeline of its own; one in a folder beside it is not this project's
+  const base = { lanes: lanesFor(env), testEnv: env, roots, pipeline: !!pipe && exists(pipe), workspace: ws, jiraSite: site, settings: { configPath: settings.configPath }, generatedAt: new Date().toISOString() };
   if (!ws || !holds.length) {
     return { ...base, error: ws ? `No .achilles directory under ${ws}` : 'No workspace configured', items: [], tickets: {}, loop: {}, activity: [] };
   }
