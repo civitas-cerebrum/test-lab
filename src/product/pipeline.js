@@ -1371,7 +1371,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       // what the run leaves to the person: shown on the ticket, not in the comment; a pass, or a blocked, does not go out before they saw it
       const decide = listed(v.ownerDecisions, 600); if (decide.length && run) run.decisions = decide;
       if (decide.length && v.verdict !== 'fail') changed.push(`The run leaves ${decide.length === 1 ? 'a decision' : `${decide.length} decisions`} to you: ${decide.map((x) => clip(x, 200)).join(' · ')}`);
-      const stage = stageOf(project, t.stage ?? 'main'); const pr = project.practices;
+      // its stage was taken out while it ran: everything it found is kept, no move is offered, and nothing goes out by itself
+      const lostNow = !allStages(project).some((s) => s.id === (t.stage ?? 'main')); const stage = lostNow ? { id: t.stage, name: t.stageName ?? t.stage, purpose: 'custom', posts: { comment: true, defects: true, move: false, pr: true }, onPass: null, onFail: null } : stageOf(project, t.stage ?? 'main'); const pr = project.practices;
       const bugs = (Array.isArray(v.bugs) ? v.bugs : []).map((b) => ({ title: clip(b?.title, 200), severity: clip(b?.severity, 20), body: clip(b?.body ?? b?.steps, 4000), ...(typeof b?.id === 'string' && /^[\w-]{1,40}$/.test(b.id.trim()) ? { id: b.id.trim() } : {}) })).filter((b) => b.title);
       // what the run left open, and what it left open on Test Lab's own answer: in every comment, by Test Lab, and held when the verdict does not name it
       const chain = chainOf(t, runId); const gaps = gapsOf((t.answers ?? []).filter((x) => chain.has(x.runId)), v, `${t.summary ?? ''}\n${(run?.sdir && lessOf(run.sdir)?.issue) || ''}`, (x) => hideSecrets(x, known)); changed.push(...gaps.holds);
@@ -2201,6 +2202,9 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     return r;
   }
 
+  // A draft of a stage that was taken out of the project: its parts and its move followed that stage's rules, and no other
+  // stage's hold for it. It is kept, and waits until the person says which stage it counts for, or puts it aside.
+  const draftLost = (project, d, t = null) => { const id = d?.stage ?? t?.stage ?? null; return !!project && !!d && !!id && !allStages(project).some((s) => s.id === id) ? d.stageName ?? t?.stageName ?? id : null; };
   // The person approves what the draft says of itself; what its texts and files have by now that it did not say (a file
   // changed since, a draft of an earlier Test Lab) is shown first, and the next press sends it. The error, or null.
   function unseen(pid, key, project, d) {
@@ -2221,6 +2225,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (t.state !== 'awaiting-approval') return { ok: false, error: 'This draft is not waiting for approval' };
     let d = t.draft;
     if (d.sha !== approvedSha || draftSha(d) !== approvedSha) return { ok: false, error: 'The draft changed after you read it. Read it again, then post.' };
+    { const gone = draftLost(project, d, t); if (gone) return { ok: false, error: `Not posted: the stage "${gone}" of this draft was removed from the project. Choose the stage it counts for, or put it aside.` }; }
     if (d.asks?.length && d.defects?.length) return { ok: false, error: `Not posted: ${maybeText(d.asks)} Say in the draft whether it is there, then post.` };
     if (!auto) {
       const error = unseen(pid, key, project, d); if (error) return { ok: false, error };
@@ -2633,7 +2638,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const co = autoOf(project); const line = lineOf(project, st, co ? false : !!st.on); let known = null; const knownOnce = () => (known ??= knownIn(project, { shown: true })); const doubt = inDoubt(pid, st); const near = nearOf(pid); // each worked out once for all tickets
       return { on: co ? co.on : !!st.on, auto: co, ...(team && hasRules(project) ? { ...(project.customOpen ? { notConfirmed: openText(project.customOpen) } : {}), quiet: team.quiet(project), gated: isGated(project), asking: asking.get(pid) ?? null } : {}), lastPoll: st.lastPoll, lastError: st.lastError, lastErrorKind: st.lastErrorKind, ...(doubt ? { doubtful: doubt.text } : {}), ...(stateFile(pid).stuck() ? { unreadable: file(pid) } : {}), ...(st.more ? { more: PICKUP_MAX } : {}), trust: project ? trustOf(project, st) : null, active: activeOf(slot), ...(fullNow() ? { limit: { text: limitText(full), held: !!full.held } } : {}),
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
-        tickets: Object.values(st.tickets).map((t) => ({ ...t, ...(line.includes(t.key) ? { place: line.indexOf(t.key) + 1 } : {}), ...(t.deferred && forQuiet(t) && !quietOf(project) ? { deferred: undefined } : {}), earlier: earlierOf(t), draftBefore: undefined, sent: undefined, maybeFiled: undefined, maybe: (t.maybeFiled ?? []).filter((m) => m.id && !filedBefore(t, m.title)).map((m) => ({ id: m.id, title: m.title })), ...(brief ? {} : { ...((l) => (l.length ? { has: l.map(({ id, w }) => ({ id, kind: w.kind, key: w.key, said: w.said, url: w.url, at: w.at })) } : {}))(t.state === 'awaiting-approval' ? hasAlready(t, t.draft) : []), target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && [...FINISHED_STATES, 'posting'].includes(t.state) ? testedOf(project, t) : null, out: outFiles(t) }), ...(slot?.stopped && !slot.done && slot.key === t.key ? { stopping: slot.stopped } : {}), hold: holdSaid(project, t, knownOnce, doubt), waits: waitsSaid(project, t, knownOnce, doubt), ...(brief ? {} : recovery(pid, t)), ...waitsForOk(project, t), ...heldNow(pid, t, near), ...postedElsewhere(pid, t, co ? co.on : !!st.on, near), ...((x) => (x && (x.why === 'unsure' ? t.state === 'posted' : t.state === 'queued') && staysPut(t) ? { decide: x.text, decideWhy: x.why } : {}))(turnOf(t)), ...(unsaved(slot) && slot.key === t.key ? { notSaved: true, error: unsavedSaid(slot) } : {}), ...([...adrift].some((x) => x.sent && x.pid === pid && x.key === t.key) ? { notSaved: true, error: SENT_UNSAVED } : {}), ...([...talks.values()].some((x) => x.verdictUnsaved && x.pid === pid && x.key === t.key) ? { notSaved: true, error: `The new verdict of its reopened session could not be saved yet${TRIED}` } : {}) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
+        tickets: Object.values(st.tickets).map((t) => ({ ...t, ...(line.includes(t.key) ? { place: line.indexOf(t.key) + 1 } : {}), ...(t.deferred && forQuiet(t) && !quietOf(project) ? { deferred: undefined } : {}), ...(((l) => (l ? { stageGone: l } : {}))(t.state === 'awaiting-approval' ? draftLost(project, t.draft, t) : null)), earlier: earlierOf(t), draftBefore: undefined, sent: undefined, maybeFiled: undefined, maybe: (t.maybeFiled ?? []).filter((m) => m.id && !filedBefore(t, m.title)).map((m) => ({ id: m.id, title: m.title })), ...(brief ? {} : { ...((l) => (l.length ? { has: l.map(({ id, w }) => ({ id, kind: w.kind, key: w.key, said: w.said, url: w.url, at: w.at })) } : {}))(t.state === 'awaiting-approval' ? hasAlready(t, t.draft) : []), target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && [...FINISHED_STATES, 'posting'].includes(t.state) ? testedOf(project, t) : null, out: outFiles(t) }), ...(slot?.stopped && !slot.done && slot.key === t.key ? { stopping: slot.stopped } : {}), hold: holdSaid(project, t, knownOnce, doubt), waits: waitsSaid(project, t, knownOnce, doubt), ...(brief ? {} : recovery(pid, t)), ...waitsForOk(project, t), ...heldNow(pid, t, near), ...postedElsewhere(pid, t, co ? co.on : !!st.on, near), ...((x) => (x && (x.why === 'unsure' ? t.state === 'posted' : t.state === 'queued') && staysPut(t) ? { decide: x.text, decideWhy: x.why } : {}))(turnOf(t)), ...(unsaved(slot) && slot.key === t.key ? { notSaved: true, error: unsavedSaid(slot) } : {}), ...([...adrift].some((x) => x.sent && x.pid === pid && x.key === t.key) ? { notSaved: true, error: SENT_UNSAVED } : {}), ...([...talks.values()].some((x) => x.verdictUnsaved && x.pid === pid && x.key === t.key) ? { notSaved: true, error: `The new verdict of its reopened session could not be saved yet${TRIED}` } : {}) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
     // Why this project cannot be removed now, everything at once: its sessions that work, and what of it is being posted.
     // whether a Claude Code session is one Test Lab started for a ticket, now or before (continued, it has another job)
@@ -2772,6 +2777,19 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       // a move the sign-off rule took away: Jira is asked again whether it may come back
       if (on && d?.moveBarred && project) return signoff(project, key, stageOf(project, d.stage ?? t.stage ?? 'main'), d.moveOffered).then((no) => (no ? { ok: false, error: `${key} is not moved: ${no.why}.` } : this.setMoveNow(pid, key, on)));
       return this.setMoveNow(pid, key, on);
+    },
+    // the stage a draft counts for from now on, when its own was removed: what that stage does not send is left out, and
+    // the move is the one it makes. Nothing goes out by this: the person reads the draft again and posts it
+    setDraftStage(pid, key, id) {
+      const project = projects.get(pid); const s = project && allStages(project).find((x) => x.id === id); if (!s) return { ok: false, error: 'That stage is not in the project any more. Choose another.' };
+      return changeDraft(pid, key, (d, t) => {
+        if (!draftLost(project, d, t)) return 'This draft has its stage already.';
+        d.stage = s.id; d.stageName = s.name; t.stage = s.id; t.stageName = s.name; delete d.moveOffered; delete d.moveBarred;
+        const to = s.posts.move ? (d.verdict === 'pass' ? s.onPass : d.verdict === 'fail' ? s.onFail : null) : null; d.move = to && !project.practices.moves.never.includes(to) ? to : null;
+        if (!s.posts.comment) d.text = null; if (!s.posts.pr && d.pr) { d.prDropped = d.pr; d.pr = null; } if (!s.posts.defects && d.defects?.length) { (d.dropped ??= []).push(...d.defects); d.defects = []; }
+        if (d.text == null && !d.defects?.length) d.attachments = [];
+        return true;
+      });
     },
     setMoveNow(pid, key, on) {
       return changeDraft(pid, key, (d) => { const to = d.move ?? d.moveOffered ?? null; if (!to) return false; d.moveOffered = to; d.move = on ? to : null; if (on) delete d.moveBarred; return true; }); },

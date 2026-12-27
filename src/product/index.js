@@ -367,6 +367,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-request-decide', P((pid, key, id, d) => pipeline.decideRequest(pid, String(key), String(id), { approve: d?.approve === true, sha: d?.sha ?? null, to: d?.to ?? null })));
   ipcMain.handle('studio-reject', P((pid, key) => pipeline.reject(pid, String(key))));
   ipcMain.handle('studio-reopen', P((pid, key, what) => pipeline.reopen(pid, String(key), what === 'bugs' ? 'bugs' : 'draft')));
+  ipcMain.handle('studio-draft-stage', P((pid, key, id) => pipeline.setDraftStage(pid, String(key), String(id))));
   ipcMain.handle('studio-draft-move', P((pid, key, on) => pipeline.setMove(pid, String(key), !!on)));
   // the ticket's own description, read from Jira when the ticket is opened (read-only, kept nowhere)
   ipcMain.handle('studio-ticket-text', P(async (pid, key) => { if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; const i = await jiraFor(projects.get(pid)).issue(String(key)); return { ok: true, text: i.description ?? '' }; }));
