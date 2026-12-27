@@ -104,7 +104,7 @@ function groupHtml(g, { withAsk = false } = {}) {
     <h3>${esc(g.title)}</h3>
     <p class="dim">${esc(g.intro)}</p>
     ${withAsk && g.ask ? `<div class="ask"><b>Where to get this.</b> ${esc(g.ask)}${g.link ? ` <a data-ext="${esc(g.link)}">open the page ↗</a>` : ''}</div>` : ''}
-    ${g.unreadable ? `<p data-unreadable>This file is there but cannot be read (${esc(g.unreadable)}), so what it holds is not shown and nothing can be saved in it: ${esc(g.file)}</p>` : ''}
+    ${g.unreadable ? `<p data-unreadable>${esc(g.file)} ${esc(g.unreadable)}, so nothing can be saved in it and its values may not show here.</p>` : ''}${jira && sheet.data.tokenFolder ? `<p data-unreadable>${esc(sheet.data.tokenFile)} is a folder, not a file, so the token cannot be read or saved.</p>` : ''}
     ${g.fields.map(fieldHtml).join('')}
     ${jira ? `<div class="frow2"><button class="btn" data-sheet="test-jira">test sign-in</button>${t ? `<span class="${t.ok ? 'g pass' : 'g fail'}" style="width:auto">${t.ok ? `✓ signed in as ${esc(t.name)}` : `✗ ${esc(t.error)}`}</span>` : ''}</div>` : ''}
     <p class="faint saved-in">Saved in ${esc(g.file ?? 'the checkout you choose under “This machine”')}${jira && sheet.data.tokenFile ? `; the token in ${esc(sheet.data.tokenFile)}` : ''}</p>
