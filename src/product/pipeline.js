@@ -1507,8 +1507,10 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       if (['signin', 'keychain', 'unreachable'].includes(err.kind)) poll(pid).catch(() => {}); // the header says it now, not at the next check
       return { ok: false, error: err.message };
     }
+    const at = resume ? null : await placed(pid, project, key, issue.status); if (closed) return { ok: false, error: `The run did not start: ${CLOSING}` };
+    if (at?.no) return notStarted(pid, key, { error: at.no, ...(at.later ? { later: { reason: at.no, until: new Date(Date.now() + 60e3).toISOString() } } : {}) }, false, { byQueue, withoutUntrusted });
     const known = load(pid).tickets[key];
-    const stage = stageOf(project, known?.stage ?? 'main'); const off = jira.clockAhead?.() ?? 0;
+    const stage = (known ? null : at?.stage) ?? stageOf(project, known?.stage ?? 'main'); { const gone = envGone(project, stage); if (gone) return notStarted(pid, key, gone, resume, { byQueue, withoutUntrusted }); } const off = jira.clockAhead?.() ?? 0;
     // the one place a run starts in: what no person pressed and nobody asked for goes no further than the limit
     if (by === 'queue' && !resume && known && (turnOf(known) || countOf(known, off).over)) {
       let told = null; update(pid, (st) => { const t = st.tickets[key]; if (tooOften(t, off)) told = t; }); if (told) tellTurn(pid, told); setTimeout(() => tick(), 50).unref?.();
@@ -1733,6 +1735,20 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     let unsure = null; const jira = jiraFor(project);
     for (const stage of allStages(project).filter((x) => x.here)) { const l = await leftFilter(jira, project, key, stage); if (!l) return { stage }; if (l.unsure) unsure ??= l.why; }
     return unsure ? { unsure } : { not: true };
+  }
+  // The stage a ticket belongs to when a run of it is asked for, and what is known of it may be older than its status in Jira:
+  // never seen, moved since the last check, or its stage was taken out of the project. Without this it would be tested as the
+  // first stage, by that one's rules. null: nothing new. { stage }, { not: true }, or { no: why } (later: it may be told soon).
+  async function placed(pid, project, key, status) {
+    const all = allStages(project); const t = peek(pid).tickets[key]; const lost = !!t && !all.some((x) => x.id === (t.stage ?? 'main')); const bare = !t || !(t.runs?.length || t.draft || t.posted || t.history?.length);
+    if ((all.length < 2 && !lost) || (t && (IN_HAND.includes(t.state) || (!lost && t.status === status && !(bare && t.outside))))) return null;
+    let at = await inFilter(project, key); const jira = jiraFor(project);
+    if (!at.stage && bare) for (const x of all.filter((s) => !s.here)) { const l = await leftFilter(jira, project, key, x); if (!l) return { no: `${key} is in "${status}", which belongs to the stage "${x.name}". That stage runs on a teammate's computer, so it is not tested here.` }; if (l.unsure) at = { unsure: at.unsure ?? l.why }; }
+    if (at.unsure && all.length > 1) return { no: `It could not be told which stage ${key} belongs to: ${at.unsure}. Try again in a moment.`, later: true };
+    const to = at.stage ?? (lost ? all[0] : null); if (!t || !to || to.id === (t.stage ?? 'main')) return at;
+    // one with earlier work goes on to its stage as at any check of Jira: what was found travels with it
+    if (!bare && at.stage) { await poll(pid).catch(() => {}); const now_ = peek(pid).tickets[key]; return (now_?.stage ?? 'main') === to.id ? at : { no: `${key} is in "${status}" now, which belongs to the stage "${to.name}", not to "${t.stageName ?? 'Test'}". Check Jira, then run it.`, later: true }; }
+    update(pid, (st) => { const x = st.tickets[key]; if (x && !IN_HAND.includes(x.state)) { x.stage = to.id; x.stageName = to.name; if (!at.stage) x.outside = true; } }); return at;
   }
   // what that answer makes of a ticket's mark; it holds only for the stage the ticket is in
   const markBy = (t, at) => { if (!at) return; if (at.stage?.id === (t.stage ?? 'main')) { t.outside = false; t.manual = false; } else if (at.unsure) delete t.outside; };
@@ -2768,7 +2784,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       return ok ? { ok: true } : { ok: false, error: 'There is no draft to reopen' };
     },
     // a ticket from a saved filter, put in the queue by hand, for the main stage
-    async enqueue(pid, key) { if (beingSent(pid, key)) return { ok: false, error: SENDING(key) }; const project = projects.get(pid); let i; try { i = await jiraFor(project).issue(key); } catch (err) { return { ok: false, error: err.message }; } const beyond = load(pid).more && peek(pid).tickets[key]?.outside !== false ? await inFilter(project, key) : null; const on = beyond?.stage ?? allStages(project)[0]; let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (!t) { st.tickets[key] = { key, summary: i.summary, status: i.status, type: i.type, assignee: i.assignee, stage: on.id, stageName: on.name, state: 'queued', queuedAt: now(), runs: [], history: [], manual: true, outside: true }; ok = true; } else if (!IN_HAND.includes(t.state)) { press(t); t.state = 'queued'; t.queuedAt = now(); t.manual = true; t.error = null; ok = true; } if (ok) markBy(st.tickets[key], beyond); }); if (ok) tick(); return ok ? { ok: true } : { ok: false, error: 'That ticket is already in hand' }; },
+    async enqueue(pid, key) { if (beingSent(pid, key)) return { ok: false, error: SENDING(key) }; const project = projects.get(pid); let i; try { i = await jiraFor(project).issue(key); } catch (err) { return { ok: false, error: err.message }; } const at = await placed(pid, project, key, i.status); if (at?.no) return { ok: false, error: at.no }; const beyond = at ?? (load(pid).more && peek(pid).tickets[key]?.outside !== false ? await inFilter(project, key) : null); if (beingSent(pid, key)) return { ok: false, error: SENDING(key) }; const on = beyond?.stage ?? allStages(project)[0]; let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (!t) { st.tickets[key] = { key, summary: i.summary, status: i.status, type: i.type, assignee: i.assignee, stage: on.id, stageName: on.name, state: 'queued', queuedAt: now(), runs: [], history: [], manual: true, outside: true }; ok = true; } else if (!IN_HAND.includes(t.state)) { press(t); t.state = 'queued'; t.queuedAt = now(); t.manual = true; t.error = null; ok = true; } if (ok) markBy(st.tickets[key], beyond); }); if (ok) tick(); return ok ? { ok: true } : { ok: false, error: 'That ticket is already in hand' }; },
     // The person's ▶ while another ticket runs: this one starts, or continues its own run, by itself when that is over, with
     // auto pick-up on or off. One that stopped part-way stays in the queue as one to go on with.
     runAfter(pid, key) {
@@ -2802,7 +2818,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       let issue; try { issue = await jiraFor(project).issue(key); } catch (err) { return { ok: false, error: err?.status === 404 ? `Jira has no ticket ${key}. (Asked for ${name}; nothing was started.)` : `${key} could not be read from Jira for ${name}: ${clip(String(err.message ?? err), 160)}` }; }
       if (project.practices.moves.never.includes(issue.status)) return { ok: false, error: `${key} is in "${issue.status}", a status the team said Test Lab never touches. It is not tested.` };
       if (beingSent(pid, key)) return { ok: false, error: SENDING(key) }; // (begun while Jira was read)
-      const beyond = load(pid).more && known()?.outside !== false ? await inFilter(project, key) : null; if (beingSent(pid, key)) return { ok: false, error: SENDING(key) };
+      const at = known() ? null : await placed(pid, project, key, issue.status); if (at?.no) return { ok: false, error: `${at.no} Nothing was started.` };
+      const beyond = at ?? (load(pid).more && known()?.outside !== false ? await inFilter(project, key) : null); if (beingSent(pid, key)) return { ok: false, error: SENDING(key) };
       const t0 = known(); const tested = !!t0 && !['queued', 'removed'].includes(t0.state);
       if (tested && action !== 'rerun') return { ok: false, error: `${key} was already tested in ${name} (${t0.state}). Ask for "rerun" to test it again.` };
       if (tested && t0.state === 'awaiting-approval' && t0.draft && !discardDraft) return { ok: false, error: `${key} has a draft that waits for the owner's approval. Ask the owner first; to replace it anyway send "discardDraft": true with the rerun (the draft is then kept on the ticket among its earlier drafts).` };
