@@ -88,9 +88,12 @@ function freshBuilder(from = null) {
 }
 
 // The one way to another project (or straight to a ticket): of the project before, its list, its search, its filter and its
-// texts, nothing stays on the page. What was typed into its drafts is kept, and saved by its own timer.
+// texts, nothing stays on the page. What was typed into its drafts is saved now, by its own timer, which goes on for it as
+// long as it has to. What was open on its tickets' pages stays its own: the other project can have the same ticket.
 function showProject(pid, sel = null) {
-  if (studio.pid !== pid) Object.assign(studio, { status: null, events: [], q: '', jira: null, filter: null, filterResult: null, det: null, detLoading: null, texts: {}, next: null });
+  if (studio.pid !== pid) for (const t of studio.status?.tickets ?? []) if (typedIn(t)) typedSoon(studio.pid, t.key, 0);
+  if (studio.pid !== pid) { (studio.keptOf ??= {})[studio.pid] = studio.kept; studio.kept = studio.keptOf[pid] ?? {}; }
+  if (studio.pid !== pid) Object.assign(studio, { earlierAll: null, status: null, events: [], q: '', jira: null, filter: null, filterResult: null, det: null, detLoading: null, texts: {}, next: null });
   Object.assign(studio, { pid, sel, eventsRun: undefined });
 }
 async function loadStudio() {
@@ -977,7 +980,7 @@ async function fetchText(key) {
   const pid = studio.pid; const texts = (studio.texts ??= {}); const was = texts[key]; const mine = texts[key] = { text: was?.text, busy: true, poll: studio.status?.lastPoll ?? null };
   const r = await S().ticketText(pid, key).catch(() => null); if (texts !== studio.texts || texts[key] !== mine) return; // (asked again since: this answer is the older one)
   texts[key] = { poll: mine.poll, ...(r?.ok ? { text: r.text } : { text: was?.text, error: r?.error ?? 'Jira did not answer.' }) };
-  const box = $('#studio .s-text .pre'); if (box && studio.sel === key) box.innerHTML = textBody(texts[key]); // only its own box: a redraw here would disturb whatever is being typed or pressed
+  const box = $('#studio .s-text .pre'); if (box && studio.pid === pid && studio.sel === key) box.innerHTML = textBody(texts[key]); // only its own box: a redraw here would disturb whatever is being typed or pressed
 }
 const textBody = (x) => (x?.text == null ? (x?.error ? `<span class="dim">${esc(x.error)}</span>` : '<span class="dim">reading it from Jira…</span>') : `${x.error ? `<div class="dim" data-text-old>This may be out of date: it could not be read again. ${esc(x.error)}</div>` : ''}${esc(x.text.trim()) || '<span class="dim">The ticket has no description.</span>'}`);
 function ticketTextHtml(t) {
@@ -1204,11 +1207,11 @@ function ticketPane() {
 // One defect to file: its summary and body are the owner's to edit before approving; one the coordinator
 // proposed says so, with the evidence that goes on it.
 function defectHtml(t, x, i) {
-  const e = studio.defectEdits[x.uid];
+  const e = studio.defectEdits[bugAt(x.uid)];
   const where = `bug${x.parent ? ` under ${esc(x.parent)}` : x.link ? `, linked to ${esc(t.key)} (${esc(x.link)})` : ''}${x.labels?.length ? ` · ${esc(x.labels.join(', '))}` : ''}`;
   const origin = x.origin && x.origin !== 'unknown' ? ` · ${esc(x.origin)}` : '';
   const sev = x.severity ? `${sevChip(x.severity)} ` : '';
-  return `<div class="s-item s-defect" data-defect="${i}" data-uid="${esc(x.uid)}"><span class="grow">${x.by === 'assistant' ? '<span class="chip info" title="The coordinator proposed this bug; it waits for your approval">proposed by the coordinator</span> ' : ''}${sev}<input type="text" class="s-dsum" data-defect-summary="${i}" value="${esc(e?.summary ?? x.summary)}" spellcheck="true" aria-label="Summary of the bug">
+  return `<div class="s-item s-defect" data-defect="${i}" data-uid="${esc(x.uid)}" data-of="${esc(typedId(studio.pid, t.key))}"><span class="grow">${x.by === 'assistant' ? '<span class="chip info" title="The coordinator proposed this bug; it waits for your approval">proposed by the coordinator</span> ' : ''}${sev}<input type="text" class="s-dsum" data-defect-summary="${i}" value="${esc(e?.summary ?? x.summary)}" spellcheck="true" aria-label="Summary of the bug">
     <div class="faint">${where}${origin}${x.edited || e ? ' · edited' : ''}</div>
     ${x.hold ? `<div class="g warn" style="width:auto">${esc(x.hold)}</div>` : ''}${notSavedHtml(t, x.uid)}
     ${x.attachments?.length ? `<div class="faint">evidence on the new issue:</div>${defectAttachments(x, i)}` : ''}${leftOff(x.unattached, x.uid)}
@@ -1252,7 +1255,8 @@ function postLabel(d) {
   return s[0].toUpperCase() + s.slice(1);
 }
 // what is typed in the comment stays with this draft through every redraw, until it is saved into it
-const editKey = (t) => `${t.key}:${t.draft?.at ?? ''}${t.draft?.gate?.textAt ?? ''}`; // (text the team's check wrote is not covered by what was typed before)
+// and with its project: two projects can have the same ticket, each with its own draft of it
+const editKey = (t, pid = studio.pid) => `${pid}:${t.key}:${t.draft?.at ?? ''}${t.draft?.gate?.textAt ?? ''}`; // (text the team's check wrote is not covered by what was typed before)
 const shortSha = (x) => `draft ${String(x ?? '').slice(0, 4)}·${String(x ?? '').slice(4, 8)}`;
 // What the confirm lists: every write of the post, in its order, with the fingerprint the post checks
 function confirmPostHtml(t, d) {
@@ -1439,11 +1443,12 @@ function renderStudio() {
   if (redrawLater('studio', renderStudio)) return;
   if (studio.drawing) { setTimeout(renderStudio, 0); return; } // asked for by the `change` of a box this very redraw takes away
   for (const id of ['body']) { const e = document.getElementById(id); if (e) { e.inert = studio.open; e.hidden = studio.open; } } // the retired board: out of sight and of the Tab order
-  const el = $('#studio'); studio.drawnPid = studio.pid; // the project the page on screen is about
+  const el = $('#studio'); const other = studio.drawnPid !== studio.pid; studio.drawnPid = studio.pid; // the project the page on screen is about
   el.hidden = !studio.open;
   if (!studio.open) { renderStatus(); placeSessionTerm(); return; }
   const draftEl = $('#studio [data-draft]'); const typed = draftEl && document.activeElement === draftEl ? draftEl.value : null; const typedFor = draftEl?.dataset.for;
-  const mark = focusMark(el); const typing = studio.builder && el.contains(document.activeElement) && inView(document.activeElement);
+  // (the keyboard does not go on to the same button of another project's ticket: Enter there would post that one)
+  if (other) lost.mark = null; const mark = other && document.activeElement?.closest?.('#s-panel') ? null : focusMark(el); const typing = studio.builder && el.contains(document.activeElement) && inView(document.activeElement);
   const d = studio.data;
   // Choosing an option re-renders the screen; keep every scrolled area where it was (a new step starts at the top).
   const view = studio.builder ? `step:${studio.builder.step}` : `board:${studio.pid}`;
@@ -1475,31 +1480,33 @@ function renderStudio() {
 // it. A save that was refused is said beside its box, and tried again too: a full disk or a held file may be over by then.
 const REFUSED_MS = 10_000;
 const typedId = (pid, key) => `${pid}:${key}`;
+const bugAt = (uid, pid = studio.pid) => `${pid}:${uid}`; // where what is typed into a bug is kept
 const noTimer = (pid, key) => { clearTimeout(studio.typedTimers[typedId(pid, key)]); delete studio.typedTimers[typedId(pid, key)]; };
-const typedIn = (t) => !!t?.draft && t.state === 'awaiting-approval' && (studio.commentEdits?.[editKey(t)] != null || studio.prEdits?.[editKey(t)] != null || (t.draft.defects ?? []).some((x) => studio.defectEdits[x.uid]));
-const saveBoxSoon = (box) => { const t = studio.status?.tickets.find((x) => x.draft && editKey(x) === box.dataset.for); if (t) typedSoon(studio.pid, t.key); };
+const typedIn = (t, pid = studio.pid) => !!t?.draft && t.state === 'awaiting-approval' && (studio.commentEdits?.[editKey(t, pid)] != null || studio.prEdits?.[editKey(t, pid)] != null || (t.draft.defects ?? []).some((x) => studio.defectEdits[bugAt(x.uid, pid)]));
+// (the box's own project and ticket: another one may be chosen and not drawn yet)
+const saveBoxSoon = (at) => { const [pid, key] = String(at).split(':'); typedSoon(pid, key); };
 function typedSoon(pid, key, ms = 700) {
   (studio.typedPids ??= new Set()).add(pid); noTimer(pid, key);
   studio.typedTimers[typedId(pid, key)] = setTimeout(() => { delete studio.typedTimers[typedId(pid, key)]; saveSoon(pid, key).catch(() => typedSoon(pid, key, REFUSED_MS)); }, ms);
 }
 async function saveSoon(pid, key) {
-  let of = null; if (studio.pid !== pid) { of = await S().status(pid); if (!of?.ok) return typedSoon(pid, key, REFUSED_MS); } // (its project is no longer the open one)
+  let of = null; if (studio.pid !== pid || !studio.status) { of = await S().status(pid); if (!of?.ok) return typedSoon(pid, key, REFUSED_MS); } // (its project is no longer the open one, or was just opened again)
   const now = () => (of ?? (studio.pid === pid ? studio.status : null))?.tickets.find((x) => x.key === key); const later = (t) => !!t?.draft && (t.state === 'posting' || !!t.draft.gate?.checking);
   if (isBusy(null, key, pid) || later(now())) return typedSoon(pid, key);
-  const t = now(); if (!typedIn(t)) return;
+  const t = now(); if (!typedIn(t, pid)) return;
   const r = await saveTyped(t, pid, { typing: true }); if (r.ok && !r.saved.length) return;
   await loadStatus(); // (no redraw: the person is typing)
   // what is saved now is no edit any more once the draft says something else there (the team's check may change it)
-  for (const x of r.saved) if (x.uid && studio.defectEdits[x.uid]?.[x.part] === x.value) (studio.savedAs ??= {})[`${x.uid}:${x.part}`] = asSaved[x.part](x.value);
+  for (const x of r.saved) if (x.uid && studio.defectEdits[bugAt(x.uid, pid)]?.[x.part] === x.value) (studio.savedAs ??= {})[`${bugAt(x.uid, pid)}:${x.part}`] = asSaved[x.part](x.value);
   if (!r.ok) typedSoon(pid, key, later(now()) ? 700 : REFUSED_MS);
 }
-function dropSaved(st) { for (const t of st.tickets) for (const x of t.draft?.defects ?? []) for (const [part, value] of Object.entries(studio.defectEdits[x.uid] ?? {})) { const id = `${x.uid}:${part}`; const was = studio.savedAs?.[id]; if (was != null && was === asSaved[part](value) && was !== x[part]) { delete studio.defectEdits[x.uid][part]; delete studio.savedAs[id]; } } }
+function dropSaved(st) { for (const t of st.tickets) for (const x of t.draft?.defects ?? []) for (const [part, value] of Object.entries(studio.defectEdits[bugAt(x.uid)] ?? {})) { const id = `${bugAt(x.uid)}:${part}`; const was = studio.savedAs?.[id]; if (was != null && was === asSaved[part](value) && was !== x[part]) { delete studio.defectEdits[bugAt(x.uid)][part]; delete studio.savedAs[id]; } } }
 // Quitting: what is typed goes into its drafts first, in every project it was typed in. Answers what cannot be saved, a line each.
 async function draftsAtQuit() {
-  const out = []; const read = (pid) => S().status(pid).catch(() => null); const typedAny = () => [studio.commentEdits, studio.prEdits, studio.defectEdits].some((x) => Object.keys(x ?? {}).length);
+  const out = []; const read = (pid) => S().status(pid).catch(() => null); const typedAny = (pid) => [studio.commentEdits, studio.prEdits, studio.defectEdits].some((x) => Object.keys(x ?? {}).some((k) => k.startsWith(`${pid}:`)));
   for (const pid of studio.typedPids ?? []) { let st = await read(pid); if (!st?.ok) st = await read(pid);
-    if (!st?.ok) { if (typedAny()) out.push(`${studio.data?.projects.find((p) => p.id === pid)?.name ?? 'A project'}: its drafts could not be read, so what you typed there may not be saved.`); continue; }
-    for (const t of st.tickets) if (typedIn(t)) { noTimer(pid, t.key); const r = await saveTyped(t, pid); if (r.lost) out.push(`${t.key}: ${r.lost.error}`); } }
+    if (!st?.ok) { if (typedAny(pid)) out.push(`${studio.data?.projects.find((p) => p.id === pid)?.name ?? 'A project'}: its drafts could not be read, so what you typed there may not be saved.`); continue; }
+    for (const t of st.tickets) if (typedIn(t, pid)) { noTimer(pid, t.key); const r = await saveTyped(t, pid); if (r.lost) out.push(`${t.key}: ${r.lost.error}`); } }
   if (studio.status) await loadStatus().catch(() => {}); return out;
 }
 // the window closes without that question: sent without waiting for the answers
@@ -1515,9 +1522,9 @@ document.addEventListener('input', (e) => {
   if (e.target?.id === 's-find' && e.target.closest('#studio')) { studio.q = e.target.value; studio.jira = null; const at = caretOf(e.target); renderStudio(); const n = $('#s-find'); if (n) { n.focus(); restoreCaret(n, at); } return; }
   // a defect being edited: saved a moment later, and kept here until then, so a redraw (a live run updates the view) does not lose it
   const card = e.target?.dataset?.defectSummary != null || e.target?.dataset?.defectBody != null ? e.target.closest('#studio [data-uid]') : null;
-  if (card) { const part = e.target.dataset.defectSummary != null ? 'summary' : 'body'; (studio.defectEdits[card.dataset.uid] ??= {})[part] = e.target.value; delete studio.savedAs?.[`${card.dataset.uid}:${part}`]; const of = studio.status?.tickets.find((t) => t.draft?.defects?.some((x) => x.uid === card.dataset.uid)); if (of) typedSoon(studio.pid, of.key); const see = card.querySelector('[data-defect-preview]'); if (see && part === 'body') see.innerHTML = jiraText(e.target.value); }
-  if (e.target?.dataset?.draft != null && e.target.closest('#studio')) { const t = ticket(); (studio.commentEdits ??= {})[e.target.dataset.for] = e.target.value; if (e.target.value.trim()) noLongerEmpty(t?.key); saveBoxSoon(e.target); /* (the box's own ticket: another one may be chosen and not drawn yet) */ if (t?.draft && editKey(t) === e.target.dataset.for) { const see = $('#s-preview'); if (see) see.innerHTML = jiraText(e.target.value); const none = emptied(t); const b = $('#studio [data-s=approve]'); if (b && !isBusy('approve', t.key) && !t.stageGone && !t.stageUnsure && !mustSay(t.draft) && !t.draft.gate?.checking) { b.disabled = none; b.textContent = none ? 'Nothing to post yet' : postLabel(freshOf(t)); } const say = $('#studio .s-cleared'); if (say) say.hidden = !none; } } // in place: no redraw while typing
-  if (e.target?.dataset?.draftPr != null && e.target.closest('#studio')) { const t = ticket(); (studio.prEdits ??= {})[e.target.dataset.for] = e.target.value; saveBoxSoon(e.target); if (t?.draft && editKey(t) === e.target.dataset.for) { const see = $('#s-pr-preview'); if (see) see.textContent = e.target.value; } }
+  if (card) { const part = e.target.dataset.defectSummary != null ? 'summary' : 'body'; const at = bugAt(card.dataset.uid, card.dataset.of.split(':')[0]); (studio.defectEdits[at] ??= {})[part] = e.target.value; delete studio.savedAs?.[`${at}:${part}`]; saveBoxSoon(card.dataset.of); const see = card.querySelector('[data-defect-preview]'); if (see && part === 'body') see.innerHTML = jiraText(e.target.value); }
+  if (e.target?.dataset?.draft != null && e.target.closest('#studio')) { const t = ticket(); (studio.commentEdits ??= {})[e.target.dataset.for] = e.target.value; if (e.target.value.trim()) noLongerEmpty(t?.key); saveBoxSoon(e.target.dataset.for); if (t?.draft && editKey(t) === e.target.dataset.for) { const see = $('#s-preview'); if (see) see.innerHTML = jiraText(e.target.value); const none = emptied(t); const b = $('#studio [data-s=approve]'); if (b && !isBusy('approve', t.key) && !t.stageGone && !t.stageUnsure && !mustSay(t.draft) && !t.draft.gate?.checking) { b.disabled = none; b.textContent = none ? 'Nothing to post yet' : postLabel(freshOf(t)); } const say = $('#studio .s-cleared'); if (say) say.hidden = !none; } } // in place: no redraw while typing
+  if (e.target?.dataset?.draftPr != null && e.target.closest('#studio')) { const t = ticket(); (studio.prEdits ??= {})[e.target.dataset.for] = e.target.value; saveBoxSoon(e.target.dataset.for); if (t?.draft && editKey(t) === e.target.dataset.for) { const see = $('#s-pr-preview'); if (see) see.textContent = e.target.value; } }
   const path = e.target.dataset?.b;
   if (path && studio.builder && quickSetup() && /^jira\./.test(path) && studio.builder.jira.error) { studio.builder.jira.error = null; $('#studio .s-jiraerr')?.remove(); }
   if (path && studio.builder) { if (studio.note) { studio.note = null; $('#studio .s-navnote')?.remove(); } setPath(studio.builder, path, e.target.value); if (path === 'repo') studio.builder.repoInfo = null; if (/^jira\.(site|email)$/.test(path)) { const j = studio.builder.jira; const had = j.me; j.me = null; studio.builder.disc = null; if (had && quickSetup()) renderStudio(); } } // another site or person: "Signed in as …" and "continue" go at once
@@ -1530,8 +1537,8 @@ document.addEventListener('change', async (e) => {
   if (e.target.dataset?.sChange === 'project' && e.target.value === '__edit') { e.target.value = studio.pid; return startEdit(); }
   if (e.target.dataset?.sChange === 'project' && e.target.value === '__new') { e.target.value = studio.pid; return startNew(); }
   if (e.target.dataset?.sChange === 'project') { if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; const to = e.target.value; showProject(to); renderStudio(); await S().setActive(to); await loadStatus(); renderStudio(); return; }
-  if (e.target.dataset?.draftStage != null) { const t = ticket(); const id = e.target.value; const pid = studio.pid; if (!t || !id) return; return act('drop', async () => { const s = await saveTyped(t, pid); return s.ok ? S().draftStage(pid, t.key, id) : s; }, t.key); }
-  if (e.target.dataset?.draftMove != null) { const t = ticket(); if (!t) return; const on = e.target.checked; const pid = studio.pid; return act('drop', async () => { const s = await saveTyped(t, pid); return s.ok ? S().draftMove(pid, t.key, on) : s; }, t.key); }
+  if (e.target.dataset?.draftStage != null) { if (studio.drawnPid !== studio.pid || studio.drawn !== studio.sel) return; /* (another ticket is chosen and not drawn yet) */ const t = ticket(); const id = e.target.value; const pid = studio.pid; if (!t || !id) return; return act('drop', async () => { const s = await saveTyped(t, pid); return s.ok ? S().draftStage(pid, t.key, id) : s; }, t.key); }
+  if (e.target.dataset?.draftMove != null) { if (studio.drawnPid !== studio.pid || studio.drawn !== studio.sel) return; /* (another ticket is chosen and not drawn yet) */ const t = ticket(); if (!t) return; const on = e.target.checked; const pid = studio.pid; return act('drop', async () => { const s = await saveTyped(t, pid); return s.ok ? S().draftMove(pid, t.key, on) : s; }, t.key); }
   const path = e.target.dataset?.b;
   if (!path || !studio.builder) return;
   setPath(studio.builder, path, e.target.value);
@@ -1568,16 +1575,16 @@ document.addEventListener('click', (e) => {
 // itself move the others, and a later draft of the ticket has other bugs.
 const asSaved = { comment: (v) => v.trim(), pr: (v) => v.trim(), summary: (v) => v.trim().replace(/\s+/g, ' '), body: (v) => v.trim() };
 function typedParts(t, pid) {
-  const at = editKey(t); const box = $('#studio [data-draft]'); const text = (box?.dataset.for === at ? box.value : null) ?? studio.commentEdits?.[at]; const out = []; // (the box on screen may still be another ticket's)
+  const at = editKey(t, pid); const box = $('#studio [data-draft]'); const text = (box?.dataset.for === at ? box.value : null) ?? studio.commentEdits?.[at]; const out = []; // (the box on screen may still be another ticket's)
   if (text != null && t.draft.text != null) out.push({ part: 'comment', value: text, is: t.draft.text, send: () => S().draftEdit(pid, t.key, text), from: () => studio.commentEdits, at });
   const pr = studio.prEdits?.[at]; if (pr != null && t.draft.pr) out.push({ part: 'pr', value: pr, is: t.draft.pr.text, send: () => S().editPr(pid, t.key, pr), from: () => studio.prEdits, at });
-  for (const x of t.draft.defects ?? []) for (const [part, value] of Object.entries(studio.defectEdits[x.uid] ?? {})) out.push({ part, value, is: x[part], send: () => S().editDefect(pid, t.key, x.uid, { [part]: value }), from: () => studio.defectEdits[x.uid], at: part, uid: x.uid });
+  for (const x of t.draft.defects ?? []) for (const [part, value] of Object.entries(studio.defectEdits[bugAt(x.uid, pid)] ?? {})) out.push({ part, value, is: x[part], send: () => S().editDefect(pid, t.key, x.uid, { [part]: value }), from: () => studio.defectEdits[bugAt(x.uid, pid)], at: part, uid: x.uid });
   return out;
 }
 // What the last save refused, and is still typed so: it is said beside its box, and above the list when another
 // ticket is open, until it is written differently or the draft is gone. Otherwise the person goes on, sure that it is kept.
 const clipLine = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-const stillTyped = (x) => (x.uid ? studio.defectEdits[x.uid]?.[x.part] : (x.part === 'pr' ? studio.prEdits : studio.commentEdits)?.[x.at]) === x.value;
+const stillTyped = (x) => (x.uid ? studio.defectEdits[bugAt(x.uid, x.pid)]?.[x.part] : (x.part === 'pr' ? studio.prEdits : studio.commentEdits)?.[x.at]) === x.value;
 function notSaved() {
   return Object.values(studio.refusedText ?? {}).flat().filter((x) => { if (!stillTyped(x)) return false; if (x.pid !== studio.pid || !studio.status) return true;
     const t = studio.status.tickets.find((y) => y.key === x.key); return typedIn(t) && (x.uid ? t.draft.defects?.some((d) => d.uid === x.uid) : editKey(t) === x.at && (x.part !== 'pr' || !!t.draft.pr)); });
@@ -1594,7 +1601,7 @@ function showNotSaved() {
 // typing: the boxes are still being typed in: what is saved stays in them as it is, and an empty box waits.
 const broke = (err) => ({ ok: false, error: String(err?.message ?? err).replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, '') }); // a call that broke off, in the words of what broke it
 async function saveTyped(t, pid = studio.pid, { typing = false } = {}) {
-  let sha = t.draft.sha; let bad = null; let lost = null; const saved = []; const refused = []; const at = editKey(t);
+  let sha = t.draft.sha; let bad = null; let lost = null; const saved = []; const refused = []; const at = editKey(t, pid);
   for (const x of typedParts(t, pid)) {
     const no = (error) => refused.push({ pid, key: t.key, at, uid: x.uid ?? null, part: x.part, value: x.value, error: /[.!?]$/.test(error) ? error : `${error}.`, name: x.uid ? `the bug "${clipLine(t.draft.defects.find((d) => d.uid === x.uid)?.summary ?? '', 60)}"` : x.part === 'pr' ? 'the pull-request comment' : 'the comment' });
     if (typing && !x.value.trim()) { if (x.uid) no('A bug needs a summary and a body.'); else if (x.part === 'pr') no('The pull-request comment is empty. To send none, leave it out.'); continue; }
@@ -1633,8 +1640,8 @@ async function swapFile(btn, fn, key) {
   const { path, uid } = btn.dataset; const where = btn.closest('#pin') ? '#pin' : '#s-panel'; const r = await act('drop', fn, key);
   [...document.querySelectorAll(`#studio ${where} [data-s*=attach][data-path]`)].find((b) => b.dataset.path === path && b.dataset.uid === uid)?.focus({ preventScroll: true }); return r;
 }
-async function act(name, fn, key = null) {
-  const pid = studio.pid; const open = key != null && key === studio.sel; const done = begin(name, key, pid);
+async function act(name, fn, key = null, pid = studio.pid) {
+  const open = key != null && (pid !== studio.pid || key === studio.sel); const done = begin(name, key, pid);
   let r; try { readNote(key); renderStudio(); r = await fn(); } catch (err) { r = broke(err); } finally { done(); }
   if (r?.deferred || r?.held || r?.unsaved) await loadStatus(); // it waits: its page says for what, as long as it is so. A note would stay after it
   const of = studio.pid === pid ? studio.status?.tickets.find((t) => t.key === key) : null;
@@ -1816,8 +1823,8 @@ document.addEventListener('click', async (e) => {
     const asked = confirmDialog(confirmPostHtml(t2, t2.draft), [['back', 'Back'], ['post', t2.has?.length ? 'Post' : postLabel(t2.draft), 'primary']]);
     const again = new Set(); for (const c of document.querySelectorAll('#overlay [data-again]')) c.onchange = () => { if (c.checked) again.add(c.dataset.again); else again.delete(c.dataset.again); };
     if (await asked !== 'post') return;
-    const r = await act('approve', () => S().approve(pid, t.key, fp, [...again]), t.key);
-    if (!r?.ok || (r.writes ?? []).some((w) => !w.ok) || studio.sel !== t.key || ticket()?.state !== 'posted') return r;
+    const r = await act('approve', () => S().approve(pid, t.key, fp, [...again]), t.key, pid);
+    if (!r?.ok || (r.writes ?? []).some((w) => !w.ok) || studio.pid !== pid || studio.sel !== t.key || ticket()?.state !== 'posted') return r;
     studio.next = t.key; renderStudio(); if (!typing()) ($('#studio [data-s=next-draft]') ?? $('#studio #pin'))?.focus({ preventScroll: true }); $('#studio .s-pane')?.scrollTo({ top: 0 }); return r;
   }
   if (a === 'recheck') return act('recheck', async () => { const kept = await saveTyped(t); return kept.ok ? S().recheck(pid, t.key) : kept; }, t.key);
@@ -1906,9 +1913,9 @@ S().onChanged(async ({ pid, runId, event, achilles, engine }) => {
 // a <details> on the ticket page that keeps its open state through redraws (data-keep names it); one whose body is
 // drawn only when open (a bug's evidence) is drawn on opening
 document.addEventListener('toggle', (e) => {
-  const el = e.target; const id = el?.dataset?.keep; if (!id || !el.closest?.('#studio')) return;
+  const el = e.target; const id = el?.dataset?.keep; if (!id || !el.closest?.('#studio') || studio.drawnPid !== studio.pid) return;
   studio.kept[id] = el.open;
   if (el.open && el.classList.contains('s-bug') && !el.querySelector('.s-bug-body')) renderStudio();
 }, true);
 // "toggle" comes a moment after the press: a redraw in between (a run's news) drew it shut again, so the press says it first
-document.addEventListener('click', (e) => { const el = e.target.closest?.('#studio summary')?.parentElement; if (el?.dataset.keep && !e.defaultPrevented) studio.kept[el.dataset.keep] = !el.open; });
+document.addEventListener('click', (e) => { const el = e.target.closest?.('#studio summary')?.parentElement; if (el?.dataset.keep && !e.defaultPrevented && studio.drawnPid === studio.pid) studio.kept[el.dataset.keep] = !el.open; });
