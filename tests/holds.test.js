@@ -746,5 +746,14 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
     await fresh(); let dumb = false; w = world('q59n', PLAIN, { pipeline: { jiraFor: (p) => { const c = require('../src/product/jira.js').createJiraClient({ ...p.jira, token: 'stub-token', baseUrl: jira.url }); return { ...c, issue: async (...a) => { if (dumb) throw new Error('Jira did not answer in time'); return c.issue(...a); } }; } } });
     t = await draft(w); jira.during((k) => { if (k === 'comment') dumb = true; }); await w.pipe.post(w.pid, KEY, t.draft.sha); jira.during(null); dumb = false; assert.equal(kinds(), 'comment'); assert.match(w.ticket(KEY).error, /Could not re-read SHOP-101: Jira did not answer in time/); assert((await w.pipe.retryPost(w.pid, KEY)).ok); assert.equal(kinds(), 'comment attachment move'); await w.close();
   });
+  await check('q60 a ticket that a check of Jira no longer found in the filter: the next press says so once, and sends nothing', async () => {
+    let w = world('q60', { ...PLAIN, workflow: { types: ['Story', 'Bug'] } }); let t = await draft(w); jira.issues[KEY].fields.issuetype = { name: 'Epic' }; await w.pipe.poll(w.pid); assert.equal(w.ticket(KEY).outside, true);
+    let r = await w.pipe.post(w.pid, KEY, t.draft.sha); assert(!r.ok && /Not posted yet: SHOP-101 is no longer in the pickup filter; its type is "Epic" now, not "Story"\. Post it again if it may go/.test(r.error), JSON.stringify(r)); assert.equal(kinds(), '-'); r = await w.pipe.post(w.pid, KEY, t.draft.sha); assert(r.ok, r.error); assert.equal(kinds(), 'comment attachment move'); await w.close();
+    await fresh(); w = world('q60m', PLAIN); t = await draft(w); jira.issues[KEY].key = 'OPS-77'; await w.pipe.poll(w.pid); r = await w.pipe.post(w.pid, KEY, t.draft.sha); assert(!r.ok && /SHOP-101 is no longer in the pickup filter; it is OPS-77 now\. Post it again/.test(r.error), JSON.stringify(r)); assert.equal(kinds(), '-'); await w.close();
+    // back in the filter by then: nothing to say
+    await fresh(); w = world('q60b', PLAIN); t = await draft(w); status('In Progress'); await w.pipe.poll(w.pid); status('Ready for QA'); await w.pipe.poll(w.pid); r = await w.pipe.post(w.pid, KEY, t.draft.sha); assert(r.ok, r.error); await w.close();
+    // one started by hand from outside the filter: the person knew
+    await fresh(); status('In Progress'); w = world('q60c', PLAIN); await w.run(KEY); t = await w.settled(KEY); await w.pipe.poll(w.pid); r = await w.pipe.post(w.pid, KEY, t.draft.sha); assert(r.ok, r.error); await w.close();
+  });
   jira?.close(); console.log('all checks of what waits passed'); process.exit(0); // (the pipelines' timers)
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });
