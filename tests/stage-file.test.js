@@ -91,5 +91,17 @@ function lab(name, edit = () => {}, over = {}, pipeline = {}) {
     at(KEY, 'In Review'); const w = lab('g1', (p) => { p.stages = [stage({ id: 'plan1', name: 'Plan the test', purpose: 'prepare', onPass: null, onFail: null, posts: { comment: false, defects: false, move: false, pr: false } })]; }); await w.poll(); assert.equal(w.ticket(KEY).target.plans, true); await w.go(); assert.equal(w.ticket(KEY).tested.plans, true); const r = await w.post(); assert(r.ok, r.error); assert.equal(w.ticket(KEY).tested.plans, true, 'marked done');
     w.hand((p) => { p.stages = []; }); assert.equal(w.ticket(KEY).tested.plans, true, 'its stage was taken out'); at(OTHER, 'Ready for QA'); await w.poll(); await w.go(OTHER); assert(!w.ticket(OTHER).tested.plans); await w.close();
   });
+  await check('8 a draft an earlier version recorded for the first stage, because the id of its own did not fit: it is asked which stage it counts for, and nothing goes out before (LAB-D272)', async () => {
+    const asMain = (t) => { const r = t.runs.at(-1); delete r.envs; r.stage = 'main'; t.stage = 's117ca'; Object.assign(t.draft, { stage: 'main', stageName: 'Test', move: 'Tested' }); }; // (as main at fcaf339 wrote it)
+    for (const [n, id, to] of [['h1', 'pre-merge', 'Ready for QA'], ['h2', 'pre-merge', 'Tested'], ['h3', 'pre1', 'Tested']]) {
+      at(KEY, 'In Review'); const w = lab(n, (p) => { p.stages = [stage({ id })]; }); await w.poll(); const own = w.ticket(KEY).stage; await w.go(); w.edit(KEY, asMain); if (n === 'h3') w.edit(KEY, (t) => { t.stage = 'main'; }); // (h3: every id fits, so "Test" is no mistake)
+      assert(w.pipe.editDraft(w.pid, KEY, `${w.ticket(KEY).draft.text} Read again.`).ok);
+      if (n === 'h3') assert.equal(w.ticket(KEY).stageUnsure, undefined); else {
+        for (const when of ['at once', 'after a check of Jira', 'after a save']) { if (/Jira/.test(when)) await w.poll(); if (/save/.test(when)) assert(w.set({ agent: { budgetUsd: 31 } }).ok); assert.equal(w.ticket(KEY).stageUnsure, 'Test', when); const k = jira.writes.length; const r = await w.post(); assert(!r.ok && /earlier version of Test Lab.*Choose the stage/.test(r.error), `${when}: ${JSON.stringify(r)}`); assert.equal(jira.writes.length, k); }
+        const r = w.pipe.setDraftStage(w.pid, KEY, to === 'Tested' ? 'main' : own); assert(r.ok, r.error); assert.equal(w.ticket(KEY).stageUnsure, undefined); assert.equal(w.ticket(KEY).draft.move, to); w.restart(); assert.equal(w.ticket(KEY).stageUnsure, undefined, 'asked again');
+      }
+      const r = await w.post(); assert(r.ok, r.error); assert.equal(now_(), to); await w.close();
+    }
+  });
   jira?.close(); if (bad.length) { console.log(`FAILED: ${bad.length} stage file checks`); process.exit(1); } console.log('all stage file checks passed'); process.exit(0);
 })();
