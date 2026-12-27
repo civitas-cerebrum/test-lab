@@ -45,7 +45,7 @@
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.346",
     "@anthropic-ai/sdk": "^1.20.0",
-    "@civitas-cerebrum/achilles": "^0.2.7",
+    "@civitas-cerebrum/achilles": "^0.3.1",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "dompurify": "^3.2.0",
