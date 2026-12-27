@@ -2,7 +2,7 @@
 // in, their order, how long one waits, why it waits, and its dot. Loaded by the window (a plain script) and by the
 // checks (CommonJS).
 (function (root) {
-  const { open, unknown, ruled, ticketParts } = typeof module !== 'undefined' && module.exports ? require('./post-record.js') : root.postRecord;
+  const { open, unknown, ruled, nothingWent, ticketParts } = typeof module !== 'undefined' && module.exports ? require('./post-record.js') : root.postRecord;
   // a draft the team's own check stopped, or wants a person to look at first, is not "ready to post"
   const gateWaits = (t) => { const g = t?.state === 'awaiting-approval' ? t.draft?.gate : null; return !g || g.stale || g.checking ? null : g.blocked ? 'stopped by the check' : g.hold ? 'look first' : null; };
   // A post of which something did not arrive and can be tried again, or may have arrived without anybody knowing: neither
@@ -10,7 +10,7 @@
   // it is, is no failure.
   const canRetry = (w) => open(w) && !!w.retry && !(w.kind === 'pr-comment' && unknown(w)) && !ruled(w);
   const unknownIn = (t) => (t?.state === 'posting' ? [] : ticketParts(t).filter(unknown));
-  const postFailed = (t) => !t?.notSaved && (['posted', 'rejected'].includes(t?.state) ? (t.state === 'posted' && (t.posted?.writes ?? []).some(canRetry)) || unknownIn(t).length > 0 : t?.state === 'awaiting-approval' && !!t.error && t.error !== t.checkSaid && !gateWaits(t) && !/^Not posted yet|^move to "[^"]*": not moved: /.test(t.error));
+  const postFailed = (t) => !t?.notSaved && (['posted', 'rejected'].includes(t?.state) ? (t.state === 'posted' && ((t.posted?.writes ?? []).some(canRetry) || (nothingWent(t.posted?.writes ?? []) && t.posted.writes.some((w) => open(w) && !ruled(w))))) || unknownIn(t).length > 0 : t?.state === 'awaiting-approval' && !!t.error && t.error !== t.checkSaid && !gateWaits(t) && !/^Not posted yet|^move to "[^"]*": not moved: /.test(t.error));
   // it goes no further without the person: a question, what could not be saved, a ticket another project has posted already or
   // that came back in a way Test Lab does not start a run for by itself (decideWhy)
   const needsMe = (t) => t?.state === 'needs-you' || !!t?.notSaved || !!t?.decide;
@@ -57,7 +57,7 @@
     const own = t.notSaved ? [t.error] : t.decide ? [t.decide] : t.state === 'needs-you' ? [t.waiting?.text ?? 'The run asks something.'] : t.state === 'awaiting-approval' ? draftReasons(t) : postFailed(t) ? [failedText(t)] : [];
     const l = [...own.filter(Boolean), ...requestsWaiting(t).map(wantsText)]; return l.length ? more(l[0], l.length) : '';
   }
-  const failedText = (t) => { const w = (t.state === 'posted' ? t.posted?.writes ?? [] : []).find((x) => canRetry(x) && !unknown(x)); return w ? `Not sent: ${w.error ?? 'no reason given'}` : `It may be there: ${unknownIn(t)[0].error ?? 'no answer came'}`; };
+  const failedText = (t) => { const w = (t.state === 'posted' ? t.posted?.writes ?? [] : []).find((x) => (canRetry(x) && !unknown(x)) || (open(x) && nothingWent(t.posted.writes))); return w ? `Not sent: ${w.error ?? 'no reason given'}` : `It may be there: ${unknownIn(t)[0].error ?? 'no answer came'}`; };
   function draftReasons(t) { const g = t.draft?.gate; const w = t.draft?.warnings ?? []; const gate = gateWaits(t) ? [g.blocked ? `${g.blocked.what}: ${g.blocked.why}` : g.hold] : []; const l = [...(postFailed(t) ? [t.error] : []), ...gate, ...w, ...(t.hold ?? []).filter((x) => !w.length || !/^The checks flagged/.test(x))]; return l.length ? l : t.error ? [t.error] : []; }
   const DOT = { 'needs-you': 'warn', 'awaiting-approval': 'warn', running: 'run', posting: 'run', failed: 'fail', interrupted: 'fail' };
   // a posted ticket's dot is its verdict's: red for a fail, never green because it was posted

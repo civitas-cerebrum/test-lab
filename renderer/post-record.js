@@ -69,6 +69,8 @@
   const title = (key, ws) => { const bad = ws.filter(open); return `${key}: ${bad.length && bad.every(ruled) ? 'the ticket was not moved' : bad.length && bad.every((w) => ruled(w) || ['waits', 'not tried'].includes(stateOf(w))) ? 'part of the post still waits' : 'posting failed'}`; };
   // a person's own words are in it: the comment, the pull-request comment or a bug was changed by hand
   const typedIn = (d) => !!d && (!!d.edited || [...(d.defects ?? []), ...(d.dropped ?? [])].some((x) => x.edited));
-  const api = { typedIn, stateOf, ruled, open, unknown, partOf, idOf, lostBug, lostBugs, triedParts, barred, draftParts, ticketParts, ofDraft, words, told, nameOf, notDone, title };
+  // it was tried, and it is known that nothing of it arrived
+  const nothingWent = (ws) => ws.some(open) && !ws.some((w) => w.ok || unknown(w));
+  const api = { nothingWent, typedIn, stateOf, ruled, open, unknown, partOf, idOf, lostBug, lostBugs, triedParts, barred, draftParts, ticketParts, ofDraft, words, told, nameOf, notDone, title };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.postRecord = api;
 })(this);

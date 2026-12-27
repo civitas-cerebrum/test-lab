@@ -1915,7 +1915,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       return;
     }
     keepSent(x.draft, writes);
-    if (x.draft) { if (state === 'posted') x.draft.wasPosted = now(); else delete x.draft.wasPosted; } // (said of it once another draft takes its place)
+    if (x.draft) { if (state === 'posted' && !postRecord.nothingWent(all)) x.draft.wasPosted = now(); else delete x.draft.wasPosted; } // (said of it once another draft takes its place)
     // the record shows the whole draft again: what went ahead of the rest is put back where it was
     if (x.draft?.kept) { const k = x.draft.kept; Object.assign(x.draft, { text: x.draft.text ?? k.text ?? null, attachments: [...(k.attachments ?? []), ...(x.draft.attachments ?? [])], move: x.draft.move ?? k.move ?? null, pr: x.draft.pr ?? k.pr ?? null }); delete x.draft.kept; }
     if (early.some((w) => w.before)) { // what was left out because the ticket has it: as after a post in one go
