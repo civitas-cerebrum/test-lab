@@ -515,6 +515,8 @@ function practicesStep() {
   const b = studio.builder; const D = b.disc; const R = b.repoInfo?.ok ? b.repoInfo : null; const pr = b.practices;
   const statusNames = D?.statuses.map((x) => x.name) ?? [];
   const envNames = b.environments.map((e) => e.name).filter(Boolean);
+  // one that is not there any more stays the choice until another is made: "any" would be every environment, the live one too
+  const envOf = (path) => { const now = getPath(b, path); const gone = now && !envNames.includes(now); return envNames.length || gone ? field('Environment', select(path, [...(gone ? [[now, `${now} (not there any more: no run starts)`]] : []), ...envNames], { empty: 'any of the project\'s environments' })) : ''; };
   const chips = (kind, i, picked) => `<div class="filters">${statusNames.map((n) => `<button class="${picked.includes(n) ? 'on' : ''}" data-s="${kind}" data-i="${i}" data-name="${esc(n)}">${esc(n)}</button>`).join('')}</div>`;
   const used = new Set(b.stages.map((x) => x.purpose));
   const sugg = (D?.stageSuggestions ?? []).filter((x) => !used.has(x.purpose));
@@ -525,7 +527,7 @@ function practicesStep() {
       ${field('When it fails, move to', select(`stages.${i}.onFail`, statusNames, { empty: 'leave it where it is' }))}
       <div class="s-row">May send: ${Object.entries(POSTS_LABEL).map(([k, l]) => chk(`stages.${i}.posts.${k}`, l)).join('')}</div>
       ${field('Runs on', select(`stages.${i}.here`, [['true', 'this computer'], ['false', 'a teammate\'s computer (Test Lab here leaves it alone)']]))}
-      ${envNames.length ? field('Environment', select(`stages.${i}.environment`, envNames, { empty: 'any of the project\'s environments' })) : ''}
+      ${envOf(`stages.${i}.environment`)}
       ${field('What the agent should do here', `<input type="text" data-b="stages.${i}.instructions" value="${esc(st.instructions)}" placeholder="e.g. re-test each Rework sub-task on staging and close the loop on it">`)}</div>`;
   return `<h2>How you work</h2>
     <p>Every team tests a little differently: when testing starts, how a bug is reported, which tickets are off limits, where test data comes from. Test Lab proposes answers from what it read in Jira and the repository; correct what is wrong. A run is told all of this, and Test Lab itself enforces what it posts and moves.</p>
@@ -534,7 +536,7 @@ function practicesStep() {
     <p class="dim">A stage is one point in your workflow where testing happens. Most teams have one; some also test before the merge, confirm fixes on a shared environment, or sign the ticket off. Test Lab checks each stage's statuses; a ticket that moves on to the next stage carries what the earlier ones found.</p>
     <div class="s-stage"><div class="s-row"><input type="text" data-b="wf.name" value="${esc(b.wf.name ?? 'Test')}" style="width:220px"><span class="dim">${esc(PURPOSE_LABEL.test)} · picks up ${b.wf.trigger.map((x) => `"${esc(x)}"`).join(' or ') || 'your query'} (set on the Workflow step)</span></div>
       <div class="s-row">May send: ${Object.entries(POSTS_LABEL).map(([k, l]) => chk(`wf.posts.${k}`, l)).join('')}</div>
-      ${envNames.length ? field('Environment', select('wf.environment', envNames, { empty: 'any of the project\'s environments' })) : ''}</div>
+      ${envOf('wf.environment')}</div>
     ${b.stages.map(stageCard).join('')}
     ${sugg.map((x) => `<div class="s-msg dim">Suggested: <b>${esc(x.name)}</b>. ${esc(x.reason)} <button class="btn" data-s="add-stage" data-tpl="${esc(JSON.stringify(x))}">+ add it</button></div>`).join('')}
     <div class="frow2"><button class="btn" data-s="add-stage" data-tpl="">+ add a stage</button></div>
@@ -772,7 +774,7 @@ function laneLinkHtml(key) {
 function willHtml(t) {
   const x = t.target ?? {};
   const parts = [x.pr ? `PR ${x.pr}` : null, x.build ? (/^latest/.test(x.build) ? x.build : `build ${x.build}`) : null, x.platform, x.env].filter(Boolean);
-  return `<span class="will">Will test: ${parts.map((p) => `<b>${esc(p)}</b>`).join('<span class="sp"> · </span>')}</span>`;
+  return `<span class="will">Will test: ${parts.map((p) => `<b>${esc(p)}</b>`).join('<span class="sp"> · </span>')}${x.envGone ? `<span class="sp"> · </span><span class="g warn" id="env-gone" style="width:auto">no environment "${esc(x.envGone)}" any more: nothing starts until Settings → Project has one</span>` : ''}</span>`;
 }
 const canRunNow = (t) => !studio.status?.active && !studio.status?.asking && !['running', 'needs-you', 'posting'].includes(t.state);
 // the Will-test row; a run that did not finish has its controls on its recovery card only
@@ -1222,7 +1224,7 @@ function jiraBlock(title, r, inFilter = false) {
       if (t.known === 'removed') return `<div class="jkrow" data-key="${esc(t.key)}">${open}<span class="acts" role="group" aria-label="${esc(t.key)}">${ibtn('play', 'Test this', `data-s="test-this" data-key="${esc(t.key)}"`, 'primary')}${ibtn('queue', 'Add to queue', `data-s="enqueue" data-key="${esc(t.key)}"`)}</span></div>`;
       return open; }
     const x = t.target ?? {};
-    const will = [x.pr ? `PR ${x.pr}` : x.build, x.platform, x.env].filter(Boolean).join(' · ');
+    const will = [x.pr ? `PR ${x.pr}` : x.build, x.platform, x.env ?? (x.envGone ? `no environment "${x.envGone}" any more, so it does not start` : null)].filter(Boolean).join(' · ');
     return `<div class="jrow" data-key="${esc(t.key)}"><div style="min-width:0"><span class="k">${hl(t.key)}</span> <span class="chip">${esc(t.status ?? '')}</span><span class="tt">${hl(t.summary)}</span>
       <div class="sub">Will test ${esc(will || x.build || 'the latest build')}${running ? ` · ${studio.status.on ? 'starts after' : 'waits in the queue:'} ${esc(running)}${studio.status.on ? '' : ' is running and auto pick-up is off'}` : ''}</div></div>
       <div class="acts" role="group" aria-label="${esc(t.key)}">${ibtn('play', 'Test this', `data-s="test-this" data-key="${esc(t.key)}"`, 'primary')}${ibtn('queue', 'Add to queue', `data-s="enqueue" data-key="${esc(t.key)}"`)}</div></div>`;

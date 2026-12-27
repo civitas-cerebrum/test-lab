@@ -13,7 +13,7 @@ const besideRepo = (repo, key) => (repo ? recordRoots(repo).slice(1).map((r) => 
 const { siftTickets, mendTickets } = require('./ticket-shape'); const { parsed } = require('../shape'); const S = require('./sessions'); const { readJsonFile } = require('../text-file');
 const { customOf } = require('./custom'); const hasRules = (p) => !!(p?.custom || p?.customOpen); /* rules, or ones that were there and are not confirmed gone */ const { carryYes, holdsOf, openText } = require('./gate');
 const { pending: pendingRequests, answer: answerRequest, readRequest, what, MAX_REQUESTS } = require('./publish');
-const { tokenName, siteOf, allStages, stageJql, mayAlone, routineOn, permissionText, ACTIONS } = require('./projects');
+const { tokenName, siteOf, allStages, goneEnv, stageJql, mayAlone, routineOn, permissionText, ACTIONS } = require('./projects');
 const { adfText, markdownToAdf } = require('./jira');
 const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, saysOtherwise, contradicts, duplicateDoubt, recordOf, tellsOf } = require('./doubts');
 const { secretsIn, secretsInFile, envSecrets, hideSecrets, IN_TIME } = require('./secrets');
@@ -80,8 +80,8 @@ function practicesBrief(project) {
 // given: the code folders this session was actually given (null: all of the project's); notGiven: [{ dir, why }]
 function runPrompt({ project, issue, outFile, stage = allStages(project)[0], history = [], prs = [], given = null, notGiven = [], team = '' }) {
   const pr = project.practices;
-  const envList = stage.environment ? project.environments.filter((e) => e.name === stage.environment) : project.environments;
-  const envs = (envList.length ? envList : project.environments).map((e) => `- ${e.name}: ${e.url}${e.envFile ? ` (settings and accounts in ${e.envFile} in the repository)` : ''}`).join('\n') || '- none given: ask which environment to use';
+  const envList = stage.environment ? project.environments.filter((e) => e.name === stage.environment) : project.environments; const gone = goneEnv(project, stage);
+  const envs = gone ? `- none: this stage tests on "${gone}", which the project does not have any more. Test nowhere else; report the ticket as blocked` : envList.map((e) => `- ${e.name}: ${e.url}${e.envFile ? ` (settings and accounts in ${e.envFile} in the repository)` : ''}`).join('\n') || '- none given: ask which environment to use';
   const accts = project.accounts.map((a) => `- ${a.label}: username ${a.username}, password in the environment variable ${a.env}_PASSWORD`).join('\n') || (pr.credentials.source === 'keychain' ? '- none given' : '- see Credentials below');
   const props = (project.properties ?? []).map((x) => `- ${x.name}${x.description ? `: ${x.description}` : ''}${x.secret ? ' (secret: read it from the environment, never print, log or write its value)' : ''}`).join('\n');
   const earlier = history.map((h) => `- ${h.name}: ${h.verdict ?? 'no verdict'}${h.summary ? `: ${h.summary}` : ''}${h.bugs?.length ? `\n  defects reported: ${h.bugs.map((b) => `${b.key ? `${b.key} ` : ''}${b.title}`).join('; ')}` : ''}`).join('\n');
@@ -129,8 +129,9 @@ const PLATFORMS = { android: 'Android', ios: 'iOS', web: 'Web', desktop: 'Deskto
 function runTarget(project, t, stage = {}) {
   const pr = (t?.prs ?? []).map((x) => /\/pull\/(\d+)/.exec(String(x?.url ?? ''))?.[1]).find(Boolean);
   const tag = /^\s*\[([A-Za-z]+)\]/.exec(String(t?.summary ?? ''))?.[1]?.toLowerCase();
-  const env = String(stage?.environment ?? '').trim() || project?.environments?.find((e) => e?.name)?.name || 'test env'; // the environment the run uses, not the lanes' display name
-  return { pr: pr ? `#${pr}` : null, build: t?.build ? String(t.build) : pr ? `latest build of PR #${pr}` : 'latest build', platform: PLATFORMS[tag] ?? null, env };
+  const gone = goneEnv(project, stage);
+  const env = gone ? null : String(stage?.environment ?? '').trim() || project?.environments?.find((e) => e?.name)?.name || 'test env'; // the environment the run uses, not the lanes' display name
+  return { pr: pr ? `#${pr}` : null, build: t?.build ? String(t.build) : pr ? `latest build of PR #${pr}` : 'latest build', platform: PLATFORMS[tag] ?? null, env, ...(gone ? { envGone: gone } : {}) };
 }
 // What a finished run tested, from its own record: the target it kept when it started and the build it reported. A
 // record from an earlier build has neither; the PR and platform then come from the ticket as the run saw it, and the
@@ -787,9 +788,11 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // The project folder was moved, renamed, or is on a disk that is not there: nothing starts, and nothing is made in its place
   // (an empty folder would be tested, and keep the real one from taking its name back). It is looked for again by itself.
   const folderGone = (project) => { if (isDir(project.repo)) return null; const reason = `The project folder ${project.repo} does not exist. Put it back, or choose the right one in the project's settings.`; return { error: `${reason} Nothing was started.`, later: { fix: true, reason, until: new Date(Date.now() + T.againMs).toISOString() } }; };
+  // The environment its stage names was renamed or removed: nothing starts, and no other one is taken in its place.
+  const envGone = (project, stage) => { const name = goneEnv(project, stage); if (!name) return null; const reason = `The stage "${stage.name}" tests on "${name}", and this project has no environment of that name. Add it, or choose another one for the stage, in Settings → Project → Environments.`; return { error: `${reason} Nothing was started.`, later: { fix: true, reason, until: new Date(Date.now() + T.againMs).toISOString() } }; };
   // why this ticket cannot start now, asked before Jira is read and before anything of it changes; null: nothing known against it
   async function cannotYet(project, t, stage, byItself) {
-    { const gone = folderGone(project); if (gone) return gone; }
+    { const gone = folderGone(project) ?? envGone(project, stage); if (gone) return gone; }
     const need = phoneNeed(project, t, stage); const no = need && (phones.inUse(need.phones) ?? phones.off(need.phones, await phones.adb())); if (no) return waitFor(no);
     if (byItself && !(await online().catch(() => true)) && !(t?.deferred?.cause === 'network' && Date.now() - Date.parse(t.deferred.since) >= T.blindMs)) return waitFor({ cause: 'network', reason: 'This computer has no connection to Claude.' }); // (not found for a long while: it is tried all the same)
     return null;
@@ -1549,7 +1552,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     // the run's own folder (its verdict and evidence) is inside the project, where the session may write without a
     // question; the session's settings and the guard stay in Test Lab's data folder, where it may not
     const outDir = runDir(project, runId);
-    { const gone = folderGone(project); if (gone) { await desk?.letGo('the run did not start'); return notStarted(pid, key, gone, !!before, { byQueue, withoutUntrusted }); } }
+    { const p = projects.get(pid) ?? project; const gone = folderGone(project) ?? envGone(project, stage) ?? envGone(p, stageOf(p, stage.id)); if (gone) { await desk?.letGo('the run did not start'); return notStarted(pid, key, gone, !!before, { byQueue, withoutUntrusted }); } }
     fs.mkdirSync(outDir, { recursive: true }); S.excludeLocally(project.repo); fs.mkdirSync(path.dirname(eventsFile(pid, runId)), { recursive: true });
     const outFile = path.join(outDir, 'verdict.json');
     const slot = { pid, key, repo: project.repo, runId, job: null, sessionId: before?.sessionId ?? null, sdir, outFile, mask: maskFor(pid, project), waiting: null, base: 0, allow: 0, reader: null, first: null, at: Date.now(), plugins: before ? before.plugins ?? [] : x?.plugins?.map((p) => p.dir) ?? [], achillesDir: before ? before.achillesDir ?? null : x?.achilles?.dir ?? pluginDir() };

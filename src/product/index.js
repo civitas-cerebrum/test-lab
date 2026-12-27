@@ -217,7 +217,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     if (typeof githubToken === 'string' && githubToken.trim()) vault.set('github:token', githubToken.trim());
     onProjectsChanged();
     // an edit can change what each stage picks up: check Jira now, so tickets the old queries queued are skipped
-    if (before) Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {});
+    if (before) { Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {}); pipeline.retryWaiting(r.project.id); }
     return { ok: true, project: pub(r.project), ...(r.warnings ? { warnings: r.warnings } : {}) };
   }));
   // Settings edits only the queries: the pickup query (empty = built from the workflow) and the saved filters.
@@ -271,6 +271,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     }
     onProjectsChanged();
     if (part.never) Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {}); // what is picked up changed
+    if (part.environments || part.stageEnvironment) pipeline.retryWaiting(r.project.id); // a ticket may have waited for its environment
     return { ok: true, project: pub(r.project), ...(gone.length ? { gone } : {}) };
   }));
   ipcMain.handle('studio-save-queries', safe(({ pid, jql, filters, known }) => {
