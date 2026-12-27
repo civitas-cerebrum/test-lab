@@ -144,7 +144,7 @@ module.exports = (win, app) => {
         const how = {};
         how.row = await focusIs(); // (opened above with a script click: the page had no focus to lose)
         await toList(); await click('.ss-row[data-state="needs-you"]'); await attached(); await wait(250); how.click = await focusIs();
-        await toList(); await js(`(() => { ss.sel = ssSorted().findIndex((x) => x.key === 'SHOP-104' && x.live); renderStudio(); document.activeElement?.blur?.(); })()`); await key('Enter'); await attached(); await wait(250); how.enter = await focusIs();
+        await toList(); await js(`(() => { ss.sel = ssSorted().find((x) => x.key === 'SHOP-104' && x.live).id; renderStudio(); document.activeElement?.blur?.(); })()`); await key('Enter'); await attached(); await wait(250); how.enter = await focusIs();
         await js(`openProjectTicket(${JSON.stringify(pid)}, 'SHOP-104')`); await until(`!!document.querySelector('#studio .s-req [data-s=open-session]')`, 8000, 'the ticket\'s link'); await wait(300);
         await click('#studio .s-req [data-s=open-session]'); await attached(); await wait(250); how.ticket = await focusIs();
         await js(`openProjectTicket(${JSON.stringify(pid)}, null)`); await wait(400);
@@ -207,8 +207,14 @@ module.exports = (win, app) => {
         { const marks = await js(`JSON.stringify(['pass', 'fail', 'blocked'].map((v) => ssMark({ state: 'finished', verdict: v })[0]))`); const posted = await js(`[...document.querySelectorAll('.ss-row[data-state=finished]')].map((r) => r.innerText.replace(/\\s+/g, ' ')).find((t) => /posted/.test(t)) ?? ''`);
           log('c marks of a finished session by verdict:', marks, '| a posted ticket\'s row:', posted.slice(-50));
           check(marks === JSON.stringify(['✓', '✗', '⊘']) && /finished · posted · verdict: pass/.test(posted), `a finished session's mark or a posted row is wrong: ${marks} ${posted}`); }
+        // the chosen row is a session, not a place: when the list is sorted again it stays chosen, and Enter opens it
+        { const r = JSON.parse(await js(`(() => { const rows = ssSorted(); if (rows.length < 2) return JSON.stringify({ rows: rows.length }); document.activeElement?.blur?.(); ss.sel = rows[0].id; renderStudio(); const list = ss.list; const chosen = rows[0].id; const last = rows.at(-1);
+            ss.list = list.map((x) => (x.id === chosen ? { ...x, state: 'stopped', startedAt: '2020-01-01T00:00:00Z' } : x.id === last.id ? { ...x, state: 'needs-you', startedAt: new Date().toISOString() } : x)); renderStudio();
+            const first = ssSorted()[0].id; const marked = document.querySelector('.ss-row.sel')?.dataset.key ?? null; const real = sessionsClick; let opened = null; sessionsClick = (b) => { opened = b.dataset.key; return Promise.resolve(true); }; try { sessionsKey({ key: 'Enter', target: document.body }); } finally { sessionsClick = real; }
+            ss.list = list; renderStudio(); return JSON.stringify({ rows: rows.length, moved: first !== chosen, marked: marked === chosen, opened: opened === chosen }); })()`));
+          log('c the list is sorted again while a row is chosen:', JSON.stringify(r)); check(r.rows > 1 && r.moved && r.marked && r.opened, `the choice went to another session: ${JSON.stringify(r)}`); }
         // j / k reach the coordinator's row, and Enter opens its panel
-        await js('closeChat()'); await js(`(() => { ss.sel = 0; renderStudio(); document.activeElement?.blur?.(); })()`); await key('k'); const sel = await js(`document.querySelector('.ss-row.sel')?.classList.contains('co')`); await key('Enter'); await wait(400);
+        await js('closeChat()'); await js(`(() => { ss.sel = null; renderStudio(); document.activeElement?.blur?.(); })()`); await key('k'); const sel = await js(`document.querySelector('.ss-row.sel')?.classList.contains('co')`); await key('Enter'); await wait(400);
         log('c k from the first session → the coordinator row selected:', sel, '| Enter opens the panel:', await js('chat.open'), '| stored:', await js(`localStorage.getItem('testlab.coordPanel')`));
         check(sel && await js('chat.open') && await js(`localStorage.getItem('testlab.coordPanel')`) === 'open', 'the coordinator\'s row is not reachable with the keyboard, or the panel\'s state is not remembered');
       }
