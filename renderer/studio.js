@@ -1788,7 +1788,7 @@ document.addEventListener('keydown', (e) => {
 let studioTimer = null;
 S().onChanged(async ({ pid, runId, event, achilles, engine }) => {
   if (engine) { if (studio.open) { await loadStudio(); renderStudio(); } return; }
-  if (achilles) { if (studio.open) { await loadStudio(); if (!studio.builder) renderStudio(); } return; }
+  if (achilles) { if (studio.open) { await loadStudio(); if (!studio.builder) renderStudio(); } if (sheet.mode === 'settings') { await loadAppInfo(); renderSheet(); } return; }
   if (!studio.open || pid !== studio.pid) return;
   if (event && runId === studio.eventsRun) {
     studio.events.push(event);

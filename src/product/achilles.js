@@ -63,7 +63,7 @@ function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = 
   }
   async function update() {
     const now = current();
-    const done = (note, extra = {}) => { last = { checkedAt: new Date().toISOString(), note }; return { ...current(), ...last, ...extra }; };
+    const done = (note, extra = {}) => { last = { checkedAt: new Date().toISOString(), note, ...(extra.needsApp ? { latest: extra.latest, needsApp: true } : {}) }; return { ...current(), ...last, ...extra }; }; // (needsApp stays: Settings is opened long after the check)
     let meta;
     try {
       const res = await fetchImpl(`${registry}/${PACKAGE.replace('/', '%2f')}/latest`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10000) });
