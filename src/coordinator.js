@@ -245,6 +245,7 @@ function proposalAnswer(key, r) {
   if (!r?.ok) return `Not proposed: ${r?.error ?? 'that did not work'}`;
   if (r.alone) return `Filed as ${r.filed}${r.url ? ` (${r.url})` : ''}: "${r.summary}". Test Lab filed it at once, without approval, because the owner's bug permission is on. Tell the owner its key.${r.refused?.length ? ` Not attached: ${r.refused.join(', ')}.` : ''}`;
   if (r.filed) return `"${r.summary}" was already filed as ${r.filed}. Not proposed again.`;
+  if (r.unsure) return `"${r.summary}" may have arrived in Jira: it was sent, and no answer came. Look in Jira first. It is not filed again by itself; the owner is asked about it in Test Lab, Projects → ${r.project} → ${key}.`;
   if (r.already) return `"${r.summary}" is already in ${key}'s approval queue (${r.waiting} waiting). Nothing is posted until the owner approves.`;
   const how = r.parent ? `a ${r.type} sub-task of ${key}` : `a ${r.type} linked to ${key} (${r.link})`;
   return `Added to ${key}'s approval queue as ${how}: "${r.summary}". ${r.waiting} bug${r.waiting === 1 ? '' : 's'} now wait${r.waiting === 1 ? 's' : ''} there. ${r.note && !/^It waits for the owner's approval in Test Lab\.$/.test(r.note) ? `${r.note} ` : ''}This bug is not posted yet: the owner reviews, edits and approves it in Test Lab, Projects → ${r.project} → ${key} (ready to post; every bug waiting there is filed with the one post).${r.attached?.length ? ` Evidence to attach: ${r.attached.join(', ')}.` : ''}${r.refused?.length ? ` Not attached: ${r.refused.join(', ')}.` : ''}`;
@@ -252,45 +253,70 @@ function proposalAnswer(key, r) {
 // A request that was handled is kept in done/, where the coordinator can see what it asked. It is the coordinator's
 // own text and may hold a secret of a project, so it is not kept as it came: its text is written anew with the
 // secrets masked (`mask`), like everything else Test Lab leaves in these folders, and the answer is masked the same way.
-// A request is handled once: it is moved to "done" before anything is done for it, so one that cannot be moved is
-// refused, not done at every look. Which ones were handled (name, time and size: the same name written anew is a new
-// request) is remembered here and in Test Lab's own data (handled: { has(id), add(id) }). The text, or null when it is not
-// to be handled now. refused(name, why): the person is told.
-const handledHere = new Set();
-function claim(dir, n, { mask, handled = null, refused = () => {} }) {
-  const file = path.join(dir, n); let st; try { st = fs.lstatSync(file); } catch { return null; }
+// A request is done when it is answered. While Test Lab works on it, it lies as it came in under-way/ (one that cannot be
+// moved there is refused, not done at every look); then its answer is written, and only then it goes to done/. What still lies in
+// under-way/ at the next start was cut off by the end of Test Lab: it is taken up again (resumed), and whoever carries it out
+// knows what of it happened already. Which ones were taken (name, time and size: the same name written anew is a new
+// request) is remembered here and in Test Lab's own data (handled: { has(id), add(id) }). Returns null when it is not
+// to be handled now. refused(name, why): the person is told. closing(): Test Lab is ending, so nothing more is begun, and what
+// could not be done because of it stays under way for the next start.
+const handledHere = new Set(); const answeredHere = new Set(); const UNDER_WAY = 'under-way'; const answerFile = (dir, n) => path.join(dir, n.replace(/\.json$/, '.result.json'));
+const jsonIn = (dir) => { try { return fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json')); } catch { return []; } };
+// the requests to look at: first what was cut off, then what is new
+function toTake(dir, max) {
+  const free = (n) => !taking.has(path.join(dir, n)); const old = jsonIn(path.join(dir, UNDER_WAY)).filter(free);
+  return [...old.map((name) => ({ name, resumed: true })), ...jsonIn(dir).filter((n) => free(n) && !old.includes(n)).map((name) => ({ name, resumed: false }))].slice(0, max);
+}
+function claim(dir, n, { mask, handled = null, refused = () => {}, resumed = false }) {
+  const file = path.join(dir, n); const at = path.join(dir, UNDER_WAY, n); const textAt = (f, st) => (st.isFile() && st.size <= 64_000 ? readTextFile(f) : null);
+  if (resumed) { try { const st = fs.lstatSync(at); return { st, text: textAt(at, st), resumed, id: `${n}:${st.mtimeMs}` }; } catch { return null; } } // (not readable now: the next look)
+  let st; try { st = fs.lstatSync(file); } catch { return null; }
   const id = `${path.basename(dir)}/${n}:${st.mtimeMs}:${st.size}`; if (handledHere.has(`${dir}|${id}`) || handled?.has(id)) return null;
   const keep = () => { handledHere.add(`${dir}|${id}`); try { handled?.add(id); } catch { /* it is remembered here until the close */ } };
   try {
-    const answer = path.join(dir, n.replace(/\.json$/, '.result.json')); if (fs.existsSync(answer) && !fs.statSync(answer).isFile()) throw new Error(`there is a folder where its answer goes (${path.basename(answer)})`);
-    const text = st.isFile() && st.size <= 64_000 ? readTextFile(file) : null; const cut = text ?? (st.isFile() ? readStart(file) : null);
-    const to = path.join(dir, 'done', String(mask(n))); fs.mkdirSync(path.join(dir, 'done'), { recursive: true }); fs.renameSync(file, to); keep();
-    if (cut !== null) try { fs.writeFileSync(to, String(mask(cut))); } catch { fs.rmSync(to, { force: true }); } // written anew with the secrets masked, or not kept
-    return { st, text };
-  } catch (err) { keep(); const why = `The request ${n} could not be put away (${err.code ?? err.message}), so it was not carried out.`; try { fs.writeFileSync(path.join(dir, n.replace(/\.json$/, '.result.json')), String(mask(JSON.stringify({ at: new Date().toISOString(), ok: false, error: why, message: `Not started: ${why}` }, null, 2)))); } catch { /* the person is told */ } refused(n, why); return null; }
+    const answer = answerFile(dir, n); if (fs.existsSync(answer) && !fs.statSync(answer).isFile()) throw new Error(`there is a folder where its answer goes (${path.basename(answer)})`);
+    const to = path.join(dir, 'done', String(mask(n))); for (const d of ['done', UNDER_WAY]) fs.mkdirSync(path.join(dir, d), { recursive: true });
+    if (st.isFile() && fs.existsSync(to) && !fs.statSync(to).isFile()) throw new Error(`there is a folder with its name in ${path.join('done', String(mask(n)))}`);
+    const text = textAt(file, st); fs.rmSync(answer, { force: true }); /* an earlier request's, with this name */ fs.renameSync(file, at); keep();
+    return { st, text, resumed, id: `${n}:${st.mtimeMs}` };
+  } catch (err) { keep(); const why = `The request ${n} could not be put away (${err.code ?? err.message}), so it was not carried out.`; try { fs.writeFileSync(answerFile(dir, n), String(mask(JSON.stringify({ at: new Date().toISOString(), ok: false, error: why, message: `Not started: ${why}` }, null, 2)))); } catch { /* the person is told */ } refused(n, why); return null; }
+}
+// Answered: kept in done/, written anew with the secrets masked, or not kept.
+function putAway(dir, n, { st }, mask) {
+  const at = path.join(dir, UNDER_WAY, n); const to = path.join(dir, 'done', String(mask(n)));
+  try { fs.mkdirSync(path.dirname(to), { recursive: true }); if (st.isFile()) fs.writeFileSync(to, String(mask(st.size <= 64_000 ? readTextFile(at) : readStart(at)))); else fs.renameSync(at, to); } catch { try { fs.rmSync(to, { force: true }); } catch { /* a folder */ } }
+  try { patient(() => fs.rmSync(at, { recursive: true, force: true })); } catch { /* the next start finds it answered */ }
+}
+// One request, from its taking to its answer. work(got) → what is answered. again: also one that has an answer already is asked
+// about (the answer may be an earlier request's; whoever is asked knows it by its id).
+async function carryOut(dir, { name: n, resumed }, { mask, handled, refused, closing = () => false, again = false }, work) {
+  const file = path.join(dir, n); taking.add(file);
+  try {
+    if (closing()) return; const got = claim(dir, n, { mask, handled, refused, resumed }); if (!got) return;
+    if (resumed && (answeredHere.has(`${dir}|${got.id}`) || (!again && fs.existsSync(answerFile(dir, n))))) return putAway(dir, n, got, mask); // Test Lab ended between the answer and this, or the file could not be removed then
+    const out = await work(got); if (closing() && out.ok === false) return; // nothing came of it: the next start takes it up
+    answerTo(dir, n, out, mask, refused); answeredHere.add(`${dir}|${got.id}`); putAway(dir, n, got, mask);
+  } finally { taking.delete(file); }
 }
 function readStart(file) { const fd = fs.openSync(file, 'r'); try { const b = Buffer.alloc(64_000); return textOf(b.subarray(0, fs.readSync(fd, b, 0, b.length, 0))); } finally { fs.closeSync(fd); } }
-function answerTo(dir, n, body, mask, refused = () => {}) { try { fs.writeFileSync(path.join(dir, n.replace(/\.json$/, '.result.json')), String(mask(JSON.stringify({ at: new Date().toISOString(), ...body }, null, 2)))); } catch (err) { refused(n, `The request ${n} was handled, but its answer could not be written (${err.code ?? err.message}): ${body.message ?? body.error ?? ''}`); } }
+function answerTo(dir, n, body, mask, refused = () => {}) { try { fs.writeFileSync(answerFile(dir, n), String(mask(JSON.stringify({ at: new Date().toISOString(), ...body }, null, 2)))); } catch (err) { refused(n, `The request ${n} was handled, but its answer could not be written (${err.code ?? err.message}): ${body.message ?? body.error ?? ''}`); } }
 const taking = new Set(); // files being taken now: filing can outlast a check, and the next check leaves them alone
 async function takeProposals(dir, propose, max = 20, mask = (x) => x, more = {}) {
-  let names = []; try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json') && !taking.has(path.join(dir, n))).slice(0, max); } catch { return 0; }
-  for (const n of names) taking.add(path.join(dir, n));
-  for (const n of names) {
-    const file = path.join(dir, n); const got = claim(dir, n, { ...more, mask }); if (!got) { taking.delete(file); continue; }
-    let out;
-    try {
-      const { st, text } = got; if (!st.isFile()) throw new Error('A proposal is one file with JSON in it; this is a folder.');
-      if (st.size > 64_000) throw new Error('The proposal is over 64 kB.');
-      const input = JSON.parse(text);
-      const key = String(input?.ticket ?? '');
-      if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
-      const { ticket, ...bug } = input;
-      out = (await propose(key, bug, { madeAt: st.mtime.toISOString() })) ?? { ok: false, error: 'Not proposed' }; out = { ...out, message: proposalAnswer(key, out) };
-    } catch (err) { out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; }
-    answerTo(dir, n, out, mask, more.refused);
-    taking.delete(file);
-  }
-  return names.length;
+  const list = toTake(dir, max); for (const x of list) taking.add(path.join(dir, x.name));
+  try {
+    for (const x of list) await carryOut(dir, x, { ...more, mask }, async ({ st, text, resumed }) => {
+      try {
+        if (!st.isFile()) throw new Error('A proposal is one file with JSON in it; this is a folder.');
+        if (st.size > 64_000) throw new Error('The proposal is over 64 kB.');
+        const input = JSON.parse(text);
+        const key = String(input?.ticket ?? '');
+        if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
+        const { ticket, ...bug } = input;
+        const out = (await propose(key, bug, { madeAt: st.mtime.toISOString(), ...(resumed ? { resumed } : {}) })) ?? { ok: false, error: 'Not proposed' }; return { ...out, message: proposalAnswer(key, out) };
+      } catch (err) { return { ok: false, error: String(err.message ?? err).slice(0, 300) }; }
+    });
+  } finally { for (const x of list) taking.delete(path.join(dir, x.name)); }
+  return list.length;
 }
 // What the owner allowed Test Lab to do on its own, for the coordinator to read. Written by Test Lab whenever it differs
 // from what is on disk, so an edit by anybody else is put right; Test Lab never reads a permission from it.
@@ -301,24 +327,23 @@ async function takeProposals(dir, propose, max = 20, mask = (x) => x, more = {})
 // record shows it writing exactly this; the record can be a moment behind, so one with the proof is left for calledMs. unread(name,
 // error): one that never reached ask().
 async function takeJiraRequests(dir, ask, { settleMs = 5000, calledMs = 10_000, max = 20, mask = (x) => x, unread = () => {}, proven = () => false, called = () => false, ...more } = {}) {
-  let names = []; try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json') && !taking.has(path.join(dir, n))).slice(0, 1000); } catch { return 0; }
-  const files = names.map((name) => {
-    const x = { name, age: Infinity, input: null, key: /^([A-Z][A-Z0-9]+-\d+)/.exec(name)?.[1] ?? null };
-    try { const st = fs.lstatSync(path.join(dir, name)); x.age = Math.max(0, Date.now() - Math.max(st.mtimeMs, st.ctimeMs)); if (st.isFile() && st.size <= 64_000) x.input = readJsonFile(path.join(dir, name)); } catch { /* not readable, or not whole */ }
+  const files = toTake(dir, 1000).map(({ name, resumed }) => {
+    const file = path.join(dir, resumed ? UNDER_WAY : '', name); const x = { name, resumed, age: Infinity, input: null, key: /^([A-Z][A-Z0-9]+-\d+)/.exec(name)?.[1] ?? null };
+    try { const st = fs.lstatSync(file); if (!resumed) x.age = Math.max(0, Date.now() - Math.max(st.mtimeMs, st.ctimeMs)); if (st.isFile() && st.size <= 64_000) x.input = readJsonFile(file); } catch { /* not readable, or not whole */ }
     x.alone = x.input?.action === 'move' && x.input.text == null; x.keys = [x.key, String(x.input?.ticket ?? '')].filter(Boolean); return x;
   });
   const ready = files.filter((x) => (x.input ? !x.alone || (x.age >= settleMs && !files.some((y) => y !== x && !y.alone && y.keys.some((k) => x.keys.includes(k)))) : x.age >= settleMs)).filter((x) => !x.input || x.age >= calledMs || !proven(x.input.proof) || called(path.join(dir, x.name), x.input));
-  const order = [...ready.filter((x) => !x.alone), ...ready.filter((x) => x.alone)].slice(0, max).map((x) => x.name); const bare = (x) => mask(String(x).replace(PROOFS, 'taken out')); // the proof is kept nowhere
-  for (const n of order) taking.add(path.join(dir, n));
-  for (const n of order) {
-    const got = claim(dir, n, { ...more, mask: bare }); let out; if (!got) { taking.delete(path.join(dir, n)); continue; }
-    try {
-      const { st, text } = got; if (!st.isFile()) throw new Error('Not a file.'); if (st.size > 64_000) throw new Error('The request is over 64 kB.');
-      let input; try { input = JSON.parse(text); } catch { throw new Error('It is not valid JSON.'); } const key = String(input?.ticket ?? ''); if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
-      const { ticket, proof, ...rest } = input; out = (await ask(key, rest, { madeAt: new Date(Math.min(st.mtimeMs, st.ctimeMs)).toISOString(), file: n, proven: proven(proof), called: called(path.join(dir, n), input) })) ?? { ok: false, error: 'Not taken' }; // (a file's own date can be set to anything, the time it was put there cannot)
-    } catch (err) { out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; try { unread(n, out.error); } catch { /* only said */ } }
-    answerTo(dir, n, out, bare, more.refused); taking.delete(path.join(dir, n));
-  }
+  const order = [...ready.filter((x) => !x.alone), ...ready.filter((x) => x.alone)].slice(0, max); const bare = (x) => mask(String(x).replace(PROOFS, 'taken out')); // the proof is kept nowhere
+  for (const x of order) taking.add(path.join(dir, x.name));
+  try {
+    for (const x of order) { const n = x.name; await carryOut(dir, x, { ...more, mask: bare, again: true }, async ({ st, text }) => {
+      try {
+        if (!st.isFile()) throw new Error('Not a file.'); if (st.size > 64_000) throw new Error('The request is over 64 kB.');
+        let input; try { input = JSON.parse(text); } catch { throw new Error('It is not valid JSON.'); } const key = String(input?.ticket ?? ''); if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
+        const { ticket, proof, ...rest } = input; return (await ask(key, rest, { madeAt: new Date(Math.min(st.mtimeMs, st.ctimeMs)).toISOString(), file: n, proven: proven(proof), called: called(path.join(dir, n), input) })) ?? { ok: false, error: 'Not taken' }; // (a file's own date can be set to anything, the time it was put there cannot)
+      } catch (err) { const out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; try { unread(n, out.error); } catch { /* only said */ } return out; }
+    }); }
+  } finally { for (const x of order) taking.delete(path.join(dir, x.name)); }
   return order.length;
 }
 // The outcome again, when the owner decides later
@@ -485,7 +510,7 @@ async function runRequest({ pipeline: P, projects, whyNot = () => null }, key, i
   const p = all.find((x) => P.status(x.id).tickets.some((t) => t.key === key)) ?? (mine(active) ? active : all.find(mine));
   if (!p) return { ok: false, error: `No Test Lab project here is for ${of} tickets, and none has ${key} in its list. The projects are ${all.map((x) => `${x.name} (${x.jira?.projectKey ?? 'no key'})`).join(', ')}. The owner can still run it from the window, in the project they choose.` };
   const why = whyNot(); if (why) return { ok: false, error: why };
-  return P.request(p.id, key, { action: input.action === 'rerun' ? 'rerun' : 'run', discardDraft: input.discardDraft === true });
+  return P.request(p.id, key, { action: input.action === 'rerun' ? 'rerun' : 'run', discardDraft: input.discardDraft === true, req: input.req ?? null });
 }
 // One event, numbered so the coordinator can ask for "everything after n". The newest 200 are kept.
 function addEvent(dir, { kind, ticket = null, project = null, title = '', text = '', udid = null }) {
@@ -503,19 +528,19 @@ const phoneFree = (dir, { udid, ticket = null, project = null, reason = '' }) =>
 // A run the coordinator asks for: {"ticket":"SHOP-101","action":"run"} (or "rerun" for a ticket already tested).
 // run(key, action) answers { ok, ... }; the answer is written next to the request, with a line in plain words.
 async function takeRunRequests(dir, run, max = 20, mask = (x) => x, more = {}) {
-  let names = []; try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json')).slice(0, max); } catch { return 0; }
-  for (const n of names) {
-    const got = claim(dir, n, { ...more, mask }); if (!got) continue; let out;
+  const list = toTake(dir, max);
+  for (const x of list) await carryOut(dir, x, { ...more, mask }, async ({ st, text, id }) => {
+    let out;
     try {
-      const stat = got.st; if (!stat.isFile()) throw new Error('A request is one file with JSON in it; this is a folder.'); if (stat.size > 8000) throw new Error('The request is over 8 kB.');
-      let input; try { input = JSON.parse(got.text); } catch { throw new Error('The request is not valid JSON. It should read {"ticket":"SHOP-101","action":"run"}.'); } const key = String(input?.ticket ?? ''); const action = input?.action ?? 'run';
+      if (!st.isFile()) throw new Error('A request is one file with JSON in it; this is a folder.'); if (st.size > 8000) throw new Error('The request is over 8 kB.');
+      let input; try { input = JSON.parse(text); } catch { throw new Error('The request is not valid JSON. It should read {"ticket":"SHOP-101","action":"run"}.'); } const key = String(input?.ticket ?? ''); const action = input?.action ?? 'run';
       if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
       if (action !== 'run' && action !== 'rerun') throw new Error('"action" must be "run" or "rerun".');
-      out = (await run(key, { action, discardDraft: input?.discardDraft === true })) ?? { ok: false, error: 'Not started' };
+      out = (await run(key, { action, discardDraft: input?.discardDraft === true, req: id })) ?? { ok: false, error: 'Not started' }; // (req: which request it is, so that one taken up again starts nothing twice)
     } catch (err) { out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; }
-    answerTo(dir, n, { ...out, message: out.ok ? out.message ?? 'Done.' : `Not started: ${out.error}` }, mask, more.refused);
-  }
-  return names.length;
+    return { ...out, message: out.ok ? out.message ?? 'Done.' : `Not started: ${out.error}` };
+  });
+  return list.length;
 }
 
 // The owner allowed it in Test Lab's question: record in Claude Code's own config that it trusts this one folder, as
