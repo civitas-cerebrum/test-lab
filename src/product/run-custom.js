@@ -28,7 +28,8 @@ function neverUsed(text, never = {}) {
 // changes. Answers the command without that text, so the name is still found anywhere else, as in \\\\host\\share; null: not such
 // a search. No option that names a file or starts a program (grep -f, rg --pre), no redirect (/dev/tcp/host), no second command.
 const TEXT = String.raw`('[\x20-\x26\x28-\x7e]+'|"[\x20\x23\x25-\x5b\x5d-\x5f\x61-\x7e]+"|\w[\w.@-]*)`; const FILES = String.raw`(?:\s+[\w.*/~][\w.*/~-]*)`; const PS_FILES = String.raw`(?:\s+(?:-[a-z]+\s+)?[\w.*\\/~][\w.*\\/~:,-]*)`;
-const GREP = new RegExp(String.raw`^\s*(?:cat${FILES}+\s*\|\s*)?(?:[ef]?grep|rg)(?:\s+-[rRnNiIlLcowhHsEFPvxq]+)*(?:\s+-e)?\s+${TEXT}(?:${FILES}|\s+-[rRnNiIlLcowhHsEFPvxq]+)*\s*$`, 'd');
+const VALUED = String.raw`(?:\s+(?:-[mABC]|--max-count(?=[\s=]))(?:\s+|=)?\d+|\s+(?:-[gt]|--(?:glob|iglob|type|type-not|include|exclude|exclude-dir)(?=[\s=]))(?:\s+|=)?(?:'[\x20-\x26\x28-\x7e]+'|"[\x20\x23\x25-\x5b\x5d-\x5f\x61-\x7e]+"|[\w.*/][\w.*/-]*))`; // which files, how many lines (rg -g "*.ts"): only looked with, and the name is still found in it
+const GREP = new RegExp(String.raw`^\s*(?:cat${FILES}+\s*\|\s*)?(?:[ef]?grep|rg)(?:${VALUED}|\s+-[rRnNiIlLcowhHsEFPvxq]+)*(?:\s+-e)?\s+${TEXT}(?:${FILES}|${VALUED}|\s+-[rRnNiIlLcowhHsEFPvxq]+)*\s*$`, 'd');
 const SELECT = new RegExp(String.raw`^\s*(?:(?:get-content|gc|get-childitem|gci)(?:${PS_FILES}|\s+-(?:recurse|file|raw))*\s*\|\s*)?(?:select-string|sls)(?:\s+-path\s+[\w.*\\/~][\w.*\\/~:,-]*|\s+-(?:simplematch|casesensitive|list|quiet|allmatches|notmatch))*(?:\s+-pattern)?\s+${TEXT}(?:\s+-path(?=\s+[^-])|\s+-(?:simplematch|casesensitive|list|quiet|allmatches|notmatch)|\s+[\w.*\\/~][\w.*\\/~:,-]*)*\s*$`, 'di');
 function besideSearch(command, tool) {
   const m = (tool === 'PowerShell' ? SELECT.exec(command) : null) ?? GREP.exec(command); if (!m || /[\r\n]/.test(command.trim()) || /^['"]?-/.test(m[1])) return null; // (a text that begins with - is an option)

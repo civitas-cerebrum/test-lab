@@ -25,7 +25,7 @@ const STATE_LABEL = { 'needs-you': 'needs you', 'awaiting-approval': 'ready to p
 // what a state means, where it is not plain: shown as the tooltip on its name
 const STATE_TIP = { rejected: 'You chose not to post this draft. It is kept: open the ticket to reopen it.', skipped: "Not in the pickup query (any more); Test Lab won't run it by itself. It is queued once Jira moves it there.",
   queued: 'In the queue. With auto pick-up on it is tested by itself, one ticket at a time; with it off it starts when you press Run test.',
-  removed: "You removed it from the queue; Test Lab won't run it, even while it matches the pickup query. ▶ Test this or the clock (Add to queue) brings it back." };
+  removed: "You removed it from the queue; Test Lab won't run it, even while it matches the pickup query. ▶ or Add to queue brings it back." };
 
 // which group a ticket is in, what waits for the person, ages and reasons: renderer/ticket-list.js
 const DECIDE_LABEL = { again: 'came back again', app: 'moved back by an automation', before: 'back since an earlier version', unsure: 'handed back?' };
@@ -758,7 +758,7 @@ function playHtml(t, active, canRun, attrs = (act) => `data-s="${act}"`) {
   if (t.stopping) out = ''; // it is on its way: a second press would change nothing
   else if (active) out = b('pause', 'Pause', 'pause') + b('stop', 'Stop', 'stop', 'danger');
   else if (t.state === 'paused') out = (canRun ? b('play', 'Resume', 'resume', 'primary') : later()) + b('stop', 'Stop', 'stop', 'danger');
-  else if (!canRun) out = later();
+  else if (!canRun) out = later() + (t.state === 'removed' ? b('queue', 'Add to queue', 'enqueue') : '');
   else if (FINISHED.includes(t.state)) out = attrs('x') === 'data-s="x"' ? `<button type="button" class="btn run-first" ${attrs('again')} aria-label="Run again" title="The same scenarios, on the latest build">${icon('play')}Run again</button>` : b('play', 'Run again', 'again');
   else if (DIDNT.includes(t.state)) out = (t.runs?.some((r) => r.sessionId) ? b('play', 'Continue', 'resume', 'primary') : '') + b('replay', 'Start over', 'run');
   else out = first() + (t.state === 'removed' ? b('queue', 'Add to queue', 'enqueue') : '');
@@ -860,7 +860,7 @@ function pinHtml(t, active) {
   const d = t.draft;
   if (t.state === 'queued' && t.needsOk) return needsOkHtml(t);
   if (t.notSaved) return `<section class="pin q" id="pin" tabindex="-1" data-pin="not-saved"><div class="pin-h"><span class="what warn">Not saved yet</span></div><div>${esc(t.error)}</div><div class="dim">Make room on the disk, or close the program that holds Test Lab's files.</div></section>`;
-  if (t.decide && t.decideWhy) return `<section class="pin q" id="pin" tabindex="-1" data-pin="decide"><div class="pin-h"><span class="what warn">Your choice</span><span class="aside">nothing was started</span></div><div>${esc(t.decide)}</div><div class="frow2">${canRunNow(t) ? '<button type="button" class="btn primary" data-s="run">Run test</button>' : `<button type="button" class="btn" data-s="enqueue" data-key="${esc(t.key)}">Add to queue</button>`}<button type="button" class="btn" data-s="dequeue" data-key="${esc(t.key)}">${t.decideWhy === 'unsure' ? 'Leave it as it is' : 'Remove from queue'}</button></div></section>`;
+  if (t.decide && t.decideWhy) return `<section class="pin q" id="pin" tabindex="-1" data-pin="decide"><div class="pin-h"><span class="what warn">Your choice</span><span class="aside">nothing was started</span></div><div>${esc(canRunNow(t) ? t.decide : t.decide.replace(/\bRun test, or /, 'Add to queue, or '))}</div><div class="frow2">${canRunNow(t) ? '<button type="button" class="btn primary" data-s="run">Run test</button>' : `<button type="button" class="btn" data-s="enqueue" data-key="${esc(t.key)}">Add to queue</button>`}<button type="button" class="btn" data-s="dequeue" data-key="${esc(t.key)}">${t.decideWhy === 'unsure' ? 'Leave it as it is' : 'Remove from queue'}</button></div></section>`;
   if (t.decide) return `<section class="pin q" id="pin" tabindex="-1" data-pin="decide"><div class="pin-h"><span class="what warn">Your choice</span><span class="aside">nothing was started</span></div><div>${esc(t.decide)}. It does not start here by itself: press Run test to test it here too, or take it out of the queue.</div><div class="frow2"><button type="button" class="btn" data-s="dequeue" data-key="${esc(t.key)}">Remove from queue</button></div></section>`;
   if (t.state === 'needs-you') return `<section class="pin q" id="pin" tabindex="-1" data-pin="question">${waitingHtml(t, active)}</section>`;
   if (d && t.state === 'awaiting-approval') return `<section class="pin" id="pin" tabindex="-1" data-pin="draft">${draftHtml(t, d)}</section>`;
@@ -1083,7 +1083,7 @@ function ticketPane() {
     : tab === 'bugs' ? bugsHtml(t, bugs)
     : detPanel(tab, t);
   return `<div class="s-thead"><a class="jira" data-href="${esc(browse(t.key))}">${esc(t.key)}</a> <b>${esc(t.summary)}</b>
-      <div class="dim"><span class="g ${dotOf(t)}">●</span> <span data-state="${esc(t.state)}"${STATE_TIP[t.state] ? ` title="${esc(STATE_TIP[t.state])}"` : ''}>${esc(stateLabel(t))}</span> · ${esc(t.type ?? '')} · Jira status ${esc(t.status ?? '?')}${t.assignee ? ` · ${esc(t.assignee)}` : ''}${t.runs?.at(-1)?.cost ? ` · $${Number(t.runs.at(-1).cost).toFixed(2)}` : ''}${laneLinkHtml(t.key)}</div></div>
+      <div class="dim"><span class="g ${dotOf(t)}">●</span> <span data-state="${esc(t.state)}"${STATE_TIP[t.state] ? ` title="${esc(STATE_TIP[t.state])}"` : ''}>${esc(stateLabel(t))}</span> · ${esc(t.type ?? '')} · Jira status ${esc(t.status ?? '?')}${t.assignee ? ` · ${esc(t.assignee)}` : ''}${t.cost ? ` · $${Number(t.cost).toFixed(2)}` : ''}${laneLinkHtml(t.key)}</div></div>
     <div class="tabrow"><div class="tabs" role="tablist" aria-label="${esc(t.key)}">${TICKET_TABS.map(tabBtn).join('')}</div><span class="grow"></span>${tab === 'activity' ? `<button class="btn" data-s="tools" aria-pressed="${!!studio.showTools}" title="The run's own lines: which expert did what, and the commands">${studio.showTools ? 'hide' : 'show'} details</button>` : ''}</div>
     <div role="tabpanel" id="s-panel" class="s-panel" aria-labelledby="s-tab-${tab}" tabindex="0">${body}</div>`;
 }
@@ -1230,18 +1230,19 @@ function jiraBlock(title, r, inFilter = false) {
   if (r.signIn) return `${head()}<div class="lnote err">Jira needs you to sign in again. <a data-s="sign-in">Sign in (Settings)</a></div>`;
   if (!r.ok) return `${head()}<div class="lnote err">${esc(r.error ?? 'Jira did not answer.')}</div>`;
   const typed = String(studio.q ?? '').trim(); const list = inFilter && typed ? r.tickets.filter(matches) : r.tickets; const first = `the first ${r.tickets.length}`;
-  const running = studio.status?.active?.key ?? null;
+  const running = studio.status?.active?.key ?? null; const never = project()?.practices?.moves?.never ?? [];
+  const neverOf = (t) => (never.includes(t.status) ? `Not tested here: the team said Test Lab never touches "${t.status}" (Settings → Project)` : null);
   const rows = list.map((t) => {
     // a ticket you have opens; one waiting in the queue keeps the queue slot: the filled clock takes it out again
     if (t.known) { const open = `<button class="jknown" data-s="select" data-key="${esc(t.key)}"><span style="min-width:0"><span class="k">${hl(t.key)}</span> <span class="chip">${esc(t.status ?? '')}</span><span class="tt">${hl(t.summary)}</span></span><span class="side"${STATE_TIP[t.known] ? ` title="${esc(STATE_TIP[t.known])}"` : ''}>in ${esc(GROUP_NAME[t.known] ?? t.known)} ›</span></button>`; if (t.known === 'queued') return `<div class="jkrow" data-key="${esc(t.key)}">${open}<span class="acts">${ibtn('queued', 'Remove from queue', `data-s="dequeue" data-key="${esc(t.key)}"`)}</span></div>`;
       // one you removed from the queue comes back with ▶ or the clock
-      if (t.known === 'removed') return `<div class="jkrow" data-key="${esc(t.key)}">${open}<span class="acts" role="group" aria-label="${esc(t.key)}">${ibtn('play', 'Test this', `data-s="test-this" data-key="${esc(t.key)}"`, 'primary')}${ibtn('queue', 'Add to queue', `data-s="enqueue" data-key="${esc(t.key)}"`)}</span></div>`;
+      if (t.known === 'removed' && !neverOf(t)) return `<div class="jkrow" data-key="${esc(t.key)}">${open}<span class="acts" role="group" aria-label="${esc(t.key)}">${ibtn('play', 'Test this', `data-s="test-this" data-key="${esc(t.key)}"`, 'primary')}${ibtn('queue', 'Add to queue', `data-s="enqueue" data-key="${esc(t.key)}"`)}</span></div>`;
       return open; }
     const x = t.target ?? {};
     const will = [x.pr ? `PR ${x.pr}` : x.build, x.platform, x.env ?? (x.envGone ? `no environment "${x.envGone}" any more, so it does not start` : null)].filter(Boolean).join(' · ');
     return `<div class="jrow" data-key="${esc(t.key)}"><div style="min-width:0"><span class="k">${hl(t.key)}</span> <span class="chip">${esc(t.status ?? '')}</span><span class="tt">${hl(t.summary)}</span>
-      <div class="sub">Will test ${esc(will || x.build || 'the latest build')}${running ? ` · ${studio.status.on ? 'starts after' : 'waits in the queue:'} ${esc(running)}${studio.status.on ? '' : ' is running and auto pick-up is off'}` : ''}</div></div>
-      <div class="acts" role="group" aria-label="${esc(t.key)}">${ibtn('play', 'Test this', `data-s="test-this" data-key="${esc(t.key)}"`, 'primary')}${ibtn('queue', 'Add to queue', `data-s="enqueue" data-key="${esc(t.key)}"`)}</div></div>`;
+      <div class="sub"${neverOf(t) ? ' data-never' : ''}>${neverOf(t) ? esc(neverOf(t)) : `Will test ${esc(will || x.build || 'the latest build')}${running ? ` · ${studio.status.on ? 'starts after' : 'waits in the queue:'} ${esc(running)}${studio.status.on ? '' : ' is running and auto pick-up is off'}` : ''}`}</div></div>
+      ${neverOf(t) ? '</div>' : `<div class="acts" role="group" aria-label="${esc(t.key)}">${ibtn('play', 'Test this', `data-s="test-this" data-key="${esc(t.key)}"`, 'primary')}${ibtn('queue', 'Add to queue', `data-s="enqueue" data-key="${esc(t.key)}"`)}</div></div>`}`;
   }).join('');
   const note = `${r.note ? `<div class="lnote">${esc(r.note)}</div>` : ''}${r.more ? `<div class="lnote" data-more>${inFilter ? `These are ${first} tickets; Jira has more. ${typed ? 'Only these were looked through: press Enter to search Jira.' : 'Type a key or words and press Enter to find the others.'}` : `These are ${first} Jira found; there are more. Type more words, or a key.`}</div>` : ''}`;
   // (what was looked through is only this list, not the whole project)
@@ -1267,13 +1268,18 @@ function ticketRowHtml(t, st) {
 }
 // the ages move on by themselves, without a redraw
 function refreshAges() { for (const e of document.querySelectorAll('#studio .s-ticket .age')) { const a = shortAge(e.dataset.at); if (e.textContent !== a) e.textContent = a; e.title = ageTip(e.dataset.at, e.dataset.state); } }
+// beside "Queued": why these do not start by themselves now
+function queueNote(l, st) {
+  const off = !st.on && l.some((t) => !t.asked); const asked = l.some((t) => t.asked); const says = [off ? `auto pick-up is off: ${asked ? 'only what was asked for starts by itself' : 'these do not start by themselves'}` : '', st.quiet && (st.on || asked) ? `${st.quiet.text}: no run starts before that` : ''].filter(Boolean);
+  return says.length ? ` <span class="s-gnote">${esc(says.join('; '))}</span>` : '';
+}
 function boardHtml() {
   const p = project(); const st = studio.status;
   if (!p || !st) return '<div class="s-empty dim">loading…</div>';
   // the groups, their order and what a row says: renderer/ticket-list.js, as the header's links have it
   const list = groupsOf(st.tickets.filter(matches)).map((g) => {
     const tip = STATE_TIP[g.states[0]];
-    return `<div class="s-group"${tip ? ` title="${esc(tip)}"` : ''}>${g.title} <span class="n">${g.tickets.length}</span>${g.states[0] === 'queued' && !st.on ? ' <span class="s-gnote">auto pick-up is off: these do not start by themselves</span>' : ''}</div>${g.tickets.map((t) => ticketRowHtml(t, st)).join('')}`;
+    return `<div class="s-group"${tip ? ` title="${esc(tip)}"` : ''}>${g.title} <span class="n">${g.tickets.length}</span>${g.states[0] === 'queued' ? queueNote(g.tickets, st) : ''}</div>${g.tickets.map((t) => ticketRowHtml(t, st)).join('')}`;
   }).join('');
   return `${noteHere() ? `<div class="g fail s-msg" style="padding:0 16px">${esc(noteHere())}</div>` : ''}
     <div id="s-unsaved" role="status">${notSavedElsewhere()}</div>

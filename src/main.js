@@ -817,8 +817,11 @@ app.whenReady().then(() => {
       } finally { fs.closeSync(fd); }
     } catch (err) { return { error: String(err.message ?? err) }; }
   });
-  ipcMain.handle('reveal', (_e, p) => { const file = allowed(p); if (file) desk.showItemInFolder(file); return !!file; });
-  ipcMain.handle('open-path', async (_e, p) => { const file = allowed(p); return file ? desk.openPath(file) : 'not allowed'; });
+  // why a file is not opened or shown in its folder, or '' when it is: the window says it
+  const noFile = (p) => (settings.isSecretFile(String(p)) ? 'Test Lab does not open this file: it holds secrets.' : !fs.existsSync(String(p)) ? 'This file is not there any more.' : allowed(p) ? '' : 'This file is outside the folders Test Lab reads, so it is not opened.');
+  ipcMain.handle('no-file', (_e, p) => noFile(p));
+  ipcMain.handle('reveal', (_e, p) => { const why = noFile(p); if (!why) desk.showItemInFolder(allowed(p)); return why; });
+  ipcMain.handle('open-path', async (_e, p) => noFile(p) || desk.openPath(allowed(p)));
   ipcMain.handle('open-external', (_e, url) => { if (/^https?:\/\//.test(String(url))) desk.openExternal(String(url)); });
 
   ipcMain.handle('settings-get', (_e, target) => describeSettings(target));

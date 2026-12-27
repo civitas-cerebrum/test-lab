@@ -812,7 +812,15 @@ async function showViewer() {
       if (/\.json$/i.test(f.name) && !r.truncated) { try { text = JSON.stringify(JSON.parse(text), null, 2); } catch { /* shown as written */ } }
       body.innerHTML = `<pre>${esc(text)}</pre>${cut}`;
     }
-  } else body.innerHTML = `<div class="dim" style="text-align:center">Test Lab does not render this file type (${bytes(f.size ?? 0)}).<br><br><button class="btn" data-openpath="${esc(f.path)}">open externally</button> <button class="btn" data-reveal="${esc(f.path)}">reveal in folder</button></div>`;
+  } else {
+    const no = await window.lab.noFile(f.path); if (state.viewer !== v || v.list[v.i] !== f) return;
+    body.innerHTML = no ? `<div class="dim" id="no-file" style="text-align:center">${esc(no)}</div>` : `<div class="dim" style="text-align:center">Test Lab does not render this file type (${bytes(f.size ?? 0)}).<br><br><button class="btn" data-openpath="${esc(f.path)}">open externally</button> <button class="btn" data-reveal="${esc(f.path)}">reveal in folder</button></div>`;
+  }
+}
+// why a press on "reveal" or "open externally" did nothing: in the preview, or else in the line for notes
+function sayNoFile(why) {
+  if (!why) return; const body = state.viewer ? document.querySelector('#viewer:not([hidden]) .v-body, #preview:not([hidden]) .v-body') : null; if (!body) { say(why); return; }
+  const n = body.querySelector('#no-file') ?? body.insertBefore(Object.assign(document.createElement('div'), { id: 'no-file', className: 'g warn' }), body.firstChild); n.setAttribute('role', 'alert'); n.style.width = 'auto'; n.textContent = why;
 }
 let opener = null; // what had the focus when the preview opened
 // Tab stays in the preview: past its last control comes the first one, and the other way round
@@ -841,8 +849,8 @@ document.addEventListener('click', (e) => {
   if ((el = at('.jira')) && el.parentElement?.closest('[data-view-path], [data-list], [data-reveal], [data-openpath], button, a[data-ext]')) { /* fall through to the outer control */ }
   else if ((el = at('[data-ext]'))) { e.preventDefault(); window.lab.openExternal(el.dataset.ext); return; }
   if ((el = t.closest('a[data-ext], button[data-ext]')) && at('.jira') && at('.jira') !== el) { e.preventDefault(); window.lab.openExternal(el.dataset.ext); return; }
-  if ((el = at('[data-reveal]'))) { e.preventDefault(); e.stopPropagation(); window.lab.reveal(el.dataset.reveal); return; }
-  if ((el = at('[data-openpath]'))) { window.lab.openPath(el.dataset.openpath); return; }
+  if ((el = at('[data-reveal]'))) { e.preventDefault(); e.stopPropagation(); window.lab.reveal(el.dataset.reveal).then(sayNoFile); return; }
+  if ((el = at('[data-openpath]'))) { window.lab.openPath(el.dataset.openpath).then(sayNoFile); return; }
   if ((el = at('[data-act="runctl"]'))) { runCtl(el); return; }
   if ((el = at('[data-view-path]'))) { e.preventDefault(); viewPath(el.dataset.viewPath); return; }
   if ((el = at('.md a, .v-body a'))) { e.preventDefault(); const href = el.getAttribute('href') ?? ''; if (/^https?:\/\//.test(href)) window.lab.openExternal(href); return; }

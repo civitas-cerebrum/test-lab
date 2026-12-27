@@ -8,7 +8,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path'); const os = require('node:os');
 const { rules: phoneRules, shellWord } = require('./coordination-files'); const { ticketParts, notDone, unknown } = require('../renderer/post-record.js');
-const { claudeDir, jobDir } = require('./claude-home'); const { textOf, readTextFile, readJsonFile } = require('./text-file'); const { called } = require('./loop'); const { patient } = require('./product/safe-file');
+const { claudeDir, jobDir } = require('./claude-home'); const { excludeLocally } = require('./git-exclude'); const { textOf, readTextFile, readJsonFile } = require('./text-file'); const { called } = require('./loop'); const { patient } = require('./product/safe-file');
 
 const READY = 'ready';
 const WATCHING = 'watching';
@@ -430,22 +430,15 @@ function trusted(configFile, folder) {
   return false;
 }
 // Where Test Lab and the coordinator exchange files: a dot-folder inside the folder the coordinator runs in, which
-// Claude Code already lets it use. Created on demand; in a git checkout it is excluded locally (.git/info/exclude,
-// never a tracked .gitignore). Files of the old place (Test Lab's data folder) are moved once.
+// Claude Code already lets it use. Created on demand; in a git checkout it is excluded locally (git-exclude.js),
+// never in a tracked .gitignore. Files of the old place (Test Lab's data folder) are moved once.
 const isFolder = (d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } };
 const coordDirFor = (cwd) => path.join(cwd, '.testlab', 'coordination');
 function prepareCoordDir(cwd, { legacy = null } = {}) {
   if (!isFolder(cwd)) throw new Error(`The folder ${cwd} does not exist.`); // it was moved or renamed: never made again, empty, in its place
   const dir = coordDirFor(cwd);
   fs.mkdirSync(dir, { recursive: true });
-  const git = path.join(cwd, '.git');
-  try {
-    if (fs.statSync(git).isDirectory()) {
-      const ex = path.join(git, 'info', 'exclude'); fs.mkdirSync(path.dirname(ex), { recursive: true });
-      const had = fs.existsSync(ex) ? fs.readFileSync(ex, 'utf8') : '';
-      if (!had.split('\n').some((l) => ['/.testlab/', '.testlab/', '/.testlab', '.testlab'].includes(l.trim()))) fs.appendFileSync(ex, `${had && !had.endsWith('\n') ? '\n' : ''}# Test Lab's exchange with the QA coordinator\n/.testlab/\n`);
-    }
-  } catch { /* not a git checkout */ }
+  excludeLocally(cwd, "Test Lab's exchange with the QA coordinator");
   if (legacy && legacy !== dir && fs.existsSync(legacy) && !fs.existsSync(path.join(legacy, 'MOVED.txt'))) {
     const move = (from, to) => {
       for (const n of fs.readdirSync(from)) {

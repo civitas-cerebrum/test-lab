@@ -2,7 +2,7 @@
 // whether it is up, stuck or waiting for a person, and the commands that start, stop and restart it.
 // Reads only the session's transcript and job files. It never touches the daemon's sockets or keys.
 const fs = require('node:fs');
-const { launchWith } = require('./winbin');
+const { launchWith } = require('./winbin'); const { wholeLetters } = require('./text-file');
 const { SHELL_TOOLS } = require('./product/run-hook');
 const { copyOf } = require('./product/sessions');
 const os = require('node:os');
@@ -96,11 +96,11 @@ function readTranscript(file) {
   const had = cache.get(file);
   if (had && size === had.size) return had;
   if (had && size > had.size) {
-    const text = had.rest + readRange(file, had.size, size).toString('utf8');
+    const buf = readRange(file, had.size, size); const whole = wholeLetters(buf); const text = had.rest + buf.toString('utf8', 0, whole);
     const cut = text.lastIndexOf('\n');
     had.events.push(...parseTranscript(text.slice(0, cut + 1).split('\n'), had.open));
     if (had.events.length > 4000) had.events.splice(0, had.events.length - 3000);
-    had.rest = text.slice(cut + 1); had.size = size;
+    had.rest = text.slice(cut + 1); had.size += whole; // (what is not a whole letter yet is read with the next piece)
     return had;
   }
   let from = size;

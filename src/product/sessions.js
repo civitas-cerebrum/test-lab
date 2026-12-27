@@ -3,11 +3,11 @@
 // guards into the session, the session's transcript read as the run's events, and the estimate of what it has spent.
 // Test Lab acts only on sessions it started: the job ids it recorded on its own run records.
 const fs = require('node:fs');
-const { obj, objs } = require('../shape');
+const { obj, objs } = require('../shape'); const { wholeLetters } = require('../text-file');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { launchWith, onPath } = require('../winbin');
+const { launchWith, onPath } = require('../winbin'); const { excludeLocally } = require('../git-exclude');
 const { claudeDir, jobDir, projectDir, realFolder } = require('../claude-home'); const { NEVER } = require('./run-hook'); const { patient } = require('./safe-file');
 
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
@@ -235,22 +235,11 @@ function tail(file, st, upTo = Infinity) {
   if (size === st.pos) return [];
   const fd = fs.openSync(file, 'r');
   try {
-    const buf = Buffer.alloc(Math.min(size - st.pos, 8_000_000)); fs.readSync(fd, buf, 0, buf.length, st.pos); st.pos += buf.length;
-    const text = st.rest + buf.toString('utf8'); const cut = text.lastIndexOf('\n');
+    const buf = Buffer.alloc(Math.min(size - st.pos, 8_000_000)); fs.readSync(fd, buf, 0, buf.length, st.pos); const whole = wholeLetters(buf); st.pos += whole;
+    const text = st.rest + buf.toString('utf8', 0, whole); const cut = text.lastIndexOf('\n');
     st.rest = text.slice(cut + 1);
     return cut < 0 ? [] : text.slice(0, cut).split('\n');
   } finally { fs.closeSync(fd); }
-}
-
-// Test Lab's folder inside a project (.testlab: the runs' verdicts and evidence, the coordinator's exchange files) is
-// kept out of git locally (.git/info/exclude), never through a tracked .gitignore.
-function excludeLocally(repo) {
-  try {
-    const git = path.join(repo, '.git'); if (!fs.statSync(git).isDirectory()) return;
-    const ex = path.join(git, 'info', 'exclude'); fs.mkdirSync(path.dirname(ex), { recursive: true });
-    const had = fs.existsSync(ex) ? fs.readFileSync(ex, 'utf8') : '';
-    if (!had.split('\n').some((l) => ['/.testlab/', '.testlab/', '/.testlab', '.testlab'].includes(l.trim()))) fs.appendFileSync(ex, `${had && !had.endsWith('\n') ? '\n' : ''}# Test Lab's own files\n/.testlab/\n`);
-  } catch { /* not a git checkout */ }
 }
 
 const sameFolder = (a, b) => { const k = (p) => (process.platform === 'win32' ? realFolder(p).toLowerCase() : realFolder(p)); return !!a && !!b && k(a) === k(b); };
@@ -301,9 +290,11 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   // protect: Test Lab's own files, which no session edits (run-hook.js, own)
   // made: what else it reads without a question, unless it is supervised (run-hook.js, its); decided at a start, kept after it
   const heldOf = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'hook.json'), 'utf8')) ?? {}; } catch { return {}; } };
-  const setRoots = (dir, roots, protect = [], made = heldOf(dir).made) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'hook.json'), JSON.stringify({ roots: [...new Set(roots.filter(Boolean))], protect: [...protect, { tree: path.join(dataDir, 'guard') }], ...(made ? { made } : {}) }, null, 1)); };
+  // (written beside it and put in its place: a call the guard decides meanwhile reads the old rules or the new ones, never none)
+  const putRules = (dir, rules) => { const file = path.join(dir, 'hook.json'); fs.writeFileSync(`${file}.tmp`, JSON.stringify(rules, null, 1)); patient(() => fs.renameSync(`${file}.tmp`, file)); };
+  const setRoots = (dir, roots, protect = [], made = heldOf(dir).made) => { fs.mkdirSync(dir, { recursive: true }); putRules(dir, { roots: [...new Set(roots.filter(Boolean))], protect: [...protect, { tree: path.join(dataDir, 'guard') }], ...(made ? { made } : {}) }); };
   // what no run touches (run-hook.js, touches) can change while it goes on: the coordinator may be started anew
-  const setShut = (dir, list) => { const file = path.join(dir, 'hook.json'); const h = heldOf(dir); if (!h.roots) return false; fs.writeFileSync(`${file}.tmp`, JSON.stringify({ ...h, protect: [...(h.protect ?? []).filter((x) => !x?.shut), ...list] }, null, 1)); patient(() => fs.renameSync(`${file}.tmp`, file)); return true; };
+  const setShut = (dir, list) => { const h = heldOf(dir); if (!h.roots) return false; putRules(dir, { ...h, protect: [...(h.protect ?? []).filter((x) => !x?.shut), ...list] }); return true; };
   // where Claude Code keeps a session's own files (large tool results it spills to disk and reads back)
   const ownFiles = ({ cwd, sessionId }) => path.join(projectDir(cwd, home()), sessionId);
   // Written once per session and kept at the same path: a continued session reads the path it was started with.
