@@ -8,7 +8,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path'); const os = require('node:os');
 const { rules: phoneRules } = require('./coordination-files');
-const { claudeDir, jobDir } = require('./claude-home'); const { textOf, readTextFile, readJsonFile } = require('./text-file'); const { called } = require('./loop'); const { patient } = require('./product/safe-file');
+const { claudeDir, jobDir, realFolder, inside, sameFolder } = require('./claude-home'); const { textOf, readTextFile, readJsonFile } = require('./text-file'); const { called } = require('./loop'); const { patient } = require('./product/safe-file');
 
 const READY = 'ready';
 const WATCHING = 'watching';
@@ -108,10 +108,6 @@ function coordinatorPrompt({ resume = false, cwd, checkout = null, folders = [],
   ].join('\n');
 }
 
-// A folder and another compared as the file system does: by real path where it exists (on Windows / and \\ are one
-// form, and a short name like RUNNER~1 is expanded), and on Windows without regard to case.
-const folderKey = (p) => { let r; try { r = fs.realpathSync(String(p)); } catch { r = path.resolve(String(p)); } return process.platform === 'win32' ? r.toLowerCase() : r; };
-const inside = (f, d) => { const a = folderKey(f); const b = folderKey(d); return a === b || a.startsWith(b + path.sep); };
 // The command line. A stopped coordinator is continued under its own session id, with its conversation; only a
 // machine without one starts a new session. --permission-mode auto is what Test Lab's start has always used; a
 // continued session keeps the options it was started with. --add-dir takes several folders, so it comes before
@@ -229,10 +225,10 @@ function chooseFolder({ workspace, folders = [], home, claudeHome = claudeDir(ho
   let common = all[0];
   while (!all.every((f) => inside(f, common)) && path.dirname(common) !== common) common = path.dirname(common);
   // projects in unrelated places would share only the home folder or the disk's root: too wide, so the checkout itself
-  if (common === home || inside(home, common) || path.dirname(common) === common) return path.resolve(workspace ?? all[0]);
-  const marked = (d) => exists(path.join(claudeHome, 'projects', d.replace(/[^A-Za-z0-9]/g, '-'), 'memory', 'MEMORY.md')) || exists(path.join(d, 'CLAUDE.md'));
+  if (inside(home, common) || path.dirname(common) === common) return path.resolve(workspace ?? all[0]);
+  const marked = (d) => exists(path.join(claudeHome, 'projects', realFolder(d).replace(/[^A-Za-z0-9]/g, '-'), 'memory', 'MEMORY.md')) || exists(path.join(d, 'CLAUDE.md'));
   let best = null;
-  for (let d = common; d !== home && d.startsWith(home + path.sep); d = path.dirname(d)) if (marked(d)) best = d;
+  for (let d = common; !sameFolder(d, home) && inside(d, home); d = path.dirname(d)) if (marked(d)) best = d;
   return best ?? common;
 }
 
@@ -415,20 +411,17 @@ function listedHold(list, key, who = 'the coordinator') { // list: heldList(file
 // Claude Code 2.1 reads it: a folder inside a git checkout counts only by the checkout root's own entry (a trusted
 // folder above the checkout does not count: Claude Code refuses such a start); a plain folder counts by its own entry
 // or one above it; the home folder's trust is never recorded (one session at a time), so it never counts.
-const realOf = (folder) => { try { return fs.realpathSync(folder); } catch { return path.resolve(folder); } };
 function gitRoot(real) { for (let d = real; ; d = path.dirname(d)) { if (fs.existsSync(path.join(d, '.git'))) return d; if (path.dirname(d) === d) return null; } }
 // where Claude Code keeps this folder's trust
-// the same folder however it is written: real path (on Windows a short name like RUNNER~1 is expanded), and case-blind there
-const sameFolder = (a, b) => !!a && !!b && folderKey(realOf(a)) === folderKey(realOf(b));
-const trustRecord = (folder) => { const real = realOf(folder); return gitRoot(real) ?? real; };
+const trustRecord = (folder) => { const real = realFolder(folder); return gitRoot(real) ?? real; };
 // Claude Code keys its project records by path with forward slashes, on Windows too (C:/Users/...)
 const trustKey = (d) => (process.platform === 'win32' ? String(d).replace(/\\/g, '/') : String(d));
 function trusted(configFile, folder) {
   let j = null; try { j = readJsonFile(configFile); } catch { return false; }
   const projects = j?.projects ?? {};
   const yes = (d) => projects[trustKey(d)]?.hasTrustDialogAccepted === true || projects[d]?.hasTrustDialogAccepted === true;
-  const home = realOf(os.homedir());
-  const real = realOf(folder);
+  const home = realFolder(os.homedir());
+  const real = realFolder(folder);
   if (real === home) return false;
   const root = gitRoot(real);
   if (root) return root !== home && yes(root);
@@ -558,7 +551,7 @@ async function takeRunRequests(dir, run, max = 20, mask = (x) => x, { settleMs =
 function allowTrust({ configFile, folder, backupDir, now = new Date(), beforeWrite = () => {} }) {
   try { fs.realpathSync(folder); } catch { return { ok: false, error: `The folder ${folder} does not exist.` }; }
   const real = trustRecord(folder); // a checkout's trust is kept at its root
-  if (real === realOf(os.homedir())) return { ok: false, error: 'Claude Code never keeps trust for the home folder. Choose a project folder inside it.' };
+  if (real === realFolder(os.homedir())) return { ok: false, error: 'Claude Code never keeps trust for the home folder. Choose a project folder inside it.' };
   let backup = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let raw = null; try { raw = fs.readFileSync(configFile, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') return { ok: false, error: `Claude Code's settings (${configFile}) could not be read: ${err.message}` }; }
@@ -597,7 +590,7 @@ function foldersOf(args, cwd) {
 function explainStart({ folder = null, workspace = null, error = '', own = false, next = null }) {
   if (own) return { kind: 'failed', why: `Test Lab did not start one: ${error}`, next: next ?? 'Then press try again.' };
   if (folder) {
-    const own = workspace && path.resolve(folder) === path.resolve(workspace);
+    const own = sameFolder(folder, workspace);
     return { kind: 'trust', folder, why: own ? `The coordinator works in ${folder}, and Claude Code has not been told yet that you trust that folder.` : `Claude Code does not trust ${folder} yet.`,
       next: own ? 'Press "let it use the folder…" and Allow: Test Lab records your OK in Claude Code\'s settings for that folder only and starts the coordinator.' : `Open Terminal, run "claude" in ${folder} once and accept its trust prompt, then press try again.` };
   }
