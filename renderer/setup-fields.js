@@ -208,7 +208,7 @@ async function partChanged(el) {
     if (v === 'seed' && !held(p, 'practices.testData.seed')) { hold[path] = v; say('Give the command below; it is saved then.'); return renderSheet(); }
     part = { testData: { mode: v } };
   } else if (path === 'practices.testData.seed') { if (!v) { say('A seed command is needed; the last one is kept.'); return renderSheet(); } part = { testData: { mode: 'seed', seed: v } }; }
-  else if (path.startsWith('stageEnv.')) { if (!v && el.closest('[data-env-gone]')) return; part = { stageEnvironment: { id: path.slice(9), environment: v } }; }
+  else if (path.startsWith('stageEnv.')) { part = { stageEnvironment: { id: path.slice(9), environment: v } }; }
   else return;
   const r = await savePart(p, path, part); // only what this save was about is done; another choice that waits for its second field goes on waiting
   if (!r.ok && el.matches('textarea, input')) hold[path] = v; // what was typed stays in its box, beside the reason
@@ -244,8 +244,12 @@ const stageEnvs = (p) => everyStage(p).filter((s) => s.environment);
 const testsOn = (p, name) => stageEnvs(p).filter((s) => name && s.environment === name).map((s) => s.name);
 function lostEnvs(p) {
   const names = (p.environments ?? []).map((e) => e.name);
-  return stageEnvs(p).filter((s) => !names.includes(s.environment)).map((s) => `<div class="g warn s-why" data-env-gone="${esc(s.id)}" style="width:auto;text-align:left" role="alert">The stage "${esc(s.name)}" tests on "${esc(s.environment)}", which is not in this list, so its runs do not start. Add it again${names.length ? `, or choose another for this stage: <span class="sel"><select data-part="stageEnv.${esc(s.id)}" aria-label="Environment of the stage ${esc(s.name)}"><option value="" selected>choose…</option>${names.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select>${icon('chevron')}</span>` : '.'}</div>`).join('');
+  return stageEnvs(p).filter((s) => !names.includes(s.environment)).map((s) => `<div class="g warn s-why" data-env-gone="${esc(s.id)}" style="width:auto;text-align:left" role="alert">The stage "${esc(s.name)}" tests on "${esc(s.environment)}", which is not in this list, so its runs do not start. Add it again${names.length ? `, or choose another for this stage: <span class="sel"><select data-env-pick="${esc(s.id)}" aria-label="Environment of the stage ${esc(s.name)}"><option value="">choose…</option>${names.map((n) => `<option value="${esc(n)}" ${n === envPick(p, s) ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>${icon('chevron')}</span> <button type="button" class="btn" data-sheet="env-pick" data-id="${esc(s.id)}" ${envPick(p, s) ? '' : 'disabled'}>${esc(pickSays(envPick(p, s)))}</button> ${said(`stageEnv.${s.id}`)}` : '.'}</div>`).join('');
 }
+// Chosen for a stage whose environment is gone, and not saved yet: runs may be waiting for just this, so only the button
+// beside it saves. Nothing when that stage has one again, or the chosen one went too.
+const envPick = (p, s) => { const to = sheet.envPick?.[p.id]?.[s.id]; const names = (p.environments ?? []).map((e) => e.name); return to && names.includes(to) && !names.includes(s.environment) ? to : ''; };
+const pickSays = (to) => (to ? `Test on ${to}` : 'Test on it');
 // With more than one environment: which of them each stage tests on. One that names none is given all, the live one too.
 function stageEnvHtml(p) {
   const names = (p.environments ?? []).map((e) => e.name); if (names.length < 2) return '';
@@ -329,6 +333,10 @@ document.addEventListener('input', (e) => {
   if (e.target.matches?.('[data-project-find]') && studio.builder) {
     const b = studio.builder; b.jira.find = e.target.value; const sel = document.querySelector('#studio [data-b="projectKey"]'); if (sel) sel.innerHTML = projectOptions(b).html;
   }
+  if (e.target.matches?.('[data-env-pick]')) { // only shown on its button; no redraw, which would take the box from under the keys
+    const id = e.target.dataset.envPick; const to = e.target.value; ((sheet.envPick ??= {})[sheetProject().id] ??= {})[id] = to;
+    const b = e.target.closest('[data-env-gone]')?.querySelector('[data-sheet=env-pick]'); if (b) { b.textContent = pickSays(to); b.disabled = !to; } return;
+  }
   const k = e.target.dataset?.access; if (!k) return;
   const [kind, i, f] = k.split(':'); const p = sheetProject(); const row = p && accessRows(p)[kind][Number(i)]; if (row && f !== 'password') row[f] = e.target.value; // a password stays in its box, not in this window's data
 });
@@ -358,6 +366,11 @@ document.addEventListener('focusout', (e) => {
 document.addEventListener('click', async (e) => {
   const b = e.target.closest?.('#sheet [data-sheet]'); if (!b) return; const act = b.dataset.sheet; const p = sheetProject();
   if (act === 'never' && p) { const never = p.practices?.moves?.never ?? []; const n = b.dataset.name; await savePart(p, 'never', { neverTouch: { name: n, on: !never.includes(n) } }); renderSheet(); }
+  else if (act === 'env-pick' && p) {
+    const id = b.dataset.id; const s = stageEnvs(p).find((x) => x.id === id); const to = s && envPick(p, s); if (!to) return; b.disabled = true;
+    const r = await saving(savePart(p, `stageEnv.${id}`, { stageEnvironment: { id, environment: to } })); if (r.ok) delete sheet.envPick[p.id][id]; renderSheet();
+    (r.ok ? document.querySelector(`#sheet [data-stage-env="${CSS.escape(id)}"] select`) ?? document.querySelector('#sheet [data-sheet=access-add][data-kind=env]') : document.querySelector(`#sheet [data-sheet=env-pick][data-id="${CSS.escape(id)}"]`))?.focus({ preventScroll: true });
+  }
   else if (act === 'access-add' && p) { const x = accessRows(p); const kind = b.dataset.kind; x[kind].push(kind === 'env' ? { name: '', url: '' } : { label: '', username: '', env: '' }); sheet.said = null; renderSheet(); document.querySelector(`#sheet [data-access="${kind}:${x[kind].length - 1}:${kind === 'env' ? 'name' : 'label'}"]`)?.focus(); }
   else if (act === 'access-del' && p) {
     const kind = b.dataset.kind; let i = Number(b.dataset.i); const rows = accessRows(p)[kind];

@@ -84,7 +84,7 @@ function write(dir, leases, token) {
 }
 // One change under the lock, or null when it is not to be had right now. fn(leases) → { result, changed }
 function once(dir, udid, fn) {
-  let token; try { fs.mkdirSync(dir, { recursive: true }); token = lockNow(dir); } catch (err) { return { ok: false, why: 'unreadable', text: badText(udid, `${dir} cannot be written (${err.code ?? err.message})`) }; }
+  let token; try { const home = path.dirname(path.dirname(dir)); if (!fs.existsSync(home)) throw new Error(`the folder ${home} does not exist`); fs.mkdirSync(dir, { recursive: true }); /* (a workspace that was moved is not made again, empty, in its place) */ token = lockNow(dir); } catch (err) { return { ok: false, why: 'unreadable', text: badText(udid, `${dir} cannot be written (${err.code ?? err.message})`) }; }
   if (!token) return null;
   try {
     const { leases, error } = read(dir); if (error) return { ok: false, why: 'unreadable', text: badText(udid, error) };

@@ -20,6 +20,28 @@ window.addEventListener('pointermove', (e) => { if (steady.by === 'press' && !e.
 window.addEventListener('blur', () => { if (steady.by) setTimeout(letGo, 0); });
 // a dropdown keeps the release for itself: choosing in it, or any key, ends the press
 window.addEventListener('change', (e) => { if (steady.by === 'press' && e.target?.tagName === 'SELECT') { steady.by = null; setTimeout(letGo, 0); } }, true);
+// A closed dropdown changes with every letter typed at it, and on Windows with every arrow: on the way to "live2" it was
+// "live" for a moment, and that was saved, and a run started there. So what keys choose is taken like typed text: when the
+// box is left, or with Enter. Until then it is only shown, also over a redraw (focusMark, refocus). A choice made with the
+// mouse counts at once. Not for the setup (data-b: nothing of it counts before Save) nor a choice with a button of its own.
+const byKeys = { on: false, before: null, choice: null }; // choice: { el, was } shown and not taken yet
+const TAKES_AT_ONCE = '[data-b], [data-env-pick]';
+function takeChoice() {
+  const c = byKeys.choice; byKeys.choice = null; if (!c?.el.isConnected || c.el.value === c.was) return;
+  c.el.dispatchEvent(new Event('change', { bubbles: true }));
+}
+window.addEventListener('pointerdown', () => { byKeys.on = false; }, true);
+window.addEventListener('keydown', (e) => {
+  if (e.target?.tagName !== 'SELECT' || e.key === 'Tab') return; if (!byKeys.choice) byKeys.before = e.target.value;
+  byKeys.on = e.key !== 'Enter'; if (e.key === 'Enter' && byKeys.choice?.el === e.target) { e.preventDefault(); takeChoice(); }
+}, true);
+window.addEventListener('change', (e) => {
+  if (!e.isTrusted || e.target?.tagName !== 'SELECT' || e.target.matches(TAKES_AT_ONCE)) return; // (takeChoice's own is not trusted)
+  if (!byKeys.on) { byKeys.choice = null; return; }
+  e.stopImmediatePropagation(); if (byKeys.choice?.el !== e.target) byKeys.choice = { el: e.target, was: byKeys.before };
+}, true);
+// (a redraw takes the box away, and another window comes to the front: neither is leaving it)
+window.addEventListener('focusout', (e) => { if (byKeys.choice?.el === e.target && !byKeys.redraw && !sheet.drawing && !studio.drawing && document.activeElement !== e.target) takeChoice(); }, true);
 // One press of a key is one action. A key held past the keyboard's repeat delay sends keydown again and again, and
 // Enter on a button is a click each time: "Run test" held a moment too long went on to press the Pause and Resume
 // buttons that took its place. Enter (anywhere but in a text being written) and Space on a control count once, until
@@ -40,6 +62,13 @@ const PRESSED_BY_KEY = 'button, summary, a, [role=button], input[type=checkbox],
 window.addEventListener('keyup', (e) => { if (steady.by === 'key' && (e.key === ' ' || e.key === 'Enter')) setTimeout(letGo, 0); }, true);
 window.addEventListener('keydown', (e) => { if (e.key === 'Tab' && !e.isComposing) { hold('tab'); setTimeout(letGo, 0); } else if ((e.key === ' ' || e.key === 'Enter') && e.target?.matches?.(PRESSED_BY_KEY)) hold('key'); else if (steady.by === 'press') { steady.by = null; setTimeout(letGo, 0); } }, true);
 
+// A word typed at a closed dropdown is one choice: a box drawn anew has forgotten its first letters, and "live2" stopped at
+// "live". So a redraw waits as long as the browser waits for the next letter (a second), or until another key or a press.
+window.addEventListener('keydown', (e) => {
+  if (e.target?.tagName !== 'SELECT') return; const letter = e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey;
+  if (letter && (!steady.by || steady.by === 'word')) { hold('word'); clearTimeout(steady.timer); steady.timer = setTimeout(letGo, 1000); } else if (!letter && steady.by === 'word') { steady.by = null; setTimeout(letGo, 0); }
+}, true);
+
 // The focused control of a part of the page, as something that can be found again after a redraw: its id, or its data
 // attributes and which of those it is; the caret of a box goes with it. When the last redraw had to let the focus go
 // (a button is disabled while it works), that one is still looked for.
@@ -54,13 +83,16 @@ function focusMark(root) {
   const box = /^(INPUT|TEXTAREA)$/.test(e.tagName) && typeof e.selectionStart === 'number';
   // a number box tells nobody where its caret is: only whether all of it was selected, as after Tab, can be seen
   const blind = e.tagName === 'INPUT' && !box && ['number', 'email'].includes(e.type); const all = blind && !!e.value && String(document.getSelection()) === e.value;
-  return { sel, blind: blind ? (all ? 'all' : 'end') : null, i: [...root.querySelectorAll(sel)].indexOf(e), text: data || e.id ? null : e.textContent, row: e.closest('.jkrow')?.dataset.key ?? null, part: e.closest('.runctl') ? 'run' : e.closest('#pin') ? 'pin' : null, caret: box ? [e.selectionStart, e.selectionEnd, e.selectionDirection] : null, top: e.scrollTop };
+  return { sel, blind: blind ? (all ? 'all' : 'end') : null, i: [...root.querySelectorAll(sel)].indexOf(e), text: data || e.id ? null : e.textContent, row: e.closest('.jkrow')?.dataset.key ?? null, part: e.closest('.runctl') ? 'run' : e.closest('#pin') ? 'pin' : null, caret: box ? [e.selectionStart, e.selectionEnd, e.selectionDirection] : null, top: e.scrollTop, choice: byKeys.choice?.el === e ? { of: byKeys.choice, value: e.value } : null };
 }
 // give the focus back: to the same control, else to what `instead` answers for it. Only when the redraw took it away.
 function refocus(root, m, instead = null) {
   if (!m || (document.activeElement && document.activeElement !== document.body && !root.contains(document.activeElement))) return;
   const all = [...root.querySelectorAll(m.sel)]; let e = all[m.i] ?? all[0]; let same = true;
   if (!e || (m.text != null && e.textContent !== m.text)) { e = instead?.(m); same = false; }
+  if (m.choice && byKeys.choice === m.choice.of && m.choice.of.el !== e) { // chosen with keys and not taken yet: shown again, unless it is not on offer any more
+    const on = same && [...e.options].some((o) => o.value === m.choice.value && !o.disabled); byKeys.choice = on ? { el: e, was: m.choice.of.was } : null; if (on) e.value = m.choice.value; m.choice = null;
+  }
   if (!e || e.disabled) { lost.root = root; lost.mark = m; return; }
   if (document.activeElement !== e) e.focus({ preventScroll: true });
   if (same && m.caret) { try { e.setSelectionRange(...m.caret); } catch { /* not a text box */ } e.scrollTop = m.top; }

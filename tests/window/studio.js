@@ -461,10 +461,12 @@ module.exports = (win, app, getProduct = () => null) => {
         let screen = ''; for (let i = 0; i < 60 && !/ask about this ticket/.test(screen); i++) { await wait(150); screen = await termText(); }
         const talk = JSON.parse(await js(`JSON.stringify({ meta: document.querySelector('#studio .ss-meta').innerText.replace(/\\s+/g, ' '), buttons: [...document.querySelectorAll('#studio .ss-bar button')].map((b) => b.textContent.trim()), ticket: studio.status.tickets.find((t) => t.key === 'SHOP-101').state, active: studio.status.active })`));
         await shot('8k-session-reopened');
-        await click('#studio [data-s=session-stop]'); await until(`!!document.querySelector('#overlay .dialog')`);
+        await js(`document.querySelector('#studio [data-s=session-stop]').focus()`); await click('#studio [data-s=session-stop]'); await until(`!!document.querySelector('#overlay .dialog')`);
         const dlg = await js(`document.querySelector('#overlay .dialog').innerText.replace(/\\s+/g, ' ')`);
         await js(`[...document.querySelectorAll('#overlay .dialog button')].find((b) => b.textContent.trim() === 'Stop').click()`);
         await until(`document.querySelector('#studio [data-ss-state]')?.dataset.ssState === 'finished' && document.querySelector('#session-console').hidden`, 15000);
+        { await wait(200); const kb = JSON.parse(await js(`JSON.stringify({ on: document.activeElement?.dataset?.s ?? document.activeElement?.tagName, said: document.getElementById('ss-stopped')?.innerText ?? '', off: document.querySelector('#studio .ss-off')?.innerText ?? '' })`)); log('8k after Stop:', JSON.stringify(kb));
+          if (kb.on !== 'session-continue' || !/You stopped it\./.test(kb.said) || /its verdict was read/.test(kb.off)) throw new Error(`after Stop the keyboard is on ${kb.on}, or the page gives another reason: ${JSON.stringify(kb)}`); }
         const jw1 = (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).length;
         log('8k a finished session reopened to talk:', JSON.stringify({ row, talk, screen: screen.replace(/\s+/g, ' ').trim().slice(0, 160), dlg, jira: [jw0, jw1] }));
         if (!/finished.*verdict: /.test(row) || !/open to talk to/.test(talk.meta) || talk.buttons.join('|') !== '← sessions|Stop|Open ticket' || talk.ticket !== 'posted' || talk.active || !/ask about this ticket/.test(screen)) throw new Error(`a finished session is not reopened to talk, or the ticket changed: ${JSON.stringify({ row, talk, screen })}`);
@@ -890,20 +892,22 @@ module.exports = (win, app, getProduct = () => null) => {
         if (JSON.stringify(d2.radios.map((x) => x[2])) !== '[true,false]' || JSON.stringify(afterYes) !== JSON.stringify({ posting: 'none', asked: '1' })) throw new Error(`a choice from a cancelled dialog was kept, or "Switch on" changed a setting that was not chosen: ${JSON.stringify({ d2, afterYes })}`);
       }
       log('13 loop on picks up by itself:', await js(`studio.status.active.key + ' | ' + document.querySelector('#status').innerText.replace(/\\n/g, ' ').slice(0, 70)`));
-      await click('[data-s=toggle]'); await wait(300);
+      // a press counts for what the switch shows: the next one waits until the switch shows the last one
+      const switched = (on) => until(`studio.status.on === ${on} && document.querySelector('[data-s=toggle]').getAttribute('aria-pressed') === '${on}'`);
+      await click('[data-s=toggle]'); await switched(false);
       {
         // the second time nothing is asked; and a choice made in the dialog is saved by "Switch on" (asked again here by
         // forgetting that it was asked), then put back
-        await click('[data-s=toggle]'); await wait(400);
+        await click('[data-s=toggle]'); await until(`studio.status.on || !!document.querySelector('#overlay .dialog')`); await wait(400);
         const second = await js(`JSON.stringify({ dialog: !!document.querySelector('#overlay .dialog'), on: studio.status.on })`);
-        await click('[data-s=toggle]'); await wait(300);
+        await click('[data-s=toggle]'); await switched(false);
         await js(`localStorage.removeItem('autoPickupAsked:' + studio.pid)`);
         await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
-        for (const x of ['defects', 'comment', 'pr']) await click(`#overlay [data-ap=${x}]`); await click('#overlay [data-dlg=yes]'); await until(`studio.status.on`);
+        for (const x of ['defects', 'comment', 'pr']) await click(`#overlay [data-ap=${x}]`); await click('#overlay [data-dlg=yes]'); await switched(true);
         const perms = () => js(`window.lab.studio.state().then((d) => d.projects.find((x) => x.id === studio.pid)).then((p) => Object.entries(p.workflow.permissions).filter(([, v]) => v === true).map(([a]) => a).join('+') || 'none')`); const saved = await perms();
         // asked again with a switch on: it starts from that, and "hold" turns it off for the project
-        await click('[data-s=toggle]'); await wait(300); await js(`localStorage.removeItem('autoPickupAsked:' + studio.pid)`); await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
-        const again = await js(`document.querySelector('#overlay input[value=auto]').checked + ' ' + document.querySelector('#overlay [data-ap=move]').getAttribute('aria-pressed')`); await click('#overlay input[value=hold]'); await click('#overlay [data-dlg=yes]'); await until(`studio.status.on`); const held = await perms();
+        await click('[data-s=toggle]'); await switched(false); await js(`localStorage.removeItem('autoPickupAsked:' + studio.pid)`); await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
+        const again = await js(`document.querySelector('#overlay input[value=auto]').checked + ' ' + document.querySelector('#overlay [data-ap=move]').getAttribute('aria-pressed')`); await click('#overlay input[value=hold]'); await click('#overlay [data-dlg=yes]'); await switched(true); const held = await perms();
         await js(`(async () => { await window.lab.studio.on(studio.pid, false); await loadStudio(); await loadStatus(); renderStudio(); })()`); await wait(300);
         log('13a second time:', second, '| "move" switched on in it → permissions:', saved, '| asked again:', again, '| held →', held);
         if (second !== JSON.stringify({ dialog: false, on: true }) || saved !== 'move' || again !== 'true true' || held !== 'none') throw new Error(`the second switch-on asks again, or the switches were not saved with "Switch on" as shown: ${second} ${saved} ${again} ${held}`);

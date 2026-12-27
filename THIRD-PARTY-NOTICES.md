@@ -14,13 +14,13 @@ The Claude Agent SDK and its bundled agent runtime are (c) Anthropic PBC and are
 | @babel/parser | 7.29.19 | MIT | https://github.com/babel/babel |
 | @babel/runtime | 7.29.19 | MIT | https://github.com/babel/babel |
 | @babel/types | 7.29.18 | MIT | https://github.com/babel/babel |
-| @civitas-cerebrum/achilles | 0.2.7 | MIT | https://github.com/civitas-cerebrum/achilles |
+| @civitas-cerebrum/achilles | 0.3.1 | MIT | https://github.com/civitas-cerebrum/achilles |
 | @civitas-cerebrum/context-store | 0.0.2 | MIT | git@github.com:Umutayb/js-context-store |
-| @civitas-cerebrum/element-interactions | 0.4.0 | MIT | https://github.com/civitas-cerebrum/element-interactions |
+| @civitas-cerebrum/element-interactions | 0.4.1 | MIT | https://github.com/civitas-cerebrum/element-interactions |
 | @civitas-cerebrum/element-repository | 0.3.5 | MIT | git@github.com/civitas-cerebrum/element-repository |
 | @civitas-cerebrum/email-client | 0.0.10 | MIT | https://github.com/civitas-cerebrum/email-client |
 | @civitas-cerebrum/sql-client | 0.1.3 | MIT | https://github.com/civitas-cerebrum/sql-client |
-| @civitas-cerebrum/wasapi | 0.0.5 | MIT | https://github.com/civitas-cerebrum/wasapi |
+| @civitas-cerebrum/wasapi | 0.0.6 | MIT | https://github.com/civitas-cerebrum/wasapi |
 | @derhuerst/http-basic | 8.2.4 | MIT | https://github.com/derhuerst/http-basic |
 | @hono/node-server | 2.1.12 | MIT | https://github.com/honojs/node-server |
 | @jridgewell/gen-mapping | 0.3.13 | MIT | https://github.com/jridgewell/sourcemaps |
@@ -32,8 +32,7 @@ The Claude Agent SDK and its bundled agent runtime are (c) Anthropic PBC and are
 | @opentelemetry/api | 1.10.0 | Apache-2.0 | open-telemetry/opentelemetry-js |
 | @pinojs/redact | 0.4.0 | MIT | https://github.com/pinojs/redact |
 | @playwright/cli | 0.1.17 | Apache-2.0 | https://github.com/microsoft/playwright-cli |
-| @playwright/test | 1.66.0 | Apache-2.0 | https://github.com/microsoft/playwright |
-| @selderee/plugin-htmlparser2 | 0.12.0 | MIT | https://github.com/mxxii/selderee |
+| @playwright/test | 1.66.1 | Apache-2.0 | https://github.com/microsoft/playwright |
 | @stablelib/base64 | 1.0.1 | MIT | https://github.com/StableLib/stablelib |
 | @sveltejs/acorn-typescript | 1.0.13 | MIT | https://github.com/sveltejs/acorn-typescript |
 | @types/estree | 1.0.11 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
@@ -47,7 +46,7 @@ The Claude Agent SDK and its bundled agent runtime are (c) Anthropic PBC and are
 | @xterm/addon-fit | 0.11.0 | MIT | https://github.com/xtermjs/xterm.js/tree/master/addons/addon-fit |
 | @xterm/xterm | 6.0.0 | MIT | https://github.com/xtermjs/xterm.js |
 | @zone-eu/mailsplit | 5.4.16 | (MIT OR EUPL-1.1+) | https://github.com/zone-eu/mailsplit |
-| @zone-eu/mailsplit | 5.4.31 | (MIT OR EUPL-1.1+) | https://github.com/zone-eu/mailsplit |
+| @zone-eu/mailsplit | 5.4.33 | (MIT OR EUPL-1.1+) | https://github.com/zone-eu/mailsplit |
 | accepts | 2.0.0 | MIT | jshttp/accepts |
 | acorn | 8.19.2 | MIT | https://github.com/acornjs/acorn |
 | agent-base | 6.0.2 | MIT | git://github.com/TooTallNate/node-agent-base |
@@ -72,21 +71,15 @@ The Claude Agent SDK and its bundled agent runtime are (c) Anthropic PBC and are
 | cors | 2.8.6 | MIT | expressjs/cors |
 | cross-spawn | 7.1.2 | MIT | git@github.com:moxystudio/node-cross-spawn |
 | debug | 4.4.3 | MIT | git://github.com/debug-js/debug |
-| deepmerge-ts | 8.0.2 | BSD-3-Clause | https://github.com/RebeccaStevens/deepmerge-ts |
 | depd | 2.0.0 | MIT | dougwilson/nodejs-depd |
 | devalue | 6.0.4 | MIT | sveltejs/devalue |
-| dom-serializer | 2.0.0 | MIT | git://github.com/cheeriojs/dom-serializer |
-| domelementtype | 2.3.0 | BSD-2-Clause | git://github.com/fb55/domelementtype |
-| domhandler | 5.0.3 | BSD-2-Clause | git://github.com/fb55/domhandler |
 | dompurify | 3.5.1 | (MPL-2.0 OR Apache-2.0) | git://github.com/cure53/DOMPurify |
-| domutils | 3.2.2 | BSD-2-Clause | git://github.com/fb55/domutils |
 | dotenv | 17.4.2 | BSD-2-Clause | git://github.com/motdotla/dotenv |
 | dunder-proto | 1.0.1 | MIT | https://github.com/es-shims/dunder-proto |
 | ee-first | 1.1.1 | MIT | jonathanong/ee-first |
 | encodeurl | 2.0.3 | MIT | pillarjs/encodeurl |
 | encoding-japanese | 2.3.0 | MIT | https://github.com/polygonplanet/encoding.js |
 | encoding-japanese | 2.5.0 | MIT | https://github.com/polygonplanet/encoding.js |
-| entities | 4.5.0 | BSD-2-Clause | git://github.com/fb55/entities |
 | entities | 7.0.1 | BSD-2-Clause | https://github.com/fb55/entities |
 | entities | 6.0.1 | BSD-2-Clause | git://github.com/fb55/entities |
 | env-paths | 2.2.1 | MIT | sindresorhus/env-paths |
@@ -117,8 +110,6 @@ The Claude Agent SDK and its bundled agent runtime are (c) Anthropic PBC and are
 | hasown | 2.0.4 | MIT | https://github.com/inspect-js/hasOwn |
 | he | 1.2.0 | MIT | https://github.com/mathiasbynens/he |
 | hono | 4.13.27 | MIT | https://github.com/honojs/hono |
-| html-to-text | 10.0.1 | MIT | git://github.com/html-to-text/node-html-to-text |
-| htmlparser2 | 10.1.0 | MIT | git://github.com/fb55/htmlparser2 |
 | http-errors | 2.0.1 | MIT | jshttp/http-errors |
 | http-response-object | 3.0.2 | MIT | https://github.com/ForbesLindesay/http-response-object |
 | https-proxy-agent | 5.0.1 | MIT | git://github.com/TooTallNate/node-https-proxy-agent |
@@ -134,17 +125,16 @@ The Claude Agent SDK and its bundled agent runtime are (c) Anthropic PBC and are
 | json-schema-to-ts | 3.1.1 | MIT | https://github.com/ThomasAribart/json-schema-to-ts |
 | json-schema-traverse | 1.0.0 | MIT | https://github.com/epoberezkin/json-schema-traverse |
 | json-schema-typed | 8.0.2 | BSD-2-Clause | https://github.com/RemyRylan/json-schema-typed |
-| leac | 0.7.0 | MIT | https://github.com/mxxii/leac |
 | libbase64 | 1.3.0 | MIT | git://github.com/nodemailer/libbase64 |
 | libbase64 | 1.4.1 | MIT | https://github.com/nodemailer/libbase64 |
 | libmime | 5.4.3 | MIT | https://github.com/nodemailer/libmime |
 | libmime | 5.6.5 | MIT | https://github.com/nodemailer/libmime |
 | libqp | 2.1.1 | MIT | git://github.com/nodemailer/libqp |
 | libqp | 3.0.2 | MIT | git://github.com/nodemailer/libqp |
-| linkify-it | 6.1.1 | MIT | https://github.com/markdown-it/linkify-it |
+| linkify-it | 6.1.2 | MIT | https://github.com/markdown-it/linkify-it |
 | locate-character | 3.0.0 | MIT | https://gitlab.com/Rich-Harris/locate-character |
 | magic-string | 0.30.21 | MIT | https://github.com/Rich-Harris/magic-string |
-| mailparser | 3.15.5 | MIT | https://github.com/nodemailer/mailparser |
+| mailparser | 3.15.15 | MIT | https://github.com/nodemailer/mailparser |
 | marked | 15.0.12 | MIT | git://github.com/markedjs/marked |
 | math-intrinsics | 1.1.0 | MIT | https://github.com/es-shims/math-intrinsics |
 | media-typer | 1.1.1 | MIT | jshttp/media-typer |
@@ -156,7 +146,8 @@ The Claude Agent SDK and its bundled agent runtime are (c) Anthropic PBC and are
 | negotiator | 1.1.0 | MIT | jshttp/negotiator |
 | node-addon-api | 7.1.1 | MIT | git://github.com/nodejs/node-addon-api |
 | node-pty | 1.1.0 | MIT | git://github.com/microsoft/node-pty |
-| nodemailer | 10.6.7 | MIT-0 | https://github.com/nodemailer/nodemailer |
+| nodemailer | 11.4.1 | MIT-0 | https://github.com/nodemailer/nodemailer |
+| nodemailer | 10.6.11 | MIT-0 | https://github.com/nodemailer/nodemailer |
 | object-assign | 4.1.1 | MIT | sindresorhus/object-assign |
 | object-inspect | 1.14.0 | MIT | ssh://github.com/inspect-js/object-inspect |
 | on-exit-leak-free | 2.1.2 | MIT | https://github.com/mcollina/on-exit-or-gc |
@@ -164,11 +155,9 @@ The Claude Agent SDK and its bundled agent runtime are (c) Anthropic PBC and are
 | once | 1.4.0 | ISC | git://github.com/isaacs/once |
 | parse-cache-control | 1.0.1 | see package | https://github.com/roryf/parse-cache-control |
 | parse5 | 7.3.0 | MIT | git://github.com/inikulin/parse5 |
-| parseley | 0.13.1 | MIT | https://github.com/mxxii/parseley |
 | parseurl | 1.3.3 | MIT | pillarjs/parseurl |
 | path-key | 3.1.1 | MIT | sindresorhus/path-key |
 | path-to-regexp | 8.4.2 | MIT | https://github.com/pillarjs/path-to-regexp |
-| peberminta | 0.10.0 | MIT | https://github.com/mxxii/peberminta |
 | pend | 1.2.0 | MIT | git://github.com/andrewrk/node-pend |
 | picocolors | 1.1.1 | ISC | alexeyraspopov/picocolors |
 | pino | 10.3.1 | MIT | https://github.com/pinojs/pino |
@@ -176,9 +165,9 @@ The Claude Agent SDK and its bundled agent runtime are (c) Anthropic PBC and are
 | pino-std-serializers | 7.1.0 | MIT | ssh://git@github.com/pinojs/pino-std-serializers |
 | pixelmatch | 5.3.0 | ISC | https://github.com/mapbox/pixelmatch |
 | pkce-challenge | 5.0.2 | MIT | https://github.com/crouchcd/pkce-challenge |
-| playwright | 1.66.0 | Apache-2.0 | https://github.com/microsoft/playwright |
+| playwright | 1.66.1 | Apache-2.0 | https://github.com/microsoft/playwright |
 | playwright | 1.62.0-alpha-1783623505000 | Apache-2.0 | https://github.com/microsoft/playwright |
-| playwright-core | 1.66.0 | Apache-2.0 | https://github.com/microsoft/playwright |
+| playwright-core | 1.66.1 | Apache-2.0 | https://github.com/microsoft/playwright |
 | playwright-core | 1.62.0-alpha-1783623505000 | Apache-2.0 | https://github.com/microsoft/playwright |
 | pngjs | 6.0.0 | MIT | git://github.com/lukeapage/pngjs |
 | pngjs | 7.0.0 | MIT | git://github.com/pngjs/pngjs |
@@ -197,7 +186,6 @@ The Claude Agent SDK and its bundled agent runtime are (c) Anthropic PBC and are
 | router | 2.3.0 | MIT | pillarjs/router |
 | safe-stable-stringify | 2.5.0 | MIT | https://github.com/BridgeAR/safe-stable-stringify |
 | safer-buffer | 2.1.2 | MIT | https://github.com/ChALkeR/safer-buffer |
-| selderee | 0.12.0 | MIT | https://github.com/mxxii/selderee |
 | send | 1.2.1 | MIT | pillarjs/send |
 | serve-static | 2.2.1 | MIT | expressjs/serve-static |
 | setprototypeof | 1.2.0 | ISC | https://github.com/wesleytodd/setprototypeof |

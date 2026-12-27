@@ -70,7 +70,7 @@ function renderStatus() {
     if (co && !(!coordProblem() && level >= 4) && !(level >= 7 && !document.getElementById('health')?.hidden)) parts.push(short ? co.replace(/>[^<]*<\/button>$/, `>${level >= 6 ? 'Coordinator…' : !coordProblem() ? 'No coordinator: why…' : coordProblem().kind === 'trust' ? 'Coordinator needs your OK…' : 'Coordinator could not start…'}</button>`) : co);
     if (asks.length) parts.push(`<button type="button" class="link-btn need" data-s="allow-runs" title="${esc(`Claude Code has not been told that runs may work in ${asks.map((f) => f.dir).join(' and ')}. ${asks.some((f) => f.own) ? 'No test starts' : 'The tests that read it do not start'} until you give the OK.`)}">${level >= 6 ? 'Runs: OK…' : `${both && !short ? 'Runs and coordinator need your OK…' : short ? 'Runs need your OK…' : `Runs need your OK — let them use ${folderWords(asks)}…`}`}</button>`);
     // a Jira that cannot be read is said at every width: without it the line would look healthy
-    if (trouble) parts.push(studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn warn" data-s="${trouble.s}" title="${esc(jiraTroubleTitle(st, trouble))}">${esc(level >= 6 ? 'Jira !' : short ? trouble.short : trouble.words)}</button>`);
+    if (trouble) parts.push(isBusy('poll') ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn warn" data-s="${trouble.s}" title="${esc(jiraTroubleTitle(st, trouble))}">${esc(level >= 6 ? 'Jira !' : short ? trouble.short : trouble.words)}</button>`);
     // a post that failed is counted beside the questions; where the line is short, with them
     const all = level >= 4 ? need + failed + maybe : need;
     if (all) parts.push(`<a data-act="needs" class="need" title="The one that waits longest; again for the next">${all === 1 ? '1 needs you' : `${all} need you`}</a>`);
@@ -83,7 +83,7 @@ function renderStatus() {
     if (running) parts.push(`<span>${running} running</span>`);
     if (posting) parts.push(`<span>${posting} posting</span>`);
     if (paused) parts.push(`<span class="paused">${paused} paused</span>`);
-    if (level < 2 && !trouble) parts.push(short ? (studio.busy === 'poll' ? '<span class="faint">Jira…</span>' : '<button type="button" class="link-btn" data-s="poll" title="Jira: click to check now">Jira</button>') : studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn" data-s="poll" title="${esc(`${st.lastPoll ? `Jira checked ${ago(st.lastPoll)}. ` : ''}Click to check Jira now`)}">${st.lastPoll ? `Jira ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);
+    if (level < 2 && !trouble) parts.push(short ? (isBusy('poll') ? '<span class="faint">Jira…</span>' : '<button type="button" class="link-btn" data-s="poll" title="Jira: click to check now">Jira</button>') : isBusy('poll') ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn" data-s="poll" title="${esc(`${st.lastPoll ? `Jira checked ${ago(st.lastPoll)}. ` : ''}Click to check Jira now`)}">${st.lastPoll ? `Jira ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);
     return parts.join('<span class="sep" aria-hidden="true"> · </span>');
   };
   fitStatus(el, line(0), line(1), line(2), line(3), line(4), line(5), line(6), line(7));
@@ -117,8 +117,8 @@ function renderSwitcher() {
   for (const b of document.querySelectorAll('#top .navtab')) { if (b.dataset.act === 'loop') b.hidden = !hasLoop(); b.classList.toggle('on', b.dataset.act === tab); if (b.dataset.act === 'sessions') { const n = (typeof ss !== 'undefined' ? ss.list : []).filter((x) => x.state === 'needs-you').length; b.dataset.n = n || ''; b.title = n ? `${n} session${n === 1 ? ' needs' : 's need'} you (s)` : 'Every session Test Lab started for a ticket (s)'; } }
   if (!d?.projects?.length || studio.builder) { el.innerHTML = ''; el.dataset.html = ''; return; } // cleared: the next draw puts it back
   const html = `<span class="sel"><select data-s-change="project" aria-label="Project">${d.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === studio.pid ? 'selected' : ''}>${esc(p.name || p.jira.projectKey)}</option>`).join('')}<option disabled>──────</option><option value="__edit">Edit this project's setup…</option><option value="__new">+ New project…</option></select>${icon('chevron')}</span>`;
-  if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
-  const sel = el.querySelector('select'); if (sel) { sel.value = studio.pid ?? sel.value; sizeSwitcher(sel); }
+  if (el.dataset.html !== html) { const mark = focusMark(el); byKeys.redraw = true; try { el.innerHTML = html; } finally { byKeys.redraw = false; } el.dataset.html = html; const s = el.querySelector('select'); if (s) s.value = studio.pid ?? s.value; refocus(el, mark); }
+  const sel = el.querySelector('select'); if (sel) { if (byKeys.choice?.el !== sel) sel.value = studio.pid ?? sel.value; sizeSwitcher(sel); }
 }
 // "needs you" in the status line: the first ticket that needs you, with its question in view and under the keyboard,
 // from wherever the person is (Loop, Sessions, another tab of the ticket, the setup)

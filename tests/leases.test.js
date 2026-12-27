@@ -141,5 +141,9 @@ const old = (min) => new Date(Date.now() - min * 60e3).toISOString();
     assert(L.releaseNow(d, 'C', { holder: 'SHOP-9-other-lab' }).ok); assert.deepEqual(Object.keys(disk(d)), ['B']); fs.writeFileSync(file(d), '{'); assert.deepEqual(await L.releaseMine(d, () => true), []); assert.deepEqual(await L.releaseMine(path.join(d, 'nowhere'), () => true), []);
     console.log('L8 leftovers of its own are let go at start-up; the coordinator\'s and another Test Lab\'s stay');
   }
+  { // L12 the folder the reservations are in belongs to a workspace: with that one moved, nothing is made in its place, and the phone counts as in use
+    const ws = path.join(fresh(), 'ws'); const d = path.join(ws, '.testlab', 'coordination'); let r = await L.take(d, 'A', { holder: 'SHOP-1-r1' }); assert(!r.ok && r.why === 'unreadable' && /does not exist/.test(r.text), JSON.stringify(r)); assert(!fs.existsSync(ws), 'the workspace was made'); assert(!L.releaseNow(d, 'A', { holder: 'SHOP-1-r1' }).ok); assert(!fs.existsSync(ws));
+    fs.mkdirSync(ws); r = await L.take(d, 'A', { holder: 'SHOP-1-r1' }); assert(r.ok, JSON.stringify(r)); console.log('L12 a workspace that was moved is not made again for a reservation');
+  }
   console.log('all lease checks passed');
 })().catch((err) => { console.error(err); process.exit(1); });
