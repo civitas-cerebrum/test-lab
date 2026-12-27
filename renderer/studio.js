@@ -302,7 +302,14 @@ function loopPageHtml() {
 }
 
 /* ---------- workflow builder ---------- */
-const field = (label, input, hint = '') => `<label class="field"><span class="fl">${label}</span><span class="fi">${input}</span>${hint ? `<span class="fh">${hint}</span>` : ''}</label>`;
+// A label, its control and a hint. The control's name is the label alone (wrapped around all of it, the label would name it
+// after the buttons beside it and the hint too); the hint is its description. A row without a box is a group of that name.
+const plainWords = (html) => String(html).replace(/<[^>]*>/g, '').replace(/[●○]/g, '').replace(/"/g, '&quot;').replace(/\s+/g, ' ').trim();
+const field = (label, input, hint = '') => {
+  const name = plainWords(label); const says = hint ? ` aria-description="${plainWords(hint)}"` : ''; const box = /<(input|select|textarea)\b(?![^>]*type="hidden")[^>]*>/.exec(input); const tag = box ? 'label' : 'div';
+  const named = box ? input.replace(box[0], () => box[0].replace(/^<\w+/, (t) => `${t}${/\saria-label=/.test(box[0]) ? '' : ` aria-label="${name}"`}${says}`)) : input;
+  return `<${tag} class="field"${box ? '' : ` role="group" aria-label="${name}"${says}`}><span class="fl">${label}</span><span class="fi">${named}</span>${hint ? `<span class="fh">${hint}</span>` : ''}</${tag}>`;
+};
 const text = (path, ph = '', type = 'text') => `<input type="${type}" data-b="${path}" value="${esc(getPath(studio.builder, path) ?? '')}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false">`;
 // every select carries the icon set's chevron, with room on its right (see .sel in style.css)
 const select = (path, options, { empty = null } = {}) => { const cur = getPath(studio.builder, path) ?? ''; return `<span class="sel"><select data-b="${path}" data-rerender="1">${empty != null ? `<option value="">${esc(empty)}</option>` : ''}${options.map((o) => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(l)}</option>`; }).join('')}</select>${icon('chevron')}</span>`; };

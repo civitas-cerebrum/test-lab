@@ -94,6 +94,7 @@ function fieldHtml(f) {
   } else {
     input = `<input type="text" data-field="${esc(f.id)}" value="${esc(typed ?? f.value)}" placeholder="${f.optional ? 'optional' : 'not set'}" autocomplete="off" spellcheck="false">${f.folder ? `<button class="btn" data-sheet="browse" data-for="${esc(f.id)}">browse…</button>` : ''}`;
   }
+  const names = ` aria-label="${esc(f.label)}"${f.hint ? ` aria-description="${plainWords(f.hint)}"` : ''}`; input = input.replace(/<(input|select|textarea)\b/, (t) => `${t}${names}`);
   return `<label class="field"><span class="fl">${dot}${esc(f.label)}${f.optional ? ' <span class="faint">optional</span>' : ''}</span><span class="fi">${input}</span>${f.hint ? `<span class="fh">${esc(f.hint)}</span>` : ''}</label>`;
 }
 

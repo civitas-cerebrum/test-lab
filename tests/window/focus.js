@@ -73,6 +73,13 @@ module.exports = (win, app) => {
         const chosen = () => js(`[...document.querySelectorAll('.s-step [data-s=trigger].on')].map((b) => b.dataset.name)`); const first = await chosen(); await shot('7-status'); if (first.length) await click('.s-step [data-name="Ready for testing"]'); await click('.s-step [data-s=trigger][data-name="Ready for QA"]'); const kept = await js('studio.builder.wf.trigger'); log('f7 shown as chosen:', JSON.stringify(first), '| after choosing the right one:', JSON.stringify(kept), await chosen());
         check(JSON.stringify(first) === '["Ready for testing"]' && JSON.stringify(kept) === '["Ready for QA"]', `a stored status Jira does not list cannot be seen or taken off: ${JSON.stringify([first, kept])}`); await click('[data-s=builder-cancel]').catch(() => {}); await js(`(() => { studio.builder = null; renderStudio(); })()`);
       });
+      await section('the names of the boxes', async () => {
+        // as a screen reader gets them: role, name and description
+        const names = async (step, ready) => { await js(`(() => { studio.builder ??= newBuilder(project()); studio.builder.step = ${step}; renderStudio(); return enterStep(); })()`); await until(ready, 20000); const { nodes } = await cdp('Accessibility.getFullAXTree'); return nodes.filter((x) => !x.ignored && ['textbox', 'combobox', 'button', 'group'].includes(x.role?.value)).map((x) => [x.role.value, x.name?.value ?? '', x.description?.value ?? '']); };
+        const first = await names(0, `!!document.querySelector('.s-step [data-b="jira.token"]')`); const second = await names(1, `!!document.querySelector('.s-step .s-status') && !!document.querySelector('.s-step [data-b=repo]')`); const third = await names(2, `!!document.querySelector('.s-step [data-b="agent.budgetUsd"]')`); const has = (l, n) => l.some((x) => x[1] === n);
+        const token = first.find((x) => x[1] === 'API token'); log('f9', JSON.stringify(first.filter((x) => x[0] === 'textbox')), JSON.stringify(second.filter((x) => x[0] !== 'button').slice(0, 6)), JSON.stringify(third.filter((x) => x[0] === 'combobox').map((x) => x[1])));
+        check(token && /keychain/.test(token[2]), `the token's box: ${JSON.stringify(first)}`); check(has(second, 'To Do') && has(second, 'Project folder') && second.some((x) => x[0] === 'group' && /^Test tickets in/.test(x[1])), `the second step: ${JSON.stringify(second)}`); check(['Spending limit per ticket', 'Supervision', 'Model'].every((n) => has(third, n)), `the last step: ${JSON.stringify(third)}`); await js(`(() => { studio.builder = null; renderStudio(); })()`);
+      });
       log('focus ok');
     } catch (err) { log('FAILED', err.message); await shot('failed').catch(() => {}); }
     app.exit(0);
