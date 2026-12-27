@@ -553,5 +553,16 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
     };
     const few = await reads(8); const more = await reads(80); assert.deepEqual(more, few, `reads at 80 tickets ${JSON.stringify(more)}, at 8 ${JSON.stringify(few)}`); assert(few.status <= 20, JSON.stringify(few)); console.log('     data files read or taken apart, at 8 and at 80 tickets:', JSON.stringify(few));
   });
+  await check('q42 Test Lab keeps its folder out of git by git\'s own answer: a plain checkout, a worktree, a folder further down with signs in its name, and one git cannot be asked about', async () => {
+    const { execFileSync } = require('node:child_process'); const git = (dir, ...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=QA', '-c', 'user.email=qa@example.test', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const main = path.join(T, 'q42'); const sub = path.join(main, 'apps', '[web] shop'); fs.mkdirSync(sub, { recursive: true }); fs.writeFileSync(path.join(sub, 'a.txt'), 'x'); git(main, 'init', '-q'); git(main, 'add', '.'); git(main, 'commit', '-q', '-m', 'first'); const tree = path.join(T, 'q42-tree'); git(main, 'worktree', 'add', '-q', tree); const clean = (dir) => git(dir, 'status', '--porcelain', '-uall');
+    const own = require('../src/product/sessions.js').excludeLocally; const co = (dir) => require('../src/coordinator.js').prepareCoordDir(dir); const inTree = path.join(tree, 'apps', '[web] shop'); const ex = path.join(main, '.git', 'info', 'exclude');
+    for (const [what, dir] of [['a folder further down', sub], ['one in a worktree', inTree], ['a worktree', tree], ['a checkout', main]]) for (const [who, put] of [['a run', own], ['the coordinator', co]]) {
+      fs.writeFileSync(ex, '# mine\n*.log'); fs.mkdirSync(path.join(dir, '.testlab', 'runs'), { recursive: true }); fs.writeFileSync(path.join(dir, '.testlab', 'runs', 'verdict.json'), '{}'); assert.match(clean(dir), /\.testlab/, 'it is seen without this'); put(dir); put(dir); assert.equal(clean(dir), '', `${what}, ${who}`);
+      const now = fs.readFileSync(ex, 'utf8'); assert(now.startsWith('# mine\n*.log\n') && now.split('.testlab').length === 2, `${what}, ${who}: once, and the rest stays: ${now}`); fs.rmSync(path.join(dir, '.testlab'), { recursive: true }); }
+    fs.mkdirSync(path.join(main, 'other', '.testlab'), { recursive: true }); fs.writeFileSync(path.join(main, 'other', '.testlab', 'mine.txt'), 'x'); assert.match(clean(main), /other\/\.testlab\/mine\.txt/, 'only its own folder');
+    const was = process.env.PATH; const none = path.join(T, 'q42-none'); fs.mkdirSync(path.join(none, '.git'), { recursive: true }); process.env.PATH = ''; try { own(none); } finally { process.env.PATH = was; } assert.match(fs.readFileSync(path.join(none, '.git', 'info', 'exclude'), 'utf8'), /^\/\.testlab\/$/m, 'without git, a plain checkout as before');
+    const bare = path.join(T, 'q42-bare'); fs.mkdirSync(bare); own(bare); assert.deepEqual(fs.readdirSync(bare), []);
+  });
   jira?.close(); console.log('all checks of what waits passed'); process.exit(0); // (the pipelines' timers)
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

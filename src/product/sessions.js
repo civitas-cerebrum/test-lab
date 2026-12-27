@@ -7,7 +7,7 @@ const { obj, objs } = require('../shape');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { launchWith, onPath } = require('../winbin');
+const { launchWith, onPath } = require('../winbin'); const { excludeLocally } = require('../git-exclude');
 const { claudeDir, jobDir, projectDir, realFolder } = require('../claude-home'); const { NEVER } = require('./run-hook'); const { patient } = require('./safe-file');
 
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
@@ -240,17 +240,6 @@ function tail(file, st, upTo = Infinity) {
     st.rest = text.slice(cut + 1);
     return cut < 0 ? [] : text.slice(0, cut).split('\n');
   } finally { fs.closeSync(fd); }
-}
-
-// Test Lab's folder inside a project (.testlab: the runs' verdicts and evidence, the coordinator's exchange files) is
-// kept out of git locally (.git/info/exclude), never through a tracked .gitignore.
-function excludeLocally(repo) {
-  try {
-    const git = path.join(repo, '.git'); if (!fs.statSync(git).isDirectory()) return;
-    const ex = path.join(git, 'info', 'exclude'); fs.mkdirSync(path.dirname(ex), { recursive: true });
-    const had = fs.existsSync(ex) ? fs.readFileSync(ex, 'utf8') : '';
-    if (!had.split('\n').some((l) => ['/.testlab/', '.testlab/', '/.testlab', '.testlab'].includes(l.trim()))) fs.appendFileSync(ex, `${had && !had.endsWith('\n') ? '\n' : ''}# Test Lab's own files\n/.testlab/\n`);
-  } catch { /* not a git checkout */ }
 }
 
 const sameFolder = (a, b) => { const k = (p) => (process.platform === 'win32' ? realFolder(p).toLowerCase() : realFolder(p)); return !!a && !!b && k(a) === k(b); };
