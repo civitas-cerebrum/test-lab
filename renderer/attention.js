@@ -136,11 +136,12 @@ async function removeProject(p) {
   const st = await S().status(p.id); const ts = st?.tickets ?? [];
   const drafts = ts.filter((t) => t.state === 'awaiting-approval').length; const name = esc(p.name || p.jira.projectKey);
   const others = (sheet.projects ?? []).filter((x) => x.id !== p.id); const at = (x) => x.jira.site.toLowerCase().replace(/:443$/, '').replace(/\.+$/, ''); const same = others.some((x) => at(x) === at(p) && x.jira.email.toLowerCase() === p.jira.email.toLowerCase());
-  const yes = await confirmDialog(`<div id="project-remove"><h3>Remove ${name} from Test Lab?</h3>
+  const left = can.left ?? []; const may = left.length ? `<div class="g warn" id="remove-left" style="width:auto;text-align:left">${left.length === 1 ? `The session of ${esc(left[0])} could not be stopped and may still work.` : `The sessions of ${esc(left.join(', '))} could not be stopped and may still work.`} Test Lab goes on trying to stop ${left.length === 1 ? 'it' : 'them'} after the project is removed, and shows ${left.length === 1 ? 'it' : 'them'} under Sessions until ${left.length === 1 ? 'it has' : 'they have'} ended.</div>` : '';
+  const yes = await confirmDialog(`<div id="project-remove"><h3>Remove ${name} from Test Lab?</h3>${may}
     <p><b>What goes</b>, and cannot be brought back:</p><ul>
       <li>Test Lab's settings for it: stages, rules, environments, permissions, saved filters.</li>
       <li>Saved sign-ins: test accounts' passwords and secret values${same ? '. The Jira token stays, another project uses it' : ', and the Jira token'}.</li>
-      <li>${drafts ? `<b>${drafts === 1 ? '1 draft that is not posted' : `${drafts} drafts that are not posted`}</b>, and the ticket list with its run records` : 'The ticket list with its run records and drafts'}. Its sessions leave the Sessions list.</li>${p.custom || p.customOpen ? `<li>Its plugins and checks (Advanced): the settings, the commands you confirmed, and the log of what they did.</li>` : ''}</ul>
+      <li>${drafts ? `<b>${drafts === 1 ? '1 draft that is not posted' : `${drafts} drafts that are not posted`}</b>, and the ticket list with its run records` : 'The ticket list with its run records and drafts'}. Its sessions${left.length ? ' that have ended' : ''} leave the Sessions list.</li>${p.custom || p.customOpen ? `<li>Its plugins and checks (Advanced): the settings, the commands you confirmed, and the log of what they did.</li>` : ''}</ul>
     <p><b>What stays:</b></p><ul>
       <li>The code folder <code>${esc(p.repo)}</code>, with the tests and run files in it.</li>
       <li>Jira: tickets, and everything already posted.</li>

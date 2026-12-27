@@ -204,8 +204,8 @@ function ssDetailHtml(s) {
   const head = `<div class="ss-bar"><button class="btn" data-s="sessions-back" title="Back to all sessions">← sessions</button>
       <span class="who"><b>${esc(s.key)}</b> ${esc(s.summary)}</span><span class="grow"></span>
       ${draft ? `<button class="btn primary" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Review the draft</button>` : ''}${s.live ? `<button class="btn danger" data-s="session-stop" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''}>Stop</button>` : s.barred ? '' : `<button class="btn ${draft ? '' : 'primary'}" data-s="session-continue" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''} title="${esc(cont[1])}">${busy ? 'starting…' : cont[0]}</button>`}
-      ${draft ? '' : `<button class="btn ${s.barred ? 'primary' : ''}" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Open ticket</button>`}</div>
-    <div class="ss-meta"><span class="g ${cls}" aria-hidden="true">${g}</span> <b data-ss-state="${esc(s.state)}">${esc(word)}</b>${s.state === 'needs-you' && s.waiting ? ` · ${esc(s.waiting)}` : ''} · ${esc(s.stage)} · started ${esc(agoShort(s.startedAt))}${s.verdict ? ` · verdict: ${esc(s.verdict)}` : ''}${ssCost(s)}${s.project ? ` · ${esc(s.project)}` : ''}</div>`;
+      ${draft || s.gone ? '' : `<button class="btn ${s.barred ? 'primary' : ''}" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Open ticket</button>`}</div>
+    <div class="ss-meta"><span class="g ${cls}" aria-hidden="true">${g}</span> <b data-ss-state="${esc(s.state)}">${esc(word)}</b>${s.state === 'needs-you' && s.waiting && !s.unstopped ? ` · ${esc(s.waiting)}` : ''} · ${esc(s.stage)} · started ${esc(agoShort(s.startedAt))}${s.verdict ? ` · verdict: ${esc(s.verdict)}` : ''}${ssCost(s)}${s.project ? ` · ${esc(s.project)}` : ''}</div>`;
   if (s.live) {
     return `<div class="ss-page open">${head}
       ${s.unstopped && s.waiting ? `<div class="ss-hint" id="ss-unstopped" role="status">${esc(s.waiting)}${s.holds ? ` <button type="button" class="link-btn" data-s="session-go-on" data-key="${esc(s.id)}">Go on without waiting…</button>` : ''} ${closedBtn(s.id)}</div>` : ''}
@@ -239,7 +239,7 @@ function sessionsPageHtml() {
 const goOnBtn = (pid, runId, cls = 'btn') => `<button type="button" class="${cls}" data-s="session-go-on" data-key="${esc(`run:${pid}:${runId}`)}">Go on without waiting…</button>`;
 const closedBtn = (id, cls = 'link-btn') => `<button type="button" class="${cls}" data-s="session-closed" data-key="${esc(id)}">I closed it myself…</button>`;
 // the person went on, and the session of this ticket may still work: said on the ticket, which is not run again before it has ended
-const staysHtml = (t) => (t.stays ? `<div class="s-note need coord-ask" id="t-stays" role="status"><div class="ca-text"><b>Its earlier session may still work.</b> ${esc(t.stays.text)} ${esc(t.key)} is not run again until it has ended.</div><span class="frow2"><button type="button" class="btn" data-s="session-held" data-key="${esc(t.key)}" data-run="${esc(t.stays.runId)}">Open its session</button>${closedBtn(`run:${studio.pid}:${t.stays.runId}`, 'btn')}</span></div>` : '');
+const staysHtml = (t) => (t.stays ? `<div class="s-note need coord-ask" id="t-stays" role="status"><div class="ca-text"><b>Its earlier session may still work.</b> ${esc(t.stays.text)} ${esc(t.key)} is not run again until it has ended.</div><span class="frow2"><button type="button" class="btn" data-s="session-held" data-key="${esc(t.key)}" data-run="${esc(t.stays.runId)}" data-pid="${esc(t.stays.pid)}">Open its session</button>${closedBtn(`run:${t.stays.pid}:${t.stays.runId}`, 'btn')}</span></div>` : '');
 async function closedAsk(id) {
   const [, pid, runId] = id.split(':'); const k = runId.replace(/-[^-]+$/, ''); const tell = (why) => { if (studio.view === 'sessions') ss.note = why; else say(why, k, pid); };
   const ask = (listed) => confirmDialog(`<h3>Did you close the session of ${esc(k)} yourself?</h3>${listed ? `<div class="g warn" style="width:auto;text-align:left">${esc(listed)}</div>` : ''}<div>Say yes only if you saw it end. Test Lab then stops looking after it, and ${esc(k)} can be run again. If it still works, two sessions test ${esc(k)} at the same time, and the old one goes on using your Claude plan or API key.</div>`, [['no', 'No'], ['yes', listed ? 'Yes, it is closed all the same' : 'Yes, it is closed', listed ? 'danger' : 'primary']]);
@@ -267,12 +267,12 @@ async function sessionsClick(btn) {
   const a = btn.dataset.s; const key = btn.dataset.key;
   if (a === 'session-open') { panelGivesWay(); ss.open = key; ss.note = null; ss.closed = null; ss.sel = key; await refreshSessions(); return true; }
   if (a === 'session-older') { if (!ss.unfolded.delete(key)) ss.unfolded.add(key); renderStudio(); document.querySelector(`#studio [data-s="session-older"][data-key="${CSS.escape(key)}"]`)?.focus(); return true; }
-  if (a === 'session-held') { await openSessionOf(studio.pid, key, btn.dataset.run); return true; }
+  if (a === 'session-held') { await openSessionOf(btn.dataset.pid || studio.pid, key, btn.dataset.run); return true; }
   if (a === 'sessions-back') { panelGivesWay(); ss.open = null; ss.note = null; ss.closed = null; await stermDetach(); renderStudio(); placeSessionTerm(); return true; }
   if (a === 'session-reattach') { ss.closed = null; ss.note = null; await refreshSessions(); return true; }
   if (a === 'session-stop') {
     const s = ssOf(key); if (!s) return true;
-    const what = s.talk ? 'The session stops where it is. Its conversation is kept, and the ticket\'s draft stays as it is.' : 'The session stops where it is and its conversation is kept. The ticket\'s run ends; if it has not written its verdict, the ticket shows "stopped" and can be run again.';
+    const what = s.gone ? 'The session stops where it is. Its conversation is kept in Claude Code.' : s.talk ? 'The session stops where it is. Its conversation is kept, and the ticket\'s draft stays as it is.' : 'The session stops where it is and its conversation is kept. The ticket\'s run ends; if it has not written its verdict, the ticket shows "stopped" and can be run again.';
     if (await confirmDialog(`<h3>Stop the session of ${esc(s.key)}?</h3><div class="dim">${what}</div>`, [['no', 'Keep it running'], ['yes', 'Stop', 'danger']]) !== 'yes') return true;
     ss.busy = key; renderStudio(); const r = await window.lab.sessions.stop(key); ss.busy = null; ss.note = r.ok ? null : `Not stopped: ${r.error}`; await refreshSessions(); return true;
   }
