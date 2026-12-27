@@ -1551,7 +1551,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const starting = new Map(); // pid -> key being started
   const asking = new Map(); // pid -> key whose start waits for the team's check (it may take minutes, and the ticket says so)
   // alone: a start nobody pressed; a person may test a ticket that another project here has posted already
-  const holder = (key, pid = null, alone = false, near = nearOf(pid)) => { try { const h = heldElsewhere(key); if (h) return h; } catch { /* nobody holds it */ } const o = pid ? elsewhere(pid, key, near) : null; return o && (o.now || alone) ? `${o.text}, so it waits here.${o.now ? '' : ' To test it here all the same, run it yourself.'}` : null; };
+  // fresh: the loop's files are read now, not as they were at the last look
+  const holder = (key, pid = null, alone = false, near = nearOf(pid), fresh = false) => { try { const h = heldElsewhere(key, fresh); if (h) return h; } catch { /* nobody holds it */ } const o = pid ? elsewhere(pid, key, near) : null; return o && (o.now || alone) ? `${o.text}, so it waits here.${o.now ? '' : ' To test it here all the same, run it yourself.'}` : null; };
   // Another project of this Test Lab with the same Jira project (their filters can find the same ticket): what it does or
   // did with this one. now: it is at it at this moment. posting: it is sending. { now, posting, text } or null
   // near: the other projects and their tickets, looked up once for a whole list (nearOf), and only when a ticket needs it
@@ -1624,7 +1625,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (waits) { notify({ kind: 'unfinished', id: `${pid}:${key}:not-started:${Date.now()}`, target, title: `${key}: the run did not start`, body: why.error }); journal(pid, { what: 'refused', key, why: why.error }); setTimeout(() => tick(), 500); }
     return { ok: false, error: why.error };
   }
-  async function startRun(pid, key, { resume = false, again = false, withoutUntrusted = false, byQueue = false, by = 'queue', tries = 0 } = {}) {
+  async function startRun(pid, key, { resume = false, again = false, withoutUntrusted = false, byQueue = false, by = 'queue', tries = 0, alone = false } = {}) {
     let project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
     { const t = peek(pid).tickets[key]; if (!again && t?.state === 'queued' && t.deferred?.resume) resume = true; // it was cut off: it continues, whoever starts it
@@ -1670,7 +1671,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const same = JSON.stringify([project, issue.status, issue.type, issue.labels ?? []]) === JSON.stringify([p2, i2.status, i2.type, i2.labels ?? []]);
       if (!same) {
         if (byQueue && i2.status !== issue.status) { await poll(pid); if (peek(pid).tickets[key]?.state !== 'queued') return { ok: false, error: `${key} did not start: it is "${i2.status}" now` }; } // the pickup filter decides whether it still is one
-        if (tries < 2) return startRun(pid, key, { resume, again, withoutUntrusted, byQueue, by, tries: tries + 1 });
+        if (tries < 2) return startRun(pid, key, { resume, again, withoutUntrusted, byQueue, by, tries: tries + 1, alone });
         return notStarted(pid, key, { error: `${key} waits: it or the project kept changing while the team's check was asked`, later: { until: new Date(Date.now() + 60e3).toISOString(), reason: "it or the project kept changing while the team's check was asked" } }, !!before, { byQueue, withoutUntrusted });
       }
     }
@@ -1682,6 +1683,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     // its phone first: without the lease nothing is started and nothing is written down
     const sdir = before?.sdir ?? sessionDir(pid, runId); const need = phoneNeed(project, known ?? { summary: issue.summary }, stage); const desk = phones?.on() ? phones.desk(runId, { sdir, ticket: key, project: project.name }) : null; let phone = null;
     if (need) { const got = await desk.takeAny(need.phones); if (closed || !got.ok) { await desk.letGo('the run did not start'); return closed ? { ok: false, error: `The run did not start: ${CLOSING}` } : notStarted(pid, key, waitFor(got), !!before, { byQueue, withoutUntrusted }); } phone = got.phone; if (peek(pid).tickets[key]?.state === 'posting') { await desk.letGo('the run did not start'); return { ok: false, error: `${key} is being posted; run it when that is done.` }; } }
+    // the way here can take minutes (Jira, the team's check, the phone): who holds the ticket by now is asked once more
+    { const why = holder(key, pid, alone, undefined, true); if (why) { await desk?.letGo('the run did not start'); noteHeld(pid, key, why); return { ok: false, held: true, error: why }; } }
     // the run's own folder (its verdict and evidence) is inside the project, where the session may write without a
     // question; the session's settings and the guard stay in Test Lab's data folder, where it may not
     const outDir = runDir(project, runId);
@@ -2576,7 +2579,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const off = co ? !co.on : !st.on;
       // a run someone asked for (the coordinator's run request) starts when the project is free, switch on or off
       // (a rerun asked for over a draft that waits: the draft stays approvable until this start)
-      const askedNext = (which = () => true) => Object.values(st.tickets).filter((t) => which(t) && ((t.state === 'queued' && t.asked) || (t.state === 'awaiting-approval' && t.rerunAsked))).sort((a, b) => goesOnFirst(a, b) || String(a.askedAt ?? a.queuedAt).localeCompare(String(b.askedAt ?? b.queuedAt))).find((t) => !later(t) && !holder(t.key, p.id, true, near) && free(t));
+      const askedNext = (which = () => true) => Object.values(st.tickets).filter((t) => which(t) && ((t.state === 'queued' && t.asked) || (t.state === 'awaiting-approval' && t.rerunAsked))).sort((a, b) => goesOnFirst(a, b) || String(a.askedAt ?? a.queuedAt).localeCompare(String(b.askedAt ?? b.queuedAt))).find((t) => { if (later(t)) return false; const why = holder(t.key, p.id, true, near); if (why && t.state === 'queued') noteHeld(p.id, t.key, why); return !why && free(t); }); // (one that is held says so)
       const quiet = quietOf(p); // no run starts in the team's quiet hours: no ticket is even asked about
       if (quietSeen.has(p.id) && quietSeen.get(p.id) !== (quiet?.until ?? '')) onChange(p.id); quietSeen.set(p.id, quiet?.until ?? ''); // (the list says so: from their first minute, and no longer than they last)
       if (off) { if (!nobody && !inDoubt(p.id, st) && !quiet && !live.has(p.id) && !starting.has(p.id)) { const asked = askedNext(); if (asked) run(p.id, asked.key, { alone: true, again: !!asked.askedAgain || !!asked.rerunAsked, withoutUntrusted: !!asked.withoutUntrusted }).catch(() => {}); } continue; }

@@ -771,7 +771,8 @@ app.whenReady().then(() => {
   // a ticket the coordinator holds is not started by a project run (and the coordinator is told which tickets the runs hold)
   // (the queue asks for one ticket after the other: what the coordinator holds is read once for all that are asked about in the same step)
   let holding = null;
-  const heldElsewhere = (key) => {
+  const heldElsewhere = (key, fresh = false) => { // fresh: a claim made since the last look counts too
+    if (fresh) { refresh(); holding = null; }
     if (!model) return null;
     if (!holding) { const co = coordination(model); holding = { co: { ...co, runs: !!co.coordinator && (!running || running.has(co.coordinator.job)) }, list: coord.heldList(path.join(coordDir() ?? legacyCoordDir, 'held-by-coordinator.json')) }; setImmediate(() => { holding = null; }); }
     return coord.coordinatorHold(holding.co, key) ?? coord.listedHold(holding.list, key, holding.co.coordinator?.name, holding.co.runs);
