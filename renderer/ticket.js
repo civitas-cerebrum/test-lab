@@ -13,7 +13,7 @@ async function loadCtx(key) { const r = await window.lab.ticketContext(key); if 
 
 // ── activity ──
 
-const ACT_LINE = { say: ['say', (e) => e.agent ?? 'agent'], note: ['peer', () => 'hand-back'], you: ['you', (e) => (e.system ? 'test lab' : 'you')], tool: ['tool', (e) => (e.tool === 'mcp__achilles__delegate_qa' ? 'delegated' : String(e.tool ?? 'ran').replace(/^mcp__.*__/, ''))], task: ['task', (e) => `${e.agent ?? 'expert'} ${e.state ?? ''}`.trim()], permission: ['peer', () => 'needs you'], question: ['peer', () => 'needs you'], error: ['bad', () => 'error'], peer: ['peer', (e) => e.from ?? 'session'], plugin: ['peer', () => 'achilles'] };
+const ACT_LINE = { say: ['say', (e) => e.agent ?? 'agent'], note: ['peer', () => 'hand-back'], you: ['you', (e) => (e.system || ownAsk(e) ? 'test lab' : 'you')], tool: ['tool', (e) => (e.tool === 'mcp__achilles__delegate_qa' ? 'delegated' : String(e.tool ?? 'ran').replace(/^mcp__.*__/, ''))], task: ['task', (e) => `${e.agent ?? 'expert'} ${e.state ?? ''}`.trim()], permission: ['peer', () => 'needs you'], question: ['peer', () => 'needs you'], error: ['bad', () => 'error'], peer: ['peer', (e) => e.from ?? 'session'], plugin: ['peer', () => 'achilles'] };
 function actEventHtml(e) {
   const f = ACT_LINE[e.kind]; if (!f) return '';
   if (e.kind === 'tool' && !tk.showTools && e.tool !== 'mcp__achilles__delegate_qa' && e.tool !== 'AskUserQuestion') return '';
