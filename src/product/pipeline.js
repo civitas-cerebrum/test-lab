@@ -2401,9 +2401,9 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     if (d.asks?.length && d.defects?.length) return notNow(`Not posted: ${maybeText(d.asks)} Say in the draft whether it is there, then post.`);
     if (!auto) {
       const error = unseen(pid, key, project, d); if (error) return notNow(error);
-      const said = d.asked ? null : await movedSince(pid, key, stageOf(project, d.stage ?? t.stage ?? 'main'), [ownStatus(t, d.at), d.tried?.move && ofLastRun(t, d.at) ? d.move : null].filter(Boolean)); if (said) return notNow(`Not posted yet: ${said} Post it again if it may go.`);
+      const said = d.asked || !partsLeft(d) ? null /* (nothing is sent: it is only marked done) */ : await movedSince(pid, key, stageOf(project, d.stage ?? t.stage ?? 'main'), [ownStatus(t, d.at), d.tried?.move && ofLastRun(t, d.at) ? d.move : null].filter(Boolean)); if (said) return notNow(`Not posted yet: ${said} Post it again if it may go.`);
     }
-    if (!auto) {
+    if (!auto && partsLeft(d)) {
       const o = elsewhere(pid, key); if (o?.posting) return notNow(`Not posted: ${o.text}. Try again in a moment.`);
       if (o && !o.now && d.elsewhere !== o.text) { update(pid, (st) => { const x = st.tickets[key]?.draft; if (x) x.elsewhere = o.text; }); return notNow(`Not posted yet: ${o.text}. Post it again if this may go too.`); }
     }
@@ -2440,8 +2440,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     const giveBack = (error, byCheck = false) => { update(pid, (st) => { const x = st.tickets[key]; if (!x) return; delete x.sending; x.state = 'awaiting-approval'; x.error = error; if (byCheck) x.checkSaid = error; else delete x.checkSaid; }); postFailed(pid, key, error); return { ok: false, told: true, error }; };
     // the team's never-touch rules hold at the moment of posting, not only when the ticket was picked up
     let now_;
-    try { now_ = await jira.issue(key); } catch (err) { return giveBack(`Could not re-read ${key}: ${err.message}`); }
-    { const no = untouchable(pr, key, now_); if (no) return giveBack(`Not posted: ${no}`); }
+    try { now_ = await jira.issue(key); } catch (err) { if (partsLeft(d) || err.stopped) return giveBack(`Could not re-read ${key}: ${err.message}`); now_ = { status: t.status }; }
+    { const no = partsLeft(d) ? untouchable(pr, key, now_) : null; if (no) return giveBack(`Not posted: ${no}`); }
     // who may sign off is asked again: someone else may have become the tester since the draft was read
     if (d.move && team && project.custom && goes('move')) { const no = await signoff(project, key, stage, d.move); if (no && !no.unsure) { update(pid, (st) => bar(st.tickets[key].draft, no.why)); return giveBack(`Not posted yet: ${key} would no longer be moved, because ${no.why}. Read the draft again, then post it.`); } if (closed && !auto) return giveBack(`Not posted: ${CLOSING}`); }
     // The team's check, once more for whatever has no yes yet: everything is asked about before the first thing is sent.
