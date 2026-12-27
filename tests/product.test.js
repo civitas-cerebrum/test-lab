@@ -1333,7 +1333,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     line({ detail: 'one by one please', text: '' });
     assert.equal(q({ tempo: 'active' }).status, 'ready', 'an answered question still counts as waiting while the session works on'); assert.equal(q({ tempo: 'active' }).label, 'ready · working');
     assert.equal(q({ tempo: 'active', needs: 'answer: Which one?' }).status, 'needs-you', 'a question of an active session is lost');
-    assert.deepEqual([q({ tempo: 'blocked', needs: 'answer: Which one?' }).status, q({ tempo: 'blocked', needs: 'answer: Which one?' }).reason], ['needs-you', 'answer: Which one?']);
+    assert.deepEqual([q({ tempo: 'blocked', needs: 'answer: Which one?' }).status, q({ tempo: 'blocked', needs: 'answer: Which one?' }).reason], ['needs-you', 'Which one?'], 'the word Claude Code puts before a question is said after "The coordinator asks:"');
     for (const w of [null, 'input needed', 'permission prompt', 'something new']) { const r = q({ tempo: 'blocked' }, w); assert.equal(r.status, 'needs-you'); assert(!/one by one/.test(r.reason) && /terminal below/.test(r.reason), `the person's own message is shown as the question: ${r.reason}`); }
     line({ detail: 'awaiting your yes to file it', text: 'May I file it?' }); assert.equal(q({}).reason, 'awaiting your yes to file it', 'the session\'s own line is lost');
     // an old timeline line is no silence while the conversation goes on, and a long step is no warning

@@ -234,6 +234,7 @@ module.exports = (win, app) => {
         await js('sterm.term.focus()'); await key('c', ['control']);
         await until(`!!document.getElementById('ss-closed')`, 8000, 'the closed terminal said'); await wait(300);
         check(await js(`document.activeElement?.dataset?.s === 'session-reattach'`), `after the terminal closed the keyboard is not on "Open terminal again": ${await focusIs()}`);
+        check(!(await js(`document.querySelector('.ss-page').innerText`)).includes('What you type goes to this session'), 'it says that typing goes to the session, with no terminal to type in');
         const closed = await js(`document.getElementById('ss-closed').innerText.replace(/\\s+/g, ' ')`); await wait(4500); // past the list's own refresh: it does not open again by itself
         const still = await js(`!!document.getElementById('ss-closed') && !sterm.attached`); await shot('sessions-terminal-closed');
         await click('[data-s=session-reattach]'); await attached(10000, 'opened again'); await wait(250); const foc = await focusIs();

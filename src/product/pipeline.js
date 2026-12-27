@@ -1273,7 +1273,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         // paused by the person, or stopped by a limit (the reason is the failure text): either way ▶ continues it
         // stopped by a limit, or because something it needs was gone (cutOff), not by the person: said as such
         delete t.limit; delete t.cutOff; if (paused && can && failure && !stopped) { const off = /phone/.test(cut ?? '') ? 'phone' : cut === 'it lost its connection' ? 'claude' : null; if (off) t.cutOff = off; else t.limit = cut === 'its cost could not be read' ? 'cost' : true; }
-        t.error = paused ? (can ? (failure && !stopped ? failure : 'Paused by you. ▶ continues the run where it stopped.') : 'Paused before the run had a session to continue; ↻ starts it again.') : stopped ? 'Stopped by you. ↻ starts a fresh run; to go on where it stopped instead, continue its session (Sessions).' : failure || 'The run ended without a verdict.';
+        t.error = paused ? (can ? (failure && !stopped ? failure : 'Paused by you. ▶ continues the run where it stopped.') : 'Paused before the run had a session to continue; "Start over" begins it again.') : stopped ? 'Stopped by you. On its ticket, "Start over" begins a fresh run; to go on where it stopped instead, continue its session.' : failure || 'The run ended without a verdict.';
         return;
       }
       const known = knownIn(project);
