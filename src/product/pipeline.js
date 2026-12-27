@@ -445,6 +445,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const homeOf = (project, r) => (project && r?.repo && r.repo !== project.repo ? { ...project, repo: r.repo } : project);
   const foldersOf = (pid, key) => [...new Set((peek(pid).tickets[key]?.runs ?? []).map((r) => r.repo).filter(Boolean))];
   const goneSaid = (project) => `The folder this run started in is not there any more: ${project.repo}. A new run (↻) works in the project's folder.`;
+  // the ticket's last run that was one: a try to continue it that started no session changed nothing, so it can be tried again
+  const lastRun = (t) => [...(t?.runs ?? [])].reverse().find((r) => !(r.notStarted && r.resumedFrom && !r.job)) ?? null;
   const sessionOf = (t) => [...(t?.runs ?? [])].reverse().find((r) => r.sessionId && r.job && r.sdir) ?? null; // the run whose session goes on when the ticket's work is continued
   const runDir = (project, runId) => path.join(project.repo, '.testlab', 'runs', runId);
   const sessionDir = (pid, runId) => path.join(dir, pid, 'sessions', runId);
@@ -1912,7 +1914,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // (one cut or damaged line costs that line, not the run's whole console)
   const eventsIn = (file) => fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-1500).map(parsed).filter(Boolean);
   function recovery(pid, t) {
-    const last = t.runs?.at(-1);
+    const last = lastRun(t);
     if (!DIDNT_STATES.includes(t.state)) return { resumable: false };
     // read once per run (a run that did not finish writes no more events)
     if (last && lastSteps.has(last.id)) return { resumable: !!(last.sessionId && last.job), lastStep: lastSteps.get(last.id) };
@@ -2555,7 +2557,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const st = peek(pid); const project = projects.get(pid); const out = []; const seen = new Set();
       for (const t of Object.values(st.tickets)) for (const r of [...(t.runs ?? [])].reverse()) {
         const slot = slotFor(pid, r); const sid = r.sessionId ?? slot?.sessionId; if (!sid || !(r.job || slot?.job) || seen.has(sid)) continue; seen.add(sid);
-        const last = t.runs.at(-1).id === r.id; const mine = t.runs.filter((x) => (x.sessionId ?? null) === sid || x.id === r.id); const unused = [...mine].reverse().find((x) => x.unused)?.unused ?? null; // (runs: every run this session did, so that the page can follow it to its next one)
+        const last = lastRun(t)?.id === r.id; const mine = t.runs.filter((x) => (x.sessionId ?? null) === sid || x.id === r.id); const unused = [...mine].reverse().find((x) => x.unused)?.unused ?? null; // (runs: every run this session did, so that the page can follow it to its next one)
         const state = slot ? (slot.waiting ? 'needs-you' : slot.talk ? 'open' : 'working') : r.verdict ? 'finished' : last && t.state === 'failed' ? 'failed' : 'stopped';
         // a session reopened to talk keeps the entry it was opened as, also once it has written a new verdict (a new run)
         const shown = slot?.talk && slot.of && t.runs.some((x) => x.id === slot.of) ? slot.of : r.id;
@@ -2583,7 +2585,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const r = runOf(pid, runId); if (!r) return Promise.resolve({ ok: false, error: 'No such run' });
       const t = load(pid).tickets[r.key];
       if (slotOf(pid, r.sessionId)) return Promise.resolve({ ok: true, already: true });
-      if (t.runs.at(-1).id === runId && ['paused', 'failed', 'interrupted', 'stopped'].includes(t.state)) return run(pid, r.key, { resume: true });
+      if (lastRun(t)?.id === runId && ['paused', 'failed', 'interrupted', 'stopped'].includes(t.state)) return run(pid, r.key, { resume: true });
       return talk(pid, r.key, runId);
     },
     watch,
