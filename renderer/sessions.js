@@ -197,8 +197,8 @@ function ssDetailHtml(s) {
     : ['Continue to talk to it', 'Starts this session again in Claude Code, with its whole conversation. It waits for your message; the ticket\'s draft stays as it is unless you ask it for a new verdict.'];
   const head = `<div class="ss-bar"><button class="btn" data-s="sessions-back" title="Back to all sessions">← sessions</button>
       <span class="who"><b>${esc(s.key)}</b> ${esc(s.summary)}</span><span class="grow"></span>
-      ${draft ? `<button class="btn primary" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Review the draft</button>` : ''}${s.live ? `<button class="btn danger" data-s="session-stop" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''}>Stop</button>` : `<button class="btn ${draft ? '' : 'primary'}" data-s="session-continue" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''} title="${esc(cont[1])}">${busy ? 'starting…' : cont[0]}</button>`}
-      ${draft ? '' : `<button class="btn" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Open ticket</button>`}</div>
+      ${draft ? `<button class="btn primary" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Review the draft</button>` : ''}${s.live ? `<button class="btn danger" data-s="session-stop" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''}>Stop</button>` : s.barred ? '' : `<button class="btn ${draft ? '' : 'primary'}" data-s="session-continue" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''} title="${esc(cont[1])}">${busy ? 'starting…' : cont[0]}</button>`}
+      ${draft ? '' : `<button class="btn ${s.barred ? 'primary' : ''}" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Open ticket</button>`}</div>
     <div class="ss-meta"><span class="g ${cls}" aria-hidden="true">${g}</span> <b data-ss-state="${esc(s.state)}">${esc(word)}</b>${s.state === 'needs-you' && s.waiting ? ` · ${esc(s.waiting)}` : ''} · ${esc(s.stage)} · started ${esc(agoShort(s.startedAt))}${s.verdict ? ` · verdict: ${esc(s.verdict)}` : ''}${ssCost(s)}${s.project ? ` · ${esc(s.project)}` : ''}</div>`;
   if (s.live) {
     return `<div class="ss-page open">${head}
@@ -212,6 +212,7 @@ function ssDetailHtml(s) {
   }
   const steps = ss.lastFor === s.id && ss.last ? ss.last : null;
   return `<div class="ss-page open">${head}
+    ${s.barred && !(s.why ?? '').includes(s.barred) ? `<div class="ss-hint g warn" id="ss-barred" role="status">${esc(s.barred)}</div>` : ''}
     ${ss.note ? `<div class="g fail ss-note">${esc(ss.note)}</div>` : ''}
     ${unusedHtml(s.unused)}
     <div class="ss-off">${draft ? '<p id="ss-draft"><b>Its draft waits for you.</b></p>' : ''}<p>This session is not running${s.state === 'finished' ? ': its verdict was read and Test Lab stopped it' : ''}. Its conversation is kept.</p>

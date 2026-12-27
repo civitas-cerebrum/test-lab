@@ -92,6 +92,7 @@ kbd { font: inherit; border: 1px solid var(--line); border-bottom-width: 2px; bo
 .g.active { color: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
 .g.upcoming { color: var(--blue); } .g.pass { color: var(--green); } .g.fail { color: var(--red); }
 .g.warn { color: var(--yellow); } .g.idle { color: var(--faint); }
+.g.s-msg, .g.s-why, .g.ss-hint, .g.said { text-align: left; } /* a sentence, not a glyph */
 @keyframes pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .g.active { animation: none; } }
 .chip { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; padding: 0 6px; border-radius: 3px; border: 1px solid var(--line); color: var(--dim); font-size: 11px; line-height: 17px; white-space: nowrap; }

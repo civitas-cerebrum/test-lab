@@ -830,7 +830,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const envGone = (project, stage, goesOn = false) => { const name = goneEnv(project, stage); if (!name) return null; const reason = `The stage "${stage.name}" tests on "${name}", and this project has no environment of that name. ${goesOn ? 'Add it to continue this run, or choose another one for the stage and start the run over' : 'Add it, or choose another one for the stage'}, in Settings → Project → Environments.`; return { error: `${reason} Nothing was started.`, later: { fix: true, reason, until: new Date(Date.now() + T.againMs).toISOString() } }; };
   // Its session was told of other environments than the stage tests on by now: it is not continued, whoever or whatever asks
   // (a press, a cut-off run that goes on by itself, the coordinator). The person starts it over; nothing does that for them.
-  const movedAway = (project, stage, before) => { const x = placeMoved(project, stage, before); return x && { error: `This run cannot be continued: ${x.why}. Start it over to test there.` }; };
+  const goesNot = (x) => `This run cannot be continued: ${x.why}. Start it over to test there.`;
+  const movedAway = (project, stage, before) => { const x = placeMoved(project, stage, before); return x && { error: goesNot(x) }; };
   // why this ticket cannot start now, asked before Jira is read and before anything of it changes; null: nothing known against it
   async function cannotYet(project, t, stage, byItself, goesOn = false) {
     { const gone = folderGone(project) ?? envGone(project, stage, goesOn); if (gone) return gone; }
@@ -2184,7 +2185,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     const r = t.runs?.at(-1); if (!project || !r) return {}; const works = ['running', 'needs-you'].includes(t.state); const stays = t.state === 'paused' || (t.state === 'queued' && !!t.deferred?.resume); if (!works && !stays && !DIDNT_STATES.includes(t.state)) return {};
     if (!allStages(project).some((y) => y.id === (t.stage ?? 'main'))) return works || stays ? { target: { ...runTarget(project, t), ...startedOn(r) } } : {}; // (its stage was removed: that is said by itself)
     const stage = stageOf(project, t.stage ?? 'main'); const gone = goneEnv(project, stage); const x = placeMoved(project, stage, works ? r : sessionOf(t)); const target = works || stays ? { ...runTarget(project, t, stage), ...startedOn(r), ...(gone && !works ? { envGone: gone } : {}) } : null;
-    const says = works ? (x ? `This run goes on where it was started, on ${x.on}. The next run of this stage tests on ${x.to}.` : gone ? `This run goes on where it was started. The next one needs an environment: the project has no "${gone}" any more (Settings → Project → Environments).` : null) : x ? `This run cannot be continued: ${x.why}. Start it over to test there.` : null;
+    const says = works ? (x ? `This run goes on where it was started, on ${x.on}. The next run of this stage tests on ${x.to}.` : gone ? `This run goes on where it was started. The next one needs an environment: the project has no "${gone}" any more (Settings → Project → Environments).` : null) : x ? goesNot(x) : null;
     const old = !(works ? r : sessionOf(t))?.envs && !x && !!sessionOf(t);
     return { ...(target ? { target } : {}), ...(says ? { envMoved: says } : {}), ...(old ? { envUnsure: `The address this run was started on is not known: it began in an earlier version of Test Lab.${works ? '' : ' Continued, it is told the address of today, and stops when its instructions name another.'}` } : {}) };
   }
@@ -2882,7 +2883,9 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         out.push({ id: `run:${pid}:${shown}`, unsaved: unsaved(slot), newVerdict: !!slot?.talk && t.runs.some((x) => x.id === slot.runId) ? (t.runs.find((x) => x.id === slot.runId).verdict ?? null) : null, pid, project: project?.name ?? '', key: t.key, summary: t.summary ?? '', stage: (project ? stageOf(project, r.stage ?? t.stage ?? 'main') : null)?.name ?? t.stageName ?? '', runId: r.id, runs: mine.map((x) => x.id), unused, latest: last, state, live: !!slot, talk: !!slot?.talk, starting: !!slot && !slot.job, // (starting: reopened, Claude Code has not said yet which session it is: no terminal to open so far)
           waiting: slot?.waiting?.text ?? null, waitingSince: slot?.waiting?.since ?? null, startedAt: r.startedAt, endedAt: slot ? null : r.endedAt ?? null, verdict: r.verdict ?? null, cost: slot ? spentOf(slot) : r.cost ?? null, total: totalOf(t, r, slot), limit: slot ? (slot.allow > 0 ? slot.allow - slot.base : 0) : null, ticketState: t.state, why: !slot && last && ['paused', 'failed', 'stopped', 'interrupted'].includes(t.state) ? t.error ?? null : null, limit_: !slot && last && !!(t.limit || t.cutOff),
           // what "continue" would do: a run that did not finish goes on as the ticket's run; a finished one is only talked to
-          continues: slot ? null : last && ['paused', 'failed', 'interrupted', 'stopped'].includes(t.state) ? 'run' : 'talk' });
+          continues: slot ? null : last && ['paused', 'failed', 'interrupted', 'stopped'].includes(t.state) ? 'run' : 'talk',
+          // and why it would be refused: its stage tests somewhere else by now
+          barred: !slot && last && ['paused', 'failed', 'interrupted', 'stopped'].includes(t.state) ? ((x) => (x ? goesNot(x) : null))(awayOf(project, t)) : null });
       }
       return out.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
     },
