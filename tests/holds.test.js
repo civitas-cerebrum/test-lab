@@ -595,7 +595,7 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
     let r = await w.pipe.post(w.pid, KEY, t.draft.sha); assert(!r.ok && gone.test(r.error), JSON.stringify(r)); assert.equal(kinds(n), '-'); assert(!(w.pipe.setDraftStage(w.pid, KEY, 'review1')).ok, 'one that is not there');
     // one that sends no comment: that is left out, and its own move is offered; nothing goes until it is posted
     r = w.pipe.setDraftStage(w.pid, KEY, 'main'); assert(r.ok, JSON.stringify(r)); t = w.ticket(KEY); assert.equal(t.stageGone, undefined); assert.deepEqual([t.stage, t.draft.stage, t.draft.stageName, t.draft.move], ['main', 'main', 'Test', 'Tested']); await wait(300); assert.equal(kinds(n), '-', 'it goes by itself'); assert(!w.pipe.setDraftStage(w.pid, KEY, 'sign1').ok, 'only a draft without its stage');
-    r = await w.pipe.post(w.pid, KEY, t.draft.sha); assert(/no longer in the pickup filter\. Post it again if it may go/.test(r.error), JSON.stringify(r)); // (it is in no status of that stage: said once, as always)
+    r = await w.pipe.post(w.pid, KEY, t.draft.sha); assert(/no longer in the pickup filter of "Test"\. Post it again if it may go/.test(r.error), JSON.stringify(r)); // (it is in no status of that stage: said once, as always)
     r = await w.pipe.post(w.pid, KEY, t.draft.sha); assert(r.ok, JSON.stringify(r)); assert.equal(jira.issues[KEY].fields.status.name, 'Tested'); await w.close();
     w = await make('b'); await draft(w); stages(w, [SIGN]); assert(w.pipe.setDraftStage(w.pid, KEY, 'sign1').ok); t = w.ticket(KEY); assert.equal(t.draft.text, null); assert.equal(t.draft.move, 'Done'); assert.equal(t.draft.attachments.length, 0); await w.close();
     // put aside, as any draft

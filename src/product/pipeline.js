@@ -291,6 +291,8 @@ const MAYBE = 'It may have arrived all the same: look there before it is sent ag
 const PR_MAYBE = 'It may have arrived, so it is not sent again: look at the pull request.'; // nothing looks it up on GitHub
 const saidError = (err, maybe = MAYBE) => (err.unsure ? `${err.message}. ${maybe}` : err.message);
 const partsLeft = (d) => !!(d.text != null || d.defects?.length || d.attachments?.length || d.move || d.pr);
+// the filter that brings a ticket to a stage, by the stage's name where the project has more than one
+const filterOf = (project, id) => { const l = allStages(project); const st = l.length > 1 ? l.find((x) => x.id === (id ?? 'main')) : null; return `the pickup filter${st ? ` of "${st.name}"` : ''}`; };
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 // A bug Jira gave no answer for, of this draft or an earlier one: filing another could file it twice.
 const bugInDoubt = (d) => !!((d.asks?.length && d.defects?.length) || d.dropped?.some((x) => x.unsure));
@@ -304,8 +306,8 @@ function holdOf(project, t) {
   if (t.doubtful && ACTIONS.some(may)) return [...out, 'A data file of Test Lab was damaged, so nothing goes out by itself in this project until you confirm it: this waits for you.'];
   if (bugInDoubt(d) && ACTIONS.some(may)) return [...out, `${d.asks?.length ? maybeText(d.asks).replace(/^./, (c) => c.toUpperCase()) : 'A bug of this draft may already be in Jira; look there first.'} Until then nothing of this draft goes out by itself: it waits for you.`];
   if (d.left) out.push(`${d.left} when this was to go out by itself, so it waits for you.`);
-  if (t.outside === undefined && ACTIONS.some(may)) return [...out, 'Jira has not been asked yet whether this ticket is in the pickup filter, so nothing of it goes out by itself: it waits for you.'];
-  if (t.outside && ACTIONS.some(may)) return [...out, 'This ticket is outside the pickup filter, so nothing of it goes out by itself: it waits for you.'];
+  if (t.outside === undefined && ACTIONS.some(may)) return [...out, `Jira has not been asked yet whether this ticket is in ${filterOf(project, t.stage)}, so nothing of it goes out by itself: it waits for you.`];
+  if (t.outside && ACTIONS.some(may)) return [...out, `This ticket is outside ${filterOf(project, t.stage)}, so nothing of it goes out by itself: it waits for you.`];
   if (d.pull?.hold && ACTIONS.some(may)) out.push(`This draft waits for you: ${d.pull.hold}`);
   if (may('defects')) for (const x of d.defects ?? []) if (x.hold && !x.secret) out.push(`"${x.summary}" waits for you: ${x.hold}`);
   if (d.doubts?.verdict?.length && ((d.text != null && may('comment')) || (d.move && may('move')) || (d.pr && may('pr')))) out.push(`${d.doubts.verdict.join(' ')} So ${d.move ? 'the texts and the move wait' : 'it waits'} for you.`);
@@ -1811,8 +1813,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     try {
       const i = await jira.issue(key); const hit = (await jira.search(`(${stageJql(project, stage).replace(/\s+ORDER BY[\s\S]*$/i, '')}) AND key = "${key}"`, 5, { fresh: [i.id] })).find((x) => x.key === key);
       if (hit && hit.status === i.status) return null;
-      return hit ? { unsure: true, status: i.status, why: `Jira gave two answers about the status of ${key} ("${hit.status}" and "${i.status}")` } : { status: i.status, why: `${key} had left the pickup filter${i.status ? ` (it was in "${i.status}")` : ''}` };
-    } catch (err) { return { unsure: true, why: `Jira could not say whether ${key} is still in the pickup filter (${err?.message ?? err})` }; }
+      return hit ? { unsure: true, status: i.status, why: `Jira gave two answers about the status of ${key} ("${hit.status}" and "${i.status}")` } : { status: i.status, why: `${key} had left ${filterOf(project, stage.id)}${i.status ? ` (it was in "${i.status}")` : ''}` };
+    } catch (err) { return { unsure: true, why: `Jira could not say whether ${key} is still in ${filterOf(project, stage.id)} (${err?.message ?? err})` }; }
   }
   // ownMove: the status Test Lab's own move put the ticket in. It counts until a new run begins or Jira shows the ticket
   // anywhere else: whoever brings it to that status after that did it themselves. A draft or post (at) from before the last
@@ -1906,7 +1908,9 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     const other = !!t.status && i.status !== t.status; const left = t.outside === false ? await leftFilter(jira, project, key, stage) : null; const gone = !!left && !left.unsure;
     if (!other && !gone) return null;
     update(pid, (st) => { const x = st.tickets[key]; if (!x) return; seenIn(x, i.status); if (gone) x.outside = true; });
-    return `${other ? `${key} is in "${i.status}" now; it was in "${t.status}" when Test Lab last looked.` : `${key} is no longer in the pickup filter.`}${other && gone ? ' It is no longer in the pickup filter.' : ''}`;
+    // (another stage of the project may be the one that picks it up now: then that is said too)
+    const to = gone && allStages(project).length > 1 ? (await inFilter(project, key)).stage : null; const says = `is no longer in ${filterOf(project, stage.id)}${to ? `; ${filterOf(project, to.id)} has it now` : ''}.`;
+    return other ? `${key} is in "${i.status}" now; it was in "${t.status}" when Test Lab last looked.${gone ? ` It ${says}` : ''}` : `${key} ${says}`;
   }
 
   // One defect to Jira: the issue, its link to the ticket and its own evidence. The writes are recorded; false when Jira
@@ -2705,7 +2709,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
         if (w) return { ...r, alone: true, filed: w.key, url: w.url ?? null, note: `Filed as ${w.key}, ${ALONE.defects.replace(/^filed /, '')}.${(s.writes ?? []).some((x) => !x.ok) ? ` ${failNote(s.writes)}` : ''}`, waiting: peek(pid).tickets[key]?.state === 'awaiting-approval' ? load(pid).tickets[key].draft?.defects?.length ?? 0 : 0 };
         return { ...r, note: `Not filed on its own (${s.note ?? s.error ?? (peek(pid).tickets[key]?.draft?.defects ?? []).find((y) => y.summary === name)?.hold?.replace(/\.$/, '') ?? peek(pid).tickets[key]?.draft?.left ?? (closed ? CLOSING : 'the permission was turned off')}); it waits for the owner in Test Lab.` };
       }
-      due(false); const x = d?.defects?.find((y) => y.summary === name); const hold = x?.hold ?? (may ? gateSaid(d) : null) ?? (outside && mayAlone(projects.get(pid), 'defects', x?.at) ? 'This ticket is outside the pickup filter, so nothing of it goes out by itself.' : d?.pull?.hold);
+      due(false); const x = d?.defects?.find((y) => y.summary === name); const hold = x?.hold ?? (may ? gateSaid(d) : null) ?? (outside && mayAlone(projects.get(pid), 'defects', x?.at) ? `This ticket is outside ${filterOf(projects.get(pid), peek(pid).tickets[key]?.stage)}, so nothing of it goes out by itself.` : d?.pull?.hold);
       notify({ kind: 'approval', id: `${pid}:${key}:bug:${r.summary}`, target: { screen: 'ticket', pid, key }, title: `${key}: a bug waits for your approval`, body: hold && mayAlone(projects.get(pid), 'defects', x?.at) ? `"${r.summary}" waits for you: ${hold}` : r.summary });
       return { ...r, note: `It waits for the owner's approval in Test Lab.${hold ? ` ${hold}` : ''}` };
     });
