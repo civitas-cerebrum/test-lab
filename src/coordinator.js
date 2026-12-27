@@ -198,11 +198,14 @@ const IN_HAND = ['running', 'needs-you', 'posting', 'awaiting-approval'];
 function projectHolds(projects) { // [{ name, status: pipeline.glance(pid) }]
   return projects.flatMap((p) => (p.status?.tickets ?? []).filter((t) => IN_HAND.includes(t.state) || (t.state === 'queued' && (t.deferred?.resume || t.asked))).map((t) => ({ key: t.key, project: p.name, state: t.state }))); // (one that was cut off and continues by itself has its ticket still, and one the person asked for is Test Lab's from that moment)
 }
+// Written whole: beside its place first, then put there. Whoever reads the file meanwhile finds the old or the new one.
+function writeWhole(file, text) { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.tmp`; try { fs.writeFileSync(tmp, text); patient(() => fs.renameSync(tmp, file)); } catch (err) { try { fs.rmSync(tmp, { force: true }); } catch { /* written over next time */ } throw err; } }
+const writeIfChanged = (file, text) => { try { if (fs.readFileSync(file, 'utf8') === text) return false; } catch { /* not there */ } writeWhole(file, text); return true; };
 function writeHolds(file, holds) {
   const body = JSON.stringify({ note: 'Tickets a Test Lab project run holds. The coordinator does not claim or test these. Before you use a phone, read phone-rules.txt in this folder.', tickets: holds }, null, 2);
   // (compared with the file itself: the coordinator may run in another folder than before, with an older list there)
   let was = null; try { was = fs.readFileSync(file, 'utf8'); } catch { /* not yet */ } if (was === body) return false;
-  try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, body); return true; } catch { return false; }
+  try { writeWhole(file, body); return true; } catch { return false; }
 }
 
 // The coordinator's claim on a ticket: the QA pipeline's current claim (.achilles/pipeline/current.json). Achilles
@@ -278,7 +281,7 @@ function claim(dir, n, { mask, handled = null, refused = () => {}, resumed = fal
     if (st.isFile() && fs.existsSync(to) && !fs.statSync(to).isFile()) throw new Error(`there is a folder with its name in ${path.join('done', String(mask(n)))}`);
     const text = textAt(file, st); fs.rmSync(answer, { force: true }); /* an earlier request's, with this name */ fs.renameSync(file, at); keep();
     return { st, text, resumed, id: `${n}:${st.mtimeMs}` };
-  } catch (err) { keep(); const why = `The request ${n} could not be put away (${err.code ?? err.message}), so it was not carried out.`; try { fs.writeFileSync(answerFile(dir, n), String(mask(JSON.stringify({ at: new Date().toISOString(), ok: false, error: why, message: `Not started: ${why}` }, null, 2)))); } catch { /* the person is told */ } refused(n, why); return null; }
+  } catch (err) { keep(); const why = `The request ${n} could not be put away (${err.code ?? err.message}), so it was not carried out.`; try { writeWhole(answerFile(dir, n), String(mask(JSON.stringify({ at: new Date().toISOString(), ok: false, error: why, message: `Not started: ${why}` }, null, 2)))); } catch { /* the person is told */ } refused(n, why); return null; }
 }
 // Answered: kept in done/, written anew with the secrets masked, or not kept.
 function putAway(dir, n, { st }, mask) {
@@ -303,7 +306,7 @@ async function carryOut(dir, { name: n, resumed }, { mask, handled, refused, clo
   } finally { taking.delete(file); }
 }
 function readStart(file) { const fd = fs.openSync(file, 'r'); try { const b = Buffer.alloc(64_000); return textOf(b.subarray(0, fs.readSync(fd, b, 0, b.length, 0))); } finally { fs.closeSync(fd); } }
-function answerTo(dir, n, body, mask, refused = () => {}) { try { fs.writeFileSync(answerFile(dir, n), String(mask(JSON.stringify({ at: new Date().toISOString(), ...body }, null, 2)))); } catch (err) { refused(n, `The request ${n} was handled, but its answer could not be written (${err.code ?? err.message}): ${body.message ?? body.error ?? ''}`); } }
+function answerTo(dir, n, body, mask, refused = () => {}) { try { writeWhole(answerFile(dir, n), String(mask(JSON.stringify({ at: new Date().toISOString(), ...body }, null, 2)))); } catch (err) { refused(n, `The request ${n} was handled, but its answer could not be written (${err.code ?? err.message}): ${body.message ?? body.error ?? ''}`); } }
 const taking = new Set(); // files being taken now: filing can outlast a check, and the next check leaves them alone
 async function takeProposals(dir, propose, max = 20, mask = (x) => x, { settleMs = 5000, ...more } = {}) {
   const list = toTake(dir, 1000).filter(whole(dir, settleMs)).slice(0, max); for (const x of list) taking.add(path.join(dir, x.name));
@@ -395,7 +398,7 @@ function writePermissions(dir, projects) { // [{ name, projectKey, text, may: { 
   const body = JSON.stringify({ note: 'What Test Lab may do in Jira and GitHub without the owner\'s approval, per project, as set by the owner in Settings → Permissions. For information only: Test Lab writes this file and never reads it.', jiraRequests: jiraRequestText(path.join(dir, 'jira-requests')), projects }, null, 2);
   let was = null; try { was = fs.readFileSync(file, 'utf8'); } catch { /* not yet */ }
   if (was === body) return false;
-  try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(file, body); return true; } catch { return false; }
+  try { writeWhole(file, body); return true; } catch { return false; }
 }
 
 // A ticket the coordinator lists as its own in held-by-coordinator.json (the claim of a coordinator without the QA pipeline).
@@ -456,7 +459,7 @@ function prepareCoordDir(cwd, { legacy = null } = {}) {
     try { move(legacy, dir); fs.writeFileSync(path.join(legacy, 'MOVED.txt'), `Moved to ${dir} on ${new Date().toISOString()}.\n`); } catch { /* next time */ }
   }
   // the script the coordinator waits with (rewritten when Test Lab's copy changed)
-  try { const f = path.join(dir, 'wait-events.js'); if (!fs.existsSync(f) || fs.readFileSync(f, 'utf8') !== WAIT_EVENTS) fs.writeFileSync(f, WAIT_EVENTS); } catch { /* next time */ }
+  try { const f = path.join(dir, 'wait-events.js'); writeIfChanged(f, WAIT_EVENTS); } catch { /* next time */ }
   return dir;
 }
 
@@ -480,7 +483,6 @@ const read = () => { let names = []; try { names = fs.readdirSync(dir); } catch 
   setTimeout(look, 2000);
 })();
 `;
-const writeIfChanged = (file, text) => { try { if (fs.readFileSync(file, 'utf8') === text) return false; } catch { /* not there */ } fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.tmp`; fs.writeFileSync(tmp, text); patient(() => fs.renameSync(tmp, file)); return true; };
 // projects: [{ name, permissions (in words), status (pipeline.status), sessions (pipeline.sessions) }]. No secrets, no session ids:
 // the coordinator reads states, it does not reach into a session. writtenAt: written anew at every look (20 s), changed or
 // not, so an old time says that Test Lab is closed. needsOwner: the ticket does not start by itself, the owner decides. waitsBecause: why a draft is not sent by itself. jiraError: the last
