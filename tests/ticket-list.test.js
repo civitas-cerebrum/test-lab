@@ -17,6 +17,7 @@ const T = [
 ];
 const g = groupsOf(T);
 assert.deepEqual(g.map((x) => [x.title, x.tickets.map((t) => t.key).join()]), [['NEEDS YOU', 'SHOP-2,SHOP-1'], ['READY TO POST', 'SHOP-4,SHOP-3'], ['QUEUED', 'SHOP-6,SHOP-5,SHOP-7'], ["DIDN'T FINISH", 'SHOP-9,SHOP-8'], ['POSTED', 'SHOP-11,SHOP-10']]);
+assert.deepEqual(groupsOf([{ key: 'A', state: 'posting' }, { key: 'B', state: 'running' }]).map((x) => [x.title, x.tickets[0].key]), [['RUNNING', 'B'], ['POSTING', 'A']], 'one whose results go out is not a run that goes on');
 assert(GROUPS.every((x) => x.states.length)); assert.equal(new Set(GROUPS.flatMap((x) => x.states)).size, GROUPS.flatMap((x) => x.states).length, 'every state in one group');
 assert.equal(shortAge(sinceOf(T[1])), '3h'); assert.equal(sinceOf({ state: 'running' }), null);
 assert.equal(shortAge(sinceOf({ state: 'queued', queuedAt: ago(5000), deferred: { resume: true, since: ago(4) } })), '4m', 'one that was cut off: since then'); assert.equal(shortAge(sinceOf({ state: 'queued', queuedAt: ago(50), deferred: { cause: 'device', since: ago(4) } })), '50m');

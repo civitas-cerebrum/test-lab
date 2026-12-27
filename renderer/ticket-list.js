@@ -28,7 +28,7 @@
 
   const GROUPS = [
     { title: 'NEEDS YOU', states: ['needs-you'], order: 'oldest' }, { title: 'POSTING FAILED', states: ['posting failed'], order: 'oldest' }, { title: "STOPPED BY THE TEAM'S CHECK", states: ['stopped by the check'], order: 'oldest' }, { title: 'LOOK FIRST', states: ['look first'], order: 'oldest' },
-    { title: 'READY TO POST', states: ['awaiting-approval'], order: 'oldest' }, { title: 'RUNNING', states: ['running', 'posting'] }, { title: 'PAUSED', states: ['paused'] }, { title: 'QUEUED', states: ['queued'], order: 'turn' },
+    { title: 'READY TO POST', states: ['awaiting-approval'], order: 'oldest' }, { title: 'RUNNING', states: ['running'] }, { title: 'POSTING', states: ['posting'] }, { title: 'PAUSED', states: ['paused'] }, { title: 'QUEUED', states: ['queued'], order: 'turn' },
     { title: "DIDN'T FINISH", states: ['failed', 'interrupted', 'stopped'], order: 'newest' }, { title: 'POSTED', states: ['posted'], order: 'newest' }, { title: 'NOT POSTED', states: ['rejected'] }, { title: 'REMOVED FROM QUEUE', states: ['removed'] }, { title: 'OUT OF SCOPE', states: ['skipped'] },
   ];
   // since when a ticket waits (or is posted, or ended), or null where that says nothing

@@ -59,7 +59,7 @@ function renderStatus() {
   if (!p || !st) { const html = [co, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); sw.hidden = true; fitStatus(el, html, html.replace(/>[^<]*<\/button>/, coordProblem() ? '>Coordinator needs your OK…</button>' : '>No coordinator: why…</button>')); renderSwitcher(); return; }
   sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on); sw.title = `Auto pick-up: ${autoLine(st)}${st.on && !st.auto ? ` Results: ${postsWord(p)}.` : ''}`;
   const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
-  const need = st.tickets.filter(needsMe).length + projectAsks().filter((x) => x.count).length; const held = st.tickets.filter((t) => ['stopped by the check', 'look first'].includes(groupOf(t))).length; const failed = st.tickets.filter(leftOver).length; const ready = st.tickets.filter((t) => groupOf(t) === 'awaiting-approval').length; const running = st.tickets.filter((t) => ['running', 'posting'].includes(t.state) && !needsMe(t)).length; const paused = n('paused'); const wants = st.tickets.reduce((k, t) => k + requestsWaiting(t).length, 0);
+  const need = st.tickets.filter(needsMe).length + projectAsks().filter((x) => x.count).length; const held = st.tickets.filter((t) => ['stopped by the check', 'look first'].includes(groupOf(t))).length; const failed = st.tickets.filter(leftOver).length; const ready = st.tickets.filter((t) => groupOf(t) === 'awaiting-approval').length; const running = st.tickets.filter((t) => t.state === 'running' && !needsMe(t)).length; const posting = st.tickets.filter((t) => t.state === 'posting' && !needsMe(t)).length; const paused = n('paused'); const wants = st.tickets.reduce((k, t) => k + requestsWaiting(t).length, 0);
   // level 0: in full · 1: short words · 2: without the Jira check · 3: without "Auto pick-up on" (the switch
   // beside the line shows it) · 4: what needs you and the coordinator's problem, then "…" · 5: without the "…" ·
   // 6: the problem as one word (its tooltip says what it is) · 7: without it, when the pill beside the line says it
@@ -75,11 +75,12 @@ function renderStatus() {
     const all = level >= 4 ? need + failed : need;
     if (all) parts.push(`<a data-act="needs" class="need" title="The one that waits longest; again for the next">${all === 1 ? '1 needs you' : `${all} need you`}</a>`);
     if (failed && level < 4) parts.push(`<a data-act="needs" data-what="failed" class="need" title="Something of a post did not reach Jira: click to see what, and to try again">${failed} posting failed</a>`);
-    if (level >= 4) { if (level === 4 && (ready || wants || held || running || paused)) parts.push('<span class="faint">…</span>'); return parts.join('<span class="sep" aria-hidden="true"> · </span>'); }
+    if (level >= 4) { if (level === 4 && (ready || wants || held || running || posting || paused)) parts.push('<span class="faint">…</span>'); return parts.join('<span class="sep" aria-hidden="true"> · </span>'); }
     if (ready) parts.push(`<button type="button" class="link-btn need" data-act="ready" title="The oldest draft to post; again for the next">${ready} ${short ? 'ready' : 'ready to post'}</button>`);
     if (wants) parts.push(`<button type="button" class="link-btn need" data-act="requests" title="What the coordinator asks for in Jira, the oldest first; again for the next">${wants} ${wants === 1 ? 'request' : 'requests'}</button>`);
     if (held) parts.push(`<span${short ? ' title="held by the team\'s check"' : ''}>${held} ${short ? 'held' : "held by the team's check"}</span>`);
     if (running) parts.push(`<span>${running} running</span>`);
+    if (posting) parts.push(`<span>${posting} posting</span>`);
     if (paused) parts.push(`<span class="paused">${paused} paused</span>`);
     if (level < 2 && !trouble) parts.push(short ? (studio.busy === 'poll' ? '<span class="faint">Jira…</span>' : '<button type="button" class="link-btn" data-s="poll" title="Jira: click to check now">Jira</button>') : studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn" data-s="poll" title="${esc(`${st.lastPoll ? `Jira checked ${ago(st.lastPoll)}. ` : ''}Click to check Jira now`)}">${st.lastPoll ? `Jira ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);
     return parts.join('<span class="sep" aria-hidden="true"> · </span>');

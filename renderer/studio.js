@@ -1109,7 +1109,7 @@ function nowHtml(tickets) {
     ['needs', 'Needs you', [...asks.filter((x) => x.count).map(askRow), ...rows(of('needs-you'), stateLabel)]], ['failed', 'Posting failed', [...rows(of('posting failed'), stateLabel), ...rows(tickets.filter((t) => leftOver(t) && groupOf(t) !== 'posting failed'), (t) => `${stateLabel(t)}, part of an earlier post is open`)]],
     ['held', "Held by the team's check", rows(of('stopped by the check', 'look first'), stateLabel)], ['ready', 'Ready to post', rows(of('awaiting-approval'), (t) => agoShort(sinceOf(t)))], ['requests', 'The coordinator asks', wants]].filter(([, , l]) => l.length);
   const parts = [...(waiting.length ? waiting : [['needs', 'Needs you', [], 'Nothing waits for you.']]),
-    ['running', 'Running', rows(of('running'), (t) => (t.state === 'posting' ? 'posting' : agoShort(t.runs?.at(-1)?.startedAt).replace(/^(.*) ago$/, 'started $1 ago'))), 'Nothing is running.'],
+    ['running', 'Running', rows(of('running'), (t) => agoShort(t.runs?.at(-1)?.startedAt).replace(/^(.*) ago$/, 'started $1 ago')), 'Nothing is running.'], ['posting', 'Posting', rows(of('posting'), () => 'its results go out now')],
     // no question, so the header does not count them as one; a run at rest goes on only when the person says so
     ['paused', 'Paused', rows(of('paused'), (t) => cutSays(t, true) ?? 'paused')], ['didnt', "Didn't finish", rows(of('failed'), (t) => (t.state === 'stopped' ? 'stopped by you' : agoShort(agoOf(t))))],
     ['done', 'Done since yesterday', rows([...of('posted'), ...of('rejected')].filter((t) => Date.parse(agoOf(t)) >= since).sort((x, z) => String(agoOf(z)).localeCompare(String(agoOf(x)))), (t) => `${STATE_LABEL[t.state]} ${agoShort(agoOf(t))}`), 'Nothing was finished since yesterday.']];
@@ -1278,7 +1278,7 @@ function matches(t) {
   const hay = `${t.key} ${t.summary ?? ''}`.toLowerCase();
   return q.split(/\s+/).every((w) => hay.includes(w));
 }
-const GROUP_NAME = { 'needs-you': 'Needs you', 'awaiting-approval': 'Ready to post', running: 'Running', posting: 'Running', paused: 'Paused', queued: 'Queued', failed: "Didn't finish", interrupted: "Didn't finish", stopped: "Didn't finish", posted: 'Posted', rejected: 'Not posted', removed: 'Removed from queue', skipped: 'Out of scope' };
+const GROUP_NAME = { 'needs-you': 'Needs you', 'awaiting-approval': 'Ready to post', running: 'Running', posting: 'Posting', paused: 'Paused', queued: 'Queued', failed: "Didn't finish", interrupted: "Didn't finish", stopped: "Didn't finish", posted: 'Posted', rejected: 'Not posted', removed: 'Removed from queue', skipped: 'Out of scope' };
 // Jira's answer, in the list: a ticket you have says where it is and opens; another says what a run would test, with
 // ▶ Test this (queue it and start it as soon as nothing else runs) and the clock: Add to queue
 // inFilter: the list of the sprint or a saved filter, which the search box narrows down; else Jira's answer to the search
