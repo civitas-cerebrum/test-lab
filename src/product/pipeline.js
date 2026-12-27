@@ -1150,6 +1150,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   }
 
   // The evidence a run named, kept only when it is a real file of a sane size and kind inside the repository or the run's folder.
+  // What is left out is named, also what is one too many: the draft lists it, and a text that says it is there waits.
+  const FILES_MAX = 10; const LOOKED_AT = 60;
   function vetAttachments(list, project, outDir, extraRoots = []) {
     const roots = [real(project.repo), real(outDir), ...extraRoots.map(real)].filter(Boolean);
     const out = []; const refused = [];
@@ -1157,8 +1159,6 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     for (const raw of all.slice(0, LOOKED_AT)) {
       const p = typeof raw === 'string' ? raw : null; if (!p) continue;
       const r = path.isAbsolute(p) ? real(p) : null;
-  // What is left out is named, also what is one too many: the draft lists it, and a text that says it is there waits.
-  const FILES_MAX = 10; const LOOKED_AT = 60;
       let st = null; try { st = r ? fs.statSync(r) : null; } catch { st = null; }
       // where the path points, read through its nearest existing folder when the file is not there: "outside the
       // project" is decided before "not found", so a path elsewhere is refused the same way whether or not it exists
@@ -1173,13 +1173,13 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       if (out.some((a) => a.path === r)) continue;
       if (out.length < FILES_MAX) out.push({ path: r, name: path.basename(r), size: st.size }); else refused.push({ name, why: `only ${FILES_MAX} files go along` });
     }
+    if (all.length > LOOKED_AT) refused.push({ name: `${all.length - LOOKED_AT} more`, why: `only the first ${LOOKED_AT} were looked at` });
     return { out, refused };
   }
 
   // Evidence is checked again the moment it goes out, not only when it was proposed: a file swapped for a link to
   // somewhere else after approval is refused, and what is sent is the checked file itself.
   // bytes: what was looked through before the approval (requests.js), sent as it was
-    if (all.length > LOOKED_AT) refused.push({ name: `${all.length - LOOKED_AT} more`, why: `only the first ${LOOKED_AT} were looked at` });
   // (key: the ticket whose runs made the file; it may be in a folder the project has left since)
   function attachChecked(jira, project, on, file, bytes = null, key = on) {
     const { out, refused } = vetAttachments([String(file ?? '')], project, path.join(dir, project.id, 'out'), foldersOf(project.id, key));
@@ -1516,6 +1516,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       return { ok: false, error: err.message };
     }
     const known = load(pid).tickets[key];
+    // nothing of it could be posted: said before the run, whoever starts it (a session that was cut off still goes on)
+    { const no = resume ? null : untouchable(project.practices, key, issue); if (no) return notStarted(pid, key, { error: `${no} Nothing of it could be posted, so it is not tested.` }, false, { byQueue, withoutUntrusted }); }
     const stage = stageOf(project, known?.stage ?? 'main'); const off = jira.clockAhead?.() ?? 0;
     // the one place a run starts in: what no person pressed and nobody asked for goes no further than the limit
     if (by === 'queue' && !resume && known && (turnOf(known) || countOf(known, off).over)) {
@@ -1527,8 +1529,6 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     // resuming: the last run that recorded its Claude Code session continues in that session, with a new verdict file
     // (a run from before runs were sessions has a session id and no job: it ran without this guard and is not continued)
     const before = resume ? sessionOf(known) : null;
-    // nothing of it could be posted: said before the run, whoever starts it (a session that was cut off still goes on)
-    { const no = resume ? null : untouchable(project.practices, key, issue); if (no) return notStarted(pid, key, { error: `${no} Nothing of it could be posted, so it is not tested.` }, false, { byQueue, withoutUntrusted }); }
     if (resume && !before) return { ok: false, error: 'This ticket has no run to resume; start it again instead.' };
     // the team's rules and tools: everything that can stop the run is asked before anything of the ticket changes
     let x = null;
@@ -2618,7 +2618,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const co = autoOf(project); const line = lineOf(project, st, co ? false : !!st.on); let known = null; const knownOnce = () => (known ??= knownIn(project, { shown: true })); const doubt = inDoubt(pid, st); const near = nearOf(pid); // each worked out once for all tickets
       return { on: co ? co.on : !!st.on, auto: co, ...(team && hasRules(project) ? { ...(project.customOpen ? { notConfirmed: openText(project.customOpen) } : {}), quiet: team.quiet(project), gated: isGated(project), asking: asking.get(pid) ?? null } : {}), lastPoll: st.lastPoll, lastError: st.lastError, lastErrorKind: st.lastErrorKind, ...(doubt ? { doubtful: doubt.text } : {}), ...(stateFile(pid).stuck() ? { unreadable: file(pid) } : {}), ...(st.more ? { more: PICKUP_MAX } : {}), trust: project ? trustOf(project, st) : null, active: activeOf(slot), ...(fullNow() ? { limit: { text: limitText(full), held: !!full.held } } : {}),
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
-        tickets: Object.values(st.tickets).map((t) => ({ ...t, ...(line.includes(t.key) ? { place: line.indexOf(t.key) + 1 } : {}), ...(t.deferred && forQuiet(t) && !quietOf(project) ? { deferred: undefined } : {}), earlier: earlierOf(t), draftBefore: undefined, sent: undefined, maybeFiled: undefined, maybe: (t.maybeFiled ?? []).filter((m) => m.id && !filedBefore(t, m.title)).map((m) => ({ id: m.id, title: m.title })), ...(brief ? {} : { ...((l) => (l.length ? { has: l.map(({ id, w }) => ({ id, kind: w.kind, key: w.key, said: w.said, url: w.url, at: w.at })) } : {}))(t.state === 'awaiting-approval' ? hasAlready(t, t.draft) : []), target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && [...FINISHED_STATES, 'posting'].includes(t.state) ? testedOf(project, t) : null, out: outFiles(t) }), ...(slot?.stopped && !slot.done && slot.key === t.key ? { stopping: slot.stopped } : {}), hold: holdSaid(project, t, knownOnce, doubt), waits: waitsSaid(project, t, knownOnce, doubt), ...(brief ? {} : recovery(pid, t)), ...waitsForOk(project, t), ...heldNow(pid, t, near), ...postedElsewhere(pid, t, co ? co.on : !!st.on, near), ...((x) => (x && (x.why === 'unsure' ? t.state === 'posted' : t.state === 'queued') && staysPut(t) ? { decide: x.text, decideWhy: x.why } : {}))(turnOf(t)), ...(unsaved(slot) && slot.key === t.key ? { notSaved: true, error: unsavedSaid(slot) } : {}), ...([...adrift].some((x) => x.sent && x.pid === pid && x.key === t.key) ? { notSaved: true, error: SENT_UNSAVED } : {}), ...([...talks.values()].some((x) => x.verdictUnsaved && x.pid === pid && x.key === t.key) ? { notSaved: true, error: `The new verdict of its reopened session could not be saved yet${TRIED}` } : {}) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
+        tickets: Object.values(st.tickets).map((t) => ({ ...t, ...(line.includes(t.key) ? { place: line.indexOf(t.key) + 1 } : {}), ...(t.deferred && forQuiet(t) && !quietOf(project) ? { deferred: undefined } : {}), earlier: earlierOf(t), draftBefore: undefined, sent: undefined, cost: t.runs?.length ? totalOf(t, t.runs.at(-1), slotFor(pid, t.runs.at(-1))) : null, maybeFiled: undefined, maybe: (t.maybeFiled ?? []).filter((m) => m.id && !filedBefore(t, m.title)).map((m) => ({ id: m.id, title: m.title })), ...(brief ? {} : { ...((l) => (l.length ? { has: l.map(({ id, w }) => ({ id, kind: w.kind, key: w.key, said: w.said, url: w.url, at: w.at })) } : {}))(t.state === 'awaiting-approval' ? hasAlready(t, t.draft) : []), target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && [...FINISHED_STATES, 'posting'].includes(t.state) ? testedOf(project, t) : null, out: outFiles(t) }), ...(slot?.stopped && !slot.done && slot.key === t.key ? { stopping: slot.stopped } : {}), hold: holdSaid(project, t, knownOnce, doubt), waits: waitsSaid(project, t, knownOnce, doubt), ...(brief ? {} : recovery(pid, t)), ...waitsForOk(project, t), ...heldNow(pid, t, near), ...postedElsewhere(pid, t, co ? co.on : !!st.on, near), ...((x) => (x && (x.why === 'unsure' ? t.state === 'posted' : t.state === 'queued') && staysPut(t) ? { decide: x.text, decideWhy: x.why } : {}))(turnOf(t)), ...(unsaved(slot) && slot.key === t.key ? { notSaved: true, error: unsavedSaid(slot) } : {}), ...([...adrift].some((x) => x.sent && x.pid === pid && x.key === t.key) ? { notSaved: true, error: SENT_UNSAVED } : {}), ...([...talks.values()].some((x) => x.verdictUnsaved && x.pid === pid && x.key === t.key) ? { notSaved: true, error: `The new verdict of its reopened session could not be saved yet${TRIED}` } : {}) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
     // Why this project cannot be removed now, everything at once: its sessions that work, and what of it is being posted.
     // whether a Claude Code session is one Test Lab started for a ticket, now or before (continued, it has another job)

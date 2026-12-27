@@ -32,7 +32,7 @@ const ssMark = (s) => (s.state === 'finished' ? (s.verdict === 'fail' ? ['✗', 
 const SS_LEAVE = 'Ctrl+]';
 const ssOf = (id) => ss.list.find((x) => x.id === id) ?? null;
 const ssLong = (from, to = null) => { const m = ((to ? Date.parse(to) : Date.now()) - Date.parse(from)) / 60e3; return !from || Number.isNaN(m) ? '' : m < 1 ? 'under a minute' : m < 90 ? `${Math.round(m)} min` : `${(m / 60).toFixed(1)} h`; };
-const ssCost = (s) => (s.cost > 0 ? ` · about $${Number(s.cost).toFixed(2)} (estimated)` : '');
+const ssCost = (s) => { const c = s.total ?? s.cost; return c > 0 ? ` · about $${Number(c).toFixed(2)} (estimated)` : ''; }; // (all of it: each start of a session counts from zero)
 
 // A session's terminal: `claude attach` in the main process, drawn here. One at a time (the open session's).
 // Claude Code repaints its whole screen when the terminal's size changes, so after attaching (and after a resize has

@@ -584,5 +584,8 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
     // one that asked, and was answered while Test Lab was closed: it works, and says so
     const x = world('q45b', PLAIN); await x.pipe.poll(x.pid); assert((await x.run(KEY)).ok); await until(() => x.ticket(KEY).state === 'needs-you'); const asked = x.ticket(KEY).waiting; x.told.length = 0; x.kit.answer(x.pipe, x.pid); x.pipe.close(); x.reopen(); await until(() => x.ticket(KEY).waiting?.since !== asked.since); assert(!x.told.some((e) => e.kind === 'needs-you' && e.body.startsWith(asked.text)), 'what was answered is not told again'); await x.close();
   });
+  await check('q46 what a ticket cost is all of it: a run that was continued counts from its first start', async () => {
+    const w = world('q46', PLAIN); await draft(w); w.pipe.close(); const j = JSON.parse(fs.readFileSync(stateFile(w), 'utf8')); const [r] = j.tickets[KEY].runs; r.cost = 0.06; j.tickets[KEY].runs.push({ ...r, id: `${r.id}b`, resumedFrom: r.id, cost: 0.01 }); fs.writeFileSync(stateFile(w), JSON.stringify(j)); w.reopen(); assert.equal(w.ticket(KEY).cost, 0.07); const [x] = w.pipe.sessions(w.pid); assert.deepEqual([x.cost, x.total], [0.01, 0.07]); await w.close();
+  });
   jira?.close(); console.log('all checks of what waits passed'); process.exit(0); // (the pipelines' timers)
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

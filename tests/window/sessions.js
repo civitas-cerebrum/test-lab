@@ -282,6 +282,7 @@ module.exports = (win, app) => {
         await until(async () => { const t = await ticket('SHOP-104'); const j = jobOf('SHOP-104'); if (t.state === 'needs-you' && j && !fs.existsSync(path.join(jobsDir, j, 'answer'))) fs.writeFileSync(path.join(jobsDir, j, 'answer'), '1'); return t.state === 'awaiting-approval'; }, 40000, 'a draft');
         const t1 = await ticket('SHOP-104'); const job = jobOf('SHOP-104');
         await js(`openSessionOf(${JSON.stringify(pid)}, 'SHOP-104')`); await until(`!!document.querySelector('[data-s=session-continue]')`, 8000, 'the finished session');
+        const costNow = async () => Number(/\$(\d+\.\d+)/.exec(await js(`document.querySelector('.ss-meta')?.innerText ?? ''`))?.[1] ?? 0); const cost0 = await costNow(); check(cost0 > 0, 'the finished session shows no cost');
         const mark = await js(`document.querySelector('.ss-meta .g').textContent + ' ' + document.querySelector('.ss-meta b').textContent`); const id0 = await js('ss.open');
         // (the list is read again while Claude Code is still reopening the session, as a status event can make it: the
         // page must wait for the session, not show a terminal that "closed")
@@ -294,6 +295,7 @@ module.exports = (win, app) => {
           await wait(60); await js('document.activeElement?.blur()'); await wait(900);
           const focus = await js(`document.activeElement?.closest('#session-console') ? 'terminal' : (document.activeElement?.tagName + '.' + (document.activeElement?.className ?? ''))`);
           log('f double click on "Continue to talk to it" → focus:', focus, '| continued', resumes() - n0, 'time(s)'); check(focus === 'terminal' && resumes() - n0 === 1, `after a double click on "Continue to talk to it" the keyboard is on ${focus}, or it was continued ${resumes() - n0} times`); }
+        { const cost = await costNow(); log('f its cost, before and after it was continued:', cost0, cost); check(cost >= cost0, `a session costs less once it is continued: $${cost0}, then $${cost}`); }
         await toList(); const glyph = await js(`document.querySelector('.ss-row[data-state=open] .g')?.textContent ?? ''`); await click('.ss-row[data-state=open]'); await attached(); await wait(300);
         await key('v'); // the stand-in writes a new verdict when asked with v
         await until(async () => (await ticket('SHOP-104')).draft?.sha !== t1.draft.sha && (await ticket('SHOP-104')).state === 'awaiting-approval', 20000, 'the new verdict'); await wait(900);
