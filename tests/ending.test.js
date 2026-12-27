@@ -1,7 +1,7 @@
 const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
 // The end of a session, for every caller that ends one: only when Claude Code says that it has ended is a run closed, its
 // project's place free and "stopped" written. Each caller meets a stop that fails, a stop that fails while the list of
-// sessions cannot be read either, and a stop that works only the second time. Fictional data only, stand-ins for Claude Code
+// sessions cannot be read either, a stop that works only the second time, and a session that ends by itself after a stop that failed. Fictional data only, stand-ins for Claude Code
 // and Jira. Run: node tests/ending.test.js [caller] (part of npm test)
 const T = fs.realpathSync(process.env.T || require('./temp')('t'));
 let jira = null; const { world, wait, until } = require('./world.js')(T, () => jira); const K = 'SHOP-101'; const NEXT = 'SHOP-102';
@@ -34,7 +34,7 @@ const CALLERS = {
   continue: { make: paused, act: (w) => w.run(K, { resume: true }), answers: true, because: /is run again/, now: 'paused', then: 'paused' },
   'project removed': { make: paused, act: (w) => w.pipe.endAll(w.pid), because: /its project is removed/, now: 'paused', then: 'paused' },
 };
-// how: 'stop' it fails; 'list' it fails and no list comes; 'second' it works the second time
+// how: 'gone' it fails, and the session ends by itself after a while; 'stop' it fails; 'list' it fails and no list comes; 'second' it works the second time
 function arm(w, how) {
   const { stop, list } = w.kit.driver; let n = 0; w.kit.driver.stop = async (job) => { n += 1; if (how === 'second' && n > 1) return stop(job); if (how === 'list') w.kit.driver.list = async () => null; return { ok: false, error: 'Error: could not stop it' }; };
   return { tries: () => n, heal: () => { w.kit.driver.stop = stop; w.kit.driver.list = list; }, real: { stop, list } };
@@ -48,7 +48,7 @@ const shut = async (w) => { await w.close(); jira.close(); };
 (async () => {
   for (const [name, c] of Object.entries(CALLERS)) {
     if (only && only !== name) continue;
-    for (const how of ['stop', 'list', 'second']) {
+    for (const how of (process.env.HOW ?? 'stop,list,second,gone').split(',')) {
       const w = await open(c); let a = null; let job = null;
       if (c.early) { a = arm(w, how); if (/reopened/.test(name)) { a.heal(); job = await c.make(w); a = arm(w, how); } else job = await c.make(w); } else { job = await c.make(w); a = arm(w, how); }
       const at = `${name}, ${how}`; const r = await c.act(w, job); job ??= await until(() => last(w)?.job);
@@ -61,11 +61,11 @@ const shut = async (w) => { await w.close(); jira.close(); };
           const g = w.pipe.goOn(w.pid, s.id.split(':').at(-1)); assert(g.ok, `${at}: ${g.error}`); assert.equal(w.ticket(K).state, c.then, at); const x = entry(w); assert(x.live && x.unstopped && !x.holds && up(w, job), `${at}: ${JSON.stringify(x)}`); assert(!/no other run/.test(w.pipe.status(w.pid).heldBy?.text ?? '')); w.kit.driver.list = a.real.list;
           const y = await w.run(NEXT); assert(y.ok, `${at}: ${JSON.stringify(y)}`); await until(() => w.kit.starts().length === b + 1); assert(/Another session \(SHOP-101\) could not be stopped/.test(w.kit.starts().at(-1).prompt), 'the next run is not told'); assert(entry(w).unstopped);
         }
-        a.heal();
+        if (how === 'gone') { const j = await a.real.stop(job); assert(j.ok, j.error); } else a.heal();
       }
       await until(() => !up(w, job)).catch(() => { throw new Error(`${at}: it is not tried again`); }); await until(() => !entry(w)?.live); assert.equal(w.ticket(K).state, c.then, at); if (c.then === 'awaiting-approval') assert(w.ticket(K).draft); a.heal(); await shut(w);
     }
-    console.log(`ok   ${name}: a stop that fails, one with no list either, and one that works the second time`);
+    console.log(`ok   ${name}: a stop that fails, one with no list either, one that works the second time, and a session that ends by itself`);
   }
   if (!only || only === 'blind') {
     // Claude Code says that it stopped it, and gives no list: it counts as ended, and is looked for in the next list
