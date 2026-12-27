@@ -292,6 +292,11 @@ function putAway(dir, n, { st }, mask) {
 }
 // One request, from its taking to its answer. work(got) → what is answered. again: also one that has an answer already is asked
 // about (the answer may be an earlier request's; whoever is asked knows it by its id).
+// A file may be looked at while it is being written: one without whole JSON is left until nobody has written to it for settleMs.
+const whole = (dir, settleMs) => ({ name, resumed }) => {
+  if (resumed) return true; const f = path.join(dir, name);
+  try { const st = fs.lstatSync(f); if (!st.isFile() || st.size > 64_000 || Math.abs(Date.now() - Math.max(st.mtimeMs, st.ctimeMs)) >= settleMs) return true; JSON.parse(readTextFile(f)); return true; } catch (err) { return !(err instanceof SyntaxError); }
+};
 async function carryOut(dir, { name: n, resumed }, { mask, handled, refused, closing = () => false, again = false }, work) {
   const file = path.join(dir, n); taking.add(file);
   try {
@@ -304,8 +309,8 @@ async function carryOut(dir, { name: n, resumed }, { mask, handled, refused, clo
 function readStart(file) { const fd = fs.openSync(file, 'r'); try { const b = Buffer.alloc(64_000); return textOf(b.subarray(0, fs.readSync(fd, b, 0, b.length, 0))); } finally { fs.closeSync(fd); } }
 function answerTo(dir, n, body, mask, refused = () => {}) { try { fs.writeFileSync(answerFile(dir, n), String(mask(JSON.stringify({ at: new Date().toISOString(), ...body }, null, 2)))); } catch (err) { refused(n, `The request ${n} was handled, but its answer could not be written (${err.code ?? err.message}): ${body.message ?? body.error ?? ''}`); } }
 const taking = new Set(); // files being taken now: filing can outlast a check, and the next check leaves them alone
-async function takeProposals(dir, propose, max = 20, mask = (x) => x, more = {}) {
-  const list = toTake(dir, max); for (const x of list) taking.add(path.join(dir, x.name));
+async function takeProposals(dir, propose, max = 20, mask = (x) => x, { settleMs = 5000, ...more } = {}) {
+  const list = toTake(dir, 1000).filter(whole(dir, settleMs)).slice(0, max); for (const x of list) taking.add(path.join(dir, x.name));
   try {
     for (const x of list) await carryOut(dir, x, { ...more, mask }, async ({ st, text, resumed }) => {
       try {
@@ -530,8 +535,8 @@ function addEvent(dir, { kind, ticket = null, project = null, title = '', text =
 const phoneFree = (dir, { udid, ticket = null, project = null, reason = '' }) => addEvent(dir, { kind: 'device-released', ticket, project, udid, title: `The phone ${udid} is free`, text: `${ticket ? `${ticket}: ` : ''}${reason}` });
 // A run the coordinator asks for: {"ticket":"SHOP-101","action":"run"} (or "rerun" for a ticket already tested).
 // run(key, action) answers { ok, ... }; the answer is written next to the request, with a line in plain words.
-async function takeRunRequests(dir, run, max = 20, mask = (x) => x, more = {}) {
-  const list = toTake(dir, max);
+async function takeRunRequests(dir, run, max = 20, mask = (x) => x, { settleMs = 5000, ...more } = {}) {
+  const list = toTake(dir, 1000).filter(whole(dir, settleMs)).slice(0, max);
   for (const x of list) await carryOut(dir, x, { ...more, mask }, async ({ st, text, id }) => {
     let out;
     try {

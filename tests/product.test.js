@@ -1483,7 +1483,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       const RD = path.join(cd2, 'run-requests'); fs.mkdirSync(RD, { recursive: true });
       fs.writeFileSync(path.join(RD, 'SHOP-101-a.json'), JSON.stringify({ ticket: 'SHOP-101', action: 'run' })); fs.writeFileSync(path.join(RD, 'SHOP-102-b.json'), JSON.stringify({ ticket: 'SHOP-102', action: 'rerun' }));
       fs.writeFileSync(path.join(RD, 'bad-key.json'), JSON.stringify({ ticket: '../etc', action: 'run' })); fs.writeFileSync(path.join(RD, 'bad-action.json'), JSON.stringify({ ticket: 'SHOP-104', action: 'post' })); fs.writeFileSync(path.join(RD, 'not-json.json'), '{'); fs.mkdirSync(path.join(RD, 'a-folder.json'));
-      const asked = []; assert.equal(await coord.takeRunRequests(RD, async (key, input) => { asked.push([key, input.action]); return key === 'SHOP-101' ? { ok: true, started: true, message: 'SHOP-101 is being tested.' } : { ok: false, error: 'It is running already.' }; }), 6);
+      const asked = []; assert.equal(await coord.takeRunRequests(RD, async (key, input) => { asked.push([key, input.action]); return key === 'SHOP-101' ? { ok: true, started: true, message: 'SHOP-101 is being tested.' } : { ok: false, error: 'It is running already.' }; }, 20, (x) => x, { settleMs: 0 }), 6);
       assert.deepEqual(asked.sort(), [['SHOP-101', 'run'], ['SHOP-102', 'rerun']], 'only a ticket key with run or rerun reaches Test Lab');
       const res = (n) => JSON.parse(fs.readFileSync(path.join(RD, `${n}.result.json`), 'utf8'));
       assert.deepEqual([res('SHOP-101-a').ok, res('SHOP-101-a').message], [true, 'SHOP-101 is being tested.']); assert.equal(res('SHOP-102-b').message, 'Not started: It is running already.');
