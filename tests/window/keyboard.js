@@ -50,6 +50,15 @@ module.exports = (win, app) => {
         await key('Enter'); await wait(300); const opened = await js(`ss.list.find((x) => x.id === ss.open)?.key ?? null`); log('l3 Enter opened:', opened); check(opened === chosen, `Enter opened ${opened}, not ${chosen}`);
         await js(`(() => { ss.open = null; ss.sel = null; ss.list = window.__list; refreshSessions = window.__refresh; studio.view = 'tickets'; renderStudio(); })()`); await size(1280, 860);
       });
+      await section('description', async () => {
+        // (Jira's answer is given here, in the place of the app's own: it changes from one reading to the next)
+        const { ipcMain } = require('electron'); let answer; const say = (v) => { answer = v; }; ipcMain.removeHandler('studio-ticket-text'); ipcMain.handle('studio-ticket-text', () => answer); const words = () => text('#studio .s-text .pre'); await js('studio.texts = {}');
+        const shows = async (re, ms = 5000) => { const t = Date.now(); while (Date.now() - t < ms) { if (re.test(await words())) return true; await wait(80); } return false; };
+        say({ ok: true, text: 'The old words.' }); await open('SHOP-104'); await js(`(() => { const d = document.querySelector('#studio .s-text'); if (d && !d.open) d.open = true; })()`); check(await shows(/The old words/), 'the description is not there');
+        say({ ok: true, text: 'The new words.' }); await js(`S().poll(${JSON.stringify(pid)})`); await show(); const polled = await shows(/The new words/); log('d1 after a check of Jira:', await words()); check(polled, 'after a check of Jira the open ticket keeps its old description');
+        say({ ok: true, text: 'Newer words.' }); await open('SHOP-102'); await open('SHOP-104'); const again = await shows(/Newer words/); log('d2 opened again:', await words()); check(again, 'opened again the ticket keeps its old description');
+        say({ ok: false, error: 'Jira could not be reached.' }); await open('SHOP-102'); await open('SHOP-104'); await shows(/out of date/); const old = await words(); log('d3 Jira does not answer:', old); await shot('3-description'); check(/may be out of date/.test(old) && /Newer words/.test(old), `nothing says that the text may be old: ${old}`);
+      });
       log('keyboard ok');
     } catch (err) { log('FAILED', err.message); await shot('failed').catch(() => {}); }
     app.exit(0);

@@ -879,10 +879,18 @@ function notPostedHtml(t) {
 // bugs the coordinator proposed that were not filed: the ticket is back as it was, and they can still be opened again
 const shelvedHtml = (t) => (t.shelved && t.state !== 'awaiting-approval' && !['running', 'needs-you', 'posting'].includes(t.state) ? `<div class="dim s-shelved">${plural(t.shelved.defects.length, 'proposed bug was', 'proposed bugs were')} not filed. <button type="button" class="link-btn" data-s="reopen" data-what="bugs">Reopen</button></div>` : '');
 // What the ticket asks for, as written in Jira: open before the first run, folded once there is something to read
-async function fetchText(key) { const pid = studio.pid; const texts = (studio.texts ??= {}); texts[key] = { busy: true }; const r = await S().ticketText(pid, key).catch(() => null); texts[key] = r?.ok ? { text: r.text } : { error: r?.error ?? 'Jira did not answer.' }; const box = $('#studio .s-text .pre'); if (box && studio.sel === key) box.innerHTML = textBody(studio.texts[key]); } // only its own box: a redraw here would disturb whatever is being typed or pressed
-const textBody = (x) => (!x || x.busy ? '<span class="dim">reading it from Jira…</span>' : x.error ? `<span class="dim">${esc(x.error)}</span>` : esc(x.text.trim()) || '<span class="dim">The ticket has no description.</span>');
+// Read again when the ticket is opened and after each check of Jira (the title comes with that check): the text of before
+// stays until the new one is there, and when that cannot be had it says so.
+async function fetchText(key) {
+  const pid = studio.pid; const texts = (studio.texts ??= {}); const was = texts[key]; const mine = texts[key] = { text: was?.text, busy: true, poll: studio.status?.lastPoll ?? null };
+  const r = await S().ticketText(pid, key).catch(() => null); if (texts !== studio.texts || texts[key] !== mine) return; // (asked again since: this answer is the older one)
+  texts[key] = { poll: mine.poll, ...(r?.ok ? { text: r.text } : { text: was?.text, error: r?.error ?? 'Jira did not answer.' }) };
+  const box = $('#studio .s-text .pre'); if (box && studio.sel === key) box.innerHTML = textBody(texts[key]); // only its own box: a redraw here would disturb whatever is being typed or pressed
+}
+const textBody = (x) => (x?.text == null ? (x?.error ? `<span class="dim">${esc(x.error)}</span>` : '<span class="dim">reading it from Jira…</span>') : `${x.error ? `<div class="dim" data-text-old>This may be out of date: it could not be read again. ${esc(x.error)}</div>` : ''}${esc(x.text.trim()) || '<span class="dim">The ticket has no description.</span>'}`);
 function ticketTextHtml(t) {
-  const x = studio.texts?.[t.key]; if (!x) fetchText(t.key);
+  if (!studio.texts?.[t.key] || studio.texts[t.key].poll !== (studio.status?.lastPoll ?? null)) fetchText(t.key);
+  const x = studio.texts[t.key];
   const id = `text:${t.key}`; const open = studio.kept[id] ?? !t.runs?.length;
   return `<details class="s-text" data-keep="${esc(id)}"${open ? ' open' : ''}><summary>Description <span class="faint">from Jira</span></summary><div class="pre">${textBody(x)}</div></details>`;
 }
@@ -1519,7 +1527,7 @@ document.addEventListener('click', async (e) => {
   // another ticket was chosen in the same instant and is not drawn yet: this button is still the last one's, and does nothing
   if (t && studio.drawn !== t.key && btn.closest('#s-panel')) return;
   if (a === 'next-draft') return openTicketCard(btn.dataset.key);
-  if (a === 'select') { studio.next = null; readNote(); if (typeof panelGivesWay === 'function') panelGivesWay(); studio.view = 'tickets'; if (studio.sel !== btn.dataset.key || waitsForMe(t)) { studio.pane = 'overview'; studio.det = null; if (state.viewer) { state.viewer = null; showViewer(); } } studio.sel = btn.dataset.key; studio.eventsRun = undefined; if (studio.texts?.[studio.sel]?.error) delete studio.texts[studio.sel]; await loadStatus(); return renderStudio(); }
+  if (a === 'select') { studio.next = null; readNote(); if (typeof panelGivesWay === 'function') panelGivesWay(); studio.view = 'tickets'; if (studio.sel !== btn.dataset.key || waitsForMe(t)) { studio.pane = 'overview'; studio.det = null; if (state.viewer) { state.viewer = null; showViewer(); } } studio.sel = btn.dataset.key; studio.eventsRun = undefined; if (studio.texts?.[studio.sel]) studio.texts[studio.sel].poll = undefined; /* read again */ await loadStatus(); return renderStudio(); }
   if (a === 'filter') { studio.jira = null; const i = btn.dataset.i; const ask = studio.filterAsked = {}; studio.filter = i === '' ? null : i === 'sprint' ? 'sprint' : Number(i); studio.filterResult = null; renderStudio(); if (studio.filter != null) { const r = studio.filter === 'sprint' ? await S().find(pid, 'sprint') : await S().filter(pid, studio.filter); if (studio.filterAsked === ask && studio.pid === pid) { studio.filterResult = r; renderStudio(); } } return; }
   if (a === 'ask-jira') return findTickets(studio.q);
   if (a === 'find-clear') { studio.q = ''; studio.jira = null; renderStudio(); return $('#s-find')?.focus(); }
