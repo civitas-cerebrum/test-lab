@@ -1926,7 +1926,9 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     const there = moved ?? (to && x.ownMove === to ? to : null); // (a move of this draft that somebody has undone since says nothing about where it is)
     if (there) x.status = there; else if (status) x.status = status; // what Jira now says, from the post result (the ticket may have left the pickup query)
     // what an earlier run's draft had sent before this run replaced it belongs to the same record
-    const whole = [...(x.posted?.early ?? []), ...all];
+    // (a bug or a file this draft left out because the ticket has it, and that is in that record already, is there once)
+    const again = (w) => w.before && (x.posted?.early ?? []).some((y) => y.ok && y.kind === w.kind && (w.kind !== 'defect' ? postRecord.partOf(y) === postRecord.partOf(w) : y.key && w.key ? y.key === w.key : sameTitle(y.title, w.title)));
+    const whole = [...(x.posted?.early ?? []), ...all.filter((w) => !again(w))];
     // a draft said no to does not take the place of an earlier post: what it had sent, or may have, is added to that record
     const was = state === 'rejected' && (x.posted?.writes ?? []).some((w) => w.of !== at) ? x.posted : null;
     if (was) { if (all.length) x.posted = { ...was, url: was.url ?? link, movedTo: to ?? was.movedTo ?? null, status: there || was.status || status || x.status, writes: [...was.writes.filter((w) => w.of !== at), ...all] }; return; }
