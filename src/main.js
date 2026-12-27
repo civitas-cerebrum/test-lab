@@ -97,7 +97,7 @@ const sessionTerms = new Map(); // key -> { pty, job }
 // A pty is let go of in this order: its listeners first (a callback that fires while the app is quitting aborts the
 // process), then the process. What is typed or pasted goes in small pieces, each after the one before: a large paste
 // written in one piece is dropped by the pty.
-function dropPty(t) { if (!t) return; t.queue = ''; clearTimeout(t.pump); for (const s of t.subs ?? []) { try { s.dispose(); } catch { /* gone */ } } t.subs = []; const c = closePty(t.pty); closing.add(c); c.finally(() => closing.delete(c)); }
+function dropPty(t) { if (!t) return; t.queue = ''; t.gone?.(); clearTimeout(t.pump); for (const s of t.subs ?? []) { try { s.dispose(); } catch { /* gone */ } } t.subs = []; const c = closePty(t.pty); closing.add(c); c.finally(() => closing.delete(c)); }
 const closing = new Set(); const { closePty, guardPty, readPty, lives } = require('./closepty'); // terminals on their way out (on Windows that takes a moment, and never this thread)
 // (a terminal is opened once those have closed: node-pty's list has no lock, and one that ends just then can spoil the opening)
 const quiet = async (asked) => { const x = await asked; await Promise.race([Promise.all([...closing]), new Promise((r) => setTimeout(r, 2500))]); return x; };
@@ -119,7 +119,8 @@ function feedPty(t, data, say = () => {}) {
   if (!t || typeof data !== 'string' || !data) return false;
   const waiting = t.queue?.length ?? 0;
   if (waiting + data.length > PASTE_MAX) { say(`Not pasted: ${count(data.length)} characters${waiting ? `, with ${count(waiting)} still being written,` : ''} is over what the terminal takes at once (${count(PASTE_MAX)} characters). Nothing of it was sent. Paste it in parts, or give the session a file to read.`); return false; }
-  if (waiting && data.length > 1) say(`A paste is still being written (${count(waiting)} characters to go). This one, ${count(data.length)} characters, follows it.`);
+  if (t.behind) say(`A paste from before is still being sent to this session (${count(t.behind().reduce((n, x) => n + (x.queue?.length ?? 0), 0))} characters to go). What you type or paste now follows it.`);
+  else if (waiting && data.length > 1) say(`A paste is still being written (${count(waiting)} characters to go). This one, ${count(data.length)} characters, follows it.`);
   else if (data.length > 1) say(''); // a paste that goes through takes the line about an earlier one away
   if (!waiting) t.sent = 0;
   t.queue = (t.queue ?? '') + data; t.sent += data.length;
@@ -129,7 +130,7 @@ function feedPty(t, data, say = () => {}) {
     try { t.pty.write(piece); } catch { const lost = t.queue.length + piece.length; t.queue = ''; say(`The terminal closed while a paste was being written: the last ${count(lost)} characters were not sent.`); return t.drained?.(); }
     if (t.queue) t.pump = setTimeout(pump, PASTE_GAP_MS); else t.drained?.();
   };
-  if (!t.pump) pump();
+  t.go = pump; if (!t.pump && !t.behind) pump();
   return true;
 }
 // The person leaves a terminal (back to the list, another session, the panel closed) while a paste is still being
@@ -137,13 +138,21 @@ function feedPty(t, data, say = () => {}) {
 function letGo(t, say = () => {}) {
   if (!t) return;
   if (!t.queue) return dropPty(t);
+  t.done = new Promise((r) => { t.gone = r; });
   say(`A paste was still being written when you left: the last ${count(t.queue.length)} characters are being sent in the background. Nothing is cut.`);
   for (const s of t.subs ?? []) { try { s.dispose(); } catch { /* gone */ } } t.subs = [];
   // (the terminal is let go a moment after the last piece: `claude attach` still has to hand it to the session)
   leaving.add(t); t.drained = () => { t.drained = null; setTimeout(() => { leaving.delete(t); dropPty(t); }, settleMs(t)); };
-  try { t.subs.push(t.pty.onExit(() => { leaving.delete(t); t.queue = ''; clearTimeout(t.pump); })); } catch { /* gone */ }
+  try { t.subs.push(t.pty.onExit(() => { leaving.delete(t); t.queue = ''; clearTimeout(t.pump); t.gone(); })); } catch { /* gone */ }
 }
 const leaving = new Set(); // terminals that finish a paste in the background; closed with the app
+// A session opened again while its earlier terminal still finishes a paste: both write to the same session, so what is
+// typed into the new one waits until that one has handed over its last piece, and nothing lands inside the paste.
+function follow(t) {
+  const before = [...leaving].filter((x) => x.job === t.job); if (!before.length) return;
+  t.behind = () => before.filter((x) => leaving.has(x));
+  Promise.all(before.map((x) => x.done)).then(() => { t.behind = null; if (t.queue && !t.pump) t.go(); });
+}
 // A quit while a paste is still being written cuts it: the terminals close with the app. It is not lost without a
 // word. What was cut is put down (which terminal, how much), and said when that terminal is next opened.
 const cutFile = () => path.join(app.getPath('userData'), 'pastes-cut.json');
@@ -174,7 +183,7 @@ async function openSession(sender, key, { cols = 100, rows = 30 } = {}) {
   try { const l = launchWith(s.bin, ['attach', s.job]); pty = guardPty(loadPty().spawn(l.file, [...l.pre, 'attach', s.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } })); }
   catch (err) { return { ok: false, error: `The terminal could not start: ${String(err.message ?? err).slice(0, 200)}` }; }
   const mine = { pty, job: s.job, tail: '', subs: [] };
-  sessionTerms.set(key, mine);
+  sessionTerms.set(key, mine); follow(mine);
   mine.subs.push(readPty(pty, masked(s.masking, (out) => { mine.tail = (mine.tail + out).slice(-2000); if (sessionTerms.get(key) === mine && !sender.isDestroyed()) sender.send('session-data', { key, data: out }); })));
   mine.subs.push(pty.onExit((x) => { if (sessionTerms.get(key) === mine) { sessionTerms.delete(key); clearTimeout(mine.pump); if (!sender.isDestroyed()) sender.send('session-exit', key, { code: x?.exitCode ?? null, last: lastLine(mine.tail) }); } }));
   setTimeout(() => sayCutPaste(key, sayTo(sender, 'session-note', key)), 300);
@@ -192,7 +201,7 @@ async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   try { const l = launchWith(claudeBin, ['attach', co.job]); pty = guardPty(loadPty().spawn(l.file, [...l.pre, 'attach', co.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } })); }
   catch (err) { return { ok: false, error: `The terminal could not start: ${String(err.message ?? err).slice(0, 200)}` }; }
   const mine = { pty, job: co.job, subs: [] };
-  term = mine;
+  term = mine; follow(mine);
   // the coordinator's terminal is masked like a tester's, with every project's secrets (it serves them all)
   const P = product?.pipeline;
   mine.subs.push(readPty(pty, masked(P?.terminalMask(), (out) => { if (term === mine && !sender.isDestroyed()) sender.send('console-data', out); })));
@@ -235,6 +244,7 @@ function loopStatus() {
   try { if (product?.pipeline?.maskAny) h = product.pipeline.maskAny(h); } catch { /* the product is not set up yet */ }
   if (h.status === 'down' && pr.unread) h = { ...h, label: 'not started', reason: `Test Lab does not know whether you had stopped the coordinator: ${pr.unread}. So it did not start it. Start it when you want it.` };
   else if (h.status === 'down' && pr.stoppedByUser) h = { ...h, label: 'stopped by you', reason: 'You stopped the coordinator. Test Lab does not start it again until you start it (or switch "keep running" off and on).' };
+  else if (h.status !== 'down' && stopWanted && co.coordinator?.job === stopWanted.job) h = { ...h, reason: `You stopped the coordinator, and it goes on. ${stopWanted.error}` };
   else if (h.status === 'down' && ensuring) h = { ...h, label: 'starting', reason: 'Test Lab is starting the coordinator.' };
   else if (h.status === 'down' && startProblem) h = { ...h, label: startProblem.kind === 'trust' ? 'needs your OK' : 'could not start', reason: `${startProblem.why} ${startProblem.next}`, problem: startProblem };
   else if (h.status === 'down' && pr.keepRunning && ensureWhy && !/^(running|starting|checking)/.test(ensureWhy)) h = { ...h, reason: `${h.reason} Test Lab did not start one: ${ensureWhy}.` };
@@ -268,8 +278,18 @@ function productHealth() {
 }
 // what the coordinator asks for is taken within seconds, not at the next slow tick, whoever started it: one timer
 let boxes = null; const watchBoxes = () => { boxes ??= setInterval(() => { takeProposals(); takeJiraRequests(); takeRunRequests(); }, 3000); };
+// The coordinator the person stopped, and Claude Code did not: tried again at each look, until it has ended or is started again
+let stopWanted = null; let stoppingAgain = false;
+async function stopAgain() {
+  if (!stopWanted || stoppingAgain) return; stoppingAgain = true; const { job, coordinator } = stopWanted;
+  try {
+    const r = await loop.control({ action: 'stop', claudeBin: claudeBin(), job, coordinator }); if (stopWanted?.job !== job) return;
+    if (r.still) { stopWanted.error = r.error; return; }
+    stopWanted = null; prefs?.set({ stoppedByUser: true }); closeConsole(); // (ended, or not in the list any more)
+  } catch { /* the next look */ } finally { stoppingAgain = false; }
+}
 async function watchHealth() {
-  watchBoxes();
+  watchBoxes(); await stopAgain();
   let list = null; const stoppedBefore = !!prefs?.read().stoppedByUser; // (a stop while the list is asked for is newer than the list)
   try { list = await loop.listSessions(findBin('claude', process.env.TEST_LAB_CLAUDE_BIN)); if (list) running = new Map(list.map((x) => [x.id, x])); } catch { /* keep the last answer */ }
   writeHolds(); writeSessionsCalm();
@@ -857,7 +877,7 @@ app.whenReady().then(() => {
     let r;
     if (action === 'start') {
       // the person starts it: their earlier stop no longer holds
-      r = await startCoordinator(co);
+      stopWanted = null; r = await startCoordinator(co);
       if (r.ok) prefs.set({ stoppedByUser: false });
     } else {
       // a restart loads what the session was started with, so the handbook is put right first
@@ -867,7 +887,8 @@ app.whenReady().then(() => {
       else r = await loop.control({ action: String(action), claudeBin: claudeBin(), workspace: loopWorkspace(), job: co?.job ?? null, coordinator: co });
       // stopped from Test Lab: it stays stopped until the person starts it again
       if (r.ok && action === 'stop') prefs.set({ stoppedByUser: true });
-      closeConsole();
+      stopWanted = action === 'stop' && r.still ? { job: co.job, coordinator: co, error: r.error } : null;
+      if (r.ok || action !== 'stop') closeConsole(); // (not stopped: it works on, and so does its terminal)
     }
     await watchHealth();
     setTimeout(() => { refresh(true); watchHealth(); }, 4000);

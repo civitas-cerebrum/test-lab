@@ -147,7 +147,7 @@ function advance(id) {
   const p = t.prompt; const key = p.match(/\b[A-Z][A-Z0-9]+-\d+\b/)?.[0] ?? 'TICKET-1';
   const answerFile = path.join(jobs, id, 'answer');
   const answered = () => { try { const a = fs.readFileSync(answerFile, 'utf8'); fs.rmSync(answerFile); return a || 'yes'; } catch { return null; } };
-  const to = (step, patch = {}) => { st = { ...st, ...patch, updatedAt: new Date().toISOString(), tester: { ...st.tester, step, at: Date.now() } }; write(id, st); return st; };
+  const to = (step, patch = {}) => { st = { ...st, ...patch, updatedAt: new Date().toISOString(), tester: { ...st.tester, step, at: Date.now() } }; const cur = read(id); if (cur?.state === 'stopped') return cur; write(id, st); return st; }; // (stopped since it was read: a stop is not undone by a look)
   const working = { state: 'working', status: 'busy', waitingFor: null, needs: undefined };
   const due = Date.now() - t.at >= STEP_MS;
   if (t.step === 'start' && due && /\[fake:hand\]/.test(p)) { st.tester.hand = true; return to('hand', working); }
@@ -279,7 +279,7 @@ if (argv.includes('--bg')) {
   process.exit(0);
 }
 if (cmd === 'stop' && fs.existsSync(path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'fail-stop'))) { process.stderr.write('Error: could not stop it\n'); process.exit(1); }
-if (cmd === 'stop' || cmd === 'kill') { const st = read(job); if (!st) process.exit(1); write(job, { ...st, state: 'stopped', status: undefined, waitingFor: null, needs: undefined, fan: [] }); process.stdout.write(`stopped ${job}\n`); process.exit(0); }
+if (cmd === 'stop' || cmd === 'kill') { const st = read(job); if (!st) process.exit(1); write(job, { ...st, state: 'stopped', status: undefined, waitingFor: null, needs: undefined, fan: [] }); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); { const now_ = read(job); if (now_ && now_.state !== 'stopped') write(job, { ...now_, state: 'stopped', status: undefined, waitingFor: null, needs: undefined, fan: [] }); } process.stdout.write(`stopped ${job}\n`); process.exit(0); } // (looked at again: a look that had read it before writes at the same moment)
 if (cmd === 'respawn') process.exit(read(job) ? 0 : 1);
 
 if (cmd === undefined && config) {

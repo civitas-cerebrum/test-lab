@@ -45,6 +45,7 @@ contextBridge.exposeInMainWorld('lab', {
     close: (key) => ipcRenderer.invoke('session-close', key),
     stop: (key) => ipcRenderer.invoke('session-stop', key),
     continue: (key) => ipcRenderer.invoke('session-continue', key),
+    goOn: (key) => ipcRenderer.invoke('session-go-on', key),
     onData: (fn) => ipcRenderer.on('session-data', (_e, m) => fn(m)),
     onNote: (fn) => ipcRenderer.on('session-note', (_e, key, text) => fn(key, text)),
     onExit: (fn) => ipcRenderer.on('session-exit', (_e, key, info) => fn(key, info ?? {})),

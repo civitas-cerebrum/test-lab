@@ -884,8 +884,8 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       await until(() => pS.events(pid, run().id).some((e) => e.kind === 'error' && /did not pick up the project's accounts and settings/.test(e.text)), 8000);
       assert(!fs.existsSync(path.join(run().sdir, 'secrets.json')), 'a secrets file the session did not take is removed');
       const refused = await pS.stop(pid); assert(!refused.ok && /did not stop the session/.test(refused.error), JSON.stringify(refused));
-      assert.equal(pS.status(pid).active?.key, 'SHOP-104', 'the run is not closed under a session that still runs'); assert.equal(tS().state, 'running');
-      stopWorks = true; assert((await pS.stop(pid)).ok); await until(() => !pS.status(pid).active, 8000);
+      assert.equal(pS.status(pid).active?.key, 'SHOP-104', 'the run is not closed under a session that still runs'); assert.equal(tS().state, 'needs-you', 'and it says so');
+      stopWorks = true; await until(() => !pS.status(pid).active, 8000); assert.equal(tS().state, 'stopped', 'tried again by itself');
     } finally { delete process.env.TEST_LAB_FAKE_STEP_MS; }
     pS.close();
     console.log('17b an unattended session: reads Achilles and its own spilled results without a question; a session listed late is still followed; an untaken secrets file is removed and said; a refused stop keeps the run');
