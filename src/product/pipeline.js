@@ -2576,7 +2576,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const off = co ? !co.on : !st.on;
       // a run someone asked for (the coordinator's run request) starts when the project is free, switch on or off
       // (a rerun asked for over a draft that waits: the draft stays approvable until this start)
-      const askedNext = () => Object.values(st.tickets).filter((t) => (t.state === 'queued' && t.asked) || (t.state === 'awaiting-approval' && t.rerunAsked)).sort((a, b) => goesOnFirst(a, b) || String(a.askedAt ?? a.queuedAt).localeCompare(String(b.askedAt ?? b.queuedAt))).find((t) => !later(t) && !holder(t.key, p.id, true, near) && free(t));
+      const askedNext = (which = () => true) => Object.values(st.tickets).filter((t) => which(t) && ((t.state === 'queued' && t.asked) || (t.state === 'awaiting-approval' && t.rerunAsked))).sort((a, b) => goesOnFirst(a, b) || String(a.askedAt ?? a.queuedAt).localeCompare(String(b.askedAt ?? b.queuedAt))).find((t) => !later(t) && !holder(t.key, p.id, true, near) && free(t));
       const quiet = quietOf(p); // no run starts in the team's quiet hours: no ticket is even asked about
       if (quietSeen.has(p.id) && quietSeen.get(p.id) !== (quiet?.until ?? '')) onChange(p.id); quietSeen.set(p.id, quiet?.until ?? ''); // (the list says so: from their first minute, and no longer than they last)
       if (off) { if (!nobody && !inDoubt(p.id, st) && !quiet && !live.has(p.id) && !starting.has(p.id)) { const asked = askedNext(); if (asked) run(p.id, asked.key, { alone: true, again: !!asked.askedAgain || !!asked.rerunAsked, withoutUntrusted: !!asked.withoutUntrusted }).catch(() => {}); } continue; }
@@ -2584,7 +2584,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const since = Date.now() - Date.parse(st.lastPoll); const wait = (notBefore.get(p.id) ?? 0) - Date.now();
       if (!st.lastPoll || !(since >= 0 && since < p.workflow.pollMinutes * 60e3)) { if (wait <= 0 || wait > RETRY_MAX_MS) { notBefore.set(p.id, Date.now() + RETRY_MS); poll(p.id).then((r) => { if (r.ok) tick(); }).catch(() => {}); } continue; }
       if (inDoubt(p.id, st)) continue; // nothing starts by itself on a record that may be old or gone
-      if (co) continue; // the coordinator picks the tickets; the list is only kept fresh
+      // an attached session picks the tickets and the list is only kept fresh; what the person asked for here, with "Run after", still starts
+      if (co) { if (!nobody && !quiet && !live.has(p.id) && !starting.has(p.id)) { const asked = askedNext((t) => t.state === 'queued' && t.pressed); if (asked) run(p.id, asked.key, { alone: true, again: !!asked.askedAgain, withoutUntrusted: !!asked.withoutUntrusted }).catch(() => {}); } continue; }
       if (nobody || quiet || live.has(p.id) || starting.has(p.id)) continue;
       const queued = Object.values(st.tickets).filter((t) => t.state === 'queued' && !later(t) && !staysPut(t)).sort((a, b) => goesOnFirst(a, b) || String(a.queuedAt).localeCompare(String(b.queuedAt)));
       // a ticket whose run needs the person's OK for a folder waits, and says so (status); the others go on

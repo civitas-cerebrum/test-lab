@@ -43,6 +43,8 @@ module.exports = (win, app) => {
       // one the loop has no record of, with a folder of evidence
       await js(`(() => { studio.view = 'tickets'; renderStudio(); document.querySelector('#studio .s-ticket[data-key="SHOP-102"]').click(); })()`); await until(`studio.sel === 'SHOP-102'`); await tab('evidence'); await until(`!!document.querySelector('#studio [data-ev]')`, 5000).catch(() => {}); const p8 = await page(); log('l7 no run, only a folder of evidence:', JSON.stringify(p8.files)); check(JSON.stringify(p8.files) === JSON.stringify([[null, 'proof.png']]), `its evidence is not shown: ${p8.text}`);
       await js(`(async () => { showProject(${JSON.stringify(ops)}); await loadStatus(); renderStudio(); })()`); await loop(); await key('SHOP-101'); await until(`studio.pid === ${JSON.stringify(shop)} && studio.sel === 'SHOP-101'`); log('l6 a ticket of the other project opens in it'); await wait(200); check(/SHOP-101/.test((await page()).head), 'its page is not shown');
+      // l9 an attached session picks the tickets: a queued ticket names it, and promises no start of Test Lab's
+      const q9 = await js(`(() => { const s = studio.status; studio.status = { ...s, on: true, auto: { by: 'coordinator', name: 'My loop', owned: false, up: true, on: true } }; renderStudio(); const t = document.querySelector('#queued-says')?.innerText ?? ''; studio.status = s; renderStudio(); return t; })()`); log('l9', q9); check(/My loop picks up this project's tickets/.test(q9) && !/starts by itself/.test(q9), `beside an attached session a queued ticket says: ${q9}`);
       log('loop-page ok');
     } catch (err) { log('FAILED', err.message); await shot('failed').catch(() => {}); }
     app.exit(0);

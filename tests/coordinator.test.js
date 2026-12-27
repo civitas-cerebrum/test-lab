@@ -156,6 +156,11 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
     const r = await L.ask('SHOP-103'); assert(r.queued && /My loop/.test(r.message) && !/it starts (when|after)/.test(r.message), JSON.stringify(r)); await L.pipe.stop(L.pid); await wait(700); assert.equal(L.pipe.status(L.pid).active, null, 'nothing starts it'); L.pipe.close();
   });
 
+  await check('beside an attached session what the person asked for here still starts, and nothing else does', async () => {
+    const L = lab({ auto: { by: 'coordinator', name: 'My loop', on: true } }); await L.pipe.poll(L.pid); assert((await L.pipe.run(L.pid, 'SHOP-101')).ok);
+    assert((await L.ask('SHOP-103')).queued); assert(L.pipe.runAfter(L.pid, 'SHOP-104').ok); await L.pipe.stop(L.pid); await until(() => L.pipe.status(L.pid).active, 'the one the person pressed'); assert.equal(L.pipe.status(L.pid).active.key, 'SHOP-104');
+    await L.pipe.stop(L.pid); await wait(700); assert.equal(L.pipe.status(L.pid).active, null); L.pipe.close();
+  });
   await check('the held tickets are right in every folder a coordinator runs in, also one with an older list', async () => {
     const [a, b] = ['one', 'two'].map((n) => path.join(T, n, 'held-by-projects.json')); const now = [{ key: 'SHOP-101', project: 'Web shop', state: 'running' }];
     fs.mkdirSync(path.dirname(b), { recursive: true }); fs.writeFileSync(b, JSON.stringify({ tickets: [{ key: 'SHOP-9' }] }));
