@@ -31,6 +31,9 @@ module.exports = (win, app) => {
         const row = await text('#s-panel [data-runrow]');
         log(`3 (${w}) the run line:`, row);
         check(row === `Tested: PR #${PR} · build ${BUILD} (${HEAD}) · Android · UK staging for the stage "Test" Run again`, `the run line does not say what was tested (PR, build number, commit, platform, market, environment and, with more than one, the stage; no path): ${row}`);
+        // 3b a post of an earlier version whose stage may be mistaken: asked here too, as its move waits for the answer
+        const ask = JSON.parse(await js(`(() => { const was = studio.status; studio.status = { ...was, tickets: was.tickets.map((t) => (t.key === '${KEY}' ? { ...t, stageUnsure: 'Test' } : t)) }; renderStudio(); const e = document.querySelector('#pin[data-pin=posted] #stage-gone'); const r = { says: e?.innerText.replace(/\\s+/g, ' ') ?? '', stages: e?.querySelectorAll('[data-draft-stage] option').length ?? 0 }; studio.status = was; renderStudio(); return JSON.stringify({ ...r, after: !!document.querySelector('#stage-gone') }); })()`));
+        log(`3b (${w}) asked for the stage:`, JSON.stringify(ask)); check(/the ticket is not moved before you say which it is/.test(ask.says) && !/Don't post/.test(ask.says) && ask.stages > 2 && !ask.after, `the posted block does not ask which stage it was: ${JSON.stringify(ask)}`);
         // 4 Outcome: always shown, not folded, the verdict line first
         const out = JSON.parse(await js(`JSON.stringify((() => { const s = document.querySelector('#s-outcome'); return s && { folded: !!s.closest('details') || !!document.querySelector('#s-panel details.s-old'), head: s.querySelector('h3')?.innerText.trim(), first: s.querySelector('.md')?.innerText.trim().split('\\n')[0] ?? '' }; })())`));
         log(`4 (${w}) Outcome:`, JSON.stringify(out));

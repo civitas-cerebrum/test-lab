@@ -103,6 +103,17 @@ function lab(name, edit = () => {}, over = {}, pipeline = {}) {
       const r = await w.post(); assert(r.ok, r.error); assert.equal(now_(), to); await w.close();
     }
   });
+  await check('9 the same after such a draft was posted and Jira refused its move: Retry sends the rest, and the move once the stage is chosen', async () => {
+    const again = async (w) => { let r = await w.pipe.retryPost(w.pid, KEY); if (!r.ok && /Retry again if it may go/.test(r.error)) r = await w.pipe.retryPost(w.pid, KEY); return r; };
+    for (const [n, to] of [['i1', 'Ready for QA'], ['i2', 'Tested'], ['i3', null]]) {
+      at(KEY, 'In Review'); const w = lab(n, (p) => { p.stages = [stage({ id: 'pre-merge' }), stage({ id: 'look1', name: 'Only a look', statuses: ['Translated'], posts: { comment: true, defects: true, move: false, pr: false }, onPass: null, onFail: null })]; }); await w.poll(); const own = w.ticket(KEY).stage; await w.go(); jira.fails.transition = 1; assert((await w.post()).ok); assert.equal(now_(), 'In Review');
+      w.edit(KEY, (t) => { const r = t.runs.at(-1); delete r.envs; r.stage = 'main'; Object.assign(t.draft, { stage: 'main', stageName: 'Test' }); t.posted.writes.find((x) => x.kind === 'move').to = 'Tested'; }); const move = () => w.ticket(KEY).posted.writes.find((x) => x.kind === 'move');
+      assert.equal(w.ticket(KEY).stageUnsure, 'Test'); let q = await w.pipe.retryPost(w.pid, KEY); assert(!q.ok && /Choose the stage it counts for/.test(q.error), JSON.stringify(q)); assert.equal(now_(), 'In Review', 'the old move was sent'); assert(move().retry);
+      if (n === 'i1') { w.edit(KEY, (t) => { const c = t.posted.writes.find((x) => x.kind === 'comment'); Object.assign(c, { ok: false, retry: true, error: 'Jira is busy.', text: t.draft.text ?? t.draft.kept?.text ?? 'Works.' }); delete c.url; }); const k = jira.writes.length; q = await again(w); assert.deepStrictEqual(jira.writes.slice(k).map((x) => x.kind), ['comment'], JSON.stringify(q)); assert.match(move().error, /Choose the stage it counts for/); assert.equal(now_(), 'In Review'); }
+      const r = w.pipe.setDraftStage(w.pid, KEY, to === 'Tested' ? 'main' : to ? own : 'look1'); assert(r.ok, r.error); assert.equal(w.ticket(KEY).stageUnsure, undefined); assert.equal(now_(), 'In Review', 'choosing sends nothing');
+      if (to) { const x = await again(w); assert(x.ok, JSON.stringify(x)); assert.equal(now_(), to); assert(move().ok); } else { assert(!move().retry && /does not move it/.test(move().error), JSON.stringify(move())); assert(!(await w.pipe.retryPost(w.pid, KEY)).ok); assert.equal(now_(), 'In Review'); } await w.close();
+    }
+  });
   await check('10 a paused run before the merge is not continued when its stage tests at another place now: another preview address, or this computer', async () => {
     const url = 'https://pr-{number}.preview.example.test'; const set = (w, x) => { const p = w.projects.get(w.pid); const r = w.projects.save({ ...p, practices: { ...p.practices, preMerge: { ...p.practices.preMerge, ...x } } }); assert(r.ok, r.problems?.join()); };
     for (const [n, x, why] of [['j1', {}, null], ['j2', { previewUrl: 'https://{number}.new.example.test' }, /started on the preview https:\/\/pr-42\.preview\.example\.test, and this stage now tests on the preview https:\/\/\{number\}\.new\.example\.test/], ['j3', { where: 'local', codeRepos: [T], start: 'npm start' }, /and this stage now tests on this computer/]]) {
