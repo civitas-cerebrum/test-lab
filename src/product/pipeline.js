@@ -1148,7 +1148,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     const current = projects.get(pid); if (!current) return { ok: false, error: 'No such project' };
     if (pollQueries(current) !== asked) return again > 0 ? poll(pid, again - 1) : { ok: false, error: 'The pickup query kept changing; not polled.' };
     update(pid, (st) => {
-      notBefore.delete(pid); st.lastPoll = now(); st.lastError = null; st.lastErrorKind = null; if (more) st.more = true; else delete st.more;
+      notBefore.delete(pid); woken.jira = Date.now(); st.lastPoll = now(); st.lastError = null; st.lastErrorKind = null; if (more) st.more = true; else delete st.more;
       for (const { i, stage } of found.values()) {
         const t = st.tickets[i.key];
         if (!t) { st.tickets[i.key] = { key: i.key, summary: i.summary, status: i.status, type: i.type, assignee: i.assignee, stage: stage.id, stageName: stage.name, state: 'queued', queuedAt: now(), runs: [], history: [], outside: false }; continue; }
@@ -1639,13 +1639,18 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     let jira; let issue;
     try { jira = jiraFor(project); issue = await jira.issue(key); } catch (err) {
       if (['signin', 'keychain', 'unreachable', 'server'].includes(err.kind)) poll(pid).catch(() => {}); // the header says it now, not at the next check
+      // one whose turn it was, with nobody at the button: it says why it waits, and is tried again (told when it takes long)
+      if (alone && !closed) return notStarted(pid, key, waitFor({ cause: 'jira', reason: `Jira could not be asked whether ${key} is still to be tested (${err.message.replace(/[.\s]+$/, '')}).` }), resume, { byQueue, withoutUntrusted });
       return { ok: false, error: err.message };
     }
     const at = resume ? null : await placed(pid, project, key, issue.status); if (closed) return { ok: false, error: `The run did not start: ${CLOSING}` };
     if (at?.no) return notStarted(pid, key, { error: at.no, ...(at.back ? { back: true } : {}), ...(at.later ? { later: { reason: at.no, until: new Date(Date.now() + 60e3).toISOString() } } : {}) }, false, { byQueue, withoutUntrusted });
     const known = load(pid).tickets[key];
     // nothing of it could be posted: said before the run, whoever starts it (a session that was cut off still goes on)
-    { const no = resume ? null : untouchable(project.practices, key, issue); if (no) return notStarted(pid, key, { error: `${no} Nothing of it could be posted, so it is not tested.`, back: true }, false, { byQueue, withoutUntrusted }); }
+    { const no = resume ? null : untouchable(project.practices, key, issue);
+      // in its turn in the queue it is passed over, as a check of Jira would have done now: when it comes back it is work again
+      if (no && byQueue && known?.state === 'queued' && !known.asked && !known.pressed) { update(pid, (st) => { const t = st.tickets[key]; t.state = 'skipped'; t.away = true; t.outside = true; seenIn(t, issue.status); t.error = `Not tested: ${no}`; delete t.deferred; }); journal(pid, { what: 'refused', key, why: no }); setTimeout(() => tick(), 50).unref?.(); return { ok: false, error: no }; }
+      if (no) return notStarted(pid, key, { error: `${no} Nothing of it could be posted, so it is not tested.`, back: true }, false, { byQueue, withoutUntrusted }); }
     const stage = (known ? null : at?.stage) ?? stageOf(project, known?.stage ?? 'main'); { const gone = envGone(project, stage, resume); if (gone) return notStarted(pid, key, gone, resume, { byQueue, withoutUntrusted }); } const off = jira.clockAhead?.() ?? 0;
     // the one place a run starts in: what no person pressed and nobody asked for goes no further than the limit
     if (by === 'queue' && !resume && known && (turnOf(known) || countOf(known, off).over)) {
