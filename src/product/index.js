@@ -377,7 +377,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-draft-stage', P((pid, key, id) => pipeline.setDraftStage(pid, String(key), String(id))));
   ipcMain.handle('studio-draft-move', P((pid, key, on) => pipeline.setMove(pid, String(key), !!on)));
   // the ticket's own description, read from Jira when the ticket is opened (read-only, kept nowhere)
-  ipcMain.handle('studio-ticket-text', P(async (pid, key) => { if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; const i = await jiraFor(projects.get(pid)).issue(String(key)); pipeline.statusRead(pid, String(key), i.status); return { ok: true, text: i.description ?? '' }; }));
+  ipcMain.handle('studio-ticket-text', P(async (pid, key) => { if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; const i = await jiraFor(projects.get(pid)).issue(String(key)); pipeline.issueRead(pid, String(key), i); return { ok: true, text: i.description ?? '' }; }));
   // the list's search box, the open sprint and saved filters: read-only searches, each result marked known or not
   const search = createSearch({ projects, pipeline, jiraFor });
   ipcMain.handle('studio-filter', P((pid, index) => search.filter(pid, Number(index))));

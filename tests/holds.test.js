@@ -755,5 +755,9 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
     // one started by hand from outside the filter: the person knew
     await fresh(); status('In Progress'); w = world('q60c', PLAIN); await w.run(KEY); t = await w.settled(KEY); await w.pipe.poll(w.pid); r = await w.pipe.post(w.pid, KEY, t.draft.sha); assert(r.ok, r.error); await w.close();
   });
+  await check('q61 the opened ticket has the title, type and assignee Jira gives now, also once it left the filter', async () => {
+    const w = world('q61', PLAIN); const t = await draft(w); const f = jira.issues[KEY].fields; f.assignee = { accountId: 'u4', displayName: 'Dana Developer' }; f.summary = 'Checkout with any card'; assert((await w.pipe.post(w.pid, KEY, t.draft.sha)).ok); let x = w.ticket(KEY); assert.deepEqual([x.assignee, x.summary, x.status], ['Dana Developer', 'Checkout with any card', 'Tested'], 'as the post read it');
+    f.assignee = null; f.summary = 'Checkout with a card'; status('In Review'); await w.pipe.poll(w.pid); w.pipe.issueRead(w.pid, KEY, await require('../src/product/jira.js').createJiraClient({ site: 'x', email: 'qa@example.test', token: 'stub-token', baseUrl: jira.url }).issue(KEY)); x = w.ticket(KEY); assert.deepEqual([x.assignee ?? null, x.summary, x.status], [null, 'Checkout with a card', 'In Review'], 'as the opened page read it'); await w.close();
+  });
   jira?.close(); console.log('all checks of what waits passed'); process.exit(0); // (the pipelines' timers)
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

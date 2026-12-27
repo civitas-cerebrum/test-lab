@@ -1822,6 +1822,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   const ownStatus = (t, at) => (t?.ownMove && ofLastRun(t, at) ? t.ownMove : null);
   const ofLastRun = (t, at) => !(Date.parse(at) < Date.parse(t.runs?.at(-1)?.startedAt));
   const seenIn = (x, status) => { x.status = status; delete x.statusOld; if (x.ownMove && x.ownMove !== status) delete x.ownMove; };
+  // what else a look at the ticket itself says of it: only what the filter brings is renewed by a check of Jira
+  const seenAs = (x, i) => { for (const k of ['summary', 'type', 'assignee']) if (i?.[k] !== undefined && (i[k] || k === 'assignee')) x[k] = i[k]; };
   const movedBy = (x, writes) => { const m = writes.filter((w) => w.kind === 'move' && w.ok && !w.before).at(-1); if (m) { x.ownMove = m.to; x.status = m.to; delete x.statusOld; x.movedOut = { to: m.to, ...(m.toId ? { toId: m.toId } : {}), ...(m.since ? { since: m.since } : {}), ...(m.inside ? { inside: true } : {}), ...(x.draft?.asked ? { asked: true } : {}) }; } return m ?? null; };
   // movedOut: the same move, kept for one question: was the ticket handed back since? A check of Jira may see nothing of it
   // in between. It is gone (null) once the ticket is work again, so that one hand-back is one run, over a restart too. since:
@@ -1907,7 +1909,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     if (own.includes(i.status) || untouchable(project.practices, key, i)) return null; // (never touched: the post refuses it itself)
     const other = !!t.status && i.status !== t.status; const left = t.outside === false || t.wentOut ? await leftFilter(jira, project, key, stage) : null; const gone = !!left && (!left.unsure || (!!t.wentOut && !left.status)); // (a check of Jira had missed it already; found again, it is back)
     if (!other && !gone) return null;
-    update(pid, (st) => { const x = st.tickets[key]; if (!x) return; seenIn(x, i.status); if (gone) { x.outside = true; delete x.wentOut; } });
+    update(pid, (st) => { const x = st.tickets[key]; if (!x) return; seenIn(x, i.status); seenAs(x, i); if (gone) { x.outside = true; delete x.wentOut; } });
     // (another stage of the project may be the one that picks it up now: then that is said too)
     const to = gone && allStages(project).length > 1 ? (await inFilter(project, key)).stage : null; const says = `is no longer in ${filterOf(project, stage.id)}${to ? `; ${filterOf(project, to.id)} has it now` : ''}${i.key && i.key !== key ? `; it is ${i.key} now` : ''}${gone && t.type && i.type && i.type !== t.type ? `; its type is "${i.type}" now, not "${t.type}"` : ''}.`;
     return other ? `${key} is in "${i.status}" now; it was in "${t.status}" when Test Lab last looked.${gone ? ` It ${says}` : ''}` : `${key} ${says}`;
@@ -2536,7 +2538,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     if (!auto && !unfiled.length) writes.push(...barredOf(d)); // what the sign-off rule kept back is told with the rest
     let note = failNote(writes); track.doing = null; // the last write is settled: only its record is left
     const kept = record(pid, key, () => update(pid, (st) => {
-      const x = st.tickets[key]; if (x?.state !== 'posting') return; delete x.sending; movedBy(x, writes); if (!auto && !moved && now_.status) seenIn(x, now_.status);
+      const x = st.tickets[key]; if (x?.state !== 'posting') return; delete x.sending; movedBy(x, writes); seenAs(x, now_); if (!auto && !moved && now_.status) seenIn(x, now_.status);
       if (left && x.draft) { if (!left.unsure) { x.outside = true; if (left.status) seenIn(x, left.status); } x.draft.left = left.why; }
       if (auto || d.asked || (unfiled.length && !(x.draft?.by === 'assistant' && x.draft.prior))) {
         // what went is done; what was refused, what is not allowed and what depends on either waits for the person. By hand
@@ -2879,7 +2881,11 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     auto: (pid) => autoOf(projects.get(pid)),
     // the person has read what happened to a damaged file, and lets the project go on; a file about every project is said yes to once
     // the status of a ticket the search no longer brings, read with its text when it was opened
-    statusRead(pid, key, status) { const is = (t) => t?.away && status && (t.statusOld || t.status !== status) && !IN_HAND.includes(t.state) && !beingSent(pid, key); if (is(peek(pid).tickets[key])) update(pid, (st) => { const t = st.tickets[key]; if (is(t)) { t.status = status; delete t.statusOld; } }); },
+    // the opened ticket was read from Jira: its page says what Jira says, also when the filter does not bring it any more
+    issueRead(pid, key, i) {
+      const free = (t) => !!t && !IN_HAND.includes(t.state) && !beingSent(pid, key); const old = (t) => t.away && i.status && (t.statusOld || t.status !== i.status); const other = (t) => { const x = { ...t }; seenAs(x, i); return ['summary', 'type', 'assignee'].some((k) => x[k] !== t[k]); };
+      const is = (t) => free(t) && (old(t) || other(t)); if (is(peek(pid).tickets[key])) update(pid, (st) => { const t = st.tickets[key]; if (!is(t)) return; if (old(t)) { t.status = i.status; delete t.statusOld; } seenAs(t, i); });
+    },
     damaged: (e) => damaged(e),
     confirmDamage(pid) { const was = inDoubt(pid); if (!was) return { ok: true }; for (const p of projects.all().projects) { const x = inDoubt(p.id); if (x && (p.id === pid || x.text === was.text)) { doubtful.delete(p.id); update(p.id, (st) => { delete st.doubtful; }); } } tick(); return { ok: true }; },
     setOn(pid, on) { update(pid, (st) => { st.on = !!on; }); if (on) limitAgain(); if (on) tick(); return { ok: true }; },
