@@ -890,20 +890,22 @@ module.exports = (win, app, getProduct = () => null) => {
         if (JSON.stringify(d2.radios.map((x) => x[2])) !== '[true,false]' || JSON.stringify(afterYes) !== JSON.stringify({ posting: 'none', asked: '1' })) throw new Error(`a choice from a cancelled dialog was kept, or "Switch on" changed a setting that was not chosen: ${JSON.stringify({ d2, afterYes })}`);
       }
       log('13 loop on picks up by itself:', await js(`studio.status.active.key + ' | ' + document.querySelector('#status').innerText.replace(/\\n/g, ' ').slice(0, 70)`));
-      await click('[data-s=toggle]'); await wait(300);
+      // a press counts for what the switch shows: the next one waits until the switch shows the last one
+      const switched = (on) => until(`studio.status.on === ${on} && document.querySelector('[data-s=toggle]').getAttribute('aria-pressed') === '${on}'`);
+      await click('[data-s=toggle]'); await switched(false);
       {
         // the second time nothing is asked; and a choice made in the dialog is saved by "Switch on" (asked again here by
         // forgetting that it was asked), then put back
-        await click('[data-s=toggle]'); await wait(400);
+        await click('[data-s=toggle]'); await until(`studio.status.on || !!document.querySelector('#overlay .dialog')`); await wait(400);
         const second = await js(`JSON.stringify({ dialog: !!document.querySelector('#overlay .dialog'), on: studio.status.on })`);
-        await click('[data-s=toggle]'); await wait(300);
+        await click('[data-s=toggle]'); await switched(false);
         await js(`localStorage.removeItem('autoPickupAsked:' + studio.pid)`);
         await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
-        for (const x of ['defects', 'comment', 'pr']) await click(`#overlay [data-ap=${x}]`); await click('#overlay [data-dlg=yes]'); await until(`studio.status.on`);
+        for (const x of ['defects', 'comment', 'pr']) await click(`#overlay [data-ap=${x}]`); await click('#overlay [data-dlg=yes]'); await switched(true);
         const perms = () => js(`window.lab.studio.state().then((d) => d.projects.find((x) => x.id === studio.pid)).then((p) => Object.entries(p.workflow.permissions).filter(([, v]) => v === true).map(([a]) => a).join('+') || 'none')`); const saved = await perms();
         // asked again with a switch on: it starts from that, and "hold" turns it off for the project
-        await click('[data-s=toggle]'); await wait(300); await js(`localStorage.removeItem('autoPickupAsked:' + studio.pid)`); await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
-        const again = await js(`document.querySelector('#overlay input[value=auto]').checked + ' ' + document.querySelector('#overlay [data-ap=move]').getAttribute('aria-pressed')`); await click('#overlay input[value=hold]'); await click('#overlay [data-dlg=yes]'); await until(`studio.status.on`); const held = await perms();
+        await click('[data-s=toggle]'); await switched(false); await js(`localStorage.removeItem('autoPickupAsked:' + studio.pid)`); await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
+        const again = await js(`document.querySelector('#overlay input[value=auto]').checked + ' ' + document.querySelector('#overlay [data-ap=move]').getAttribute('aria-pressed')`); await click('#overlay input[value=hold]'); await click('#overlay [data-dlg=yes]'); await switched(true); const held = await perms();
         await js(`(async () => { await window.lab.studio.on(studio.pid, false); await loadStudio(); await loadStatus(); renderStudio(); })()`); await wait(300);
         log('13a second time:', second, '| "move" switched on in it → permissions:', saved, '| asked again:', again, '| held →', held);
         if (second !== JSON.stringify({ dialog: false, on: true }) || saved !== 'move' || again !== 'true true' || held !== 'none') throw new Error(`the second switch-on asks again, or the switches were not saved with "Switch on" as shown: ${second} ${saved} ${again} ${held}`);
