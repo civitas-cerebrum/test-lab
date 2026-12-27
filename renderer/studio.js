@@ -644,7 +644,7 @@ async function lookInFolder(b) {
   }
   if (R.ok) {
     const none = { env: !b.environments.length, acc: !b.accounts.length, seed: b.practices.testData.seed, source: b.practices.credentials.source };
-    if (!b.environments.length) { const used = new Map(); b.environments = R.urls.map((url, i) => { let name = /stag/i.test(url) ? 'staging' : /local|127\.0/i.test(url) ? 'local' : `environment ${i + 1}`; const n = (used.get(name) ?? 0) + 1; used.set(name, n); if (n > 1) { let port = ''; try { port = new URL(url).port; } catch { /* odd url */ } name = port ? `${name} :${port}` : `${name} ${n}`; } return { name, url }; }); }
+    if (!b.environments.length) { const used = new Map(); b.environments = folderUrls(R).filter((x) => !x.live).map(({ url, name: called, envFile }, i) => { let name = called ? called : /stag/i.test(url) ? 'staging' : /local|127\.0/i.test(url) ? 'local' : `environment ${i + 1}`; const n = (used.get(name) ?? 0) + 1; used.set(name, n); if (n > 1) { let port = ''; try { port = new URL(url).port; } catch { /* odd url */ } name = port ? `${name} :${port}` : `${name} ${n}`; } return { name, url, ...(envFile ? { envFile } : {}) }; }); }
     if (!b.practicesSeen) {
       if (!b.practices.testData.seed && R.seedScripts?.length) b.practices.testData.seed = R.seedScripts[0];
       if (R.envEnvironments?.some((x) => !x.tracked)) b.practices.credentials.source = 'repo-env';
@@ -1573,7 +1573,7 @@ document.addEventListener('click', async (e) => {
     if (a === 'env-from-files') { for (const x of b.repoInfo?.envEnvironments ?? []) { if (!x.url) continue; const same = b.environments.find((e) => e.name === x.name || e.url === x.url); if (same) same.envFile = x.file; else b.environments.push({ name: x.name, url: x.url, envFile: x.file }); } return renderStudio(); }
     if (a === 'add-prop') { b.properties.push({ name: '', description: '', secret: true, value: '' }); return renderStudio(); }
     if (a === 'del-prop') { b.properties.splice(Number(btn.dataset.i), 1); return renderStudio(); }
-    if (a === 'env-offer') { const url = folderOffers(b)[Number(btn.dataset.i)]; if (url) { const e = { name: freeName(/stag/i.test(url) ? 'staging' : /local|127\.0/i.test(url) ? 'local' : 'test', b.environments, 'name'), url }; b.environments.push(e); (b.found ??= { env: [], acc: [], seed: '', source: false }).env.push({ of: e, name: e.name, url }); } return renderStudio(); }
+    if (a === 'env-offer') { const x = folderOffers(b)[Number(btn.dataset.i)]; if (x) { const { url } = x; const e = { ...(x.envFile ? { envFile: x.envFile } : {}), name: freeName(x.name ? x.name : /stag/i.test(url) ? 'staging' : /local|127\.0/i.test(url) ? 'local' : 'test', b.environments, 'name'), url }; b.environments.push(e); (b.found ??= { env: [], acc: [], seed: '', source: false }).env.push({ of: e, name: e.name, url }); } return renderStudio(); }
     if (a === 'add-env') { b.environments.push({ name: '', url: '' }); return renderStudio(); }
     if (a === 'del-env') { b.environments.splice(Number(btn.dataset.i), 1); return renderStudio(); }
     if (a === 'add-account') { b.accounts.push({ label: '', username: '', password: '', env: '' }); return renderStudio(); }

@@ -140,17 +140,22 @@ async function connectJira(b) {
   renderStudio(); (document.querySelector('#studio [data-project-find]') ?? document.querySelector('#studio [data-b="projectKey"]'))?.focus();
 }
 // What was found in the folder, by name and with the file it was read in; and what a folder without git cannot give
-const folderOffers = (b) => (b.repoInfo?.ok ? b.repoInfo.urls ?? [] : []).filter((u) => !b.environments.some((e) => e.url === u));
+// Every address a folder names, once: the ones of .env.<name> carry that name and file. A live one is only offered, never taken by itself.
+const folderUrls = (R) => {
+  const env = new Map(); for (const e of R?.envEnvironments ?? []) if (e.url && !env.has(e.url)) env.set(e.url, { name: e.name, url: e.url, envFile: e.file, file: e.file, live: /^(prod|production|live)\b/i.test(e.name) });
+  const urls = (R?.urls ?? []).map((url) => env.get(url) ?? { url, file: R.urlFiles?.[url] }); return [...urls, ...[...env.values()].filter((e) => !urls.includes(e))];
+};
+const folderOffers = (b) => (b.repoInfo?.ok ? folderUrls(b.repoInfo) : []).filter((x) => !b.environments.some((e) => e.url === x.url));
 function folderHtml(b) {
   const R = b.repoInfo; if (!R) return b.repo.trim() ? '<div class="dim s-msg">Looking in the folder…</div>' : '';
   if (R.ok === false) return `<div class="g fail s-msg" role="alert">${esc(R.error)}. Choose the folder with your application or its tests.</div>`;
   // what this folder gave, apart from what the project already had or a person typed: only the first is "named there"
   const from = (list, x) => (b.found?.[list] ?? []).some((f) => f.of === x); const all = b.environments.filter((e) => e.name && e.url); const own = all.filter((e) => !from('env', e)); const ownAcc = b.accounts.filter((a) => a.label && !from('acc', a));
   const env = all.filter((e) => from('env', e)); const acc = b.accounts.filter((a) => a.label && from('acc', a));
-  const where = 'Settings → Project'; const more = own.length ? folderOffers(b) : [];
+  const where = 'Settings → Project'; const more = folderOffers(b).map((x, i) => ({ ...x, i })).filter((x) => own.length || x.live);
   const kept = own.length || ownAcc.length ? `This project's ${[own.length ? `environment${own.length === 1 ? '' : 's'}: ${own.map((e) => `<b>${esc(e.name)}</b> · ${esc(e.url)}`).join(', ')}` : '', ownAcc.length ? `account${ownAcc.length === 1 ? '' : 's'}: ${ownAcc.map((a) => `<b>${esc(a.label)}</b>`).join(', ')}` : ''].filter(Boolean).join('; ')}. They stay as they are in ${where}.` : '';
-  const offers = more.map((u, i) => `<div class="frow2 s-offer"><span>This folder names another address: <b>${esc(u)}</b>${R.urlFiles?.[u] ? ` <span class="faint">(from ${esc(R.urlFiles[u])})</span>` : ''}</span><button type="button" class="btn" data-s="env-offer" data-i="${i}">add it</button></div>`).join('');
-  return `<div class="dim s-msg" id="s-found">${kept}${kept && (env.length || acc.length) ? ' ' : ''}${env.length ? `Test environment${env.length === 1 ? '' : 's'}: ${env.map((e) => `<b>${esc(e.name)}</b> · ${esc(e.url)}${R.urlFiles?.[e.url] ? ` <span class="faint">(from ${esc(R.urlFiles[e.url])})</span>` : ''}`).join(', ')}.` : own.length ? '' : `No test environment address was found in the folder; a run asks you which to use, or add one in ${where} after this.`}
+  const offers = more.map((x) => `<div class="frow2 s-offer"><span>${x.live ? 'This folder names the address of the live system' : 'This folder names another address'}: <b>${esc(x.url)}</b>${x.file ? ` <span class="faint">(from ${esc(x.file)})</span>` : ''}${x.live ? '. Add it only if tests may run there.' : ''}</span><button type="button" class="btn" data-s="env-offer" data-i="${x.i}">add it</button></div>`).join('');
+  return `<div class="dim s-msg" id="s-found">${kept}${kept && (env.length || acc.length) ? ' ' : ''}${env.length ? `Test environment${env.length === 1 ? '' : 's'}: ${env.map((e) => `<b>${esc(e.name)}</b> · ${esc(e.url)}${R.urlFiles?.[e.url] ?? e.envFile ? ` <span class="faint">(from ${esc(R.urlFiles?.[e.url] ?? e.envFile)})</span>` : ''}`).join(', ')}.` : own.length ? '' : `No test environment address was found in the folder; a run asks you which to use, or add one in ${where} after this.`}
       ${acc.length ? `Test accounts named there: ${acc.map((a) => `<b>${esc(a.label)}</b>`).join(', ')}; ${b.id ? `their sign-ins are in ${where}.` : `give their user names and passwords in ${where} after this.`}` : ''}</div>${offers}
     ${R.home ? `<div class="s-warn" id="s-home">${esc(homeSaid(R, b.repo))}</div>` : R.isGit ? '' : `<div class="s-warn">${studio.prereqs && !studio.prereqs.busy && !studio.prereqs.git ? 'git was not found on this computer' : 'This folder is not a git repository'}. Test Lab can still test the running application and keep its tests here, but a run cannot read what a ticket changed in the code, compare with the version before the change, or commit the tests it writes.</div>`}`;
 }
