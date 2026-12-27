@@ -145,7 +145,7 @@ function testedOf(project, t) {
   const now = runTarget(project, t, stage); const kept = run.target ?? {};
   // the run's own word first, then the comment it wrote (its header names the PR, the commit and the build)
   const said = buildOf(run.build) ?? buildOf(kept.build && !/^latest build/.test(kept.build) ? kept.build : '') ?? null;
-  const text = String(t?.draft?.text ?? t?.draft?.prior?.draft?.text ?? ''); const inText = buildOf(text);
+  const text = String(t?.draft?.text ?? t?.draft?.prior?.draft?.text ?? ''); const inText = buildOf(text, { prose: true });
   const env = kept.env ?? now.env;
   // the market the comment names with the environment ("UK staging"): in its first line (a verdict line), else in its
   // header (the lines before the first section, "Backend: UK staging"), else in the run's summary; never further down
@@ -158,7 +158,7 @@ function testedOf(project, t) {
 // The pull request and the commit a run tested, as its verdict names them: its build line, else its comment, its summary.
 const PULL = /^https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/\d+/; const isPull = (u) => PULL.test(String(u ?? ''));
 function pullNamed(v) {
-  const from = [v?.build, v?.comment, v?.summary].map((x) => buildOf(x)); const first = (k) => from.map((x) => x?.[k]).find(Boolean) ?? null;
+  const from = [v?.build, v?.comment, v?.summary].map((x, i) => buildOf(x, { prose: i > 0 })); const first = (k) => from.map((x) => x?.[k]).find(Boolean) ?? null;
   return { sha: first('sha'), pr: first('pr')?.slice(1) ?? null, urls: (String(v?.comment ?? '').match(/https:\/\/[^/\s()]+\/[^/\s()]+\/[^/\s()]+\/pull\/\d+/g) ?? []).slice(0, 10) };
 }
 // The files that went out with the post, or go with it on a draft: the posted attachment writes, each found by its own
