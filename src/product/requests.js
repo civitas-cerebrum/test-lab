@@ -97,7 +97,7 @@ function createRequests(d) {
   // the checks of a comment: what makes it wait for a person although the permission is on
   async function commentDoubts(project, jira, r, body, refused, given) {
     const known = knownIn(project); const out = [...r.draft.warnings]; if (HIDDEN.test(r.text)) out.push('The comment has invisible characters.');
-    const secret = looksSecret('The comment', secretsIn(given, known)); if (secret && !r.draft.secrets.includes(secret)) out.push(`${secret}${secretsOf(project).some((k) => given.includes(k)) ? ' The ones Test Lab knows are shown and sent as ••••••.' : ''}`);
+    const secret = looksSecret('The comment', secretsIn(given, known)); if (secret && !r.draft.secrets.includes(secret)) out.push(`${secret}${maskOf(project)(given) !== given ? ' The ones Test Lab knows are shown and sent as ••••••.' : ''}`);
     out.push(...r.draft.secrets); const named = textDoubt(body, r.attachments, refused); if (named) out.push(`${named[0].toUpperCase()}${named.slice(1)}.`);
     for (const x of refused) out.push(`${x.name} cannot be attached: ${x.why}.`);
     for (const a of r.attachments) { const why = reviewDoubt(a.path, a.sha256); if (why) out.push(`${a.name} ${why}.`); }
@@ -159,7 +159,7 @@ function createRequests(d) {
       try { issue = await jira.issue(key); } catch (err) { return no(`Jira could not be asked about ${key}: ${err.message}. Ask again later, with a new id.`); }
       if (issue.key !== key) { const now_ = issue.key; issue = null; return no(`Jira has ${key} as ${now_} now.`); }
       const stop = forbidden(project, r, issue); if (stop) return no(stop);
-      const t = load(pid).tickets[key]; const stage = stageOf(project, t?.stage ?? 'main'); const hand = busy(pid, key);
+      const t = load(pid).tickets[key]; const stage = stageOf(project, t?.stage ?? 'main', t?.stageName); const hand = busy(pid, key); if (stage.lost) r.hold.push(`The stage "${stage.name}" of ${key} is not in the project any more, so this waits for you.`);
       if (mv) {
         let way; let old; try { way = await wayTo(jira, r); old = await movedSince(jira, r); } catch (err) { return no(`Jira could not be asked for the moves of ${key}: ${err.message}. Ask again later, with a new id.`); }
         if (old) return no(old); if (!way) return no(noWay(r));

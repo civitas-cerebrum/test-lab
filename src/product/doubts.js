@@ -18,7 +18,8 @@ const unreadOf = (lost) => `${UNREAD} (${[...new Set(lost.map((x) => `${x.name}:
 
 // A defect's number however it is written: "D3", "d3" and "SHOP-1-D3" are one on SHOP-1. null: not a defect id.
 const defectNo = (id) => /(?:^|-)(D\d+)$/i.exec(String(id ?? '').trim())?.[1]?.toUpperCase() ?? null;
-const LOCAL_PATH = /(^|[\s(`'"])(\/Users\/|\/home\/|~\/|[A-Za-z]:\\|file:\/\/)/;
+// (the folders for temporary files too: a run's own notes stand there)
+const LOCAL_PATH = /(^|[\s(`'"=:<>|*,;[])(\/Users\/|\/home\/|\/root\/|\/private\/(?:tmp|var|etc)\/|\/tmp\/|\/var\/(?:folders|tmp)\/|\/Volumes\/|~\/|[A-Za-z]:\\|[A-Za-z]:\/(?:Users|Temp|Windows)\/|file:\/\/)/;
 const TOOL = /(generated (with|by)|co-authored-by|\bclaude\b|chatgpt|\bas an ai\b|🤖)/i;
 
 // A ticket's records, from the project's folder and from the checkout it belongs to (src/checkout.js). That one is shared

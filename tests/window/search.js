@@ -58,6 +58,7 @@ module.exports = (win, app) => {
       log('6i row actions:', JSON.stringify(acts));
       check(JSON.stringify(acts.buttons.map((b) => [b.s, b.label, b.title])) === JSON.stringify([['test-this', 'Test this', 'Test this'], ['enqueue', 'Add to queue', 'Add to queue']]) && acts.buttons.every((b) => b.icon && !b.text && b.w >= 28 && b.h >= 28 && b.tab) && acts.acts <= 72 && acts.text >= acts.row - 110, `the row's actions are not named icon buttons: ${JSON.stringify(acts)}`);
       await click('#studio .jrow[data-key="SHOP-110"] [data-s=test-this]'); await until(`studio.status.tickets.some((t) => t.key === 'SHOP-110')`);
+      if (!running) await until(`studio.status.active?.key === 'SHOP-110'`).catch(() => {}); // (it is put in the queue first and started from there: the list can come in between; that it never starts is said below)
       const after = await js(`JSON.stringify({ state: studio.status.tickets.find((t) => t.key === 'SHOP-110').state, active: studio.status.active?.key ?? null })`);
       log('  Test this:', after); check(running ? after === JSON.stringify({ state: 'queued', active: running }) : /"active":"SHOP-110"/.test(after), `Test this did not queue it behind the running one, or start it when nothing runs: ${after}`);
       const activeNow = await js(`studio.status.active?.key ?? null`);

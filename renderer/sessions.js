@@ -4,6 +4,7 @@
    it did last, and one button brings it back. */
 'use strict';
 
+// (sel: the chosen row, by its session's id, as the list is sorted again whenever a session changes; 'co': the coordinator's)
 const ss = { list: [], unfolded: new Set(), open: null, sel: null, note: null, busy: null, last: null, lastFor: null, loaded: false, timer: null, placed: false };
 const SS_STATE = {
   working: ['●', 'run', 'working'],
@@ -26,16 +27,21 @@ function ssRows() {
   return groups.flatMap(({ cur, older }) => { const open = older.length > 0 && (ss.unfolded.has(ssTicket(cur)) || older.some((x) => x.live)); return [{ s: cur, earlier: older.length, open }, ...(open ? older.map((x) => ({ s: x, older: true })) : [])]; });
 }
 const ssSorted = () => ssRows().map((r) => r.s);
-// The chosen row (ss.sel) is kept by its session's id ('coordinator' for the coordinator's row), not by its place: the
-// order changes while sessions come and go. ssAt: where it is now; -1 is the coordinator's, and the first when none is chosen
-const ssAt = (rows = ssSorted()) => (ss.sel === 'coordinator' && typeof chat !== 'undefined' && chat.health?.coordinator ? -1 : Math.max(0, rows.findIndex((x) => x.id === ss.sel)));
+// Where the chosen session is in the list now: -1 the coordinator, null none. Until something is chosen it is the first row,
+// which stays chosen from then on. A run that was continued goes on under its new run's id; a session folded away under a
+// newer one, or gone, is not replaced by another: then nothing is chosen until the person chooses again.
+function ssAt(rows = ssSorted()) {
+  if (ss.sel === 'co') return -1; if (ss.sel == null) { if (!rows.length) return null; ss.sel = rows[0].id; }
+  let i = rows.findIndex((x) => x.id === ss.sel); if (i < 0) { i = rows.findIndex((x) => x.runs?.some((r) => `run:${x.pid}:${r}` === ss.sel)); if (i >= 0) ss.sel = rows[i].id; }
+  return i < 0 ? null : i;
+}
 // draws the choice and brings it into view; with the keyboard on a row, it goes along
 function ssChoose(rows, at) {
-  const on = !!document.activeElement?.closest?.('#studio .ss-row'); ss.sel = at < 0 ? 'coordinator' : rows[at]?.id ?? null; renderStudio();
+  const on = !!document.activeElement?.closest?.('#studio .ss-row'); ss.sel = at < 0 ? 'co' : rows[at]?.id ?? null; renderStudio();
   const row = document.querySelector('#studio .ss-row.sel'); row?.scrollIntoView({ block: 'nearest' }); if (on) row?.focus({ focusVisible: true });
 }
 // a finished session is marked by its verdict: a failed test never shows the green tick
-const ssMark = (s) => (s.state === 'finished' ? (s.verdict === 'fail' ? ['✗', 'fail', 'finished'] : s.verdict === 'blocked' ? ['⊘', 'warn', 'finished'] : SS_STATE.finished) : SS_STATE[s.state] ?? SS_STATE.stopped);
+const ssMark = (s) => (s.unstopped ? ['◐', 'warn', 'could not be stopped'] : s.state === 'finished' ? (s.verdict === 'fail' ? ['✗', 'fail', 'finished'] : s.verdict === 'blocked' ? ['⊘', 'warn', 'finished'] : SS_STATE.finished) : SS_STATE[s.state] ?? SS_STATE.stopped);
 // the key that leaves a live terminal for the list: Claude Code's own screen does not use it, and Esc is the session's
 const SS_LEAVE = 'Ctrl+]';
 const ssOf = (id) => ss.list.find((x) => x.id === id) ?? null;
@@ -173,7 +179,7 @@ function ssCoordinatorHtml() {
   const h = typeof chat !== 'undefined' && chat.health ? ownOf(chat.health) : null; const co = h?.coordinator;
   if (!co) return '<div class="ss-co dim">The coordinator is not running. <button type="button" class="link-btn" data-act="console">Start it in Settings</button></div>';
   const word = h.status === 'needs-you' ? 'needs you' : h.status === 'working' ? 'working' : h.status === 'idle' ? 'idle' : (h.label ?? h.status ?? '');
-  return `<button class="ss-row co${ssAt() === -1 ? ' sel' : ''}" data-act="console"><span class="g ${h.status === 'needs-you' ? 'warn' : h.status === 'working' ? 'run' : 'idle'}" aria-hidden="true">${h.status === 'needs-you' ? '◐' : '●'}</span><span class="k">Coordinator</span><span class="t">${esc(co.name ?? '')}</span><span class="st">${h.attached ? 'yours' : 'Test Lab\'s own'}</span><span class="w"><b>${esc(word)}</b> · opens in its panel</span></button>`;
+  return `<button class="ss-row co${ss.sel === 'co' ? ' sel' : ''}" data-act="console"><span class="g ${h.status === 'needs-you' ? 'warn' : h.status === 'working' ? 'run' : 'idle'}" aria-hidden="true">${h.status === 'needs-you' ? '◐' : '●'}</span><span class="k">Coordinator</span><span class="t">${esc(co.name ?? '')}</span><span class="st">${h.attached ? 'yours' : 'Test Lab\'s own'}</span><span class="w"><b>${esc(word)}</b> · opens in its panel</span></button>`;
 }
 function ssListHtml() {
   const rows = ssRows(); const at = ssAt(rows.map((r) => r.s));
@@ -197,24 +203,27 @@ function ssDetailHtml(s) {
     : ['Continue to talk to it', 'Starts this session again in Claude Code, with its whole conversation. It waits for your message; the ticket\'s draft stays as it is unless you ask it for a new verdict.'];
   const head = `<div class="ss-bar"><button class="btn" data-s="sessions-back" title="Back to all sessions">← sessions</button>
       <span class="who"><b>${esc(s.key)}</b> ${esc(s.summary)}</span><span class="grow"></span>
-      ${draft ? `<button class="btn primary" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Review the draft</button>` : ''}${s.live ? `<button class="btn danger" data-s="session-stop" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''}>Stop</button>` : `<button class="btn ${draft ? '' : 'primary'}" data-s="session-continue" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''} title="${esc(cont[1])}">${busy ? 'starting…' : cont[0]}</button>`}
-      ${draft ? '' : `<button class="btn" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Open ticket</button>`}</div>
+      ${draft ? `<button class="btn primary" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Review the draft</button>` : ''}${s.live ? `<button class="btn danger" data-s="session-stop" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''}>Stop</button>` : s.barred ? '' : `<button class="btn ${draft ? '' : 'primary'}" data-s="session-continue" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''} title="${esc(cont[1])}">${busy ? 'starting…' : cont[0]}</button>`}
+      ${draft ? '' : `<button class="btn ${s.barred ? 'primary' : ''}" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Open ticket</button>`}</div>
     <div class="ss-meta"><span class="g ${cls}" aria-hidden="true">${g}</span> <b data-ss-state="${esc(s.state)}">${esc(word)}</b>${s.state === 'needs-you' && s.waiting ? ` · ${esc(s.waiting)}` : ''} · ${esc(s.stage)} · started ${esc(agoShort(s.startedAt))}${s.verdict ? ` · verdict: ${esc(s.verdict)}` : ''}${ssCost(s)}${s.project ? ` · ${esc(s.project)}` : ''}</div>`;
   if (s.live) {
     return `<div class="ss-page open">${head}
+      ${s.unstopped && s.waiting ? `<div class="ss-hint" id="ss-unstopped" role="status">${esc(s.waiting)}${s.holds ? ` <button type="button" class="link-btn" data-s="session-go-on" data-key="${esc(s.id)}">Go on without waiting…</button>` : ''}</div>` : ''}
       ${sterm.secrets ? '<div class="ss-hint">Terminal output is live; secrets a command prints may show here.</div>' : ''}
       <div class="ss-hint faint">What you type goes to this session as you, Esc included. <b>${SS_LEAVE}</b> goes back to the list (or ← sessions).</div>
       ${ss.paste?.id === s.id ? `<div class="ss-hint g fail" id="ss-paste" role="status">${esc(ss.paste.text)}</div>` : ''}
-      ${s.newVerdict ? `<div class="ss-hint" id="ss-replaced">It wrote a new verdict (${esc(s.newVerdict)}): ${s.ticketState === 'posted' ? 'it was posted to Jira, as you allowed under Settings → Permissions. The ticket shows what was sent.' : s.ticketState === 'posting' ? 'it is being posted to Jira, as you allowed under Settings → Permissions.' : 'the ticket\'s draft was replaced and waits for your approval. The earlier draft is kept on the ticket, where you can bring it back.'}</div>` : ''}
+      ${s.newVerdict ? `<div class="ss-hint" id="ss-replaced">It wrote a new verdict (${esc(s.newVerdict)}): ${s.newer && s.ticketState === 'awaiting-approval' ? `it waits for you on the ticket. ${esc(s.newer)}` : s.ticketState === 'posted' ? 'it was posted to Jira, as you allowed under Settings → Permissions. The ticket shows what was sent.' : s.ticketState === 'posting' ? 'it is being posted to Jira, as you allowed under Settings → Permissions.' : 'the ticket\'s draft was replaced and waits for your approval. The earlier draft is kept on the ticket, where you can bring it back.'}</div>` : ''}
       ${unusedHtml(s.unused)}
       ${ss.note ? `<div class="g fail ss-note">${esc(ss.note)}</div>` : ''}
       ${ss.closed?.id === s.id ? `<div class="ss-closed" id="ss-closed"><div><b>${ss.closed.failed ? 'The terminal could not open.' : 'The terminal closed.'}</b> The session itself goes on.${ss.closed.line ? ` Claude Code's last line: <code>${esc(ss.closed.line)}</code>` : ''}</div><button class="btn primary" data-s="session-reattach" data-key="${esc(s.id)}">Open terminal again</button></div>` : '<div class="ss-slot" aria-label="The session\'s terminal"></div>'}</div>`;
   }
   const steps = ss.lastFor === s.id && ss.last ? ss.last : null;
   return `<div class="ss-page open">${head}
+    ${s.barred && !(s.why ?? '').includes(s.barred) ? `<div class="ss-hint g warn" id="ss-barred" role="status">${esc(s.barred)}</div>` : ''}
     ${ss.note ? `<div class="g fail ss-note">${esc(ss.note)}</div>` : ''}
     ${unusedHtml(s.unused)}
-    <div class="ss-off">${draft ? '<p id="ss-draft"><b>Its draft waits for you.</b></p>' : ''}<p>This session is not running${s.state === 'finished' ? ': its verdict was read and Test Lab stopped it' : ''}. Its conversation is kept.</p>
+    <div class="ss-off">${draft ? '<p id="ss-draft"><b>Its draft waits for you.</b></p>' : ''}<p>This session is not running${s.state === 'finished' && !s.talkStop ? ': its verdict was read and Test Lab stopped it' : ''}. Its conversation is kept.</p>
+      ${s.talkStop ? `<p class="${s.talkStop.limit ? 'g warn' : 'dim'}" id="ss-stopped">You had reopened it to talk to it. ${esc(s.talkStop.why)}</p>` : ''}
       ${s.why ? `<p class="${s.limit_ ? 'g warn' : 'dim'}" id="ss-why">${esc(s.why)}</p>` : ''}
       <p class="dim">${esc(cont[1])} While it works it uses your Claude plan or API key.</p>
       <h4>What it did last</h4>${steps == null ? '<div class="dim">Loading…</div>' : steps.length ? `<ol class="ss-steps">${steps.map((x) => `<li>${esc(x.label)}${x.count > 1 ? ` <span class="faint">×${x.count}</span>` : ''}</li>`).join('')}</ol>` : '<div class="dim">Nothing was recorded for this run.</div>'}
@@ -226,10 +235,29 @@ function sessionsPageHtml() {
   return s ? ssDetailHtml(s) : ssListHtml();
 }
 
+// A session that could not be stopped holds its project up: the person can let the project go on, knowing what goes on with it
+const goOnBtn = (pid, runId, cls = 'btn') => `<button type="button" class="${cls}" data-s="session-go-on" data-key="${esc(`run:${pid}:${runId}`)}">Go on without waiting…</button>`;
+async function goOnAsk(id) {
+  const [, pid, runId] = id.split(':'); const k = runId.replace(/-[^-]+$/, '');
+  if (await confirmDialog(`<h3>Go on without waiting for ${esc(k)}?</h3><div>The session of ${esc(k)} may still work, and while it does it uses your Claude plan or API key. It stays under Sessions with its cost and its Stop, and Test Lab goes on trying to stop it.</div><div>The next run of this project can start beside it. A phone it used stays with it. Test accounts cannot be kept apart: the next run uses the same ones.</div>`, [['no', 'Wait'], ['yes', 'Go on', 'primary']]) !== 'yes') return true;
+  const r = await window.lab.sessions.goOn(`run:${pid}:${runId}`); if (!r.ok) { if (studio.view === 'sessions') ss.note = r.error; else say(r.error, null, pid); }
+  await loadStatus(); await refreshSessions(); renderStudio(); return true;
+}
+// Claude Code gives no list of its sessions: said on every page of the project while something of it is followed
+function silentHtml() {
+  const s = studio.status?.silent; if (!s || studio.builder) return '';
+  return `<div class="s-note need coord-ask" id="silent-ask" role="status"><div class="ca-text"><b>Claude Code does not answer.</b> ${esc(s)} Costs, limits and a finished result are still looked at. Test Lab asks again by itself; run <code>claude agents</code> in a terminal to see why it does not answer.</div></div>`;
+}
+// above the list of tickets, while such a session keeps the next run from starting
+function heldAskHtml() {
+  const h = studio.status?.heldBy; if (!h || studio.builder || studio.view === 'sessions') return '';
+  return `<div class="s-note need coord-ask" id="held-ask" role="status"><div class="ca-text"><b>${esc(h.key)}: its session could not be stopped.</b> It may go on using your Claude plan or API key. Test Lab tries again by itself, and no other run of this project starts until it has ended.</div><span class="frow2"><button type="button" class="btn primary" data-s="session-held" data-key="${esc(h.key)}" data-run="${esc(h.runId)}">Open its session</button>${goOnBtn(studio.pid, h.runId)}</span></div>`;
+}
 async function sessionsClick(btn) {
   const a = btn.dataset.s; const key = btn.dataset.key;
   if (a === 'session-open') { panelGivesWay(); ss.open = key; ss.note = null; ss.closed = null; ss.sel = key; await refreshSessions(); return true; }
   if (a === 'session-older') { if (!ss.unfolded.delete(key)) ss.unfolded.add(key); renderStudio(); document.querySelector(`#studio [data-s="session-older"][data-key="${CSS.escape(key)}"]`)?.focus(); return true; }
+  if (a === 'session-held') { await openSessionOf(studio.pid, key, btn.dataset.run); return true; }
   if (a === 'sessions-back') { panelGivesWay(); ss.open = null; ss.note = null; ss.closed = null; await stermDetach(); renderStudio(); placeSessionTerm(); return true; }
   if (a === 'session-reattach') { ss.closed = null; ss.note = null; await refreshSessions(); return true; }
   if (a === 'session-stop') {
@@ -238,6 +266,7 @@ async function sessionsClick(btn) {
     if (await confirmDialog(`<h3>Stop the session of ${esc(s.key)}?</h3><div class="dim">${what}</div>`, [['no', 'Keep it running'], ['yes', 'Stop', 'danger']]) !== 'yes') return true;
     ss.busy = key; renderStudio(); const r = await window.lab.sessions.stop(key); ss.busy = null; ss.note = r.ok ? null : `Not stopped: ${r.error}`; await refreshSessions(); return true;
   }
+  if (a === 'session-go-on') return goOnAsk(key);
   if (a === 'session-continue') {
     ss.busy = key; ss.note = null; ss.continuedAt = Date.now(); renderStudio();
     const s = ssOf(key); const go = () => window.lab.sessions.continue(key);
@@ -255,13 +284,13 @@ function sessionsKey(e) {
   if (e.target?.closest?.('#session-console')) return false;
   const rows = ssSorted(); const at = ssAt(rows);
   if (ss.open) { if (e.key === 'Escape') { sessionsClick({ dataset: { s: 'sessions-back' } }); return true; } return false; }
-  if (e.key === 'j' || e.key === 'ArrowDown') { ssChoose(rows, Math.min(rows.length - 1, at + 1)); return true; }
+  if (e.key === 'j' || e.key === 'ArrowDown') { if (rows.length) ssChoose(rows, at == null ? 0 : Math.min(rows.length - 1, at + 1)); return true; }
   // the coordinator's row is the first of the list (-1), when there is a coordinator
   const top = typeof chat !== 'undefined' && chat.health?.coordinator ? -1 : 0;
-  if (e.key === 'k' || e.key === 'ArrowUp') { ssChoose(rows, Math.max(top, at - 1)); return true; }
+  if (e.key === 'k' || e.key === 'ArrowUp') { if (rows.length || top < 0) ssChoose(rows, at == null ? (rows.length ? 0 : -1) : Math.max(top, at - 1)); return true; }
   // Enter opens the chosen one; on a button it presses that, but for the Sessions tab, which has the keyboard after a click on it
   if (e.key !== 'Enter' || e.repeat || (e.target?.closest?.('button, a, input, select, textarea') && !e.target.closest('#top .navtab[data-act=sessions]'))) return false;
-  if (at === -1) { openChat(); return true; }
+  if (at === -1) { if (top === 0) return false; openChat(); return true; }
   if (rows[at]) { sessionsClick({ dataset: { s: 'session-open', key: rows[at].id } }); return true; }
   return false;
 }

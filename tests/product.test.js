@@ -326,10 +326,12 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     pS.close();
   }
   assert(evText.includes('••••••') && draft3.includes('••••••') && evText.includes('FLAGS_HOST=https://flags.example.test'));
+  // the session quoted each of them in base64 too, inside "qa:password" as a sign-in header has it (LAB-D234)
+  const sentAs = ['hunter2-fixture', 'bs-secret-fixture'].map((s) => Buffer.from(`qa:${s}`).toString('base64').slice(4, 20)); assert(/sent as [\w ••/+=]*••••••/.test(draft3), 'the session did not quote them in base64'); for (const s of sentAs) assert(!evText.includes(s) && !draft3.includes(s), 'a password in base64 is kept in the log or the draft');
   // the verdict file the session wrote stays in the run's folder: masked there too, like every text file beside it
   { const rd = path.join(projects.get(pid).repo, '.testlab', 'runs'); const kept = fs.readdirSync(rd, { recursive: true }).map((f) => path.join(rd, String(f))).filter((f) => /\.(json|md|txt)$/.test(f) && fs.statSync(f).isFile());
     const vf = kept.filter((f) => f.endsWith('verdict.json')); assert(vf.length > 0, 'no verdict file kept'); assert(vf.some((f) => fs.readFileSync(f, 'utf8').includes('••••••')), 'the leaked verdict is not masked on disk');
-    for (const f of kept) for (const s of ['hunter2-fixture', 'bs-secret-fixture']) assert(!fs.readFileSync(f, 'utf8').includes(s), `${s} readable in ${path.basename(f)} of the run folder`); }
+    for (const f of kept) for (const s of ['hunter2-fixture', 'bs-secret-fixture', ...sentAs]) assert(!fs.readFileSync(f, 'utf8').includes(s), `${s} readable in ${path.basename(f)} of the run folder`); }
   console.log('8b leaked secrets masked in the event log, the draft and what reached Jira; plain values kept');
   // 8c what a waiting session asks quotes a secret (a command line with a password): masked where Claude Code's state
   // enters Test Lab, so the status, the Sessions list, the activity, the notification and the stored state never carry it
@@ -882,8 +884,8 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       await until(() => pS.events(pid, run().id).some((e) => e.kind === 'error' && /did not pick up the project's accounts and settings/.test(e.text)), 8000);
       assert(!fs.existsSync(path.join(run().sdir, 'secrets.json')), 'a secrets file the session did not take is removed');
       const refused = await pS.stop(pid); assert(!refused.ok && /did not stop the session/.test(refused.error), JSON.stringify(refused));
-      assert.equal(pS.status(pid).active?.key, 'SHOP-104', 'the run is not closed under a session that still runs'); assert.equal(tS().state, 'running');
-      stopWorks = true; assert((await pS.stop(pid)).ok); await until(() => !pS.status(pid).active, 8000);
+      assert.equal(pS.status(pid).active?.key, 'SHOP-104', 'the run is not closed under a session that still runs'); assert.equal(tS().state, 'needs-you', 'and it says so');
+      stopWorks = true; await until(() => !pS.status(pid).active, 8000); assert.equal(tS().state, 'stopped', 'tried again by itself');
     } finally { delete process.env.TEST_LAB_FAKE_STEP_MS; }
     pS.close();
     console.log('17b an unattended session: reads Achilles and its own spilled results without a question; a session listed late is still followed; an untaken secrets file is removed and said; a refused stop keeps the run');

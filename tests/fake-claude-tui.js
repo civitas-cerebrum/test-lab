@@ -126,7 +126,7 @@ function writeVerdict(st, note = '') {
   const shot = path.join(path.dirname(t.out), 'step-1.png'); fs.writeFileSync(shot, Buffer.from('89504e470d0a1a0a', 'hex'));
   if (leak) say(st, 'user', [{ type: 'tool_result', tool_use_id: 'leak', content: Object.entries(env).map(([k, v]) => `${k}=${v}`).join('\n') }]);
   const body = { build: 'build 4242424 (abc1234)', verdict: fail ? 'fail' : 'pass', summary: fail ? 'Discount is applied twice at checkout.' : `Works as described.${note}`,
-    comment: (leak ? `Logged in with ${Object.values(env).join(' / ')}. ` : '') + (/\[fake:path\]/.test(p) ? 'Evidence in /Users/someone/run/step-1.png. ' : '') + (fail ? '**Fails on staging.**\n\n- Applying a code twice doubles the discount.\n- Expected one application per order.' : '**Works on staging.**\n\n- Checked the happy path and two refusals.\n- No regressions in the cart.'),
+    comment: (leak ? `Logged in with ${Object.values(env).join(' / ')}, sent as ${Object.values(env).map((v) => Buffer.from(`qa:${v}`).toString('base64')).join(' / ')}. ` : '') + (/\[fake:path\]/.test(p) ? 'Evidence in /Users/someone/run/step-1.png. ' : '') + (fail ? '**Fails on staging.**\n\n- Applying a code twice doubles the discount.\n- Expected one application per order.' : '**Works on staging.**\n\n- Checked the happy path and two refusals.\n- No regressions in the cart.'),
     bugs: fail ? [{ title: 'Discount code applies twice', severity: 'high', body: 'Steps: apply SAVE10, then apply it again.\nExpected: one discount.\nActual: two.' }, { title: 'Total not rounded', severity: 'low', body: 'Steps: add three items at 0.333.\nExpected: 1.00.\nActual: 0.999.' }] : [],
     attachments: [shot, '/etc/hosts'], notTested: [], /* as every run is asked to say */ prComment: `Checked on the branch: ${fail ? 'fails' : 'works'}.` };
   { const said = /\[fake:say ([^\]]+)\]/.exec(p); if (said) { body.comment = said[1]; body.summary = 'Checked on staging.'; } } // the comment, word for word
@@ -147,7 +147,7 @@ function advance(id) {
   const p = t.prompt; const key = p.match(/\b[A-Z][A-Z0-9]+-\d+\b/)?.[0] ?? 'TICKET-1';
   const answerFile = path.join(jobs, id, 'answer');
   const answered = () => { try { const a = fs.readFileSync(answerFile, 'utf8'); fs.rmSync(answerFile); return a || 'yes'; } catch { return null; } };
-  const to = (step, patch = {}) => { st = { ...st, ...patch, updatedAt: new Date().toISOString(), tester: { ...st.tester, step, at: Date.now() } }; write(id, st); return st; };
+  const to = (step, patch = {}) => { st = { ...st, ...patch, updatedAt: new Date().toISOString(), tester: { ...st.tester, step, at: Date.now() } }; const cur = read(id); if (cur?.state === 'stopped') return cur; write(id, st); return st; }; // (stopped since it was read: a stop is not undone by a look)
   const working = { state: 'working', status: 'busy', waitingFor: null, needs: undefined };
   const due = Date.now() - t.at >= STEP_MS;
   if (t.step === 'start' && due && /\[fake:hand\]/.test(p)) { st.tester.hand = true; return to('hand', working); }
@@ -280,7 +280,7 @@ if (argv.includes('--bg')) {
   process.exit(0);
 }
 if (cmd === 'stop' && fs.existsSync(path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'fail-stop'))) { process.stderr.write('Error: could not stop it\n'); process.exit(1); }
-if (cmd === 'stop' || cmd === 'kill') { const st = read(job); if (!st) process.exit(1); write(job, { ...st, state: 'stopped', status: undefined, waitingFor: null, needs: undefined, fan: [] }); process.stdout.write(`stopped ${job}\n`); process.exit(0); }
+if (cmd === 'stop' || cmd === 'kill') { const st = read(job); if (!st) process.exit(1); write(job, { ...st, state: 'stopped', status: undefined, waitingFor: null, needs: undefined, fan: [] }); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); { const now_ = read(job); if (now_ && now_.state !== 'stopped') write(job, { ...now_, state: 'stopped', status: undefined, waitingFor: null, needs: undefined, fan: [] }); } process.stdout.write(`stopped ${job}\n`); process.exit(0); } // (looked at again: a look that had read it before writes at the same moment)
 if (cmd === 'respawn') process.exit(read(job) ? 0 : 1);
 
 if (cmd === undefined && config) {

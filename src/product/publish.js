@@ -97,13 +97,15 @@ function createPublisher({ bins = { git: ['git'], gh: ['gh'] }, timeoutSec = 120
     const repo = repoOf(r.repo); if (!repo || !allow.pr.some((x) => repoOf(x.repo) === repo)) return no(`the team does not let runs open pull requests in ${r.repo.slice(0, 100)}`);
     const bad = branchProblem(r.head) ?? branchProblem(r.base); if (bad) return no(bad); if (r.head.toLowerCase() === r.base.toLowerCase()) return no('head and base are the same branch');
     const badTitle = (t) => (!t || /[\0-\x1f]/.test(t) || t.length > 255 ? 'the title must be one line of at most 255 characters' : null);
-    let title = mask(r.title.trim()); { const why = badTitle(title); if (why) return no(why); }
+    let title = r.title.trim(); { const why = badTitle(title); if (why) return no(why); }
     const f = real(path.resolve(folder, r.bodyFile)); const root = real(folder); if (!f || !root || !inside(f, root)) return no("bodyFile must be a file in the run's own folder");
     const st = fs.statSync(f); if (!st.isFile() || st.size > BODY_MAX * 4) return no('bodyFile is not a text file of a sane size');
-    let body = mask(fs.readFileSync(f, 'utf8')).trim(); if (!body || body.length > BODY_MAX || body.includes('\0')) return no(`the text of a pull request has 1 to ${BODY_MAX.toLocaleString('en')} characters`);
-    // looked through for secrets and local paths before the team's check and, when that changed it, once more
-    const why = check(`${title}\n${body}`); if (why) return no(why);
-    if (gate) { const g = await gate(title, body); if (!g.ok) return no(g.reason); const again = g.text !== body || g.title !== title ? badTitle(g.title) ?? check(`${g.title}\n${g.text}`) : null; if (again) return no(`as the team's check wrote it: ${again}`); body = g.text; title = g.title; }
+    let body = fs.readFileSync(f, 'utf8').trim(); if (!body || body.length > BODY_MAX || body.includes('\0')) return no(`the text of a pull request has 1 to ${BODY_MAX.toLocaleString('en')} characters`);
+    // looked through for secrets and local paths before the team's check and, when that changed it, once more: as it was
+    // written. Masked first, a password would be gone from it, and the pull request opened instead of refused
+    const doubt = (text) => check(text) ?? (mask(text) !== text ? 'its text has a password or another secret Test Lab keeps' : null);
+    const why = doubt(`${title}\n${body}`); if (why) return no(why);
+    if (gate) { const g = await gate(title, body); if (!g.ok) return no(g.reason); const again = g.text !== body || g.title !== title ? badTitle(g.title) ?? doubt(`${g.title}\n${g.text}`) : null; if (again) return no(`as the team's check wrote it: ${again}`); body = g.text; title = g.title; }
     { const why = stopped(); if (why) return no(why === true ? 'the run was stopped' : why); }
     if (!rules()?.pr.some((x) => repoOf(x.repo) === repo)) return no(`the team does not let runs open pull requests in ${r.repo} any more`); // (as they are now: the team's check took its time)
     const tmp = workIn('testlab-pr-');
