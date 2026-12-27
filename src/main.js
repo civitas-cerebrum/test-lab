@@ -243,7 +243,7 @@ function loopStatus() {
   // before the panel, the header, the notification or the tray read it
   try { if (product?.pipeline?.maskAny) h = product.pipeline.maskAny(h); } catch { /* the product is not set up yet */ }
   if (h.status === 'down' && pr.stoppedByUser) h = { ...h, label: 'stopped by you', reason: 'You stopped the coordinator. Test Lab does not start it again until you start it (or switch "keep running" off and on).' };
-  else if (h.status !== 'down' && stopWanted && co.coordinator?.job === stopWanted.job) h = { ...h, reason: `You stopped the coordinator, and it goes on. ${stopWanted.error}` };
+  else if (h.status !== 'down' && coStop.wanted() && co.coordinator?.job === coStop.wanted().job) h = { ...h, reason: `You stopped the coordinator, and it goes on. ${coStop.wanted().error}` };
   else if (h.status === 'down' && ensuring) h = { ...h, label: 'starting', reason: 'Test Lab is starting the coordinator.' };
   else if (h.status === 'down' && startProblem) h = { ...h, label: startProblem.kind === 'trust' ? 'needs your OK' : 'could not start', reason: `${startProblem.why} ${startProblem.next}`, problem: startProblem };
   else if (h.status === 'down' && pr.keepRunning && ensureWhy && !/^(running|starting|checking)/.test(ensureWhy)) h = { ...h, reason: `${h.reason} Test Lab did not start one: ${ensureWhy}.` };
@@ -278,17 +278,9 @@ function productHealth() {
 // what the coordinator asks for is taken within seconds, not at the next slow tick, whoever started it: one timer
 let boxes = null; const watchBoxes = () => { boxes ??= setInterval(() => { takeProposals(); takeJiraRequests(); takeRunRequests(); }, 3000); };
 // The coordinator the person stopped, and Claude Code did not: tried again at each look, until it has ended or is started again
-let stopWanted = null; let stoppingAgain = false;
-async function stopAgain() {
-  if (!stopWanted || stoppingAgain) return; stoppingAgain = true; const { job, coordinator } = stopWanted;
-  try {
-    const r = await loop.control({ action: 'stop', claudeBin: claudeBin(), job, coordinator }); if (stopWanted?.job !== job) return;
-    if (r.still) { stopWanted.error = r.error; return; }
-    stopWanted = null; prefs?.set({ stoppedByUser: true }); closeConsole(); // (ended, or not in the list any more)
-  } catch { /* the next look */ } finally { stoppingAgain = false; }
-}
+const coStop = coord.createStop({ prefs: () => prefs, control: (job, coordinator) => loop.control({ action: 'stop', claudeBin: claudeBin(), job, coordinator }), ended: () => closeConsole() });
 async function watchHealth() {
-  watchBoxes(); await stopAgain();
+  watchBoxes(); await coStop.again();
   let list = null; const stoppedBefore = !!prefs?.read().stoppedByUser; // (a stop while the list is asked for is newer than the list)
   try { list = await loop.listSessions(findBin('claude', process.env.TEST_LAB_CLAUDE_BIN)); if (list) running = new Map(list.map((x) => [x.id, x])); } catch { /* keep the last answer */ }
   writeHolds(); writeSessionsCalm();
@@ -872,17 +864,16 @@ app.whenReady().then(() => {
     let r;
     if (action === 'start') {
       // the person starts it: their earlier stop no longer holds
-      stopWanted = null; r = await startCoordinator(co);
+      coStop.drop(); r = await startCoordinator(co);
       if (r.ok) prefs.set({ stoppedByUser: false });
     } else {
       // a restart loads what the session was started with, so the handbook is put right first
       const book = action === 'restart' && co?.cwd ? prepareHandbook(co.cwd, { owned: co.owned !== false }) : null;
       if (book && !book.ok && book.left) r = { ok: false, error: `${loop.called(co.name)} was not restarted: something in ${book.dir} could not be removed (${book.error}), and it may load it.` };
       else if (action === 'restart' && co?.sessionId && co.owned === true) r = await restartCoordinator(co);
+      else if (action === 'stop' && co?.job) r = await coStop.ask(co.job, co); // stopped from Test Lab: it stays stopped until the person starts it again
       else r = await loop.control({ action: String(action), claudeBin: claudeBin(), workspace: loopWorkspace(), job: co?.job ?? null, coordinator: co });
-      // stopped from Test Lab: it stays stopped until the person starts it again
-      if (r.ok && action === 'stop') prefs.set({ stoppedByUser: true });
-      stopWanted = action === 'stop' && r.still ? { job: co.job, coordinator: co, error: r.error } : null;
+      if (action !== 'stop') coStop.drop();
       if (r.ok || action !== 'stop') closeConsole(); // (not stopped: it works on, and so does its terminal)
     }
     await watchHealth();
@@ -939,6 +930,7 @@ app.whenReady().then(() => {
   // a click of the person, so what holds back only the automatic start (Keep running off, a refusal a moment ago) does not
   // hold: it starts as Start in Settings does, and the reason shown stays until that start says another one or works
   ipcMain.handle('coordinator-retry', async () => {
+    coStop.drop();
     continueFailed = null; ensureKey = null; const c = coordination(model).coordinator; const r = await startCoordinator(c, null, { check: false });
     if (r.ok) prefs.set({ stoppedByUser: false }); if (r.ok || / is already running$/.test(r.error ?? '')) { startProblem = null; ensureFailedAt = 0; }
     else if (c?.sessionId && !r.trust && !r.copy && !r.own) { continueFailed = c.job; ensureFailedAt = 0; } // it cannot be continued: "Keep running" starts a new one, as after a try of its own
@@ -947,7 +939,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('coordinator-keep', (_e, on) => {
     // switching it on is the person asking for a coordinator, so an earlier stop no longer holds
-    prefs.set(on ? { keepRunning: true, stoppedByUser: false } : { keepRunning: false });
+    if (on) coStop.drop(); prefs.set(on ? { keepRunning: true, stoppedByUser: false } : { keepRunning: false });
     setTimeout(() => watchHealth(), 200);
     return { ok: true };
   });
