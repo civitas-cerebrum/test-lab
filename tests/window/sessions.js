@@ -262,9 +262,11 @@ module.exports = (win, app) => {
         // Claude Code gives no list of its sessions: that is said, not that the session is gone, and not as Claude Code's own words
         { const list = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'fail-list'); await js(`sessionsClick({ dataset: { s: 'sessions-back' } })`); await wait(300); fs.writeFileSync(list, ''); await click('.ss-row[data-state="working"]'); await until(`!!document.getElementById('ss-closed')`, 8000, 'the missing list said'); const none = await js(`document.getElementById('ss-closed').innerText.replace(/\\s+/g, ' ')`);
           fs.rmSync(list, { force: true }); await click('[data-s=session-reattach]'); await attached(10000, 'after the list came again'); await wait(200); log('d no list →', none); check(/did not give its list of sessions/.test(none) && !/no longer lists|last line|itself goes on/.test(none), `a list that could not be read is told as: ${none}`); }
-        // stopped: nothing about a terminal is left beside "not running"
+        // stopped: nothing about a terminal is left beside "not running"; a "Stop?" left open meanwhile gives no error
         await js('sterm.term.focus()'); await key('c', ['control']); await until(`!!document.getElementById('ss-closed')`, 8000, 'closed again');
-        await stopAll(); await until(`!ssOf(ss.open)?.live`, 8000, 'the session shown as stopped'); await wait(400);
+        await js(`void sessionsClick({ dataset: { s: 'session-stop', key: ss.open } })`); await until(`!!document.querySelector('#overlay [data-dlg=yes]')`, 5000, 'the question');
+        await stopAll(); await until(`!ssOf(ss.open)?.live`, 8000, 'the session shown as stopped'); await click('#overlay [data-dlg=yes]'); await until(`!document.querySelector('#overlay .dialog') && !ss.busy`, 5000, 'the question gone'); await wait(400);
+        const late = await js(`ss.note`); log('d "Stop" pressed after it had ended →', late); check(!late, `a stop with nothing left to stop is told as: ${late}`);
         const off = await js(`document.querySelector('.ss-page.open').innerText.replace(/\\s+/g, ' ')`);
         log('d stopped while "terminal closed" was shown →', off.slice(0, 160));
         check(/This session is not running/.test(off) && !/terminal closed|Open terminal again/i.test(off), 'a stale "terminal closed" is shown beside "not running"');

@@ -264,7 +264,8 @@ async function sessionsClick(btn) {
     const s = ssOf(key); if (!s) return true;
     const what = s.talk ? 'The session stops where it is. Its conversation is kept, and the ticket\'s draft stays as it is.' : 'The session stops where it is and its conversation is kept. The ticket\'s run ends; if it has not written its verdict, the ticket shows "stopped" and can be run again.';
     if (await confirmDialog(`<h3>Stop the session of ${esc(s.key)}?</h3><div class="dim">${what}</div>`, [['no', 'Keep it running'], ['yes', 'Stop', 'danger']]) !== 'yes') return true;
-    ss.busy = key; renderStudio(); const r = await window.lab.sessions.stop(key); ss.busy = null; ss.note = r.ok ? null : `Not stopped: ${r.error}`; await refreshSessions(); return true;
+    // (it may have ended while the question was open: then nothing is left to stop, and nothing went wrong)
+    ss.busy = key; renderStudio(); const r = ssOf(key)?.live ? await window.lab.sessions.stop(key) : { ok: true }; ss.busy = null; ss.note = null; await refreshSessions(); if (!r.ok && ssOf(key)?.live) { ss.note = `Not stopped: ${r.error}`; renderStudio(); } return true;
   }
   if (a === 'session-go-on') return goOnAsk(key);
   if (a === 'session-continue') {
