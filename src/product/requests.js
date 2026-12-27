@@ -41,7 +41,8 @@ function createRequests(d) {
   const recOf = (pid, key, id) => (load(pid).tickets[key]?.requests ?? []).find((r) => r.id === id) ?? null;
   const change = (pid, key, id, fn) => { let out = null; update(pid, (st) => { const r = st.tickets[key]?.requests?.find((x) => x.id === id); if (r && fn(r, st.tickets[key]) !== false) { r.sha = fingerprint(r); out = r; } }); return out; };
   const target = (pid, key) => ({ screen: 'ticket', pid, key }); const some = (r) => (r.writes ?? []).some((w) => w.ok);
-  const what = (r) => (r.action === 'move' ? `move it to "${r.to}"` : r.action === 'both' ? `post a comment and move it to "${r.to}"` : 'post a comment');
+  // (what is still to be sent)
+  const what = (r) => { const comment = r.action !== 'move' && !went(r, 'comment'); return [comment ? 'post a comment' : r.attachments.some((a) => !went(r, a.path)) ? 'attach files' : '', r.to && !went(r, 'move') ? `move it to "${r.to}"` : ''].filter(Boolean).join(' and '); };
   const did = (r) => (r.action === 'move' ? `Moved to "${r.to}"` : r.action === 'both' ? `Posted, then moved to "${r.to}"` : 'Posted');
   const may = (project, r) => r.fresh && (r.text == null || mayAlone(project, 'comment', r.at)) && (!r.to || mayAlone(project, 'move', r.at));
   const answer = (r) => (r.state === 'refused' ? { ok: false, id: r.id, ticket: r.key, state: 'refused', error: r.error } : { ok: true, id: r.id, ticket: r.key, action: r.action, state: r.state === 'sending' ? 'waiting' : r.state, ...(r.how ? { how: r.how } : {}), ...(r.url ? { url: r.url } : {}), ...(r.state !== 'done' && some(r) ? { sent: r.writes.filter((w) => w.ok).map((w) => w.name ?? w.kind) } : {}),
