@@ -1147,9 +1147,12 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   function vetAttachments(list, project, outDir, extraRoots = []) {
     const roots = [real(project.repo), real(outDir), ...extraRoots.map(real)].filter(Boolean);
     const out = []; const refused = [];
-    for (const raw of (Array.isArray(list) ? list : []).slice(0, 20)) {
+    const all = Array.isArray(list) ? list : [];
+    for (const raw of all.slice(0, LOOKED_AT)) {
       const p = typeof raw === 'string' ? raw : null; if (!p) continue;
       const r = path.isAbsolute(p) ? real(p) : null;
+  // What is left out is named, also what is one too many: the draft lists it, and a text that says it is there waits.
+  const FILES_MAX = 10; const LOOKED_AT = 60;
       let st = null; try { st = r ? fs.statSync(r) : null; } catch { st = null; }
       // where the path points, read through its nearest existing folder when the file is not there: "outside the
       // project" is decided before "not found", so a path elsewhere is refused the same way whether or not it exists
@@ -1161,7 +1164,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const why = !path.isAbsolute(p) ? 'not a full path' : !roots.some((root) => inside(where, root)) ? 'outside the project' : !r || !st ? 'not found' : !st.isFile() ? 'not a file'
         : !ATTACH_EXT.test(r) ? `not evidence: ${ext || 'no extension'}` : st.size > 25 * 1024 * 1024 ? `too large: ${Math.round(st.size / 1048576)} MB, the limit is 25 MB` : null;
       if (why) { refused.push({ name, why }); continue; }
-      if (out.length < 10 && !out.some((a) => a.path === r)) out.push({ path: r, name: path.basename(r), size: st.size });
+      if (out.some((a) => a.path === r)) continue;
+      if (out.length < FILES_MAX) out.push({ path: r, name: path.basename(r), size: st.size }); else refused.push({ name, why: `only ${FILES_MAX} files go along` });
     }
     return { out, refused };
   }
@@ -1169,6 +1173,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // Evidence is checked again the moment it goes out, not only when it was proposed: a file swapped for a link to
   // somewhere else after approval is refused, and what is sent is the checked file itself.
   // bytes: what was looked through before the approval (requests.js), sent as it was
+    if (all.length > LOOKED_AT) refused.push({ name: `${all.length - LOOKED_AT} more`, why: `only the first ${LOOKED_AT} were looked at` });
   // (key: the ticket whose runs made the file; it may be in a folder the project has left since)
   function attachChecked(jira, project, on, file, bytes = null, key = on) {
     const { out, refused } = vetAttachments([String(file ?? '')], project, path.join(dir, project.id, 'out'), foldersOf(project.id, key));
