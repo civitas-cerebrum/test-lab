@@ -2702,6 +2702,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     const stage = stageOf(project, t0.stage ?? 'main');
     if (!stage.posts.defects) return { ok: false, error: `The "${stage.name}" stage does not file bugs (project setup, "May send"). Give the owner the bug as text instead.` };
     if (!dp.issueType) return { ok: false, error: `${project.name} has no issue type for bugs. The owner sets it under Settings → Project; until then give the bug as text.` };
+    if (t0.state === 'queued' && !busyWith(pid, key)) return { ok: false, error: `${key} is in the queue and no run has begun on it; a draft now would take it off the queue untested. Propose the bug after its run, or give it to the owner as text.` };
     if (live.get(pid)?.key === key || starting.get(pid) === key || ['running', 'needs-you', 'posting', 'queued', 'paused'].includes(t0.state)) return { ok: false, error: `A run has ${key} (${t0.state}); its draft would replace a proposal. Propose the bug when the run has finished.` };
     if (t0.state !== 'awaiting-approval' && !SETTLED.includes(t0.state)) return { ok: false, error: `${key} is ${t0.state}; a bug cannot be proposed for it now.` };
     const mask = masker(secretsOf(project));
