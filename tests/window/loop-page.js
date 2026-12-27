@@ -87,6 +87,9 @@ module.exports = (win, app) => {
       // l19 a Jira account that sees no project, or a project without statuses, is told so
       const none = JSON.parse(await js(`(() => { const b = (studio.builder ??= newBuilder()); b.jira = { ...b.jira, me: { name: 'Tess Tester' }, projects: [], error: null }; b.projectKey = ''; b.step = BUILD_STEPS.indexOf('jira'); const html = quickJiraHtml(b); const no = canLeave(); b.projectKey = 'SHOP'; b.disc = { statuses: [] }; b.wf.trigger = []; b.step = BUILD_STEPS.indexOf('pick'); return JSON.stringify([html.includes('s-noprojects'), /choose a project/.test(html), no, canLeave()]); })()`)); log('l19', JSON.stringify(none));
       check(none[0] && !none[1] && /shows Tess Tester no project/.test(none[2]) && /no statuses for SHOP/.test(none[3]), `nothing to choose from: ${JSON.stringify(none)}`);
+      // l21 Claude Code is found while Settings is open: said there at once
+      await js(`openSettings()`); await until(`!!document.querySelector('#sheet [data-group=app]')`); await js(`(() => { sheet.studio = { ...sheet.studio, demo: false, engine: { mode: 'claude', claude: { checked: false } } }; renderSheet(); })()`); const looking = await js(`/looking for it/.test(document.querySelector('#sheet').innerText)`);
+      win.webContents.send('studio-changed', { engine: true }); const found = await until(`!/looking for it/.test(document.querySelector('#sheet').innerText)`, 5000).catch(() => false); log('l21', looking, found); check(looking && found, 'Settings still looks for Claude Code');
       log('loop-page ok');
     } catch (err) { log('FAILED', err.message); await shot('failed').catch(() => {}); }
     app.exit(0);
