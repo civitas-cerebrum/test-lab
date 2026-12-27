@@ -644,7 +644,10 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // Every session Test Lab ends, it ends through stopNow (sessions.js, endSession): "ended" only when Claude Code says so.
   // A run is closed, its project's place is free and "stopped" is written only after that. Until then the session keeps its
   // slot: watched, with its cost and its Stop, and the stop is tried again at each look (slot.again).
-  const stopNow = (job) => S.endSession({ stop: sessions.stop, list: sessions.list, job, tries: 4, everyMs: T.goneEveryMs }).then((x) => (x.ok ? x : { ...x, error: clip(String(x.error ?? 'it gave no reason').replace(/[.\s]+$/, ''), 200) }));
+  // underWay: the stops Claude Code has not answered yet. The list may show the session as ended before that, and one that is
+  // continued at that moment would be stopped by it, so a continue waits for them (unlisted)
+  const underWay = new Map(); const stopNow = (job) => { const all = underWay.get(job) ?? new Set(); underWay.set(job, all); const p = endNow(job).finally(() => { all.delete(p); if (!all.size && underWay.get(job) === all) underWay.delete(job); }); all.add(p); return p; };
+  const endNow = (job) => S.endSession({ stop: sessions.stop, list: sessions.list, job, tries: 4, everyMs: T.goneEveryMs }).then((x) => (x.ok ? x : { ...x, error: clip(String(x.error ?? 'it gave no reason').replace(/[.\s]+$/, ''), 200) }));
   const NOT_STOPPED = (out) => (out.unread ? `Claude Code did not stop the session (${out.error}), and does not say which sessions run. It may still work and use your Claude plan or API key. Test Lab tries again by itself.` : `Claude Code did not stop the session: ${out.error}. It goes on and uses your Claude plan or API key. Test Lab tries again by itself.`);
   // A finished run's session whose turn is over, by the list Claude Code gave last: it works on nothing, so the next run and
   // its phone do not wait for its end. One that still works, or that no list tells about, holds them up
@@ -1083,6 +1086,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   }, T.pollMs);
   // a session is continued only once Claude Code no longer lists it (continuing a listed one starts a copy)
   async function unlisted(job) {
+    await Promise.allSettled([...(underWay.get(job) ?? [])]);
     const listed = await sessions.list();
     if (!job || (listed && !listed.some((x) => x.id === job))) return true; // (no list says nothing)
     if (!(await stopNow(job)).ok) return false;

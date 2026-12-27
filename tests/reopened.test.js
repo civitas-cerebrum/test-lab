@@ -126,5 +126,11 @@ const idle = (w) => until(() => !w.pipe.status(w.pid).active);
     const w = world('u4', { ...auto, notes: '[fake:hand]' }); w.pipe.setOn(w.pid, true); assert((await w.run(K)).ok); const job = await until(() => w.ticket(K).runs[0]?.job); await until(() => w.kit.state(job)?.tester.step === 'hand'); flag(w, true); cue(w, job, [{ end: 'API Error: Unable to connect to API (ECONNRESET)' }]);
     await until(() => entry(w).unstopped); await kept(w, job, /lost its connection/); assert.equal(w.ticket(K).state, 'needs-you'); flag(w, false); await until(() => w.ticket(K).state === 'queued'); assert(w.ticket(K).deferred, 'it does not go on by itself'); assert(!up(w, job)); await w.close();
   });
+  await check('u6 a session is continued the moment it is seen to have ended, while Claude Code is still at the stop: that stop does not end it again', async () => {
+    for (const ms of [120, 400]) for (const what of ['finished', 'paused']) {
+      const w = world(`u6${ms}${what}`, { ...auto, notes: '[fake:hand]' }); const real = w.kit.driver.stop; let late = 0; w.kit.driver.stop = async (job) => { const r = await real(job); late += 1; await wait(ms); await real(job); late -= 1; return r; };
+      assert((await w.run(K)).ok); const job = await until(() => w.ticket(K).runs[0]?.job); await until(() => w.kit.state(job)?.tester.step === 'hand'); if (what === 'finished') { cue(w, job, [{ verdict: true }]); await w.settled(K); } else w.pipe.pause(w.pid); await until(() => late && !up(w, job));
+      if (what === 'paused') await until(() => w.ticket(K).state === 'paused'); w.kit.driver.stop = real; const r = await w.pipe.continueSession(w.pid, w.ticket(K).runs[0].id); assert(r.ok, r.error); assert.equal(late, 0, `${what}: it is continued under a stop`); await wait(ms + 200); assert(up(w, w.ticket(K).runs.at(-1).job) && entry(w).live, `${what}: the session that was continued has been stopped`); await w.close(); }
+  });
   console.log('reopened: all checks passed'); process.exit(0);
 })().catch((err) => { console.error('FAILED', err); process.exit(1); });
