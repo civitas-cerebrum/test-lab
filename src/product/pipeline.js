@@ -3079,6 +3079,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const t = load(pid).tickets[r.key];
       const left = ownLeft(pid, r.key); if (left) return Promise.resolve({ ok: false, error: `${OWN_LEFT(r.key)} ${CLOSED_IT}` });
       { const s = slotOf(pid, r.sessionId); if (s) return Promise.resolve(s.unstopped ? { ok: false, error: `Its session still runs, and has to stop: ${s.waiting?.text ?? 'Claude Code did not stop it.'}` } : { ok: true, already: true }); }
+      // (a run that is starting is not on the ticket yet, which is still "queued": the start has seen to it that this session ended)
+      if (!r.verdict && (starting.get(pid) === r.key || live.get(pid)?.key === r.key)) return Promise.resolve({ ok: false, error: `A run of ${r.key} is under way, and two sessions never work on one ticket. Open that run under Sessions.` });
       if (t.runs.at(-1).id === runId && ['paused', 'failed', 'interrupted', 'stopped'].includes(t.state)) return run(pid, r.key, { resume: true });
       return talk(pid, r.key, runId);
     },
