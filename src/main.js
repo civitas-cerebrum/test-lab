@@ -21,7 +21,7 @@ const handbooks = require('./handbook'); // the coordinator's handbook, copied b
 const legacy = require('./legacy');
 const { ticketReach } = require('./product/ticket');
 const os = require('node:os');
-const loop = require('./loop'); const { claudeConfigFile } = require('./claude-home');
+const loop = require('./loop'); const { wholeSigns } = require('./text-file'); const { claudeConfigFile } = require('./claude-home');
 
 app.setName('Test Lab');
 if (!app.isPackaged && process.env.TEST_LAB_USERDATA) app.setPath('userData', process.env.TEST_LAB_USERDATA);
@@ -125,7 +125,8 @@ function feedPty(t, data, say = () => {}) {
   t.queue = (t.queue ?? '') + data; t.sent += data.length;
   const pump = () => {
     t.pump = null; if (!t.queue) return t.drained?.();
-    const piece = t.queue.slice(0, PASTE_PIECE); t.queue = t.queue.slice(PASTE_PIECE);
+    const at = wholeSigns(t.queue, PASTE_PIECE);
+    const piece = t.queue.slice(0, at); t.queue = t.queue.slice(at);
     try { t.pty.write(piece); } catch { const lost = t.queue.length + piece.length; t.queue = ''; say(`The terminal closed while a paste was being written: the last ${count(lost)} characters were not sent.`); return t.drained?.(); }
     if (t.queue) t.pump = setTimeout(pump, PASTE_GAP_MS); else t.drained?.();
   };
