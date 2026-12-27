@@ -702,6 +702,7 @@ async function createProject() {
 // answer is given there, as the person, never from a button here.
 function waitingHtml(t, active) {
   const text = active?.key === t.key && active.waiting ? active.waiting : t.waiting?.text ?? 'It needs your answer.';
+  if (t.waiting?.unstopped) return `<div class="s-req" id="t-unstopped"><b>The run could not be stopped</b><div class="tx">${esc(text)}</div><div class="frow2"><button class="btn primary" data-s="open-session" data-key="${esc(t.key)}">Open its session</button></div></div>`;
   return `<div class="s-req"><b>The run needs you</b><div class="tx">${esc(text)}</div><div class="frow2"><button class="btn primary" data-s="open-session" data-key="${esc(t.key)}">Open its session</button><span class="dim">You answer in the session's own terminal, as you would in Claude Code.</span></div></div>`;
 }
 // the ticket's latest run that is a session of its own (runs from before sessions have none)

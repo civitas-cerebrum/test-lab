@@ -584,7 +584,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   function setWaiting(slot, text, delayMs = T.needDelayMs, say = { title: `${slot.key} needs you`, body: `${text} Open its session to answer.` }) {
     const id = `${slot.runId}:${sha(text)}`;
     slot.waiting = { id, text, since: now() };
-    if (!slot.talk) update(slot.pid, (st) => { const t = st.tickets[slot.key]; if (t && (t.state === 'running' || t.state === 'needs-you')) { t.state = 'needs-you'; t.waiting = { text, since: slot.waiting.since, runId: slot.runId }; } });
+    if (!slot.talk) update(slot.pid, (st) => { const t = st.tickets[slot.key]; if (t && (t.state === 'running' || t.state === 'needs-you')) { t.state = 'needs-you'; t.waiting = { text, since: slot.waiting.since, runId: slot.runId, ...(slot.unstopped ? { unstopped: true } : {}) }; } });
     emit(slot, { at: now(), kind: 'note', agent: null, text: `Needs you: ${text}` });
     notify({ kind: 'needs-you', id, target: { screen: 'session', pid: slot.pid, key: slot.key, runId: slot.runId }, delayMs, still: () => slot.waiting?.id === id && !slot.done, ...say });
     if (slot.talk) onChange(slot.pid);
