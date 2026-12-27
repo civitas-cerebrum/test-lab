@@ -190,7 +190,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     const [node, npm, git] = await Promise.all([ask('node'), ask('npm'), ask('git')]);
     return { ok: true, node, npm, git };
   }));
-  ipcMain.handle('studio-repo-discover', safe((dir) => { const r = discoverRepo(String(dir ?? '')); return r.ok ? { ...r, home: atHome(r.dir), homeDir: homeDir() } : r; }));
+  ipcMain.handle('studio-repo-discover', safe(async (dir) => { const r = await discoverRepo(String(dir ?? '')); return r.ok ? { ...r, home: atHome(r.dir), homeDir: homeDir() } : r; }));
   // the password of an account that is gone goes with it: a later account of the same name must not inherit it
   // "undo" beside it brings the account back with its password: for that short while the password is kept here, in memory
   const removedPw = new Map(); const UNDO_KEEPS = 60_000; const heldKey = (pid, id) => `${pid}:${String(id).slice(0, 40)}`;

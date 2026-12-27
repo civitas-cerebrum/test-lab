@@ -18,7 +18,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   const base = { name: 'Web shop', repo, jira: { site: 'x.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: { trigger: ['Ready for QA'], types: ['Story', 'Bug'], onPass: 'Tested', onFail: 'Rework' }, practices: { defects: { mode: 'subtask', issueType: 'Rework' }, moves: { never: ['Done'] } }, environments: [{ name: 'staging', url: 'https://staging.shop.example.test' }] };
 
   // 1 the folder says where each address was read
-  assert.deepEqual(discoverRepo(repo).urlFiles, { 'https://staging.shop.example.test': 'playwright.config.ts', 'https://qa.shop.example.test': '.env.example' });
+  assert.deepEqual((await discoverRepo(repo)).urlFiles, { 'https://staging.shop.example.test': 'playwright.config.ts', 'https://qa.shop.example.test': '.env.example' });
   console.log('u1 a found address names its file');
 
   // a stand-in Claude Code: a script here, an npm-style .cmd shim on Windows, which cannot start a script
@@ -158,7 +158,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   // 8 a folder as people type it, on every system
   { const home = path.join(T, 'home'); fs.mkdirSync(path.join(home, 'work', 'shop'), { recursive: true });
     assert.equal(folderOf(' ~/work/shop ', home), path.join(home, 'work', 'shop')); assert.equal(folderOf('~\\work\\shop', home), path.join(home, 'work', 'shop')); assert.equal(folderOf('~', home), home); assert.equal(folderOf('~other/x', home), '~other/x'); assert.equal(folderOf('  /a b/c ', home), '/a b/c');
-    const r = discoverRepo(' ~/work/shop ', home); assert.equal(r.ok, true); assert.equal(r.dir, path.join(home, 'work', 'shop'), 'the project keeps the real folder'); assert.equal(discoverRepo('   ').ok, false);
+    const r = await discoverRepo(' ~/work/shop ', home); assert.equal(r.ok, true); assert.equal(r.dir, path.join(home, 'work', 'shop'), 'the project keeps the real folder'); assert.equal((await discoverRepo('   ')).ok, false);
     // the home folder is told apart from a project's folder, and so is one whose git repository is the home folder
     { const os = require('node:os'); const real = os.homedir; const at = fs.realpathSync(home); os.homedir = () => at; try { const say = async (d) => (await calls['studio-repo-discover'](d)).home; assert.equal(await say(at), true); assert.equal(await say(path.join(at, 'work', 'shop')), false); fs.mkdirSync(path.join(at, '.git')); assert.equal(await say(path.join(at, 'work', 'shop')), true, 'its git repository is the home folder'); fs.rmSync(path.join(at, '.git'), { recursive: true }); } finally { os.homedir = real; } }
     console.log('u8 the project folder may be typed with ~ and with spaces around it'); }
@@ -223,6 +223,12 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(circlesOf([{ ...main, onFail: 'in review' }, { ...pre, jql: 'project = SHOP AND status IN ("In Review", Blocked)' }]).length, 1, 'by a query of its own'); assert.equal(circlesOf([{ ...main, onFail: 'In Review', posts: { move: false } }, pre]).length, 0, 'a stage that moves nothing');
     const third = { id: 'c', name: 'Third', statuses: ['Tested'], onPass: 'In Review', onFail: '' }; assert.equal(circlesOf([main, pre, third]).length, 1, 'over three stages'); assert.deepEqual(pickedIn({ jql: 'status = Tested AND status not in ("Done") AND status != "Closed"' }), ['Tested']); assert.deepEqual(circlesOf([{ ...main, onPass: 'Ready for QA' }]), [], 'one that feeds itself is said beside the choice');
     assert(/circlesOf\(c\.stages\)/.test(src) && /circlesOf\(stages\)/.test(read('renderer/studio.js')), 'shown nowhere'); console.log('u15 stages that feed each other are warned about, where the moves are chosen');
+  }
+  if (process.platform !== 'win32') { // u16 a slow git never holds the app up while a folder is read (the stand-in git is a shell script)
+    const bin = path.join(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'testlab-slowgit-')), 'bin'); fs.mkdirSync(bin); fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\nsleep 0.4\necho true\n', { mode: 0o755 }); const was = process.env.PATH; process.env.PATH = `${bin}${path.delimiter}${was}`;
+    let last = Date.now(); let gap = 0; const beat = setInterval(() => { gap = Math.max(gap, Date.now() - last); last = Date.now(); }, 20);
+    try { const r = await discoverRepo(path.dirname(bin)); gap = Math.max(gap, Date.now() - last); assert.equal(r.isGit, true); assert(gap < 300, `the app stood still for ${gap} ms`); } finally { clearInterval(beat); process.env.PATH = was; fs.rmSync(path.dirname(bin), { recursive: true, force: true }); }
+    console.log('u16 a slow git does not hold the app up');
   }
   jira.close(); console.log('all usability checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });
