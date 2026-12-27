@@ -964,7 +964,7 @@ const runList = (t, field, id, title) => { const l = shownRun(t)?.[field] ?? [];
 const decisionsHtml = (t) => runList(t, 'decisions', 'decisions', 'For you to decide'); const assumedHtml = (t) => runList(t, 'assumptions', 'assumed', 'Decided by the run');
 // What Test Lab answered for the person (Settings → Permissions): question, answer and why, newest first
 function answersHtml(t) {
-  const l = [...(t.answers ?? [])].reverse(); if (!l.length) return ''; const n = l.reduce((k, a) => k + a.list.length, 0);
+  const l = (t.answers ?? []).filter((a) => Array.isArray(a?.list)).reverse(); if (!l.length) return ''; const n = l.reduce((k, a) => k + a.list.length, 0);
   return `<section class="s-answers" data-answers aria-label="Answered for you"><h3>Answered for you · ${n}</h3>${l.map((a) => a.list.map((x) => `<div class="pw">${esc(x.question)} → <b>${esc(x.answer)}</b> <span class="faint">${esc(ago(a.at))}</span></div>`).join('')).join('')}<div class="faint">Why: ${esc(l[0].why)}.</div></section>`;
 }
 const readyList = () => groupsOf(studio.status.tickets).find((g) => g.states[0] === 'awaiting-approval')?.tickets ?? [];

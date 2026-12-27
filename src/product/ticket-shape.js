@@ -22,7 +22,7 @@ function oddDraft(d, what) {
 // what is odd about it, as the name of the field, or null
 function oddTicket(key, t) {
   if (!plain(t)) return 'the whole record'; if (t.key !== key) return 'key'; if (!STATES.includes(t.state)) return 'state';
-  const f = all(t, ['summary', 'status', 'type', 'error', 'stage', 'stageName', 'queuedAt'], text) ?? (Array.isArray(t.runs) ? null : 'runs') ?? all(t, ['runs', 'history', 'requests', 'earlier', 'filedBugs', 'sent', 'maybeFiled', 'unsettled', 'answers'], records) ?? all(t, ['posted', 'sending', 'shelved', 'deferred'], record);
+  const f = all(t, ['summary', 'status', 'type', 'error', 'stage', 'stageName', 'queuedAt'], text) ?? (Array.isArray(t.runs) ? null : 'runs') ?? all(t, ['runs', 'history', 'requests', 'earlier', 'filedBugs', 'sent', 'maybeFiled', 'unsettled', 'answers', 'settledParts'], records) ?? all(t, ['posted', 'sending', 'shelved', 'deferred'], record);
   if (f) return f; const id = t.runs.find((r) => typeof r.id !== 'string'); if (id) return 'runs.id'; const pub = t.runs.find((r) => !records(r.published) || !list(r.over)); if (pub) return 'runs.published';
   for (const h of t.history ?? []) if (!records(h.bugs)) return 'history.bugs';
   for (const r of t.requests ?? []) { if (typeof r.id !== 'string') return 'requests.id'; const g = oddWrites(r, 'requests') ?? oddDraft(r.draft, 'requests.draft'); if (g) return g; if (['waiting', 'sending'].includes(r.state) && !plain(r.draft)) return 'requests.draft'; } // (one that was refused unread never had one)
