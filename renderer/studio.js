@@ -1295,7 +1295,8 @@ function restoreCaret(el, c) {
 
 // where the keyboard goes when a redraw took its control away: from a run control to the one now in its place; from the
 // card (a question answered, a draft posted) to the card itself, else the ticket in the list
-const focusNext = (m) => (m.part === 'run' ? $('#studio .runctl button') : null) ?? (m.part ? $('#studio #pin') ?? $('#studio .s-ticket.on') : null);
+// (a session that was stopped: what is now in the place of Stop)
+const focusNext = (m) => (m.sel.includes('[data-s="session-stop"]') ? $('#studio .ss-bar [data-s=session-continue]') : m.part === 'run' ? $('#studio .runctl button') : null) ?? (m.part ? $('#studio #pin') ?? $('#studio .s-ticket.on') : null);
 // a new screen starts at its first box: the setup's step, or the ticket list after the setup
 function landFocus() {
   const step = $('#studio .s-step'); const seen = (x) => !x.disabled && x.checkVisibility();
