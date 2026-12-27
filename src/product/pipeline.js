@@ -2286,7 +2286,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       if (shut !== SENT_UNSAVED) record(pid, key, all);
       if (sent) noteposted(pid, key, outs, { retry: true });
       const left = listOf(peek(pid).tickets[key]).filter(postRecord.open).length;
-      return shut ? { ok: false, sent, left, error: `${sent ? `${sent} sent, the rest not` : 'Not sent'}: ${shut.replace(/\.$/, '')}.` } : { ok: true, sent, left };
+      return shut ? { ok: false, sent, left, ...(shut === SENT_UNSAVED ? { unsaved: shut } : {}), error: `${sent ? `${sent} sent, the rest not` : 'Not sent'}: ${shut.replace(/\.$/, '')}.` } : { ok: true, sent, left };
     } finally { retrying.delete(slot); }
   }
 
@@ -2388,6 +2388,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // Otherwise the person approved exactly this draft and all of it goes.
   // again: parts the ticket has already that the person ticked to send once more (hasAlready); the others are left out
   async function post(pid, key, approvedSha, { auto = false, only = null, again = [], bytes = null, moveStop = null } = {}) {
+    // why this try did not go: it takes the place of an earlier try's reason, which the ticket's box and row still show
+    const notNow = (error) => { if (!auto && load(pid).tickets[key]?.error) try { update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.error) { x.error = error; delete x.checkSaid; } }); } catch { /* the disk is full: the answer to the press says it */ } return { ok: false, error }; };
     const project = projects.get(pid);
     if (gating.has(`${pid}:${key}`)) { await gating.get(`${pid}:${key}`); if (closed) return { ok: false, error: `Not posted: ${CLOSING}` }; } // the team's check may still change what would be sent
     let t = load(pid).tickets[key];
@@ -2395,15 +2397,15 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     if (t.state !== 'awaiting-approval') return { ok: false, error: 'This draft is not waiting for approval' };
     let d = t.draft;
     if (d.sha !== approvedSha || draftSha(d) !== approvedSha) return { ok: false, error: 'The draft changed after you read it. Read it again, then post.' };
-    { const gone = draftLost(project, d, t); if (gone) return { ok: false, error: `Not posted: the stage "${gone}" of this draft was removed from the project. Choose the stage it counts for, or put it aside.` }; }
-    if (d.asks?.length && d.defects?.length) return { ok: false, error: `Not posted: ${maybeText(d.asks)} Say in the draft whether it is there, then post.` };
+    { const gone = draftLost(project, d, t); if (gone) return notNow(`Not posted: the stage "${gone}" of this draft was removed from the project. Choose the stage it counts for, or put it aside.`); }
+    if (d.asks?.length && d.defects?.length) return notNow(`Not posted: ${maybeText(d.asks)} Say in the draft whether it is there, then post.`);
     if (!auto) {
-      const error = unseen(pid, key, project, d); if (error) return { ok: false, error };
-      const said = d.asked ? null : await movedSince(pid, key, stageOf(project, d.stage ?? t.stage ?? 'main'), [ownStatus(t, d.at), d.tried?.move && ofLastRun(t, d.at) ? d.move : null].filter(Boolean)); if (said) return { ok: false, error: `Not posted yet: ${said} Post it again if it may go.` };
+      const error = unseen(pid, key, project, d); if (error) return notNow(error);
+      const said = d.asked ? null : await movedSince(pid, key, stageOf(project, d.stage ?? t.stage ?? 'main'), [ownStatus(t, d.at), d.tried?.move && ofLastRun(t, d.at) ? d.move : null].filter(Boolean)); if (said) return notNow(`Not posted yet: ${said} Post it again if it may go.`);
     }
     if (!auto) {
-      const o = elsewhere(pid, key); if (o?.posting) return { ok: false, error: `Not posted: ${o.text}. Try again in a moment.` };
-      if (o && !o.now && d.elsewhere !== o.text) { update(pid, (st) => { const x = st.tickets[key]?.draft; if (x) x.elsewhere = o.text; }); return { ok: false, error: `Not posted yet: ${o.text}. Post it again if this may go too.` }; }
+      const o = elsewhere(pid, key); if (o?.posting) return notNow(`Not posted: ${o.text}. Try again in a moment.`);
+      if (o && !o.now && d.elsewhere !== o.text) { update(pid, (st) => { const x = st.tickets[key]?.draft; if (x) x.elsewhere = o.text; }); return notNow(`Not posted yet: ${o.text}. Post it again if this may go too.`); }
     }
     const jira = stopping(seeing(pid, jiraFor(project)), stopOf(pid, key, (x) => x?.state === 'posting' && x.sending?.sha === approvedSha));
     // claim the draft first, in one step: a second approval finds it taken and posts nothing
@@ -2417,7 +2419,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     catch (err) { // stopped, or nobody expected it: nothing is lost track of
       const why = `Posting stopped: ${String(err?.message ?? err).replace(/\.$/, '')}.`; if (err?.stopped) track.doing = null;
       const kept = record(pid, key, () => update(pid, (st) => { const x = st.tickets[key]; if (x?.state !== 'posting') return; Object.assign(x.sending ??= {}, { writes: structuredClone(track.writes), doing: track.doing }); cutOff(x, why); }));
-      if (kept && !closed) postFailed(pid, key, err?.message ?? err); return { ok: false, told: true, error: kept ? String(err?.message ?? err) : SENT_UNSAVED, writes: track.writes };
+      if (kept && !closed) postFailed(pid, key, err?.message ?? err); return { ok: false, told: true, error: kept ? String(err?.message ?? err) : SENT_UNSAVED, ...(kept ? {} : { unsaved: SENT_UNSAVED }), writes: track.writes };
     }
   }
   async function sendDraft({ pid, key, project, d, t, jira, approvedSha, auto, only, track, bytes, moveStop }) {

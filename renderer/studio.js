@@ -104,11 +104,13 @@ async function askFilter() {
   const pid = studio.pid; const ask = studio.filterAsked = {}; studio.filterResult = null; renderStudio(); if (studio.filter == null) return;
   const r = studio.filter === 'sprint' ? await S().find(pid, 'sprint') : await S().filter(pid, studio.filter); if (studio.filterAsked === ask && studio.pid === pid) { studio.filterResult = r; renderStudio(); }
 }
+// (that somebody holds a ticket, or that what went out is not on record yet, is said for as long as it is so)
+function noteOver(status, pid) { const n = notedOf(); for (const k of ['held', 'notSaved']) if (n?.[k] && n.pid === pid && !status.tickets.some((t) => t.key === n[k] && t[k])) say(null); }
 async function loadStatus() {
   if (!studio.pid) { studio.status = null; return; }
   const pid = studio.pid; const r = await S().status(pid);
   if (studio.pid !== pid) return; // (another project was opened meanwhile: this answer is not about what is on screen)
-  if (r.ok) { dropSaved(r); studio.status = r; knownRows(); const n = notedOf(); if (n?.held && n.pid === pid && !r.tickets.some((t) => t.key === n.held && t.held)) say(null); /* (that somebody holds it is over) */ }
+  if (r.ok) { dropSaved(r); studio.status = r; knownRows(); noteOver(r, pid); }
   const t = ticket();
   const run = t?.runs?.at(-1)?.id ?? null;
   if (run !== studio.eventsRun) { studio.eventsRun = run; const events = run ? (await S().events(pid, run)).events ?? [] : []; if (studio.pid === pid && studio.eventsRun === run) studio.events = events; }
@@ -1557,10 +1559,10 @@ async function act(name, fn, key = null) {
   const pid = studio.pid; const open = key != null && key === studio.sel; const mine = (studio.busyOf ??= {})[pid] = { name };
   studio.busy = name; readNote(key); renderStudio(); const r = await fn();
   if (studio.busyOf[pid] === mine) { delete studio.busyOf[pid]; if (studio.pid === pid && studio.busy === name) studio.busy = null; }
-  if (r?.deferred || r?.held) await loadStatus(); // it waits: its page says for what, as long as it is so. A note would stay after it
+  if (r?.deferred || r?.held || r?.unsaved) await loadStatus(); // it waits: its page says for what, as long as it is so. A note would stay after it
   const of = studio.pid === pid ? studio.status?.tickets.find((t) => t.key === key) : null;
   // a button of the list, pressed without opening the ticket: said right there, with the ticket's key
-  if (r && r.ok === false && !(r.deferred && of?.deferred) && !(open && r.held && of?.held)) { const why = r.error ?? 'That did not work.'; say(!open && of && !why.startsWith(key) ? `${key}: ${why}` : why, open ? key : null, pid); if (of?.held) studio.noted.held = key; /* (only one the status tells of can be seen to end) */ }
+  if (r && r.ok === false && !(r.deferred && of?.deferred) && !(open && r.held && of?.held) && !(open && r.unsaved && of && !of.notSaved) /* (it is on record by now) */) { const why = r.error ?? 'That did not work.'; say(!open && of && !why.startsWith(key) ? `${key}: ${why}` : why, open ? key : null, pid); if (of?.held) studio.noted.held = key; if (r.unsaved && of?.notSaved) studio.noted.notSaved = key; /* (only what the status tells of can be seen to end) */ }
   await loadStatus(); renderStudio(); return r;
 }
 
