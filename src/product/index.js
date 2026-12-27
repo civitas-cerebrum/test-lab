@@ -35,6 +35,7 @@ async function checkClaudeKey(key) {
 }
 
 // notifyEvent: Test Lab's notifier (src/notify.js); without one, a plain notification as before
+const ENGINES = ['claude-code', 'api-key'];
 function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsHome = () => require('node:os').homedir(), onProjectsChanged = () => {}, onTrusted = () => {}, heldElsewhere = () => null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null, workspace = () => null, reveal = () => {}, leaseDir = () => null, online = async () => true, onRequest = () => true, onPhoneFree = () => {}, coordPrivate = () => [] }) {
   const data = app.getPath('userData');
   const dev = !app.isPackaged;
@@ -100,23 +101,28 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // The phones runs share with each other and with the QA coordinator (phones.js). Window checks name a stand-in adb or have
   // none. A run's own adb, and the marks on what it starts, are in a folder of this Test Lab in the temp folder (run-place.js).
   const adbBin = findAdb; const phones = createPhones({ onRelease: (e) => { try { onPhoneFree(e); } catch { /* the lease is gone all the same; the coordinator's own look shows it */ } }, dir: leaseDir, adb: createAdb(adbBin), adbBin, ...(envMs('TEST_LAB_PHONE_GRACE_MS') ? { graceMs: envMs('TEST_LAB_PHONE_GRACE_MS') } : {}), places: createPlaces({ root: placesOf(data), adb: adbBin }) });
-  const pipeline = createPipeline({ phones, online, onRequest, coordPrivate, team, trustedDir, trustedRepo: (d) => (demo && !process.env.TEST_LAB_CLAUDE_CONFIG) || trustedNow(d), dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, pluginVersion: () => achilles.current().version, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  const pipeline = createPipeline({ phones, online, onRequest, coordPrivate, team, trustedDir, trustedRepo: (d) => (demo && !process.env.TEST_LAB_CLAUDE_CONFIG) || trustedNow(d), dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, pluginVersion: () => achilles.current().version, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, noEngine: () => noEngine(), onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // the daily report of each project that has one: looked at a moment after the start (what was missed) and every half minute
   const reports = createReports({ dir: data, projects, journal: team.journal, ticketsOf: (pid) => pipeline.glance(pid).tickets, mask: (pid, x) => pipeline.mask(pid, x), notify });
   approvals.heard((e) => pipeline.damaged(e)); reports.heard((e) => pipeline.damaged({ ...e, hold: false })); // (only which day was reported last: nothing has to wait for it)
   const reportCheck = () => { try { reports.check(); } catch (err) { console.error('daily report:', err.message); } }; setTimeout(reportCheck, 3000).unref?.(); setInterval(reportCheck, 30_000).unref?.();
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
-  const engineFile = path.join(data, 'engine.json');
-  const readEngine = () => { try { const j = JSON.parse(require('node:fs').readFileSync(engineFile, 'utf8')); return j.mode === 'api-key' ? 'api-key' : 'claude-code'; } catch { return 'claude-code'; } };
+  // A damaged choice comes back from its last good copy. Without one nobody knows whose sign-in runs may use, so none starts
+  // until the person has chosen again (noEngine: why, in words).
+  const engineChoice = require('../choices').createChoices({ file: path.join(data, 'engine.json'), what: 'The settings of how runs use Claude', ok: (j) => ENGINES.includes(j.mode) || typeof j.lost === 'string' });
+  const noEngine = () => { const why = engineChoice.note(); return why ? `${why}. No run starts until you choose in Settings → App what runs use: Claude Code or an API key.` : null; };
+  const readEngine = () => (noEngine() ? null : engineChoice.read().mode ?? 'claude-code');
+  { const why = noEngine(); if (why) notify({ kind: 'needs-you', always: true, id: `engine:${why}`, target: { screen: 'settings' }, title: 'No run starts: choose what runs use', body: why }); }
   let claude = { installed: false, checked: false };
   let own = { checked: false, version: null }; // Test Lab's own copy, which runs use with an API key: looked at before the first run, not by it
   const pathReady = widenPath().catch(() => {});
   const recheckClaude = async () => { await pathReady; claude = { ...(await claudeStatus(claudeOverride).catch(() => ({ installed: true, path: null, problem: 'start' }))), checked: true }; if (readEngine() === 'api-key') own = { checked: true, version: await versionOf(claudeOverride ?? bundledClaude(), 20000).catch(() => null) }; return claude; };
   recheckClaude().then(() => send('studio-changed', { engine: true })).catch(() => {});
-  const engineInfo = () => ({ mode: readEngine(), claude: { installed: claude.installed, checked: claude.checked, version: claude.version ?? null, old: !!claude.old, signedIn: !!claude.signedIn, problem: claude.problem ?? null, method: claude.method ?? null, plan: claude.plan ?? null }, own, keySet: vault.has('claude:api-key') });
+  const engineInfo = () => ({ mode: readEngine(), unsure: noEngine(), claude: { installed: claude.installed, checked: claude.checked, version: claude.version ?? null, old: !!claude.old, signedIn: !!claude.signedIn, problem: claude.problem ?? null, method: claude.method ?? null, plan: claude.plan ?? null }, own, keySet: vault.has('claude:api-key') });
   const OWN_BROKEN = 'The Claude Code that comes inside Test Lab does not start on this computer, so no run can start with an API key. Install Test Lab again, or install Claude Code, sign in and choose it in Settings → App.';
   const whyNot = () => {
+    { const no = noEngine(); if (no) return no; }
     if (demo) return null;
     if (readEngine() === 'api-key') return !vault.has('claude:api-key') ? 'No Claude API key is saved. Add it in Settings → App, or switch to Claude Code there.' : own.checked && !own.version ? OWN_BROKEN : null;
     if (!claude.installed) return 'Claude Code is not installed on this computer. Install it, or use an API key: Settings → App.';
@@ -127,7 +133,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     return null;
   };
   const canRun = () => !whyNot();
-  const authFor = () => (readEngine() === 'api-key' ? { apiKey: vault.get('claude:api-key'), claudePath: null } : { apiKey: null, claudePath: claude.path });
+  const authFor = () => { const no = noEngine(); if (no) throw new Error(no); return authOf(); }; // (no session is ever started on a guess)
+  const authOf = () => (readEngine() === 'api-key' ? { apiKey: vault.get('claude:api-key'), claudePath: null } : { apiKey: null, claudePath: claude.path });
 
   const safe = (fn) => async (_e, ...args) => { try { return await fn(...args); } catch (err) { return { ok: false, error: String(err?.message ?? err).slice(0, 400) }; } };
   const pub = (p) => ({ ...p, jiraTokenSet: vault.has(tokenName(p.jira.site, p.jira.email)) || !!pipelineToken(p.jira.email), accounts: p.accounts.map((a) => ({ ...a, passwordSet: vault.has(`account:${p.id}:${a.env}`) })), properties: (p.properties ?? []).map((x) => ({ ...x, valueSet: x.secret ? vault.has(`prop:${p.id}:${x.name}`) : !!x.value })), githubSet: vault.has('github:token') });
@@ -146,7 +153,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     return r;
   }));
   ipcMain.handle('studio-engine', safe(async ({ mode, recheck } = {}) => {
-    if (mode === 'claude-code' || mode === 'api-key') require('node:fs').writeFileSync(engineFile, JSON.stringify({ mode }));
+    if (ENGINES.includes(mode)) { engineChoice.write({ mode }); send('studio-changed', { engine: true }); pipeline.trustGiven(); } // (what waited for the choice goes on)
     if (recheck || (mode === 'api-key' && !own.checked)) await recheckClaude();
     return { ok: true, ...engineInfo() };
   }));

@@ -91,8 +91,9 @@ function readyHtml() {
   const d = studio.data; if (!studio.prereqs && d) checkReady();
   const r = studio.prereqs ?? { busy: true }; const e = d?.engine ?? {}; const c = e.claude ?? {}; const key = e.mode === 'api-key';
   const line = (cls, body, again = false) => `<div class="s-ready ${cls}" id="s-ready" role="status"><span class="g ${cls === 'ok' ? 'pass' : cls === 'bad' ? 'fail' : 'idle'}" aria-hidden="true">${cls === 'ok' ? '✓' : cls === 'bad' ? '✗' : '…'}</span><span>${body}</span>${again ? '<button type="button" class="btn" data-s="ready-check">check again</button>' : ''}</div>`;
-  if (r.busy || (!d?.demo && !key && !c.checked)) return line('', 'Looking for Claude Code, Node.js and git on this computer…');
+  if (r.busy || (!d?.demo && !key && !e.unsure && !c.checked)) return line('', 'Looking for Claude Code, Node.js and git on this computer…');
   const orKey = ' Or use an API key: <button type="button" class="link-btn" data-s="open-app-settings">Settings → App</button>.';
+  if (e.unsure) return line('bad', `<b>It is not known any more what runs use.</b> ${esc(e.unsure)} <button type="button" class="link-btn" data-s="open-app-settings">Settings → App</button>`, true);
   if (!d.demo && key && !e.keySet) return line('bad', '<b>No Claude API key is saved.</b> Runs are set to use one. Add it in <button type="button" class="link-btn" data-s="open-app-settings">Settings → App</button>, or switch to Claude Code there.', true);
   if (!d.demo && key && e.own?.checked && !e.own.version) return line('bad', `<b>The Claude Code that comes inside Test Lab does not start here.</b> With an API key every test runs through it, so no test could start. Install Test Lab again, or install Claude Code from ${outLink('https://claude.com/code', 'claude.com/code')}, sign in and choose it in <button type="button" class="link-btn" data-s="open-app-settings">Settings → App</button>.`, true);
   if (!d.demo && !key && !c.installed) return line('bad', `<b>Claude Code was not found.</b> Test Lab runs every test through it. Install it from ${outLink('https://claude.com/code', 'claude.com/code')} and sign in, then check again.${orKey}`, true);
@@ -313,11 +314,13 @@ async function saveRows(p, x, kind, removed) {
 /* ---------- Settings → App: how runs reach Claude ---------- */
 function engineHtml() {
   const d = sheet.studio ?? {}; const e = d.engine ?? {}; const c = e.claude ?? {}; const key = e.mode === 'api-key';
+  const refused = sheet.engineNo ? `<div class="g fail" style="width:auto" role="status">Not changed: ${esc(sheet.engineNo)}</div>` : '';
+  if (e.unsure) return kv('Runs use', `<span class="sel"><select data-engine-mode aria-label="Runs use"><option value="" selected disabled>choose…</option><option value="claude-code">Claude Code on this computer</option><option value="api-key">A Claude API key</option></select>${icon('chevron')}</span>${refused}<div class="g warn" style="width:auto;text-align:left" data-engine-unsure role="alert">${esc(e.unsure)}</div>`);
   if (d.demo) return kv('Runs use', '<span>the demo engine</span>');
   const now = key ? (e.own?.checked && !e.own.version ? '<span class="g fail" style="width:auto">the Claude Code inside Test Lab does not start here: no run can start with a key</span>' : e.keySet ? '<span class="g pass" style="width:auto">✓ key saved</span>' : '<span class="g warn" style="width:auto">no key saved yet</span>')
     : !c.checked ? '<span class="dim">looking for it…</span>' : !c.installed ? '<span class="g fail" style="width:auto">not found: install it from claude.com/code and sign in</span>' : c.problem ? `<span class="g fail" style="width:auto">${c.problem === 'start' ? 'found, but it did not start: run "claude --version" in a terminal to see why' : 'it did not say whether it is signed in: run "claude auth status" in a terminal'}</span>` : c.old ? `<span class="g fail" style="width:auto">${esc(c.version ?? '')} is too old: run "claude update" in a terminal</span>` : !c.signedIn ? '<span class="g warn" style="width:auto">not signed in: run "claude auth login" in a terminal</span>' : `<span class="g pass" style="width:auto">✓ ${esc(c.version ?? '')}, signed in${c.plan ? ` · ${esc(c.plan)} plan` : ''}</span>`;
   return kv('Runs use', `<span class="frow2"><span class="sel"><select data-engine-mode aria-label="Runs use"><option value="claude-code" ${key ? '' : 'selected'}>Claude Code on this computer</option><option value="api-key" ${key ? 'selected' : ''}>A Claude API key</option></select>${icon('chevron')}</span>${now}${key ? '' : '<button type="button" class="btn" data-sheet="engine-check">check again</button>'}</span>
-    ${key ? `<span class="frow2"><input type="password" data-sheet-claude-key aria-label="Claude API key" placeholder="${e.keySet ? 'new key' : 'sk-ant-…'}" autocomplete="off" style="width:260px"><button type="button" class="btn" data-sheet="claude-key">check and save</button>${said('key')}</span>` : ''}
+    ${refused}${key ? `<span class="frow2"><input type="password" data-sheet-claude-key aria-label="Claude API key" placeholder="${e.keySet ? 'new key' : 'sk-ant-…'}" autocomplete="off" style="width:260px"><button type="button" class="btn" data-sheet="claude-key">check and save</button>${said('key')}</span>` : ''}
     <div class="faint">${key ? `Billed to the organization the key belongs to. Runs use the Claude Code inside Test Lab.${c.checked && !c.installed ? ' The coordinator needs Claude Code installed on this computer; without it there is none.' : ''}` : 'Runs count toward your Claude plan, shared with your other Claude Code sessions.'}</div>`);
 }
 
@@ -336,7 +339,7 @@ document.addEventListener('change', async (e) => {
   if (t.matches?.('[data-engine-mode]')) {
     // a key that is typed and not saved goes with its box: asked first
     if (t.value !== 'api-key' && document.querySelector('#sheet [data-sheet-claude-key]')?.value.trim() && await confirmDialog('<h3>Go on without the key?</h3><div>The key you typed is not saved. It is saved with "check and save".</div>', [['stay', 'Keep editing', 'primary'], ['go', 'Drop the key', 'danger']]) !== 'go') { t.value = 'api-key'; return; }
-    await S().engine({ mode: t.value }); await loadAppInfo(); if (studio.builder) await loadStudio(); renderSheet(); if (studio.builder) renderStudio();
+    { const r = await S().engine({ mode: t.value }); sheet.engineNo = r?.ok === false ? r.error : null; } await loadAppInfo(); await loadStatus(); if (studio.builder) await loadStudio(); renderSheet(); if (studio.builder) renderStudio();
   }
 });
 // typed text that could not be saved is tried again when its box is left once more: the folder may be back

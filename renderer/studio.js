@@ -664,7 +664,7 @@ async function inspectRepo(b = studio.builder) {
 }
 function canLeave() {
   const b = studio.builder; const step = BUILD_STEPS[b.step]; const d = studio.data ?? {};
-  if (step === 'claude' && !d.demo && !d.canRun) return d.engine?.mode === 'api-key' ? 'Check and save a Claude API key, or choose Claude Code.' : 'Claude Code needs to be installed and signed in (see above), or choose an API key.';
+  if (step === 'claude' && !d.demo && !d.canRun) return d.engine?.unsure ? 'Choose what runs use: Claude Code on this computer, or an API key.' : d.engine?.mode === 'api-key' ? 'Check and save a Claude API key, or choose Claude Code.' : 'Claude Code needs to be installed and signed in (see above), or choose an API key.';
   if (step === 'jira' && (!b.jira.me || !b.projectKey)) return b.jira.me ? 'Choose the project to test.' : 'Connect to Jira to continue.';
   if (step === 'workflow' && !b.wf.trigger.length && !(b.customJql && b.wf.jql.trim())) return 'Click the status where tickets wait for a tester, or write your own pickup query.';
   if (step === 'workflow') { const st = allBuilderStages(b)[0]; for (const to of [st.onPass, st.onFail]) if (to && b.practices.moves.never.includes(to)) return `"${st.name || 'A stage'}" would move a ${to === st.onPass ? 'passed' : 'failed'} ticket to "${to}", which is on the never-touch list (Test Lab never moves tickets into it). Choose the status a ${to === st.onPass ? 'tested' : 'failed'} ticket goes to before it is closed, or "leave it where it is". Take "${to}" off the never-touch list (How you work) only if Test Lab should close tickets.`; }
@@ -684,7 +684,7 @@ function canLeave() {
 }
 // Runs need Claude: Claude Code found and signed in, or a checked API key (the demo engine always runs)
 function claudeNotReady() {
-  const d = studio.data ?? {}; if (d.demo || d.canRun) return null;
+  const d = studio.data ?? {}; if (d.canRun) return null; if (d.engine?.unsure) return d.engine.unsure; if (d.demo) return null;
   return d.engine?.mode === 'api-key' ? 'Claude is not ready: check and save an API key in Settings → App before finishing.' : 'Claude is not ready: Claude Code needs to be installed and signed in on this computer before finishing (see Settings → App).';
 }
 async function createProject() {
@@ -1028,6 +1028,7 @@ function overviewHtml(t, active, canRun) {
   const d = t.draft;
   const waits = studio.status?.asking === t.key ? `<div class="dim" data-asking role="status">Your team's check is asked whether this run may start. It starts as soon as the check says yes.</div>` : t.state === 'queued' && t.deferred?.cause ? `<div class="g warn s-msg" data-deferred data-cause="${esc(t.deferred.cause)}" style="width:auto;text-align:left">Waits: ${esc(t.deferred.reason)}${waitsForPress(t) ? ` ${pressSays(t)}` : t.deferred.held ? '' : ` It ${t.deferred.resume ? 'continues where it stopped' : 'starts by itself'} when that is over.`}${t.place > 1 ? ` It is ${nth(t.place)} in the queue.` : ''}</div>`
     : t.deferred && Date.parse(t.deferred.until) > Date.now() ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: ${esc(t.deferred.reason)}${/[.!?]$/.test(t.deferred.reason) ? '' : '.'} ${t.state === 'queued' && waitsForPress(t) ? pressSays(t) : studio.status.auto?.on ? 'Press ▶ to ask now.' : `Tried again ${esc(new Date(t.deferred.until).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}, or press ▶ to ask now.`}</div>`
+    : t.state === 'queued' && studio.status?.noEngine && !t.decide ? '<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: no run starts until you choose in Settings → App what runs use.</div>'
     : t.state === 'queued' && studio.status?.notConfirmed ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: no run starts in this project, because ${esc(studio.status.notConfirmed)}.</div>`
     : t.state === 'queued' && studio.status?.limit && !studio.status.auto && !waitsForPress(t) && !t.needsOk && !t.decide ? `<div class="g warn s-msg" data-deferred data-cause="limit" style="width:auto;text-align:left">Waits: ${esc(studio.status.limit.text)}</div>`
     : t.state === 'queued' && studio.status?.quiet ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: ${esc(studio.status.quiet.text)}. No run starts before that.</div>` : '';
@@ -1423,7 +1424,7 @@ document.addEventListener('input', (e) => {
   if (path && studio.builder) { if (studio.note) { studio.note = null; $('#studio .s-navnote')?.remove(); } setPath(studio.builder, path, e.target.value); if (path === 'repo') studio.builder.repoInfo = null; if (/^jira\.(site|email)$/.test(path)) { const j = studio.builder.jira; const had = j.me; j.me = null; studio.builder.disc = null; if (had && quickSetup()) renderStudio(); } } // another site or person: "Signed in as …" and "continue" go at once
 });
 document.addEventListener('change', async (e) => {
-  if (e.target.dataset?.engine && studio.builder) { await S().engine({ mode: e.target.dataset.engine }); studio.builder.claude.error = null; await loadStudio(); return renderStudio(); }
+  if (e.target.dataset?.engine && studio.builder) { const r = await S().engine({ mode: e.target.dataset.engine }); studio.builder.claude.error = r?.ok === false ? r.error : null; await loadStudio(); return renderStudio(); }
   if (e.target.dataset?.bc && studio.builder) { setPath(studio.builder, e.target.dataset.bc, e.target.checked); return renderStudio(); }
   if (e.target.dataset?.sSecret != null && studio.builder) { const x = studio.builder.properties[Number(e.target.dataset.sSecret)]; x.secret = e.target.checked; if (x.secret) x.valueSet = false; return renderStudio(); }
   if (e.target.dataset?.sChange === 'project' && sheet.mode === 'settings') { const box = e.target; const to = box.value; box.value = studio.pid; if (!await leaveSheet()) return; box.value = to; } // Settings is about the project it was opened for

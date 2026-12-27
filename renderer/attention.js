@@ -77,7 +77,11 @@ function moreAskHtml() {
 }
 // a data file was damaged: what happened, and the person's word that the project may go on
 function damageAskHtml() {
-  const st = studio.status; if (!st || studio.builder || studio.view === 'sessions') return '';
+  const st = studio.status; if (!st || studio.builder || studio.view === 'sessions') return ''; return engineAskHtml(st) + damageHtml(st);
+}
+// nobody knows any more whether runs use the person's own Claude Code or an API key
+const engineAskHtml = (st) => (st.noEngine ? `<div class="s-note need coord-ask" id="engine-ask" role="alert"><div class="ca-text"><b>No run starts until you choose what runs use.</b> ${esc(st.noEngine.replace(/ No run starts until .*$/, ''))}</div><span class="frow2"><button type="button" class="btn primary" data-s="choose-engine">Choose in Settings</button></span></div>` : '');
+function damageHtml(st) {
   if (st.unreadable) return `<div class="s-note need coord-ask" id="damage-ask" role="alert"><div class="ca-text"><b>This project's list of tickets cannot be read.</b> Nothing is started, posted or saved until it can: close the program that holds <code>${esc(st.unreadable)}</code>, or make the file readable.</div></div>`;
   return st.doubtful ? `<div class="s-note need coord-ask" id="damage-ask" role="alert"><div class="ca-text"><b>Nothing starts or is posted by itself until you confirm.</b> ${esc(st.doubtful)} Look through the tickets and Settings first.</div><span class="frow2"><button type="button" class="btn primary" data-s="confirm-damage">Go on with what is here</button></span></div>` : '';
 }
@@ -87,6 +91,7 @@ function projectAsks() {
   const st = studio.status; if (!st) return []; const out = []; const add = (who, says, go, at, count = false) => out.push({ who, says, go, at, count });
   if (st.unreadable) add('Test Lab', "This project's list of tickets cannot be read", 'see what to do', 'data-act="needs" data-what="damage"', true);
   else if (st.doubtful) add('Test Lab', 'A data file was damaged: nothing goes on by itself until you confirm', 'read and confirm', 'data-act="needs" data-what="damage"', true);
+  if (st.noEngine) add('Test Lab', 'No run starts until you choose what runs use', 'choose', 'data-s="choose-engine"');
   if (st.notConfirmed) add('Test Lab', `No run starts and nothing is posted: ${st.notConfirmed}`, 'open Settings', 'data-act="needs" data-what="rules"', true);
   const fs = runsNeed(); if (fs.length) add('Runs', `Claude Code needs your OK for ${folderWords(fs)}`, 'give the OK', 'data-s="allow-runs"');
   const x = jiraTrouble(st); if (x) add('Jira', x.b, x.retry ? 'try again' : 'put it right', `data-s="${x.s}"`);
@@ -102,6 +107,7 @@ async function openJiraToken() {
 async function attentionClick(a) {
   if (a === 'allow-runs') { const t = ticket(); await allowRuns(studio.pid, t?.needsOk ? t.key : null); return true; }
   if (a === 'confirm-damage') { const r = await S().confirmDamage(studio.pid); if (!r?.ok) studio.note = r?.error ?? 'That did not work.'; await loadStatus(); renderStudio(); return true; }
+  if (a === 'choose-engine') { await openSettings(); const s = document.querySelector('#sheet [data-engine-mode]'); s?.scrollIntoView({ block: 'center' }); s?.focus({ preventScroll: true }); return true; }
   if (a === 'jira-signin') { await openJiraToken(); return true; }
   if (a === 'jira-site') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit(); document.querySelector('#studio [data-b="jira.site"]')?.focus(); return true; }
   return false;
