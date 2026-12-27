@@ -14,7 +14,7 @@ const { createAchilles } = require('./achilles');
 const { widenPath, claudeStatus, versionOf } = require('./claude');
 const { createApprovals } = require('./approvals');
 const { setupCustom } = require('./custom-ipc');
-const { createTeam, pluginOf } = require('./team');
+const { createTeam, pluginOf } = require('./team'); const { customOf } = require('./custom');
 const { createPublisher } = require('./publish');
 const { createReports } = require('./report');
 const { rulesFile, cachedRules, isUrl, RULES_MAX } = require('./team-rules');
@@ -92,7 +92,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const rulesFetch = dev && process.env.TEST_LAB_HARNESS ? async (url) => { let all = {}; try { all = JSON.parse(require('node:fs').readFileSync(process.env.TEST_LAB_RULES_STUB, 'utf8')); } catch { /* none */ } const a = all[url]; if (!a) throw new Error('no network in a check'); return new Response(a.body ?? null, { status: a.status ?? 200, headers: { 'content-type': a.type ?? 'text/plain', ...(a.location ? { location: a.location } : {}) } }); } : fetch;
   // and nothing is ever pushed or opened: git and gh are the stand-ins a check names, or there are none
   const publisher = createPublisher({ home: path.join(data, 'publishing'), ...(process.env.TEST_LAB_HARNESS ? { bins: dev && process.env.TEST_LAB_GIT_BIN && process.env.TEST_LAB_GH_BIN ? { git: ['node', process.env.TEST_LAB_GIT_BIN], gh: ['node', process.env.TEST_LAB_GH_BIN] } : null } : {}) }); publisher.tidy().catch(() => {});
-  const team = createTeam({ dir: data, approvals, publisher, achilles: (c) => achilles.choose(c), workspace, fetchImpl: rulesFetch });
+  const team = createTeam({ dir: data, approvals, publisher, achilles: (c) => achilles.choose(c), achillesCannot: (v) => achilles.cannot(v), workspace, fetchImpl: rulesFetch });
   // with a stand-in Jira (checks) nothing outside is asked
   const pullState = jiraBase && !process.env.TEST_LAB_GITHUB_BASE ? null : createPullState({ token: () => vault.get('github:token') ?? null, gh: jiraBase ? null : runGh });
   // automatic posting from an earlier Test Lab is off now: said once, by name, also to someone who turned approval
@@ -117,6 +117,19 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   recheckClaude().then(() => send('studio-changed', { engine: true })).catch(() => {});
   const engineInfo = () => ({ mode: readEngine(), claude: { installed: claude.installed, checked: claude.checked, version: claude.version ?? null, old: !!claude.old, signedIn: !!claude.signedIn, problem: claude.problem ?? null, method: claude.method ?? null, plan: claude.plan ?? null }, own, keySet: vault.has('claude:api-key') });
   const OWN_BROKEN = 'The Claude Code that comes inside Test Lab does not start on this computer, so no run can start with an API key. Install Test Lab again, or install Claude Code, sign in and choose it in Settings → App.';
+  // A project that always uses one Achilles: whether that one can run in this Test Lab is found out now, and said, not only
+  // at the first run it refuses (an update of Test Lab may have brought other libraries)
+  // with auto-update off nothing is asked of the registry at the start: then only a copy that is here already is looked at
+  async function checkPins({ tell = false, again = false } = {}) {
+    let any = false;
+    for (const p of projects.all().projects) {
+      const a = customOf(p)?.achilles; if (a?.follow !== 'pin') continue; any = true; const r = await achilles.check(a.version, { again, ask: again || autoUpdate() }).catch(() => null);
+      if (r?.never && tell) notify({ kind: 'unfinished', id: `achilles-pin:${p.id}:${a.version}:${Date.now()}`, target: { screen: 'studio', pid: p.id }, title: `${p.name}: no test starts`, body: `${r.error}. Choose another version in Settings → Project.` });
+    }
+    if (any) send('studio-changed', { achilles: true });
+  }
+  checkPins({ tell: true }).catch(() => {});
+
   const whyNot = () => {
     if (demo) return null;
     if (readEngine() === 'api-key') return !vault.has('claude:api-key') ? 'No Claude API key is saved. Add it in Settings → App, or switch to Claude Code there.' : own.checked && !own.version ? OWN_BROKEN : null;
@@ -291,7 +304,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     try { return { chars: require('node:fs').readFileSync(f.file, 'utf8').trim().length, max: RULES_MAX }; } catch { return { error: 'It could not be read' }; }
   };
   const P = (fn) => safe((pid, ...rest) => { if (!projects.get(String(pid))) return { ok: false, error: 'No such project' }; return fn(String(pid), ...rest); });
-  setupCustom({ ipcMain, P, projects, pub, approvals, audit: team.audit, reveal, onSaved: (pid, part) => { onProjectsChanged(); if (part === 'report') reportCheck(); pipeline.retryWaiting(pid); },
+  setupCustom({ ipcMain, P, projects, pub, approvals, audit: team.audit, reveal, onSaved: (pid, part) => { onProjectsChanged(); if (part === 'report') reportCheck(); if (part === 'achilles') checkPins({ again: true }).catch(() => {}); pipeline.retryWaiting(pid); },
     checks: {
       report: (_p, c) => { if (!c.report.dir) return null; try { return require('node:fs').statSync(c.report.dir).isDirectory() ? null : `${c.report.dir} is not a folder`; } catch { return `The folder ${c.report.dir} does not exist`; } },
       plugins: (_p, c) => c.plugins.dirs.map((d) => pluginOf(d).error).find(Boolean) ?? null,

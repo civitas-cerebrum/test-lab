@@ -138,7 +138,7 @@ function electronBin() {
     // a new project whose folder Claude Code was not told about, and a coordinator that works in the same folder
     onboarding: coEnv('onboarding', { TEST_LAB_CLAUDE_CONFIG: trustFile('onboarding', [path.join(T, 'elsewhere')]), TEST_LAB_WORKSPACE: (() => { const w = path.join(T, 'onboarding', 'web-shop'); fs.mkdirSync(path.join(w, '.git'), { recursive: true }); fs.writeFileSync(path.join(w, 'package.json'), '{"name":"web-shop"}'); return w; })(), TEST_LAB_AUTO_COORDINATOR: '1', TEST_LAB_SESSIONS_HOME: coHome('onboarding'), TEST_LAB_USERDATA: coData('onboarding', { 'coordinator-settings.json': { keepRunning: true } }) }),
     custom: coEnv('custom', { TEST_LAB_SESSIONS_HOME: coHome('custom'), TEST_LAB_USERDATA: coData('custom', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
-    'custom-run': coEnv('custom-run', { TEST_LAB_GIT_BIN: path.join(__dirname, 'fake-git.js'), TEST_LAB_GH_BIN: path.join(__dirname, 'fake-gh.js'), TEST_LAB_FAKE_GIT: path.join(T, 'fake-git.json'), TEST_LAB_SESSIONS_HOME: coHome('custom-run'), TEST_LAB_USERDATA: coData('custom-run', { 'coordinator-settings.json': { keepRunning: false, folder: repo }, 'publishing/testlab-push-cutoff/left.json': {} }) }),
+    'custom-run': coEnv('custom-run', { TEST_LAB_GIT_BIN: path.join(__dirname, 'fake-git.js'), TEST_LAB_GH_BIN: path.join(__dirname, 'fake-gh.js'), TEST_LAB_FAKE_GIT: path.join(T, 'fake-git.json'), TEST_LAB_SESSIONS_HOME: coHome('custom-run'), TEST_LAB_USERDATA: coData('custom-run', { 'coordinator-settings.json': { keepRunning: false, folder: repo }, 'publishing/testlab-push-cutoff/left.json': {}, ...Object.fromEntries([['package.json', { name: '@civitas-cerebrum/achilles', version: '0.2.7', dependencies: { gone: '1' } }], ['.claude-plugin/plugin.json', { name: 'achilles' }]].map(([f, v]) => [`achilles/pinned/0.2.7/${f}`, v])) }) }), // (a copy an earlier Test Lab fetched, made for the libraries that one had)
     // the coordinator already runs when Test Lab starts, and the next look at it is a minute away
     holds: coEnv('holds', { TEST_LAB_HEALTH_MS: '60000', TEST_LAB_SESSIONS_HOME: (() => { const h = coHome('holds', 'c0c0c0c0'); const f = path.join(h, '.claude', 'jobs', 'c0c0c0c0', 'state.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), state: 'idle' })); return h; })(), TEST_LAB_USERDATA: coData('holds', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop', owned: true } }) }),
     keyboard: coEnv('keyboard', { TEST_LAB_SESSIONS_HOME: coHome('keyboard'), TEST_LAB_USERDATA: coData('keyboard', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
@@ -235,6 +235,8 @@ function electronBin() {
     // these build a project of their own and expect the tickets as they are at first: a step before them may have posted
     // SHOP-101 and moved it out of the pickup, so each gets a Jira of its own
     const own = ['setup', 'setup-projects', 'loop-page', 'keyboard', 'usability', 'onboarding', 'clicks', 'daily', 'stages', 'custom', 'custom-run', 'auto-run', 'pictures-setup'].includes(step) ? await require('./jira-stub.js')() : null; if (step === 'stages') own.issues['SHOP-102'].fields.status.name = 'Planned'; if (step === 'auto-run') own.issues['SHOP-101'].fields.summary = '[Android] Checkout with a saved card';
+    // a stand-in registry whose newest Achilles needs a newer Test Lab
+    const npm = step === 'custom-run' ? require('node:http').createServer((q, s) => s.end(JSON.stringify({ name: '@civitas-cerebrum/achilles', version: '9.9.9', dependencies: { other: '1' }, dist: {} }))) : null; if (npm) { await new Promise((ok) => npm.listen(0, '127.0.0.1', ok)); extra[step].TEST_LAB_NPM_REGISTRY = `http://127.0.0.1:${npm.address().port}`; }
     let launches = 0;
     const launch = (more = {}) => new Promise((resolve) => {
       const beat = path.join(T, `beat-${step}-${launches += 1}.json`); const t0 = Date.now();
@@ -259,7 +261,7 @@ function electronBin() {
       : step === 'stages' ? `${await launch()}\n${await launch({ TEST_LAB_STAGES_AGAIN: '1' })}` // closed while a refused file waits
       : step === 'drafts' ? `${await launch()}\n${await launch({ TEST_LAB_DRAFTS_AGAIN: '1' })}` // the second start reads what the first one left
         : await launch();
-    own?.close();
+    own?.close(); npm?.close(); npm?.closeAllConnections?.();
     const lines = r.split('\n').filter((l) => l.startsWith('[h]'));
     console.log(`— ${step}\n${lines.join('\n')}`);
     if (!lines.length || lines.some((l) => /FAILED|console Uncaught/.test(l))) failed = true;
