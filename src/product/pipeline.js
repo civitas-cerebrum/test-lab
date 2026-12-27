@@ -1501,6 +1501,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     let project = projects.get(pid);
     if (!project) return { ok: false, error: 'No such project' };
     { const t = peek(pid).tickets[key]; if (!again && t?.state === 'queued' && t.deferred?.resume) resume = true; // it was cut off: it continues, whoever starts it
+      if (resume && t && !allStages(project).some((x) => x.id === (t.stage ?? 'main'))) return notStarted(pid, key, { error: `The stage "${t.stageName ?? t.stage}" of this run was removed from the project, so it is not continued as another one. Start it over instead.` }, true, { byQueue, withoutUntrusted });
       const no = t && await cannotYet(project, t, stageOf(project, t.stage ?? 'main'), byQueue); if (no) return closed ? { ok: false, error: `The run did not start: ${CLOSING}` } : notStarted(pid, key, no, resume, { byQueue, withoutUntrusted }); }
     let jira; let issue;
     try { jira = jiraFor(project); issue = await jira.issue(key); } catch (err) {
@@ -1744,11 +1745,14 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if ((all.length < 2 && !lost) || (t && (IN_HAND.includes(t.state) || (!lost && t.status === status && !(bare && t.outside))))) return null;
     let at = await inFilter(project, key); const jira = jiraFor(project);
     if (!at.stage && bare) for (const x of all.filter((s) => !s.here)) { const l = await leftFilter(jira, project, key, x); if (!l) return { no: `${key} is in "${status}", which belongs to the stage "${x.name}". That stage runs on a teammate's computer, so it is not tested here.` }; if (l.unsure) at = { unsure: at.unsure ?? l.why }; }
-    if (at.unsure && all.length > 1) return { no: `It could not be told which stage ${key} belongs to: ${at.unsure}. Try again in a moment.`, later: true };
-    const to = at.stage ?? (lost ? all[0] : null); if (!t || !to || to.id === (t.stage ?? 'main')) return at;
+    if (at.unsure && (all.length > 1 || lost)) return { no: `It could not be told which stage ${key} belongs to: ${at.unsure}. Try again in a moment.`, later: true };
+    // its stage is gone and no other one brings it: what is left is a run by hand as the first stage. That may be another
+    // environment, so it is said, and only the next press does it
+    if (lost && !at.stage) { const to = all[0]; const env = runTarget(project, t, to).env; update(pid, (st) => { const x = st.tickets[key]; if (x && !IN_HAND.includes(x.state)) Object.assign(x, { stage: to.id, stageName: to.name, outside: true }); }); return { no: `The stage "${t.stageName ?? t.stage}" of ${key} was removed from the project, so nothing was started. The next press tests it as "${to.name}"${env ? ` on ${env}` : ''}.` }; }
+    const to = at.stage; if (!t || !to || to.id === (t.stage ?? 'main')) return at;
     // one with earlier work goes on to its stage as at any check of Jira: what was found travels with it
-    if (!bare && at.stage) { await poll(pid).catch(() => {}); const now_ = peek(pid).tickets[key]; return (now_?.stage ?? 'main') === to.id ? at : { no: `${key} is in "${status}" now, which belongs to the stage "${to.name}", not to "${t.stageName ?? 'Test'}". Check Jira, then run it.`, later: true }; }
-    update(pid, (st) => { const x = st.tickets[key]; if (x && !IN_HAND.includes(x.state)) { x.stage = to.id; x.stageName = to.name; if (!at.stage) x.outside = true; } }); return at;
+    if (!bare) { await poll(pid).catch(() => {}); const now_ = peek(pid).tickets[key]; return (now_?.stage ?? 'main') === to.id ? at : { no: `${key} is in "${status}" now, which belongs to the stage "${to.name}", not to "${t.stageName ?? 'Test'}". Check Jira, then run it.`, later: true }; }
+    update(pid, (st) => { const x = st.tickets[key]; if (x && !IN_HAND.includes(x.state)) { x.stage = to.id; x.stageName = to.name; } }); return at;
   }
   // what that answer makes of a ticket's mark; it holds only for the stage the ticket is in
   const markBy = (t, at) => { if (!at) return; if (at.stage?.id === (t.stage ?? 'main')) { t.outside = false; t.manual = false; } else if (at.unsure) delete t.outside; };
