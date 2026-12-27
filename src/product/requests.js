@@ -44,7 +44,8 @@ function createRequests(d) {
   const open = (r) => triedParts(r.draft).filter(unknown); const notKnown = (r) => (open(r).length ? ` Not known whether it is in Jira: ${words(open(r))}. Look at the ticket before anything of it is asked for again.` : '');
   const did = (r) => (r.action === 'move' ? `Moved to "${r.to}"` : r.action === 'both' ? `Posted, then moved to "${r.to}"` : 'Posted');
   const may = (project, r) => r.fresh && (r.text == null || mayAlone(project, 'comment', r.at)) && (!r.to || mayAlone(project, 'move', r.at));
-  const answer = (r) => (r.state === 'refused' ? { ok: false, id: r.id, ticket: r.key, state: 'refused', error: r.error } : { ok: true, id: r.id, ticket: r.key, action: r.action, state: r.state === 'sending' ? 'waiting' : r.state, ...(r.how ? { how: r.how } : {}), ...(r.url ? { url: r.url } : {}), ...(r.state !== 'done' && some(r) ? { sent: r.writes.filter((w) => w.ok).map((w) => w.name ?? w.kind) } : {}),
+  const sentOf = (r) => r.writes.filter((w) => w.ok).map((w) => w.name ?? w.kind);
+  const answer = (r) => (r.state === 'refused' ? { ok: false, id: r.id, ticket: r.key, state: 'refused', error: `${r.error}${notKnown(r)}`, ...(some(r) ? { sent: sentOf(r) } : {}) } : { ok: true, id: r.id, ticket: r.key, action: r.action, state: r.state === 'sending' ? 'waiting' : r.state, ...(r.how ? { how: r.how } : {}), ...(r.url ? { url: r.url } : {}), ...(r.state !== 'done' && some(r) ? { sent: sentOf(r) } : {}),
     note: r.state === 'done' ? `${did(r)}, ${r.how}.` : r.state === 'declined' ? `The owner said no: ${some(r) || open(r).length ? 'the rest is not sent' : 'nothing is sent'}.${notKnown(r)} Do not ask for the same again.` : `It waits for the owner's click in Test Lab.${[...(r.hold ?? []), r.error].filter(Boolean).map((h) => ` ${h}`).join('')}${notKnown(r)}` });
   // the outcome beside the file; told: which one was written there, so a start after a crash writes what is missing
   const tell = (pid, r) => { let ok = true; try { ok = onRequest({ file: r.file, ...answer(r) }) !== false; } catch { ok = false; } if (ok && r.told !== r.state) change(pid, r.key, r.id, (x) => { if (x.state !== r.state) return false; x.told = r.state; return true; }); };
@@ -64,21 +65,22 @@ function createRequests(d) {
   }
 
   // why Jira's own state forbids it now, or null: the team's never-touch statuses and skip label, and what the request says
-  function forbidden(project, r, issue) {
+  // end: told (end.over) when that cannot change any more, so this request is good for nothing
+  function forbidden(project, r, issue, end = {}) {
     const m = project.practices.moves;
     if (m.never.some((s) => same(s, issue.status))) return `${r.key} is in "${issue.status}", which the team said Test Lab never touches.`;
     if (m.skipLabel && (issue.labels ?? []).includes(m.skipLabel)) return `${r.key} has the label "${m.skipLabel}".`;
     if (!r.to) return null; if (m.never.some((s) => same(s, r.to))) return `"${r.to}" is a status the team said Test Lab never touches.`;
-    return same(issue.status, r.from) ? null : `The request says ${r.key} is in "${r.from}", but Jira says it is in "${issue.status}".`;
+    if (same(issue.status, r.from)) return null; end.over = true; return `The request says ${r.key} is in "${r.from}", but Jira says it is in "${issue.status}". Look at the ticket and ask again.`;
   }
   const wayTo = async (jira, r) => (await jira.transitions(r.key)).find((x) => same(x.to, r.to)) ?? null; const noWay = (r) => `Jira offers no move to "${r.to}" from where ${r.key} is.`;
   const isDone = (way) => way.category !== 'new' && way.category !== 'indeterminate'; // not known counts as Done
   const FILE_CLOCK = 20; // ms: Windows dates a file by a clock that moves in steps of up to 16 ms, so a file can look older than it is
   // a request says where the ticket was when it was written: a status that changed since makes it an old one
   const movedSince = async (jira, r) => { const at = (await jira.statusHistory(r.key)).changes.at(-1)?.at; return at && at > Date.parse(r.asked) + (jira.clockAhead?.() ?? 0) ? `The status of ${r.key} changed after this was asked. Look at the ticket and ask again.` : null; };
-  async function noMove(project, jira, r, issue) {
-    const stop = forbidden(project, r, issue) ?? await movedSince(jira, r); if (stop) return stop; const way = await wayTo(jira, r); if (!way) return noWay(r);
-    return !r.done && isDone(way) ? `"${r.to}" is a Done status now. Ask again.` : null;
+  async function noMove(project, jira, r, issue, end = {}) {
+    const stop = forbidden(project, r, issue, end); if (stop) return stop; const old = await movedSince(jira, r); if (old) { end.over = true; return old; } const way = await wayTo(jira, r); if (!way) return noWay(r);
+    if (r.done || !isDone(way)) return null; end.over = true; return `"${r.to}" is a Done status now. Ask again.`;
   }
   // A comment asked for on this ticket that is not on it: a move asked for on its own waits for the person.
   function commentOpen(t, id) {
@@ -216,13 +218,18 @@ function createRequests(d) {
     });
   }
   const tellDone = (pid, r) => { if (r.writes.every((w) => w.auto)) notify({ kind: 'alone', id: `${pid}:${r.id}`, target: target(pid, r.key), title: `${r.key}: ${r.action === 'move' ? `moved to "${r.to}"` : r.action === 'both' ? `posted a comment and moved to "${r.to}"` : 'posted a comment'} for the coordinator`, body: 'Without approval, as you allowed in Settings → Permissions.' }); tell(pid, r); };
+  // It can never be sent as it was asked: it is over, so no button offers it and the same can be asked for again
+  const giveUp = (pid, key, id, error, { told = false } = {}) => {
+    const x = change(pid, key, id, (y) => { y.state = 'refused'; y.error = error; y.doneAt = now(); y.hold = []; y.noted = true; }); const part = some(x);
+    if (!told) notify({ kind: 'approval', id: `${pid}:${id}:over`, target: target(pid, key), title: `${key}: ${part ? 'the rest of ' : ''}a coordinator request can no longer be sent`, body: error }); tell(pid, recOf(pid, key, id)); return { ok: false, error };
+  };
   async function send(pid, key, id, { auto = false } = {}) {
     const project = projects.get(pid); let r = recOf(pid, key, id); const jira = jiraFor(project); const bytes = new Map(); // the files as they were compared with what was checked: these go, whatever lies there by then
     const wait = (error, { told = false } = {}) => { const x = change(pid, key, id, (y) => { y.state = 'waiting'; y.error = error; y.noted = false; }); if (told) change(pid, key, id, (y) => { y.noted = true; }); else say(pid, x, { kind: 'approval', id: `${pid}:${id}:${now()}`, title: `${key}: ${some(x) ? 'the rest of ' : ''}a coordinator request waits for you`, body: error }); tell(pid, recOf(pid, key, id)); return { ok: false, error }; };
-    const there = async () => { const i = await jira.issue(key); return { i, moved: !!r.to && (went(r, 'move') || (!!r.draft.tried?.move && same(i.status, r.to))) }; };
+    const end = {}; const stopped = (error) => (end.over ? giveUp(pid, key, id, error) : wait(error)); const there = async () => { const i = await jira.issue(key); return { i, moved: !!r.to && (went(r, 'move') || (!!r.draft.tried?.move && same(i.status, r.to))) }; };
     try {
-      const { i, moved } = await there(); const stop = moved ? null : r.to ? await noMove(project, jira, r, i) : forbidden(project, r, i); if (stop) return wait(`Not sent: ${stop}`);
-      for (const a of r.attachments) if (!went(r, a.path)) { let h = null; try { const b = fs.readFileSync(a.path); h = sha(b); bytes.set(a.path, b); } catch { h = null; } if (h !== a.sha256) return wait(`Not sent: ${a.name} ${h ? 'changed' : 'is gone'} since you were shown it.`); }
+      const { i, moved } = await there(); const stop = moved ? null : r.to ? await noMove(project, jira, r, i, end) : forbidden(project, r, i, end); if (stop) return stopped(`Not sent: ${stop}`);
+      for (const a of r.attachments) if (!went(r, a.path)) { let h = null; try { const b = fs.readFileSync(a.path); h = sha(b); bytes.set(a.path, b); } catch { h = null; } if (h !== a.sha256) { end.over = true; return stopped(`Not sent: ${a.name} ${h ? 'changed' : 'is gone'} since you were shown it.`); } }
       update(pid, (st) => { const t = st.tickets[key]; if (t) d.seenIn(t, i.status); });
     } catch (err) { return wait(`Not sent: ${d.saidError(err)}`); }
     const hand = busy(pid, key); if (hand && ((r.to && (r.done || auto)) || !/draft|paused|waits to/.test(hand))) return wait(`Not sent: ${key} ${hand}.`);
@@ -230,11 +237,11 @@ function createRequests(d) {
     let out = null; const mine = () => load(pid).tickets[key]?.draft?.asked === id;
     try {
       const barred = await d.before(pid, key, auto); // who may sign off, the team's check, the pull request: as for every draft
-      out = barred ? { ok: false, error: barred } : await post(pid, key, load(pid).tickets[key]?.draft?.sha, { auto, bytes, moveStop: async (writes) => { const l = [...(recOf(pid, key, id)?.writes ?? []), ...writes]; if (went({ writes: l }, 'move')) return null; const rest = partsOf(r).filter((x) => x !== 'move' && !went({ writes: l }, x)); if (rest.length) return 'it waits until its comment and files are there'; const i = await jira.issue(key); const no = await noMove(project, jira, r, i); return no && r.text != null ? `the comment is posted, but not moved: ${no}` : no; } });
+      out = barred ? { ok: false, error: barred } : await post(pid, key, load(pid).tickets[key]?.draft?.sha, { auto, bytes, moveStop: async (writes) => { const l = [...(recOf(pid, key, id)?.writes ?? []), ...writes]; if (went({ writes: l }, 'move')) return null; const rest = partsOf(r).filter((x) => x !== 'move' && !went({ writes: l }, x)); if (rest.length) return 'it waits until its comment and files are there'; const i = await jira.issue(key); const no = await noMove(project, jira, r, i, end); return no && r.text != null ? `the comment is posted, but not moved: ${no}` : no; } });
     } catch (err) { out = { ok: false, error: d.saidError(err) }; }
     if (mine()) update(pid, (st) => { const t = st.tickets[key]; const x = t.draft; leave(t, 'waiting', t.error ?? out.note ?? out.error ?? (x.left ? `Not sent on its own: ${x.left}.` : x.done?.length ? d.closing() ? 'Test Lab was closed before all of it was sent; what is posted stays, the rest waits for your click.' : [...(x.text != null ? ['comment'] : []), ...(x.move ? ['move'] : [])].some((k) => !mayAlone(projects.get(pid), k, r.at)) ? 'The permission was turned off; what is posted stays, the rest waits.' : 'What is posted stays; the rest may not go by itself now, so it waits for you.' : 'It may not go out by itself now, so it waits for you.')); });
     r = recOf(pid, key, id); if (r.state === 'done') { tellDone(pid, r); return { ok: true, state: 'done', url: r.url ?? null }; }
-    return r.state === 'waiting' ? wait(r.error, { told: !!out.told }) : { ok: false, error: r.error ?? 'This request is not waiting any more.' };
+    return r.state === 'waiting' ? end.over && !open(r).length ? giveUp(pid, key, id, r.error, { told: !!out.told }) : wait(r.error, { told: !!out.told }) : { ok: false, error: r.error ?? 'This request is not waiting any more.' };
   }
 
   // The person's click. sha: what they were shown; to: the status the button named (a move is approved by its target).
@@ -248,7 +255,7 @@ function createRequests(d) {
       }
       if (r.sha !== seen || fingerprint(r) !== seen) return { ok: false, error: 'The request changed after you read it. Read it again.' };
       if (r.to && to !== r.to) return { ok: false, error: `The approval must name the status: "${r.to}".` };
-      if (Date.now() - Date.parse(r.asked ?? r.at) > CLICK_WITHIN) { const x = change(pid, key, id, (y) => { y.state = 'refused'; y.doneAt = now(); y.error = 'It waited for more than 7 days, so it is not sent any more.'; }); tell(pid, x); return { ok: false, error: x.error }; }
+      if (Date.now() - Date.parse(r.asked ?? r.at) > CLICK_WITHIN) return giveUp(pid, key, id, 'It waited for more than 7 days, so it is not sent any more.');
       return send(pid, key, id);
     });
   }
