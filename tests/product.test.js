@@ -894,6 +894,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       const pS = mk({ dir: `${dir}/stateS`, timing: { ...kit.timing, stallMs: 1500 } });
       pS.requeue(pid, 'SHOP-104'); await pS.poll(pid); assert((await pS.run(pid, 'SHOP-104')).ok); const t0 = Date.now();
       const tS = await until(() => { kit.answer(pS, pid); const x = pS.status(pid).tickets.find((y) => y.key === 'SHOP-104'); return x.state === 'needs-you' && /turn ended/.test(x.waiting?.text ?? '') ? x : null; }, 12000);
+      assert.equal(tS.waiting.stall, true, 'the page can tell it from a question');
       assert.equal(tS.waiting.text, 'Its turn ended without a result: open its session to see why and tell it what to do, or stop it.'); assert(Date.now() - t0 >= 1500, 'flagged before it had sat idle');
       await pS.stop(pid); pS.close(); assert(projects.save({ ...wasS, notes: wasS.notes ?? '' }).ok);
       console.log('17c a turn that ended without a result is flagged after the stall time (a minute by default):', tS.waiting.text);

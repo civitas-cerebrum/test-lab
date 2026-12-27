@@ -772,7 +772,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     slot.idleSince ??= Date.now();
     if (slot.waiting && !slot.waiting.stall) clearWaiting(slot); else if (slot.waiting?.again) tellNeeds(slot, 0);
     if (slot.talk) { if (Date.now() - slot.idleSince >= T.talkIdleMs) await stopTalk(slot); return; } // (when Claude Code does not stop it, it stays open here and the next look tries again)
-    if (!slot.waiting && Date.now() - slot.idleSince >= T.stallMs) { setWaiting(slot, STALLED, 0); slot.waiting.stall = true; }
+    if (!slot.waiting && Date.now() - slot.idleSince >= T.stallMs) { setWaiting(slot, STALLED, 0); slot.waiting.stall = true; if (!slot.talk) update(slot.pid, (st) => { const w = st.tickets[slot.key]?.waiting; if (w?.runId === slot.runId) w.stall = true; }); }
   }
 
   // ── what a run can be without for a while: its phone, the network, Claude (waits.js, phones.js) ──

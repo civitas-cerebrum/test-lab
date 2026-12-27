@@ -798,7 +798,7 @@ function runRowHtml(t, active, canRun) {
 const TICKET_TABS = [['overview', 'Overview'], ['activity', 'Activity'], ['scenarios', 'Scenarios'], ['evidence', 'Evidence'], ['bugs', 'Bugs'], ['docs', 'Docs']];
 // Overview's marker: what on it needs a look (shown as a sign, said in the tab's accessible name)
 function overviewMark(t, active) {
-  if (needsMe(t)) return ['needs', '⚠', t.state === 'needs-you' ? 'needs your answer' : stateLabel(t)];
+  if (needsMe(t)) return ['needs', '⚠', t.state === 'needs-you' ? (t.waiting?.stall || t.waiting?.unstopped ? needSays(t) : 'needs your answer') : stateLabel(t)];
   if (postFailed(t)) return ['didnt', '●', 'posting failed'];
   if (t.state === 'awaiting-approval') return ['ready', '●', gateWaits(t) ?? 'ready to post'];
   if (t.state === 'paused') return ['paused', '⏸', 'paused'];
@@ -1276,7 +1276,7 @@ const ageTip = (iso, state) => `${AGE_WORD[state] ?? 'ended'} ${ago(iso)}`;
 // person has something to answer or to look at first.
 function ticketRowHtml(t, st) {
   const why = reasonOf(t); const since = sinceOf(t); const paused = t.state === 'paused' ? cutSays(t, true) ?? 'paused at a safe point' : null;
-  const sign = needsMe(t) ? `<span class="g need-sign" title="needs you: ${t.state === 'needs-you' && !t.notSaved ? 'the run asks something' : esc(stateLabel(t))}">⚠</span>` : `<span class="g ${t.state === 'awaiting-approval' && !postFailed(t) ? 'ready' : dotOf(t)}"${t.state === 'awaiting-approval' ? ` title="${esc(stateLabel(t))}"` : ''}>●</span>`;
+  const sign = needsMe(t) ? `<span class="g need-sign" title="needs you: ${t.state === 'needs-you' && !t.notSaved ? needSays(t) : esc(stateLabel(t))}">⚠</span>` : `<span class="g ${t.state === 'awaiting-approval' && !postFailed(t) ? 'ready' : dotOf(t)}"${t.state === 'awaiting-approval' ? ` title="${esc(stateLabel(t))}"` : ''}>●</span>`;
   const v = t.needsOk ? '<span class="side g warn" style="width:auto" title="waits for your OK">waits for your OK</span>' : paused ? `<span class="side faint" title="${esc(paused)}">${esc(paused)}</span>` : t.draft?.verdict && t.state !== 'queued' ? `<span class="side g ${t.draft.verdict === 'pass' ? 'pass' : t.draft.verdict === 'fail' ? 'fail' : 'warn'}" style="width:auto">${esc(t.draft.verdict)}</span>` : '<span></span>';
   return `<button class="s-ticket ${waitsForMe(t) ? 'needs-action' : ''} ${t.key === studio.sel ? 'on' : ''}" data-s="select" data-key="${esc(t.key)}">${sign}<b>${hl(t.key)}</b><span class="sum" title="${esc(t.summary)}">${hl(t.summary)}${(st.stages?.length ?? 1) > 1 && t.stageName ? ` <span class="faint">· ${esc(t.stageName)}</span>` : ''}</span>${v}${since ? `<span class="age${t.state === 'posted' ? ' s-when' : ''}" data-at="${esc(since)}" data-state="${esc(t.state)}" title="${esc(ageTip(since, t.state))}">${shortAge(since)}</span>` : '<span></span>'}${why ? `<span class="why" title="${esc(why)}">${esc(why)}</span>` : ''}</button>`;
 }
@@ -1303,6 +1303,8 @@ function boardHtml() {
 
 // A re-render replaces a text box the person may be typing in. Focus alone puts the cursor at the start (or the end),
 // so the next letters land in the wrong place: keep the cursor, the selection and the box's scroll as well.
+// why a run needs the person: not every one that does asks something
+const needSays = (t) => (t.waiting?.stall ? 'its turn ended without a result' : t.waiting?.unstopped ? 'its session could not be stopped' : 'the run asks something');
 function caretOf(el) { return el && /^(TEXTAREA|INPUT)$/.test(el.tagName) ? { start: el.selectionStart, end: el.selectionEnd, dir: el.selectionDirection, top: el.scrollTop } : null; }
 function restoreCaret(el, c) {
   if (!el) return;
