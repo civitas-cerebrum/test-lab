@@ -333,7 +333,11 @@ document.addEventListener('change', async (e) => {
   const t = e.target;
   if (t.matches?.('[data-part]')) return saving(partChanged(t));
   if (t.matches?.('[data-access]')) { const [kind, i] = t.dataset.access.split(':'); const rows = accessRows(sheetProject())[kind]; const row = rows[Number(i)]; if (row && !(kind === 'env' ? envProblem(row, rows) : accProblem(row, rows))) return saving(saveAccess(kind)); return; }
-  if (t.matches?.('[data-engine-mode]')) { await S().engine({ mode: t.value }); await loadAppInfo(); if (studio.builder) await loadStudio(); renderSheet(); if (studio.builder) renderStudio(); }
+  if (t.matches?.('[data-engine-mode]')) {
+    // a key that is typed and not saved goes with its box: asked first
+    if (t.value !== 'api-key' && document.querySelector('#sheet [data-sheet-claude-key]')?.value.trim() && await confirmDialog('<h3>Go on without the key?</h3><div>The key you typed is not saved. It is saved with "check and save".</div>', [['stay', 'Keep editing', 'primary'], ['go', 'Drop the key', 'danger']]) !== 'go') { t.value = 'api-key'; return; }
+    await S().engine({ mode: t.value }); await loadAppInfo(); if (studio.builder) await loadStudio(); renderSheet(); if (studio.builder) renderStudio();
+  }
 });
 // typed text that could not be saved is tried again when its box is left once more: the folder may be back
 document.addEventListener('focusout', (e) => {
