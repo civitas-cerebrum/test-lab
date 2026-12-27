@@ -1179,7 +1179,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         t.away = false;
       }
       // (not among the first ones of a longer list: that says nothing about it)
-      if (!more) for (const t of Object.values(st.tickets)) if (!found.has(t.key)) { t.away = true; t.outside = true; if (t.state === 'queued' && !t.manual && !t.deferred?.resume) t.state = 'skipped'; if (turnOf(t)?.why === 'unsure') setTurn(t, null); }
+      if (!more) for (const t of Object.values(st.tickets)) if (!found.has(t.key)) { if (!t.away && t.ownMove !== t.status) t.statusOld = true; /* (it moved: where to is seen when it is opened) */ t.away = true; t.outside = true; if (t.state === 'queued' && !t.manual && !t.deferred?.resume) t.state = 'skipped'; if (turnOf(t)?.why === 'unsure') setTurn(t, null); }
       // what an earlier version posted has had its first check now: from here on a hand-back of it is one like any other
       if (!more) for (const t of Object.values(st.tickets)) if (t.state === 'posted' && fromBefore(t) && !told.get(t.key)?.stale && !told.get(t.key)?.unsure) { t.movedOut = movedOut(t); t.looked = true; }
     });
@@ -1814,8 +1814,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // run has no part in it.
   const ownStatus = (t, at) => (t?.ownMove && ofLastRun(t, at) ? t.ownMove : null);
   const ofLastRun = (t, at) => !(Date.parse(at) < Date.parse(t.runs?.at(-1)?.startedAt));
-  const seenIn = (x, status) => { x.status = status; if (x.ownMove && x.ownMove !== status) delete x.ownMove; };
-  const movedBy = (x, writes) => { const m = writes.filter((w) => w.kind === 'move' && w.ok && !w.before).at(-1); if (m) { x.ownMove = m.to; x.status = m.to; x.movedOut = { to: m.to, ...(m.toId ? { toId: m.toId } : {}), ...(m.since ? { since: m.since } : {}), ...(m.inside ? { inside: true } : {}), ...(x.draft?.asked ? { asked: true } : {}) }; } return m ?? null; };
+  const seenIn = (x, status) => { x.status = status; delete x.statusOld; if (x.ownMove && x.ownMove !== status) delete x.ownMove; };
+  const movedBy = (x, writes) => { const m = writes.filter((w) => w.kind === 'move' && w.ok && !w.before).at(-1); if (m) { x.ownMove = m.to; x.status = m.to; delete x.statusOld; x.movedOut = { to: m.to, ...(m.toId ? { toId: m.toId } : {}), ...(m.since ? { since: m.since } : {}), ...(m.inside ? { inside: true } : {}), ...(x.draft?.asked ? { asked: true } : {}) }; } return m ?? null; };
   // movedOut: the same move, kept for one question: was the ticket handed back since? A check of Jira may see nothing of it
   // in between. It is gone (null) once the ticket is work again, so that one hand-back is one run, over a restart too. since:
   // when the ticket had last changed right before the move, on Jira's clock. A post from before this was kept says it itself.
@@ -2853,6 +2853,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     trustGiven({ soon = false } = {}) { refused.clear(); for (const p of projects.all().projects) onChange(p.id); if (soon) setTimeout(tick, 1500); else tick(); },
     auto: (pid) => autoOf(projects.get(pid)),
     // the person has read what happened to a damaged file, and lets the project go on; a file about every project is said yes to once
+    // the status of a ticket the search no longer brings, read with its text when it was opened
+    statusRead(pid, key, status) { const is = (t) => t?.away && status && (t.statusOld || t.status !== status) && !IN_HAND.includes(t.state) && !beingSent(pid, key); if (is(peek(pid).tickets[key])) update(pid, (st) => { const t = st.tickets[key]; if (is(t)) { t.status = status; delete t.statusOld; } }); },
     damaged: (e) => damaged(e),
     confirmDamage(pid) { const was = inDoubt(pid); if (!was) return { ok: true }; for (const p of projects.all().projects) { const x = inDoubt(p.id); if (x && (p.id === pid || x.text === was.text)) { doubtful.delete(p.id); update(p.id, (st) => { delete st.doubtful; }); } } tick(); return { ok: true }; },
     setOn(pid, on) { update(pid, (st) => { st.on = !!on; }); if (on) limitAgain(); if (on) tick(); return { ok: true }; },
