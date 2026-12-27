@@ -640,7 +640,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .s-gnote { letter-spacing: 0; color: var(--faint); margin-left: 6px; }
 
 /* the preview in place, over the ticket's panel */
-.preview { position: fixed; z-index: 26; display: flex; flex-direction: column; background: #05070a; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.preview { position: fixed; z-index: 26; display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .preview[hidden] { display: none; }
 .preview .p-head { display: flex; gap: 4px 8px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--panel); flex: none; min-width: 0; }
 .preview .p-head .pth { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 80px; color: var(--faint); }
