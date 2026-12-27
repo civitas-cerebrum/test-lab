@@ -66,6 +66,14 @@ module.exports = (win, app) => {
         await click('#studio [data-pane=overview]'); await click('#studio .runctl [data-s=pause]'); await state('SHOP-102', 'paused'); await until(`!!document.querySelector('#studio .runctl [data-s=resume]')`); await wait(600); await click('#studio .runctl [data-s=resume]'); await state('SHOP-102', 'running'); await until(`!!document.querySelector('#studio .runctl [data-s=pause]')`); await hand();
         const after = await activity(/resumed it.*Testing/); log('a1 before the pause:', before, '| after Resume:', after); await shot('4-activity'); check(/started the run, resumed it (?!×)/.test(after) && /Testing: run/.test(after), `after Resume the activity from before the pause is gone, or the resume is not said: ${after}`); await click('#studio [data-pane=overview]');
       });
+      await section('paused row', async () => {
+        await click('#studio .runctl [data-s=pause]'); await state('SHOP-102', 'paused'); await show();
+        for (const [w, h] of [[900, 560], [1000, 700], [1480, 900]]) {
+          await size(w, h); await until(`!!document.querySelector('#studio .s-ticket[data-key="SHOP-102"] .side')`); const r = JSON.parse(await js(`(() => { const r = document.querySelector('#studio .s-ticket[data-key="SHOP-102"]'); r.scrollIntoView({ block: 'nearest' }); const g = document.createRange(); g.selectNodeContents(r.querySelector('b')); return JSON.stringify({ lines: new Set([...g.getClientRects()].map((x) => Math.round(x.top))).size, title: Math.round(r.querySelector('.sum').getBoundingClientRect().width), row: Math.round(r.clientWidth), spills: r.scrollWidth > r.clientWidth, side: r.querySelector('.side').textContent }); })()`));
+          log(`w1 a paused ticket at ${w}:`, JSON.stringify(r)); await shot(`5-paused-${w}`); check(r.lines === 1 && r.title >= 80 && !r.spills, `at ${w} px the paused ticket's row: ${JSON.stringify(r)}`);
+        }
+        await size(1280, 860); await js(`S().stop(${JSON.stringify(pid)}, 'SHOP-102')`); await state('SHOP-102', 'stopped');
+      });
       log('keyboard ok');
     } catch (err) { log('FAILED', err.message); await shot('failed').catch(() => {}); }
     app.exit(0);
