@@ -74,6 +74,15 @@ module.exports = (win, app) => {
         }
         await size(1280, 860); await js(`S().stop(${JSON.stringify(pid)}, 'SHOP-102')`); await state('SHOP-102', 'stopped');
       });
+      await section("the team's check", async () => {
+        const f = path.join(T, 'keyboard-admit.json'); fs.writeFileSync(f, JSON.stringify({ code: 0, sleep: 7000 }));
+        const saved = await js(`(async () => { const r = await S().saveCustom(${JSON.stringify(pid)}, 'admission.command', ${JSON.stringify({ argv: ['node', path.join(__dirname, '..', 'fake-team.js'), f, '{key}'], timeoutSec: 30 })}); if (!r.ok) return r; const i = await S().customInfo(${JSON.stringify(pid)}); return S().confirmCommand(${JSON.stringify(pid)}, 'admission', i.commands.admission.hash); })()`); if (!saved.ok) throw new Error(JSON.stringify(saved).slice(0, 200));
+        await js('(async () => { await loadStudio(); renderStudio(); })()'); await open('SHOP-107'); await click('#studio .runctl [data-s=run]'); await until(`!!document.querySelector('#studio [data-asking]')`, 10000); await open('SHOP-104'); await wait(200);
+        const says = await text('#queued-says'); const offered = await text('#studio .runctl'); log('c1 another ticket meanwhile:', says, '|', offered); await shot('6-other-ticket');
+        check(/press "Run after SHOP-107"/.test(says) && /Run after SHOP-107/.test(offered), `it names a button that is not there: "${says}", offered: "${offered}"`);
+        if (/Run after/.test(offered)) { await click('#studio .runctl [data-s=run-after]'); await until(`!!document.querySelector('#queued-says') && !document.querySelector('#studio .run-after')`); const then = await text('#queued-says'); log('c2 asked for:', then); check(/starts by itself after SHOP-107/.test(then) && (await ticket('SHOP-104')).asked, `asked for, it says: ${then}`); await js(`S().dequeue(${JSON.stringify(pid)}, 'SHOP-104')`); }
+        await state('SHOP-107', 'running', 20000); await js(`S().stop(${JSON.stringify(pid)})`); await state('SHOP-107', 'stopped');
+      });
       log('keyboard ok');
     } catch (err) { log('FAILED', err.message); await shot('failed').catch(() => {}); }
     app.exit(0);
