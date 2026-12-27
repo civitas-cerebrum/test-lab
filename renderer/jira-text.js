@@ -26,7 +26,9 @@
     }
   }
   // any text in Markdown as the window shows it (not yet made safe: DOMPurify does that): read by the same reader, so no text holds it
-  const mdHtml = (text) => marked.parser(new Reader().lex(String(text ?? '')));
+  const mdHtml = (text) => breaks(marked.parser(new Reader().lex(String(text ?? ''))));
+  // a row without a space gets places to break: finding them by itself takes the browser a second for 29,000 signs
+  const breaks = (h) => h.replace(/(^|>)[^<]{200,}/g, (x) => x.replace(/[^\s&;<>]{200,}/g, (row) => row.match(/[^]{1,40}/gu).join('<wbr>')));
   const para = (content) => ({ type: 'paragraph', content }); const code = { type: 'code' }; const strong = { type: 'strong' };
   // each line of a text stays a line of its own, as the agent wrote it
   const lines = (s, marks) => s.split('\n').flatMap((x, i) => [...(i ? [{ type: 'hardBreak' }] : []), ...(x ? [{ type: 'text', text: x, ...(marks.length ? { marks } : {}) }] : [])]);
@@ -107,7 +109,7 @@
     if ((n.type === 'listItem' || n.type.startsWith('tableC') || n.type === 'tableHeader') && n.content[0]?.type === 'paragraph') return `<${TAG[n.type]}>${(n.content[0].content ?? []).map(html).join('')}${n.content.slice(1).map(html).join('')}</${TAG[n.type]}>`;
     return `<${TAG[n.type]}>${inner()}</${TAG[n.type]}>`;
   }
-  const jiraText = (md) => html(markdownToAdf(md));
+  const jiraText = (md) => breaks(html(markdownToAdf(md)));
   // What a reader of the ticket sees, as text: a word is whole again whatever marks it was written with, a cell stands in its
   // row ("| a | b |", as Markdown has it), and where links lead is at the end. For the check for secrets (src/product/secrets.js).
   function shownText(md) {
