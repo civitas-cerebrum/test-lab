@@ -88,9 +88,21 @@ function showProject(pid, sel = null) {
 async function loadStudio() {
   const r = await S().state();
   if (!r.ok) { studio.note = r.error; return; }
-  studio.data = r;
+  const before = project()?.filters?.[studio.filter]; studio.data = r; if (before) filterFollows(before);
   if (!studio.pid || !r.projects.some((p) => p.id === studio.pid)) showProject(r.active);
   if (studio.pid) await loadStatus();
+}
+// The saved filter whose list is shown is kept by its place among them: when they changed, its place now; changed itself, it is
+// asked again; and when it is gone, so is its list.
+function filterFollows(was) {
+  const all = project()?.filters ?? []; const same = (f) => f?.name === was.name && f.jql === was.jql; if (same(all[studio.filter])) return;
+  const at = [same, (f) => f.name === was.name, (f) => f.jql === was.jql].map((is) => all.findIndex(is)).find((i) => i >= 0);
+  if (at == null) { Object.assign(studio, { filter: null, filterResult: null, filterAsked: null }); return; }
+  studio.filter = at; if (all[at].jql !== was.jql) askFilter(); else if (studio.filterResult) studio.filterResult.name = all[at].name;
+}
+async function askFilter() {
+  const pid = studio.pid; const ask = studio.filterAsked = {}; studio.filterResult = null; renderStudio(); if (studio.filter == null) return;
+  const r = studio.filter === 'sprint' ? await S().find(pid, 'sprint') : await S().filter(pid, studio.filter); if (studio.filterAsked === ask && studio.pid === pid) { studio.filterResult = r; renderStudio(); }
 }
 async function loadStatus() {
   if (!studio.pid) { studio.status = null; return; }
@@ -1578,7 +1590,7 @@ document.addEventListener('click', async (e) => {
   if (t && studio.drawn !== t.key && btn.closest('#s-panel')) return;
   if (a === 'next-draft') return openTicketCard(btn.dataset.key);
   if (a === 'select') { studio.next = null; readNote(); if (typeof panelGivesWay === 'function') panelGivesWay(); studio.view = 'tickets'; if (studio.sel !== btn.dataset.key || waitsForMe(t)) { studio.pane = 'overview'; studio.det = null; if (state.viewer) { state.viewer = null; showViewer(); } } studio.sel = btn.dataset.key; studio.eventsRun = undefined; if (studio.texts?.[studio.sel]) studio.texts[studio.sel].poll = undefined; /* read again */ await loadStatus(); return renderStudio(); }
-  if (a === 'filter') { studio.jira = null; const i = btn.dataset.i; const ask = studio.filterAsked = {}; studio.filter = i === '' ? null : i === 'sprint' ? 'sprint' : Number(i); studio.filterResult = null; renderStudio(); if (studio.filter != null) { const r = studio.filter === 'sprint' ? await S().find(pid, 'sprint') : await S().filter(pid, studio.filter); if (studio.filterAsked === ask && studio.pid === pid) { studio.filterResult = r; renderStudio(); } } return; }
+  if (a === 'filter') { studio.jira = null; const i = btn.dataset.i; studio.filter = i === '' ? null : i === 'sprint' ? 'sprint' : Number(i); return askFilter(); }
   if (a === 'ask-jira') return findTickets(studio.q);
   if (a === 'find-clear') { studio.q = ''; studio.jira = null; renderStudio(); return $('#s-find')?.focus(); }
   if (a === 'sign-in') return openSettings();
