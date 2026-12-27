@@ -4,7 +4,7 @@
 // move and a pull-request comment are fingerprinted together, so what is posted is exactly what the person saw. Only
 // this file writes to Jira or GitHub, and it checks every write against what the team said it may do.
 'use strict'; // (a write to what peek() gives has to fail, not to be lost)
-const fs = require('node:fs');
+const fs = require('node:fs'); const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { NEED_DELAY_MS } = require('../notify'); const { recordRoots } = require('../checkout');
@@ -1362,7 +1362,9 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     askMaybe(t, d); d.sha = draftSha(d);
   }
   // why a text a run wants to publish may not go out, or null: nobody reads it first
-  const publicDoubt = (project, text) => { const known = knownIn(project); return looksSecret('its text', secretsIn(text, known, { as: 'github' })) ?? unreadEnv(known) ?? (LOCAL_PATH.test(text) ? 'its text has a local file path, which nobody else can open' : null); };
+  // (a folder of this computer wherever it is, a project on another disk say, by its own name)
+  const ownFolder = (project, text) => [project.repo, dir, os.homedir(), os.tmpdir()].some((d) => typeof d === 'string' && d.length > 5 && [d, d.split('\\').join('/')].some((x) => text.includes(x)));
+  const publicDoubt = (project, text) => { const known = knownIn(project); return looksSecret('its text', secretsIn(text, known, { as: 'github' })) ?? unreadEnv(known) ?? (LOCAL_PATH.test(text) || ownFolder(project, text) ? 'its text has a local file path, which nobody else can open' : null); };
   // what the check's own answer says while the draft waits, or null
   const gateSaid = (d) => { const b = d?.gate?.blocked; return b ? `the team's check stopped ${b.what}: ${b.why}${b.lines?.length ? ` (${b.lines.slice(0, 3).join(' / ')})` : ''}` : d?.gate?.hold ?? null; };
   // A check that gave no answer, or whose answer could not be saved: the draft says it is asked again at the post, never
