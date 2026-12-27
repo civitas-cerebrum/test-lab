@@ -65,6 +65,10 @@ module.exports = (win, app) => {
       const first = await flip(); const second = await flip();
       log('7 auto-update round trip:', first, '->', second);
       check(first !== second && ['true', 'false'].includes(first), `auto-update does not round-trip: ${first} ${second}`);
+      // 7a the registry answers slowly, with a release made for other libraries: the switch is on at once, a press meanwhile asks nothing more, and the row says what was found
+      { const real = globalThis.fetch; let asked = 0; let go; const gate = new Promise((r) => { go = r; }); globalThis.fetch = async (u, ...o) => { if (!String(u).startsWith('http://127.0.0.1:9/')) return real(u, ...o); asked += 1; await gate; return new Response(JSON.stringify({ name: '@civitas-cerebrum/achilles', version: '99.0.0', dependencies: { other: '1' }, dist: {} })); };
+        try { const at = () => js(`document.querySelector('[data-sheet=achilles-auto]').getAttribute('aria-pressed')`); if (await at() === 'true') await flip(); await until(`!sheet.checking`); await flip(); check(await at() === 'true', 'the switch waits for the registry'); await until(`/checking for a newer one/.test(document.querySelector('[data-achilles-note]')?.innerText ?? '')`);
+          await flip(); await flip(); check(await at() === 'true' && asked === 1, `the registry was asked ${asked} times`); go(); await until(`/Achilles 99.0.0 is out, but it needs a newer Test Lab/.test(document.querySelector('[data-achilles-note]')?.innerText ?? '')`); log('7a', await text('[data-achilles-note]'), '| asked', asked); await shot('7a-achilles'); } finally { go(); globalThis.fetch = real; } }
       await js(`document.querySelector('#sheet [data-sheet=leaves]').click()`); await wait(150);
       const leaves = await text('#sheet [data-group=app]'); log('7b privacy:', leaves.slice(0, 160)); check(/To Claude/.test(leaves) && /To Jira/.test(leaves) && /Stays here/.test(leaves), 'Settings → Privacy does not say what leaves this computer');
       // 7c the statuses arrive from Jira while someone types a token: the field keeps the text, the caret and the focus

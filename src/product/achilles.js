@@ -40,7 +40,7 @@ function untar(buffer, dest) {
   return count;
 }
 
-function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = fetch, inUse = () => [] }) {
+function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = (...a) => fetch(...a), inUse = () => [] }) {
   const bundled = json(path.join(bundledDir, 'package.json')) ?? { version: '0.0.0', dependencies: {} };
   const stateFile = path.join(dataDir, 'current.json');
   let last = { checkedAt: null, note: null };
@@ -65,9 +65,11 @@ function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = 
     let names = []; try { names = fs.readdirSync(dataDir); } catch { return; }
     for (const n of names) if (/^\d+\.\d+\.\d+$/.test(n) && n !== c.version && !used.includes(n)) try { fs.rmSync(path.join(dataDir, n), { recursive: true, force: true }); } catch { /* another program holds it */ }
   }
-  async function update() {
+  // One look at a time: who asks while one is under way gets its answer.
+  let looking = null; const update = () => looking ??= look().finally(() => { looking = null; });
+  async function look() {
     const now = current();
-    const done = (note, extra = {}) => { last = { checkedAt: new Date().toISOString(), note }; return { ...current(), ...last, ...extra }; };
+    const done = (note, extra = {}) => { last = { checkedAt: new Date().toISOString(), note, latest: extra.latest ?? null, needsApp: !!extra.needsApp }; return { ...current(), ...last, ...extra }; };
     let meta;
     try {
       const res = await fetchImpl(`${registry}/${PACKAGE.replace('/', '%2f')}/latest`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10000) });

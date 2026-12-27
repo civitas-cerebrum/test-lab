@@ -78,7 +78,7 @@ function appHtml() {
   return `<section class="sgroup" data-group="app"><h3>App</h3>
     <div class="kvrow"><span class="dim">Version</span><span>${esc(v)}</span></div>
     ${engineHtml()}
-    ${a ? `<div class="kvrow"><span class="dim">Achilles</span><span>${esc(a.version)}${a.needsApp ? ' <span class="g warn">a newer one needs a Test Lab update</span>' : ''}</span><button type="button" class="toggle ${a.auto ? 'on' : ''}" data-sheet="achilles-auto" aria-pressed="${a.auto ? 'true' : 'false'}" title="Achilles is checked for a newer release each time Test Lab starts"><span class="sw" aria-hidden="true"></span>auto-update</button></div>${a.unsure ? `<div class="warnline" role="alert" data-achilles-unsure>${esc(a.unsure)}. The npm registry is not asked for a newer Achilles until you switch auto-update on.</div>` : ''}${sheet.autoFail ? `<div class="g fail" style="width:auto;text-align:left" role="alert" data-achilles-failed>${esc(sheet.autoFail)}</div>` : ''}` : ''}${privacyHtml()}</section>`;
+    ${a ? `<div class="kvrow"><span class="dim">Achilles</span><span>${esc(a.version)}</span><button type="button" class="toggle ${a.auto ? 'on' : ''}" data-sheet="achilles-auto" aria-pressed="${a.auto ? 'true' : 'false'}" title="Achilles is checked for a newer release each time Test Lab starts"><span class="sw" aria-hidden="true"></span>auto-update</button>${sheet.checking ? '<span class="dim" role="status" data-achilles-note>checking for a newer one…</span>' : ''}</div>${!sheet.checking && a.note ? `<div class="${a.needsApp ? 'warnline' : 'faint'}" data-achilles-note>${esc(a.note)}</div>` : ''}${a.unsure ? `<div class="warnline" role="alert" data-achilles-unsure>${esc(a.unsure)}. The npm registry is not asked for a newer Achilles until you switch auto-update on.</div>` : ''}${sheet.autoFail ? `<div class="g fail" style="width:auto;text-align:left" role="alert" data-achilles-failed>${esc(sheet.autoFail)}</div>` : ''}` : ''}${privacyHtml()}</section>`;
 }
 async function reloadSheet() { sheet.data = await window.lab.settings(sheet.target); sheet.target = sheet.data.target; ONBOARD_STEPS = ['welcome', ...sheet.data.groups.map((g) => g.id), 'finish']; renderSheet(); }
 
@@ -374,7 +374,7 @@ document.addEventListener('click', async (e) => {
     await openSetup(p);
   }
   else if (act === 'leaves') { sheet.leaves = !sheet.leaves; renderSheet(); }
-  else if (act === 'achilles-auto') { const on = !sheet.studio?.achilles?.auto; const r = await window.lab.studio.achillesAuto(on); sheet.autoFail = r?.ok ? null : `Not saved: ${r?.error ?? 'Test Lab gave no answer'}`; if (on && r?.ok) await window.lab.studio.achillesCheck(); await loadAppInfo(); renderSheet(); }
+  else if (act === 'achilles-auto') { const on = !sheet.studio?.achilles?.auto; const r = await window.lab.studio.achillesAuto(on); sheet.autoFail = r?.ok ? null : `Not saved: ${r?.error ?? 'Test Lab gave no answer'}`; if (on && r?.ok) { sheet.checking = true; window.lab.studio.achillesCheck().catch(() => {}).finally(async () => { sheet.checking = false; await loadAppInfo(); renderSheet(); }); /* (a download can take a minute: the switch is drawn as it is kept meanwhile) */ } await loadAppInfo(); renderSheet(); }
   else if (act === 'onboarding') openOnboarding();
   else if (act === 'notify-test') { sheet.notify.busy = true; renderSheet(); const r = await window.lab.notifyTest(); sheet.notify.busy = false; sheet.notify.test = r; renderSheet(); }
   else if (act === 'notify-system') await window.lab.notifyOpenSystem();
