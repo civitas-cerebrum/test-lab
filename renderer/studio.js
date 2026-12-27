@@ -781,7 +781,7 @@ async function createProject() {
 // answer is given there, as the person, never from a button here.
 function waitingHtml(t, active) {
   const text = active?.key === t.key && active.waiting ? active.waiting : t.waiting?.text ?? 'It needs your answer.';
-  if (t.waiting?.unstopped) return `<div class="s-req" id="t-unstopped"><b>The run could not be stopped</b><div class="tx">${esc(text)}</div><div class="frow2"><button class="btn primary" data-s="open-session" data-key="${esc(t.key)}">Open its session</button>${goOnBtn(studio.pid, t.waiting.runId)}</div></div>`;
+  if (t.waiting?.unstopped) return `<div class="s-req" id="t-unstopped"><b>The run could not be stopped</b><div class="tx">${esc(text)}</div><div class="frow2"><button class="btn primary" data-s="open-session" data-key="${esc(t.key)}">Open its session</button>${goOnBtn(studio.pid, t.waiting.runId)}${closedBtn(`run:${studio.pid}:${t.waiting.runId}`, 'btn')}</div></div>`;
   return `<div class="s-req"><b>The run needs you</b><div class="tx">${esc(text)}</div><div class="frow2"><button class="btn primary" data-s="open-session" data-key="${esc(t.key)}">Open its session</button><span class="dim">You answer in the session's own terminal, as you would in Claude Code.</span></div></div>`;
 }
 // a reopened session's verdict that did not become a draft, until the ticket is run again
@@ -1109,7 +1109,9 @@ function requestsHtml(t) {
 }
 function overviewHtml(t, active, canRun) {
   const d = t.draft;
-  const waits = studio.status?.asking === t.key ? `<div class="dim" data-asking role="status">Your team's check is asked whether this run may start. It starts as soon as the check says yes.</div>` : t.state === 'queued' && t.deferred?.cause ? `<div class="g warn s-msg" data-deferred data-cause="${esc(t.deferred.cause)}" style="width:auto;text-align:left">Waits: ${esc(t.deferred.reason)}${waitsForPress(t) ? ` ${pressSays(t)}` : t.deferred.held ? '' : ` It ${t.deferred.resume ? 'continues where it stopped' : 'starts by itself'} when that is over.`}${t.place > 1 ? ` It is ${nth(t.place)} in the queue.` : ''}</div>`
+  const never = t.state === 'queued' && !t.deferred?.resume && (studio.status?.noAchilles || (t.deferred?.never === 'achilles' && t.deferred.reason)); // (one that goes on keeps the Achilles it has)
+  const waits = studio.status?.asking === t.key ? `<div class="dim" data-asking role="status">Your team's check is asked whether this run may start. It starts as soon as the check says yes.</div>` : never ? `<div class="g warn s-msg" id="no-achilles" data-deferred style="width:auto;text-align:left" role="status">Not tested: ${esc(never)}${/[.!?]$/.test(never) ? '' : '. No run of this project starts until another version is chosen.'}<div class="frow2"><button type="button" class="btn primary" data-s="achilles-newest" title="This project then uses the newest Achilles for new runs, and the runs that were asked for start" ${isBusy('achilles') ? 'disabled' : ''}>Use the newest Achilles</button><button type="button" class="btn" data-act="needs" data-what="achilles">Choose a version…</button></div></div>`
+    : t.state === 'queued' && t.deferred?.cause ? `<div class="g warn s-msg" data-deferred data-cause="${esc(t.deferred.cause)}" style="width:auto;text-align:left">Waits: ${esc(t.deferred.reason)}${waitsForPress(t) ? ` ${pressSays(t)}` : t.deferred.held ? '' : ` It ${t.deferred.resume ? 'continues where it stopped' : 'starts by itself'} when that is over.`}${t.place > 1 ? ` It is ${nth(t.place)} in the queue.` : ''}</div>`
     : t.deferred && !studio.status?.quiet && Date.parse(t.deferred.until) > Date.now() ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: ${esc(t.deferred.reason)}${/[.!?]$/.test(t.deferred.reason) ? '' : '.'} ${t.state === 'queued' && waitsForPress(t) ? pressSays(t) : studio.status.auto?.on ? 'Press ▶ to ask now.' : `Tried again ${esc(new Date(t.deferred.until).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}, or press ▶ to ask now.`}</div>`
     : t.state === 'queued' && studio.status?.noEngine && !t.decide ? '<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: no run starts until you choose in Settings → App what runs use.</div>'
     : t.state === 'queued' && studio.status?.notConfirmed ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: no run starts in this project, because ${esc(studio.status.notConfirmed)}.</div>`
@@ -1127,7 +1129,7 @@ function overviewHtml(t, active, canRun) {
   // after a post: the next draft, with the keyboard on it; the page itself stays, so the person sees that it went out
   const next = studio.next === t.key && t.state === 'posted' ? nextOf(readyList(), null) : null;
   const line = next ? `<button type="button" class="s-nextd" data-s="next-draft" data-key="${esc(next.key)}">${esc(t.key)} posted · next: <b>${esc(next.key)}</b> ›</button>` : '';
-  return `${line}${runRowHtml(t, active, canRun)}${requestsHtml(t)}${unknownHtml(t)}${keptHtml(t)}${pin}${published}${shelvedHtml(t)}${lost}${extra}${outcome ? '' : ticketTextHtml(t)}
+  return `${line}${runRowHtml(t, active, canRun)}${requestsHtml(t)}${unknownHtml(t)}${keptHtml(t)}${staysHtml(t)}${pin}${published}${shelvedHtml(t)}${lost}${extra}${outcome ? '' : ticketTextHtml(t)}
     ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${answersHtml(t)}${assumedHtml(t)}
     ${outcome}${unsentHtml(t)}${outcome ? ticketTextHtml(t) : ''}${loopRecordHtml(ddOf(t))}`; // what came of it first, then the ticket's own text
 }
@@ -1890,7 +1892,7 @@ let studioTimer = null;
 S().onChanged(async ({ pid, runId, event, achilles, engine }) => {
   if (engine && sheet.mode === 'settings') { await loadAppInfo(); renderSheet(); }
   if (engine) { if (studio.open) { await loadStudio(); renderStudio(); } return; }
-  if (achilles) { if (sheet.mode === 'settings') { await loadAppInfo(); renderSheet(); } if (studio.open) { await loadStudio(); if (!studio.builder) renderStudio(); } return; }
+  if (achilles) { if (sheet.mode === 'settings') { await loadAppInfo(); renderSheet(); } if (studio.open) { await loadStudio(); if (!studio.builder) renderStudio(); } if (sheet.mode === 'settings') { await loadAppInfo(); renderSheet(); } return; }
   if (!studio.open || pid !== studio.pid) return;
   if (event && runId === studio.eventsRun) {
     studio.events.push(event);

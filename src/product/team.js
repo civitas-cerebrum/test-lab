@@ -26,7 +26,7 @@ const whenOf = (d, now = new Date()) => (d.toDateString() === now.toDateString()
 const RETRY_MS = 15 * 60e3; // when a run waits for something to be put right, it is looked at again after this
 const LATER_MS = 10 * 60e3; // "later" without a time
 
-function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl = fetch, now = () => new Date(), achilles = null, publisher = createPublisher(), audit = createAudit({ dir }), journal = createJournal({ dir }) }) {
+function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl = fetch, now = () => new Date(), achilles = null, achillesCannot = () => null, publisher = createPublisher(), audit = createAudit({ dir }), journal = createJournal({ dir }) }) {
   // the team's programs that run right now; closing Test Lab stops them with all they started, and starts none any more
   const alive = new Set(); const close = () => { alive.closed = true; for (const c of [...alive]) killNow(c); };
   const cacheFile = (pid) => path.join(dir, 'rules-cache', `${pid}.json`);
@@ -40,7 +40,7 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   // rules file that is gone should not empty the queue). Without `later` the team's check said no to this ticket.
   async function prepare({ project, key, issue = {}, resume = false, env = {}, mask = (x) => x }) {
     const r = await ready({ project, key, issue, resume, env, mask });
-    return r.ok || r.later || r.refused ? r : { ...r, later: { until: new Date(now().getTime() + RETRY_MS).toISOString(), reason: r.error, fix: true } };
+    return r.ok || r.later || r.refused ? r : { ...r, later: { until: new Date(now().getTime() + RETRY_MS).toISOString(), reason: r.error, fix: true, ...(r.never ? { never: r.never } : {}) } };
   }
   async function ready({ project, key, issue, resume, env, mask }) {
     if (project.customOpen) return { ok: false, error: `No run starts in ${project.name}: ${openText(project.customOpen)}.` };
@@ -56,9 +56,11 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
     const no = await admission({ project, key, issue, env, mask }); if (no) return no;
     if (c.rules.source) { const r = await loadRules({ source: c.rules.source, project, workspace: workspace(), cacheFile: cacheFile(project.id), fetchImpl }); if (!r.ok) return { ok: false, error: `${r.error}. A run does not start without the team's rules.` }; out.rules = r; }
     // which Achilles: another than the newest has to be there before anything starts (a continued run keeps the one it has)
-    if (!resume && achilles && c.achilles.follow !== 'latest') { const a = await achilles(c.achilles); if (a.error) return { ok: false, error: `${a.error}. Change it in Settings → Project, or try again when it can be fetched.` }; out.achilles = a; }
+    if (!resume && achilles && c.achilles.follow !== 'latest') { const a = await achilles(c.achilles); if (a.error) return a.never ? { ok: false, never: 'achilles', error: `${a.error}. No run of this project starts until another version is chosen in Settings → Project.` } : { ok: false, error: `${a.error}. Change it in Settings → Project, or try again when it can be fetched.` }; out.achilles = a; }
     const late = quiet(project); return late ? { ok: false, error: `No run starts now: ${late.text} (Settings → Project).`, later: { until: late.until, reason: late.text, quiet: true } } : out; // begun meanwhile
   }
+  // why no new run of this project can start, whatever is waited for: the version it always uses cannot run here (known before a run is tried)
+  const noAchilles = (project) => { const a = customOf(project)?.achilles; return a?.follow === 'pin' ? achillesCannot(a.version) : null; };
   // The team's own check before a run: 0 lets it start; its "later" code, or {"defer": seconds, "reason": "…"}, keeps the
   // ticket waiting; anything else is a no, with what it printed.
   async function admission({ project, key, issue, env, mask }) {
@@ -155,6 +157,6 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   // a project taken out of Test Lab: the copy of its rules file goes too (its log and journal are in its own folder)
   const forget = (pid) => { try { fs.rmSync(cacheFile(pid), { force: true }); } catch { /* a copy nobody reads any more */ } };
 
-  return { forget, close, forCoordinator, journal, collect, publishes, publisher, audit, prepare, gated, check, proof, quiet, guard, guardNow, brief, resumeNote, record, cacheFile };
+  return { forget, close, forCoordinator, journal, collect, publishes, publisher, audit, prepare, noAchilles, gated, check, proof, quiet, guard, guardNow, brief, resumeNote, record, cacheFile };
 }
 module.exports = { createTeam, pluginOf, BRIEF_MAX };

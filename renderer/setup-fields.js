@@ -384,10 +384,11 @@ document.addEventListener('click', async (e) => {
   else if (act === 'access-add' && p) { const x = accessRows(p); const kind = b.dataset.kind; x[kind].push(kind === 'env' ? { name: '', url: '' } : { label: '', username: '', env: '' }); sheet.said = null; renderSheet(); document.querySelector(`#sheet [data-access="${kind}:${x[kind].length - 1}:${kind === 'env' ? 'name' : 'label'}"]`)?.focus(); }
   else if (act === 'access-del' && p) {
     const kind = b.dataset.kind; let i = Number(b.dataset.i); const rows = accessRows(p)[kind];
-    const uses = kind === 'env' ? testsOn(p, rows[i]?.stored?.name) : [];
+    // (just after a new name was saved, the page has it for the stage already, and for the row a moment later: either counts)
+    const name = kind === 'env' ? [rows[i]?.stored?.name, rows[i]?.name?.trim()].find((n) => testsOn(p, n).length) : null; const uses = name ? testsOn(p, name) : [];
     if (uses.length) {
       const row = rows[i]; const one = uses.length === 1; const names = uses.map((n) => `"${esc(n)}"`).join(' and ');
-      const yes = await confirmDialog(`<h3>Remove "${esc(row.stored.name)}"?</h3><p>The ${one ? 'stage' : 'stages'} ${names} ${one ? 'tests' : 'test'} on it. Without it, runs of ${one ? 'that stage' : 'those stages'} do not start until you choose another environment here.</p>`, [['keep', 'Keep it'], ['remove', 'Remove it', 'danger']]);
+      const yes = await confirmDialog(`<h3>Remove "${esc(name)}"?</h3><p>The ${one ? 'stage' : 'stages'} ${names} ${one ? 'tests' : 'test'} on it. Without it, runs of ${one ? 'that stage' : 'those stages'} do not start until you choose another environment here.</p>`, [['keep', 'Keep it'], ['remove', 'Remove it', 'danger']]);
       i = accessRows(p)[kind] === rows ? rows.indexOf(row) : -1; if (yes !== 'remove' || i < 0) return; // (looked for again: the list may have changed under the question)
     }
     // the passwords typed in the rows after it move up with their rows

@@ -99,6 +99,7 @@ function projectAsks() {
   else if (st.doubtful) add('Test Lab', 'A data file was damaged: nothing goes on by itself until you confirm', 'read and confirm', 'data-act="needs" data-what="damage"', true);
   if (st.noEngine) add('Test Lab', 'No run starts until you choose what runs use', 'choose', 'data-s="choose-engine"');
   if (st.notConfirmed) add('Test Lab', `No run starts and nothing is posted: ${st.notConfirmed}`, 'open Settings', 'data-act="needs" data-what="rules"', true);
+  if (st.noAchilles) add('Test Lab', `No test starts: ${st.noAchilles.replace(', which this project always uses,', '')}`, 'choose another version', 'data-act="needs" data-what="achilles"', true);
   const fs = runsNeed(); if (homeOnly(fs)) add('Runs', 'They cannot work in your home folder: another project folder is needed', 'choose it', 'data-s="other-folder"');
   else if (fs.length) add('Runs', `Claude Code needs your OK for ${folderWords(fs)}`, 'give the OK', 'data-s="allow-runs"');
   const x = jiraTrouble(st); if (x) add('Jira', x.b, x.retry ? 'try again' : 'put it right', `data-s="${x.s}"`);
@@ -117,6 +118,11 @@ async function attentionClick(a) {
   if (a === 'other-folder') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit(); const box = document.querySelector('#studio [data-b="repo"]'); box?.focus(); box?.scrollIntoView({ block: 'center' }); return true; }
   if (a === 'confirm-damage') { const r = await S().confirmDamage(studio.pid); if (!r?.ok) studio.note = r?.error ?? 'That did not work.'; await loadStatus(); renderStudio(); return true; }
   if (a === 'choose-engine') { await openSettings(); const s = document.querySelector('#sheet [data-engine-mode]'); s?.scrollIntoView({ block: 'center' }); s?.focus({ preventScroll: true }); return true; }
+  if (a === 'achilles-newest') {
+    const pid = studio.pid; const key = studio.sel; const done = begin('achilles'); renderStudio(); let r; try { r = await S().saveCustom(pid, 'achilles', { follow: 'latest', version: '' }); } catch (err) { r = broke(err); } finally { done(); }
+    if (sheet.custom) delete sheet.custom[pid]; // (Settings reads it again)
+    if (!r?.ok) say(`The Achilles version was not changed: ${r?.error ?? 'no answer'}`, key, pid); await loadStudio(); renderStudio(); return true;
+  }
   if (a === 'jira-signin') { await openJiraToken(); return true; }
   if (a === 'jira-site') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit(); document.querySelector('#studio [data-b="jira.site"]')?.focus(); return true; }
   return false;

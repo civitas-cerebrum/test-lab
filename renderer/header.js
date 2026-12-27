@@ -127,8 +127,9 @@ async function openNeeds(what = null) {
   const all = studio.status?.tickets ?? []; const st = studio.status; if (state.viewer) { state.viewer = null; showViewer(); }
   if (what === 'damage' || (!what && (st?.doubtful || st?.unreadable))) { panelGivesWay(); studio.open = true; studio.view = 'tickets'; studio.foreign = null; leaveSetup(); renderStudio(); renderSwitcher(); const b = document.querySelector('#damage-ask'); b?.scrollIntoView({ block: 'nearest' }); b?.querySelector('button')?.focus({ preventScroll: true }); return; }
   // the one that has waited longest; pressed again on its page, the next one
-  const list = ['failed', 'maybe', 'rules'].includes(what) ? [] : groupsOf(all).find((g) => g.states[0] === 'needs-you')?.tickets ?? []; const t = nextOf(list, hereOn());
+  const list = ['failed', 'maybe', 'rules', 'achilles'].includes(what) ? [] : groupsOf(all).find((g) => g.states[0] === 'needs-you')?.tickets ?? []; const t = nextOf(list, hereOn());
   if (!t && !['failed', 'maybe'].includes(what) && st?.notConfirmed) { await openSettings(); document.querySelector('#sheet-custom')?.scrollIntoView({ block: 'start' }); return; }
+  if (what === 'achilles' || (!t && !['failed', 'maybe'].includes(what) && st?.noAchilles)) return openAchillesChoice();
   return openTicketAsk(t ?? nextOf(all.filter(what === 'maybe' ? maybeArrived : what === 'failed' ? leftOver : (x) => leftOver(x) || maybeArrived(x)), hereOn()));
 }
 // the ticket whose card is on the screen now

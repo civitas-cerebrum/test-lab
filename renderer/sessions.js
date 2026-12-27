@@ -207,7 +207,7 @@ function ssDetailHtml(s) {
     <div class="ss-meta"><span class="g ${cls}" aria-hidden="true">${g}</span> <b data-ss-state="${esc(s.state)}">${esc(word)}</b>${s.state === 'needs-you' && s.waiting ? ` · ${esc(s.waiting)}` : ''} · ${esc(s.stage)} · started ${esc(agoShort(s.startedAt))}${s.verdict ? ` · verdict: ${esc(s.verdict)}` : ''}${ssCost(s)}${s.project ? ` · ${esc(s.project)}` : ''}</div>`;
   if (s.live) {
     return `<div class="ss-page open">${head}
-      ${s.unstopped && s.waiting ? `<div class="ss-hint" id="ss-unstopped" role="status">${esc(s.waiting)}${s.holds ? ` <button type="button" class="link-btn" data-s="session-go-on" data-key="${esc(s.id)}">Go on without waiting…</button>` : ''}</div>` : ''}
+      ${s.unstopped && s.waiting ? `<div class="ss-hint" id="ss-unstopped" role="status">${esc(s.waiting)}${s.holds ? ` <button type="button" class="link-btn" data-s="session-go-on" data-key="${esc(s.id)}">Go on without waiting…</button>` : ''} ${closedBtn(s.id)}</div>` : ''}
       ${sterm.secrets ? '<div class="ss-hint">Terminal output is live; secrets a command prints may show here.</div>' : ''}
       ${ss.closed?.id === s.id ? '' : `<div class="ss-hint faint">What you type goes to this session as you, Esc included. <b>${SS_LEAVE}</b> goes back to the list (or ← sessions).</div>`}
       ${ss.paste?.id === s.id ? `<div class="ss-hint g fail" id="ss-paste" role="status">${esc(ss.paste.text)}</div>` : ''}
@@ -236,9 +236,19 @@ function sessionsPageHtml() {
 
 // A session that could not be stopped holds its project up: the person can let the project go on, knowing what goes on with it
 const goOnBtn = (pid, runId, cls = 'btn') => `<button type="button" class="${cls}" data-s="session-go-on" data-key="${esc(`run:${pid}:${runId}`)}">Go on without waiting…</button>`;
+const closedBtn = (id, cls = 'link-btn') => `<button type="button" class="${cls}" data-s="session-closed" data-key="${esc(id)}">I closed it myself…</button>`;
+// the person went on, and the session of this ticket may still work: said on the ticket, which is not run again before it has ended
+const staysHtml = (t) => (t.stays ? `<div class="s-note need coord-ask" id="t-stays" role="status"><div class="ca-text"><b>Its earlier session may still work.</b> ${esc(t.stays.text)} ${esc(t.key)} is not run again until it has ended.</div><span class="frow2"><button type="button" class="btn" data-s="session-held" data-key="${esc(t.key)}" data-run="${esc(t.stays.runId)}">Open its session</button>${closedBtn(`run:${studio.pid}:${t.stays.runId}`, 'btn')}</span></div>` : '');
+async function closedAsk(id) {
+  const [, pid, runId] = id.split(':'); const k = runId.replace(/-[^-]+$/, ''); const tell = (why) => { if (studio.view === 'sessions') ss.note = why; else say(why, k, pid); };
+  const ask = (listed) => confirmDialog(`<h3>Did you close the session of ${esc(k)} yourself?</h3>${listed ? `<div class="g warn" style="width:auto;text-align:left">${esc(listed)}</div>` : ''}<div>Say yes only if you saw it end. Test Lab then stops looking after it, and ${esc(k)} can be run again. If it still works, two sessions test ${esc(k)} at the same time, and the old one goes on using your Claude plan or API key.</div>`, [['no', 'No'], ['yes', listed ? 'Yes, it is closed all the same' : 'Yes, it is closed', listed ? 'danger' : 'primary']]);
+  if (await ask() !== 'yes') return true;
+  let r = await window.lab.sessions.closedByHand(id, false); if (r.listed) { if (await ask(r.error) !== 'yes') return true; r = await window.lab.sessions.closedByHand(id, true); }
+  tell(r.ok ? null : r.error); await loadStatus(); await refreshSessions(); renderStudio(); return true;
+}
 async function goOnAsk(id) {
   const [, pid, runId] = id.split(':'); const k = runId.replace(/-[^-]+$/, '');
-  if (await confirmDialog(`<h3>Go on without waiting for ${esc(k)}?</h3><div>The session of ${esc(k)} may still work, and while it does it uses your Claude plan or API key. It stays under Sessions with its cost and its Stop, and Test Lab goes on trying to stop it.</div><div>The next run of this project can start beside it. A phone it used stays with it. Test accounts cannot be kept apart: the next run uses the same ones.</div>`, [['no', 'Wait'], ['yes', 'Go on', 'primary']]) !== 'yes') return true;
+  if (await confirmDialog(`<h3>Go on without waiting for ${esc(k)}?</h3><div>The session of ${esc(k)} may still work, and while it does it uses your Claude plan or API key. It stays under Sessions with its cost and its Stop, and Test Lab goes on trying to stop it.</div><div>Another ticket of this project can start beside it; ${esc(k)} itself is not run again until it has ended. A phone it used stays with it. Test accounts cannot be kept apart: the next run uses the same ones.</div>`, [['no', 'Wait'], ['yes', 'Go on', 'primary']]) !== 'yes') return true;
   const r = await window.lab.sessions.goOn(`run:${pid}:${runId}`); if (!r.ok) { if (studio.view === 'sessions') ss.note = r.error; else say(r.error, null, pid); }
   await loadStatus(); await refreshSessions(); renderStudio(); return true;
 }
@@ -267,6 +277,7 @@ async function sessionsClick(btn) {
     ss.busy = key; renderStudio(); const r = ssOf(key)?.live ? await window.lab.sessions.stop(key) : { ok: true }; ss.busy = null; ss.note = null; await refreshSessions(); if (!r.ok && ssOf(key)?.live) { ss.note = `Not stopped: ${r.error}`; renderStudio(); } return true;
   }
   if (a === 'session-go-on') return goOnAsk(key);
+  if (a === 'session-closed') return closedAsk(key);
   if (a === 'session-continue') {
     ss.busy = key; ss.note = null; ss.continuedAt = Date.now(); renderStudio();
     const s = ssOf(key); const go = () => window.lab.sessions.continue(key);
