@@ -40,6 +40,16 @@ module.exports = (win, app) => {
         check(folder.startsWith('question: ') && round.every((x) => x.startsWith('question: ')), `Tab leaves the folder question: ${JSON.stringify([folder, ...round])}`); await key('r'); await key('Escape'); await wait(300); check(!(await asked()), 'Esc does not close the folder question'); check((await on()).startsWith('page: '), 'the keyboard is lost after the folder question');
         await js(`(() => { chat.allow = null; renderAllow(); })()`); await js(`S().stop(${JSON.stringify(pid)})`); await state('SHOP-101', 'stopped');
       });
+      await section('sessions list', async () => {
+        await size(900, 560); // a list longer than the window, held as it is while the keys are tried
+        await js(`(() => { window.__refresh = refreshSessions; window.__list = ss.list; refreshSessions = async () => { if (studio.open) renderStudio(); }; ss.list = Array.from({ length: 16 }, (_, i) => ({ id: 's' + i, pid: ${JSON.stringify(pid)}, key: 'SHOP-' + (601 + i), summary: 'Finished test ' + (i + 1), stage: 'Test', state: 'finished', verdict: 'pass', latest: true, startedAt: new Date(Date.now() - i * 6e4).toISOString(), runId: 'SHOP-' + (601 + i) + '-x', runs: [] })); ss.loaded = true; })()`);
+        await click('#top .navtab[data-act=sessions]'); await until(`document.querySelectorAll('.ss-row[data-key]').length === 16`); for (let i = 0; i < 13; i += 1) await key('j');
+        const look = () => js(`(() => { const r = document.querySelector('.ss-row.sel'); const b = r.getBoundingClientRect(); const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return JSON.stringify([r.querySelector('.k').textContent, r.contains(hit)]); })()`).then(JSON.parse);
+        const [chosen, seen] = await look(); log('l1 chosen with j:', chosen, seen ? 'in view' : 'out of view'); await shot('2-sessions'); check(seen, `the chosen row, ${chosen}, is out of view`);
+        await js(`(() => { ss.list = [{ ...ss.list[0], id: 'new', key: 'SHOP-700', runId: 'SHOP-700-x', startedAt: new Date().toISOString() }, ...ss.list]; renderStudio(); })()`); const [after] = await look(); log('l2 a new session came:', after); check(after === chosen, `another session is chosen when one is added: ${chosen}, then ${after}`);
+        await key('Enter'); await wait(300); const opened = await js(`ss.list.find((x) => x.id === ss.open)?.key ?? null`); log('l3 Enter opened:', opened); check(opened === chosen, `Enter opened ${opened}, not ${chosen}`);
+        await js(`(() => { ss.open = null; ss.sel = null; ss.list = window.__list; refreshSessions = window.__refresh; studio.view = 'tickets'; renderStudio(); })()`); await size(1280, 860);
+      });
       log('keyboard ok');
     } catch (err) { log('FAILED', err.message); await shot('failed').catch(() => {}); }
     app.exit(0);

@@ -4,7 +4,7 @@
    it did last, and one button brings it back. */
 'use strict';
 
-const ss = { list: [], unfolded: new Set(), open: null, sel: 0, note: null, busy: null, last: null, lastFor: null, loaded: false, timer: null, placed: false };
+const ss = { list: [], unfolded: new Set(), open: null, sel: null, note: null, busy: null, last: null, lastFor: null, loaded: false, timer: null, placed: false };
 const SS_STATE = {
   working: ['●', 'run', 'working'],
   'needs-you': ['◐', 'warn', 'needs you'],
@@ -26,6 +26,14 @@ function ssRows() {
   return groups.flatMap(({ cur, older }) => { const open = older.length > 0 && (ss.unfolded.has(ssTicket(cur)) || older.some((x) => x.live)); return [{ s: cur, earlier: older.length, open }, ...(open ? older.map((x) => ({ s: x, older: true })) : [])]; });
 }
 const ssSorted = () => ssRows().map((r) => r.s);
+// The chosen row (ss.sel) is kept by its session's id ('coordinator' for the coordinator's row), not by its place: the
+// order changes while sessions come and go. ssAt: where it is now; -1 is the coordinator's, and the first when none is chosen
+const ssAt = (rows = ssSorted()) => (ss.sel === 'coordinator' && typeof chat !== 'undefined' && chat.health?.coordinator ? -1 : Math.max(0, rows.findIndex((x) => x.id === ss.sel)));
+// draws the choice and brings it into view; with the keyboard on a row, it goes along
+function ssChoose(rows, at) {
+  const on = !!document.activeElement?.closest?.('#studio .ss-row'); ss.sel = at < 0 ? 'coordinator' : rows[at]?.id ?? null; renderStudio();
+  const row = document.querySelector('#studio .ss-row.sel'); row?.scrollIntoView({ block: 'nearest' }); if (on) row?.focus({ focusVisible: true });
+}
 // a finished session is marked by its verdict: a failed test never shows the green tick
 const ssMark = (s) => (s.state === 'finished' ? (s.verdict === 'fail' ? ['✗', 'fail', 'finished'] : s.verdict === 'blocked' ? ['⊘', 'warn', 'finished'] : SS_STATE.finished) : SS_STATE[s.state] ?? SS_STATE.stopped);
 // the key that leaves a live terminal for the list: Claude Code's own screen does not use it, and Esc is the session's
@@ -152,11 +160,11 @@ async function openSessionOf(pid, key, runId = null) {
   if (s) { ss.open = s.id; ss.note = null; await refreshSessions(); }
 }
 
-function ssRowHtml({ s, older = false, earlier = 0, open = false }, i) {
+function ssRowHtml({ s, older = false, earlier = 0, open = false }, i, at) {
   const [g, cls, word] = ssMark(s);
   const what = s.state === 'needs-you' ? esc(s.waiting ?? 'It needs your answer.') : s.state === 'finished' ? `${s.ticketState === 'posted' ? 'posted · ' : ssDraft(s) ? 'its draft waits for you · ' : ''}verdict: ${esc(s.verdict ?? '?')}` : s.state === 'open' ? 'reopened by you; it waits for your message' : s.state === 'working' ? `for ${esc(ssLong(s.startedAt))}` : s.endedAt ? `${esc(agoShort(s.endedAt))}` : '';
   const fold = earlier ? `<button type="button" class="ss-fold link-btn" data-s="session-older" data-key="${esc(ssTicket(s))}" aria-expanded="${open}">${open ? '▾' : '▸'} ${earlier} earlier session${earlier === 1 ? '' : 's'} of ${esc(s.key)}</button>` : '';
-  return `<button class="ss-row${i === ss.sel ? ' sel' : ''}${older ? ' older' : ''}" data-s="session-open" data-key="${esc(s.id)}" data-state="${esc(s.state)}"${older ? ' data-older="1"' : ''}><span class="g ${cls}" aria-hidden="true">${g}</span><span class="k">${esc(s.key)}</span><span class="t">${esc(s.summary)}</span><span class="st">${ssManyProjects() && s.project ? `<span class="pr">${esc(s.project)}</span> · ` : ''}${esc(s.stage)}${older ? ' · earlier' : earlier && open ? ' · latest' : ''}</span><span class="w"><b>${esc(word)}</b>${what ? ` · ${what}` : ''}</span></button>${fold}`;
+  return `<button class="ss-row${i === at ? ' sel' : ''}${older ? ' older' : ''}" data-s="session-open" data-key="${esc(s.id)}" data-state="${esc(s.state)}"${older ? ' data-older="1"' : ''}><span class="g ${cls}" aria-hidden="true">${g}</span><span class="k">${esc(s.key)}</span><span class="t">${esc(s.summary)}</span><span class="st">${ssManyProjects() && s.project ? `<span class="pr">${esc(s.project)}</span> · ` : ''}${esc(s.stage)}${older ? ' · earlier' : earlier && open ? ' · latest' : ''}</span><span class="w"><b>${esc(word)}</b>${what ? ` · ${what}` : ''}</span></button>${fold}`;
 }
 // rows of more than one project: each says whose it is
 const ssManyProjects = () => new Set(ss.list.map((x) => x.pid)).size > 1;
@@ -165,16 +173,16 @@ function ssCoordinatorHtml() {
   const h = typeof chat !== 'undefined' && chat.health ? ownOf(chat.health) : null; const co = h?.coordinator;
   if (!co) return '<div class="ss-co dim">The coordinator is not running. <button type="button" class="link-btn" data-act="console">Start it in Settings</button></div>';
   const word = h.status === 'needs-you' ? 'needs you' : h.status === 'working' ? 'working' : h.status === 'idle' ? 'idle' : (h.label ?? h.status ?? '');
-  return `<button class="ss-row co${ss.sel === -1 ? ' sel' : ''}" data-act="console"><span class="g ${h.status === 'needs-you' ? 'warn' : h.status === 'working' ? 'run' : 'idle'}" aria-hidden="true">${h.status === 'needs-you' ? '◐' : '●'}</span><span class="k">Coordinator</span><span class="t">${esc(co.name ?? '')}</span><span class="st">${h.attached ? 'yours' : 'Test Lab\'s own'}</span><span class="w"><b>${esc(word)}</b> · opens in its panel</span></button>`;
+  return `<button class="ss-row co${ssAt() === -1 ? ' sel' : ''}" data-act="console"><span class="g ${h.status === 'needs-you' ? 'warn' : h.status === 'working' ? 'run' : 'idle'}" aria-hidden="true">${h.status === 'needs-you' ? '◐' : '●'}</span><span class="k">Coordinator</span><span class="t">${esc(co.name ?? '')}</span><span class="st">${h.attached ? 'yours' : 'Test Lab\'s own'}</span><span class="w"><b>${esc(word)}</b> · opens in its panel</span></button>`;
 }
 function ssListHtml() {
-  const rows = ssRows();
+  const rows = ssRows(); const at = ssAt(rows.map((r) => r.s));
   // tickets a coordinator you attached is testing inside its own session: there is no session of their own to open
   const inside = (typeof chat !== 'undefined' && chat.health?.attached ? (state.model?.items ?? []).filter((i) => i.status === 'active' && i.ticket) : []);
   return `<div class="ss-page"><div class="ss-head"><h2>Sessions</h2><div class="dim">Each ticket is tested in a Claude Code session of its own. Open one to see where it is and to talk to it. <span class="faint">j / k to move, Enter to open.</span></div></div>
     ${ss.paste ? `<div class="ss-hint g fail" id="ss-paste" role="status">${esc(ssOf(ss.paste.id)?.key ?? 'A session')}: ${esc(ss.paste.text)}</div>` : ''}
     ${ssCoordinatorHtml()}
-    ${rows.length ? rows.map(ssRowHtml).join('') : `<div class="dim ss-none">${ss.loaded ? 'No ticket has been tested in a session yet. Run a ticket from Projects, or switch auto pick-up on.' : 'Loading…'}</div>`}
+    ${rows.length ? rows.map((r, i) => ssRowHtml(r, i, at)).join('') : `<div class="dim ss-none">${ss.loaded ? 'No ticket has been tested in a session yet. Run a ticket from Projects, or switch auto pick-up on.' : 'Loading…'}</div>`}
     ${inside.map((i) => `<div class="ss-row ro"><span class="g run" aria-hidden="true">●</span><span class="k">${esc(i.ticket)}</span><span class="t">${esc(i.title ?? '')}</span><span class="st"></span><span class="w">inside ${esc(chat.health.coordinator?.name ?? 'the coordinator')}: talk to it in the coordinator panel</span></div>`).join('')}</div>`;
 }
 // a finished session whose draft the person still has to look at
@@ -220,7 +228,7 @@ function sessionsPageHtml() {
 
 async function sessionsClick(btn) {
   const a = btn.dataset.s; const key = btn.dataset.key;
-  if (a === 'session-open') { panelGivesWay(); ss.open = key; ss.note = null; ss.closed = null; ss.sel = Math.max(0, ssSorted().findIndex((x) => x.id === key)); await refreshSessions(); return true; }
+  if (a === 'session-open') { panelGivesWay(); ss.open = key; ss.note = null; ss.closed = null; ss.sel = key; await refreshSessions(); return true; }
   if (a === 'session-older') { if (!ss.unfolded.delete(key)) ss.unfolded.add(key); renderStudio(); document.querySelector(`#studio [data-s="session-older"][data-key="${CSS.escape(key)}"]`)?.focus(); return true; }
   if (a === 'sessions-back') { panelGivesWay(); ss.open = null; ss.note = null; ss.closed = null; await stermDetach(); renderStudio(); placeSessionTerm(); return true; }
   if (a === 'session-reattach') { ss.closed = null; ss.note = null; await refreshSessions(); return true; }
@@ -245,14 +253,16 @@ async function sessionsClick(btn) {
 function sessionsKey(e) {
   if (!studio.open || studio.view !== 'sessions' || e.metaKey || e.ctrlKey || e.altKey) return false;
   if (e.target?.closest?.('#session-console')) return false;
-  const rows = ssSorted();
+  const rows = ssSorted(); const at = ssAt(rows);
   if (ss.open) { if (e.key === 'Escape') { sessionsClick({ dataset: { s: 'sessions-back' } }); return true; } return false; }
-  if (e.key === 'j' || e.key === 'ArrowDown') { ss.sel = Math.min(rows.length - 1, ss.sel + 1); renderStudio(); return true; }
+  if (e.key === 'j' || e.key === 'ArrowDown') { ssChoose(rows, Math.min(rows.length - 1, at + 1)); return true; }
   // the coordinator's row is the first of the list (-1), when there is a coordinator
   const top = typeof chat !== 'undefined' && chat.health?.coordinator ? -1 : 0;
-  if (e.key === 'k' || e.key === 'ArrowUp') { ss.sel = Math.max(top, ss.sel - 1); renderStudio(); return true; }
-  if (e.key === 'Enter' && ss.sel === -1 && top === -1 && !e.target?.closest?.('button, a, input, select, textarea')) { openChat(); return true; }
-  if (e.key === 'Enter' && rows[ss.sel] && !e.target?.closest?.('button, a, input, select, textarea')) { sessionsClick({ dataset: { s: 'session-open', key: rows[ss.sel].id } }); return true; }
+  if (e.key === 'k' || e.key === 'ArrowUp') { ssChoose(rows, Math.max(top, at - 1)); return true; }
+  // Enter opens the chosen one; on a button it presses that, but for the Sessions tab, which has the keyboard after a click on it
+  if (e.key !== 'Enter' || e.repeat || (e.target?.closest?.('button, a, input, select, textarea') && !e.target.closest('#top .navtab[data-act=sessions]'))) return false;
+  if (at === -1) { openChat(); return true; }
+  if (rows[at]) { sessionsClick({ dataset: { s: 'session-open', key: rows[at].id } }); return true; }
   return false;
 }
 // the list is kept current wherever the person is: the Sessions tab in the header counts the ones waiting for them
