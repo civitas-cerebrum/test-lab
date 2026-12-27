@@ -835,10 +835,12 @@ const DIDNT = ['failed', 'interrupted', 'stopped'];
 const thenSays = () => { const p = project(); return thenWhat(p?.workflow.permissions, p?.practices); };
 // the ticket whose turn it is: it runs, or its start waits for the team's check. No other one starts meanwhile
 const busyKey = () => studio.status?.active?.key ?? studio.status?.asking ?? null;
+// no run of the project starts with the Achilles it is held to: the way out is under the button, which is barred meanwhile (one that goes on keeps the Achilles it has)
+const noAchilles = (t) => (t.state === 'queued' && !t.deferred?.resume && studio.status?.noAchilles) || null;
 function playHtml(t, active, canRun, attrs = (act) => `data-s="${act}"`) {
   const b = (name, label, act, cls = '') => ibtn(name, label, attrs(act), cls);
   // the first run is the one a newcomer has to find: its button says so; the other controls are icons
-  const first = () => `<button type="button" class="btn primary run-first" ${attrs('run')} title="${esc(`Test Lab tests the ticket and drafts what to post. ${thenSays()}`)}">${icon('play')}Run test</button>`;
+  const barred = noAchilles(t); const first = () => `<button type="button" class="btn ${barred ? '' : 'primary '}run-first" ${attrs('run')} ${barred ? 'disabled aria-describedby="no-achilles" ' : ''}title="${esc(barred ?? `Test Lab tests the ticket and drafts what to post. ${thenSays()}`)}">${icon('play')}Run test</button>`;
   // another ticket runs: ▶ puts this one next, and the queue keeps that promise with auto pick-up on or off
   const after = busyKey(); const resume = t.state === 'paused' ? !!t.runs?.some((r) => r.sessionId) && !t.envMoved : DIDNT.includes(t.state) ? !!t.resumable : !!t.deferred?.resume;
   const take = () => (t.state === 'queued' ? b('queued', resume ? 'Do not continue it' : 'Remove from queue', 'dequeue') : '');
@@ -1020,9 +1022,9 @@ function unsentHtml(t) {
   return l.map((h) => `<section class="s-outcome" data-unsent><h3>${esc(h.name)} <span class="faint">not sent to Jira</span></h3>${h.own ? `<div class="md">${jiraText(h.text)}</div>` : `<details data-keep="unsent:${esc(t.key)}:${esc(h.at)}"${studio.kept[`unsent:${t.key}:${h.at}`] ? ' open' : ''}><summary>What its run wrote ${esc(agoShort(h.at))}</summary><div class="md">${jiraText(h.text)}</div></details>`}</section>`).join('');
 }
 // A post that did not get through, in one line on top: why, what went and what did not, and the button that tries again
-function postFailedHtml(writes, button, why = null, rest = true, failed = false) { // rest: something is left to send; failed: a draft that was refused, whatever its parts say
+function postFailedHtml(writes, button, why = null, rest = true, failed = false, stage = false) { // stage: it is asked first, below, which stage the draft counts for; rest: something is left to send; failed: a draft that was refused, whatever its parts say
   const bad = writes.filter(postRecord.open); const later = (w) => ['waits', 'not tried'].includes(postRecord.stateOf(w)); why ??= (bad.find((w) => canRetry(w) && !/^it waits /.test(w.error ?? '')) ?? bad[0])?.error ?? ''; const { sent, unknown: lost, left } = postRecord.told(writes); // no answer came: it may be there, so neither "sent" nor "not sent" is said
-  return `<div class="s-warn" id="post-failed" role="status"><b>${failed || bad.some((w) => !later(w) && !postRecord.ruled(w)) ? 'Posting failed' : 'Not all of it is posted'}:</b> ${esc(String(why).trim().replace(/[.\s]+$/, ''))}. ${sent ? `Sent: ${esc(sent)}.` : lost ? '' : 'Nothing was sent.'}${lost ? ` Not known: ${esc(lost)}.` : ''}${left ? ` Not sent: ${esc(left)}.` : ''} ${rest ? `Press "${esc(button)}" to try again.` : `Look in Jira first; "${esc(button)}" sends nothing more.`}</div>`;
+  return `<div class="s-warn" id="post-failed" role="status"><b>${failed || bad.some((w) => !later(w) && !postRecord.ruled(w)) ? 'Posting failed' : 'Not all of it is posted'}:</b> ${esc(String(why).trim().replace(/[.\s]+$/, ''))}. ${sent ? `Sent: ${esc(sent)}.` : lost ? '' : 'Nothing was sent.'}${lost ? ` Not known: ${esc(lost)}.` : ''}${left ? ` Not sent: ${esc(left)}.` : ''} ${rest ? `${stage ? 'Choose its stage below, then press' : 'Press'} "${esc(button)}" to try again.` : `Look in Jira first; "${esc(button)}" sends nothing more.`}</div>`;
 }
 const failWhy = (t) => t.error.replace(/^(?:Not (?:posted|filed, still waiting)|Posting stopped): /, '').replace(/ What had gone out is listed as done; the rest waits for you/, ' The rest waits for you').replace(/^(?:comment|pr-comment): /, '').replace(/(^|; )defect /g, '$1bug ');
 // Being sent at this moment: what has gone out of this draft so far. What an earlier post of the ticket sent, or could not
@@ -1047,12 +1049,14 @@ function postedHtml(t, below = false) { // below: under the ticket's state card,
   };
   const byItself = writes.some((w) => w.auto);
   const failed = writes.filter((w) => !w.ok); const { sent, unknown } = postRecord.told(writes); const head = sent || !failed.length ? 'Posted' : unknown ? 'Not known whether it arrived' : 'Not posted'; const again = failed.some(canRetry) && t.state === 'posted';
+  // one instruction, in the order that works: a move that may have arrived is looked for first (Retry); else the stage is chosen first, and with nothing but the move left Retry waits for it
+  const asked = !below && !!(t.stageGone || t.stageUnsure) && !failed.some((w) => w.kind === 'move' && w.retry && w.unsure); const onlyMove = asked && failed.filter((w) => w.retry).every((w) => w.kind === 'move');
   const fold = `${p.auto || p.movedTo || p.sha ? `<div class="faint">${[byItself ? (writes.every((w) => w.auto || !w.ok) ? 'done without approval, as you allowed' : 'some of it approved by you, some done without approval') : p.auto ? 'posted without approval (automatic posting was on)' : 'approved by you', p.movedTo ? `moved to "${esc(p.movedTo)}"` : null].filter(Boolean).join(' · ')}${p.sha ? ` <span class="fp" title="The draft that was approved and sent">${shortSha(p.sha)}</span>` : ''}</div>` : ''}${writes.filter((w) => w.ok && (w.kind !== 'comment' || w.auto || w.note)).map(line).join('')}`;
   return `<section class="pin done"${below ? '' : ' id="pin" tabindex="-1"'} data-pin="posted">
-      ${again ? postFailedHtml(writes, 'Retry posting') : ''}<details class="posted-fold" data-keep="posted:${esc(t.key)}"${studio.kept[`posted:${t.key}`] ? ' open' : ''}><summary><span class="what${head === 'Posted' ? ' ok' : ''}">${head}</span>${head === 'Posted' ? ` ${esc(agoShort(p.at))}` : `, tried ${esc(agoShort(p.at))}`} · ${nAtt} attachment${nAtt === 1 ? '' : 's'} · ${nBug} bug${nBug === 1 ? '' : 's'}${p.url ? ` · <a class="jira" data-href="${esc(p.url)}">open in Jira</a>` : ''}</summary>${fold}</details>
+      ${again ? postFailedHtml(writes, 'Retry posting', null, true, false, asked) : ''}<details class="posted-fold" data-keep="posted:${esc(t.key)}"${studio.kept[`posted:${t.key}`] ? ' open' : ''}><summary><span class="what${head === 'Posted' ? ' ok' : ''}">${head}</span>${head === 'Posted' ? ` ${esc(agoShort(p.at))}` : `, tried ${esc(agoShort(p.at))}`} · ${nAtt} attachment${nAtt === 1 ? '' : 's'} · ${nBug} bug${nBug === 1 ? '' : 's'}${p.url ? ` · <a class="jira" data-href="${esc(p.url)}">open in Jira</a>` : ''}</summary>${fold}</details>
       ${failed.map((w) => `<div class="g ${w.settled ? 'faint' : 'fail'} s-not">${postRecord.unknown(w) ? '?' : w.settled ? '–' : '✗'} ${esc(w.kind === 'defect' ? `bug ${w.title ?? ''}` : w.kind === 'attachment' ? `file ${w.name}` : w.kind === 'move' ? `move to "${w.to}"` : w.kind === 'pr-comment' ? 'pull-request comment' : w.kind === 'link' ? `link of ${w.key}${w.title ? ` "${w.title}"` : ''} to ${t.key}` : w.kind)}: ${esc(w.error)}</div>`).join('')}
-      ${below ? '' : stageAskHtml(t)}
-      ${failed.some((w) => w.retry) && ['posted', 'rejected'].includes(t.state) ? `<div class="frow2"><button class="btn primary" data-s="retry-post" ${isBusy('retry', t.key) ? 'disabled' : ''} title="Sends only what Jira refused; what went through is not sent again">${isBusy('retry', t.key) ? 'retrying…' : 'Retry posting'}</button></div>` : ''}
+      ${asked ? stageAskHtml(t) : ''}
+      ${failed.some((w) => w.retry) && ['posted', 'rejected'].includes(t.state) ? `<div class="frow2"><button class="btn primary" data-s="retry-post" ${isBusy('retry', t.key) || onlyMove ? 'disabled' : ''} title="Sends only what Jira refused; what went through is not sent again">${isBusy('retry', t.key) ? 'retrying…' : onlyMove ? 'Choose its stage first' : 'Retry posting'}</button></div>` : ''}
       ${t.error && !below && !failed.length ? `<div class="g warn s-msg">${esc(t.error)}</div>` : ''}</section>`; // (what did not go is listed above, once)
 }
 // which stage a draft counts for, when its own was removed or an earlier version may have mistaken it
@@ -1114,7 +1118,7 @@ function requestsHtml(t) {
 }
 function overviewHtml(t, active, canRun) {
   const d = t.draft;
-  const never = t.state === 'queued' && !t.deferred?.resume && (studio.status?.noAchilles || (t.deferred?.never === 'achilles' && t.deferred.reason)); // (one that goes on keeps the Achilles it has)
+  const never = t.state === 'queued' && !t.deferred?.resume && (noAchilles(t) || (t.deferred?.never === 'achilles' && t.deferred.reason)); // (one that goes on keeps the Achilles it has)
   const waits = studio.status?.asking === t.key ? `<div class="dim" data-asking role="status">Your team's check is asked whether this run may start. It starts as soon as the check says yes.</div>` : never ? `<div class="g warn s-msg" id="no-achilles" data-deferred style="width:auto;text-align:left" role="status">Not tested: ${esc(never)}${/[.!?]$/.test(never) ? '' : '. No run of this project starts until another version is chosen.'}<div class="frow2"><button type="button" class="btn primary" data-s="achilles-newest" title="This project then uses the newest Achilles for new runs, and the runs that were asked for start" ${isBusy('achilles') ? 'disabled' : ''}>Use the newest Achilles</button><button type="button" class="btn" data-act="needs" data-what="achilles">Choose a version…</button></div></div>`
     : t.state === 'queued' && t.deferred?.cause ? `<div class="g warn s-msg" data-deferred data-cause="${esc(t.deferred.cause)}" style="width:auto;text-align:left">Waits: ${esc(t.deferred.reason)}${waitsForPress(t) ? ` ${pressSays(t)}` : t.deferred.held ? '' : ` It ${t.deferred.resume ? 'continues where it stopped' : 'starts by itself'} when that is over.`}${t.place > 1 ? ` It is ${nth(t.place)} in the queue.` : ''}</div>`
     : t.deferred && !studio.status?.quiet && Date.parse(t.deferred.until) > Date.now() ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: ${esc(t.deferred.reason)}${/[.!?]$/.test(t.deferred.reason) ? '' : '.'} ${t.state === 'queued' && waitsForPress(t) ? pressSays(t) : studio.status.auto?.on ? 'Press ▶ to ask now.' : `Tried again ${esc(new Date(t.deferred.until).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}, or press ▶ to ask now.`}</div>`
@@ -1313,7 +1317,7 @@ function draftHtml(t, d) {
   const some = !!(d.filed?.length || d.done?.length);
   const head = d.by === 'assistant' ? '<b>Proposed by the coordinator.</b>' : `<b>${verdict}</b>`;
   const bad = postFailed(t);
-  return `${bad ? postFailedHtml(postRecord.draftParts(d), postLabel(freshOf(t, d)), failWhy(t), !nothing, true) : ''}<div class="pin-h"><span class="what">${some ? `Partly done; the rest waits for you` : bad ? `Still to post to ${esc(t.key)}` : gateWaits(t) === 'look first' ? 'Look at this first' : gateWaits(t) ? "Stopped by the team's check" : `Ready to post to ${esc(t.key)}`}</span><span class="aside">${some ? 'what waits below is sent only when you press the button' : 'nothing is sent until you press the button'}</span><span class="fp" title="What you approve is exactly what is sent">${shortSha(d.sha)}</span></div><div class="s-draft"${d.by === 'assistant' ? ' data-by="assistant"' : ''}>${head} ${esc(d.summary)} ${d.stageName ? `<span class="faint">· stage ${esc(d.stageName)}</span>` : ''}
+  return `${bad ? postFailedHtml(postRecord.draftParts(d), postLabel(freshOf(t, d)), failWhy(t), !nothing, true, !!(t.stageGone || t.stageUnsure)) : ''}<div class="pin-h"><span class="what">${some ? `Partly done; the rest waits for you` : bad ? `Still to post to ${esc(t.key)}` : gateWaits(t) === 'look first' ? 'Look at this first' : gateWaits(t) ? "Stopped by the team's check" : `Ready to post to ${esc(t.key)}`}</span><span class="aside">${some ? 'what waits below is sent only when you press the button' : 'nothing is sent until you press the button'}</span><span class="fp" title="What you approve is exactly what is sent">${shortSha(d.sha)}</span></div><div class="s-draft"${d.by === 'assistant' ? ' data-by="assistant"' : ''}>${head} ${esc(d.summary)} ${d.stageName ? `<span class="faint">· stage ${esc(d.stageName)}</span>` : ''}
     ${(d.warnings ?? []).map((w) => `<div class="s-warn">⚠ ${esc(w)}</div>`).join('')}
     ${cutsHtml(d)}${(d.notes ?? []).map((w) => `<div class="faint">${esc(w)}</div>`).join('')}
     ${doneHtml(d)}${t.error && !bad ? `<div class="g warn s-msg">${esc(t.error)}</div>` : ''}
@@ -1856,6 +1860,7 @@ for (const [ev, on] of [['compositionstart', true], ['compositionend', false]]) 
 document.addEventListener('keydown', (e) => {
   if (!studio.open) return;
   if (document.querySelector('#sheet:not([hidden])')) return;
+  if (leavesSession(e)) { e.preventDefault(); e.stopPropagation(); sessionsClick({ dataset: { s: 'sessions-back' } }); return; }
   // the console (and its terminal) keeps its own keyboard while it is open over Projects
   if (e.target?.closest?.('#chat, #session-console') || inTerm(e.target)) return;
   e.stopPropagation();
@@ -1889,7 +1894,7 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   // r goes to the run control and stops there: a run starts with Enter on it, never with one slip of a key
-  if (free && e.key === 'r') { const b = document.querySelector('#studio .s-pane .runctl button:not([data-s=stop])'); if (b) { e.preventDefault(); b.focus({ focusVisible: true }); } return; }
+  if (free && e.key === 'r') { const b = document.querySelector('#studio .s-pane .runctl button:not([data-s=stop]):not(:disabled)') ?? document.querySelector('#no-achilles .btn.primary:not(:disabled)'); if (b) { e.preventDefault(); b.focus({ focusVisible: true }); } return; }
   if (free && e.key === 'c') { e.preventDefault(); return openCoordinator(); }
   if (free && e.key === 's') { e.preventDefault(); return showSessions(); }
   if (free && e.key === ',') { e.preventDefault(); return openSettings(); }

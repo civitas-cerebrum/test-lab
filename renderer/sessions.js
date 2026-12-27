@@ -290,6 +290,8 @@ async function sessionsClick(btn) {
   return false;
 }
 // j / k and Enter in the list; Esc back from a session (when the terminal does not have the keyboard)
+// Ctrl+] leaves a session's page wherever the keyboard is on it, also when the session is over and has no terminal any more
+const leavesSession = (e) => studio.view === 'sessions' && !!ss.open && e.ctrlKey && !e.altKey && !e.metaKey && (e.key === ']' || e.code === 'BracketRight') && !document.querySelector('#overlay .dialog') && !e.target?.closest?.('#chat');
 function sessionsKey(e) {
   if (!studio.open || studio.view !== 'sessions' || e.metaKey || e.ctrlKey || e.altKey) return false;
   if (e.target?.closest?.('#session-console')) return false;

@@ -21,6 +21,14 @@ function seed(userdata) {
   });
 }
 const at0 = () => new Date().toISOString();
+// every visible text whose contrast is under 4.5 (3 for large ones), each with what is really behind it; a disabled control is let off
+const WEAK = `(() => { const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true }); c.canvas.width = c.canvas.height = 1;
+  const rgba = (v) => { c.clearRect(0, 0, 1, 1); c.fillStyle = v; c.fillRect(0, 0, 1, 1); const d = c.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255]; }; const over = (a, b) => [0, 1, 2].map((i) => a[i] * a[3] + b[i] * (1 - a[3]));
+  const lum = (p) => { const l = p.slice(0, 3).map((x) => { x /= 255; return x <= .03928 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4; }); return .2126 * l[0] + .7152 * l[1] + .0722 * l[2]; }; const out = new Map();
+  for (const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); w.nextNode();) { const e = w.currentNode.parentElement; if (!/[A-Za-z0-9]/.test(w.currentNode.data) || !e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) || e.closest('.xterm, script, style, [disabled], [hidden]')) continue; const r = e.getBoundingClientRect(); if (!r.width || !r.height) continue;
+    const up = []; for (let x = e; x; x = x.parentElement) up.push(rgba(getComputedStyle(x).backgroundColor)); const back = up.reverse().reduce((b, a) => over(a, b), [255, 255, 255]); const s = getComputedStyle(e); const [a, b] = [lum(over(rgba(s.color), back)), lum(back)].sort((x, y) => y - x); const cr = (a + .05) / (b + .05); const px = parseFloat(s.fontSize);
+    if (cr < (px >= 24 || (px >= 18.66 && Number(s.fontWeight) >= 700) ? 3 : 4.5)) out.set(e.className + s.color, [w.currentNode.data.trim().slice(0, 30), e.className || e.tagName, s.color, Number(cr.toFixed(2))]); }
+  return JSON.stringify([...out.values()]); })()`;
 const LAST = 'Typed in the web shop a moment before the switch and the quit.';
 module.exports = (win, app) => {
   const T = process.env.T; const repo = `${T}/prod1/repo`; const h = require('./real.js')(win); const { wait, js, until, click, pick, text } = h; const wrong = [];
@@ -90,6 +98,22 @@ module.exports = (win, app) => {
         await js(`document.querySelector('#overlay [data-dlg=again]').click()`); await until2(() => ran.length === 1, 'the run'); await wait(500); ok(ran[0] === `${A},SHOP-102`, `run: ${ran}`); ok(!/the stand-in says no/.test(await text('#studio')), 'its message stands in the other project'); await go(A, 'SHOP-102'); ok(/the stand-in says no/.test(await text('#studio')), 'its own project does not say it');
         ok(await js(`(() => { const e = document.createElement('div'); e.innerHTML = stageAskHtml({ key: 'SHOP-102', state: 'posted', stageUnsure: 'Test' }); return e.querySelector('[data-of-project]')?.innerText; })()`) === `Project: ${NAMES[0]}`, 'the question for the stage, at Retry posting too, does not name it');
         ok(await js(`(() => { const all = studio.data.projects; studio.data.projects = all.slice(0, 1); try { return ofProject(all[0].id); } finally { studio.data.projects = all; } })()`) === '', 'the only project is named too');
+      });
+      await part('t12 what is left of an old post says one thing to do, in the order that works', async (ok) => {
+        const page = async (writes, more = {}) => JSON.parse(await js(`(() => { const e = document.createElement('div'); e.innerHTML = postedHtml({ key: 'SHOP-102', state: 'posted', stageUnsure: 'Test', runs: [], posted: { at: new Date().toISOString(), writes: ${JSON.stringify(writes)} }, ...${JSON.stringify(more)} }); const b = e.querySelector('[data-s=retry-post]'); return JSON.stringify({ says: e.querySelector('#post-failed')?.innerText ?? '', asks: !!e.querySelector('#stage-gone'), button: b?.innerText, off: !!b?.disabled }); })()`));
+        const sent = { kind: 'comment', ok: true }; const move = { kind: 'move', to: 'Tested', ok: false, retry: true, error: 'Jira is busy.' }; const file = { kind: 'attachment', name: 'a.png', ok: false, retry: true, error: 'Jira is busy.' };
+        let p = await page([sent, move]); ok(/Choose its stage below, then press "Retry posting"/.test(p.says) && p.asks && p.off && p.button === 'Choose its stage first', `only the move is left: ${JSON.stringify(p)}`);
+        p = await page([sent, file, move]); ok(/Choose its stage below, then press "Retry posting"/.test(p.says) && p.asks && !p.off && p.button === 'Retry posting', `a file is left too: ${JSON.stringify(p)}`);
+        p = await page([sent, { ...move, unsure: true }]); ok(/\. Press "Retry posting"/.test(p.says) && !p.asks && !p.off, `a move that may have arrived is looked for first: ${JSON.stringify(p)}`);
+        p = await page([sent, move], { stageUnsure: null }); ok(/\. Press "Retry posting"/.test(p.says) && !p.asks && !p.off, `a stage that is sure: ${JSON.stringify(p)}`);
+      });
+      await part('t11 in the light theme every small text stands out enough from what is behind it', async (ok) => {
+        const { nativeTheme } = require('electron'); nativeTheme.themeSource = 'light'; try {
+          await until(`matchMedia('(prefers-color-scheme: light)').matches`); await js(`document.head.insertAdjacentHTML('beforeend', '<style id="still">* { transition: none !important; animation: none !important; }</style>')`);
+          const weak = async (where) => { await wait(200); await shot(`t11-${where}`); const l = JSON.parse(await js(WEAK)); ok(!l.length, `${where}: ${JSON.stringify(l.slice(0, 6))}`); };
+          await go(A, 'SHOP-102'); await weak('draft'); await to(B); await until(`studio.drawnPid === '${B}' && !!document.querySelector('${row('SHOP-101')}')`); await click(row('SHOP-101')); await until(`studio.drawn === 'SHOP-101' && !!document.querySelector('#pin[data-pin=posted]')`); await weak('posted'); await js(`openSettings()`); await until(`sheet.mode === 'settings'`); await weak('settings'); await js(`leaveSheet()`); await until(`!sheet.mode`);
+          await js(`document.querySelector('#s-panel').insertAdjacentHTML('beforeend', '<div id="tints">' + ['', 's-draft', 's-warn', 's-done'].map((c) => '<div class="' + c + '">' + ['pass', 'warn', 'fail', 'upcoming'].map((g) => c === 's-warn' && g !== 'warn' ? '' : '<span class="g ' + g + '" style="width:auto">text</span> ').join('') + '</div>').join('') + '</div>')`); await weak('tints'); await js(`document.querySelector('#tints').remove()`);
+        } finally { nativeTheme.themeSource = 'system'; await js(`document.querySelector('#still')?.remove()`); }
       });
       if (wrong.length) throw new Error(`${wrong.length} of the checks with two projects: ${wrong.join(', ')} (see WRONG above)`);
       await go(A, 'SHOP-102'); await fill(BOX, LAST); await to(B); log('typed, switched, quit'); done = true; app.quit();
