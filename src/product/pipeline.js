@@ -1787,6 +1787,9 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const WRITES = ['comment', 'transition', 'createIssue', 'link', 'attach'];
   const stopOf = (pid, key, mine) => () => (closed ? CLOSED_FIRST : removed.has(pid) || !projects.get(pid) ? 'The project was removed from Test Lab before it was sent' : mine(load(pid).tickets[key]) ? null : 'The ticket was taken up again before it was sent');
   const stopping = (client, stop) => client && { ...client, ...Object.fromEntries(WRITES.filter((k) => client[k]).map((k) => [k, async (...a) => { const why = stop(); if (why) throw Object.assign(new Error(why), { stopped: true }); return client[k](...a); }])) };
+  // Jira refuses the sign-in while something is sent: the header and its way to the token's box follow the check of the list,
+  // so that is done now, not at the next one. Once for a post, however many of its parts were refused.
+  const seeing = (pid, client) => { let told = false; return client && { ...client, ...Object.fromEntries(Object.entries(client).filter(([, f]) => typeof f === 'function').map(([k, f]) => [k, (...a) => { const r = f(...a); if (typeof r?.catch === 'function') r.catch((err) => { if (told || !['signin', 'keychain'].includes(err?.kind)) return; told = true; poll(pid).catch(() => {}); }); return r; }])) }; };
   const pass = (err) => { if (err.stopped || err.unsaved) throw err; };
   const mark = (fn) => { try { fn(); } catch (err) { throw Object.assign(new Error(`that could not be saved (${err.code ?? err.message}), so nothing more was sent`), { unsaved: true }); } };
   // What went out and could not be put on record is tried again at every look, like the end of a run; nothing more is sent
@@ -2225,7 +2228,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     retrying.add(slot);
     try {
       const began = t.posted?.at; const stop = stopOf(pid, key, (x) => states.includes(x?.state) && (old || x.posted?.at === began) && live.get(pid)?.key !== key && starting.get(pid) !== key);
-      const jira = stopping(jiraFor(project), stop); const pr = project.practices; const words = old ? failed.find(([w]) => w.kind === 'pr-comment')?.[0] : null; const e = old ? { at: of, ...draftAt(t, of) } : null; const d = old ? { ...e, pr: e.pr ?? e.kept?.pr ?? (words ? { url: words.url, text: words.text } : null) } : t.draft ?? {}; const stage = stageOf(project, (old ? t.stage : d.stage ?? t.stage) ?? 'main');
+      const jira = stopping(seeing(pid, jiraFor(project)), stop); const pr = project.practices; const words = old ? failed.find(([w]) => w.kind === 'pr-comment')?.[0] : null; const e = old ? { at: of, ...draftAt(t, of) } : null; const d = old ? { ...e, pr: e.pr ?? e.kept?.pr ?? (words ? { url: words.url, text: words.text } : null) } : t.draft ?? {}; const stage = stageOf(project, (old ? t.stage : d.stage ?? t.stage) ?? 'main');
       let now_; try { now_ = await jira.issue(key); } catch (err) { return { ok: false, error: `Could not re-read ${key}: ${err.message}` }; }
       { const no = untouchable(pr, key, now_); if (no) return { ok: false, error: `Not sent: ${no}` }; }
       { const said = await movedSince(pid, key, stage, [t.posted ? ownStatus(t, t.posted.at) : null, ...failed.map(([w]) => (w.kind === 'move' && w.unsure && ofLastRun(t, t.posted.at) ? w.to : null))].filter(Boolean)); if (said) return { ok: false, error: `Not sent yet: ${said} Retry again if it may go.` }; }
@@ -2393,7 +2396,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const o = elsewhere(pid, key); if (o?.posting) return { ok: false, error: `Not posted: ${o.text}. Try again in a moment.` };
       if (o && !o.now && d.elsewhere !== o.text) { update(pid, (st) => { const x = st.tickets[key]?.draft; if (x) x.elsewhere = o.text; }); return { ok: false, error: `Not posted yet: ${o.text}. Post it again if this may go too.` }; }
     }
-    const jira = stopping(jiraFor(project), stopOf(pid, key, (x) => x?.state === 'posting' && x.sending?.sha === approvedSha));
+    const jira = stopping(seeing(pid, jiraFor(project)), stopOf(pid, key, (x) => x?.state === 'posting' && x.sending?.sha === approvedSha));
     // claim the draft first, in one step: a second approval finds it taken and posts nothing
     let claimed = false; let other = auto ? elsewhere(pid, key) : null; if (other?.now && !other.posting) other = null; // (looked at in the same step as the claim: two projects never both send)
     if (other) { update(pid, (st) => { const x = st.tickets[key]; if (x?.state === 'awaiting-approval' && x.draft) x.draft.left = other.text; }); return { ok: false, error: `${other.text}, so it waits for you` }; }
