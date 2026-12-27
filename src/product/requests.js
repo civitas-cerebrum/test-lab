@@ -19,6 +19,8 @@ const HIDDEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u00AD\u200B-\u200F
 const NOT_A_BUG = /^\s*(?:[✓✗⊘]\s*)?(?:\*\*)?not a bug(?::\*\*|\*\*:|:)\s*\S/i; // a coordinator's answer to a bug ticket
 const UNPROVEN = 'It does not show that the coordinator Test Lab started wrote it, so any program on this computer may have. Restart the coordinator in the console if it was running before Test Lab was updated; one started outside Test Lab always needs your click.';
 const UNCALLED = 'It carries the coordinator\'s proof, but the coordinator\'s own conversation does not show it writing this request with its Write tool in the last minutes, so another program may have.';
+// (a new start gives the coordinator a new proof, so what was cut off can no longer be shown to be its own)
+const CUT_OFF = 'Test Lab was closed before this was sent. After a new start it cannot show any more that the coordinator wrote it, so it waits for your click.';
 const LEADS = /^The comment does not open with its verdict line/; const FREE = ['posted', 'rejected', 'failed', 'stopped', 'interrupted', 'skipped', 'removed', 'queued', 'paused', 'awaiting-approval'];
 const NAMED = /^([A-Z][A-Z0-9]+-\d+)(?:-.*)?\.json$/;
 
@@ -39,7 +41,8 @@ function createRequests(d) {
   const recOf = (pid, key, id) => (load(pid).tickets[key]?.requests ?? []).find((r) => r.id === id) ?? null;
   const change = (pid, key, id, fn) => { let out = null; update(pid, (st) => { const r = st.tickets[key]?.requests?.find((x) => x.id === id); if (r && fn(r, st.tickets[key]) !== false) { r.sha = fingerprint(r); out = r; } }); return out; };
   const target = (pid, key) => ({ screen: 'ticket', pid, key }); const some = (r) => (r.writes ?? []).some((w) => w.ok);
-  const what = (r) => (r.action === 'move' ? `move it to "${r.to}"` : r.action === 'both' ? `post a comment and move it to "${r.to}"` : 'post a comment');
+  // (what is still to be sent)
+  const what = (r) => { const comment = r.action !== 'move' && !went(r, 'comment'); return [comment ? 'post a comment' : r.attachments.some((a) => !went(r, a.path)) ? 'attach files' : '', r.to && !went(r, 'move') ? `move it to "${r.to}"` : ''].filter(Boolean).join(' and '); };
   // what of it was sent and never answered: nobody is told that it was not sent
   const open = (r) => triedParts(r.draft).filter(unknown); const notKnown = (r) => (open(r).length ? ` Not known whether it is in Jira: ${words(open(r))}. Look at the ticket before anything of it is asked for again.` : '');
   const did = (r) => (r.action === 'move' ? `Moved to "${r.to}"` : r.action === 'both' ? `Posted, then moved to "${r.to}"` : 'Posted');
@@ -117,8 +120,9 @@ function createRequests(d) {
 
   // One request from the coordinator's folder. madeAt: when the file was written; file: its name; proven: it carried the
   // proof only the coordinator's session was given (src/coordinator.js), which is never passed on to here; called: that
-  // session's own record shows it writing exactly this. Without both it waits for the click.
-  function ask(pid, key, input = {}, { madeAt = null, file = '', proven = false, called = false } = {}) {
+  // session's own record shows it writing exactly this. Without both it waits for the click. cutOff: Test Lab had taken it up
+  // and was closed before it was answered.
+  function ask(pid, key, input = {}, { madeAt = null, file = '', proven = false, called = false, cutOff = false } = {}) {
     return inLine(`${pid}:${key}`, async () => {
       const project = projects.get(pid); const str = (v) => (typeof v === 'string' ? v.trim() : '');
       if (!project || !key.startsWith(`${project.jira.projectKey}-`)) { const error = `${key} is not a ticket of this Test Lab project.`; refusedNote(null, key, error); return { ok: false, error }; }
@@ -174,7 +178,7 @@ function createRequests(d) {
       r.draft = { text: hasText ? r.text : null, defects: [], attachments: r.attachments.map(({ path, name, size }) => ({ path, name, size })), move: r.to ?? null, pr: null, warnings: hasText ? commentWarnings(r.text, project.practices).filter((w) => !(LEADS.test(w) && NOT_A_BUG.test(body))) : [], notes: [], bugs: [], verdict: null, summary: '', at, runId: null, stage: stage.id, stageName: stage.name };
       markSecrets(project, r.draft); for (const [p, bytes] of held) { const why = looksSecret(r.attachments.find((a) => a.path === p).name, secretsInFile(p, knownIn(project), { bytes })); if (why && !r.draft.secrets.includes(why)) r.draft.secrets.push(why); }
       r.draft.sha = d.draftSha(r.draft); if (hasText) r.hold.push(...await commentDoubts(project, jira, r, body, refused, given));
-      if (t?.outside !== false && may(project, r)) r.hold.push(`${key} is outside the pickup filter, so nothing of it goes out by itself.`); if (!proven) r.hold.push(UNPROVEN); else if (!called) r.hold.push(UNCALLED);
+      if (t?.outside !== false && may(project, r)) r.hold.push(`${key} is outside the pickup filter, so nothing of it goes out by itself.`); if (cutOff && !(proven && called)) r.hold.push(CUT_OFF); else if (!proven) r.hold.push(UNPROVEN); else if (!called) r.hold.push(UNCALLED);
       const free = !r.hold.length && !r.inUse && may(project, r); const over = free && lately() >= ALONE_PER_HOUR;
       if (over) r.hold.push(`Test Lab already did ${ALONE_PER_HOUR} coordinator requests without a click in the last hour; the rest waits for you.`);
       r.sha = fingerprint(r); store(pid, r, { rid, sum, issue }); if (!recOf(pid, key, r.id)) return { ok: false, error: `${key} left Test Lab meanwhile.` };

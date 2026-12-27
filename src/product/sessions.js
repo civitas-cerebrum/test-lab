@@ -8,7 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { launchWith, onPath } = require('../winbin'); const { excludeLocally } = require('../git-exclude');
-const { claudeDir, jobDir, projectDir, realFolder } = require('../claude-home'); const { NEVER } = require('./run-hook'); const { patient } = require('./safe-file');
+const { claudeDir, jobDir, projectDir, realFolder, sameFolder } = require('../claude-home'); const { NEVER } = require('./run-hook'); const { patient } = require('./safe-file');
 
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
 
@@ -251,7 +251,6 @@ function tail(file, st, upTo = Infinity) {
   } finally { fs.closeSync(fd); }
 }
 
-const sameFolder = (a, b) => { const k = (p) => (process.platform === 'win32' ? realFolder(p).toLowerCase() : realFolder(p)); return !!a && !!b && k(a) === k(b); };
 
 function exec(bin, args, { cwd, env, timeoutMs = 30000 } = {}) {
   return new Promise((resolve) => {

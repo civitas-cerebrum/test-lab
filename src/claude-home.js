@@ -19,4 +19,10 @@ const projectDir = (cwd, home) => {
   const given = at(path.resolve(String(cwd))); return given !== real && fs.existsSync(given) ? given : real;
 };
 
-module.exports = { claudeDir, claudeConfigFile, jobDir, projectDir, realFolder };
+// Two folders compared as the disk does, the one way Test Lab compares them: the real path as the disk spells it (however it
+// was typed, linked or shortened), on Windows without regard to capitals. One that is not there cannot be asked for its
+// spelling, so its capitals count only where they usually do, on Linux.
+const folderKey = (p) => { const s = String(p); let r = null; try { r = fs.realpathSync.native(s); } catch { /* not there */ } if (r && process.platform !== 'win32') return r; r ??= path.resolve(s); return process.platform === 'linux' ? r : r.toLowerCase(); };
+const inside = (f, d) => { if (!f || !d) return false; const a = folderKey(f); const b = folderKey(d); return a === b || a.startsWith(b.endsWith(path.sep) ? b : b + path.sep); };
+const sameFolder = (a, b) => !!a && !!b && folderKey(a) === folderKey(b);
+module.exports = { claudeDir, claudeConfigFile, jobDir, projectDir, realFolder, folderKey, inside, sameFolder };

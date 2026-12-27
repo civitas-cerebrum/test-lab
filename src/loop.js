@@ -12,7 +12,7 @@ const { spawn } = require('node:child_process');
 
 const json = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
-const { jobDir, projectDir } = require('./claude-home');
+const { jobDir, projectDir, inside, sameFolder } = require('./claude-home');
 
 // The last part of a file, whole lines only. Transcripts run to tens of megabytes; they are never read whole.
 function tailLines(file, bytes) {
@@ -209,7 +209,7 @@ async function listSessions(claudeBin) {
 
 // Sessions in or above the checkout: a loop that exists, running or not, must be reopened, never doubled.
 function sessionsNear(sessions, workspace) {
-  return sessions.filter((s) => s.cwd && workspace && (workspace === s.cwd || workspace.startsWith(s.cwd + path.sep)));
+  return sessions.filter((s) => inside(workspace, s.cwd));
 }
 
 // The short id `claude --bg` prints for the session it started (eight hex digits, not part of a session uuid).
@@ -228,7 +228,7 @@ function startDecision({ live, coordinator = null, workspace, cwd = workspace, r
   if (!live) return { do: 'refuse', error: 'Claude Code did not give its list of sessions, so Test Lab cannot tell whether a loop is already running. Nothing was started.' };
   if (coordinator && live.some((s) => s.id === coordinator.job)) return { do: 'refuse', error: `${called(coordinator.name)} is already running` };
   if (coordinator?.sessionId && /^[a-f0-9-]{36}$/.test(coordinator.sessionId)) return { do: 'continue' };
-  const near = [...new Set([...sessionsNear(live, workspace), ...sessionsNear(live, cwd), ...live.filter((s) => cwd && s.cwd && s.cwd.startsWith(cwd + path.sep))])].filter((s) => /qa|loop|pipeline/i.test(s.name ?? '') && !runs.includes(s.id));
+  const near = [...new Set([...sessionsNear(live, workspace), ...sessionsNear(live, cwd), ...live.filter((s) => inside(s.cwd, cwd))])].filter((s) => /qa|loop|pipeline/i.test(s.name ?? '') && !runs.includes(s.id));
   if (near.length) return { do: 'refuse', error: `A loop session already exists here (${near.map((s) => `${s.name} · ${s.state}`).join(', ')}), and two loops would claim and post twice.`, next: 'Attach it with "use another session…" in Settings → Coordinator, or stop it and press try again.' };
   return { do: 'start' };
 }
@@ -269,10 +269,10 @@ async function continueSession({ claudeBin, coordinator: c, args, waits = COPY_W
 // A start that was not answered in time may have started its session all the same: the one session of that name in that
 // folder that was not there before. Watched as the coordinator, or the next start would find a loop nobody knows.
 async function startedLate(claudeBin, before, line, cwd) {
-  const name = line[line.indexOf('--name') + 1]; const real = (p) => { try { return fs.realpathSync.native(p); } catch { return p; } };
+  const name = line[line.indexOf('--name') + 1];
   for (let i = 0; i < 3; i += 1) {
     if (i) await new Promise((res) => setTimeout(res, 1000));
-    const fresh = ((await listSessions(claudeBin)) ?? []).filter((s) => s.name === name && s.cwd && real(s.cwd) === real(cwd) && !before.some((x) => x.id === s.id));
+    const fresh = ((await listSessions(claudeBin)) ?? []).filter((s) => s.name === name && sameFolder(s.cwd, cwd) && !before.some((x) => x.id === s.id));
     if (fresh.length) return fresh.length === 1 ? fresh[0].id : null;
   }
   return null;

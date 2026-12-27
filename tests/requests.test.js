@@ -183,6 +183,10 @@ const PROOF = `tlp_${crypto.randomBytes(24).toString('base64url')}`; // what onl
 
   // 15 who asks: only the session Test Lab started has the proof
   const NOT_SHOWN = /does not show that the coordinator/;
+  await check('15a2 cut off by the end of Test Lab: it says so; a file somebody put where those lie does not get that word', async () => { const had = new Set(); const handled = { has: (id) => had.has(id), add: (id) => had.add(id) }; const o = { handled, proven: () => false, called: () => false }; const L = await lab(ON);
+    L.put(comment(), 'cut'); let shut = false; await coord.takeJiraRequests(L.inbox, async () => { shut = true; return { ok: false, error: 'closing' }; }, { settleMs: 0, proven: () => true, called: () => true, handled, closing: () => shut }); assert(fs.existsSync(`${L.inbox}/under-way/${KEY}-cut.json`)); mark();
+    const r = await L.take('cut', o); waits(L, r, /Test Lab was closed before this was sent/); assert(!NOT_SHOWN.test(r.note), r.note); assert((await L.yes()).ok); assert.equal(kinds(), 'comment');
+    mark(); L.put(comment(), 'put'); fs.renameSync(`${L.inbox}/${KEY}-put.json`, `${L.inbox}/under-way/${KEY}-put.json`); const x = await L.take('put', o); waits(L, x, NOT_SHOWN); assert(!/was closed/.test(x.note), x.note); L.pipe.close(); });
   await check('15a without the proof, or with another: it waits although every switch is on', async () => { for (const proof of [undefined, '', 'tlp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', 7, [PROOF]]) { const L = await lab(ON); mark(); waits(L, await L.ask(both('Done', { proof })), NOT_SHOWN); assert.equal(jira.issues[KEY].fields.status.name, 'Ready for QA'); waits(L, await L.ask(move('Rework', { proof })), NOT_SHOWN); L.pipe.close(); } const M = await lab(ON); await M.ask(comment({ proof: undefined })); assert((await M.yes()).ok); assert.equal(kinds(), 'comment', 'the person may still say yes'); M.pipe.close(); });
   // the second half: the coordinator's own conversation shows it writing this very request, to this very file, a moment ago
   await check('15h the proof alone opens nothing: the request is held against what the coordinator itself wrote', async () => {

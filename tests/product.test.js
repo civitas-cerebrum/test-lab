@@ -1438,6 +1438,9 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert.deepEqual(proposed, [['SHOP-101', 'Total drops the fee', undefined]], 'one proposal per ticket file, the ticket key passed apart');
     assert.equal(JSON.parse(fs.readFileSync(path.join(PD, 'SHOP-101-a.result.json'), 'utf8')).ok, true); assert.equal(JSON.parse(fs.readFileSync(path.join(PD, 'bad.result.json'), 'utf8')).ok, false);
     assert(fs.existsSync(path.join(PD, 'done', 'SHOP-101-a.json')) && !fs.existsSync(path.join(PD, 'SHOP-101-a.json')), 'a proposal is taken once');
+    { const D = path.join(home, 'refused'); fs.mkdirSync(D); const said = (n) => { const r = JSON.parse(fs.readFileSync(path.join(D, `${n}.result.json`), 'utf8')); return [r.ok, r.message]; };
+      fs.writeFileSync(path.join(D, 'half.json'), '{"ticket":'); fs.writeFileSync(path.join(D, 'key.json'), '{"ticket":"x"}'); await coord.takeProposals(D, () => { throw new Error('taken'); }, 20, (x) => x, { settleMs: 0 });
+      assert.deepEqual([said('half'), said('key')], [[false, 'Not proposed: The proposal is not valid JSON.'], [false, 'Not proposed: "ticket" must be a ticket key such as SHOP-101.']], 'a refused proposal says so in plain words'); }
     // 20h the QA loop as the coordinator sees and drives it: sessions.json says where every ticket stands (no session
     // ids, no secrets), each event is a numbered file the waiting script prints once, and a run request is answered in words
     {

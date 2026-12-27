@@ -57,7 +57,10 @@
   const more = (first, n) => (n > 1 ? `${first} (+${n - 1} more)` : first);
   const askingFirst = (tickets) => { const at = (t) => requestsWaiting(t).map((r) => r.takenAt).filter(Boolean).sort()[0] ?? '9'; return tickets.filter((t) => requestsWaiting(t).length).sort((a, b) => at(a).localeCompare(at(b))); };
   // (a script's top-level functions are the whole window's, so what is used outside this file is in `api`, under a name of its own)
-  const wantsText = (r) => `The coordinator asks to ${r.action === 'move' ? 'move it' : r.action === 'both' ? 'comment and move it' : 'comment'}${r.action === 'comment' ? '' : ` to ${r.to}`}`;
+  // what a request still asks for: what already went out is no part of it
+  const stillAsked = (r) => { const went = (kind, path) => (r.writes ?? []).some((w) => w.ok && w.kind === kind && (!path || w.path === path)); const comment = r.action !== 'move' && !went('comment');
+    return { comment, files: !comment && (r.attachments ?? []).some((a) => !went('attachment', a.path)), move: r.action !== 'comment' && !went('move') }; };
+  const wantsText = (r) => { const w = stillAsked(r); return `The coordinator asks to ${[w.comment ? 'comment' : '', w.files ? 'attach files' : '', w.move ? `move it to ${r.to}` : ''].filter(Boolean).join(' and ')}`; };
   // Why a ticket waits for the person, in one line for its row; '' when there is nothing beyond its group
   function reasonOf(t) {
     const own = t.notSaved ? [t.error] : t.decide ? [t.decide] : t.state === 'needs-you' ? [t.waiting?.text ?? 'The run asks something.'] : t.state === 'awaiting-approval' ? draftReasons(t) : postFailed(t) || stillOpen(t).length ? [failedText(t)] : [];
@@ -71,7 +74,7 @@
   const nth = (n) => `${n}${[11, 12, 13].includes(n % 100) ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
   // ▶ on a ticket while another one runs
   const askedText = (after, resume, paused) => `${paused ? 'Resume' : resume ? 'Continue' : 'Run'} after ${after}`;
-  const api = { GROUPS, gateWaits, canRetry, keptIn, leftOver, unknownIn, postFailed, needsMe, groupOf, waitsForMe, sinceOf, shortAge, groupsOf, nextOf, requestsWaiting, askingFirst, wantsText, reasonOf, dotOf, nth, askedText };
+  const api = { GROUPS, gateWaits, canRetry, keptIn, leftOver, unknownIn, postFailed, needsMe, groupOf, waitsForMe, sinceOf, shortAge, groupsOf, nextOf, requestsWaiting, askingFirst, stillAsked, wantsText, reasonOf, dotOf, nth, askedText };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else Object.assign(root, api);
 })(this);

@@ -163,7 +163,8 @@ async function startNew() {
   if (near?.jiraTokenSet && quickSetup()) return connectJira(b);
   renderStudio();
 }
-async function startEdit() { if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; studio.builder = newBuilder(project()); renderStudio(); const r = await S().jiraConnect({ site: studio.builder.jira.site, email: studio.builder.jira.email, token: '' }); if (r.ok) Object.assign(studio.builder.jira, { me: r.me, projects: r.projects, recent: r.recent }); else { studio.builder.step = BUILD_STEPS.indexOf('jira'); studio.builder.jira.error = r.error; } await enterStep(); renderStudio(); }
+async function startEdit() { if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; const b = studio.builder = newBuilder(project()); renderStudio(); const r = await S().jiraConnect({ site: b.jira.site, email: b.jira.email, token: '' }); if (studio.builder !== b) return; // (cancelled, or another setup was opened since)
+  if (r.ok) Object.assign(b.jira, { me: r.me, projects: r.projects, recent: r.recent }); else { b.step = BUILD_STEPS.indexOf('jira'); b.jira.error = r.error; } await enterStep(); renderStudio(); }
 // Choose a tab on the ticket page. From the keyboard the focus follows the tab; from a click the focus stays where the click put it.
 // The run's files for the ticket (scenarios, evidence, bugs, documents), read from disk as the board reads them
 async function fetchDet(key, force = false) {
@@ -308,11 +309,21 @@ function loopPageHtml() {
 }
 
 /* ---------- workflow builder ---------- */
-const field = (label, input, hint = '') => `<label class="field"><span class="fl">${label}</span><span class="fi">${input}</span>${hint ? `<span class="fh">${hint}</span>` : ''}</label>`;
+// A label, its control and a hint. The control's name is the label alone (wrapped around all of it, the label would name it
+// after the buttons beside it and the hint too); the hint is its description. A row without a box is a group of that name.
+const plainWords = (html) => String(html).replace(/<[^>]*>/g, '').replace(/[●○]/g, '').replace(/"/g, '&quot;').replace(/\s+/g, ' ').trim();
+const field = (label, input, hint = '') => {
+  const name = plainWords(label); const says = hint ? ` aria-description="${plainWords(hint)}"` : ''; const box = /<(input|select|textarea)\b(?![^>]*type="hidden")[^>]*>/.exec(input); const tag = box ? 'label' : 'div';
+  const named = box ? input.replace(box[0], () => box[0].replace(/^<\w+/, (t) => `${t}${/\saria-label=/.test(box[0]) ? '' : ` aria-label="${name}"`}${says}`)) : input;
+  return `<${tag} class="field"${box ? '' : ` role="group" aria-label="${name}"${says}`}><span class="fl">${label}</span><span class="fi">${named}</span>${hint ? `<span class="fh">${hint}</span>` : ''}</${tag}>`;
+};
 const text = (path, ph = '', type = 'text') => `<input type="${type}" data-b="${path}" value="${esc(getPath(studio.builder, path) ?? '')}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false">`;
 // every select carries the icon set's chevron, with room on its right (see .sel in style.css)
 const select = (path, options, { empty = null } = {}) => { const cur = getPath(studio.builder, path) ?? ''; return `<span class="sel"><select data-b="${path}" data-rerender="1">${empty != null ? `<option value="">${esc(empty)}</option>` : ''}${options.map((o) => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(l)}</option>`; }).join('')}</select>${icon('chevron')}</span>`; };
 
+// The stored pickup statuses Jira does not list (renamed or removed there): shown as chosen, so that they can be taken off
+const goneStatuses = (b) => b.wf.trigger.filter((n) => !b.disc.statuses.some((s) => s.name === n));
+const goneChip = (n) => `<button class="s-status on" data-s="trigger" data-name="${esc(n)}" aria-pressed="true" title="Jira does not list this status. Click to take it off.">${esc(n)} <span class="faint">· not in Jira</span></button>`;
 // The same query the main process builds, shown as the person makes their choices.
 function builtJql(b) {
   const q = (s) => `"${String(s).replace(/["\\]/g, '')}"`;
@@ -365,10 +376,10 @@ function builderStep() {
     if (!b.disc) return '<h2>Workflow</h2><p class="dim">Reading the project\'s statuses, issue types, people and recent tickets…</p>';
     const D = b.disc;
     const chip = (s) => `<button class="s-status ${s.category} ${b.wf.trigger.includes(s.name) ? 'on' : ''}" data-s="trigger" data-name="${esc(s.name)}" title="${s.count} of the last ${D.sampled} updated tickets">${esc(s.name)}${s.count ? ` <span class="faint">${s.count}</span>` : ''}</button>`;
-    const names = D.statuses.map((s) => s.name);
+    const names = D.statuses.map((s) => s.name); const gone = goneStatuses(b);
     return `<h2>Workflow <span class="faint">${esc(D.project)}</span></h2>
       <p>These are ${esc(D.project)}'s statuses, read from Jira and grouped by Jira's own category (the order inside a group is not the workflow order). The number is how many of the last ${D.sampled} updated tickets are in each. Click the status where tickets wait for a tester.</p>
-      ${[['new', 'Not started'], ['indeterminate', 'In progress'], ['done', 'Done']].map(([cat, label]) => { const g = D.statuses.filter((x) => x.category === cat); return g.length ? `<div class="s-flow"><span class="s-cat">${label}</span>${g.map(chip).join('')}</div>` : ''; }).join('')}
+      ${[['new', 'Not started'], ['indeterminate', 'In progress'], ['done', 'Done']].map(([cat, label]) => { const g = D.statuses.filter((x) => x.category === cat); return g.length ? `<div class="s-flow"><span class="s-cat">${label}</span>${g.map(chip).join('')}</div>` : ''; }).join('')}${gone.length ? `<div class="s-flow"><span class="s-cat">Not in Jira</span>${gone.map(goneChip).join('')}</div>` : ''}
       <div class="dim s-msg">${esc(b.wf.trigger.length ? `Test Lab picks up tickets in ${b.wf.trigger.map((s) => `"${s}"`).join(' or ')}.` : D.reasons.trigger)} ${b.wf.trigger.join() === D.proposal.trigger.join() && D.proposal.trigger.length ? `<span class="faint">${esc(D.reasons.trigger)}</span>` : ''}</div>
       <h3>Which tickets</h3>
       <div class="filters">${D.types.filter((t) => !t.subtask).map((t) => `<button class="${b.wf.types.includes(t.type) ? 'on' : ''}" data-s="type" data-name="${esc(t.type)}">${esc(t.type)}${t.inTrigger ? ` <span class="faint">${t.inTrigger}</span>` : ''}</button>`).join('')}</div>
@@ -417,7 +428,7 @@ function builderStep() {
     const D = b.disc;
     return `<h2>Pick status & project folder</h2>
       ${b.discError ? `<div class="g fail s-msg">${esc(b.discError)}</div><div class="frow2"><button class="btn" data-s="discover">try again</button></div>` : !D ? '<p class="dim">Reading the project\'s statuses from Jira…</p>' : `
-      ${field('Test tickets in <span class="faint">(one or more)</span>', `<div class="s-flow">${D.statuses.filter((s) => s.category !== 'done').map((s) => `<button class="s-status ${s.category} ${b.wf.trigger.includes(s.name) ? 'on' : ''}" data-s="trigger" data-name="${esc(s.name)}" aria-pressed="${b.wf.trigger.includes(s.name)}">${esc(s.name)}</button>`).join('')}</div>`, `in ${esc(D.project)} · ${esc(b.wf.types.join(', ') || 'every type')}`)}`}
+      ${field('Test tickets in <span class="faint">(one or more)</span>', `<div class="s-flow">${D.statuses.filter((s) => s.category !== 'done' || b.wf.trigger.includes(s.name)).map((s) => `<button class="s-status ${s.category} ${b.wf.trigger.includes(s.name) ? 'on' : ''}" data-s="trigger" data-name="${esc(s.name)}" aria-pressed="${b.wf.trigger.includes(s.name)}">${esc(s.name)}</button>`).join('')}${goneStatuses(b).map(goneChip).join('')}</div>`, `in ${esc(D.project)} · ${esc(b.wf.types.join(', ') || 'every type')}`)}`}
       ${((l) => (l ? `<div class="s-note" id="s-left" role="status">What was set for <b>${esc(l.from)}</b> is not used for <b>${esc(l.to)}</b>: its ${esc(andList(l.what))}. Check what is chosen for ${esc(l.to)}, here and on the last step. To have it back, choose ${esc(l.from)} again.</div>` : ''))(leftBehind(b))}
       ${b.unNever?.length ? `<div class="s-warn" id="s-unnever" role="status">${b.unNever.map((n) => `"${esc(n)}"`).join(' and ')} ${b.unNever.length === 1 ? 'was' : 'were'} on the never-touch list. Tickets are tested from there now, so Test Lab comments on and moves them. Click it again to undo.</div>` : ''}
       ${b.id ? `<p class="dim">Pickup query and saved filters: <button type="button" class="link-btn" data-s="open-queries">Settings → Jira</button></p>` : ''}
@@ -1029,7 +1040,7 @@ function requestsHtml(t) {
   // refused today: said in the open; older ones are in the record
   const no = all.filter((r) => r.state === 'refused' && Date.now() - Date.parse(r.doneAt) < 864e5).slice(-3).reverse().map((r) => `<div class="s-warn" data-request-refused="${esc(r.id)}">Refused: ${r.unread ? 'a request of the coordinator' : `the coordinator asked to ${r.to ? `move this to "${esc(r.to)}"` : 'comment'}`}. ${esc(r.error)} ${(r.writes ?? []).some((w) => w.ok) ? `Sent before: ${esc(r.writes.filter((w) => w.ok).map((w) => w.name ?? w.kind).join(', '))}; nothing else is sent.` : 'Nothing was sent.'}</div>`).join('');
   const cards = wait.map((r) => { const gone = (r.writes ?? []).filter((w) => w.ok); const busy = r.state === 'sending' || studio.busy === `req:${r.id}`;
-    return `<section class="pin" data-request="${esc(r.id)}" tabindex="-1"><div class="pin-h"><span class="what">The coordinator asks to ${r.action === 'move' ? 'move' : r.action === 'both' ? 'comment on and move' : 'comment on'} ${esc(t.key)}</span><span class="aside">nothing is sent until you press the button</span><span class="fp" title="What you approve is exactly what is sent">${shortSha(r.sha).replace('draft', 'request')}</span></div>
+    return `<section class="pin" data-request="${esc(r.id)}" tabindex="-1"><div class="pin-h"><span class="what">The coordinator asks to ${((w) => [w.comment ? 'comment on' : '', w.files ? 'attach files to' : '', w.move ? 'move' : ''].filter(Boolean).join(' and '))(stillAsked(r))} ${esc(t.key)}</span><span class="aside">nothing is sent until you press the button</span><span class="fp" title="What you approve is exactly what is sent">${shortSha(r.sha).replace('draft', 'request')}</span></div>
       <div class="s-draft">${[...(r.hold ?? []), r.error].filter(Boolean).map((h) => `<div class="s-warn" data-request-hold>${esc(h)}</div>`).join('')}${r.notNow ? `<div class="dim" data-request-later>${esc(r.notNow)}</div>` : ''}${gone.length ? `<div class="dim">Already sent: ${esc(gone.map((w) => w.name ?? w.kind).join(', '))}. The button sends the rest.</div>` : ''}
       ${r.text != null ? `<div class="md s-preview" data-request-text aria-label="The comment as Jira will show it">${jiraText(r.text)}</div>${files(r)}` : ''}${r.to ? `<div>${r.text != null ? 'then ' : ''}moves from <b>${esc(r.from)}</b> to <b>${esc(r.to)}</b></div>` : ''}
       <div class="faint">asked by the coordinator ${esc(ago(r.takenAt))}</div>
@@ -1341,10 +1352,6 @@ function restoreCaret(el, c) {
   if (c) { try { el.setSelectionRange(c.start, c.end, c.dir ?? 'none'); } catch { /* not a text box */ } el.scrollTop = c.top; }
 }
 
-// where the keyboard goes when a redraw took its control away: from a run control to the one now in its place; from the
-// card (a question answered, a draft posted) to the card itself, else the ticket in the list
-// (a session that was stopped: what is now in the place of Stop)
-const focusNext = (m) => (m.sel.includes('[data-s="session-stop"]') ? $('#studio .ss-bar [data-s=session-continue]') : m.part === 'run' ? $('#studio .runctl button') : null) ?? (m.part ? $('#studio #pin') ?? $('#studio .s-ticket.on') : null);
 // a new screen starts at its first box: the setup's step, or the ticket list after the setup
 // whether a control can be seen: not cut off by the form that scrolls, or by the window
 function inView(e) {
@@ -1381,7 +1388,7 @@ function renderStudio() {
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
   }); } finally { studio.drawing = false; }
   if (typed != null) { const n = $('#studio [data-draft]'); if (n && n.dataset.for === typedFor) n.value = typed; }
-  if (stepped) landFocus(); else refocus(el, mark, focusNext);
+  if (stepped) landFocus(); else refocus(el, mark);
   // (a banner that came above the setup makes its form smaller: the field with the keyboard in it stays in view)
   if (typing && !stepped && el.contains(document.activeElement) && !inView(document.activeElement)) document.activeElement.scrollIntoView({ block: 'nearest' });
   renderStatus();
@@ -1759,14 +1766,14 @@ document.addEventListener('keydown', (e) => {
   if (!studio.open) return;
   if (document.querySelector('#sheet:not([hidden])')) return;
   // the console (and its terminal) keeps its own keyboard while it is open over Projects
-  if (e.target?.closest?.('#chat, #chat-console, #session-console')) return;
+  if (e.target?.closest?.('#chat, #session-console') || inTerm(e.target)) return;
   e.stopPropagation();
   // the Sessions page: j / k, Enter and Esc are its own; s opens it from anywhere in Projects
   if (!document.querySelector('#overlay .dialog') && sessionsKey(e)) { e.preventDefault(); return; }
   // the preview in place: Esc closes it, ← → step through its list
   if (state.viewer && !e.metaKey && !e.ctrlKey) { if (e.key === 'Escape') { e.preventDefault(); state.viewer = null; showViewer(); return; } if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); stepViewer(e.key === 'ArrowLeft' ? -1 : 1); return; } }
   if (state.viewer && e.target?.closest?.('#preview, #viewer')) return; // its own buttons and scrolling; no shortcut reaches the page below
-  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) && !deadTerm(e.target);
   if (e.target.id === 's-find' && e.key === 'Enter') { e.preventDefault(); findTickets(e.target.value); return; }
   // Esc in the search: clear it (a second Esc leaves the box)
   if (e.target.id === 's-find' && e.key === 'Escape') { e.preventDefault(); if (e.target.value || studio.jira) { studio.q = ''; studio.jira = null; renderStudio(); $('#s-find')?.focus(); } else e.target.blur(); return; }
