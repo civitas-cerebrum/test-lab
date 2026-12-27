@@ -999,7 +999,7 @@ function overviewHtml(t, active, canRun) {
   // a start you pressed that Test Lab was closed on, for as long as the ticket is as it was then
   const lost = !active && studio.status?.asking !== t.key && t.startLost?.state === t.state ? `<div class="g warn s-msg" data-start-lost role="status" style="width:auto;text-align:left">${t.startLost.resume ? 'You continued this run' : 'You started this ticket'} ${esc(ago(t.startLost.at))}, but Test Lab was closed before it ${t.startLost.resume ? 'went on' : 'began'}, so ${t.startLost.resume ? 'it did not go on' : 'no run came of it'}.</div>` : '';
   const pin = earlierDraftHtml(t) + pinHtml(t, active); // what happened to the draft comes first: it is not below the fold
-  const outcome = d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${jiraText(outcomeText(d))}</div></section>` : '';
+  const outcome = d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${jiraText(outcomeText(d))}</div>${cutsHtml(d)}</section>` : t.state !== 'awaiting-approval' ? cutsHtml(d) : '';
   const pubs = (t.runs ?? []).flatMap((r) => r.published ?? []); const over = (t.runs ?? []).reduce((n, r) => n + (r.over?.length ?? 0), 0); const published = pubs.length ? `<section class="s-gate" data-published><b>Published for this ticket's runs</b>${pubs.map((p) => `<div>${p.state === 'done' ? `✓ ${esc(p.text)}${p.url ? ` <a class="jira" data-href="${esc(p.url)}">open</a>` : ''}` : p.state === 'working' ? `<span class="dim">${esc(p.asked)}…</span>` : `<span class="g fail" style="width:auto">✗ not published: ${esc(p.asked)}:</span> <span class="dim">${esc(p.reason)}</span>`}</div>`).join('')}${over ? `<div><span class="g fail" style="width:auto">✗ not published:</span> <span class="dim">${over} more request${over === 1 ? '' : 's'} past the limit of one run</span></div>` : ''}</section>` : '';
   // after a post: the next draft, with the keyboard on it; the page itself stays, so the person sees that it went out
   const next = studio.next === t.key && t.state === 'posted' ? nextOf(readyList(), null) : null;
@@ -1165,6 +1165,8 @@ function prHtml(t, d) {
   return `<div class="s-part">Pull request</div><div class="s-item s-pr"><span class="dim grow">${esc(d.pr.url)}</span><button class="btn" data-s="drop-pr" title="Nothing is written on the pull request. It stays here and can be put back.">leave it out</button></div><pre class="s-pre" id="s-pr-preview" aria-label="The comment as GitHub gets it">${esc(text)}</pre>
     <details class="s-edit" data-keep="edit-pr:${esc(t.key)}"${studio.kept[`edit-pr:${t.key}`] || !text.trim() ? ' open' : ''}><summary>Edit the pull-request comment</summary><textarea data-draft-pr data-for="${esc(at)}" ${d.gate?.checking ? 'readonly' : ''} rows="5" spellcheck="true" aria-label="Pull-request comment">${esc(text)}</textarea></details>${notSavedHtml(t, 'pr')}`;
 }
+// what was too long to be kept whole: on the draft, and still when it went out by itself
+const cutsHtml = (d) => (d?.cuts ?? []).map((w) => `<div class="s-warn" data-cut>${esc(w)}</div>`).join('');
 function draftHtml(t, d) {
   const verdict = d.verdict === 'pass' ? '<span class="g pass">Passed.</span>' : d.verdict === 'fail' ? '<span class="g fail">Failed.</span>' : '<span class="g warn">Blocked.</span>';
   const nothing = d.text == null && !d.defects?.length && !d.move && !d.pr && !d.attachments?.length;
@@ -1173,7 +1175,7 @@ function draftHtml(t, d) {
   const bad = postFailed(t);
   return `${bad ? postFailedHtml(draftWrites(d), postLabel(d), failWhy(t), !nothing) : ''}<div class="pin-h"><span class="what">${some ? `Partly done; the rest waits for you` : bad ? `Still to post to ${esc(t.key)}` : gateWaits(t) === 'look first' ? 'Look at this first' : gateWaits(t) ? "Stopped by the team's check" : `Ready to post to ${esc(t.key)}`}</span><span class="aside">${some ? 'what waits below is sent only when you press the button' : 'nothing is sent until you press the button'}</span><span class="fp" title="What you approve is exactly what is sent">${shortSha(d.sha)}</span></div><div class="s-draft"${d.by === 'assistant' ? ' data-by="assistant"' : ''}>${head} ${esc(d.summary)} ${d.stageName ? `<span class="faint">· stage ${esc(d.stageName)}</span>` : ''}
     ${(d.warnings ?? []).map((w) => `<div class="s-warn">⚠ ${esc(w)}</div>`).join('')}
-    ${(d.notes ?? []).map((w) => `<div class="faint">${esc(w)}</div>`).join('')}
+    ${cutsHtml(d)}${(d.notes ?? []).map((w) => `<div class="faint">${esc(w)}</div>`).join('')}
     ${doneHtml(d)}${t.error && !bad ? `<div class="g warn s-msg">${esc(t.error)}</div>` : ''}
     ${gateHtml(d)}
     ${(t.hold ?? []).map((w) => `<div class="s-warn s-hold" data-hold>${esc(w)}</div>`).join('')}

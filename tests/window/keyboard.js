@@ -83,6 +83,13 @@ module.exports = (win, app) => {
         if (/Run after/.test(offered)) { await click('#studio .runctl [data-s=run-after]'); await until(`!!document.querySelector('#queued-says') && !document.querySelector('#studio .run-after')`); const then = await text('#queued-says'); log('c2 asked for:', then); check(/starts by itself after SHOP-107/.test(then) && (await ticket('SHOP-104')).asked, `asked for, it says: ${then}`); await js(`S().dequeue(${JSON.stringify(pid)}, 'SHOP-104')`); }
         await state('SHOP-107', 'running', 20000); await js(`S().stop(${JSON.stringify(pid)})`); await state('SHOP-107', 'stopped');
       });
+      // a ticket posted without a look, with a row of signs that has no end and a comment that was cut
+      await section('a long row of signs', async () => {
+        for (const sign of ['*', '_', '~']) {
+          const r = JSON.parse(await js(`(async () => { await loadStudio(); studio.sel = 'SHOP-104'; const t = studio.status.tickets.find((x) => x.key === 'SHOP-104'); const row = ${JSON.stringify(sign)}.repeat(29000); t.state = 'posted'; t.posted = { at: new Date().toISOString(), auto: true, writes: [{ kind: 'comment', ok: true, auto: 'sent by itself' }] }; t.draft = { verdict: 'fail', text: '**Failed:** ' + row + '\\n\\na\\n' + row, summary: row.slice(0, 400), at: new Date().toISOString(), defects: [], attachments: [], warnings: [], notes: [], cuts: ["The run's comment was longer than 29,990 characters, so its end was cut off."] }; const a = performance.now(); renderStudio(); const say = eventHtml({ kind: 'say', at: new Date().toISOString(), text: '**Failed.** ' + row }); return JSON.stringify({ ms: Math.round(performance.now() - a), shown: (document.querySelector('#s-outcome .md')?.textContent.length ?? 0) > 29000, cut: document.querySelector('#s-outcome [data-cut]')?.textContent ?? null, say: say.length > 29000 }); })()`));
+          log(`l1 a row of 29,000 ${sign}:`, JSON.stringify(r)); check(r.ms < 1500 && r.shown && r.say, `it holds the page: ${JSON.stringify(r)}`); check(/its end was cut off/.test(r.cut ?? ''), 'a posted ticket does not say that its comment was cut'); await shot('7-long-row');
+        }
+      });
       log('keyboard ok');
     } catch (err) { log('FAILED', err.message); await shot('failed').catch(() => {}); }
     app.exit(0);

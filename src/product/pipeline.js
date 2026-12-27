@@ -1350,10 +1350,10 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const warnings = text ? [...new Set([...commentWarnings(open_ ? said : text, pr, v.verdict), ...(open_ ? commentWarnings(text, { ...pr, comments: { ...pr.comments, maxWords: 0 } }, v.verdict) : [])])] : []; // Test Lab's own lines do not count as the run's words
       const notes = refused.length ? [`Not attached: ${refusedText(refused)}`] : [];
       // what was too long is cut, and that is always said, whatever the verdict
-      { const cutAt = (what, n) => notes.push(`${what} was longer than ${n.toLocaleString('en-US')} characters, so its end was cut off. The whole text is in the run's session.`); if (text != null && said.length > room) cutAt("The run's comment", room); if (prDraft && v.prComment.trim().length > 10000) cutAt('The pull request comment', 10000);
+      const cuts = []; { const cutAt = (what, n) => cuts.push(`${what} was longer than ${n.toLocaleString('en-US')} characters, so its end was cut off. The whole text is in the run's session.`); if (text != null && said.length > room) cutAt("The run's comment", room); if (prDraft && v.prComment.trim().length > 10000) cutAt('The pull request comment', 10000);
         (Array.isArray(v.bugs) ? v.bugs : []).forEach((b) => { if (b?.title && String(b.body ?? b.steps ?? '').length > 4000) cutAt(`The text of the bug "${hideSecrets(clip(b.title, 80), known)}"`, 4000); }); } placeFiles({ defects, attachments }, key);
       if (t.draft && t.draft.runId !== runId) keepDraft(t, 'its session wrote a new verdict');
-      t.draft = { text, defects, attachments, move, pr: prDraft, warnings, notes, ...(changed.length ? { changed } : {}), verdict: v.verdict, summary: clip(v.summary ?? '', 400), bugs, at: now(), runId, stage: stage.id, stageName: stage.name };
+      t.draft = { text, defects, attachments, move, pr: prDraft, warnings, notes, ...(cuts.length ? { cuts } : {}), ...(changed.length ? { changed } : {}), verdict: v.verdict, summary: clip(v.summary ?? '', 400), bugs, at: now(), runId, stage: stage.id, stageName: stage.name };
       // the same title was filed from this ticket before (an earlier run of it): a person looks before it is filed again
       for (const x of defects) { const was = filedBefore(t, x.summary); if (was) x.hold = `A bug with this title was already filed from this ticket${was.key ? ` as ${was.key}` : ''}.`; }
       // what a person looks at first even where Test Lab may post on its own (doubts.js); it stops nothing they approve
