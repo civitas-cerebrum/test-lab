@@ -1316,6 +1316,12 @@ function restoreCaret(el, c) {
 // card (a question answered, a draft posted) to the card itself, else the ticket in the list
 const focusNext = (m) => (m.part === 'run' ? $('#studio .runctl button') : null) ?? (m.part ? $('#studio #pin') ?? $('#studio .s-ticket.on') : null);
 // a new screen starts at its first box: the setup's step, or the ticket list after the setup
+// whether a control can be seen: not cut off by the form that scrolls, or by the window
+function inView(e) {
+  const r = e.getBoundingClientRect(); let top = 0; let end = innerHeight;
+  for (let x = e.parentElement; x; x = x.parentElement) if (/auto|scroll|hidden/.test(getComputedStyle(x).overflowY)) { const b = x.getBoundingClientRect(); top = Math.max(top, b.top); end = Math.min(end, b.bottom); }
+  return r.height > 0 && r.top >= top - 1 && r.bottom <= end + 1;
+}
 function landFocus() {
   const step = $('#studio .s-step'); const seen = (x) => !x.disabled && x.checkVisibility();
   const e = step ? [...step.querySelectorAll('input, select, textarea')].find(seen) ?? $('#studio .s-nav .btn.primary') : $('#studio .s-ticket.on') ?? $('#studio .s-ticket') ?? $('#s-find');
@@ -1329,7 +1335,7 @@ function renderStudio() {
   el.hidden = !studio.open;
   if (!studio.open) { renderStatus(); placeSessionTerm(); return; }
   const draftEl = $('#studio [data-draft]'); const typed = draftEl && document.activeElement === draftEl ? draftEl.value : null; const typedFor = draftEl?.dataset.for;
-  const mark = focusMark(el);
+  const mark = focusMark(el); const typing = studio.builder && el.contains(document.activeElement) && inView(document.activeElement);
   const d = studio.data;
   // Choosing an option re-renders the screen; keep every scrolled area where it was (a new step starts at the top).
   const view = studio.builder ? `step:${studio.builder.step}` : `board:${studio.pid}`;
@@ -1346,6 +1352,8 @@ function renderStudio() {
   }); } finally { studio.drawing = false; }
   if (typed != null) { const n = $('#studio [data-draft]'); if (n && n.dataset.for === typedFor) n.value = typed; }
   if (stepped) landFocus(); else refocus(el, mark, focusNext);
+  // (a banner that came above the setup makes its form smaller: the field with the keyboard in it stays in view)
+  if (typing && !stepped && el.contains(document.activeElement) && !inView(document.activeElement)) document.activeElement.scrollIntoView({ block: 'nearest' });
   renderStatus();
   placePreview();
   placeSessionTerm();
@@ -1540,7 +1548,7 @@ document.addEventListener('click', async (e) => {
     if (a === 'open-app-settings') { await openSettings(); document.querySelector('#sheet [data-group=app]')?.scrollIntoView({ block: 'start' }); return; }
     if (a === 'next' && quickSetup() && BUILD_STEPS[b.step] === 'jira' && !b.jira.me) return b.jira.busy ? undefined : connectJira(b);
     if (a === 'next' && BUILD_STEPS[b.step] === 'pick' && b.repo.trim() && !b.repoInfo) { await inspectRepo(b); if (studio.builder !== b) return; }
-    if (a === 'next') { const why = canLeave(); if (why) { const s = BUILD_STEPS[b.step]; if (s === 'claude') b.claude.error = why; else if (s === 'jira') b.jira.error = why; else studio.note = why; return renderStudio(); } b.step += 1; studio.note = null; renderStudio(); await enterStep(); return; }
+    if (a === 'next') { const why = canLeave(); if (why) { const s = BUILD_STEPS[b.step]; if (s === 'claude') b.claude.error = why; else if (s === 'jira') b.jira.error = why; else studio.note = why; renderStudio(); $('#studio .s-step .g.fail.s-msg, #studio .s-navnote')?.scrollIntoView({ block: 'nearest' }); return; } b.step += 1; studio.note = null; renderStudio(); await enterStep(); return; }
     if (a === 'create') return createProject();
     if (a === 'claude-check') { if (!b.claude.key && studio.data.claudeKeySet) return; b.claude.busy = true; b.claude.error = null; renderStudio(); const r = await S().claudeKey(b.claude.key); b.claude.busy = false; if (r.ok) { b.claude.key = ''; await loadStudio(); } else b.claude.error = r.error; return renderStudio(); }
     if (a === 'jira-connect' && quickSetup()) return connectJira(b);
