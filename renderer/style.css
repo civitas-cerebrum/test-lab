@@ -723,6 +723,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .s-loop-full { overflow: auto; flex: 1; padding: 16px 0 0 84px; }
 #boardbar[hidden], #body[hidden] { display: none !important; } /* the retired board */
 .s-loop .link-btn { color: var(--blue); }
+.loop-done { padding: 3px 0; overflow-wrap: anywhere; }
+.s-looprec { margin-top: 18px; }
 /* Settings is a page under the header (the prototype's), not a modal over the window */
 #sheet.page { background: var(--bg); backdrop-filter: none; display: block; overflow-y: auto; }
 #sheet.page .s-card { width: auto; max-width: 980px; max-height: none; margin: 0 auto; background: none; border: 0; border-radius: 0; box-shadow: none; padding: 8px 32px 40px; }

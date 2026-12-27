@@ -293,10 +293,37 @@ function weekLine() {
   const done = (state.model?.items ?? []).filter((i) => i.status === 'done' && recent(i.at));
   const posted = (studio.status?.tickets ?? []).filter((t) => t.posted && recent(t.posted.at) && (t.state !== 'rejected' || (t.posted.writes ?? []).some((w) => w.ok)));
   const tested = new Set([...done.map((i) => i.ticket), ...posted.map((t) => t.key)]).size;
-  const bugs = posted.reduce((n, t) => n + (t.posted.writes ?? []).filter((w) => w.kind === 'defect' && w.ok).length, 0);
+  // the bugs filed here and those the loop filed itself, each once
+  const own = posted.flatMap((t) => (t.posted.writes ?? []).filter((w) => w.kind === 'defect' && w.ok).map((w, i) => w.key ?? `${t.key}/${i}`));
+  const bugs = new Set([...own, ...(state.model?.loop?.filed ?? []).filter((x) => recent(x.at)).map((x) => x.key)]).size;
   const fixed = new Set(done.filter((i) => ['3', '3-pr', '3-trunk'].includes(i.lane) && /pass/.test(i.outcome ?? '')).map((i) => i.ticket)).size;
-  const signed = new Set(done.filter((i) => i.lane === '4' && /pass/.test(i.outcome ?? '')).map((i) => i.ticket)).size;
+  const signed = new Set([...done.filter((i) => i.lane === '4' && /pass/.test(i.outcome ?? '')).map((i) => i.ticket), ...Object.values(state.model?.tickets ?? {}).filter((t) => recent(t.signedOff?.at)).map((t) => t.key)]).size;
   return `${plural(tested, 'ticket tested', 'tickets tested')} · ${plural(bugs, 'bug filed', 'bugs filed')} · ${fixed} re-tested as fixed · ${signed} signed off`;
+}
+// The tickets the loop is through with, the last one first: each can still be opened
+const laneName = (id) => (state.model?.lanes ?? []).find((l) => l.id === String(id))?.name ?? `Stage ${id}`;
+const outcomeWord = (o) => ({ pass: 'passed', fail: 'failed', blocked: 'could not be tested' }[o] ?? (!o || o === 'unknown' ? 'no result noted' : String(o)));
+function loopFinished() {
+  const open = new Set((state.model?.lanes ?? []).flatMap((l) => loopKeys(l.id))); const last = new Map();
+  const put = (key, at, says) => { const x = last.get(key); if (!open.has(key) && (!x || String(at ?? '') >= String(x.at ?? ''))) last.set(key, { key, at, says }); };
+  for (const i of state.model?.items ?? []) if (i.status === 'done' && i.source === 'pipeline') put(i.ticket, i.at, `${laneName(i.lane)}: ${outcomeWord(i.outcome)}`);
+  for (const t of Object.values(state.model?.tickets ?? {})) if (t.signedOff) put(t.key, t.signedOff.at, `signed off${t.signedOff.to ? `, moved to ${t.signedOff.to}` : ''}`);
+  return [...last.values()].sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')));
+}
+function loopFinishedHtml() {
+  const l = loopFinished(); if (!l.length) return ''; const few = studio.loopAll ? l : l.slice(0, 20);
+  return `<div class="sec">Finished · ${l.length}</div><div id="loop-finished">${few.map((x) => `<div class="loop-done"><button type="button" class="link-btn" data-s="loop-key" data-open-key="${esc(x.key)}">${esc(x.key)}</button> <span>${esc(state.model.tickets?.[x.key]?.title ?? '')}</span> <span class="dim">${esc(x.says)}${x.at ? ` · ${esc(ago(x.at))}` : ''}</span></div>`).join('')}${few.length < l.length ? `<button type="button" class="link-btn" data-s="loop-all">show all ${l.length}</button>` : ''}</div>`;
+}
+// What the loop did with one ticket, from its own files: its stages, what it posted, its drafts and the sign-off
+function loopRecordHtml(dd) {
+  if (!dd) return ''; const { stages = [], writes = [], drafts = [], moves = [] } = dd; if (!stages.length && !writes.length && !drafts.length && !moves.length) return '';
+  const when_ = (at) => (at ? ` <span class="dim">· ${esc(ago(at))}</span>` : ''); const web = (w) => /^https?:\/\/\S+/.exec(w.where ?? '')?.[0]; const row = (body) => `<div class="loop-done">${body}</div>`;
+  mediaList('s-loop:drafts', drafts.map((d) => ({ ...d, kind: 'doc' })));
+  return `<section class="s-looprec" data-loop-record><h3>What the loop did</h3>
+    ${stages.length ? `<div class="sec">Stages</div>${[...stages].reverse().map((s) => row(`<b>${esc(laneName(s.stage))}</b>${s.subtask ? ` ${esc(s.subtask)}` : ''}: ${esc(outcomeWord(s.outcome))}${s.env ? ` on ${esc(s.env)}` : ''}${when_(s.at)}`)).join('')}` : ''}
+    ${moves.length ? moves.map((m) => row(`<b>Signed off</b>${m.from && m.to ? `: ${esc(m.from)} → ${esc(m.to)}` : ''}${when_(m.at)}`)).join('') : ''}
+    ${writes.length ? `<div class="sec">Posted · ${writes.length}</div>${writes.map((w) => row(`<span data-loop-post>${esc(w.what ?? 'something the loop did not name')}</span>${web(w) ? ` <a class="jira" data-href="${esc(web(w))}">open</a>` : w.where ? ` <span class="dim">${esc(w.where)}</span>` : ''}${when_(w.at)}`)).join('')}` : ''}
+    ${drafts.length ? `<div class="sec">Drafts</div>${drafts.map((d, i) => fileRow('s-loop:drafts', i, d)).join('')}` : ''}</section>`;
 }
 // What the loop's folder holds that could not be read: said, never left out without a word
 function loopUnread() {
@@ -310,7 +337,7 @@ function loopPageHtml() {
   return `<div class="s-loop"><h2>Loop</h2><div class="dim intro">Where auto pick-up puts each ticket (lanes named after the project's test environment, <b>${esc(env)}</b>: <button type="button" class="link-btn" data-s="env-change">change</button>). Click a key to open it; each ticket page also names its lane.</div>
     ${studio.status ? `<div class="dim" id="loop-auto"><b>Auto pick-up ${studio.status.on ? 'on' : 'off'}.</b> ${esc(autoLine(studio.status))}</div>` : ''}${noteHere() ? `<div class="g fail s-msg" style="width:auto">${esc(studio.note)}</div>` : ''}${loopUnread()}
     <div class="sec">Lanes</div>${lanes.map((l) => { const ks = loopKeys(l.id); return `<div class="loop-row ${studio.loopLane === l.id ? 'on' : ''}" data-lane="${esc(l.id)}"><span><span class="ln">${esc(l.name)}</span><div class="lh faint">${esc(l.hint ?? '')}</div></span><span class="lc ${ks.length ? '' : 'faint'}">${ks.length}</span><span class="lk">${ks.map((k) => `<button type="button" class="link-btn" data-s="loop-key" data-open-key="${esc(k)}">${esc(k)}</button>${((a) => (a ? ` <span class="g warn loop-now" style="width:auto">● ${a.subtask && a.subtask !== k ? `${esc(a.subtask)} ` : ''}in progress</span>` : ''))(loopActive(l.id, k))}`).join(' ')}</span></div>`; }).join('')}
-    <div class="week"><div class="sec">This week</div><div class="dim">${weekLine()}</div></div></div>`;
+    ${loopFinishedHtml()}<div class="week"><div class="sec">This week</div><div class="dim">${weekLine()}</div></div></div>`;
 }
 
 /* ---------- workflow builder ---------- */
@@ -1045,7 +1072,7 @@ function overviewHtml(t, active, canRun) {
   const line = next ? `<button type="button" class="s-nextd" data-s="next-draft" data-key="${esc(next.key)}">${esc(t.key)} posted · next: <b>${esc(next.key)}</b> ›</button>` : '';
   return `${line}${runRowHtml(t, active, canRun)}${requestsHtml(t)}${unknownHtml(t)}${keptHtml(t)}${pin}${published}${shelvedHtml(t)}${lost}${extra}${outcome ? '' : ticketTextHtml(t)}
     ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${answersHtml(t)}${assumedHtml(t)}
-    ${outcome}${unsentHtml(t)}${outcome ? ticketTextHtml(t) : ''}`; // what came of it first, then the ticket's own text
+    ${outcome}${unsentHtml(t)}${outcome ? ticketTextHtml(t) : ''}${loopRecordHtml(ddOf(t))}`; // what came of it first, then the ticket's own text
 }
 // A ticket in the loop's lanes that no project has in its list: the same ticket page, read-only (no runs or posts
 // here; those belong to a project). Esc or "back" returns to where it was opened from.
@@ -1058,7 +1085,7 @@ function foreignHtml() {
   if (studio.det?.key !== f.key) fetchDet(f.key);
   const dd = studio.det?.key === f.key ? studio.det.d : null;
   const tabBtn = ([id, name]) => `<button role="tab" id="s-tab-${id}" aria-controls="s-panel" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" data-tab="${id}" data-s="pane" data-pane="${id}" class="${tab === id ? 'on' : ''}">${name}</button>`;
-  const body = tab === 'overview' ? `<div class="s-note">${esc(dd?.summary ?? f.title ?? '')}<div class="dim">Test Lab follows this ticket in the loop's lanes. ${owner ? `${esc(owner.name)} does not have it in its ticket list. To run it there, search for its key in that list.` : 'To run, post or ask about it, add its Jira project as a project.'}</div></div>`
+  const body = tab === 'overview' ? `<div class="s-note">${esc(dd?.summary ?? f.title ?? '')}<div class="dim">Test Lab follows this ticket in the loop's lanes. ${owner ? `${esc(owner.name)} does not have it in its ticket list. To run it there, search for its key in that list.` : 'To run, post or ask about it, add its Jira project as a project.'}</div></div>${loopRecordHtml(dd)}`
     : tab === 'bugs' ? (dd?.bugs?.length || dd?.reworks?.length ? tabBugs(dd) : '<div class="dim">No bugs recorded.</div>') : detPanel(tab, t);
   return `<div class="s-ticket-page s-pane s-foreign"><div class="s-thead"><button type="button" class="btn" data-s="foreign-back" aria-label="Back">← back</button> ${site ? `<a class="jira" data-href="https://${esc(site)}/browse/${esc(f.key)}">${esc(f.key)}</a>` : `<span>${esc(f.key)}</span>`} <b>${esc(f.title)}</b>
       <div class="dim">${owner ? `Not in the ticket list of ${esc(owner.name)}` : 'No project runs this ticket'}${f.status ? ` · Jira status ${esc(f.status)}` : ''}${laneLinkHtml(f.key)}</div></div>
@@ -1648,7 +1675,8 @@ document.addEventListener('click', async (e) => {
   if (a === 'tools') { studio.showTools = !studio.showTools; return renderStudio(); }
   // the lane link: the Loop, on that lane
   if (a === 'lane') return showLoop(btn.dataset.lane);
-  if (a === 'loop-key') { const it = state.model?.items?.find((i) => i.ticket === btn.dataset.openKey); if (it) openLoopTicket(it.id); return; }
+  if (a === 'loop-key') { const k = btn.dataset.openKey; const it = state.model?.items?.find((i) => i.ticket === k) ?? (state.model?.tickets?.[k] ? { ticket: k, ticketTitle: state.model.tickets[k].title, lane: null } : null); if (it) openLoopTicket(it); return; }
+  if (a === 'loop-all') { studio.loopAll = true; return renderStudio(); }
   if (a === 'env-change') { await openSettings(); const i = document.querySelector('#sheet [data-sheet-env]'); i?.scrollIntoView({ block: 'center' }); i?.focus(); return; }
   if (a === 'pane') return setPane(btn.dataset.pane, { focusInput: true });
   if (!t) return;

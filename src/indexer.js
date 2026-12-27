@@ -136,7 +136,7 @@ function pluginConfig() {
 function parseMoves(text) {
   return (text ?? '').split('\n').filter((l) => l.startsWith('|')).slice(2).map((l) => {
     const [ticket, from, to, run, receipt, at] = l.split('|').slice(1, -1).map((c) => c.trim());
-    return { ticket, from, to, run, receipt, at };
+    return { ticket, from, to, run, receipt, at: when(at) };
   }).filter((m) => isKey(m.ticket));
 }
 
@@ -611,6 +611,7 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
       queued: waiting.length,
       lastPoll: watch.polledAt ?? null,
       watched: Object.keys(watch.statuses ?? {}).length,
+      filed: [...reworks.values()].map((r) => ({ key: r.key, parent: r.parent, at: r.at ?? null })), // what the loop itself reported in Jira
     },
     activity,
     // files that are damaged or hold something else than they should: named on the Loop page, as the folder shows them
