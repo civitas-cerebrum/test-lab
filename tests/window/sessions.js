@@ -4,7 +4,7 @@
 // beside the docked panel, and that a secret Claude Code's state quotes shows nowhere.
 // TEST_LAB_SESSIONS_CASE: all (the checks), quit (two terminals open, then quit; tests/window.js runs several at once),
 // panel (tests/window/sessions-panel.js), pictures (the website's pictures, tests/window/pictures.js; only by name).
-const fs = require('node:fs'); const path = require('node:path');
+const fs = require('node:fs'); const path = require('node:path'); const { watch, nameOf } = require('../still-there');
 module.exports = (win, app) => {
   const R = require('./real.js')(win, { input: 'events' });
   const { wait, js, click, key, focusIs, size, rect } = R;
@@ -29,8 +29,12 @@ module.exports = (win, app) => {
   const toList = async () => { await js(`showSessions()`); await until(`studio.view === 'sessions' && !ss.open && ss.loaded`, 8000, 'the Sessions list'); await wait(300); };
   const everywhere = (dir) => { const out = []; const walk = (d) => { for (const n of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, n.name); if (n.isDirectory()) walk(f); else out.push(f); } }; try { walk(dir); } catch { /* gone */ } return out; };
   win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
+  const which = process.env.TEST_LAB_SESSIONS_CASE;
+  // every terminal opened in this launch, from its start on (the coordinator's opens by itself, sometimes before the case
+  // begins): none may be left when the app goes, whoever opened it
+  const spawned = which === 'quit' ? watch() : null; const alive = () => spawned.left();
+  if (spawned) { const lib = require('node-pty'); const spawn = lib.spawn; lib.spawn = (...a) => { const p = spawn(...a); spawned.add(p.pid); return p; }; }
   win.webContents.once('did-finish-load', async () => {
-    const which = process.env.TEST_LAB_SESSIONS_CASE;
     try {
       await until(`typeof studio !== 'undefined' && !!studio.data?.projects?.length && !!chat.health?.coordinator`, 20000, 'the project and a coordinator');
       pid = await js('studio.data.projects[0].id');
@@ -42,9 +46,7 @@ module.exports = (win, app) => {
         // the third and the fourth: a session that prints without a break and is slow to end. The fourth leaves it first,
         // and the app must go on answering (before Windows 11 24H2 both froze the app, src/closepty.js)
         if (['3', '4'].includes(process.env.TEST_LAB_QUIT_N)) fs.writeFileSync(path.join(jobsDir, jobOf('SHOP-104'), 'flood'), '');
-        // every terminal opened in this launch: none may be left when the app goes, whoever opened it
-        const lib = require('node-pty'); const spawned = []; const spawn = lib.spawn; lib.spawn = (...a) => { const p = spawn(...a); spawned.push(p.pid); return p; }; const alive = () => spawned.filter((p) => { try { process.kill(p, 0); return true; } catch { return false; } });
-        app.on('quit', () => { const left = alive(); log(left.length ? `FAILED the app goes and ${left.length} of ${spawned.length} terminals are left` : `z${process.env.TEST_LAB_QUIT_N} terminals left when the app goes: none of`, spawned.length); });
+        app.on('quit', () => { const left = alive(); const n = spawned.all.length; const other = spawned.givenAway().map((p) => `${p} (now ${nameOf(p)})`); log(left.length ? `FAILED the app goes and ${left.length} of ${n} terminals are left: ${left.map((p) => `${p} ${nameOf(p)}`).join(', ')}` : `z${process.env.TEST_LAB_QUIT_N} terminals left when the app goes: none of`, n, other.length ? `| numbers of ended ones that another program has: ${other.join(', ')}` : ''); });
         await js(`openSessionOf(${JSON.stringify(pid)}, 'SHOP-104')`); await attached(15000);
         if (process.env.TEST_LAB_QUIT_N === '4') { await wait(1500); let held = 0; let last = Date.now(); const clock = setInterval(() => { held = Math.max(held, Date.now() - last); last = Date.now(); }, 20); await toList(); await wait(6000); clearInterval(clock); log('z4 left a session that keeps printing: the app was held for at most', held, 'ms'); check(held < 2500, `leaving a session held the app for ${held} ms`); await js(`openSessionOf(${JSON.stringify(pid)}, 'SHOP-104')`); await attached(15000); }
         await js('openChat()'); await until('con.attached', 10000, 'the coordinator console');

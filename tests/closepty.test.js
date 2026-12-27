@@ -49,6 +49,11 @@ if (process.argv[2] === 'child') child().catch((e) => { console.error(e); proces
     e.on('exit', () => seen.push('end')); e.emit('data', 'the last line'); e.emit('exit'); assert.deepEqual(seen.splice(0), ['the last line', 'end']); e.emit('data', lot); sub.dispose(); e.emit('data', 'd'); await wait(30); assert.deepEqual(seen.splice(0), ['hold', 'on'], 'let go of: nothing more is shown, and the program is not left held');
     const r = await run('read', 'loud'); assert(!r.frozen && r.code === 0 && r.held < 1000 && r.ticks > 20 && r.read > 100_000, `reading two terminals that print without a break: ${JSON.stringify(r)}`); console.log('p4 two terminals that print without a break leave the app its turns:', JSON.stringify(r));
   }
+  { // the count the quit check rests on (tests/still-there.js): a number that another program got is no terminal left behind, a program that never ended is
+    const { watch } = require('./still-there'); const there = new Set([1, 2, 3]); const w = watch({ alive: (pid) => there.has(pid), everyMs: 5 }); for (const pid of there) w.add(pid); assert.deepEqual(w.left(), [1, 2, 3]);
+    there.delete(1); await wait(40); there.add(1); assert.deepEqual([w.left(), w.givenAway()], [[2, 3], [1]], 'seen ended between two questions, then its number given to another program'); w.add(1); assert.deepEqual(w.left(), [2, 3, 1], 'a later terminal of ours that got the number counts'); there.clear(); assert.deepEqual(w.left(), []); w.stop();
+    console.log('p5 a terminal that ended is not counted again when another program gets its number');
+  }
   for (const [when, how] of [...Array(Number(process.env.TEST_LAB_ROUNDS) || 2).fill([['late', 'loud'], ['early', 'loud']]).flat(), ['late', 'quiet'], ['early', 'quiet']]) { const r = await run(when, how); assert(!r.frozen && r.code === 0 && r.held < 1500 && r.took < 6000 && !r.alive, `letting go of two terminals (${when}, ${how}): ${JSON.stringify(r)}`); console.log(`p2 two terminals let go of (${when}, ${how}):`, JSON.stringify(r)); }
   console.log(`all terminal checks passed (${require('node:os').release()})`); process.exit(0);
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });
