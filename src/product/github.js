@@ -10,6 +10,11 @@ function createGithub({ token, base = process.env.TEST_LAB_GITHUB_BASE || 'https
       let res;
       try { res = await fetch(`${base}/repos/${pr.owner}/${pr.repo}/issues/${pr.number}/comments`, { method: 'POST', headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'content-type': 'application/json', 'user-agent': 'test-lab' }, body: JSON.stringify({ body: markdown }), signal: AbortSignal.timeout(20000) }); }
       catch (err) { throw unsureError('GitHub could not be reached', lostAnswer(err)); }
+      // a 403 is also how GitHub says "too many requests": that is no word about the token
+      if (res.status === 403 || res.status === 429) {
+        const h = (n) => res.headers.get(n); const said = await res.json().then((j) => String(j?.message ?? ''), () => '');
+        if (res.status === 429 || h('x-ratelimit-remaining') === '0' || h('retry-after') || /rate limit|abuse/i.test(said)) { const s = Number(h('retry-after')); const at = s > 0 ? Date.now() + s * 1000 : Number(h('x-ratelimit-reset')) * 1000; throw new Error(`GitHub takes no more requests for now (its rate limit), so the comment was not sent. Send it again ${at > Date.now() ? `after ${new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'later'}`); }
+      }
       if (res.status === 401 || res.status === 403) throw new Error('GitHub refused the token for that repository');
       if (!res.ok) throw unsureError(`GitHub answered ${res.status}`, res.status >= 500);
       const j = await res.json().catch(() => null); if (!j?.html_url) throw unreadable('GitHub');
