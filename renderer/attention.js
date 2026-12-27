@@ -89,7 +89,8 @@ function projectAsks() {
   const x = jiraTrouble(st); if (x) add('Jira', x.b, x.retry ? 'try again' : 'put it right', `data-s="${x.s}"`);
   const pr = typeof coordProblem === 'function' ? coordProblem() : null; const asked = typeof coordWord === 'function' && coordWord()?.[0] === 'need';
   if (pr && !coordWaitsToo()) add('Coordinator', pr.kind === 'trust' ? 'It needs your OK for the folder it works in' : 'It could not start', 'see why', 'data-act="coord-ok"');
-  else if (asked) add('Coordinator', chat.health.questions?.[0]?.question ?? 'It asks you something', 'answer', 'data-act="coord-ok"');
+  else if (asked) add('Coordinator', needsLine(ownOf(chat.health)) || 'It asks you something', // (its own words, as in its panel: what a run asks stands with its ticket)
+     'answer', 'data-act="coord-ok"');
   return out;
 }
 async function openJiraToken() {
