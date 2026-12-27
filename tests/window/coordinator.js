@@ -172,6 +172,9 @@ module.exports = (win, app, product) => {
           await js(`window.lab.studio.stop(${JSON.stringify(pidQ)})`); await until(async () => !(await js(`window.lab.studio.status(${JSON.stringify(pidQ)}).then((s) => !!s.active)`)), 10000, 'the run stopped');
         }
         // c7 stopped by the person: stays stopped
+        // (first a trouble that passes: Claude Code leaves the coordinator out of its list, so it "could not start"; that reason
+        // must not come back when the person stops it later)
+        { const gone = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'empty-list'); fs.writeFileSync(gone, ''); const bad = await until(async () => (await health()).problem, 40_000, 'the trouble before the stop').finally(() => fs.rmSync(gone, { force: true })); await until(async () => { const h = await health(); return h.coordinator && h.own.status !== 'down' && !h.problem; }, 20_000, 'the coordinator runs again'); log('c7 a trouble that passed:', bad.kind, bad.why); }
         // the header's Stop coordinator icon, behind Test Lab's confirm
         const screen = () => js(`(() => { const b = con.term.buffer.active; let s = ''; for (let i = 0; i < b.length; i += 1) s += b.getLine(i)?.translateToString(true) ?? ''; return s.trim(); })()`); const lineAbove = () => js(`(() => { const b = document.querySelector('#chat-console .bar'); return !b || b.hidden ? '' : b.innerText; })()`);
         process.env.TEST_LAB_TUI_COORD = '1'; await js('(async () => { typeof closeSheet === "function" && closeSheet(); if (!chat.open) await openChat(); await refreshHealth(); renderChat(); if (!con.attached) { con.tries = 0; await attachConsole(); } })()'); await until(async () => /coordinator session/.test(await screen()), 8000, 'its terminal'); await js('document.querySelector("#chat [aria-label=\'Stop coordinator\']").click()');

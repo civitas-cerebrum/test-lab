@@ -234,6 +234,7 @@ function loopStatus() {
   // what the coordinator's session asks is Claude Code's text too (a command line can quote a password): masked here,
   // before the panel, the header, the notification or the tray read it
   try { if (product?.pipeline?.maskAny) h = product.pipeline.maskAny(h); } catch { /* the product is not set up yet */ }
+  if (startProblem?.kind === 'failed' && co.coordinator && h.status !== 'down') startProblem = null; // it runs after all: an old reason must not come back with its next end
   if (h.status === 'down' && pr.unread) h = { ...h, label: 'not started', reason: `Test Lab does not know whether you had stopped the coordinator: ${pr.unread}. So it did not start it. Start it when you want it.` };
   else if (h.status === 'down' && pr.stoppedByUser) h = { ...h, label: 'stopped by you', reason: 'You stopped the coordinator. Test Lab does not start it again until you start it (or switch "keep running" off and on).' };
   else if (h.status === 'down' && ensuring) h = { ...h, label: 'starting', reason: 'Test Lab is starting the coordinator.' };
@@ -868,7 +869,7 @@ app.whenReady().then(() => {
       else if (action === 'restart' && co?.sessionId && co.owned === true) r = await restartCoordinator(co);
       else r = await loop.control({ action: String(action), claudeBin: claudeBin(), workspace: loopWorkspace(), job: co?.job ?? null, coordinator: co });
       // stopped from Test Lab: it stays stopped until the person starts it again
-      if (r.ok && action === 'stop') prefs.set({ stoppedByUser: true });
+      if (r.ok && action === 'stop') { prefs.set({ stoppedByUser: true }); startProblem = null; } // (why an earlier start failed is over with it)
       closeConsole();
     }
     await watchHealth();
