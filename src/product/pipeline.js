@@ -1337,7 +1337,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       // what the run left open, and what it left open on Test Lab's own answer: in every comment, by Test Lab, and held when the verdict does not name it
       const chain = chainOf(t, runId); const gaps = gapsOf((t.answers ?? []).filter((x) => chain.has(x.runId)), v, `${t.summary ?? ''}\n${(run?.sdir && lessOf(run.sdir)?.issue) || ''}`, (x) => hideSecrets(x, known)); changed.push(...gaps.holds);
       const open_ = gaps.lines.length ? `\n\n**Not tested**\n\n${gaps.lines.map((x) => `- ${x}`).join('\n')}` : '';
-      const said = stage.posts.comment ? leadWithVerdict(v.comment.trim(), v.verdict, v.summary) : null; const text = stage.posts.comment ? clip(`${clip(said, 30000 - open_.length - (pr.comments.disclose?.length ?? 0) - 10)}${open_}${pr.comments.disclose ? `\n\n${pr.comments.disclose}` : ''}`, 30000) : null;
+      const said = stage.posts.comment ? leadWithVerdict(v.comment.trim(), v.verdict, v.summary) : null; const room = 30000 - open_.length - (pr.comments.disclose?.length ?? 0) - 10; const text = stage.posts.comment ? clip(`${clip(said, room)}${open_}${pr.comments.disclose ? `\n\n${pr.comments.disclose}` : ''}`, 30000) : null;
       const defects = stage.posts.defects && pr.defects.mode !== 'comment' && pr.defects.issueType
         ? bugs.map((b) => ({ type: pr.defects.issueType, summary: b.title, body: `${b.body}${b.severity ? `\n\nSeverity: ${b.severity}` : ''}\n\nFound while testing ${key}.`, parent: pr.defects.mode === 'subtask' ? key : null, labels: pr.defects.labels, link: pr.defects.mode === 'issue' ? pr.defects.linkType : null, severity: b.severity || null, ...(b.id ? { defect: b.id } : {}) })) : [];
       const { out: attachments, refused } = (stage.posts.comment || defects.length) && pr.defects.attach ? vetAttachments(v.attachments, project, path.dirname(outFile)) : { out: [], refused: [] };
@@ -1346,7 +1346,10 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const prUrl = (t.prs ?? []).find((x) => /github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(x.url ?? ''))?.url ?? null;
       const prDraft = stage.posts.pr && pr.github.prComments && prUrl && typeof v.prComment === 'string' && v.prComment.trim() ? { url: prUrl, text: `${clip(v.prComment.trim(), 10000)}${open_}` } : null;
       const warnings = text ? [...new Set([...commentWarnings(open_ ? said : text, pr, v.verdict), ...(open_ ? commentWarnings(text, { ...pr, comments: { ...pr.comments, maxWords: 0 } }, v.verdict) : [])])] : []; // Test Lab's own lines do not count as the run's words
-      const notes = refused.length ? [`Not attached: ${refusedText(refused)}`] : []; placeFiles({ defects, attachments }, key);
+      const notes = refused.length ? [`Not attached: ${refusedText(refused)}`] : [];
+      // what was too long is cut, and that is always said, whatever the verdict
+      { const cutAt = (what, n) => notes.push(`${what} was longer than ${n.toLocaleString('en-US')} characters, so its end was cut off. The whole text is in the run's session.`); if (text != null && said.length > room) cutAt("The run's comment", room); if (prDraft && v.prComment.trim().length > 10000) cutAt('The pull request comment', 10000);
+        (Array.isArray(v.bugs) ? v.bugs : []).forEach((b) => { if (b?.title && String(b.body ?? b.steps ?? '').length > 4000) cutAt(`The text of the bug "${hideSecrets(clip(b.title, 80), known)}"`, 4000); }); } placeFiles({ defects, attachments }, key);
       if (t.draft && t.draft.runId !== runId) keepDraft(t, 'its session wrote a new verdict');
       t.draft = { text, defects, attachments, move, pr: prDraft, warnings, notes, ...(changed.length ? { changed } : {}), verdict: v.verdict, summary: clip(v.summary ?? '', 400), bugs, at: now(), runId, stage: stage.id, stageName: stage.name };
       // the same title was filed from this ticket before (an earlier run of it): a person looks before it is filed again
