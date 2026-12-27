@@ -15,6 +15,7 @@ module.exports = (win, app) => {
   win.webContents.once('did-finish-load', async () => {
     try {
       fs.mkdirSync(repo, { recursive: true }); await real.start(); win.setContentSize(1480, 860); await until(`!!studio.data`, 40000);
+      await section('a link in the setup', async () => { await until(`!!document.querySelector('#studio .s-step [data-href*="id.atlassian.com"]')`, 20000); await js(`document.querySelector('#studio .s-step input[type=password]').focus()`); const seen = []; for (let i = 0; i < 4; i += 1) { await key('Tab'); seen.push(await on()); } log('f0 Tab after the token:', JSON.stringify(seen)); check(seen.some((x) => /Create a token/.test(x)), `Tab goes past the page that makes a token: ${JSON.stringify(seen)}`); });
       const made = await js(`(async () => { const c = await S().jiraConnect({ site: 'shop.atlassian.net', email: 'qa@example.test', token: 'stub-token' }); if (!c.ok) return c; return S().saveProject({ project: { name: 'Web shop', notes: '', repo: ${JSON.stringify(repo)}, jira: { site: 'shop.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: { trigger: ['Ready for QA'], types: [], onPass: 'Tested', onFail: 'Rework' }, agent: { autonomy: 'autonomous' } } }); })()`);
       if (!made.ok) throw new Error(`no project: ${JSON.stringify(made).slice(0, 300)}`);
       const pid = await js(`(async () => { studio.builder = null; await loadStudio(); renderStudio(); return studio.data.projects[0].id; })()`);
@@ -23,6 +24,10 @@ module.exports = (win, app) => {
       const open = async (k) => { await click(`#studio .s-ticket[data-key="${k}"]`); await until(`studio.sel === ${JSON.stringify(k)} && studio.drawn === ${JSON.stringify(k)}`); };
       const notes = (v) => js(`(async () => { const p = studio.data.projects[0]; const r = await S().saveProject({ project: { ...p, notes: ${JSON.stringify(v)} } }); await loadStudio(); return r.ok; })()`);
       await js(`(async () => { await S().poll(${JSON.stringify(pid)}); await loadStatus(); renderStudio(); })()`); await until(`!!document.querySelector('.s-ticket[data-key="SHOP-101"]')`);
+
+      await section('links without an address', async () => {
+        await open('SHOP-101'); await js(`document.querySelector('#studio .s-ticket.on').focus()`); const opened = () => global.testLabOpened ?? []; const n = opened().length; let found = null; for (let i = 0; i < 60 && !found; i += 1) { await key('Tab'); if (await js(`document.activeElement?.matches('.jira[data-href]')`)) found = await on(); } await key('Enter'); await wait(200); log('f3 Tab reaches:', found, '| Enter opens:', JSON.stringify(opened().slice(n)));
+        check(/SHOP-101/.test(found ?? '') && opened().length === n + 1 && /SHOP-101/.test(opened().at(-1)), `the ticket's key is not reached with Tab, or Enter does not open it: ${found}`); });
 
       await section('a terminal comes up behind Settings', async () => {
         await until(`con.attached || (chat.open || openChat(), false)`, 40000); await until(`!chat.quiet || (chat.quiet = false, true)`); const sent = () => { try { return fs.readFileSync(KEYS, 'utf8'); } catch { return ''; } };

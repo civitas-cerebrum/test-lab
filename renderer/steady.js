@@ -36,7 +36,7 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => { heldKeys.delete(e.key); }, true);
 window.addEventListener('blur', () => heldKeys.clear());
 // Space (and Enter) held on a button is a press too: its click comes when the key goes up, on the button that had it down
-const PRESSED_BY_KEY = 'button, summary, a, [role=button], input[type=checkbox], input[type=radio]';
+const PRESSED_BY_KEY = 'button, summary, a, [role=button], [role=link], input[type=checkbox], input[type=radio]';
 window.addEventListener('keyup', (e) => { if (steady.by === 'key' && (e.key === ' ' || e.key === 'Enter')) setTimeout(letGo, 0); }, true);
 window.addEventListener('keydown', (e) => { if (e.key === 'Tab' && !e.isComposing) { hold('tab'); setTimeout(letGo, 0); } else if ((e.key === ' ' || e.key === 'Enter') && e.target?.matches?.(PRESSED_BY_KEY)) hold('key'); else if (steady.by === 'press') { steady.by = null; setTimeout(letGo, 0); } }, true);
 
@@ -51,6 +51,13 @@ function termFocus(term) {
   const a = document.activeElement; if (a?.matches?.('input, textarea, select') && !a.closest('#chat-console, #session-console')) return;
   term?.focus();
 }
+
+// Tab reaches what a click opens: a link without an address (Test Lab opens it itself) is no stop for the browser, so it is
+// made one, wherever it is drawn, and Enter presses it.
+const LINKS = 'a:not([href]), span.jira[data-ext]';
+function reach(root) { for (const e of [...(root.matches?.(LINKS) ? [root] : []), ...root.querySelectorAll(LINKS)]) if (!e.hasAttribute('tabindex') && !e.parentElement?.closest('a, button')) { e.tabIndex = 0; e.setAttribute('role', 'link'); } }
+new MutationObserver((l) => { for (const m of l) for (const n of m.addedNodes) if (n.nodeType === 1 && n.isConnected) reach(n); }).observe(document.documentElement, { childList: true, subtree: true });
+document.addEventListener('keydown', (e) => { if (e.key !== 'Enter' || e.repeat || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || !e.target.matches?.(LINKS)) return; e.preventDefault(); e.stopImmediatePropagation(); e.target.click(); }, true);
 
 // The focused control of a part of the page, as something that can be found again after a redraw: its id, or its data
 // attributes and which of those it is; the caret of a box goes with it. When the last redraw had to let the focus go
@@ -71,7 +78,7 @@ function focusMark(root) {
 // give the focus back: to the same control, else to what `instead` answers for it. Only when the redraw took it away.
 function refocus(root, m, instead = null) {
   if (!m || (document.activeElement && document.activeElement !== document.body && !root.contains(document.activeElement))) return;
-  const all = [...root.querySelectorAll(m.sel)]; let e = all[m.i] ?? all[0]; let same = true;
+  reach(root); const all = [...root.querySelectorAll(m.sel)]; let e = all[m.i] ?? all[0]; let same = true;
   if (!e || (m.text != null && e.textContent !== m.text)) { e = instead?.(m); same = false; }
   if (!e || e.disabled) { lost.root = root; lost.mark = m; return; }
   if (document.activeElement !== e) e.focus({ preventScroll: true });
