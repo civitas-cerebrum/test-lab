@@ -338,7 +338,9 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
     for (const [name, f] of Object.entries(F)) {
       assert(w.pipe.editDraft(w.pid, KEY, `${text}\n\nSigned in with ${f(PW)}`).ok); assert.match(t().secrets.join(), /The comment has what looks like a secret: the value of ADMIN_PASSWORD/, `comment, ${name}`);
       assert(w.pipe.editDefect(w.pid, KEY, 0, { summary: bug.summary, body: `Signed in with ${f(PW)}` }).ok); assert.match(t().defects[0].hold ?? '', /the value of ADMIN_PASSWORD/, `bug, ${name}`);
-      const r = await w.pipe.propose(w.pid, KEY, { summary: `Another one, ${name}`, description: `Signed in with ${f(PW)}`, severity: 'low', originNote: 'seen on main' }); if (r.ok) assert.match(t().defects.at(-1).hold ?? '', /the value of ADMIN_PASSWORD/, `a proposed bug, ${name}: ${JSON.stringify(t().defects.at(-1))}`); else assert.fail(r.error);
+      const r = await w.pipe.propose(w.pid, KEY, { summary: `Another one, ${name}`, description: `Signed in with ${f(PW)}`, severity: 'low', originNote: 'seen on main' }); assert(r.ok, r.error); const d = t().defects.at(-1); const what = `a proposed bug, ${name}: ${JSON.stringify(d)}`;
+      // (the way a web page writes it is one Test Lab masks when the bug comes in; the others are found in the text, and it waits)
+      if (name === 'entity') { assert(d.body.startsWith('Signed in with ••••••\n') && !/word&|Sh0p/.test(JSON.stringify(d)), what); assert(d.hold, what); } else assert.match(d.hold ?? '', /the value of ADMIN_PASSWORD/, what);
     }
     assert(w.pipe.editDefect(w.pid, KEY, 0, { summary: 'The `total is wrong', body: `Signed in with ${F.escaped(PW)}, the total\` was off.` }).ok); assert.match(t().defects[0].hold ?? '', /the value of ADMIN_PASSWORD/, 'a sign in the title');
     assert(w.pipe.editDraft(w.pid, KEY, `${text}\n\nSigned in with ${TOKEN}`).ok); assert.match(t().secrets.join(), /a GitHub token/); assert(w.pipe.editDraft(w.pid, KEY, text).ok); assert.deepEqual(t().secrets, []); await w.close();
