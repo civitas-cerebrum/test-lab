@@ -1657,10 +1657,13 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const markBy = (t, at) => { if (!at) return; if (at.stage?.id === (t.stage ?? 'main')) { t.outside = false; t.manual = false; } else if (at.unsure) delete t.outside; };
   // The person approves what they read. That the ticket has meanwhile left the filter, or changed its status, is said once;
   // the next press sends. own: the statuses Test Lab's own move may have brought it to.
+  // a refusal names the status Jira gave: the head of the ticket's page says the same
+  const seenNow = (pid, key, status) => { if (status && peek(pid).tickets[key]?.status !== status) update(pid, (st) => { const x = st.tickets[key]; if (x) seenIn(x, status); }); };
   async function movedSince(pid, key, stage, own = []) {
     const project = projects.get(pid); const t = load(pid).tickets[key]; if (!project || !t) return null; const jira = jiraFor(project);
     let i; try { i = await jira.issue(key); } catch { return null; } // (the post reads it again, and says what is wrong)
-    if (own.includes(i.status) || untouchable(project.practices, key, i)) return null; // (never touched: the post refuses it itself)
+    if (own.includes(i.status)) return null;
+    if (untouchable(project.practices, key, i)) { seenNow(pid, key, i.status); return null; } // (never touched: the post refuses it itself; the page says where the ticket is)
     const other = !!t.status && i.status !== t.status; const left = t.outside === false ? await leftFilter(jira, project, key, stage) : null; const gone = !!left && !left.unsure;
     if (!other && !gone) return null;
     update(pid, (st) => { const x = st.tickets[key]; if (!x) return; seenIn(x, i.status); if (gone) x.outside = true; });
@@ -1972,7 +1975,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const began = t.posted.at; const stop = stopOf(pid, key, (x) => ['posted', 'rejected'].includes(x?.state) && x.posted?.at === began && live.get(pid)?.key !== key && starting.get(pid) !== key);
       const jira = stopping(jiraFor(project), stop); const pr = project.practices; const d = t.draft ?? {}; const stage = stageOf(project, d.stage ?? t.stage ?? 'main');
       let now_; try { now_ = await jira.issue(key); } catch (err) { return { ok: false, error: `Could not re-read ${key}: ${err.message}` }; }
-      { const no = untouchable(pr, key, now_); if (no) return { ok: false, error: `Not sent: ${no}` }; }
+      { const no = untouchable(pr, key, now_); if (no) { seenNow(pid, key, now_.status); return { ok: false, error: `Not sent: ${no}` }; } }
       { const said = await movedSince(pid, key, stage, [ownStatus(t, t.posted.at), ...failed.map(([w]) => (w.kind === 'move' && w.unsure && ofLastRun(t, t.posted.at) ? w.to : null))].filter(Boolean)); if (said) return { ok: false, error: `Not sent yet: ${said} Retry again if it may go.` }; }
       // the team's check and proof hold for a retry too: what has its yes from the post is not asked about again
       if (isGated(project)) {
@@ -1983,7 +1986,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         if (fresh.length) { update(pid, (st) => { const p = st.tickets[key].posted; p.held = [...(p.held ?? []), ...fresh]; }); return { ok: false, error: `Not sent yet: the team's check asks you to look first: ${fresh.join('; ')}. Retry again if it may go.` }; }
         // the check took its time: the ticket may have been closed, or started again, meanwhile
         try { now_ = await jira.issue(key); } catch (err) { return { ok: false, error: `Could not re-read ${key}: ${err.message}` }; }
-        const no = untouchable(pr, key, now_); if (no) return { ok: false, error: `Not sent: ${no}` };
+        const no = untouchable(pr, key, now_); if (no) { seenNow(pid, key, now_.status); return { ok: false, error: `Not sent: ${no}` }; }
         if (!['posted', 'rejected'].includes(peek(pid).tickets[key]?.state)) return { ok: false, error: 'Not sent: the ticket was taken up again meanwhile' };
         if (closed) return { ok: false, error: `Not sent: ${CLOSING}` };
       }
@@ -2160,7 +2163,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     // the team's never-touch rules hold at the moment of posting, not only when the ticket was picked up
     let now_;
     try { now_ = await jira.issue(key); } catch (err) { return giveBack(`Could not re-read ${key}: ${err.message}`); }
-    { const no = untouchable(pr, key, now_); if (no) return giveBack(`Not posted: ${no}`); }
+    { const no = untouchable(pr, key, now_); if (no) { seenNow(pid, key, now_.status); return giveBack(`Not posted: ${no}`); } }
     // who may sign off is asked again: someone else may have become the tester since the draft was read
     if (d.move && team && project.custom && goes('move')) { const no = await signoff(project, key, stage, d.move); if (no && !no.unsure) { update(pid, (st) => bar(st.tickets[key].draft, no.why)); return giveBack(`Not posted yet: ${key} would no longer be moved, because ${no.why}. Read the draft again, then post it.`); } if (closed && !auto) return giveBack(`Not posted: ${CLOSING}`); }
     // The team's check, once more for whatever has no yes yet: everything is asked about before the first thing is sent.
@@ -2176,7 +2179,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       d.gate = g.gate; outside = peek(pid).tickets[key]?.outside !== false;
       // the check took its time: the ticket is read again, and what goes is looked through for secrets as it is now
       try { now_ = await jira.issue(key); } catch (err) { return giveBack(`Could not re-read ${key}: ${err.message}`); }
-      const no = untouchable(pr, key, now_); if (no) return giveBack(`Not posted: ${no}`);
+      const no = untouchable(pr, key, now_); if (no) { seenNow(pid, key, now_.status); return giveBack(`Not posted: ${no}`); }
       if (closed && !auto) return giveBack(`Not posted: ${CLOSING}`); // by itself: nothing goes any more, and the next start says so
       if (auto) markSecrets(project, d); else { const error = unseen(pid, key, project, d); if (error) return giveBack(error); }
       }
