@@ -1122,7 +1122,8 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     // 21e the Evidence tab attaches a file to the draft and removes it: each changes the fingerprint, nothing is sent,
     // and the same rules as a run's evidence hold (inside the project, an evidence type)
     {
-      const r0 = await tool.handler(bug); assert(!r0.isError, r0.text);
+      { const was = await tool.handler(bug); assert(!was.isError && /already filed as SHOP-\d+/.test(was.text), `under the title it had before the person changed it: ${was.text}`); assert.equal(t20().state, 'posted'); }
+      const r0 = await tool.handler({ ...bug, summary: 'The badge counts removed items' }); assert(!r0.isError, r0.text);
       const wA = jira.writes.length; const sha0 = t20().draft.sha; const n0 = t20().draft.attachments.length;
       const good = path.join(ev, 'main-repro.png'); const xml = path.join(ev, 'trace.xml'); fs.writeFileSync(xml, '<x/>');
       assert.equal(typeof pB.attachFile, 'function', 'the pipeline attaches a file to the draft');
