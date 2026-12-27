@@ -233,7 +233,8 @@ function tile(listKey, i, f) {
 // a picture that cannot be read (empty, cut short, not an image) becomes a file tile: the file glyph and its name,
 // never the browser's broken-image icon; it still opens in the viewer
 document.addEventListener('error', (e) => {
-  const img = e.target; if (img?.tagName !== 'IMG') return; const t = img.closest('.tile'); if (!t || t.classList.contains('broken')) return;
+  const img = e.target; if (img?.tagName !== 'IMG') return; if (img.closest('.v-body')) { const no = document.createElement('div'); no.className = 'dim'; no.setAttribute('role', 'status'); no.style.padding = '16px'; no.textContent = 'This file cannot be shown as a picture: it is empty, damaged or not a picture. "open externally" opens it in another program.'; img.replaceWith(no); return; }
+  const t = img.closest('.tile'); if (!t || t.classList.contains('broken')) return;
   t.classList.add('broken'); t.title = `${t.title} (cannot be shown as a picture)`;
   const ph = document.createElement('div'); ph.className = 'ph'; ph.setAttribute('aria-hidden', 'true'); ph.textContent = KIND_ICON.file; img.replaceWith(ph);
 }, true);
@@ -942,9 +943,9 @@ async function load() {
   if (state.ticket && !state.model.tickets[state.ticket]) { state.ticket = null; state.detail = null; }
   renderLoop(); renderSide(); renderMain();
   stamp();
-  // the Loop page shows this model: an open one is redrawn with it
   // its folder is gone (deleted, or another project's): there is no Loop page any more, and the tickets are home
   if (studio.open && studio.view === 'loop' && !studio.builder && !hasLoop() && !state.model.failed) { closeStudio(); say("This project's folder has no QA pipeline any more, so the Loop page was closed."); renderStudio(); }
+  // the Loop page shows this model: an open one is redrawn with it
   if (studio.open && studio.view === 'loop' && !studio.builder) renderStudio();
   // the open ticket page's lane link follows the model (a renamed test env, a ticket changing lane)
   if (studio.open && studio.pane === 'overview' && typeof laneLinkHtml === 'function') { const n = document.querySelector('#studio [data-s=lane]'); const w = document.createElement('div'); w.innerHTML = studio.sel ? laneLinkHtml(studio.sel) : ''; const m = w.querySelector('[data-s=lane]'); if (`${n?.dataset.lane}|${n?.textContent}` !== `${m?.dataset.lane}|${m?.textContent}`) renderStudio(); }

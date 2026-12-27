@@ -1783,13 +1783,13 @@ document.addEventListener('keydown', (e) => {
   if (e.target.id === 's-find' && e.key === 'Escape') { e.preventDefault(); if (e.target.value || studio.jira) { studio.q = ''; studio.jira = null; renderStudio(); $('#s-find')?.focus(); } else e.target.blur(); return; }
   if (e.key === '/' && !typing && !studio.builder && !document.querySelector('#overlay .dialog')) { e.preventDefault(); $('#s-find')?.focus(); $('#s-find')?.select(); return; }
   // the ticket's tablist: ← → move (wrapping), Home and End go to the ends; 1–6 choose a tab from anywhere on the page
-  const ids = TICKET_TABS.map(([id]) => id);
+  const ids = (studio.foreign ? FOREIGN_TABS : TICKET_TABS).map(([id]) => id); const at = Math.max(0, ids.indexOf(studio.pane)); // (a tab this page does not have is drawn as its first)
   if (e.target.getAttribute?.('role') === 'tab' && e.target.closest('#studio') && ['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) {
-    e.preventDefault(); const i = ids.indexOf(studio.pane);
+    e.preventDefault(); const i = at;
     const to = e.key === 'Home' ? 0 : e.key === 'End' ? ids.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + ids.length) % ids.length;
     return setPane(ids[to], { focusTab: true });
   }
-  if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && /^[1-6]$/.test(e.key) && studio.sel && !studio.builder && !document.querySelector('#overlay .dialog')) { e.preventDefault(); return setPane(ids[Number(e.key) - 1]); }
+  if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && /^[1-6]$/.test(e.key) && ids[Number(e.key) - 1] && shownKey() && !studio.builder && !document.querySelector('#overlay .dialog')) { e.preventDefault(); return setPane(ids[Number(e.key) - 1]); }
   // the rest of the shortcuts list: j/k (↑ ↓) next and previous ticket, r goes to the ticket's run control, c the console,
   // "," Settings, Esc closes the console
   const free = !typing && !e.metaKey && !e.ctrlKey && !e.altKey && !studio.builder && !document.querySelector('#overlay .dialog');
