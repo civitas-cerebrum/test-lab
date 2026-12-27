@@ -719,13 +719,13 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // A session that has to end and has no run any more (its run is over, or its ticket is paused, queued or started over): it
   // stays here like one that is open to talk to, on record too, for a restart. holds: no other run of its project starts
   // beside it; free: the person went on without waiting. A phone its run had stays with it.
-  function watchOn(x, out, because, { free = false, delayMs = 0 } = {}) {
+  function watchOn(x, out, because, { free = false, over = because === OVER, delayMs = 0 } = {}) {
     const { pid, key, sessionId, job } = x; const of = x.of ?? x.runId ?? x.id; const project = homeOf(projects.get(pid), x); const id = `${pid}:${sessionId}`;
     if (closed || !project || talks.has(id)) return null; if (!sessionId) { setStray(x); return null; } // (never named: looked for by what its start hook left)
     const from = sessions.size({ cwd: project.repo, sessionId }); const reader = sessions.reader({ cwd: project.repo, sessionId, from }); const base = reader.spent(); const lim = limitOf(project); const runId = newRunId(key);
-    const left = { id, talk: true, holds: true, over: because === OVER, free, pid, key, repo: project.repo, runId, of, job, sessionId, sdir: x.sdir, outFile: path.join(runDir(project, runId), 'verdict.json'), mask: x.mask ?? maskFor(pid, project), waiting: null, startedAt: now(), base, allow: lim > 0 ? base + lim : 0, at: Date.now(), reader, plugins: x.plugins ?? [], achillesDir: x.achillesDir ?? null };
+    const left = { id, talk: true, holds: true, over, free, pid, key, repo: project.repo, runId, of, job, sessionId, sdir: x.sdir, outFile: path.join(runDir(project, runId), 'verdict.json'), mask: x.mask ?? maskFor(pid, project), waiting: null, startedAt: now(), base, allow: lim > 0 ? base + lim : 0, at: Date.now(), reader, plugins: x.plugins ?? [], achillesDir: x.achillesDir ?? null };
     talks.set(id, left); for (const [slot, desk] of [...desks]) if (slot.sessionId === sessionId && slot.pid === pid && slot !== left) { desks.delete(slot); desks.set(left, desk); }
-    keepOn(left, () => putTalk(left, { runId, repo: left.repo, at: left.startedAt, from, base, job, leave: because, holds: true, ...(free ? { free: true } : {}) }), { must: false });
+    keepOn(left, () => putTalk(left, { runId, repo: left.repo, at: left.startedAt, from, base, job, leave: because, holds: true, ...(over ? { over: true } : {}), ...(free ? { free: true } : {}) }), { must: false });
     staysUp(left, out, because, () => stopTalk(left, null, because), null, delayMs); return left;
   }
   // told to a run that starts beside one the person went on without: Test Lab hands every run of a project the same accounts
@@ -763,7 +763,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   function goOn(pid, runId) {
     const slot = slotFor(pid, runOf(pid, runId)); if (!slot?.unstopped || (slot.talk && (!slot.holds || slot.free || resting(slot)))) return { ok: false, error: 'That session holds nothing up.' };
     if (slot.talk) { slot.free = true; keepOn(slot, () => putTalk(slot, { free: true }), { must: false }); }
-    else { const x = { ...slot, of: slot.runId }; slot.then(); if (!slot.done) return { ok: false, error: unsavedSaid(slot) }; watchOn(x, slot.out, OVER, { free: true }); }
+    else { const x = { ...slot, of: slot.runId }; slot.then(); if (!slot.done) return { ok: false, error: unsavedSaid(slot) }; const m = slot.mustEnd; watchOn(x, slot.out, m?.by ? STOPPED(m.by).cut : m?.limit?.cut ?? OVER, { free: true, over: true }); /* (its run is closed; why it has to stop is still the reason it was stopped for) */ }
     onChange(pid); setTimeout(() => tick(), 100); return { ok: true };
   }
   // The person closed the session themselves, and Claude Code does not know it: what waited for its end is done now, and the
@@ -1239,7 +1239,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     for (const t of Object.values(peek(p.id).tickets)) for (const r of t.runs ?? []) if (r.talk?.runId && r.sessionId && r.sdir) { // a session that was open to talk to
       const x = r.talk; const id = `${p.id}:${r.sessionId}`; const repo = x.repo ?? r.repo ?? p.repo; if (talks.has(id)) continue; const outFile = path.join(runDir(homeOf(p, { repo }), x.runId), 'verdict.json');
       talks.set(id, { id, talk: true, pid: p.id, key: t.key, repo, runId: x.runId, of: r.id, job: x.job ?? null, ...(x.job ? {} : { seek: { until: Date.now() + T.seekMs } }), sessionId: r.sessionId, sdir: r.sdir, outFile, seen: x.seen ?? (t.runs.some((y) => y.id === x.runId) ? markOf(outFile) : null), mask: maskFor(p.id, p), waiting: null, startedAt: x.at, adopted: true, last: x.last ?? (t.runs.some((y) => y.id === x.runId) ? x.runId : null), paid: x.paid ?? t.runs.find((y) => y.id === x.runId)?.cost ?? 0, plugins: r.plugins ?? [], achillesDir: r.achillesDir ?? null, base: x.base ?? 0, allow: null, at: Date.parse(x.at) || Date.now(), reader: sessions.reader({ cwd: repo, sessionId: r.sessionId, from: x.from ?? 0 }) });
-      if (x.leave) { const left = talks.get(id); Object.assign(left, { holds: !!x.holds, over: x.leave === OVER, free: !!x.free, byPerson: x.cut ?? null, how: x.how ?? null, idleStop: !!x.idle }, x.job ? { again: () => stopTalk(left, x.cut ?? null, x.leave) } : { stopped: 'stop' }); }
+      if (x.leave) { const left = talks.get(id); Object.assign(left, { holds: !!x.holds, over: !!x.over || x.leave === OVER, free: !!x.free, byPerson: x.cut ?? null, how: x.how ?? null, idleStop: !!x.idle }, x.job ? { again: () => stopTalk(left, x.cut ?? null, x.leave) } : { stopped: 'stop' }); }
     }
     for (const t of Object.values(peek(p.id).tickets)) for (const r of t.runs ?? []) if (r.leaving && r.job && r.sessionId) saidGone.set(r.job, { x: { ...r, of: r.id, pid: p.id, key: t.key, left: true }, because: r.leaving });
     for (const t of Object.values(peek(p.id).tickets)) for (const r of t.runs ?? []) if (r.stray && r.sdir) strays.set(r.id, { pid: p.id, key: t.key, runId: r.id, sdir: r.sdir, ...r.stray });
