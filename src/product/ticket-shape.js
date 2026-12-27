@@ -12,7 +12,7 @@ const all = (o, names, is) => names.find((n) => !is(o[n])) ?? null;
 const oddWrites = (o, what) => (record(o) ? (o && !records(o.writes) ? `${what}.writes` : null) : what);
 function oddDraft(d, what) {
   if (none(d)) return null; if (!plain(d)) return what;
-  const f = all(d, ['text', 'summary', 'sha', 'move', 'at'], text) ?? all(d, ['defects', 'dropped', 'attachments', 'unattached', 'filed', 'done', 'lost', 'asks', 'bugs', 'renamed'], records) ?? all(d, ['notes', 'warnings', 'secrets'], list) ?? all(d, ['pr', 'kept', 'tried', 'gate'], record);
+  const f = all(d, ['text', 'summary', 'sha', 'move', 'at'], text) ?? all(d, ['defects', 'dropped', 'attachments', 'unattached', 'filed', 'done', 'lost', 'asks', 'bugs', 'renamed', 'wentOut'], records) ?? all(d, ['notes', 'warnings', 'secrets'], list) ?? all(d, ['pr', 'kept', 'tried', 'gate'], record);
   if (f) return `${what}.${f}`;
   for (const n of ['defects', 'dropped']) for (const x of d[n] ?? []) { const g = all(x, ['summary', 'body'], text) ?? all(x, ['attachments', 'unattached'], records); if (g) return `${what}.${n}.${g}`; }
   if (d.prior !== undefined && !record(d.prior)) return `${what}.prior`; if (d.prior?.draft) { const g = oddDraft(d.prior.draft, `${what}.prior`); if (g) return g; }
