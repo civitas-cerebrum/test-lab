@@ -108,7 +108,7 @@ async function loadStatus() {
   if (!studio.pid) { studio.status = null; return; }
   const pid = studio.pid; const r = await S().status(pid);
   if (studio.pid !== pid) return; // (another project was opened meanwhile: this answer is not about what is on screen)
-  if (r.ok) { dropSaved(r); studio.status = r; knownRows(); }
+  if (r.ok) { dropSaved(r); studio.status = r; knownRows(); const n = notedOf(); if (n?.held && n.pid === pid && !r.tickets.some((t) => t.key === n.held && t.held)) say(null); /* (that somebody holds it is over) */ }
   const t = ticket();
   const run = t?.runs?.at(-1)?.id ?? null;
   if (run !== studio.eventsRun) { studio.eventsRun = run; const events = run ? (await S().events(pid, run)).events ?? [] : []; if (studio.pid === pid && studio.eventsRun === run) studio.events = events; }
@@ -308,7 +308,7 @@ function loopPageHtml() {
   const lanes = state.model?.lanes ?? []; const env = lanes.find((l) => l.id === '2')?.name ?? 'test env';
   if (!lanes.length) return `<div class="s-loop"><h2>Loop</h2><div class="dim intro">${esc(state.model?.error ?? 'Reading the loop…')}</div></div>`;
   return `<div class="s-loop"><h2>Loop</h2><div class="dim intro">Where auto pick-up puts each ticket (lanes named after the project's test environment, <b>${esc(env)}</b>: <button type="button" class="link-btn" data-s="env-change">change</button>). Click a key to open it; each ticket page also names its lane.</div>
-    ${studio.status ? `<div class="dim" id="loop-auto"><b>Auto pick-up ${studio.status.on ? 'on' : 'off'}.</b> ${esc(autoLine(studio.status))}</div>` : ''}${noteOwn() ? `<div class="g fail s-msg" style="width:auto">${esc(studio.note)}</div>` : ''}${loopUnread()}
+    ${studio.status ? `<div class="dim" id="loop-auto"><b>Auto pick-up ${studio.status.on ? 'on' : 'off'}.</b> ${esc(autoLine(studio.status))}</div>` : ''}${noteHere() ? `<div class="g fail s-msg" style="width:auto">${esc(studio.note)}</div>` : ''}${loopUnread()}
     <div class="sec">Lanes</div>${lanes.map((l) => { const ks = loopKeys(l.id); return `<div class="loop-row ${studio.loopLane === l.id ? 'on' : ''}" data-lane="${esc(l.id)}"><span><span class="ln">${esc(l.name)}</span><div class="lh faint">${esc(l.hint ?? '')}</div></span><span class="lc ${ks.length ? '' : 'faint'}">${ks.length}</span><span class="lk">${ks.map((k) => `<button type="button" class="link-btn" data-s="loop-key" data-open-key="${esc(k)}">${esc(k)}</button>${((a) => (a ? ` <span class="g warn loop-now" style="width:auto">● ${a.subtask && a.subtask !== k ? `${esc(a.subtask)} ` : ''}in progress</span>` : ''))(loopActive(l.id, k))}`).join(' ')}</span></div>`; }).join('')}
     <div class="week"><div class="sec">This week</div><div class="dim">${weekLine()}</div></div></div>`;
 }
@@ -990,6 +990,7 @@ function queuedSays(t) {
   // an attached session picks the tickets: Test Lab starts none by itself but what the person asked for here
   if (st?.auto && st.on && !(t.asked && t.pressed)) return `${st.auto.name} picks up this project's tickets, in its own session, so Test Lab does not start this one by itself. To test it here, press ${busy ? `"${askedText(busy, false)}"` : 'Run test'}.`;
   const at = t.place > 1 ? ` It is ${nth(t.place)} in the queue.` : '';
+  if (t.held) return t.asked || st?.on ? 'It is in the queue and starts by itself once it is free.' : 'It is in the queue. Auto pick-up is off, so it does not start by itself: press Run test once it is free.';
   if (t.asked) return `${busy ? `It was asked for and starts by itself after ${busy}.` : 'It was asked for and starts by itself.'}${at}`;
   return st?.on ? 'It is in the queue and starts by itself when its turn comes.' + at : `It is in the queue, but auto pick-up is off, so it does not start by itself: press ${busy ? `"${askedText(busy, false)}"` : 'Run test'}, or switch auto pick-up on.`;
 }
@@ -1528,10 +1529,10 @@ async function act(name, fn, key = null) {
   const pid = studio.pid; const open = key != null && key === studio.sel; const mine = (studio.busyOf ??= {})[pid] = { name };
   studio.busy = name; readNote(key); renderStudio(); const r = await fn();
   if (studio.busyOf[pid] === mine) { delete studio.busyOf[pid]; if (studio.pid === pid && studio.busy === name) studio.busy = null; }
-  if (r?.deferred) await loadStatus(); // it waits: its page says for what, as long as it is so. A note would stay after it
+  if (r?.deferred || r?.held) await loadStatus(); // it waits: its page says for what, as long as it is so. A note would stay after it
   const of = studio.pid === pid ? studio.status?.tickets.find((t) => t.key === key) : null;
   // a button of the list, pressed without opening the ticket: said right there, with the ticket's key
-  if (r && r.ok === false && !(r.deferred && of?.deferred)) { const why = r.error ?? 'That did not work.'; say(!open && of && !why.startsWith(key) ? `${key}: ${why}` : why, open ? key : null, pid); }
+  if (r && r.ok === false && !(r.deferred && of?.deferred) && !(open && r.held && of?.held)) { const why = r.error ?? 'That did not work.'; say(!open && of && !why.startsWith(key) ? `${key}: ${why}` : why, open ? key : null, pid); if (of?.held) studio.noted.held = key; /* (only one the status tells of can be seen to end) */ }
   await loadStatus(); renderStudio(); return r;
 }
 

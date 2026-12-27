@@ -773,8 +773,8 @@ app.whenReady().then(() => {
   let holding = null;
   const heldElsewhere = (key) => {
     if (!model) return null;
-    if (!holding) { holding = { co: coordination(model), list: coord.heldList(path.join(coordDir() ?? legacyCoordDir, 'held-by-coordinator.json')) }; setImmediate(() => { holding = null; }); }
-    return coord.coordinatorHold(holding.co, key) ?? coord.listedHold(holding.list, key, holding.co.coordinator?.name);
+    if (!holding) { const co = coordination(model); holding = { co: { ...co, runs: !!co.coordinator && (!running || running.has(co.coordinator.job)) }, list: coord.heldList(path.join(coordDir() ?? legacyCoordDir, 'held-by-coordinator.json')) }; setImmediate(() => { holding = null; }); }
+    return coord.coordinatorHold(holding.co, key) ?? coord.listedHold(holding.list, key, holding.co.coordinator?.name, holding.co.runs);
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
   { const why = prefs.read().unread; if (why) notifier.event({ kind: 'coordinator', always: true, id: `choices:${why}`, target: { screen: 'console' }, title: 'The coordinator was not started', body: `Test Lab does not know whether you had stopped it: ${why}. Start it when you want it.` }); }

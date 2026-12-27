@@ -161,6 +161,13 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
     assert((await L.ask('SHOP-103')).queued); assert(L.pipe.runAfter(L.pid, 'SHOP-104').ok); await L.pipe.stop(L.pid); await until(() => L.pipe.status(L.pid).active, 'the one the person pressed'); assert.equal(L.pipe.status(L.pid).active.key, 'SHOP-104');
     await L.pipe.stop(L.pid); await wait(700); assert.equal(L.pipe.status(L.pid).active, null); L.pipe.close();
   });
+  await check('a hold says who holds the ticket and what helps, and is over when the claim is', async () => {
+    const co = { coordinator: null, tickets: [{ item: 'current', ticket: 'SHOP-101', claimedAt: '2026-12-20T10:00:00.000Z' }] }; const none = coord.coordinatorHold({ ...co, runs: false }, 'SHOP-101');
+    assert(/held by the team's loop, which claimed it on /.test(none) && !/coordinator|panel|T10:00/.test(none) && /current\.json/.test(none), none); assert.match(coord.coordinatorHold({ ...co, coordinator: { name: 'QA Loop' }, runs: true }, 'SHOP-101'), /held by the coordinator, .*ask it in its panel/);
+    assert(!/panel/.test(coord.listedHold([{ key: 'SHOP-101' }], 'SHOP-101', 'QA Loop', false)));
+    const L = lab(); await L.pipe.poll(L.pid); const K = L.pipe.status(L.pid).tickets.find((t) => t.state === 'queued').key; L.held.add(K); const r = await L.pipe.run(L.pid, K); assert(r.held); assert.deepEqual([L.t(K).held, L.t(K).error], [true, r.error]); assert(L.pipe.runAfter(L.pid, K).held); L.held.clear(); assert.deepEqual([L.t(K).held, L.t(K).error], [false, null]); L.pipe.close();
+  });
+
   await check('the held tickets are right in every folder a coordinator runs in, also one with an older list', async () => {
     const [a, b] = ['one', 'two'].map((n) => path.join(T, n, 'held-by-projects.json')); const now = [{ key: 'SHOP-101', project: 'Web shop', state: 'running' }];
     fs.mkdirSync(path.dirname(b), { recursive: true }); fs.writeFileSync(b, JSON.stringify({ tickets: [{ key: 'SHOP-9' }] }));

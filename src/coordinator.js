@@ -211,11 +211,15 @@ function writeHolds(file, holds) {
 
 // The coordinator's claim on a ticket: the QA pipeline's current claim (.achilles/pipeline/current.json). Achilles
 // run folders are not claims: a project's own runs leave them too.
+// co.runs: false when no coordinator runs that could be asked; the claim is then the team's own loop's, or one left over.
+const claimed = (v) => { const d = new Date(v); return !/^\d{4}-/.test(String(v)) || Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }); };
+const holdRule = (runs, file) => (runs ? 'Test Lab does not start a project run on a ticket the coordinator holds: both would test it and draft for it. Wait until the coordinator finishes it, or ask it in its panel to release it.'
+  : `Test Lab does not start a project run on such a ticket: both would test it and draft for it. Wait until the loop has finished it. If no loop works on it any more, the claim was left over: take the ticket out of ${file}.`);
 function coordinatorHold(co, key) {
   const t = (co?.tickets ?? []).find((x) => x.item === 'current' && (x.ticket === key || x.subtask === key));
   if (!t) return null;
-  const who = called(co.coordinator?.name, 'the coordinator');
-  return `${key} is held by ${who}${t.claimedAt ? `, which claimed it at ${t.claimedAt}` : ''}. Test Lab does not start a project run on a ticket the coordinator holds: both would test it and draft for it. Wait until the coordinator finishes it, or ask it in its panel to release it.`;
+  const runs = co.runs !== false; const who = runs ? called(co.coordinator?.name, 'the coordinator') : "the team's loop";
+  return `${key} is held by ${who}${t.claimedAt ? `, which claimed it on ${claimed(t.claimedAt)}` : ''}. ${holdRule(runs, '.achilles/pipeline/current.json')}`;
 }
 
 // The folder the coordinator runs in. Claude Code applies the owner's project memory and CLAUDE.md by the session's
@@ -406,7 +410,7 @@ function writePermissions(dir, projects) { // [{ name, projectKey, text, may: { 
 const heldList = (file) => { try { const j = readJsonFile(file); return Array.isArray(j?.tickets) ? j.tickets : []; } catch { return []; } };
 function listedHold(list, key, who = 'the coordinator', runs = true) { // list: heldList(file), or the file
   const t = (typeof list === 'string' ? heldList(list) : list).find((x) => x && (x.key === key || x === key));
-  return t ? `${key} is held by ${called(who, 'the coordinator')}, which is working on it${t.since ? ` since ${t.since}` : ''}. Test Lab does not start a project run on a ticket the coordinator holds: both would test it and draft for it. Wait until the coordinator finishes it, or ask it in its panel to release it.` : null;
+  return t ? `${key} is held by ${runs ? `${called(who, 'the coordinator')}, which is working on it` : 'a coordinator that does not run now'}${t.since ? ` since ${claimed(t.since)}` : ''}. ${holdRule(runs, 'held-by-coordinator.json in the coordination folder')}` : null;
 }
 
 // Whether Claude Code trusts a folder: read (never written) from its own config, where the owner's answer to its trust

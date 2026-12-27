@@ -1573,7 +1573,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const noteHeld = (pid, key, why) => { const t = peek(pid).tickets[key]; if (t && !IN_HAND.includes(t.state) && t.error !== why) update(pid, (st) => { Object.assign(st.tickets[key], { error: why, heldSaid: why }); }); };
   // It was true when it was written down: what is shown is what holds the ticket now, or nothing (read, never stored).
   // (what an earlier build wrote down is known by its words)
-  const heldNow = (pid, t, near) => (t.error && (t.error === t.heldSaid || / in the project ".*", so it waits here\.$/.test(t.error)) && !IN_HAND.includes(t.state) ? { error: holder(t.key, pid, t.state === 'queued', near) } : {});
+  const heldNow = (pid, t, near) => (t.error && (t.error === t.heldSaid || / in the project ".*", so it waits here\.$/.test(t.error)) && !IN_HAND.includes(t.state) ? ((h) => ({ error: h, held: !!h }))(holder(t.key, pid, t.state === 'queued', near)) : {});
   async function run(pid, key, opts = {}) {
     const mine = !opts.alone && !opts.by && !opts.resume; const known = peek(pid).tickets[key]; // nothing but the window calls it like that
     const by = known?.pressed || mine ? 'person' : opts.by ?? (known?.asked || known?.rerunAsked ? 'coordinator' : 'queue');
@@ -3005,7 +3005,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     // auto pick-up on or off. One that stopped part-way stays in the queue as one to go on with.
     runAfter(pid, key) {
       const busy = live.get(pid)?.key ?? starting.get(pid) ?? null; if (busy === key) return { ok: true, already: true }; if (beingSent(pid, key)) return { ok: false, error: SENDING(key) };
-      const held = holder(key, pid, false); if (held) return { ok: false, held: true, error: held };
+      const held = holder(key, pid, false); if (held) { if (peek(pid).tickets[key]?.state === 'queued') noteHeld(pid, key, held); return { ok: false, held: true, error: held }; }
       const kept = (t) => t.runs?.some((r) => r.sessionId && r.job && r.sdir); // (a session to go on in)
       const t0 = peek(pid).tickets[key]; if (!t0 || IN_HAND.includes(t0.state) || (t0.state === 'paused' && !kept(t0))) return { ok: false, error: 'That ticket is already in hand' };
       const goesOn = (t0.state === 'paused' && !awayOf(projects.get(pid), t0)) || (t0.state !== 'queued' && t0.state !== 'removed' && recovery(pid, t0).resumable); let ok = false;

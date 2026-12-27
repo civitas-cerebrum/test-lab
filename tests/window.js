@@ -130,6 +130,7 @@ function electronBin() {
   // trust checks, where the coordinator's own folder is not yet (plan B)
   const trustFile = (name, dirs) => { const f = path.join(T, `claude-${name}.json`); fs.writeFileSync(f, JSON.stringify({ projects: Object.fromEntries(dirs.map((d) => [d, { hasTrustDialogAccepted: true }])) })); return f; };
   const allTrusted = trustFile('all', [T]);
+  { const w = extra['loop-page'].TEST_LAB_WORKSPACE; extra['loop-page'].TEST_LAB_CLAUDE_CONFIG = trustFile('loop-page', [w, fs.realpathSync(w)]); } // (a repository of its own) its runs are let in, so that a hold is what stops one
   const coEnv = (name, o) => ({ TEST_LAB_CLAUDE_CONFIG: allTrusted, TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_LETS_CODE_BIN: standIn('fake-lets-code.js'), TEST_LAB_LETS_CODE_LOG: path.join(T, `lets-code-${name}.log`), TEST_LAB_WORKSPACE: repo, TEST_LAB_HEALTH_MS: '700', TEST_LAB_CLAUDE_LOG: path.join(T, `claude-${name}.log`), TEST_LAB_COORD_CASE: name, ...o });
   Object.assign(extra, {
     // a newcomer's whole path, with the stand-in claude and no coordinator kept running (that has its own steps)
