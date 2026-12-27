@@ -73,13 +73,23 @@ function focusMark(root) {
   const box = /^(INPUT|TEXTAREA)$/.test(e.tagName) && typeof e.selectionStart === 'number';
   // a number box tells nobody where its caret is: only whether all of it was selected, as after Tab, can be seen
   const blind = e.tagName === 'INPUT' && !box && ['number', 'email'].includes(e.type); const all = blind && !!e.value && String(document.getSelection()) === e.value;
-  return { sel, blind: blind ? (all ? 'all' : 'end') : null, i: [...root.querySelectorAll(sel)].indexOf(e), text: data || e.id ? null : e.textContent, part: e.closest('.runctl') ? 'run' : e.closest('#pin') ? 'pin' : null, caret: box ? [e.selectionStart, e.selectionEnd, e.selectionDirection] : null, top: e.scrollTop };
+  return { sel, blind: blind ? (all ? 'all' : 'end') : null, i: [...root.querySelectorAll(sel)].indexOf(e), text: data || e.id ? null : e.textContent, key: e.closest('[data-key]')?.dataset.key ?? null, group: e.closest('[data-group]')?.dataset.group ?? null, writes: writesText(e) || box || blind, part: e.closest('.runctl') ? 'run' : e.closest('#pin') ? 'pin' : null, caret: box ? [e.selectionStart, e.selectionEnd, e.selectionDirection] : null, top: e.scrollTop };
 }
-// give the focus back: to the same control, else to what `instead` answers for it. Only when the redraw took it away.
-function refocus(root, m, instead = null) {
+// Where the keyboard goes when an action took its control away, so that it is never nowhere: to what came in its place,
+// which is something to read or to choose (after a run control: the run control now in its place). Not out of a box that
+// was written in: the next letters are not meant for anything else.
+const land = (e) => { if (e && e.tabIndex < 0 && !e.hasAttribute('tabindex')) e.tabIndex = -1; return e; };
+const seenOne = (root, ...sels) => { for (const s of sels) { const e = s && [...root.querySelectorAll(s)].find((x) => !x.disabled && x.checkVisibility()); if (e) return land(e); } return null; };
+function nextPlace(root, m) {
+  if (m.writes) return null;
+  if (root.id === 'sheet') return seenOne(root, m.group && `[data-group="${CSS.escape(m.group)}"]`, '.s-body');
+  return (m.part === 'run' ? seenOne(root, '.runctl button') : null) ?? seenOne(root, m.part && '#pin', '[data-s=session-reattach]', '[data-s=sessions-back]', m.key && `.s-ticket[data-key="${CSS.escape(m.key)}"]`, '#pin', '.s-ticket.on', '.ss-row.sel', '.s-ticket', '.ss-row', '#s-find');
+}
+// give the focus back: to the same control, else to its next place. Only when the redraw took it away.
+function refocus(root, m) {
   if (!m || (document.activeElement && document.activeElement !== document.body && !root.contains(document.activeElement))) return;
   reach(root); const all = [...root.querySelectorAll(m.sel)]; let e = all[m.i] ?? all[0]; let same = true;
-  if (!e || (m.text != null && e.textContent !== m.text)) { e = instead?.(m); same = false; }
+  if (!e || (m.text != null && e.textContent !== m.text)) { e = nextPlace(root, m); same = false; }
   if (!e || e.disabled) { lost.root = root; lost.mark = m; return; }
   if (document.activeElement !== e) e.focus({ preventScroll: true });
   if (same && m.caret) { try { e.setSelectionRange(...m.caret); } catch { /* not a text box */ } e.scrollTop = m.top; }

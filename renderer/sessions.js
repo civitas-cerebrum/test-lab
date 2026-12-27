@@ -95,7 +95,7 @@ function placeSessionTerm() {
   const host = $('#session-console'); if (!host) return;
   const slot = $('#studio .ss-slot');
   const show = !!slot && studio.open && studio.view === 'sessions' && !!ss.open && sterm.attached && sterm.key === ss.open;
-  host.hidden = !show; if (!show) { sterm.shown = false; return; }
+  const had = host.contains(document.activeElement); host.hidden = !show; if (!show) { sterm.shown = false; if (had && studio.open && studio.view === 'sessions') seenOne($('#studio'), '[data-s=session-reattach]', '[data-s=sessions-back]', '.ss-row.sel', '.ss-row')?.focus({ preventScroll: true }); return; }
   const r = slot.getBoundingClientRect();
   Object.assign(host.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
   try { sterm.fit.fit(); } catch { /* not laid out yet */ }

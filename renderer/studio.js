@@ -1273,9 +1273,6 @@ function restoreCaret(el, c) {
   if (c) { try { el.setSelectionRange(c.start, c.end, c.dir ?? 'none'); } catch { /* not a text box */ } el.scrollTop = c.top; }
 }
 
-// where the keyboard goes when a redraw took its control away: from a run control to the one now in its place; from the
-// card (a question answered, a draft posted) to the card itself, else the ticket in the list
-const focusNext = (m) => (m.part === 'run' ? $('#studio .runctl button') : null) ?? (m.part ? $('#studio #pin') ?? $('#studio .s-ticket.on') : null);
 // a new screen starts at its first box: the setup's step, or the ticket list after the setup
 function landFocus() {
   const step = $('#studio .s-step'); const seen = (x) => !x.disabled && x.checkVisibility();
@@ -1306,7 +1303,7 @@ function renderStudio() {
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
   }); } finally { studio.drawing = false; }
   if (typed != null) { const n = $('#studio [data-draft]'); if (n && n.dataset.for === typedFor) n.value = typed; }
-  if (stepped) landFocus(); else refocus(el, mark, focusNext);
+  if (stepped) landFocus(); else refocus(el, mark);
   renderStatus();
   placePreview();
   placeSessionTerm();

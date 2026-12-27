@@ -25,6 +25,19 @@ module.exports = (win, app) => {
       const notes = (v) => js(`(async () => { const p = studio.data.projects[0]; const r = await S().saveProject({ project: { ...p, notes: ${JSON.stringify(v)} } }); await loadStudio(); return r.ok; })()`);
       await js(`(async () => { await S().poll(${JSON.stringify(pid)}); await loadStatus(); renderStudio(); })()`); await until(`!!document.querySelector('.s-ticket[data-key="SHOP-101"]')`);
 
+      await section('after an action', async () => {
+        const had = {}; const note = async (what, want) => { await wait(700); had[what] = await on(); check(want.test(had[what]), `after "${what}" the keyboard is at: ${had[what]}`); };
+        await open('SHOP-101'); await press('#studio .runctl [data-s=run]'); await state('SHOP-101', 'needs-you', 30000); fs.writeFileSync(path.join(process.env.TEST_LAB_SESSIONS_HOME, '.claude', 'jobs', (await ticket('SHOP-101')).runs.at(-1).job, 'answer'), '1'); await state('SHOP-101', 'awaiting-approval', 60000); await notes('[fake:hand]'); await js('loadStatus().then(renderStudio)');
+        await press('#studio .runctl [data-s=again]'); await answer('again'); await state('SHOP-101', 'running'); await press('#studio .runctl [data-s=stop]'); await answer('stop'); await until(`!!document.querySelector('[data-s=restore-draft]:not([disabled])')`, 20000); await wait(800);
+        await press('[data-s=restore-draft]'); await state('SHOP-101', 'awaiting-approval'); await note('Bring this draft back', /^#pin/); await shot('4-draft-back');
+        const seek = async (q, sel) => { await type('#s-find', q); await key('Enter'); await until(`!!document.querySelector(${JSON.stringify(sel)})`); await press(sel); };
+        await seek('SHOP-106', '#studio .jrow[data-key="SHOP-106"] [data-s=enqueue]'); await until(`studio.status.tickets.some((t) => t.key === 'SHOP-106')`); await note('Add to queue', /SHOP-106/); await js(`(() => { studio.q = ''; studio.jira = null; renderStudio(); })()`);
+        await open('SHOP-102'); await press('#studio .runctl [data-s=run]'); await state('SHOP-102', 'running'); await until(`!!sessionRun(studio.status.tickets.find((t) => t.key === 'SHOP-102'))`, 20000); await press('#studio [data-s=open-session]'); await until(`sterm.attached`, 20000); await wait(500); await press('#studio [data-s=session-stop]'); await until(`!!document.querySelector('#overlay .dialog')`); await key('Tab'); await key('Enter'); await until(`!sterm.attached`, 20000); await wait(1500); await note('Stop, in Sessions', /sessions-back|session-/);
+        // never out of a box that is written in, and never to a button that acts
+        await js(`(() => { studio.view = 'tickets'; renderStudio(); })()`); await open('SHOP-101'); await js(`(() => { const b = document.createElement('textarea'); b.dataset.gone = ''; document.querySelector('#pin').append(b); b.focus(); studio.sel = 'SHOP-102'; renderStudio(); })()`); await wait(200); check(await on() === 'nothing', `from a box that is gone the keyboard went to: ${await on()}`);
+        log('f4 the keyboard after:', JSON.stringify(had));
+      });
+
       await section('links without an address', async () => {
         await open('SHOP-101'); await js(`document.querySelector('#studio .s-ticket.on').focus()`); const opened = () => global.testLabOpened ?? []; const n = opened().length; let found = null; for (let i = 0; i < 60 && !found; i += 1) { await key('Tab'); if (await js(`document.activeElement?.matches('.jira[data-href]')`)) found = await on(); } await key('Enter'); await wait(200); log('f3 Tab reaches:', found, '| Enter opens:', JSON.stringify(opened().slice(n)));
         check(/SHOP-101/.test(found ?? '') && opened().length === n + 1 && /SHOP-101/.test(opened().at(-1)), `the ticket's key is not reached with Tab, or Enter does not open it: ${found}`); });
