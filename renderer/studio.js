@@ -38,6 +38,8 @@ const STATE_TIP = { rejected: 'You chose not to post this draft. It is kept: ope
 const DECIDE_LABEL = { again: 'came back again', app: 'moved back by an automation', before: 'back since an earlier version', unsure: 'handed back?' };
 const stateLabel = (t) => (t.notSaved ? 'not saved yet' : t.stopping ? (t.stopping === 'pause' ? 'pausing' : 'stopping') : t.decide ? DECIDE_LABEL[t.decideWhy] ?? 'posted from another project' : null) ?? gateWaits(t) ?? (maybeArrived(t) ? 'may have arrived' : postFailed(t) ? 'posting failed' : STATE_LABEL[t.state] ?? t.state);
 const project = () => studio.data?.projects.find((p) => p.id === studio.pid) ?? null;
+// In a question about a ticket: two projects can have the same ticket, and a notification can open the other one behind it
+const ofProject = (pid) => { const all = studio.data?.projects ?? []; const p = all.length > 1 && all.find((x) => x.id === pid); return p ? `<div class="dim" data-of-project>Project: <b>${esc(p.name)}</b></div>` : ''; };
 const ticket = () => studio.status?.tickets.find((t) => t.key === studio.sel) ?? null;
 const browse = (key) => { const p = project(); return p ? `https://${p.jira.site}/browse/${key}` : '#'; };
 const setPath = (obj, path, value) => { const parts = path.split('.'); let o = obj; for (const k of parts.slice(0, -1)) o = o[k]; o[parts.at(-1)] = value; };
@@ -1055,7 +1057,7 @@ function postedHtml(t, below = false) { // below: under the ticket's state card,
 }
 // which stage a draft counts for, when its own was removed or an earlier version may have mistaken it
 function stageAskHtml(t) {
-  return t.stageGone || t.stageUnsure ? `<div class="g warn s-msg" id="stage-gone" style="width:auto;text-align:left" role="alert">${t.stageGone ? `The stage "${esc(t.stageGone)}" of this draft was removed from the project, so it is not posted by another stage's rules.` : `An earlier version of Test Lab recorded this draft for the stage "${esc(t.stageUnsure)}" and may have mistaken it for another one. ${t.state === 'awaiting-approval' ? 'So it is not posted before you say which it is.' : 'So the ticket is not moved before you say which it is; what else was refused can go again.'}`} It counts for <span class="sel"><select data-draft-stage aria-label="The stage this draft counts for"><option value="" selected>choose a stage…</option>${(studio.status?.stages ?? []).map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select>${icon('chevron')}</span>${t.state === 'awaiting-approval' ? ', or put it aside with "Don\'t post"' : ''}.</div>` : '';
+  return t.stageGone || t.stageUnsure ? `<div class="g warn s-msg" id="stage-gone" style="width:auto;text-align:left" role="alert">${ofProject(studio.pid)}${t.stageGone ? `The stage "${esc(t.stageGone)}" of this draft was removed from the project, so it is not posted by another stage's rules.` : `An earlier version of Test Lab recorded this draft for the stage "${esc(t.stageUnsure)}" and may have mistaken it for another one. ${t.state === 'awaiting-approval' ? 'So it is not posted before you say which it is.' : 'So the ticket is not moved before you say which it is; what else was refused can go again.'}`} It counts for <span class="sel"><select data-draft-stage aria-label="The stage this draft counts for"><option value="" selected>choose a stage…</option>${(studio.status?.stages ?? []).map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select>${icon('chevron')}</span>${t.state === 'awaiting-approval' ? ', or put it aside with "Don\'t post"' : ''}.</div>` : '';
 }
 // The run's outcome, always in view under the state card: the comment, its verdict line first (a comment written by an
 // earlier build may open without one: it is put in front from the verdict and the summary, as the pipeline does now)
@@ -1259,14 +1261,14 @@ function postLabel(d) {
 const editKey = (t, pid = studio.pid) => `${pid}:${t.key}:${t.draft?.at ?? ''}${t.draft?.gate?.textAt ?? ''}`; // (text the team's check wrote is not covered by what was typed before)
 const shortSha = (x) => `draft ${String(x ?? '').slice(0, 4)}·${String(x ?? '').slice(4, 8)}`;
 // What the confirm lists: every write of the post, in its order, with the fingerprint the post checks
-function confirmPostHtml(t, d) {
+function confirmPostHtml(t, d, pid) {
   const has = t.has ?? []; const had = (id) => has.some((h) => h.id === id); // what the ticket has already: left out unless it is ticked
   const files = (d.attachments ?? []).filter((a) => !had(`file:${a.path}`)).length; const text = d.text != null && !had('comment'); const fresh = (d.defects ?? []).filter((x) => !had(`bug:${x.summary}`));
   const bugs = fresh.length; const name = (h) => (h.kind === 'defect' ? `${h.key ? `Bug ${h.key}` : 'Bug, in Jira as you said'}: ${h.id.slice(4)}` : h.kind === 'comment' ? 'This comment' : h.kind === 'attachment' ? `The file ${h.id.split(/[\\/]/).at(-1)}` : h.kind === 'move' ? `The move to ${d.move}` : 'This pull-request comment');
   const items = [...fresh.map((x) => `File bug: ${x.summary}${/ in Jira, as you said\./.test(x.hold ?? '') && !x.secret ? ` (look first: ${x.hold})` : ''}`), // the bugs first: the comment names their keys
     text ? `Comment on ${t.key}${files ? ` with ${files} file${files === 1 ? '' : 's'}` : ''}${bugs ? ", naming the new bugs' keys" : ''}` : files ? `Attach ${files} file${files === 1 ? '' : 's'} to ${t.key}` : null, d.move && !had('move') ? `Move ${t.key} to ${d.move}` : null, d.pr && !had('pr') ? `Comment on ${d.pr.url}` : null].filter(Boolean);
   const dropped = (d.dropped ?? []).filter((x) => !x.unsure).length; const maybe = postRecord.draftParts(d).filter((w) => w.kind === 'defect' && postRecord.unknown(w)).length; const secrets = [...new Set([...(d.secrets ?? []), ...(d.defects ?? []).filter((x) => x.secret).map((x) => `A bug: ${x.hold}`)])];
-  return `<h3>Post to ${esc(t.key)}?</h3><div class="dim">${!items.length ? `Nothing goes to Jira (${shortSha(d.sha)}):` : `${d.pr && !had('pr') ? (items.length === 1 ? 'This goes to GitHub, and nothing to Jira,' : 'These go to Jira, and the comment on the pull request to GitHub,') : 'These go to Jira'} exactly as shown (${shortSha(d.sha)}):`}</div>
+  return `<h3>Post to ${esc(t.key)}?</h3>${ofProject(pid)}<div class="dim">${!items.length ? `Nothing goes to Jira (${shortSha(d.sha)}):` : `${d.pr && !had('pr') ? (items.length === 1 ? 'This goes to GitHub, and nothing to Jira,' : 'These go to Jira, and the comment on the pull request to GitHub,') : 'These go to Jira'} exactly as shown (${shortSha(d.sha)}):`}</div>
     ${items.length ? `<ul>${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : `<div>Nothing ${has.length ? 'new ' : ''}is sent; ${esc(t.key)} is marked done.</div>`}${has.length ? `<div data-has><b>${esc(t.key)} has this already.</b> It is left out unless you tick it to send it again:${has.map((h) => `<label class="s-item"><input type="checkbox" data-again="${esc(h.id)}"> <span>${esc(name(h))}${h.at ? ` <span class="faint">sent ${esc(ago(h.at))}</span>` : ''}</span></label>`).join('')}</div>` : ''}${dropped ? `<div class="faint">Not filed: ${dropped} bug${dropped === 1 ? '' : 's'}</div>` : ''}${maybe ? `<div class="s-warn" data-confirm-maybe>${maybe === 1 ? 'A bug' : `${maybe} bugs`} of this draft may already be in Jira: no answer came. ${maybe === 1 ? 'It is' : 'They are'} not filed again, and stay${maybe === 1 ? 's' : ''} on the ticket until you say what is there.</div>` : ''}${postRecord.barred(d).map((w) => `<div class="s-warn" data-confirm-barred>${esc(t.key)} is not moved to ${esc(w.to)}: ${esc(w.error.replace(/^not moved: /, ''))}.</div>`).join('')}${secrets.length ? `<div data-confirm-secrets>${secrets.map((x) => `<div class="s-warn">⚠ ${esc(x)}</div>`).join('')}</div>` : ''}${d.gate?.hold && !d.gate.stale ? `<div class="s-warn" data-confirm-hold>⚠ The check asks you to look first: ${esc(d.gate.hold)}</div>` : ''}`;
 }
 // what has gone out from this draft already: the bugs, then the rest, each saying whether anybody approved it
@@ -1766,11 +1768,11 @@ document.addEventListener('click', async (e) => {
   if (a === 'env-change') { await openSettings(); const i = document.querySelector('#sheet [data-sheet-env]'); i?.scrollIntoView({ block: 'center' }); i?.focus(); return; }
   if (a === 'pane') return setPane(btn.dataset.pane, { focusInput: true });
   if (!t) return;
-  if (a === 'run-without') { const r = await withOk(pid, t.key, { withoutUntrusted: true }, () => act('run', async () => { await S().requeue(pid, t.key); return S().run(pid, t.key, { withoutUntrusted: true }); }, t.key)); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }
+  if (a === 'run-without') { const r = await withOk(pid, t.key, { withoutUntrusted: true }, () => act('run', async () => { await S().requeue(pid, t.key); return S().run(pid, t.key, { withoutUntrusted: true }); }, t.key, pid)); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }
   if (a === 'start-over') {
-    const yes = await confirmDialog(`<h3>Start ${esc(t.key)} over?</h3><div class="dim">A fresh run: what the run that did not finish did is not continued.</div>`, [['keep', 'Keep it'], ['over', 'Start over', 'danger']]);
+    const yes = await confirmDialog(`<h3>Start ${esc(t.key)} over?</h3>${ofProject(pid)}<div class="dim">A fresh run: what the run that did not finish did is not continued.</div>`, [['keep', 'Keep it'], ['over', 'Start over', 'danger']]);
     if (yes !== 'over') return;
-    const r = await withOk(pid, t.key, {}, () => act('run', async () => { await S().requeue(pid, t.key); return S().run(pid, t.key); }, t.key)); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return;
+    const r = await withOk(pid, t.key, {}, () => act('run', async () => { await S().requeue(pid, t.key); return S().run(pid, t.key); }, t.key, pid)); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return;
   }
   if (a === 'run-after') return act('run', () => S().runAfter(pid, t.key), t.key);
   if (a === 'request-yes' || a === 'request-no') {
@@ -1779,25 +1781,25 @@ document.addEventListener('click', async (e) => {
   }
   if (a === 'retry-post') { if (isBusy('retry', t.key)) return; return act('retry', () => S().retryPost(pid, t.key, btn.dataset.of), t.key); }
   if (a === 'leave-kept') { const r = await act('drop', () => S().leaveKept(pid, t.key, btn.dataset.of), t.key); ($('#studio [data-kept] button:not(:disabled), #studio [data-unknown] button') ?? $('#studio .runctl button:not(:disabled)') ?? $('#studio .s-ticket.on'))?.focus({ preventScroll: true }); return r; } // (its box is gone: the next one, or what the ticket offers)
-  if (a === 'run') { const r = await withOk(pid, t.key, {}, () => act('run', async () => { if (t.state !== 'queued') await S().requeue(pid, t.key); return S().run(pid, t.key); }, t.key)); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }
+  if (a === 'run') { const r = await withOk(pid, t.key, {}, () => act('run', async () => { if (t.state !== 'queued') await S().requeue(pid, t.key); return S().run(pid, t.key); }, t.key, pid)); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }
   if (a === 'stop') {
     const running = studio.status.active?.key === t.key;
-    const yes = await confirmDialog(`<h3>Stop ${esc(t.key)}?</h3><div>The run ends where it is and nothing is posted. Its session is kept, so you can continue it later from where it stopped.</div>`, [['keep', running ? 'Keep running' : 'Keep it paused'], ['stop', 'Stop the run', 'danger']]);
+    const yes = await confirmDialog(`<h3>Stop ${esc(t.key)}?</h3>${ofProject(pid)}<div>The run ends where it is and nothing is posted. Its session is kept, so you can continue it later from where it stopped.</div>`, [['keep', running ? 'Keep running' : 'Keep it paused'], ['stop', 'Stop the run', 'danger']]);
     if (yes !== 'stop') return;
-    return act('stop', () => S().stop(pid, t.key), t.key);
+    return act('stop', () => S().stop(pid, t.key), t.key, pid);
   }
   // run again: the same scenarios on the latest build; a draft that waits is discarded only after a yes
   if (a === 'again') {
     if ((t.state === 'awaiting-approval' || t.state === 'rejected') && t.draft) {
-      const yes = await confirmDialog(`<h3>Run ${esc(t.key)} again?</h3><div>The draft ${t.state === 'rejected' ? 'you did not post' : 'waiting now'} is set aside, not posted. It is kept with the ticket and can be brought back: the comment${t.draft.defects?.length ? `, ${t.draft.defects.length} bug${t.draft.defects.length === 1 ? '' : 's'}` : ''}${t.draft.attachments?.length ? `, ${t.draft.attachments.length} attachment${t.draft.attachments.length === 1 ? '' : 's'}` : ''}${postRecord.typedIn(t.draft) ? ', with your edits. It stays until you bring it back' : '. The last 6 drafts nobody changed are kept, and every one you changed'}. ${esc(t.outside ? 'It is outside the pickup filter, so the new draft waits for your approval whatever is switched on.' : thenWhat(project().workflow.permissions, project().practices))}</div>`, [['keep', 'Keep the draft'], ['again', 'Set aside and run again', 'primary']]);
+      const yes = await confirmDialog(`<h3>Run ${esc(t.key)} again?</h3>${ofProject(pid)}<div>The draft ${t.state === 'rejected' ? 'you did not post' : 'waiting now'} is set aside, not posted. It is kept with the ticket and can be brought back: the comment${t.draft.defects?.length ? `, ${t.draft.defects.length} bug${t.draft.defects.length === 1 ? '' : 's'}` : ''}${t.draft.attachments?.length ? `, ${t.draft.attachments.length} attachment${t.draft.attachments.length === 1 ? '' : 's'}` : ''}${postRecord.typedIn(t.draft) ? ', with your edits. It stays until you bring it back' : '. The last 6 drafts nobody changed are kept, and every one you changed'}. ${esc(t.outside ? 'It is outside the pickup filter, so the new draft waits for your approval whatever is switched on.' : thenWhat(project().workflow.permissions, project().practices))}</div>`, [['keep', 'Keep the draft'], ['again', 'Set aside and run again', 'primary']]);
       if (yes !== 'again') return;
     }
-    const r = await withOk(pid, t.key, {}, () => act('run', async () => { await S().requeue(pid, t.key); return S().run(pid, t.key, { again: true }); }, t.key));
+    const r = await withOk(pid, t.key, {}, () => act('run', async () => { await S().requeue(pid, t.key); return S().run(pid, t.key, { again: true }); }, t.key, pid));
     if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); }
     return;
   }
   if (a === 'pause') return act('pause', () => S().pause(pid), t.key);
-  if (a === 'resume') { const r = await withOk(pid, t.key, { resume: true }, () => act('resume', () => S().resume(pid, t.key), t.key)); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }
+  if (a === 'resume') { const r = await withOk(pid, t.key, { resume: true }, () => act('resume', () => S().resume(pid, t.key), t.key, pid)); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }
   if (a === 'open-session') { const tk = (studio.status?.tickets ?? []).find((x) => x.key === btn.dataset.key); return openSessionOf(pid, btn.dataset.key, sessionRun(tk)?.id ?? null); }
   // an attachment opens in Test Lab's viewer (videos play, images show), with the other attachments a step away
   if (a === 'view-attachment') {
@@ -1820,7 +1822,7 @@ document.addEventListener('click', async (e) => {
     if (bad) { say(bad.error ?? 'That did not work.', t.key); return renderStudio(); }
     if (studio.pid !== pid || studio.sel !== t.key) return;
     if (!t2?.draft || t2.draft.sha !== fp) { say('The draft changed. Read it again, then post.', t.key); return renderStudio(); }
-    const asked = confirmDialog(confirmPostHtml(t2, t2.draft), [['back', 'Back'], ['post', t2.has?.length ? 'Post' : postLabel(t2.draft), 'primary']]);
+    const asked = confirmDialog(confirmPostHtml(t2, t2.draft, pid), [['back', 'Back'], ['post', t2.has?.length ? 'Post' : postLabel(t2.draft), 'primary']]);
     const again = new Set(); for (const c of document.querySelectorAll('#overlay [data-again]')) c.onchange = () => { if (c.checked) again.add(c.dataset.again); else again.delete(c.dataset.again); };
     if (await asked !== 'post') return;
     const r = await act('approve', () => S().approve(pid, t.key, fp, [...again]), t.key, pid);
