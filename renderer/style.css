@@ -813,6 +813,7 @@ body.resizing-x #session-console, body.resizing-y #session-console { pointer-eve
 .ss-meta { color: var(--dim); }
 .ss-meta b { color: var(--text); }
 .ss-hint { font-size: 12px; }
+#ss-unstopped { color: var(--yellow); } #ss-unstopped .link-btn { color: var(--blue); text-decoration: underline; text-underline-offset: 3px; }
 .ss-note { padding: 4px 0; }
 .ss-closed { display: flex; gap: 14px; align-items: center; justify-content: space-between; margin-top: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
 .ss-closed code { color: var(--text); }
