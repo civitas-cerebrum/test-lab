@@ -319,7 +319,7 @@ document.addEventListener('click', async (e) => {
     // one attach per session: the panel lets go before the terminal window attaches
     if (con.attached) await detachConsole();
     const r = await window.lab.consolePopout();
-    chat.togNote = r.ok ? 'Opened in its own window. This panel stays detached; close it or attach again by reopening it.' : `Not opened: ${r.error}`;
+    chat.togNote = r.ok ? null : `Not opened: ${r.error}`;
     if (r.ok) chat.open = false; renderChat();
   }
   else if (act === 'keep') {

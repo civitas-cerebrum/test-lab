@@ -1,9 +1,9 @@
 // Driven by tests/window.js; fictional data only. Where the keyboard is: after an action that takes its own button away,
 // beside a terminal, at the links Test Lab opens itself. Real keys and clicks, sessions of the stand-in Claude Code, a
-// data folder and a Jira of its own. Every check is made, also after one that failed.
-const fs = require('node:fs'); const path = require('node:path');
+// data folder and a Jira of its own. And the setup, opened again to change a project. Every check is made, also after one that failed.
+const fs = require('node:fs'); const path = require('node:path'); const { ipcMain } = require('electron');
 module.exports = (win, app) => {
-  const T = process.env.T; const repo = `${T}/focus-repo`; const KEYS = process.env.TEST_LAB_TUI_KEYS; const real = require('./real.js')(win); const { wait, js, until, click, key, type, text } = real;
+  const T = process.env.T; const repo = `${T}/focus-repo`; const KEYS = process.env.TEST_LAB_TUI_KEYS; const real = require('./real.js')(win); const { wait, js, until, click, key, type, text, cdp } = real;
   const log = (...a) => console.log('[h]', ...a); const check = (ok, msg) => { if (!ok) log('FAILED', msg); };
   const shot = async (name) => { await wait(150); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `focus-${name}.png`), (await win.webContents.capturePage()).toPNG()); };
   const section = async (name, fn) => { try { await fn(); log(name, 'done'); } catch (err) { log('FAILED', `${name}: ${err.message}`); await shot(`failed-${name.replace(/\W+/g, '-')}`).catch(() => {}); } };
@@ -63,6 +63,10 @@ module.exports = (win, app) => {
         await click('#chat [data-chat=stop]'); await answer('yes'); await until(`coordStopped() && !con.attached && !!document.querySelector('#chat .c-start')`, 20000); await wait(500); const did = {};
         await into(); await key('Tab'); did.Tab = await on(); await into(); await key('s'); await wait(300); did.s = await js(`studio.view`); await js(`(() => { studio.view = 'tickets'; renderStudio(); })()`); await into(); await key(','); await wait(500); did[','] = await js(`sheet.mode`); await js('closeSheet()'); await into(); await key('Escape'); await wait(300); did.Esc = [await js('chat.open'), await on()];
         log('f2 the stopped terminal:', JSON.stringify(did)); check(did.Tab !== "the coordinator's terminal" && did.s === 'sessions' && did[','] === 'settings' && did.Esc[0] === false && /^#health/.test(did.Esc[1]), `no key leaves the stopped terminal: ${JSON.stringify(did)}`); await shot('2-stopped');
+      });
+      await section('the panel opened again after its own window', async () => {
+        ipcMain.removeHandler('console-popout'); ipcMain.handle('console-popout', () => ({ ok: true })); // (nothing is opened on this computer)
+        await js(`openChat()`); await until(`!!document.querySelector('#chat .c-start [data-chat]')`); await press('#chat .c-start [data-chat]'); await until('con.attached', 40000); await press('#chat [data-chat=popout]'); await until('!chat.open'); await js(`openChat()`); await until('con.attached', 20000); await wait(300); const said = await text('#chat'); log('f6 opened again:', said.slice(0, 160)); check(!/detached/i.test(said), `an attached panel says that it is detached: ${said.slice(0, 300)}`);
       });
       log('focus ok');
     } catch (err) { log('FAILED', err.message); await shot('failed').catch(() => {}); }
