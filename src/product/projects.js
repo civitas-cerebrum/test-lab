@@ -225,10 +225,22 @@ function filled(p, i, permissions, open = null, unread = null) {
 // taken away loosens too), are "open": nothing starts and nothing is posted by them until the person has looked.
 function createProjects({ file, seal = null, rulesSeal = null }) {
   const store = createSafeFile({ file, what: 'the list of projects', ok: (j) => plain(j) && Array.isArray(j.projects), space: 2 });
-  const raw = () => { const j = store.read(); return { active: j?.active ?? null, projects: (j?.projects ?? []).filter((p) => p && typeof p === 'object') }; };
-  // permissionsUnread: what the file says about permissions while the seal could not be read. They count as off, but what is
-  // written is what was there: only the seal decides, and it can again once the keychain gives it.
-  const write = (all) => store.write({ ...all, projects: all.projects.map(({ defaulted, customOpen, permissionsUnread: said, ...p }) => (said ? { ...p, workflow: { ...p.workflow, permissions: said } } : p)) });
+  // the file's own rows, as they stand there: what is not changed is written back like that, with whatever a read of it does
+  // not take or puts something else for. Never the cleaned ones (read(), below) of a project nobody changed.
+  const raw = () => { const j = store.read(); return { ...j, active: j?.active ?? null, projects: (j?.projects ?? []).filter((p) => p && typeof p === 'object') }; };
+  // (one thing is put back: never-touch statuses and the skip label edited in the file while Test Lab runs, see moves below)
+  const write = (all) => { all.projects.forEach((p, i) => { const m = moves.get(idOf(p, i)); if (m && JSON.stringify(cleanPractices(p.practices).moves) !== JSON.stringify(m)) p.practices = { ...p.practices, moves: structuredClone(m) }; }); store.write(all); };
+  const rowOf = (all, id) => all.projects.findIndex((p, i) => idOf(p, i) === id);
+  // A project as it is saved. permissionsUnread: what the file says about permissions while the seal could not be read. They
+  // count as off, but what is written is what was there: only the seal decides, and it can again once the keychain gives it.
+  // was: its row in the file. An entry in it that no read takes (an environment without an address, say) and a field this
+  // Test Lab does not know stay there.
+  const LISTS = ['environments', 'accounts', 'filters', 'properties'];
+  const asRow = ({ defaulted, customOpen, permissionsUnread: said, ...p }, was = {}) => {
+    const out = said ? { ...p, workflow: { ...p.workflow, permissions: said } } : { ...p }; for (const k of Object.keys(was)) if (!(k in p) && k !== 'custom') out[k] = was[k];
+    for (const k of LISTS) if (Array.isArray(was[k])) { const not = was[k].filter((x) => !clean({ [k]: [x] }, { id: 'x', createdAt: '' })[k].length); if (not.length) out[k] = [...p[k], ...not]; }
+    return out;
+  };
   const sealed = seal && createSealed(seal, (x, id) => (x?.project === id ? cleanPermissions(x) : null)); // another project's seal counts for nothing
   const setSeal = (id, perms) => { if (!seal) return; seal.set(id, JSON.stringify({ ...perms, project: id })); sealed.put(id, cleanPermissions(perms)); };
   const both = (a, b) => cleanPermissions({ ...b, ...Object.fromEntries(SWITCHES.map((k) => [k, a[k] && b[k]])) });
@@ -292,8 +304,8 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
     // have not looked at yet: any other save leaves an open question open
     save(input, { permissions = null, rules = false } = {}) {
       if (seal && input.id && permissions) sealed.fresh(input.id); if (rulesSeal && input.id && rules) confirmed.fresh(input.id);
-      const all = read();
-      const old = input.id ? all.projects.find((p) => p.id === input.id) : null;
+      const all = raw(); const known = read().projects;
+      const old = input.id ? known.find((p) => p.id === input.id) : null;
       const perms = changePermissions(old?.workflow.permissions, permissions);
       let p; const had = old ? overIn(() => clean(old, old, perms)) : []; // (what a file written by hand has over a limit stops no other change)
       const long = overIn(() => { p = clean(input, old ?? {}, perms); }).filter((x) => !had.includes(x)); // (a stage of the file without a status: it asks Jira for nothing and is named beside the tickets. It stops no other change)
@@ -305,31 +317,32 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
       else if (permissions) { const r = changed(old, p.id, permissions); if (r.error) return { ok: false, problems: [`The permissions could not be kept safely, so nothing was saved: ${r.error}`] }; unread = r.unread; }
       if (unread) p.permissionsUnread = unread;
       if (rules && !old?.customOpen) { try { sealRules(p.id, p.custom); } catch (err) { return { ok: false, problems: [`The team's rules could not be kept safely, so nothing was saved: ${err.message}`] }; } }
-      if (old) all.projects[all.projects.indexOf(old)] = p; else all.projects.push(p);
+      if (old) { const n = rowOf(all, old.id); all.projects[n] = asRow(p, all.projects[n]); } else all.projects.push(asRow(p));
       all.active = p.id; moves.set(p.id, structuredClone(p.practices.moves)); write(all); const open = openOf(p, p.id); if (open) p.customOpen = open;
-      const same = all.projects.filter((q) => q.id !== p.id && q.jira?.projectKey === p.jira.projectKey && siteOf(q.jira?.site) === siteOf(p.jira.site));
+      const same = known.filter((q) => q.id !== p.id && q.jira?.projectKey === p.jira.projectKey && siteOf(q.jira?.site) === siteOf(p.jira.site));
       return { ok: true, project: p, ...(same.length ? { warnings: [`${same.map((q) => `"${q.name}"`).join(' and ')} here ${same.length === 1 ? 'uses' : 'use'} the Jira project ${p.jira.projectKey} too. A ticket that both filters find is tested and posted by one project only; the other waits and says so. Give each its own filter to avoid that.`] } : {}) };
     },
     // one switch, set by the person: nothing else of the project is read or checked again. Turning one off always works,
     // even when the seal cannot be written (the file alone holds it off).
     setPermissions(id, change) {
-      if (seal) sealed.fresh(id); const all = read(); const p = all.projects.find((x) => x.id === id); if (!p) return { ok: false, error: 'No such project' };
+      if (seal) sealed.fresh(id); const p = read().projects.find((x) => x.id === id); if (!p) return { ok: false, error: 'No such project' };
       const r = changed(p, id, change); if (r.error) return { ok: false, error: `The permission could not be kept safely, so it stays off: ${r.error}` };
-      p.workflow.permissions = r.perms; if (r.unread) p.permissionsUnread = r.unread; else delete p.permissionsUnread; write(all);
+      p.workflow.permissions = r.perms; if (r.unread) p.permissionsUnread = r.unread; else delete p.permissionsUnread;
+      const all = raw(); const row = all.projects[rowOf(all, id)]; row.workflow = { ...row.workflow, permissions: r.unread ?? r.perms }; write(all);
       return { ok: true, project: p };
     },
     // The person looked at rules that were open. hash: of what they were shown; keep: those in the file are theirs from
     // now on; otherwise the ones they had confirmed are put back.
     settleRules(id, hash, keep) {
-      if (rulesSeal) confirmed.fresh(id); const all = read(); const p = all.projects.find((x) => x.id === id); const o = p?.customOpen; if (!o) return { ok: true };
+      if (rulesSeal) confirmed.fresh(id); const p = read().projects.find((x) => x.id === id); const o = p?.customOpen; if (!o) return { ok: true };
       if (o.why === 'unread' && !(keep && confirmed.replaceable(id))) return { ok: false, error: `What you confirmed cannot be read now: ${REFUSED}.` };
       if (o.hash !== hash) return { ok: false, error: 'The rules changed since they were shown. Look at them again.' };
       if (!keep && !o.was) return { ok: false, error: 'There are no confirmed rules to go back to.' };
-      if (keep) { try { sealRules(id, p.custom); } catch (err) { return { ok: false, error: `Your yes could not be kept safely, so nothing changed: ${err.message}` }; } } else { p.custom = o.was; write(all); }
+      if (keep) { try { sealRules(id, p.custom); } catch (err) { return { ok: false, error: `Your yes could not be kept safely, so nothing changed: ${err.message}` }; } } else { const all = raw(); all.projects[rowOf(all, id)].custom = o.was; write(all); }
       return { ok: true };
     },
-    setActive(id) { const all = read(); if (all.projects.some((p) => p.id === id)) { all.active = id; write(all); } },
-    remove(id) { const all = read(); all.projects = all.projects.filter((p) => p.id !== id); if (all.active === id) all.active = all.projects[0]?.id ?? null; write(all); for (const s of [seal, rulesSeal]) { try { s?.delete(id); } catch { /* no keychain */ } } sealed?.drop(id); confirmed?.drop(id); moves.delete(id); },
+    setActive(id) { const all = raw(); if (rowOf(all, id) >= 0) { all.active = id; write(all); } },
+    remove(id) { const all = raw(); all.projects.forEach((p, i) => { p.id = idOf(p, i); }); /* (one without an id is known by its place, which changes now) */ all.projects = all.projects.filter((p) => p.id !== id); if (all.active === id) all.active = all.projects[0]?.id ?? null; write(all); for (const s of [seal, rulesSeal]) { try { s?.delete(id); } catch { /* no keychain */ } } sealed?.drop(id); confirmed?.drop(id); moves.delete(id); },
   };
 }
 
