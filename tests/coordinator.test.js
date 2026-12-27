@@ -86,6 +86,13 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
     await L.pipe.poll(L.pid); await L.draft('SHOP-104'); down = 1;
     const r = await L.ask('SHOP-104', { action: 'rerun', discardDraft: true }); assert(!r.ok && /could not be reached/.test(r.error), JSON.stringify(r)); assert.equal(L.t('SHOP-104').state, 'awaiting-approval'); L.pipe.close();
   });
+  await check('the page counts a rerun that goes first', async () => {
+    const L = lab(); await L.pipe.poll(L.pid); await L.draft('SHOP-101'); assert((await L.pipe.run(L.pid, 'SHOP-102')).ok);
+    assert((await L.ask('SHOP-101', { action: 'rerun', discardDraft: true })).queued); await new Promise((r) => { setTimeout(r, 5); }); assert((await L.ask('SHOP-104')).queued);
+    const place = () => Object.fromEntries(L.pipe.status(L.pid).tickets.filter((t) => t.place).map((t) => [t.key, t.place])); assert.deepEqual(place(), { 'SHOP-101': 1, 'SHOP-104': 2 }, 'the rerun was asked for first');
+    await L.pipe.stop(L.pid); assert.equal(L.t('SHOP-101').state, 'awaiting-approval'); L.pipe.setOn?.(L.pid, true); if (L.pipe.status(L.pid).on) { const p = place(); assert.equal(p['SHOP-101'], Math.max(...Object.values(p)), `with auto pick-up on it goes last: ${JSON.stringify(p)}`); } else throw new Error('auto pick-up is off');
+    L.pipe.close();
+  });
   await check('the answer says when a requested ticket really starts', async () => {
     const L = lab(); await L.pipe.poll(L.pid); assert((await L.pipe.run(L.pid, 'SHOP-101')).ok);
     // auto pick-up off: only what was asked for is in line; the others that are queued do not start by themselves

@@ -2594,9 +2594,11 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       else { const asked = askedNext(); if (asked) run(p.id, asked.key, { alone: true, again: true, withoutUntrusted: !!asked.withoutUntrusted }).catch(() => {}); }
     }
   }
-  // the queued tickets that will start by themselves, in the order tick() takes them: what was cut off, then the longest waiting
-  const lineOf = (project, st, on) => Object.values(st.tickets).filter((t) => t.state === 'queued' && (on || t.asked) && !later(t) && !staysPut(t) && project && !needOf(project, t).length)
-    .sort((a, b) => goesOnFirst(a, b) || (on ? String(a.queuedAt).localeCompare(String(b.queuedAt)) : String(a.askedAt ?? a.queuedAt).localeCompare(String(b.askedAt ?? b.queuedAt)))).map((t) => t.key);
+  // the tickets that will start by themselves, in the order tick() takes them: what was cut off, then the longest waiting. A
+  // rerun asked for over a waiting draft is one of them: in its turn among what was asked for, and last with auto pick-up on
+  const rerun = (t) => t.state === 'awaiting-approval' && !!t.rerunAsked;
+  const lineOf = (project, st, on) => Object.values(st.tickets).filter((t) => ((t.state === 'queued' && (on || t.asked)) || rerun(t)) && !later(t) && !staysPut(t) && project && !needOf(project, t).length)
+    .sort((a, b) => (on ? rerun(a) - rerun(b) : 0) || goesOnFirst(a, b) || (on && !rerun(a) ? String(a.queuedAt).localeCompare(String(b.queuedAt)) : String(a.askedAt ?? a.queuedAt).localeCompare(String(b.askedAt ?? b.queuedAt)))).map((t) => t.key);
   // the team's quiet hours in a project that has some now, or null
   const quietOf = (project) => (team && project?.custom ? team.quiet(project) : null);
   // When a ticket that was asked for and cannot start now will start, in words, by the rule tick() goes by: with auto
