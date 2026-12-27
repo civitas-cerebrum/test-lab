@@ -1698,6 +1698,9 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   };
   // a comment an earlier Test Lab made too long for Jira with that line: the keys alone, which is what the reader needs of it
   const fitted = (text) => { const m = text?.length > COMMENT_MAX ? /\n\nBugs filed: ([^\n]+)$/.exec(text) : null; const keys = m ? [...m[1].matchAll(/(?:^|, )([A-Z][A-Z0-9_]*-\d+)(?= \(|, |$)/g)].map((x) => x[1]) : []; return keys.length ? `${text.slice(0, m.index)}\n\nBugs filed: ${[...new Set(keys)].join(', ')}` : text; };
+  // The comment as it went out, for the ticket's Outcome: with that line, or the text of an earlier try that had arrived
+  // after all. true: word for word the draft's, which keeps its own text to be brought back with.
+  const keepSent = (d, writes) => { const c = writes.find((w) => w.kind === 'comment' && w.ok && !w.before); if (!c || d?.text == null) return; const s = (c.note && d.tried?.comment?.text) || withBugKeys(d.text, writes); d.sent = s === d.text ? true : s; };
   const failNote = (writes) => { const failed = writes.filter(postRecord.open); return failed.length ? failed.map((w) => `${w.kind === 'defect' ? 'bug' : w.kind}${w.kind === 'link' ? ` of ${w.key}` : ''}${w.title ? ` "${w.title}"` : w.to ? ` to "${w.to}"` : w.name ? ` ${w.name}` : ''}: ${w.error}`).map((x, i, l) => (i < l.length - 1 ? x.replace(/[.\s]+$/, '') : x)).join('; ') : null; };
   // every bug filed from a ticket, whatever happened to the draft it came from: { title, key }
   const sameTitle = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
@@ -1804,7 +1807,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // The parts that went out leave the draft (it holds only what still waits) and are listed on it as done: bugs in
   // "filed", the rest in "done", with their content in "kept" for the record.
   function fold(x, writes) {
-    const d = x.draft; const own = (k) => (k ? writes.filter((w) => w.key === k && w.kind !== 'defect') : []);
+    const d = x.draft; keepSent(d, writes); const own = (k) => (k ? writes.filter((w) => w.key === k && w.kind !== 'defect') : []);
     remember(x, writes);
     for (const w of writes.filter((y) => y.ok)) {
       if (w.kind === 'defect') {
@@ -1902,6 +1905,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       if (all.length) x.posted = { url: was?.url ?? link, at: was?.at ?? now(), sha: was?.sha ?? approved, movedTo: was?.movedTo ?? null, auto: was?.auto ?? false, status: was?.status ?? status ?? x.status, writes: [...(was?.writes ?? []), ...all] };
       return;
     }
+    keepSent(x.draft, writes);
     if (x.draft) { if (state === 'posted') x.draft.wasPosted = now(); else delete x.draft.wasPosted; } // (said of it once another draft takes its place)
     // the record shows the whole draft again: what went ahead of the rest is put back where it was
     if (x.draft?.kept) { const k = x.draft.kept; Object.assign(x.draft, { text: x.draft.text ?? k.text ?? null, attachments: [...(k.attachments ?? []), ...(x.draft.attachments ?? [])], move: x.draft.move ?? k.move ?? null, pr: x.draft.pr ?? k.pr ?? null }); delete x.draft.kept; }
@@ -1984,7 +1988,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       let sent = 0; const outs = []; const done = []; const known = failed.some(([w]) => ['comment', 'attachment', 'pr-comment'].includes(w.kind)) ? knownIn(project) : [];
       // each write is marked on disk before it goes ("unsure") and settled after, so a retry cut off half-way is looked up
       // in Jira the next time instead of sent again
-      const put = (i, w) => update(pid, (st) => { const x = st.tickets[key]; if (x?.posted?.writes?.[i]?.kind === w.kind) { x.posted.writes[i] = w; if (w.ok) remember(x, [w]); x.error = failNote(x.posted.writes); } });
+      const put = (i, w) => update(pid, (st) => { const x = st.tickets[key]; const had = x?.posted?.writes?.[i]; if (had?.kind === w.kind) { x.posted.writes[i] = w; if (w.ok && w.kind === 'comment' && w.text && x.draft?.at === w.of) x.draft.sent = had.was ?? w.text; if (w.ok) remember(x, [w]); x.error = failNote(x.posted.writes); } });
       let shut = null; // why the rest is not sent now: it waits for another retry
       for (const [w, i] of failed) {
         if (shut) break;
@@ -2609,7 +2613,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       return talk(pid, r.key, runId);
     },
     watch,
-    editDraft(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The comment is empty' }; const line = /\n\nBugs filed: [^\n]+$/.exec(body)?.[0].length ?? 0; if (body.length - line > BODY_MAX || body.length > COMMENT_MAX) return { ok: false, error: `The comment has ${body.length - line} characters; Jira takes ${BODY_MAX}. Nothing was changed.` }; return changeDraft(pid, key, (d) => { if (d.text == null) return false; d.text = body; d.edited = true; return true; }); },
+    editDraft(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The comment is empty' }; const line = /\n\nBugs filed: [^\n]+$/.exec(body)?.[0].length ?? 0; if (body.length - line > BODY_MAX || body.length > COMMENT_MAX) return { ok: false, error: `The comment has ${body.length - line} characters; Jira takes ${BODY_MAX}. Nothing was changed.` }; return changeDraft(pid, key, (d) => { if (d.text == null) return false; d.text = body; d.edited = true; delete d.sent; return true; }); },
     // the pull request's comment: its words, or left out ("restore" puts it back). It is fingerprinted, looked through for
     // secrets and asked about by the team's check again, like any other part
     editPr(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The pull-request comment is empty. To send none, leave it out.' }; if (body.length > PR_MAX) return { ok: false, error: `The pull-request comment has ${body.length} characters; the limit is ${PR_MAX}.` }; return changeDraft(pid, key, (d) => { if (!d.pr) return false; d.pr.text = body; d.edited = true; return true; }); },

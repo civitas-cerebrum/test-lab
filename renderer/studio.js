@@ -906,6 +906,7 @@ function postedHtml(t, below = false) { // below: under the ticket's state card,
 // earlier build may open without one: it is put in front from the verdict and the summary, as the pipeline does now)
 const OUTCOME_LEAD = { pass: '✓ Passed', fail: '✗ Failed', blocked: '⊘ Blocked' };
 function outcomeText(d) {
+  if (typeof d.sent === 'string') return d.sent; if (d.sent || d.edited) return String(d.text ?? ''); // as Jira has it, or as the person wrote it: nothing is put in front
   const text = String(d.text ?? '');
   const first = text.split('\n').find((l) => l.trim())?.trim() ?? '';
   if (/^(?:[✓✗⊘]\s*)?(?:\*\*)?(passed with notes|passed|failed|blocked|needs context)(?::\*\*|\*\*:|:)\s*\S/i.test(first) || !OUTCOME_LEAD[d.verdict]) return text;
