@@ -145,7 +145,7 @@ Everything on Review can be changed later under **Settings → Project**, where 
 
 **Claude Code or an API key.** By default runs use the Claude Code installed on this computer and its sign-in, shared with your other Claude Code sessions. If it is not signed in, run `claude auth login` in a terminal and press "check again". Test Lab never shows a sign-in of its own and never sees the account's e-mail. With an API key, runs use the Claude Code that comes inside Test Lab, billed to the key's Claude Console organization. Claude Code asks once whether to use a key it finds, so the first run may wait for that answer in its session. The QA coordinator needs Claude Code installed, so without it there is none. If the copy inside Test Lab does not start on this computer, the setup's first screen says so. In Claude Code mode any `ANTHROPIC_API_KEY` in the environment is removed from runs, so the sign-in is used, not the key.
 
-**Not in the three steps.** Extra stages (test planning, pre-merge, confirming fixes, sign-off), custom properties, bug labels, a skip label and comment rules cannot be added in the setup at the moment. A project that already has them keeps them.
+**Not in the three steps.** Extra stages (test planning, pre-merge, confirming fixes, sign-off), custom properties, bug labels, a skip label and comment rules cannot be added in the setup at the moment. A project that already has them keeps them. A stage that Jira cannot be asked for (it has no status and no query in the project file, or Jira refuses its query) is named above the tickets with the reason, and holds up no other one. What Test Lab does not take from a project file that was written by hand stays in it.
 
 ## The board
 
