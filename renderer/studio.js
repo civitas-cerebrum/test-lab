@@ -157,7 +157,8 @@ async function startNew() {
   if (near?.jiraTokenSet && quickSetup()) return connectJira(b);
   renderStudio();
 }
-async function startEdit() { if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; studio.builder = newBuilder(project()); renderStudio(); const r = await S().jiraConnect({ site: studio.builder.jira.site, email: studio.builder.jira.email, token: '' }); if (r.ok) Object.assign(studio.builder.jira, { me: r.me, projects: r.projects, recent: r.recent }); else { studio.builder.step = BUILD_STEPS.indexOf('jira'); studio.builder.jira.error = r.error; } await enterStep(); renderStudio(); }
+async function startEdit() { if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; const b = studio.builder = newBuilder(project()); renderStudio(); const r = await S().jiraConnect({ site: b.jira.site, email: b.jira.email, token: '' }); if (studio.builder !== b) return; // (cancelled, or another setup was opened since)
+  if (r.ok) Object.assign(b.jira, { me: r.me, projects: r.projects, recent: r.recent }); else { b.step = BUILD_STEPS.indexOf('jira'); b.jira.error = r.error; } await enterStep(); renderStudio(); }
 // Choose a tab on the ticket page. From the keyboard the focus follows the tab; from a click the focus stays where the click put it.
 // The run's files for the ticket (scenarios, evidence, bugs, documents), read from disk as the board reads them
 async function fetchDet(key, force = false) {

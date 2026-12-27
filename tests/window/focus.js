@@ -80,6 +80,10 @@ module.exports = (win, app) => {
         const token = first.find((x) => x[1] === 'API token'); log('f9', JSON.stringify(first.filter((x) => x[0] === 'textbox')), JSON.stringify(second.filter((x) => x[0] !== 'button').slice(0, 6)), JSON.stringify(third.filter((x) => x[0] === 'combobox').map((x) => x[1])));
         check(token && /keychain/.test(token[2]), `the token's box: ${JSON.stringify(first)}`); check(has(second, 'To Do') && has(second, 'Project folder') && second.some((x) => x[0] === 'group' && /^Test tickets in/.test(x[1])), `the second step: ${JSON.stringify(second)}`); check(['Spending limit per ticket', 'Supervision', 'Model'].every((n) => has(third, n)), `the last step: ${JSON.stringify(third)}`); await js(`(() => { studio.builder = null; renderStudio(); })()`);
       });
+      await section('the late answer of a cancelled edit', async () => {
+        let answer; const late = new Promise((r) => { answer = r; }); ipcMain.removeHandler('studio-jira-connect'); ipcMain.handle('studio-jira-connect', () => late);
+        await js(`(() => { startEdit(); studio.builder = newBuilder(); studio.builder.step = 1; studio.builder.projectKey = 'SHOP'; renderStudio(); })()`); answer({ ok: false, error: 'Jira did not answer.' }); await wait(500); const at = await js(`[studio.builder.step, studio.builder.jira.error ?? null]`); log('f8 the next setup:', JSON.stringify(at)); check(at[0] === 1 && !at[1], `the answer to a cancelled edit reaches the next setup: ${JSON.stringify(at)}`); await js(`(() => { studio.builder = null; renderStudio(); })()`);
+      });
       log('focus ok');
     } catch (err) { log('FAILED', err.message); await shot('failed').catch(() => {}); }
     app.exit(0);
