@@ -317,7 +317,7 @@ const select = (path, options, { empty = null } = {}) => { const cur = getPath(s
 
 // The stored pickup statuses Jira does not list (renamed or removed there): shown as chosen, so that they can be taken off
 const goneStatuses = (b) => b.wf.trigger.filter((n) => !b.disc.statuses.some((s) => s.name === n));
-const goneChip = (n) => `<button class="s-status on" data-s="trigger" data-name="${esc(n)}" aria-pressed="true" title="Jira does not list this status. Click to take it off.">${esc(n)} <span class="faint">not in Jira</span></button>`;
+const goneChip = (n) => `<button class="s-status on" data-s="trigger" data-name="${esc(n)}" aria-pressed="true" title="Jira does not list this status. Click to take it off.">${esc(n)} <span class="faint">· not in Jira</span></button>`;
 // The same query the main process builds, shown as the person makes their choices.
 function builtJql(b) {
   const q = (s) => `"${String(s).replace(/["\\]/g, '')}"`;
