@@ -2506,7 +2506,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (!summary) return { ok: false, error: 'A bug needs a summary: one line a developer understands at a glance.' };
     if (filedAs(summary)) return { ok: true, already: true, filed: filedAs(summary).key, key, project: project.name, summary, waiting: t0.state === 'awaiting-approval' ? t0.draft?.defects?.length ?? 0 : 0, attached: [], refused: [] };
     if (resumed) {
-      const maybe = [...(t0.draft?.dropped ?? []).filter((x) => x.unsure).map((x) => x.summary), ...(t0.maybeFiled ?? []).map((x) => x.title)].some((x) => sameTitle(x, summary)); const there = maybe || (t0.state === 'awaiting-approval' && (t0.draft?.defects ?? []).some((x) => sameTitle(x.summary, summary) || sameTitle(x.before?.summary, summary)));
+      const maybe = [...(t0.draft?.dropped ?? []).filter((x) => x.unsure).map((x) => x.summary), ...(t0.maybeFiled ?? []).filter((x) => !filedBefore(t0, x.title)).map((x) => x.title)].some((x) => sameTitle(x, summary)); const there = maybe || (t0.state === 'awaiting-approval' && (t0.draft?.defects ?? []).some((x) => sameTitle(x.summary, summary) || sameTitle(x.before?.summary, summary)));
       if (there) return { ok: true, already: true, ...(maybe ? { unsure: true } : {}), key, project: project.name, summary, waiting: t0.state === 'awaiting-approval' ? t0.draft?.defects?.length ?? 0 : 0, attached: [], refused: [] };
     }
     const rawSteps = (Array.isArray(input.steps) ? input.steps : typeof input.steps === 'string' ? input.steps.split('\n') : []).filter((x) => typeof x === 'string' && x.trim());
