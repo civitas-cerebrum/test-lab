@@ -16,6 +16,7 @@ const { pending: pendingRequests, answer: answerRequest, readRequest, what, MAX_
 const { tokenName, siteOf, allStages, goneEnv, stageJql, mayAlone, routineOn, permissionText, ACTIONS } = require('./projects');
 const { adfText, markdownToAdf } = require('./jira');
 const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, saysOtherwise, contradicts, duplicateDoubt, recordOf, tellsOf, unreadSaid } = require('./doubts');
+const { shownText } = require('../../renderer/jira-text.js');
 const { secretsIn, secretsInFile, envSecrets, hideSecrets, IN_TIME } = require('./secrets');
 const { WAIT, netTurn, limitTurn, limitText } = require('./waits'); const { needOf: phoneNeedOf, askedForPhone } = require('./device'); const { createRequests } = require('./requests'); const { CONF: PHONES } = require('./phones'); const { routineBrief, gapsOf, saysGaps } = require('./routine'); const { lines: routineLines, CONF: ROUTINE, LOG: ANSWERED } = require('./run-routine');
 const { plainSteps } = require('../../renderer/activity.js');
@@ -453,7 +454,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // answered (answers: each with its list), where the ticket's page could not be drawn any more: told apart wherever it is read.
   const routineAnswer = (a) => Array.isArray(a?.list);
   const apart = (tickets) => { for (const [k, t] of Object.entries(tickets)) if (Array.isArray(t?.answers) && !t.answers.every(routineAnswer)) { const { answers, ...rest } = t; const own = answers.filter(routineAnswer); tickets = { ...tickets, [k]: { ...rest, ...(own.length ? { answers: own } : {}), settledParts: [...answers.filter((a) => typeof a?.there === 'boolean').map(({ id, there }) => ({ id, there })), ...(t.settledParts ?? [])].slice(-20) } }; } return tickets; };
-  const sameTitle = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
+  const sameTitle = (a, b) => { const [x, y] = [a, b].map((s) => String(s ?? '').replace(/\s+/g, ' ').trim().toLowerCase()); return x === y; };
   // An earlier version gave a bug that was left out the key of another one, by its place in the list. The record of what was
   // filed says whose key it is: a stage's bug that it knows under another title, and another id, has none.
   const wrongKey = (t, b) => { if (!b?.key) return false; const f = (t.filedBugs ?? []).find((x) => x.key === b.key); return !!f && ![f.title, f.runTitle].some((x) => sameTitle(x, b.title)) && !(defectNo(b.defect) && defectNo(b.defect) === defectNo(f.defect)); };
@@ -1451,7 +1452,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       if (decide.length && v.verdict !== 'fail') changed.push(`The run leaves ${decide.length === 1 ? 'a decision' : `${decide.length} decisions`} to you: ${decide.map((x) => clip(x, 200)).join(' · ')}`);
       // its stage was taken out while it ran: everything it found is kept, no move is offered, and nothing goes out by itself
       const lostNow = !allStages(project).some((s) => s.id === (t.stage ?? 'main')); const stage = lostNow ? { id: t.stage, name: t.stageName ?? t.stage, purpose: 'custom', posts: { comment: true, defects: true, move: false, pr: true }, onPass: null, onFail: null } : stageOf(project, t.stage ?? 'main'); const pr = project.practices;
-      const bugs = (Array.isArray(v.bugs) ? v.bugs : []).map((b) => ({ title: clip(b?.title, 200), severity: clip(b?.severity, 20), body: clip(b?.body ?? b?.steps, 4000), ...(typeof b?.id === 'string' && /^[\w-]{1,40}$/.test(b.id.trim()) ? { id: b.id.trim() } : {}) })).filter((b) => b.title);
+      const bugs = (Array.isArray(v.bugs) ? v.bugs : []).map((b) => ({ title: clip(String(b?.title ?? '').replace(/\s+/g, ' ').trim(), 200) /* (one line, as Jira keeps a summary) */, severity: clip(b?.severity, 20), body: clip(b?.body ?? b?.steps, 4000), ...(typeof b?.id === 'string' && /^[\w-]{1,40}$/.test(b.id.trim()) ? { id: b.id.trim() } : {}) })).filter((b) => b.title);
       // what the run left open, and what it left open on Test Lab's own answer: in every comment, by Test Lab, and held when the verdict does not name it
       const chain = chainOf(t, runId); const gaps = gapsOf((t.answers ?? []).filter((x) => chain.has(x.runId)), v, `${t.summary ?? ''}\n${(run?.sdir && lessOf(run.sdir)?.issue) || ''}`, (x) => hideSecrets(x, known)); changed.push(...gaps.holds);
       const open_ = gaps.lines.length ? `\n\n**Not tested**\n\n${gaps.lines.map((x) => `- ${x}`).join('\n')}` : '';
@@ -1932,10 +1933,14 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   }
   // the comment as approved, with the keys of the bugs filed with it (said in the draft before it is approved); bugs filed
   // ahead of the comment are in its last line already, and later ones join them there
+  // a bug's title as the text it is: signs that Markdown would take for bold, code or a link are escaped, if it has any
+  const asWritten = (title) => { const s = String(title ?? '').replace(/\s+/g, ' ').trim(); return firstShown(s) === s ? s : s.replace(/[\\`*_[\]<>~&]/g, '\\$&'); };
+  const firstShown = (md) => shownText(md).split('\n')[0];
   const withBugKeys = (text, writes) => {
     text = fitted(text); const made = writes.filter((w) => w.kind === 'defect' && w.ok && w.key && !new RegExp(`\\b${w.key}\\b`).test(text)); if (!made.length) return text;
-    const join = (l) => `${text}${/\n\nBugs filed: [^\n]+$/.test(text) ? ', ' : '\n\nBugs filed: '}${l.join(', ')}`; const whole = join(made.map((w) => `${w.key} (${w.title})`));
-    return whole.length <= COMMENT_MAX ? whole : join(made.map((w) => w.key)); // no room for their titles: the keys lead to them
+    const join = (l) => `${text}${/\n\nBugs filed: [^\n]+$/.test(text) ? ', ' : '\n\nBugs filed: '}${l.join(', ')}`; const said = made.map((w) => `${w.key} (${asWritten(w.title)})`); const whole = join(said);
+    const same = said.every((x, i) => firstShown(x) === `${made[i].key} (${String(made[i].title ?? '').replace(/\s+/g, ' ').trim()})`);
+    return same && whole.length <= COMMENT_MAX ? whole : join(made.map((w) => w.key)); // no room for their titles, or no way to write one as it is: the keys lead to them
   };
   // a comment an earlier Test Lab made too long for Jira with that line: the keys alone, which is what the reader needs of it
   const fitted = (text) => { const m = text?.length > COMMENT_MAX ? /\n\nBugs filed: ([^\n]+)$/.exec(text) : null; const keys = m ? [...m[1].matchAll(/(?:^|, )([A-Z][A-Z0-9_]*-\d+)(?= \(|, |$)/g)].map((x) => x[1]) : []; return keys.length ? `${text.slice(0, m.index)}\n\nBugs filed: ${[...new Set(keys)].join(', ')}` : text; };
