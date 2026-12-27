@@ -192,7 +192,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert(sent.length && sent.every((w) => w.path && fs.existsSync(w.path)), `an attachment write keeps its file: ${JSON.stringify(sent)}`);
     assert.deepEqual(t.out.map((f) => [f.name, f.gone]), sent.map((w) => [w.name, false]), JSON.stringify(t.out));
     assert(started.prompt.includes('"build" (the build that was tested'), 'the run is asked which build it tested');
-    assert.deepEqual(t.tested, { pr: null, build: 'build 4242424 (abc1234)', platform: null, env: 'staging' }, JSON.stringify(t.tested));
+    assert.deepEqual(t.tested, { pr: null, build: 'build 4242424 (abc1234)', platform: null, env: 'staging', at: 'https://staging.shop.example.test' }, JSON.stringify(t.tested));
     const r = t.runs.at(-1); assert.equal(r.build, 'build 4242424 (abc1234)'); assert.equal(r.target.env, 'staging');
     // an earlier build's record: attachments by name only, no target or build on the run; the files are found through
     // the draft, one gone from disk says so, and the build is "not recorded" rather than guessed

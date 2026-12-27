@@ -51,4 +51,6 @@ assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 22, 103, 111].map(nth), ['1st', '2
   assert.equal(reasonOf({ state: 'skipped', requests: [r('waiting', 5, { action: 'move', to: 'Rework' }), r('waiting', 4)] }), 'The coordinator asks to move it to Rework (+1 more)'); assert.equal(reasonOf({ state: 'posted', requests: [r('done', 5), r('declined', 4), r('refused', 3)] }), '', 'what is over waits for nobody');
   assert.equal(reasonOf({ state: 'awaiting-approval', draft: { warnings: ['Too long.'] }, requests: [r('waiting', 5)] }), 'Too long. (+1 more)'); assert.equal(reasonOf({ state: 'awaiting-approval', draft: {}, requests: [r('waiting', 5)] }), 'The coordinator asks to comment');
   assert(waitsForMe({ state: 'posted', requests: [r('waiting', 5)] }) && !waitsForMe({ state: 'posted', requests: [r('done', 5)] })); assert.equal(requestsWaiting({ requests: [r('waiting', 1), r('sending', 1), r('done', 1)] }).length, 2); assert.deepEqual(askingFirst([{ key: 'A', requests: [r('done', 90), r('waiting', 5)] }, { key: 'B' }, { key: 'C', requests: [r('waiting', 9)] }]).map((t) => t.key), ['C', 'A']); }
+// a page can ask about a ticket that is not on the list, or not yet
+assert.equal(waitsForMe(null), false); assert.equal(waitsForMe(undefined), false);
 console.log('all ticket-list checks passed');
