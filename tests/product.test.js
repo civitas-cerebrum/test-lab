@@ -59,7 +59,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   assert.deepEqual(d.proposal, { trigger: ['Ready for QA'], types: ['Story', 'Bug'], onPass: 'Tested', onFail: 'Rework', assignedTo: 'anyone' });
   assert.equal(d.team.find((u) => u.name === 'Tess Tester').role, 'tester'); assert.equal(d.team.find((u) => u.name === 'Dev Devlin').role, 'developer');
   console.log('1 Jira discovery proposes:', JSON.stringify(d.proposal), '| team roles:', d.team.map((u) => `${u.name}=${u.role}`).join(', '));
-  const r = discoverRepo(`${dir}/repo`);
+  const r = await discoverRepo(`${dir}/repo`);
   assert.deepEqual(r.frameworks, ['Playwright']); assert.deepEqual(r.urls, ['https://staging.shop.example.test']); assert(r.accountVars.includes('ADMIN_PASSWORD'));
   assert(!JSON.stringify(r).includes('abc123'), 'env values must not be read out');
   console.log('2 repo discovery:', r.frameworks.join(), r.urls.join(), '| account variables:', r.accountVars.join(','), '| no env values in the result');
@@ -896,6 +896,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       const pS = mk({ dir: `${dir}/stateS`, timing: { ...kit.timing, stallMs: 1500 } });
       pS.requeue(pid, 'SHOP-104'); await pS.poll(pid); assert((await pS.run(pid, 'SHOP-104')).ok); const t0 = Date.now();
       const tS = await until(() => { kit.answer(pS, pid); const x = pS.status(pid).tickets.find((y) => y.key === 'SHOP-104'); return x.state === 'needs-you' && /turn ended/.test(x.waiting?.text ?? '') ? x : null; }, 12000);
+      assert.equal(tS.waiting.stall, true, 'the page can tell it from a question');
       assert.equal(tS.waiting.text, 'Its turn ended without a result: open its session to see why and tell it what to do, or stop it.'); assert(Date.now() - t0 >= 1500, 'flagged before it had sat idle');
       await pS.stop(pid); pS.close(); assert(projects.save({ ...wasS, notes: wasS.notes ?? '' }).ok);
       console.log('17c a turn that ended without a result is flagged after the stall time (a minute by default):', tS.waiting.text);
@@ -1438,6 +1439,9 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert.deepEqual(proposed, [['SHOP-101', 'Total drops the fee', undefined]], 'one proposal per ticket file, the ticket key passed apart');
     assert.equal(JSON.parse(fs.readFileSync(path.join(PD, 'SHOP-101-a.result.json'), 'utf8')).ok, true); assert.equal(JSON.parse(fs.readFileSync(path.join(PD, 'bad.result.json'), 'utf8')).ok, false);
     assert(fs.existsSync(path.join(PD, 'done', 'SHOP-101-a.json')) && !fs.existsSync(path.join(PD, 'SHOP-101-a.json')), 'a proposal is taken once');
+    { const D = path.join(home, 'refused'); fs.mkdirSync(D); const said = (n) => { const r = JSON.parse(fs.readFileSync(path.join(D, `${n}.result.json`), 'utf8')); return [r.ok, r.message]; };
+      fs.writeFileSync(path.join(D, 'half.json'), '{"ticket":'); fs.writeFileSync(path.join(D, 'key.json'), '{"ticket":"x"}'); await coord.takeProposals(D, () => { throw new Error('taken'); }, 20, (x) => x, { settleMs: 0 });
+      assert.deepEqual([said('half'), said('key')], [[false, 'Not proposed: The proposal is not valid JSON.'], [false, 'Not proposed: "ticket" must be a ticket key such as SHOP-101.']], 'a refused proposal says so in plain words'); }
     // 20h the QA loop as the coordinator sees and drives it: sessions.json says where every ticket stands (no session
     // ids, no secrets), each event is a numbered file the waiting script prints once, and a run request is answered in words
     {

@@ -5,7 +5,7 @@
 document.getElementById('help').innerHTML = icon('help');
 document.getElementById('gear').innerHTML = icon('gear');
 
-const SHORTCUTS = [['/', 'find a ticket'], ['j k  ↓ ↑', 'next / previous ticket'], ['1–6', 'ticket tabs'], ['s', 'sessions'], ['Ctrl+]', 'leave a session\'s terminal for the list'], ['← →  Home End', 'move in the tab row'], ['r', 'go to the run button; Enter presses it'], ['c', 'Coordinator'], [',', 'Settings'], ['Esc', 'close or clear'], ['?', 'these shortcuts']];
+const SHORTCUTS = [['/', 'find a ticket'], ['j k  ↓ ↑', 'next / previous ticket'], ['1–6', 'ticket tabs'], ['s', 'sessions'], ['Ctrl+]', 'leave a terminal'], ['← →  Home End', 'move in the tab row'], ['r', 'go to the run button; Enter presses it'], ['c', 'Coordinator'], [',', 'Settings'], ['Esc', 'close or clear'], ['?', 'these shortcuts']];
 function toggleHelp(open = document.getElementById('help-pop').hidden) {
   const pop = document.getElementById('help-pop');
   if (open) pop.innerHTML = `<b>Shortcuts</b>${SHORTCUTS.map(([k, what]) => `<div class="kr"><span>${esc(what)}</span><span>${k.split('  ').map((x) => `<kbd>${esc(x)}</kbd>`).join(' ')}</span></div>`).join('')}`;
@@ -14,7 +14,7 @@ function toggleHelp(open = document.getElementById('help-pop').hidden) {
 }
 // first in line for the keyboard (registered before the views' own handlers): ? and Esc for the popover
 document.addEventListener('keydown', (e) => {
-  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '') || e.target?.closest?.('#chat-console, #session-console');
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '') && !deadTerm(e.target);
   if (e.key === '?' && !typing && !e.metaKey && !e.ctrlKey) { e.preventDefault(); e.stopImmediatePropagation(); toggleHelp(); return; }
   if (e.key === 'Escape' && !document.getElementById('help-pop').hidden) { e.preventDefault(); e.stopImmediatePropagation(); toggleHelp(false); }
 }, true);
@@ -68,7 +68,8 @@ function renderStatus() {
     const short = level > 0;
     const parts = level >= 3 ? [] : [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto pick-up ${st.on ? 'on' : 'off'}</b>${!short && st.auto ? `<span class="dim" id="auto-by" title="${esc(autoLine(st))}">${esc(st.auto.pending ? `asking ${st.auto.name}…` : `(${st.auto.name})`)}</span>` : ''}${st.on && !st.auto && level < 2 ? `<span class="dim" id="auto-posts">&nbsp;· ${esc(postsWord(p))}</span>` : ''}`];
     if (co && !(!coordProblem() && level >= 4) && !(level >= 7 && !document.getElementById('health')?.hidden)) parts.push(short ? co.replace(/>[^<]*<\/button>$/, `>${level >= 6 ? 'Coordinator…' : !coordProblem() ? 'No coordinator: why…' : coordProblem().kind === 'trust' ? 'Coordinator needs your OK…' : 'Coordinator could not start…'}</button>`) : co);
-    if (asks.length) parts.push(`<button type="button" class="link-btn need" data-s="allow-runs" title="${esc(`Claude Code has not been told that runs may work in ${asks.map((f) => f.dir).join(' and ')}. ${asks.some((f) => f.own) ? 'No test starts' : 'The tests that read it do not start'} until you give the OK.`)}">${level >= 6 ? 'Runs: OK…' : `${both && !short ? 'Runs and coordinator need your OK…' : short ? 'Runs need your OK…' : `Runs need your OK — let them use ${folderWords(asks)}…`}`}</button>`);
+    if (homeOnly(asks)) parts.push(`<button type="button" class="link-btn need" data-s="other-folder" title="Runs cannot work in your home folder, and no test starts there. Click to choose another project folder.">${level >= 6 ? 'Runs: folder…' : short ? 'Runs need another folder…' : 'Runs need another project folder…'}</button>`);
+    else if (asks.length) parts.push(`<button type="button" class="link-btn need" data-s="allow-runs" title="${esc(`Claude Code has not been told that runs may work in ${asks.map((f) => f.dir).join(' and ')}. ${asks.some((f) => f.own) ? 'No test starts' : 'The tests that read it do not start'} until you give the OK.`)}">${level >= 6 ? 'Runs: OK…' : `${both && !short ? 'Runs and coordinator need your OK…' : short ? 'Runs need your OK…' : `Runs need your OK — let them use ${folderWords(asks)}…`}`}</button>`);
     // a Jira that cannot be read is said at every width: without it the line would look healthy
     if (trouble) parts.push(isBusy('poll') ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn warn" data-s="${trouble.s}" title="${esc(jiraTroubleTitle(st, trouble))}">${esc(level >= 6 ? 'Jira !' : short ? trouble.short : trouble.words)}</button>`);
     // a post that failed is counted beside the questions; where the line is short, with them

@@ -8,7 +8,7 @@ const legacy = require('./legacy');
 // One run's files can sit in different checkouts, so every root is read and merged by run id.
 const fs = require('node:fs');
 const os = require('node:os');
-const { claudeDir, projectDir } = require('./claude-home'); const { readJsonFile } = require('./text-file');
+const { claudeDir, projectDir, inside } = require('./claude-home'); const { readJsonFile } = require('./text-file');
 const path = require('node:path');
 const { objs, word, when, obj } = require('./shape');
 
@@ -91,7 +91,7 @@ function sessions(home = jobsHome ?? os.homedir()) {
 // whose subagents include the orchestrator of a run in flight.
 function findCoordinator(workspace, runIds, home) {
   if (!workspace) return null;
-  const near = sessions(home).filter((s) => workspace === s.cwd || workspace.startsWith(s.cwd + path.sep));
+  const near = sessions(home).filter((s) => inside(workspace, s.cwd));
   const alive = (s) => !/^(done|stopped|failed)$/.test(s.state ?? '');
   const ownsRun = (s) => {
     let files = [];
@@ -164,7 +164,7 @@ function lastCoordinator(workspace, home) {
   const noted = remembered && all.find((x) => x.job === remembered);
   if (noted) return noted;
   if (!workspace) return null;
-  const near = all.filter((x) => workspace === x.cwd || workspace.startsWith(x.cwd + path.sep));
+  const near = all.filter((x) => inside(workspace, x.cwd));
   // no note yet (first launch): a session named like the loop, most recently active first
   return near.filter((x) => /\bqa\b.*\b(loop|pipeline)\b/i.test(x.name ?? '')).sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))[0] ?? null;
 }

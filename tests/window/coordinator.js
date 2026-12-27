@@ -172,8 +172,12 @@ module.exports = (win, app, product) => {
           await js(`window.lab.studio.stop(${JSON.stringify(pidQ)})`); await until(async () => !(await js(`window.lab.studio.status(${JSON.stringify(pidQ)}).then((s) => !!s.active)`)), 10000, 'the run stopped');
         }
         // c7 stopped by the person: stays stopped
+        // (first a trouble that passes: Claude Code leaves the coordinator out of its list, so it "could not start"; that reason
+        // must not come back when the person stops it later)
+        { const gone = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'empty-list'); fs.writeFileSync(gone, ''); const bad = await until(async () => (await health()).problem, 40_000, 'the trouble before the stop').finally(() => fs.rmSync(gone, { force: true })); await until(async () => { const h = await health(); return h.coordinator && h.own.status !== 'down' && !h.problem; }, 20_000, 'the coordinator runs again'); log('c7 a trouble that passed:', bad.kind, bad.why); }
         // the header's Stop coordinator icon, behind Test Lab's confirm
-        await js('(async () => { typeof closeSheet === "function" && closeSheet(); if (!chat.open) await openChat(); await refreshHealth(); renderChat(); document.querySelector("#chat [aria-label=\'Stop coordinator\']").click(); })()');
+        const screen = () => js(`(() => { const b = con.term.buffer.active; let s = ''; for (let i = 0; i < b.length; i += 1) s += b.getLine(i)?.translateToString(true) ?? ''; return s.trim(); })()`); const lineAbove = () => js(`(() => { const b = document.querySelector('#chat-console .bar'); return !b || b.hidden ? '' : b.innerText; })()`);
+        process.env.TEST_LAB_TUI_COORD = '1'; await js('(async () => { typeof closeSheet === "function" && closeSheet(); if (!chat.open) await openChat(); await refreshHealth(); renderChat(); if (!con.attached) { con.tries = 0; await attachConsole(); } })()'); await until(async () => /coordinator session/.test(await screen()), 8000, 'its terminal'); await js('document.querySelector("#chat [aria-label=\'Stop coordinator\']").click()');
         await until(() => js("!!document.querySelector('#overlay .dialog [data-dlg=yes]')"), 4000, 'the stop confirmation');
         const stopAsk = await js("document.querySelector('#overlay .dialog')?.innerText.replace(/\\s+/g, ' ') ?? ''");
         await js("document.querySelector('#overlay .dialog [data-dlg=yes]').click()");
@@ -184,6 +188,9 @@ module.exports = (win, app, product) => {
         log('c7 stopped by you (asked:', stopAsk.slice(0, 40), '): starts in 3 s of polls:', bgs().length - n, '| saved:', prefs().stoppedByUser, '| pill:', await pill(), '| Start bar:', startBar.slice(0, 140));
         check(/^Stop .*\?/.test(stopAsk) && bgs().length === n && prefs().stoppedByUser === true && (await pill()) === '○ coordinator stopped', 'Test Lab started the coordinator the person stopped');
         check(/is stopped/.test(startBar) && /you stopped it/.test(startBar) && /claude .*--resume/.test(startBar) && await js("!!document.querySelector('#chat .c-start [aria-label=\"Start: continue its conversation\"]') && !document.querySelector('#chat [aria-label=\"Stop coordinator\"]')"), 'the stopped console has no Start bar naming the command');
+        // c7b what it said last stays, with nothing above it that is not true any more
+        const last = await screen(); const above = await lineAbove(); const old = JSON.parse(await js(`(async () => { con.note = 'Detached. The session keeps running.'; consoleBar(); const b = document.querySelector('#chat-console .bar'); const a = b.hidden ? '' : b.innerText; con.note = null; const was = chat.health; chat.health = { ...was, status: 'ok', own: null }; chat.togNote = 'QA Loop is running. Stop it first.'; chat.noteNew = false; await refreshHealth(); renderChat(); return JSON.stringify([a, chat.togNote]); })()`)); log('c7b', JSON.stringify([last.slice(0, 60), above, old]));
+        check(/coordinator session/.test(last) && !above && !old[0] && !old[1], `after its stop the panel says: ${JSON.stringify([last.slice(0, 60), above, old])}`);
         await shot('coordinator-stopped-by-you');
       } else if (which === 'continue') {
         // a stopped coordinator is remembered: it is continued with its conversation, not doubled

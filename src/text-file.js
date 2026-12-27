@@ -14,4 +14,7 @@ function wholeLetters(buf) {
   return b < 0xf8 && needs > buf.length - i ? i : buf.length;
 }
 
-module.exports = { wholeLetters, textOf, readTextFile, readJsonFile };
+// How much of the first n units of a text is whole signs: an emoji is two units, and each half alone arrives as a broken one.
+const wholeSigns = (text, n) => (text.length > n && /[\uD800-\uDBFF]/.test(text[n - 1]) && /[\uDC00-\uDFFF]/.test(text[n]) ? n - 1 : n);
+
+module.exports = { wholeSigns, wholeLetters, textOf, readTextFile, readJsonFile };

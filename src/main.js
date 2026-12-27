@@ -21,7 +21,7 @@ const handbooks = require('./handbook'); // the coordinator's handbook, copied b
 const legacy = require('./legacy');
 const { ticketReach } = require('./product/ticket');
 const os = require('node:os');
-const loop = require('./loop'); const { claudeConfigFile } = require('./claude-home');
+const loop = require('./loop'); const { wholeSigns } = require('./text-file'); const { claudeConfigFile } = require('./claude-home');
 
 app.setName('Test Lab');
 if (!app.isPackaged && process.env.TEST_LAB_USERDATA) app.setPath('userData', process.env.TEST_LAB_USERDATA);
@@ -126,7 +126,8 @@ function feedPty(t, data, say = () => {}) {
   t.queue = (t.queue ?? '') + data; t.sent += data.length;
   const pump = () => {
     t.pump = null; if (!t.queue) return t.drained?.();
-    const piece = t.queue.slice(0, PASTE_PIECE); t.queue = t.queue.slice(PASTE_PIECE);
+    const at = wholeSigns(t.queue, PASTE_PIECE);
+    const piece = t.queue.slice(0, at); t.queue = t.queue.slice(at);
     try { t.pty.write(piece); } catch { const lost = t.queue.length + piece.length; t.queue = ''; say(`The terminal closed while a paste was being written: the last ${count(lost)} characters were not sent.`); return t.drained?.(); }
     if (t.queue) t.pump = setTimeout(pump, PASTE_GAP_MS); else t.drained?.();
   };
@@ -177,7 +178,8 @@ async function openSession(sender, key, { cols = 100, rows = 30 } = {}) {
   key = String(key ?? ''); closeSession(key);
   const s = product?.sessionFor(key);
   if (!s) return { ok: false, error: 'This session is not running. Continue it to talk to it.' };
-  if (!/^[a-f0-9]{6,12}$/.test(s.job) || !((await quiet(loop.listSessions(s.bin))) ?? []).some((x) => x.id === s.job)) return { ok: false, error: 'Claude Code no longer lists this session.' };
+  const list = await quiet(loop.listSessions(s.bin)); if (!list) return { ok: false, error: NO_LIST };
+  if (!/^[a-f0-9]{6,12}$/.test(s.job) || !list.some((x) => x.id === s.job)) return { ok: false, error: 'Claude Code no longer lists this session.' };
   if (leavingApp) return { ok: false, error: LEAVING }; closeSession(key); // (opened twice, or a quit, while Claude Code was being asked: a terminal nobody closes keeps the app from ending)
   let pty;
   try { const l = launchWith(s.bin, ['attach', s.job]); pty = guardPty(loadPty().spawn(l.file, [...l.pre, 'attach', s.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } })); }
@@ -189,13 +191,15 @@ async function openSession(sender, key, { cols = 100, rows = 30 } = {}) {
   setTimeout(() => sayCutPaste(key, sayTo(sender, 'session-note', key)), 300);
   return { ok: true, secrets: !!s.secrets };
 }
+const NO_LIST = 'Claude Code did not give its list of sessions, so the terminal was not opened. The session may still work.';
 function closeConsole({ finish = false, say } = {}) { if (term) { const t = term; term = null; t.of = 'console'; if (finish) letGo(t, say); else dropPty(t); } }
 async function openConsole(sender, { cols = 100, rows = 30 } = {}) {
   closeConsole();
   const co = coordination(model).coordinator;
   if (!co) return { ok: false, error: 'No coordinator session is running. The panel shows that session; a project\'s runs are followed and answered on their ticket in the Projects view.' };
   const claudeBin = findBin('claude', process.env.TEST_LAB_CLAUDE_BIN);
-  if (!/^[a-f0-9]{6,12}$/.test(co.job) || !((await quiet(loop.listSessions(claudeBin))) ?? []).some((s) => s.id === co.job)) return { ok: false, error: 'The coordinator session is not in Claude Code\'s list of sessions' };
+  const list = await quiet(loop.listSessions(claudeBin)); if (!list) return { ok: false, error: NO_LIST };
+  if (!/^[a-f0-9]{6,12}$/.test(co.job) || !list.some((s) => s.id === co.job)) return { ok: false, error: 'The coordinator session is not in Claude Code\'s list of sessions' };
   if (leavingApp) return { ok: false, error: LEAVING }; closeConsole(); // (as above)
   let pty;
   try { const l = launchWith(claudeBin, ['attach', co.job]); pty = guardPty(loadPty().spawn(l.file, [...l.pre, 'attach', co.job], { name: 'xterm-256color', cols: Math.max(40, Math.min(300, cols | 0)), rows: Math.max(10, Math.min(120, rows | 0)), cwd: os.homedir(), env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } })); }
@@ -242,6 +246,7 @@ function loopStatus() {
   // what the coordinator's session asks is Claude Code's text too (a command line can quote a password): masked here,
   // before the panel, the header, the notification or the tray read it
   try { if (product?.pipeline?.maskAny) h = product.pipeline.maskAny(h); } catch { /* the product is not set up yet */ }
+  if (startProblem?.kind === 'failed' && co.coordinator && h.status !== 'down') startProblem = null; // it runs after all: an old reason must not come back with its next end
   if (h.status === 'down' && pr.unread) h = { ...h, label: 'not started', reason: `Test Lab does not know whether you had stopped the coordinator: ${pr.unread}. So it did not start it. Start it when you want it.` };
   else if (h.status === 'down' && pr.stoppedByUser) h = { ...h, label: 'stopped by you', reason: 'You stopped the coordinator. Test Lab does not start it again until you start it (or switch "keep running" off and on).' };
   else if (h.status !== 'down' && stopWanted && co.coordinator?.job === stopWanted.job) h = { ...h, reason: `You stopped the coordinator, and it goes on. ${stopWanted.error}` };
@@ -887,7 +892,7 @@ app.whenReady().then(() => {
       else if (action === 'restart' && co?.sessionId && co.owned === true) r = await restartCoordinator(co);
       else r = await loop.control({ action: String(action), claudeBin: claudeBin(), workspace: loopWorkspace(), job: co?.job ?? null, coordinator: co });
       // stopped from Test Lab: it stays stopped until the person starts it again
-      if (r.ok && action === 'stop') prefs.set({ stoppedByUser: true });
+      if (r.ok && action === 'stop') { prefs.set({ stoppedByUser: true }); startProblem = null; } // (why an earlier start failed is over with it)
       stopWanted = action === 'stop' && r.still ? { job: co.job, coordinator: co, error: r.error } : null;
       if (r.ok || action !== 'stop') closeConsole(); // (not stopped: it works on, and so does its terminal)
     }

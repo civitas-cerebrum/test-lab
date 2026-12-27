@@ -768,7 +768,8 @@ function closeDetail() { state.ticket = null; state.hit = null; state.detail = n
 function placePreview() {
   const p = $('#preview'); if (!p) return; const panel = $('#studio #s-panel'); if (panel) panel.inert = !p.hidden; if (p.hidden) return; // (what the preview covers takes neither Tab nor Enter)
   if (!panel || !studio.open) { state.viewer = null; opener = null; p.hidden = true; p.innerHTML = ''; return; }
-  const r = panel.getBoundingClientRect(); const top = Math.max(r.top, 0); const bottom = Math.min(r.bottom, innerHeight);
+  // (as much of the panel as shows: what is scrolled away lies under the header)
+  const r = panel.getBoundingClientRect(); const pane = panel.closest('.s-pane')?.getBoundingClientRect() ?? { top: 0, bottom: innerHeight }; const top = Math.max(r.top, pane.top, 0); const bottom = Math.min(r.bottom, pane.bottom, innerHeight);
   Object.assign(p.style, { left: `${r.left}px`, top: `${top}px`, width: `${r.width}px`, height: `${Math.max(120, bottom - top)}px` });
 }
 addEventListener('resize', () => placePreview());
@@ -918,7 +919,7 @@ $('#search')?.addEventListener('input', (e) => { state.query = e.target.value; r
 document.addEventListener('keydown', (e) => {
   const typing = !!$('#search') && document.activeElement === $('#search');
   if (sheet.mode) { if (e.key === 'Escape' && !document.querySelector('#overlay .dialog')) leaveSheet(); return; }
-  if (!typing && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName ?? '')) return;
+  if (!typing && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName ?? '') && !deadTerm(document.activeElement)) return;
   if (e.key === 'Escape') {
     if (state.viewer) { state.viewer = null; showViewer(); } else if (typing) { $('#search').blur(); if (state.query) { state.query = ''; $('#search').value = ''; renderSide(); renderMain(); } } else if (state.ticket) closeDetail();
     return;

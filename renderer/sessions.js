@@ -79,7 +79,7 @@ function stermEnsure() {
   // opened again only by the person
   // what became of a paste (too long, queued, finished in the background): said in the session's header lines
   window.lab.sessions.onNote((key, text) => { if (!text) { if (ss.paste?.id !== key) return; ss.paste = null; clearTimeout(ss.pasteTimer); if (studio.view === 'sessions') renderStudio(); return; } ss.paste = { id: key, text }; clearTimeout(ss.pasteTimer); ss.pasteTimer = setTimeout(() => { ss.paste = null; if (studio.view === 'sessions') renderStudio(); }, 30e3); if (studio.view === 'sessions') renderStudio(); });
-  window.lab.sessions.onExit((key, info = {}) => { if (key === sterm.key) { sterm.attached = false; sterm.key = null; ss.closed = { id: key, line: info.last || null }; refreshSessions().then(() => document.querySelector('#studio [data-s="session-reattach"]')?.focus()); } });
+  window.lab.sessions.onExit((key, info = {}) => { if (key === sterm.key) { sterm.attached = false; sterm.key = null; ss.closed = { id: key, line: info.last || null }; refreshSessions().then(() => termFocus(document.querySelector('#studio [data-s="session-reattach"]'))); } });
   new ResizeObserver(() => { if (!host.hidden) { try { sterm.fit.fit(); } catch { /* not laid out yet */ } } }).observe(host);
 }
 async function stermDetach() { if (sterm.key) { const k = sterm.key; sterm.key = null; sterm.attached = false; await window.lab.sessions.close(k); } }
@@ -101,17 +101,16 @@ function placeSessionTerm() {
   const host = $('#session-console'); if (!host) return;
   const slot = $('#studio .ss-slot');
   const show = !!slot && studio.open && studio.view === 'sessions' && !!ss.open && sterm.attached && sterm.key === ss.open;
-  host.hidden = !show; if (!show) { sterm.shown = false; return; }
+  const had = host.contains(document.activeElement); host.hidden = !show; if (!show) { sterm.shown = false; if (had && studio.open && studio.view === 'sessions') seenOne($('#studio'), '[data-s=session-reattach]', '[data-s=sessions-back]', '.ss-row.sel', '.ss-row')?.focus({ preventScroll: true }); return; }
   const r = slot.getBoundingClientRect();
   Object.assign(host.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
   try { sterm.fit.fit(); } catch { /* not laid out yet */ }
   // opened (a row, Enter, a ticket's link, a notification): the keyboard is the session's from the first key
-  const mayFocus = () => !document.querySelector('#overlay .dialog') && !document.querySelector('#sheet:not([hidden])');
   if (!sterm.shown) {
-    sterm.shown = true; if (mayFocus()) sterm.term.focus();
+    sterm.shown = true; termFocus(sterm.term);
     // after "Continue": the second half of a double click lands on the button's place when the terminal is already
     // up, and takes the keyboard to the page. Half a second on, a keyboard that is nowhere is the session's again.
-    if (Date.now() - (ss.continuedAt ?? 0) < 20e3) { ss.continuedAt = 0; setTimeout(() => { if (sterm.shown && document.activeElement === document.body && mayFocus()) sterm.term.focus(); }, 500); }
+    if (Date.now() - (ss.continuedAt ?? 0) < 20e3) { ss.continuedAt = 0; setTimeout(() => { if (sterm.shown && document.activeElement === document.body) termFocus(sterm.term); }, 500); }
   }
 }
 window.addEventListener('resize', () => placeSessionTerm());
@@ -215,7 +214,7 @@ function ssDetailHtml(s) {
       ${s.newVerdict ? `<div class="ss-hint" id="ss-replaced">It wrote a new verdict (${esc(s.newVerdict)}): ${s.newer && s.ticketState === 'awaiting-approval' ? `it waits for you on the ticket. ${esc(s.newer)}` : s.ticketState === 'posted' ? 'it was posted to Jira, as you allowed under Settings → Permissions. The ticket shows what was sent.' : s.ticketState === 'posting' ? 'it is being posted to Jira, as you allowed under Settings → Permissions.' : 'the ticket\'s draft was replaced and waits for your approval. The earlier draft is kept on the ticket, where you can bring it back.'}</div>` : ''}
       ${unusedHtml(s.unused)}
       ${ss.note ? `<div class="g fail ss-note">${esc(ss.note)}</div>` : ''}
-      ${ss.closed?.id === s.id ? `<div class="ss-closed" id="ss-closed"><div><b>${ss.closed.failed ? 'The terminal could not open.' : 'The terminal closed.'}</b> The session itself goes on.${ss.closed.line ? ` Claude Code's last line: <code>${esc(ss.closed.line)}</code>` : ''}</div><button class="btn primary" data-s="session-reattach" data-key="${esc(s.id)}">Open terminal again</button></div>` : '<div class="ss-slot" aria-label="The session\'s terminal"></div>'}</div>`;
+      ${ss.closed?.id === s.id ? `<div class="ss-closed" id="ss-closed"><div><b>${ss.closed.failed ? 'The terminal could not open.' : 'The terminal closed.'}</b>${ss.closed.failed ? ` ${esc(ss.closed.line ?? '')}` : ` The session itself goes on.${ss.closed.line ? ` Claude Code's last line: <code>${esc(ss.closed.line)}</code>` : ''}`}</div><button class="btn primary" data-s="session-reattach" data-key="${esc(s.id)}">Open terminal again</button></div>` : '<div class="ss-slot" aria-label="The session\'s terminal"></div>'}</div>`;
   }
   const steps = ss.lastFor === s.id && ss.last ? ss.last : null;
   return `<div class="ss-page open">${head}
@@ -264,7 +263,8 @@ async function sessionsClick(btn) {
     const s = ssOf(key); if (!s) return true;
     const what = s.talk ? 'The session stops where it is. Its conversation is kept, and the ticket\'s draft stays as it is.' : 'The session stops where it is and its conversation is kept. The ticket\'s run ends; if it has not written its verdict, the ticket shows "stopped" and can be run again.';
     if (await confirmDialog(`<h3>Stop the session of ${esc(s.key)}?</h3><div class="dim">${what}</div>`, [['no', 'Keep it running'], ['yes', 'Stop', 'danger']]) !== 'yes') return true;
-    ss.busy = key; renderStudio(); const r = await window.lab.sessions.stop(key); ss.busy = null; ss.note = r.ok ? null : `Not stopped: ${r.error}`; await refreshSessions(); return true;
+    // (it may have ended while the question was open: then nothing is left to stop, and nothing went wrong)
+    ss.busy = key; renderStudio(); const r = ssOf(key)?.live ? await window.lab.sessions.stop(key) : { ok: true }; ss.busy = null; ss.note = null; await refreshSessions(); if (!r.ok && ssOf(key)?.live) { ss.note = `Not stopped: ${r.error}`; renderStudio(); } return true;
   }
   if (a === 'session-go-on') return goOnAsk(key);
   if (a === 'session-continue') {

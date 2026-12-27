@@ -291,7 +291,7 @@ In development the app runs from Electron's own bundle, which `scripts/dev-name.
 
 ## Configuration
 
-**Keys** (press `?` in the app for this list). `/` find a ticket · `j`/`k` or `↓`/`↑` next / previous ticket · `1`–`6` ticket tabs · `s` Sessions · `Ctrl+]` leave a session's terminal for the list · `←`/`→`, `Home`/`End` move in the tab row · `r` go to the run button, `Enter` presses it · `c` the coordinator (again: its console) · `,` Settings · `Esc` close or clear · `?` these shortcuts
+**Keys** (press `?` in the app for this list). `/` find a ticket · `j`/`k` or `↓`/`↑` next / previous ticket · `1`–`6` ticket tabs · `s` Sessions · `Ctrl+]` leave a terminal (a session's for the list, the coordinator's for its panel) · `←`/`→`, `Home`/`End` move in the tab row · `r` go to the run button, `Enter` presses it · `c` the coordinator (again: its console) · `,` Settings · `Esc` close or clear · `?` these shortcuts
 
 **Settings for an attached loop.** When a QA pipeline is set up on this computer, **Settings** (the gear in the header, or `,`) also shows its groups. They edit the files the QA workflow already reads; Test Lab keeps no copy of its own. **Settings → Coordinator** is where a Claude Code session you started yourself is attached as the coordinator (it lists the sessions in, above or inside the project's folders) and where **Keep running** is switched; an attached session keeps its own instructions and is never stopped, restarted or continued by Test Lab without your yes.
 
