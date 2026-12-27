@@ -446,7 +446,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const foldersOf = (pid, key) => [...new Set((peek(pid).tickets[key]?.runs ?? []).map((r) => r.repo).filter(Boolean))];
   const goneSaid = (project) => `The folder this run started in is not there any more: ${project.repo}. A new run (↻) works in the project's folder.`;
   // the ticket's last run that was one: a try to continue it that started no session changed nothing, so it can be tried again
-  const lastRun = (t) => [...(t?.runs ?? [])].reverse().find((r) => !(r.notStarted && r.resumedFrom && !r.job)) ?? null;
+  const lastRun = (t) => [...(t?.runs ?? [])].reverse().find((r) => !(r.resumedFrom && !r.job && (r.notStarted || r.endedAt))) ?? null;
   const sessionOf = (t) => [...(t?.runs ?? [])].reverse().find((r) => r.sessionId && r.job && r.sdir) ?? null; // the run whose session goes on when the ticket's work is continued
   const runDir = (project, runId) => path.join(project.repo, '.testlab', 'runs', runId);
   const sessionDir = (pid, runId) => path.join(dir, pid, 'sessions', runId);
