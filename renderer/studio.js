@@ -751,16 +751,16 @@ function playHtml(t, active, canRun, attrs = (act) => `data-s="${act}"`) {
   // the first run is the one a newcomer has to find: its button says so; the other controls are icons
   const first = () => `<button type="button" class="btn primary run-first" ${attrs('run')} title="${esc(`Test Lab tests the ticket and drafts what to post. ${thenSays()}`)}">${icon('play')}Run test</button>`;
   // another ticket runs: ▶ puts this one next, and the queue keeps that promise with auto pick-up on or off
-  const after = studio.status?.active?.key; const resume = t.state === 'paused' ? !!t.runs?.some((r) => r.sessionId) : DIDNT.includes(t.state) ? !!t.resumable : !!t.deferred?.resume;
+  const after = studio.status?.active?.key; const resume = t.state === 'paused' ? !!t.runs?.some((r) => r.sessionId) && !t.envMoved : DIDNT.includes(t.state) ? !!t.resumable : !!t.deferred?.resume;
   const take = () => (t.state === 'queued' ? b('queued', resume ? 'Do not continue it' : 'Remove from queue', 'dequeue') : '');
-  const later = () => (attrs('x') !== 'data-s="x"' || !after || after === t.key || t.decide || !['queued', 'removed', 'skipped', ...DIDNT, ...(resume ? ['paused'] : [])].includes(t.state) ? '' : (t.asked ? '' : `<button type="button" class="btn primary run-after" ${attrs('run-after')} title="${esc(`It ${resume ? 'continues where it stopped' : 'is tested'} by itself when ${after} is done, with auto pick-up on or off`)}">${icon('play')}${esc(askedText(after, resume, t.state === 'paused'))}</button>`) + (t.asked ? take() : ''));
+  const later = () => (attrs('x') !== 'data-s="x"' || !after || after === t.key || t.decide || !['queued', 'removed', 'skipped', ...DIDNT, ...(resume || t.envMoved ? ['paused'] : [])].includes(t.state) ? '' : (t.asked ? '' : `<button type="button" class="btn primary run-after" ${attrs('run-after')} title="${esc(`It ${resume ? 'continues where it stopped' : 'is tested'} by itself when ${after} is done, with auto pick-up on or off`)}">${icon('play')}${esc(askedText(after, resume, t.state === 'paused'))}</button>`) + (t.asked ? take() : ''));
   let out = '';
   if (t.stopping) out = ''; // it is on its way: a second press would change nothing
   else if (active) out = b('pause', 'Pause', 'pause') + b('stop', 'Stop', 'stop', 'danger');
-  else if (t.state === 'paused') out = (canRun ? b('play', 'Resume', 'resume', 'primary') : later()) + b('stop', 'Stop', 'stop', 'danger');
+  else if (t.state === 'paused') out = (!canRun ? later() : t.envMoved ? b('replay', 'Start over', attrs('x') === 'data-s="x"' ? 'start-over' : 'run', 'primary') : b('play', 'Resume', 'resume', 'primary')) + b('stop', 'Stop', 'stop', 'danger');
   else if (!canRun) out = later();
   else if (FINISHED.includes(t.state)) out = attrs('x') === 'data-s="x"' ? `<button type="button" class="btn run-first" ${attrs('again')} aria-label="Run again" title="The same scenarios, on the latest build">${icon('play')}Run again</button>` : b('play', 'Run again', 'again');
-  else if (DIDNT.includes(t.state)) out = (t.runs?.some((r) => r.sessionId) ? b('play', 'Continue', 'resume', 'primary') : '') + b('replay', 'Start over', 'run');
+  else if (DIDNT.includes(t.state)) out = (t.runs?.some((r) => r.sessionId) && !t.envMoved ? b('play', 'Continue', 'resume', 'primary') : '') + b('replay', 'Start over', 'run');
   else out = first() + (t.state === 'removed' ? b('queue', 'Add to queue', 'enqueue') : '');
   return out ? `<span class="runctl" role="group" aria-label="Run controls">${out}</span>` : '';
 }
@@ -774,7 +774,7 @@ function laneLinkHtml(key) {
 function willHtml(t) {
   const x = t.target ?? {};
   const parts = [x.pr ? `PR ${x.pr}` : null, x.build ? (/^latest/.test(x.build) ? x.build : `build ${x.build}`) : null, x.platform, x.env].filter(Boolean);
-  return `<span class="will">Will test: ${parts.map((p) => `<b>${esc(p)}</b>`).join('<span class="sp"> · </span>')}${x.envGone ? `<span class="sp"> · </span><span class="g warn" id="env-gone" style="width:auto">no environment "${esc(x.envGone)}" any more: nothing starts until Settings → Project has one</span>` : ''}${x.envOpen ? `<span class="faint" id="env-open"> (the stage "${esc(t.stageName ?? 'Test')}" names no environment, so the run is given all ${x.envOpen}; choose one in Settings → Project)</span>` : ''}</span>`;
+  return `<span class="will">${t.envMoved && t.state === 'paused' ? 'Was testing' : 'Will test'}: ${parts.map((p) => `<b>${esc(p)}</b>`).join('<span class="sp"> · </span>')}${x.at ? ` <span class="faint" data-at>${esc(x.at)}</span>` : ''}${x.envGone ? `<span class="sp"> · </span><span class="g warn" id="env-gone" style="width:auto">no environment "${esc(x.envGone)}" any more: nothing starts until Settings → Project has one</span>` : ''}${x.envOpen ? `<span class="faint" id="env-open"> (the stage "${esc(t.stageName ?? 'Test')}" names no environment, so the run is given all ${x.envOpen}; choose one in Settings → Project)</span>` : ''}</span>`;
 }
 const canRunNow = (t) => !studio.status?.active && !studio.status?.asking && !['running', 'needs-you', 'posting'].includes(t.state);
 // the Will-test row; a run that did not finish has its controls on its recovery card only
@@ -783,13 +783,13 @@ const canRunNow = (t) => !studio.status?.active && !studio.status?.asking && !['
 function testedHtml(t) {
   const x = t.tested; const build = x.build ?? buildOf(x.earlier ? '' : ddOf(t)?.runs?.find((r) => r.build)?.build)?.text ?? null;
   const parts = [x.pr ? `PR ${x.pr}` : null, build, x.platform, x.env].filter(Boolean);
-  return `<span class="will tested">Tested: ${parts.map((p) => `<b>${esc(p)}</b>`).join('<span class="sp"> · </span>')}${build ? '' : '<span class="sp"> · </span><span class="faint">build not recorded</span>'}</span>`;
+  return `<span class="will tested">Tested: ${parts.map((p) => `<b>${esc(p)}</b>`).join('<span class="sp"> · </span>')}${x.at ? ` <span class="faint" data-at>${esc(x.at)}</span>` : x.atUnknown ? ' <span class="faint" data-at>address not known</span>' : ''}${build ? '' : '<span class="sp"> · </span><span class="faint">build not recorded</span>'}</span>`;
 }
 function runRowHtml(t, active, canRun) {
   // a code folder of the project the run's session was not given (it is not there, or Claude Code does not trust it):
   // named here, on the ticket, since what was tested was tested without it
   const notGiven = (t.notGiven ?? []).length ? `<div class="s-msg g warn" id="not-given">This run's session was not given ${t.notGiven.map((x) => `<b>${esc(x.dir)}</b> (${esc(x.why)})`).join(', ')}. ${t.notGiven.some((x) => /exist/.test(x.why)) ? 'Put the folder back at that path: Test Lab has no screen that changes it at the moment.' : ''}</div>` : '';
-  return `<div class="runrow" data-runrow>${t.tested && !active && (FINISHED.includes(t.state) || t.state === 'posting') ? testedHtml(t) : willHtml(t)}<span class="grow"></span>${DIDNT.includes(t.state) && !active ? '' : playHtml(t, active, canRun)}</div>${notGiven}${unusedLine(t)}`;
+  return `<div class="runrow" data-runrow>${t.tested && !active && (FINISHED.includes(t.state) || t.state === 'posting') ? testedHtml(t) : willHtml(t)}<span class="grow"></span>${DIDNT.includes(t.state) && !active ? '' : playHtml(t, active, canRun)}</div>${t.envMoved ? `<div class="s-msg ${active ? 'dim' : 'g warn'}" id="env-moved" role="status">${esc(t.envMoved)}</div>` : ''}${t.envUnsure ? `<div class="s-msg dim" id="env-unsure" role="status">${esc(t.envUnsure)}</div>` : ''}${notGiven}${unusedLine(t)}`;
 }
 // The ticket page: key, title and one status line, then the tab row at the top. Overview is the default tab: the
 // "Will test" line with the run controls and the one state card (#pin) the ticket's state calls for.
@@ -865,8 +865,8 @@ function pinHtml(t, active) {
   if (t.state === 'needs-you') return `<section class="pin q" id="pin" tabindex="-1" data-pin="question">${waitingHtml(t, active)}</section>`;
   if (d && t.state === 'awaiting-approval') return `<section class="pin" id="pin" tabindex="-1" data-pin="draft">${draftHtml(t, d)}</section>`;
   // stopped by a limit (spending, or hours of work), not by the person: the reason and the amount, in the run's own words
-  if (t.state === 'paused' && cutSays(t)) return `<section class="pin q" id="pin" tabindex="-1" data-pin="limit"><div class="pin-h"><span class="what warn">${cutSays(t)}</span><span class="aside">its session kept</span></div><div>${esc(t.error ?? '')}</div><div class="dim">Nothing runs on this ticket until you continue it; other tickets and auto pick-up carry on.${t.limit ? ' The limits are in <button type="button" class="link-btn" data-s="open-project-settings">Settings → Project</button>.' : ''}</div></section>`;
-  if (t.state === 'paused') return '<section class="pin q" id="pin" tabindex="-1" data-pin="paused"><div class="pin-h"><span class="what warn">Paused</span><span class="aside">at a safe point, its session kept</span></div><div>Held between two steps of the run. Nothing runs on this ticket until you resume; other tickets and auto pick-up carry on.</div></section>';
+  if (t.state === 'paused' && cutSays(t)) return `<section class="pin q" id="pin" tabindex="-1" data-pin="limit"><div class="pin-h"><span class="what warn">${cutSays(t)}</span><span class="aside">its session kept</span></div><div>${esc(t.error ?? '')}</div><div class="dim">Nothing runs on this ticket until you ${t.envMoved ? 'start it over' : 'continue it'}; other tickets and auto pick-up carry on.${t.limit ? ' The limits are in <button type="button" class="link-btn" data-s="open-project-settings">Settings → Project</button>.' : ''}</div></section>`;
+  if (t.state === 'paused') return `<section class="pin q" id="pin" tabindex="-1" data-pin="paused"><div class="pin-h"><span class="what warn">Paused</span><span class="aside">at a safe point, its session kept</span></div><div>Held between two steps of the run. Nothing runs on this ticket until you ${t.envMoved ? 'start it over' : 'resume'}; other tickets and auto pick-up carry on.</div></section>`;
   if (t.state === 'rejected' && d) return `${notPostedHtml(t)}${(t.posted?.writes ?? []).some((w) => !postRecord.unknown(w)) ? postedHtml(t) : ''}`;
   if (t.state === 'posting') return postingHtml(t);
   // a ticket posted before whose later run did not finish: how to go on comes first, what was posted stays below it
