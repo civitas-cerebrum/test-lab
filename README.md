@@ -155,7 +155,7 @@ The board lists tickets by state: needs you, posting failed (a part of a post wa
 
 **Settings → App** shows the Achilles version in use and an **auto-update** switch.
 
-**Achilles updates itself.** Each launch asks the npm registry for the latest `@civitas-cerebrum/achilles`. A newer release is downloaded, checked against the registry's checksum and used for the next run; a run in flight keeps the copy it started with. A release that needs other libraries than this Test Lab carries is not adopted (Settings → App says a Test Lab update is needed). On any failure the copy that shipped with the app is used.
+**Achilles updates itself.** Each launch asks the npm registry for the latest `@civitas-cerebrum/achilles`. A newer release is downloaded, checked against the registry's checksum and used for the next run; a run in flight keeps the copy it started with (when that copy came with Test Lab and Test Lab itself is updated, a run that is continued goes on with the new one, and its record says so). A release that needs other libraries than this Test Lab carries is not adopted (Settings → App says a Test Lab update is needed). On any failure the copy that shipped with the app is used.
 
 ## Safety
 

@@ -134,5 +134,8 @@ function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = 
   fs.mkdirSync(dataDir, { recursive: true });
   return { current, update, choose, status: () => ({ ...current(), ...last, bundled: bundled.version }) };
 }
+// The version a folder holds now, or null. The copy that came with Test Lab lies where the one before it lay, so after an
+// update of Test Lab a run that goes on finds another version there than the one it started with
+function versionIn(dir) { const pkg = dir ? json(path.join(dir, 'package.json')) : null; return pkg?.name === PACKAGE && pkg.version ? String(pkg.version) : null; }
 
-module.exports = { createAchilles, untar, PACKAGE };
+module.exports = { createAchilles, versionIn, untar, PACKAGE };
