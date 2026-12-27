@@ -1426,6 +1426,8 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert.equal(coord.chooseFolder({ workspace: repoA, folders: [repoB], home: H }), GH, 'two projects: the folder that holds them');
     mem(repoA); mem(GH);
     assert.equal(coord.chooseFolder({ workspace: repoA, home: H }), GH, 'the highest folder with the owner\'s Claude Code memory, so it applies');
+    fs.rmSync(path.join(H, '.claude'), { recursive: true }); for (const x of [repoA, GH]) mem(fs.realpathSync.native(x));
+    assert.equal(coord.chooseFolder({ workspace: repoA, home: H }), GH, 'also when it is kept under the real path, as Claude Code names it');
     assert.equal(coord.chooseFolder({ workspace: repoA, home: H, override: repoA }), repoA, 'a chosen folder that holds the projects wins');
     assert.equal(coord.chooseFolder({ workspace: repoA, folders: [repoB], home: H, override: repoA }), GH, 'a chosen folder that leaves a project out is not used');
     const far = path.join(H, 'elsewhere', 'repo'); fs.mkdirSync(far, { recursive: true });

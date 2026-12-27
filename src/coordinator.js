@@ -8,7 +8,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path'); const os = require('node:os');
 const { rules: phoneRules, shellWord } = require('./coordination-files'); const { ticketParts, notDone, unknown } = require('../renderer/post-record.js');
-const { claudeDir, jobDir, realFolder, inside, sameFolder } = require('./claude-home'); const { excludeLocally } = require('./git-exclude'); const { textOf, readTextFile, readJsonFile } = require('./text-file'); const { called } = require('./loop'); const { patient } = require('./product/safe-file');
+const { claudeDir, jobDir, projectDir, realFolder, inside, sameFolder } = require('./claude-home'); const { excludeLocally } = require('./git-exclude'); const { textOf, readTextFile, readJsonFile } = require('./text-file'); const { called } = require('./loop'); const { patient } = require('./product/safe-file');
 
 const READY = 'ready';
 const WATCHING = 'watching';
@@ -241,7 +241,7 @@ function coordinatorHold(co, key) {
 // folder, so the coordinator runs in the folder that holds the projects: from the folder all of them share, the
 // highest folder below the home folder that has Claude Code memory or a CLAUDE.md, else the shared folder itself.
 // override (coordinator-settings.json "folder") wins when it contains the projects.
-function chooseFolder({ workspace, folders = [], home, claudeHome = claudeDir(home), override = null, exists = fs.existsSync }) {
+function chooseFolder({ workspace, folders = [], home, override = null, exists = fs.existsSync }) {
   const all = [workspace, ...folders].filter(Boolean).map((f) => path.resolve(f));
   if (!all.length) return null;
   if (override && all.every((f) => inside(f, path.resolve(override)))) return path.resolve(override);
@@ -249,7 +249,7 @@ function chooseFolder({ workspace, folders = [], home, claudeHome = claudeDir(ho
   while (!all.every((f) => inside(f, common)) && path.dirname(common) !== common) common = path.dirname(common);
   // projects in unrelated places would share only the home folder or the disk's root: too wide, so the checkout itself
   if (inside(home, common) || path.dirname(common) === common) return path.resolve(workspace ?? all[0]);
-  const marked = (d) => exists(path.join(claudeHome, 'projects', realFolder(d).replace(/[^A-Za-z0-9]/g, '-'), 'memory', 'MEMORY.md')) || exists(path.join(d, 'CLAUDE.md'));
+  const marked = (d) => exists(path.join(projectDir(d, home), 'memory', 'MEMORY.md')) || exists(path.join(d, 'CLAUDE.md'));
   let best = null;
   for (let d = common; !sameFolder(d, home) && inside(d, home); d = path.dirname(d)) if (marked(d)) best = d;
   return best ?? common;

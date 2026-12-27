@@ -225,7 +225,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert(/circlesOf\(c\.stages\)/.test(src) && /circlesOf\(stages\)/.test(read('renderer/studio.js')), 'shown nowhere'); console.log('u15 stages that feed each other are warned about, where the moves are chosen');
   }
   if (process.platform !== 'win32') { // u16 a slow git never holds the app up while a folder is read (the stand-in git is a shell script)
-    const bin = path.join(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'testlab-slowgit-')), 'bin'); fs.mkdirSync(bin); fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\nsleep 0.4\necho true\n', { mode: 0o755 }); const was = process.env.PATH; process.env.PATH = `${bin}${path.delimiter}${was}`;
+    const bin = path.join(temp('slowgit'), 'bin'); fs.mkdirSync(bin); fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\nsleep 0.4\necho true\n', { mode: 0o755 }); const was = process.env.PATH; process.env.PATH = `${bin}${path.delimiter}${was}`;
     let last = Date.now(); let gap = 0; const beat = setInterval(() => { gap = Math.max(gap, Date.now() - last); last = Date.now(); }, 20);
     try { const r = await discoverRepo(path.dirname(bin)); gap = Math.max(gap, Date.now() - last); assert.equal(r.isGit, true); assert(gap < 300, `the app stood still for ${gap} ms`); } finally { clearInterval(beat); process.env.PATH = was; fs.rmSync(path.dirname(bin), { recursive: true, force: true }); }
     console.log('u16 a slow git does not hold the app up');
