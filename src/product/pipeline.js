@@ -2881,7 +2881,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     },
     requeue(pid, key) { if (beingSent(pid, key)) return { ok: false, error: SENDING(key) }; let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t && !['running', 'needs-you', 'posting'].includes(t.state)) { press(t); t.state = 'queued'; t.queuedAt = now(); t.error = null; delete t.deferred; delete t.withoutUntrusted; ok = true; } }); if (ok) tick(); return { ok }; },
     // the team's settings changed: what waited for something to be put right is tried again now
-    retryWaiting(pid) { update(pid, (st) => { for (const t of Object.values(st.tickets)) if (t.deferred?.fix) delete t.deferred; }); toldFix.clear(); setTimeout(() => tick(), 100); },
+    // (its turn comes now; that it was cut off, and is to be continued, stays on record)
+    retryWaiting(pid) { update(pid, (st) => { for (const t of Object.values(st.tickets)) if (t.deferred?.fix) t.deferred.until = new Date(0).toISOString(); }); toldFix.clear(); setTimeout(() => tick(), 100); },
     // The sessions go on when Test Lab closes: a tester keeps working, and the next start finds it again.
     close() { closed = true; for (const slot of [...live.values(), ...adrift]) { try { settle(slot); } catch { /* it could not be saved to the last */ } } for (const slot of talks.values()) if (slot.verdictUnsaved) talkVerdict(slot); team?.close(); clearInterval(timer); clearInterval(watcher); for (const slot of live.values()) keepWorked(slot); },
   };
