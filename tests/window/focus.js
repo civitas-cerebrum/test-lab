@@ -68,6 +68,11 @@ module.exports = (win, app) => {
         ipcMain.removeHandler('console-popout'); ipcMain.handle('console-popout', () => ({ ok: true })); // (nothing is opened on this computer)
         await js(`openChat()`); await until(`!!document.querySelector('#chat .c-start [data-chat]')`); await press('#chat .c-start [data-chat]'); await until('con.attached', 40000); await press('#chat [data-chat=popout]'); await until('!chat.open'); await js(`openChat()`); await until('con.attached', 20000); await wait(300); const said = await text('#chat'); log('f6 opened again:', said.slice(0, 160)); check(!/detached/i.test(said), `an attached panel says that it is detached: ${said.slice(0, 300)}`);
       });
+      await section('a stored status Jira does not list', async () => {
+        await js(`startEdit()`); await js(`(() => { const b = studio.builder; b.wf.trigger = ['Ready for testing']; b.step = BUILD_STEPS.indexOf('pick'); renderStudio(); return enterStep(); })()`); await until(`!!studio.builder.disc && !!document.querySelector('.s-step .s-status')`, 20000);
+        const chosen = () => js(`[...document.querySelectorAll('.s-step [data-s=trigger].on')].map((b) => b.dataset.name)`); const first = await chosen(); await shot('7-status'); if (first.length) await click('.s-step [data-name="Ready for testing"]'); await click('.s-step [data-s=trigger][data-name="Ready for QA"]'); const kept = await js('studio.builder.wf.trigger'); log('f7 shown as chosen:', JSON.stringify(first), '| after choosing the right one:', JSON.stringify(kept), await chosen());
+        check(JSON.stringify(first) === '["Ready for testing"]' && JSON.stringify(kept) === '["Ready for QA"]', `a stored status Jira does not list cannot be seen or taken off: ${JSON.stringify([first, kept])}`); await click('[data-s=builder-cancel]').catch(() => {}); await js(`(() => { studio.builder = null; renderStudio(); })()`);
+      });
       log('focus ok');
     } catch (err) { log('FAILED', err.message); await shot('failed').catch(() => {}); }
     app.exit(0);

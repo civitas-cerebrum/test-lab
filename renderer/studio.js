@@ -307,6 +307,9 @@ const text = (path, ph = '', type = 'text') => `<input type="${type}" data-b="${
 // every select carries the icon set's chevron, with room on its right (see .sel in style.css)
 const select = (path, options, { empty = null } = {}) => { const cur = getPath(studio.builder, path) ?? ''; return `<span class="sel"><select data-b="${path}" data-rerender="1">${empty != null ? `<option value="">${esc(empty)}</option>` : ''}${options.map((o) => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(l)}</option>`; }).join('')}</select>${icon('chevron')}</span>`; };
 
+// The stored pickup statuses Jira does not list (renamed or removed there): shown as chosen, so that they can be taken off
+const goneStatuses = (b) => b.wf.trigger.filter((n) => !b.disc.statuses.some((s) => s.name === n));
+const goneChip = (n) => `<button class="s-status on" data-s="trigger" data-name="${esc(n)}" aria-pressed="true" title="Jira does not list this status. Click to take it off.">${esc(n)} <span class="faint">not in Jira</span></button>`;
 // The same query the main process builds, shown as the person makes their choices.
 function builtJql(b) {
   const q = (s) => `"${String(s).replace(/["\\]/g, '')}"`;
@@ -359,10 +362,10 @@ function builderStep() {
     if (!b.disc) return '<h2>Workflow</h2><p class="dim">Reading the project\'s statuses, issue types, people and recent tickets…</p>';
     const D = b.disc;
     const chip = (s) => `<button class="s-status ${s.category} ${b.wf.trigger.includes(s.name) ? 'on' : ''}" data-s="trigger" data-name="${esc(s.name)}" title="${s.count} of the last ${D.sampled} updated tickets">${esc(s.name)}${s.count ? ` <span class="faint">${s.count}</span>` : ''}</button>`;
-    const names = D.statuses.map((s) => s.name);
+    const names = D.statuses.map((s) => s.name); const gone = goneStatuses(b);
     return `<h2>Workflow <span class="faint">${esc(D.project)}</span></h2>
       <p>These are ${esc(D.project)}'s statuses, read from Jira and grouped by Jira's own category (the order inside a group is not the workflow order). The number is how many of the last ${D.sampled} updated tickets are in each. Click the status where tickets wait for a tester.</p>
-      ${[['new', 'Not started'], ['indeterminate', 'In progress'], ['done', 'Done']].map(([cat, label]) => { const g = D.statuses.filter((x) => x.category === cat); return g.length ? `<div class="s-flow"><span class="s-cat">${label}</span>${g.map(chip).join('')}</div>` : ''; }).join('')}
+      ${[['new', 'Not started'], ['indeterminate', 'In progress'], ['done', 'Done']].map(([cat, label]) => { const g = D.statuses.filter((x) => x.category === cat); return g.length ? `<div class="s-flow"><span class="s-cat">${label}</span>${g.map(chip).join('')}</div>` : ''; }).join('')}${gone.length ? `<div class="s-flow"><span class="s-cat">Not in Jira</span>${gone.map(goneChip).join('')}</div>` : ''}
       <div class="dim s-msg">${esc(b.wf.trigger.length ? `Test Lab picks up tickets in ${b.wf.trigger.map((s) => `"${s}"`).join(' or ')}.` : D.reasons.trigger)} ${b.wf.trigger.join() === D.proposal.trigger.join() && D.proposal.trigger.length ? `<span class="faint">${esc(D.reasons.trigger)}</span>` : ''}</div>
       <h3>Which tickets</h3>
       <div class="filters">${D.types.filter((t) => !t.subtask).map((t) => `<button class="${b.wf.types.includes(t.type) ? 'on' : ''}" data-s="type" data-name="${esc(t.type)}">${esc(t.type)}${t.inTrigger ? ` <span class="faint">${t.inTrigger}</span>` : ''}</button>`).join('')}</div>
@@ -411,7 +414,7 @@ function builderStep() {
     const D = b.disc;
     return `<h2>Pick status & project folder</h2>
       ${b.discError ? `<div class="g fail s-msg">${esc(b.discError)}</div><div class="frow2"><button class="btn" data-s="discover">try again</button></div>` : !D ? '<p class="dim">Reading the project\'s statuses from Jira…</p>' : `
-      ${field('Test tickets in <span class="faint">(one or more)</span>', `<div class="s-flow">${D.statuses.filter((s) => s.category !== 'done').map((s) => `<button class="s-status ${s.category} ${b.wf.trigger.includes(s.name) ? 'on' : ''}" data-s="trigger" data-name="${esc(s.name)}" aria-pressed="${b.wf.trigger.includes(s.name)}">${esc(s.name)}</button>`).join('')}</div>`, `in ${esc(D.project)} · ${esc(b.wf.types.join(', ') || 'every type')}`)}`}
+      ${field('Test tickets in <span class="faint">(one or more)</span>', `<div class="s-flow">${D.statuses.filter((s) => s.category !== 'done' || b.wf.trigger.includes(s.name)).map((s) => `<button class="s-status ${s.category} ${b.wf.trigger.includes(s.name) ? 'on' : ''}" data-s="trigger" data-name="${esc(s.name)}" aria-pressed="${b.wf.trigger.includes(s.name)}">${esc(s.name)}</button>`).join('')}${goneStatuses(b).map(goneChip).join('')}</div>`, `in ${esc(D.project)} · ${esc(b.wf.types.join(', ') || 'every type')}`)}`}
       ${((l) => (l ? `<div class="s-note" id="s-left" role="status">What was set for <b>${esc(l.from)}</b> is not used for <b>${esc(l.to)}</b>: its ${esc(andList(l.what))}. Check what is chosen for ${esc(l.to)}, here and on the last step. To have it back, choose ${esc(l.from)} again.</div>` : ''))(leftBehind(b))}
       ${b.unNever?.length ? `<div class="s-warn" id="s-unnever" role="status">${b.unNever.map((n) => `"${esc(n)}"`).join(' and ')} ${b.unNever.length === 1 ? 'was' : 'were'} on the never-touch list. Tickets are tested from there now, so Test Lab comments on and moves them. Click it again to undo.</div>` : ''}
       ${b.id ? `<p class="dim">Pickup query and saved filters: <button type="button" class="link-btn" data-s="open-queries">Settings → Jira</button></p>` : ''}
