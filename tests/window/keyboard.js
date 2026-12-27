@@ -1,0 +1,47 @@
+// Driven by tests/window.js; fictional data only. The keyboard in the app's questions and lists, and what a ticket's page
+// says around a run: real mouse and key events, a data folder and a Jira of its own, sessions of the stand-in Claude Code.
+// Every check is made, also after one that failed, so one launch says all that is wrong.
+const fs = require('node:fs'); const path = require('node:path');
+module.exports = (win, app) => {
+  const T = process.env.T; const repo = `${T}/keyboard-repo`; const real = require('./real.js')(win); const { wait, js, until, click, key, find, at, text } = real;
+  const log = (...a) => console.log('[h]', ...a); const check = (ok, msg) => { if (!ok) log('FAILED', msg); };
+  const shot = async (name) => { await wait(150); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `keyboard-${name}.png`), (await win.webContents.capturePage()).toPNG()); };
+  const size = async (w, h) => { win.setContentSize(w, h); await until(`innerWidth === ${w}`).catch(() => {}); await wait(350); };
+  const section = async (name, fn) => { try { await fn(); log(name, 'done'); } catch (err) { log('FAILED', `${name}: ${err.message}`); await shot(`failed-${name.replace(/\W+/g, '-')}`).catch(() => {}); } };
+  // where the keyboard is: in the question, on the page behind it, or nowhere
+  const on = () => js(`(() => { const a = document.activeElement; const q = document.querySelector('#overlay .dialog, #coord-dialog'); return !a || a === document.body ? 'nowhere' : (q?.contains(a) ? 'question: ' : 'page: ') + (a.getAttribute('aria-label') || a.textContent.trim()).slice(0, 40); })()`);
+  const asked = () => js(`!!document.querySelector('#overlay .dialog, #coord-dialog')`);
+  win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
+  win.webContents.once('did-finish-load', async () => {
+    try {
+      fs.mkdirSync(repo, { recursive: true }); await real.start(); await size(1280, 860); await until(`!!studio.data`, 40000);
+      const made = await js(`(async () => { const c = await S().jiraConnect({ site: 'shop.atlassian.net', email: 'qa@example.test', token: 'stub-token' }); if (!c.ok) return c; return S().saveProject({ project: { name: 'Web shop', notes: '[fake:hand]', repo: ${JSON.stringify(repo)}, jira: { site: 'shop.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: { trigger: ['Ready for QA'], types: [], onPass: 'Tested', onFail: 'Rework' }, agent: { autonomy: 'autonomous' } } }); })()`);
+      if (!made.ok) throw new Error(`no project: ${JSON.stringify(made).slice(0, 300)}`);
+      const pid = await js(`(async () => { studio.builder = null; await loadStudio(); renderStudio(); return studio.data.projects[0].id; })()`);
+      const ticket = (k) => js(`S().status(${JSON.stringify(pid)}).then((s) => s.tickets.find((t) => t.key === ${JSON.stringify(k)}) ?? null)`);
+      const state = async (k, want, ms = 20000) => { const t0 = Date.now(); for (;;) { const t = await ticket(k); if (t?.state === want) return t; if (Date.now() - t0 > ms) throw new Error(`${k} is ${t?.state}, not ${want}`); await wait(120); } };
+      const show = () => js(`(async () => { await loadStatus(); renderStudio(); })()`); const open = async (k) => { await click(`#studio .s-ticket[data-key="${k}"]`); await until(`studio.sel === ${JSON.stringify(k)} && studio.drawn === ${JSON.stringify(k)}`); };
+      await js(`S().poll(${JSON.stringify(pid)})`); await show(); await until(`!!document.querySelector('.s-ticket[data-key="SHOP-101"]')`);
+
+      await section('questions', async () => {
+        await open('SHOP-101'); await click('#studio .runctl [data-s=run]'); await state('SHOP-101', 'running'); await until(`!!document.querySelector('#studio .runctl [data-s=stop]')`);
+        // Tab goes round the question's own buttons, and Enter never reaches what is behind it
+        await click('#studio .runctl [data-s=stop]'); await until(`!!document.querySelector('#overlay .dialog')`); await wait(150); const first = await on(); const seen = []; for (let i = 0; i < 5; i += 1) { await key('Tab'); seen.push(await on()); }
+        log('k1 Tab in the question:', JSON.stringify([first, ...seen])); check(first === 'question: Keep running' && seen.every((x) => x.startsWith('question: ')) && new Set(seen).size === 2, `Tab leaves the question: ${JSON.stringify([first, ...seen])}`);
+        check(await js(`!!document.querySelector('#studio').closest('[inert]')`), 'the page behind the question takes keys and clicks');
+        for (const k of ['j', 'r', 's', ',']) await key(k); await wait(250); const still = await js(`JSON.stringify([studio.view, studio.sel, !document.querySelector('#sheet')?.hidden && !!document.querySelector('#sheet')])`); check(still === JSON.stringify(['tickets', 'SHOP-101', false]), `a shortcut acts behind the question: ${still}`);
+        await key('Escape'); await until(`!document.querySelector('#overlay .dialog')`); await wait(150); const back = await on(); log('k2 after Esc:', back); check(back === 'page: Stop' && (await ticket('SHOP-101')).state === 'running', `after Esc the keyboard is not where it was: ${back}`);
+        check(!(await js(`!!document.querySelector('[data-behind]')`)), 'the page stays shut off after the question');
+        // a double click opens the question once, with the keyboard in it
+        const p = await find('#studio .runctl [data-s=stop]'); await at(p.x, p.y, { times: 2, hold: 40 }); await until(`!!document.querySelector('#overlay .dialog')`); await wait(400); const twice = await on(); log('k3 after a double click:', twice); check(twice === 'question: Keep running', `after a double click the keyboard is ${twice}`);
+        await key('Enter'); await wait(250); check(!(await asked()) && (await ticket('SHOP-101')).state === 'running', 'Enter does not press the button that has the keyboard');
+        // the coordinator's folder question goes by the same rules
+        await js(`(() => { chat.allow = { busy: false, error: null }; renderAllow(); })()`); await wait(150); const folder = await on(); const round = []; for (let i = 0; i < 4; i += 1) { await key('Tab'); round.push(await on()); } log('k4 the folder question:', JSON.stringify([folder, ...round])); await shot('1-folder-question');
+        check(folder.startsWith('question: ') && round.every((x) => x.startsWith('question: ')), `Tab leaves the folder question: ${JSON.stringify([folder, ...round])}`); await key('r'); await key('Escape'); await wait(300); check(!(await asked()), 'Esc does not close the folder question'); check((await on()).startsWith('page: '), 'the keyboard is lost after the folder question');
+        await js(`(() => { chat.allow = null; renderAllow(); })()`); await js(`S().stop(${JSON.stringify(pid)})`); await state('SHOP-101', 'stopped');
+      });
+      log('keyboard ok');
+    } catch (err) { log('FAILED', err.message); await shot('failed').catch(() => {}); }
+    app.exit(0);
+  });
+};
