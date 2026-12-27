@@ -419,7 +419,11 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // load: read anew, the caller's own to change. peek: for looking only (frozen), and not read again while the file is the
   // same one. The file grows with every ticket the project ever had (megabytes), so nothing reads it once per ticket.
   const load = (pid) => shaped(pid, (f) => f.read()); const peek = (pid) => shaped(pid, (f) => f.view());
-  const shaped = (pid, from) => { let j = null; try { j = from(stateFile(pid)); } catch { j = null; } j ??= {}; return { on: !!j.on, lastPoll: j.lastPoll ?? null, lastError: j.lastError ?? null, lastErrorKind: j.lastErrorKind ?? null, ...(j.more ? { more: true } : {}), ...(j.doubtful ? { doubtful: j.doubtful } : {}), ...(j.askedIds ? { askedIds: j.askedIds } : {}), tickets: j.tickets ?? {} }; };
+  // What a person said of a write without an answer (settledParts) was kept for a while among the routine questions Test Lab
+  // answered (answers: each with its list), where the ticket's page could not be drawn any more: told apart wherever it is read.
+  const routineAnswer = (a) => Array.isArray(a?.list);
+  const apart = (tickets) => { for (const [k, t] of Object.entries(tickets)) if (Array.isArray(t?.answers) && !t.answers.every(routineAnswer)) { const { answers, ...rest } = t; const own = answers.filter(routineAnswer); tickets = { ...tickets, [k]: { ...rest, ...(own.length ? { answers: own } : {}), settledParts: [...answers.filter((a) => typeof a?.there === 'boolean').map(({ id, there }) => ({ id, there })), ...(t.settledParts ?? [])].slice(-20) } }; } return tickets; };
+  const shaped = (pid, from) => { let j = null; try { j = from(stateFile(pid)); } catch { j = null; } j ??= {}; return { on: !!j.on, lastPoll: j.lastPoll ?? null, lastError: j.lastError ?? null, lastErrorKind: j.lastErrorKind ?? null, ...(j.more ? { more: true } : {}), ...(j.doubtful ? { doubtful: j.doubtful } : {}), ...(j.askedIds ? { askedIds: j.askedIds } : {}), tickets: apart(j.tickets ?? {}) }; };
   const removed = new Set(); // projects taken out of Test Lab: what was still on its way for one is not written any more
   const save = (pid, st) => { if (removed.has(pid)) return; if (doubtful.has(pid)) st.doubtful = doubtful.get(pid); stateFile(pid).write(st); onChange(pid); };
   // Every bug of a draft has an id of its own (uid), which it keeps when it is set aside, put back or edited: its place in
@@ -1729,8 +1733,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     askMaybe(x, d); return true;
   }
   // A second click with the same answer (a double click) is no error; another answer than the first is.
-  const answers = (x, id, there) => { x.answers = [...(x.answers ?? []).filter((a) => a.id !== id), { id, there }].slice(-20); };
-  const answered = (x, id, there) => ((x.answers ?? []).some((a) => a.id === id && a.there === there) ? true : 'That was answered already. Nothing was changed.');
+  const answers = (x, id, there) => { x.settledParts = [...(x.settledParts ?? []).filter((a) => a.id !== id), { id, there }].slice(-20); };
+  const answered = (x, id, there) => ((x.settledParts ?? []).some((a) => a.id === id && a.there === there) ? true : 'That was answered already. Nothing was changed.');
   const PR_NOTE = /^The comment on \S+ may have arrived although no answer came\./;
   // the draft waits, and nothing of it is unknown any more: its error does not say so any longer
   const calm = (x) => { if (x.state !== 'awaiting-approval' || !x.error || postRecord.draftParts(x.draft).some(postRecord.unknown)) return; const l = x.error.split('; ').filter((s) => !/may have arrived|may be in Jira|was not sent again/.test(s)); x.error = l.join('; ') || null; };
@@ -1987,7 +1991,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         const gh = w.kind === 'pr-comment' ? stopping(githubFor(), stop) : null;
         if (w.kind === 'comment' ? !w.text : w.kind === 'attachment' ? !w.path : w.kind === 'move' ? ![stage.onPass, stage.onFail].includes(w.to) || pr.moves.never.includes(w.to) : w.kind === 'pr-comment' ? !gh || !d.pr?.text : w.kind === 'link' ? !w.type || !w.key : true) continue;
         const on = w.key ?? key; const { error: was, unsure, was: before } = w; const clean = Object.fromEntries(Object.entries(w).filter(([k]) => !NOW_ONLY.includes(k))); let out; let at = null; // at: when it went, by Jira's clock
-        const good = (more = {}) => { sent += 1; return { ...clean, ok: true, ...more, retried: now() }; };
+        const good = (more = {}) => { sent += 1; const { said: _held, ...rest } = clean; /* (why it waited before; on a write that went it would read as "you looked") */ return { ...rest, ok: true, ...more, retried: now() }; };
         if (['comment', 'attachment', 'pr-comment'].includes(w.kind)) { const why = (w.kind === 'attachment' ? fileSecret({ name: w.name ?? nameOf(w.path), path: w.path }, known) : w.kind === 'comment' ? looksSecret('The comment', secretsIn(w.text, known)) : looksSecret('The pull-request comment', secretsIn(d.pr.text, known, { as: 'github' }))) ?? unreadEnv(known); if (why && ![...(d.secrets ?? []), w.said].includes(why)) { put(i, { ...w, said: why, waits: true, error: `Not sent yet: ${why} Retry again if it may go.` }); continue; } } // as at the approval
         try {
           if (unsure && await lookedFor(jira, on, w.kind === 'link' ? { ...w, to: key } : w.was ? { ...w, text: w.was } : w.kind === 'attachment' ? { ...w, others: triedFiles((peek(pid).tickets[key]?.posted?.writes ?? []).filter((_, k) => k !== i), on, key) } : w)) out = good(w.kind === 'comment' ? { url: `${jira.base ?? ''}/browse/${key}` } : {});
