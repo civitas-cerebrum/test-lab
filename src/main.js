@@ -863,7 +863,7 @@ app.whenReady().then(() => {
       else r = await loop.control({ action: String(action), claudeBin: claudeBin(), workspace: loopWorkspace(), job: co?.job ?? null, coordinator: co });
       // stopped from Test Lab: it stays stopped until the person starts it again
       if (r.ok && action === 'stop') prefs.set({ stoppedByUser: true });
-      closeConsole();
+      if (r.ok || action !== 'stop') closeConsole(); // (not stopped: it works on, and so does its terminal)
     }
     await watchHealth();
     setTimeout(() => { refresh(true); watchHealth(); }, 4000);

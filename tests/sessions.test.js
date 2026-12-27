@@ -215,6 +215,9 @@ function standIn(dir) {
   const tooEarly = await driver.resume({ cwd: repo, dir: sdir, sessionId: first.sessionId, prompt: 'go on', secrets });
   assert(!tooEarly.ok && /copy/.test(tooEarly.error), JSON.stringify(tooEarly)); assert.match(tooEarly.copy, /^[a-f0-9]{8}$/);
   assert(!(await driver.list()).some((x) => x.id === tooEarly.copy), 'the copy was stopped');
+  { // a copy Claude Code does not stop: said, not told as stopped, and tried again until it is
+    const no = path.join(home, 'fail-stop'); fs.writeFileSync(no, ''); const kept = await driver.resume({ cwd: repo, dir: sdir, sessionId: first.sessionId, prompt: 'go on', secrets }); const there = async () => (await driver.list()).some((x) => x.id === kept.copy);
+    assert(!kept.ok && /could not be stopped, and it goes on using your Claude plan/.test(kept.error) && kept.error.includes(`claude stop ${kept.copy}`), kept.error); assert(await there()); await driver.endCopies(); assert(await there()); fs.rmSync(no); await driver.endCopies(); assert(!(await there()), 'the copy is tried again'); }
   assert(!fs.existsSync(`${sdir}/secrets.json`), 'a failed continue leaves no secrets file behind');
   assert((await driver.stop(job)).ok); assert(await driver.gone(job, { tries: 10, everyMs: 50 }));
   assert(!(await driver.stop('../../etc')).ok && !(await driver.stop('')).ok, 'only a job id is ever handed to claude stop');
@@ -222,7 +225,7 @@ function standIn(dir) {
   assert(again.ok, JSON.stringify(again)); assert.equal(again.job, job, 'the same session, not a copy');
   await until(async () => S.phaseOf(await mine()) === 'idle'); assert(fs.existsSync(`${outDir}/verdict-2.json`));
   const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l).argv);
-  assert.deepEqual(calls.filter((a) => a.includes('--resume')).map((a) => a.length), [4, 4], 'every continue: --bg --resume <session> <message>, nothing else');
+  assert.deepEqual(calls.filter((a) => a.includes('--resume')).map((a) => a.length), [4, 4, 4], 'every continue: --bg --resume <session> <message>, nothing else');
   assert(!fs.readFileSync(log, 'utf8').includes('hunter2-s3cret'), 'no secret on any command line');
   assert((await driver.stop(job)).ok);
   // a start that fails says why, and leaves no secrets file
@@ -359,7 +362,7 @@ function standIn(dir) {
     { // its first answer takes long: the record is there and nothing is said yet, so nothing is spent
       const w = await open('s11g', '[fake:slow]'); fs.writeFileSync(await file(w), `${JSON.stringify({ type: 'user', message: { content: 'x' } })}\n${' '.repeat(200_000)}\n`); await wait(2500); assert.equal(w.ticket(K).state, 'running', w.ticket(K).error); assert(!/cannot be read/.test(texts(w))); await w.close(); }
     { const w = await open('s11d', '[fake:slow]', { budgetUsd: 0 }); fs.rmSync(await file(w)); await until(() => /costs cannot be read/.test(texts(w))); assert.equal(w.ticket(K).state, 'running'); await w.close(); }
-    { const w = await open('s11e', '[fake:slow]'); await file(w); fs.writeFileSync(path.join(w.kit.home, 'fail-stop'), ''); fs.rmSync(await file(w)); await until(() => w.ticket(K).state === 'needs-you'); assert.match(w.ticket(K).waiting.text, /has to stop, because its cost could not be read, and Claude Code did not stop it/); const { job } = w.ticket(K).runs.at(-1); fs.rmSync(path.join(w.kit.home, 'fail-stop')); await until(() => w.ticket(K).state === 'paused'); assert.equal(w.kit.state(job).state, 'stopped'); await w.close(); }
+    { const w = await open('s11e', '[fake:slow]'); await file(w); fs.writeFileSync(path.join(w.kit.home, 'fail-stop'), ''); fs.rmSync(await file(w)); await until(() => w.ticket(K).state === 'needs-you'); assert.match(w.ticket(K).waiting.text, /could not be stopped, and it goes on using your Claude plan or API key\. It has to stop, because its cost could not be read\. Claude Code did not stop it/); const { job } = w.ticket(K).runs.at(-1); fs.rmSync(path.join(w.kit.home, 'fail-stop')); await until(() => w.ticket(K).state === 'paused'); assert.equal(w.kit.state(job).state, 'stopped'); await w.close(); }
     { const w = await open('s11f', '[fake:slow]'); await wait(300); const f = await file(w); fs.writeFileSync(path.join(w.kit.home, 'fail-list'), ''); fs.rmSync(f); const { job } = w.ticket(K).runs.at(-1); await until(() => w.kit.state(job).state === 'stopped').catch(() => { throw new Error('with no list of sessions nobody looks at the cost'); }); fs.rmSync(path.join(w.kit.home, 'fail-list')); await until(() => w.ticket(K).state === 'paused'); await w.close(); }
     delete process.env.CLAUDE_CONFIG_DIR; jira.close?.(); console.log('s11 with CLAUDE_CONFIG_DIR set a run is followed and stopped at its limit, and the coordinator is found; a run with a limit whose cost cannot be read is stopped, whatever the reason; without a limit it says so');
   }

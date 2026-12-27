@@ -580,12 +580,12 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     for (const a of fresh) emit(slot, { at: a.at, kind: 'note', agent: null, text: `Answered for you: ${a.list.map((x) => `${x.question} → ${x.answer}`).join(' · ')}` });
   }
   const collect = (slot) => { try { collectAnswers(slot); } catch { /* the next look */ } if (team && slot.sdir && projects.get(slot.pid)?.custom) try { team.collect(slot.sdir, { pid: slot.pid, key: slot.key, run: slot.runId, mask: slot.mask }); } catch { /* it is read at the next look */ } };
-  function setWaiting(slot, text, delayMs = T.needDelayMs) {
+  function setWaiting(slot, text, delayMs = T.needDelayMs, say = { title: `${slot.key} needs you`, body: `${text} Open its session to answer.` }) {
     const id = `${slot.runId}:${sha(text)}`;
     slot.waiting = { id, text, since: now() };
     if (!slot.talk) update(slot.pid, (st) => { const t = st.tickets[slot.key]; if (t && (t.state === 'running' || t.state === 'needs-you')) { t.state = 'needs-you'; t.waiting = { text, since: slot.waiting.since, runId: slot.runId }; } });
     emit(slot, { at: now(), kind: 'note', agent: null, text: `Needs you: ${text}` });
-    notify({ kind: 'needs-you', id, target: { screen: 'session', pid: slot.pid, key: slot.key, runId: slot.runId }, delayMs, still: () => slot.waiting?.id === id && !slot.done, title: `${slot.key} needs you`, body: `${text} Open its session to answer.` });
+    notify({ kind: 'needs-you', id, target: { screen: 'session', pid: slot.pid, key: slot.key, runId: slot.runId }, delayMs, still: () => slot.waiting?.id === id && !slot.done, ...say });
     if (slot.talk) onChange(slot.pid);
   }
   function clearWaiting(slot) {
@@ -622,7 +622,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // its session is stopped, its last events are read, and the record gets its last line.
   function wrapUp(slot, { failure = null, paused = false, stop = false }) {
     if (slot.wrapped) return; slot.wrapped = true;
-    if (stop && slot.job) slot.leaving = sessions.stop(slot.job).catch(() => {}); // (its phones are let go after that)
+    if (stop && slot.job) slot.leaving = letGo(slot, slot.job).catch(() => {}); // (its phones are let go after that)
     drain(slot); const cost = spentOf(slot); const v = validVerdict(slot.outFile) ?? slot.first;
     emit(slot, v ? { at: now(), kind: 'turn', ok: true, subtype: 'success', cost, text: `VERDICT: ${v.verdict}` } : failure === 'Stopped by you.' || paused ? { at: now(), kind: 'status', text: failure ?? 'Paused by you.', live: true } : { at: now(), kind: 'error', text: failure ?? 'The run ended without a verdict.' });
   }
@@ -630,6 +630,33 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     collect(slot); finishRun(slot.pid, slot.key, slot.runId, slot.outFile, spentOf(slot), failure, paused, slot.first, cut, null, wait);
   }
   const STOPPED = (how) => ({ failure: how === 'pause' ? null : 'Stopped by you.', paused: how === 'pause', cut: how === 'pause' ? 'you paused it' : 'you stopped it' });
+  // Whether a session was stopped. Only Claude Code says so: with its answer to the stop or, when it refused, with a list
+  // that has the session as ended or not at all. A list that does not come says nothing, so the session counts as running.
+  async function stopNow(job) {
+    const out = await sessions.stop(job); if (out.ok) return { ok: true };
+    const l = await sessions.list(); return l && S.phaseOf(l.find((x) => x.id === job)) === 'gone' ? { ok: true } : { ok: false, error: clip(String(out.error).replace(/[.\s]+$/, ''), 200) };
+  }
+  const NOT_STOPPED = (out) => `Claude Code did not stop the session: ${out.error}. It goes on and uses your Claude plan or API key.`;
+  // Such a session keeps its slot: it is watched, with its cost, and the stop is tried again at each look (again). Said once.
+  function staysUp(slot, out, because, again, delayMs = 0) {
+    slot.again = again; if (slot.unstopped) return; slot.unstopped = true;
+    const text = `The session could not be stopped, and it goes on using your Claude plan or API key. It has to stop, because ${because}. Claude Code did not stop it: ${out.error}. Test Lab tries again by itself; if that does not help, run "claude stop ${slot.job}" in a terminal.`;
+    setWaiting(slot, text, delayMs, { title: `${slot.key}: its session could not be stopped`, body: text });
+  }
+  // The run is over and its session is not needed any more. When it cannot be stopped it stays here like one that is open to
+  // talk to (on record too, for a restart): watched, with its cost and a Stop, and the run's result does not wait for it.
+  async function letGo(slot, job) {
+    const out = await stopNow(job); if (out.ok || closed) return; const { pid, key, sessionId, runId } = slot;
+    const project = homeOf(projects.get(pid), slot); const id = `${pid}:${sessionId}`; if (!project || talks.has(id) || (live.get(pid) !== slot && live.get(pid)?.sessionId === sessionId)) return; // (continued since: that looks after it)
+    if (!sessionId) { setStray(slot); return; } // never named: looked for by what its start hook left
+    const from = sessions.size({ cwd: project.repo, sessionId }); const reader = sessions.reader({ cwd: project.repo, sessionId, from }); const base = reader.spent(); const lim = limitOf(project); const newRun = newRunId(key);
+    const left = { id, talk: true, pid, key, repo: project.repo, runId: newRun, of: runId, job, sessionId, sdir: slot.sdir, outFile: path.join(runDir(project, newRun), 'verdict.json'), mask: slot.mask, waiting: null, startedAt: now(), base, allow: lim > 0 ? base + lim : 0, at: Date.now(), reader, plugins: slot.plugins, achillesDir: slot.achillesDir };
+    talks.set(id, left); keepOn(left, () => putTalk(left, { runId: newRun, repo: left.repo, at: left.startedAt, from, base, job, leave: OVER }), { must: false });
+    staysUp(left, out, OVER, () => stopTalk(left, null, OVER), T.needDelayMs);
+  }
+  const OVER = 'its run is over';
+  // stopped or paused by the person while it was still starting: they were told so already
+  async function stopLate(slot, how) { const out = await stopNow(slot.job); if (out.ok) end(slot, STOPPED(how)); else staysUp(slot, out, STOPPED(how).cut, () => stopLate(slot, how)); }
   // the person's stop or pause: the session is stopped first, then the run closed (a verdict already written still counts)
   // (one stop at a time for a run: a second ask while Claude Code is still stopping it gets the first one's answer)
   function halt(slot, how) { if (!slot.halting) slot.halting = haltNow(slot, how).finally(() => { slot.halting = null; }); return slot.halting; }
@@ -639,19 +666,15 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       if (slot.seek) { setStray(slot); end(slot, STOPPED(how)); } else if (!slot.talk) keepOn(slot, () => update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((x) => x.id === slot.runId); if (r) r.stopAsked = how; }), { must: false });
       return { ok: true };
     }
-    const out = await sessions.stop(slot.job);
-    // Claude Code refused and still lists it: the session runs on, so the run is not closed under it
-    if (!out.ok && (await sessions.list())?.some((x) => x.id === slot.job)) { slot.stopped = null; onChange(slot.pid); return { ok: false, error: `Claude Code did not stop the session: ${out.error}` }; }
+    const out = await stopNow(slot.job);
+    if (!out.ok) { slot.stopped = null; onChange(slot.pid); return { ok: false, error: NOT_STOPPED(out) }; } // the run is not closed under it
     end(slot, STOPPED(how));
     return { ok: true };
   }
   // a limit was reached: the session is stopped and the ticket waits, continuable, with the reason
   async function limit(slot, why, cut) {
-    const out = await sessions.stop(slot.job);
-    if (!out.ok) { // still at work: it is not closed under it, or it would spend on with nobody watching; tried again at the next look
-      const l = await sessions.list(); const s = l?.find((x) => x.id === slot.job);
-      if (!l || (slot.talk ? s : ['working', 'waiting'].includes(S.phaseOf(s ?? null)))) { if (!slot.unstopped) { slot.unstopped = true; setWaiting(slot, `This run has to stop, because ${cut}, and Claude Code did not stop it: ${clip(String(out.error).replace(/[.\s]+$/, ''), 200)}. Test Lab keeps trying; stop it in its session if you can.`, 0); } return; }
-    }
+    const out = await stopNow(slot.job); if (slot.done) return;
+    if (!out.ok) return staysUp(slot, out, cut, () => limit(slot, why, cut)); // not closed under it, or it would spend on with nobody watching
     if (slot.talk) finishTalk(slot, cut); else end(slot, { failure: why, paused: !!slot.sessionId, cut });
     notify({ kind: 'unfinished', id: `${slot.runId}:limit:${Date.now()}`, target: { screen: 'ticket', pid: slot.pid, key: slot.key }, title: `${slot.key}: ${cut === 'its phone was lost' ? 'stopped, its phone was lost' : 'stopped at a limit'}`, body: why });
   }
@@ -757,6 +780,10 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     slot.goneLooks = 0;
     if (phase === 'working') { slot.worked = (slot.worked ?? 0) + (slot.seenAt - t0); if (slot.worked - (slot.workedSaved ?? 0) >= T.workSaveMs) keepWorked(slot); }
     if (await tooDear(slot, project, phase === 'working' ? slot.seenAt - t0 : 0)) return;
+    if (slot.again) { // it has to stop, and Claude Code refused so far. (One that was only idle for long, and is written to again, is in use)
+      if (!slot.idleStop || phase === 'idle') return slot.again();
+      slot.again = null; slot.idleStop = false; slot.unstopped = false; clearWaiting(slot);
+    }
     if ((slot.worked ?? 0) >= T.maxWorkMs) return limit(slot, `Stopped after ${span(T.maxWorkMs)} of work without a verdict. ▶ continues it for another ${span(T.maxWorkMs)}.`, 'it reached its time limit');
     if (phase === 'waiting') { slot.idleSince = null; const text = S.waitText(s, sessions.needsOf(slot.job)); if (slot.waiting?.text !== text) setWaiting(slot, text); return; }
     if (phase === 'working') { slot.idleSince = null; if (slot.waiting) clearWaiting(slot); return; }
@@ -764,7 +791,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     // its turn is over and no verdict is there. Nothing is typed into it for the person: after a while the ticket says so.
     slot.idleSince ??= Date.now();
     if (slot.waiting && !slot.waiting.stall) clearWaiting(slot);
-    if (slot.talk) { if (Date.now() - slot.idleSince >= T.talkIdleMs) await stopTalk(slot); return; } // (when Claude Code does not stop it, it stays open here and the next look tries again)
+    if (slot.talk) { if (Date.now() - slot.idleSince >= T.talkIdleMs) { slot.idleStop = true; await stopTalk(slot, null, `nobody has written to it for ${span(T.talkIdleMs)}`); } return; }
     if (!slot.waiting && Date.now() - slot.idleSince >= T.stallMs) { setWaiting(slot, 'Its turn ended without a result: open its session to see why and tell it what to do, or stop it.', 0); slot.waiting.stall = true; }
   }
 
@@ -784,8 +811,9 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // The run stops here and goes on later; one that had its verdict already is over as usual.
   async function cutRun(slot, why) {
     if (slot.done || slot.stopped || slot.cutting || slot.ending) return; slot.cutting = true;
-    if (!ownAuto(slot.pid)) { await limit(slot, `Stopped: ${why.reason} ▶ continues it.`, 'its phone was lost'); return; }
-    await sessions.stop(slot.job); const t = peek(slot.pid).tickets[slot.key]; const had = t?.tried ?? {};
+    if (!ownAuto(slot.pid)) { await limit(slot, `Stopped: ${why.reason} ▶ continues it.`, 'its phone was lost'); slot.cutting = false; return; }
+    const out = await stopNow(slot.job); if (!out.ok) { slot.cutting = false; if (!slot.done) staysUp(slot, out, why.cause === 'network' ? 'it lost its connection to Claude' : why.cause === 'limit' ? 'the usage limit of Claude is reached' : 'its phone was lost', () => cutRun(slot, why)); return; }
+    const t = peek(slot.pid).tickets[slot.key]; const had = t?.tried ?? {};
     const n = why.cause === 'network' ? (Date.now() - slot.at < T.steadyMs ? had.n ?? 0 : 0) + 1 : had.n ?? 0;
     // a phone that went from under the run (not one somebody else has): so often in a row, it is no use trying
     const drops = why.cause === 'adb' || why.lost ? (Date.now() - slot.at < T.steadyMs ? had.drops ?? 0 : 0) + 1 : had.drops ?? 0;
@@ -878,7 +906,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       }
     } catch { /* it could not be asked: its first verdict is drafted as it is */ }
     slot.asking = false;
-    if (job && (slot.done || slot.stopped)) { sessions.stop(job).catch(() => {}); return; } // stopped by the person meanwhile
+    if (job && (slot.done || slot.stopped)) { letGo(slot, job).catch(() => {}); return; } // stopped by the person meanwhile
     if (asked) { slot.job = job; slot.verdictLooks = 0; slot.goneLooks = 0; slot.idleSince = null; return; }
     if (!slot.stopped) end(slot); // the run had come to its own end before it was asked
   }
@@ -914,7 +942,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (ours) { journal(x.pid, { what: 'late-session', key: x.key, job: f.job }); onChange(x.pid); }
     return true;
   }
-  let sweeping = false; async function sweepStrays() { if (sweeping || closed || !strays.size) return; sweeping = true; try { for (const x of [...strays.values()]) { if (closed) return; await endStray(x); } } finally { sweeping = false; } }
+  let sweeping = false; async function sweepStrays() { if (sweeping || closed) return; sweeping = true; try { await sessions.endCopies?.(); for (const x of [...strays.values()]) { if (closed) return; await endStray(x); } } finally { sweeping = false; } }
   let looking = false;
   async function watch() {
     for (const slot of live.values()) if (slot.seek && !slot.done) seek(slot).catch(() => {});
@@ -924,7 +952,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     try {
       const listed = await sessions.list();
       if (!listed) { // Claude Code did not answer: nothing is concluded from that, but what the runs spend is still looked at
-        for (const slot of slots) { const project = projects.get(slot.pid); if (!project || slot.ending || slot.stopped || slot.asking || closed) continue; const t0 = slot.seenAt ?? Date.now(); slot.seenAt = Date.now(); if (slot.allow == null) slot.allow = allowOf(slot, project); drain(slot); try { await tooDear(slot, project, slot.phase === 'waiting' || slot.phase === 'idle' ? 0 : slot.seenAt - t0); } catch { /* the next look */ } }
+        for (const slot of slots) { const project = projects.get(slot.pid); if (!project || slot.ending || slot.stopped || slot.asking || closed) continue; const t0 = slot.seenAt ?? Date.now(); slot.seenAt = Date.now(); if (slot.allow == null) slot.allow = allowOf(slot, project); drain(slot); try { if (slot.again) await slot.again(); else await tooDear(slot, project, slot.phase === 'waiting' || slot.phase === 'idle' ? 0 : slot.seenAt - t0); } catch { /* the next look */ } }
         return;
       }
       for (const slot of slots) { try { await look(slot, listed.find((x) => x.id === slot.job) ?? null); } catch { /* one session's trouble does not stop the others */ } }
@@ -954,17 +982,18 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   }
   // its session has ended: a verdict it wrote and nobody read yet still counts; while that cannot be taken, the slot stays
   function finishTalk(slot, cut) { if (freshVerdict(slot)) talkVerdict(slot, cut); if (!freshVerdict(slot)) endTalk(slot); else onChange(slot.pid); }
-  // the session is stopped first. When Claude Code refuses, or does not say what runs, it stays open here
-  async function stopTalk(slot, by = null) {
+  // the session is stopped first. When Claude Code refuses, or does not say what runs, it stays open here. because: it has
+  // to stop without anybody waiting for the answer, so it is tried again and said (staysUp)
+  async function stopTalk(slot, by = null, because = null) {
     if (!slot.job) { slot.stopped = 'stop'; return { ok: true }; } // still starting: stopped as soon as Claude Code names it
-    slot.stopped = 'stop'; const out = await sessions.stop(slot.job); slot.stopped = null; if (slot.done) return { ok: true };
-    if (!out.ok) { const l = await sessions.list(); if (!l || l.some((x) => x.id === slot.job)) { onChange(slot.pid); return { ok: false, error: `Claude Code did not stop the session: ${out.error}` }; } }
+    slot.stopped = 'stop'; const out = await stopNow(slot.job); slot.stopped = null; if (slot.done) return { ok: true };
+    if (!out.ok) { if (because) staysUp(slot, out, because, () => stopTalk(slot, by, because)); onChange(slot.pid); return { ok: false, error: NOT_STOPPED(out) }; }
     finishTalk(slot, by); return { ok: true };
   }
   // Closed while the session was being reopened: which one it is, is known; it is listed once it is there.
   async function seekTalk(slot) {
     const l = await sessions.list(); if (!l || slot.done || closed) return; const s = l.find((x) => x.sessionId === slot.sessionId);
-    if (s) { slot.seek = null; slot.job = s.id; keepOn(slot, () => putTalk(slot, { job: s.id }), { must: false }); onChange(slot.pid); if (slot.stopped) await stopTalk(slot); } else if (Date.now() >= slot.seek.until) endTalk(slot);
+    if (s) { slot.seek = null; slot.job = s.id; keepOn(slot, () => putTalk(slot, { job: s.id }), { must: false }); onChange(slot.pid); if (slot.stopped) await stopTalk(slot, null, 'you stopped it'); } else if (Date.now() >= slot.seek.until) endTalk(slot);
   }
   // A finished session, reopened to talk to. The ticket's draft stays as it is; only a new verdict the person asks
   // for (written to a new file) becomes a new run and a new draft.
@@ -996,7 +1025,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       if (!out.ok) return fail(out.error);
       const lim = limitOf(project); slot.allow = lim > 0 ? slot.base + lim : 0;
       slot.job = out.job; keepOn(slot, () => putTalk(slot, { job: out.job }), { must: false }); onChange(pid);
-      if (slot.stopped) { const x = await stopTalk(slot); return x.ok ? { ok: true, stopped: true } : x; }
+      if (slot.stopped) { const x = await stopTalk(slot, null, 'you stopped it'); return x.ok ? { ok: true, stopped: true } : x; }
       return { ok: true, talk: true };
     } catch (err) { return fail(String(err.message ?? err)); }
   }
@@ -1039,6 +1068,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     for (const t of Object.values(peek(p.id).tickets)) for (const r of t.runs ?? []) if (r.talk?.runId && r.sessionId && r.sdir) { // a session that was open to talk to
       const x = r.talk; const id = `${p.id}:${r.sessionId}`; const repo = x.repo ?? r.repo ?? p.repo; if (talks.has(id)) continue; const outFile = path.join(runDir(homeOf(p, { repo }), x.runId), 'verdict.json');
       talks.set(id, { id, talk: true, pid: p.id, key: t.key, repo, runId: x.runId, of: r.id, job: x.job ?? null, ...(x.job ? {} : { seek: { until: Date.now() + T.seekMs } }), sessionId: r.sessionId, sdir: r.sdir, outFile, seen: x.seen ?? (t.runs.some((y) => y.id === x.runId) ? markOf(outFile) : null), mask: maskFor(p.id, p), waiting: null, startedAt: x.at, adopted: true, plugins: r.plugins ?? [], achillesDir: r.achillesDir ?? null, base: x.base ?? 0, allow: null, at: Date.parse(x.at) || Date.now(), reader: sessions.reader({ cwd: repo, sessionId: r.sessionId, from: x.from ?? 0 }) });
+      if (x.leave && x.job) { const left = talks.get(id); left.again = () => stopTalk(left, null, x.leave); }
     }
     for (const t of Object.values(peek(p.id).tickets)) for (const r of t.runs ?? []) if (r.stray && r.sdir) strays.set(r.id, { pid: p.id, key: t.key, runId: r.id, sdir: r.sdir, ...r.stray });
     update(p.id, (st) => {
@@ -1714,7 +1744,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     if (started.left?.length) emit(slot, { at: now(), kind: 'error', text: `Not handed to the run (a value with a line break cannot be passed to it): ${started.left.join(', ')}` });
     slot.job = started.job;
     // stopped or paused by the person while Claude Code was still starting it
-    if (slot.stopped) { await sessions.stop(started.job); end(slot, STOPPED(slot.stopped)); return { ok: true, runId }; }
+    if (slot.stopped) { const how = slot.stopped; await stopLate(slot, how); if (!slot.done) slot.stopped = null; return { ok: true, runId }; }
     watch().catch(() => {});
     return { ok: true, runId };
   }
@@ -2800,7 +2830,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
         const state = slot ? (slot.waiting ? 'needs-you' : slot.talk ? 'open' : 'working') : r.verdict ? 'finished' : last && t.state === 'failed' ? 'failed' : 'stopped';
         // a session reopened to talk keeps the entry it was opened as, also once it has written a new verdict (a new run)
         const shown = slot?.talk && slot.of && t.runs.some((x) => x.id === slot.of) ? slot.of : r.id;
-        out.push({ id: `run:${pid}:${shown}`, unsaved: unsaved(slot), newVerdict: !!slot?.talk && t.runs.some((x) => x.id === slot.runId) ? (t.runs.find((x) => x.id === slot.runId).verdict ?? null) : null, pid, project: project?.name ?? '', key: t.key, summary: t.summary ?? '', stage: (project ? stageOf(project, r.stage ?? t.stage ?? 'main') : null)?.name ?? t.stageName ?? '', runId: r.id, runs: mine.map((x) => x.id), unused, latest: last, state, live: !!slot, talk: !!slot?.talk, starting: !!slot && !slot.job, // (starting: reopened, Claude Code has not said yet which session it is: no terminal to open so far)
+        out.push({ id: `run:${pid}:${shown}`, unstopped: !!slot?.unstopped, unsaved: unsaved(slot), newVerdict: !!slot?.talk && t.runs.some((x) => x.id === slot.runId) ? (t.runs.find((x) => x.id === slot.runId).verdict ?? null) : null, pid, project: project?.name ?? '', key: t.key, summary: t.summary ?? '', stage: (project ? stageOf(project, r.stage ?? t.stage ?? 'main') : null)?.name ?? t.stageName ?? '', runId: r.id, runs: mine.map((x) => x.id), unused, latest: last, state, live: !!slot, talk: !!slot?.talk, starting: !!slot && !slot.job, // (starting: reopened, Claude Code has not said yet which session it is: no terminal to open so far)
           waiting: slot?.waiting?.text ?? null, waitingSince: slot?.waiting?.since ?? null, startedAt: r.startedAt, endedAt: slot ? null : r.endedAt ?? null, verdict: r.verdict ?? null, cost: slot ? spentOf(slot) : r.cost ?? null, total: totalOf(t, r, slot), limit: slot ? (slot.allow > 0 ? slot.allow - slot.base : 0) : null, ticketState: t.state, why: !slot && last && ['paused', 'failed', 'stopped', 'interrupted'].includes(t.state) ? t.error ?? null : null, limit_: !slot && last && !!(t.limit || t.cutOff),
           // what "continue" would do: a run that did not finish goes on as the ticket's run; a finished one is only talked to
           continues: slot ? null : last && ['paused', 'failed', 'interrupted', 'stopped'].includes(t.state) ? 'run' : 'talk' });

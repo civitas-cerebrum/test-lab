@@ -364,8 +364,10 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
     if (copy) {
       // Claude Code started a second session instead of continuing this one: that copy is Test Lab's own doing, so it is stopped
       dropSecrets(dir);
-      if (JOB.test(copy)) await exec(bin(), ['stop', copy]);
-      return { ok: false, copy, error: 'Claude Code started a copy of the session instead of continuing it (the session was still running, or its options changed). The copy was stopped; try again in a moment.' };
+      const said = 'Claude Code started a copy of the session instead of continuing it (the session was still running, or its options changed).';
+      if (!JOB.test(copy)) return { ok: false, copy, error: `${said} It did not say which one, so the copy goes on using your Claude plan or API key: run "claude agents" in a terminal and stop the newest session of that name.` };
+      copies.add(copy); await endCopies();
+      return { ok: false, copy, error: copies.has(copy) ? `${said} The copy could not be stopped, and it goes on using your Claude plan or API key. Test Lab tries again by itself; if that does not help, run "claude stop ${copy}" in a terminal.` : `${said} The copy was stopped; try again in a moment.` };
     }
     if (!job) { dropSecrets(dir); return r.code === 0 ? { ok: false, late: true, error: `Claude Code did not say which session it continued: ${clip(r.out, 200)}` } : { ...fail(r), ...(unsure ? { late: true } : {}) }; }
     return { ok: true, job, left };
@@ -375,6 +377,9 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
     const r = await exec(bin(), ['stop', job]);
     return r.code === 0 ? { ok: true } : { ok: false, error: clip(r.out, 300) || `claude stopped with code ${r.code}` };
   }
+  // copies Test Lab caused and Claude Code did not stop yet: tried again until it says so, or lists them no more
+  const copies = new Set();
+  async function endCopies() { for (const id of [...copies]) if ((await stop(id)).ok || ((l) => l && phaseOf(l.find((x) => x.id === id)) === 'gone')(await list())) copies.delete(id); }
   // gone from Claude Code's list (a continue of a session still listed would start a copy)
   async function gone(job, { tries = 40, everyMs = 500 } = {}) {
     for (let i = 0; i < tries; i += 1) { const l = await list(); if (l && !l.some((x) => x.id === job)) return true; await new Promise((r) => setTimeout(r, everyMs)); }
@@ -424,7 +429,7 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
       },
     };
   }
-  return { list, start, resume, find, stop, gone, needsOf, reader, size, prepare, setTeam, setRoots, setShut, ownFiles, handed, dropSecrets, guard: () => guard };
+  return { list, start, resume, find, stop, endCopies, gone, needsOf, reader, size, prepare, setTeam, setRoots, setShut, ownFiles, handed, dropSecrets, guard: () => guard };
 }
 
 // A terminal's output is masked piece by piece, as it comes. A secret cut in two by the pty would pass, so the end of a

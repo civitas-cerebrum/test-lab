@@ -27,7 +27,7 @@ function ssRows() {
 }
 const ssSorted = () => ssRows().map((r) => r.s);
 // a finished session is marked by its verdict: a failed test never shows the green tick
-const ssMark = (s) => (s.state === 'finished' ? (s.verdict === 'fail' ? ['✗', 'fail', 'finished'] : s.verdict === 'blocked' ? ['⊘', 'warn', 'finished'] : SS_STATE.finished) : SS_STATE[s.state] ?? SS_STATE.stopped);
+const ssMark = (s) => (s.unstopped ? ['◐', 'warn', 'could not be stopped'] : s.state === 'finished' ? (s.verdict === 'fail' ? ['✗', 'fail', 'finished'] : s.verdict === 'blocked' ? ['⊘', 'warn', 'finished'] : SS_STATE.finished) : SS_STATE[s.state] ?? SS_STATE.stopped);
 // the key that leaves a live terminal for the list: Claude Code's own screen does not use it, and Esc is the session's
 const SS_LEAVE = 'Ctrl+]';
 const ssOf = (id) => ss.list.find((x) => x.id === id) ?? null;
@@ -191,9 +191,10 @@ function ssDetailHtml(s) {
       <span class="who"><b>${esc(s.key)}</b> ${esc(s.summary)}</span><span class="grow"></span>
       ${draft ? `<button class="btn primary" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Review the draft</button>` : ''}${s.live ? `<button class="btn danger" data-s="session-stop" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''}>Stop</button>` : `<button class="btn ${draft ? '' : 'primary'}" data-s="session-continue" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''} title="${esc(cont[1])}">${busy ? 'starting…' : cont[0]}</button>`}
       ${draft ? '' : `<button class="btn" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Open ticket</button>`}</div>
-    <div class="ss-meta"><span class="g ${cls}" aria-hidden="true">${g}</span> <b data-ss-state="${esc(s.state)}">${esc(word)}</b>${s.state === 'needs-you' && s.waiting ? ` · ${esc(s.waiting)}` : ''} · ${esc(s.stage)} · started ${esc(agoShort(s.startedAt))}${s.verdict ? ` · verdict: ${esc(s.verdict)}` : ''}${ssCost(s)}${s.project ? ` · ${esc(s.project)}` : ''}</div>`;
+    <div class="ss-meta"><span class="g ${cls}" aria-hidden="true">${g}</span> <b data-ss-state="${esc(s.state)}">${esc(word)}</b>${s.state === 'needs-you' && s.waiting && !s.unstopped ? ` · ${esc(s.waiting)}` : ''} · ${esc(s.stage)} · started ${esc(agoShort(s.startedAt))}${s.verdict ? ` · verdict: ${esc(s.verdict)}` : ''}${ssCost(s)}${s.project ? ` · ${esc(s.project)}` : ''}</div>`;
   if (s.live) {
     return `<div class="ss-page open">${head}
+      ${s.unstopped && s.waiting ? `<div class="ss-hint g warn" id="ss-unstopped" role="status">${esc(s.waiting)}</div>` : ''}
       ${sterm.secrets ? '<div class="ss-hint">Terminal output is live; secrets a command prints may show here.</div>' : ''}
       <div class="ss-hint faint">What you type goes to this session as you, Esc included. <b>${SS_LEAVE}</b> goes back to the list (or ← sessions).</div>
       ${ss.paste?.id === s.id ? `<div class="ss-hint g fail" id="ss-paste" role="status">${esc(ss.paste.text)}</div>` : ''}
