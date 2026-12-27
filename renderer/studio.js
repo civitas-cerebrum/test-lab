@@ -1319,6 +1319,12 @@ function landFocus() {
   const e = step ? [...step.querySelectorAll('input, select, textarea')].find(seen) ?? $('#studio .s-nav .btn.primary') : $('#studio .s-ticket.on') ?? $('#studio .s-ticket') ?? $('#s-find');
   if (e && !document.querySelector('#overlay .dialog') && !sheet.mode) { e.focus({ preventScroll: true }); e.scrollIntoView({ block: 'nearest' }); }
 }
+// What gets the keyboard comes to stand clear of the two bars that lie over the ticket's page: its tabs, and what posts the draft
+function clearOfBars() {
+  const pane = $('#studio .s-pane'); if (!pane) return; const high = (sel) => pane.querySelector(sel)?.offsetHeight ?? 0;
+  pane.style.scrollPaddingTop = `${high('.tabrow')}px`; pane.style.scrollPaddingBottom = `${high('.s-postrow')}px`;
+}
+window.addEventListener('resize', clearOfBars);
 function renderStudio() {
   if (redrawLater('studio', renderStudio)) return;
   if (studio.drawing) { setTimeout(renderStudio, 0); return; } // asked for by the `change` of a box this very redraw takes away
@@ -1343,7 +1349,7 @@ function renderStudio() {
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
   }); } finally { studio.drawing = false; }
   if (typed != null) { const n = $('#studio [data-draft]'); if (n && n.dataset.for === typedFor) n.value = typed; }
-  if (stepped) landFocus(); else refocus(el, mark, focusNext);
+  clearOfBars(); if (stepped) landFocus(); else refocus(el, mark, focusNext);
   renderStatus();
   placePreview();
   placeSessionTerm();
