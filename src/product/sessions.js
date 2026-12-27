@@ -3,7 +3,7 @@
 // guards into the session, the session's transcript read as the run's events, and the estimate of what it has spent.
 // Test Lab acts only on sessions it started: the job ids it recorded on its own run records.
 const fs = require('node:fs');
-const { obj, objs } = require('../shape');
+const { obj, objs } = require('../shape'); const { wholeLetters } = require('../text-file');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -235,8 +235,8 @@ function tail(file, st, upTo = Infinity) {
   if (size === st.pos) return [];
   const fd = fs.openSync(file, 'r');
   try {
-    const buf = Buffer.alloc(Math.min(size - st.pos, 8_000_000)); fs.readSync(fd, buf, 0, buf.length, st.pos); st.pos += buf.length;
-    const text = st.rest + buf.toString('utf8'); const cut = text.lastIndexOf('\n');
+    const buf = Buffer.alloc(Math.min(size - st.pos, 8_000_000)); fs.readSync(fd, buf, 0, buf.length, st.pos); const whole = wholeLetters(buf); st.pos += whole;
+    const text = st.rest + buf.toString('utf8', 0, whole); const cut = text.lastIndexOf('\n');
     st.rest = text.slice(cut + 1);
     return cut < 0 ? [] : text.slice(0, cut).split('\n');
   } finally { fs.closeSync(fd); }

@@ -544,6 +544,18 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
     for (const x of ['Tested on 20261226.', 'Order 1234567 was paid.', 'Called 0201234567.']) assert.equal(of(x, P), null, x);
     assert.equal(of('order 1234567, app 4242424'), '4242424'); assert.equal(of('20261226'), null); assert.equal(of('1720033441'), '1720033441', 'a field that is about the build');
   });
+  await check('q55 a letter on the edge of a piece of a transcript is read whole', async () => {
+    const S = require('../src/product/sessions.js'); const { wholeLetters } = require('../src/text-file.js'); const f = path.join(T, 'q55.jsonl'); const edge = 8_000_000;
+    for (const [mark, inside] of [['é', 1], ['✓', 1], ['✓', 2], ['🙂', 1], ['🙂', 3]]) {
+      const head = Buffer.from('{"a":"'); const buf = Buffer.concat([head, Buffer.alloc(edge - inside - head.length, 120), Buffer.from(`${mark}"}\n`)]); fs.writeFileSync(f, buf);
+      const st = { pos: 0, rest: '' }; const lines = [...S.tail(f, st), ...S.tail(f, st)].filter(Boolean); assert.equal(lines.length, 1); assert(lines[0].endsWith(`x${mark}"}`), `${mark} cut after ${inside}: ${lines[0].slice(-6)}`); assert.equal(st.pos, buf.length); assert.deepEqual(S.tail(f, st).filter(Boolean), []);
+    }
+    assert.equal(wholeLetters(Buffer.from('ab')), 2); assert.equal(wholeLetters(Buffer.alloc(0)), 0); assert.equal(wholeLetters(Buffer.from([0x61, 0xff])), 2, 'what is no letter at all does not hold the file up'); assert.equal(wholeLetters(Buffer.from([0x80, 0x80, 0x80, 0x80])), 4);
+    // the coordinator's, read while a line is being written
+    const L = require('../src/loop.js'); const { projectDir } = require('../src/claude-home.js'); const home = path.join(T, 'q55-home'); const cwd = path.join(T, 'q55-repo'); const sid = '11111111-2222-4333-8444-555555555555'; const dir = projectDir(cwd, home); fs.mkdirSync(dir, { recursive: true }); fs.mkdirSync(cwd, { recursive: true }); const t = path.join(dir, `${sid}.jsonl`);
+    const line = (text) => `${JSON.stringify({ type: 'assistant', timestamp: '2026-12-27T01:00:00.000Z', message: { role: 'assistant', content: [{ type: 'text', text }] } })}\n`; const look = () => JSON.stringify(L.transcript({ coordinator: { sessionId: sid, cwd }, home }));
+    fs.writeFileSync(t, line('First.')); assert(look().includes('First.'), look()); const more = Buffer.from(line('Total: ✓ done')); const at = more.indexOf(Buffer.from('✓')) + 1; fs.appendFileSync(t, more.subarray(0, at)); look(); fs.appendFileSync(t, more.subarray(at)); assert(look().includes('Total: ✓ done'), look().slice(-300));
+  });
   await check('q28 what the app looks at often is read once, not once per ticket, and is not to be changed', async () => {
     const seed = (n, by = 0) => Object.fromEntries(Array.from({ length: n }, (_, i) => { const key = `SHOP-${3000 + i}`; const state = ['posted', 'awaiting-approval', 'queued', 'failed'][(i + by) % 4]; return [key, { key, summary: `Old ${i}`, status: 'Ready for QA', type: 'Bug', stage: 'main', state, outside: false, queuedAt: new Date(i * 1000).toISOString(), history: [], runs: state === 'queued' ? [] : [{ id: `${key}-r`, startedAt: '2026-12-01T10:00:00.000Z', endedAt: '2026-12-01T10:10:00.000Z', stage: 'main', target: {}, sessionId: `s-${i}`, job: `j${i}` }], ...(state === 'posted' ? { posted: { text: 't', at: '2026-12-01T10:00:00.000Z', writes: [{ kind: 'comment', ok: true }] } } : state === 'awaiting-approval' ? { draft: { text: '✗ Failed: x', verdict: 'fail', defects: [], attachments: [], warnings: ['The comment has 300 words; the limit is 200.'], secrets: ['The comment has what looks like a secret: x.'], runId: `${key}-r`, sha: 'x', at: '2026-12-01T10:00:00.000Z' } } : {}) }]; }));
     const reads = async (n) => {
