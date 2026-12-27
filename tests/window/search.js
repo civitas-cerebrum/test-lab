@@ -77,7 +77,7 @@ module.exports = (win, app) => {
       // 6r a ticket that ran, taken out of the queue by you while it still matches the pickup query, is "Removed from
       // queue" (not "Out of scope"), the tooltip saying you removed it and how it comes back; a Jira check keeps it
       // there; its Jira row offers ▶ Test this and the clock, and the clock brings it back
-      { const RTIP = "You removed it from the queue; Test Lab won't run it, even while it matches the pickup query. ▶ Test this or the clock (Add to queue) brings it back.";
+      { const RTIP = "You removed it from the queue; Test Lab won't run it, even while it matches the pickup query. ▶ or Add to queue brings it back.";
         await js(`(async () => { await loadStatus(); })()`);
         const K = await js(`studio.status.tickets.find((t) => t.runs?.length && ['posted', 'rejected', 'failed', 'stopped', 'interrupted'].includes(t.state) && !t.away && t.key !== studio.status.active?.key)?.key ?? null`);
         check(K, 'no ticket that ran to take out of the queue');
