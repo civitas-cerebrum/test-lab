@@ -702,7 +702,7 @@ function runVerdictHtml(c) {
   if (waiting) {
     const proposed = (d.defects ?? []).filter((x) => x.by === 'assistant').length;
     const parts = [d.text != null ? 'a comment' : null, (() => { const n = d.defects?.length ? d.defects.length : (d.bugs ?? []).length; return n ? `${n} ${n === 1 ? 'bug' : 'bugs'}${proposed ? ` (${proposed} proposed by the coordinator)` : ''}` : null; })(), d.attachments?.length ? `${d.attachments.length} attachments` : null, d.move ? `a move to ${d.move.to ?? d.move}` : null].filter(Boolean);
-    const comment = d.text ? `<details class="v-comment"><summary class="dim">the comment it would post</summary><div class="md">${window.DOMPurify.sanitize(window.marked.parse(d.text), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></details>` : '';
+    const comment = d.text ? `<details class="v-comment"><summary class="dim">the comment it would post</summary><div class="md">${window.DOMPurify.sanitize(window.mdHtml(d.text), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></details>` : '';
     return `<div class="s-draft verdict"><b>VERDICT</b> ${glyph(d.verdict)} <span>${esc(d.summary ?? '')}</span>
       <div class="dim" style="margin-top:6px">${soFar}${parts.length ? ` On approval Test Lab posts ${parts.join(', ')}.` : ''}</div>${comment}<div class="frow2">${open}</div></div>`;
   }
@@ -805,7 +805,7 @@ async function showViewer() {
     if (r.error) { body.innerHTML = `<span class="dim">${esc(r.error)}</span>`; return; }
     const cut = r.truncated ? `<p class="dim">Showing the first 600 kB of ${bytes(r.size)}.</p>` : '';
     if (f.kind === 'doc') {
-      body.innerHTML = `<div class="md">${window.DOMPurify.sanitize(window.marked.parse(r.text), { FORBID_TAGS: ['style', 'form', 'input', 'iframe'], FORBID_ATTR: ['style'] })}${cut}</div>`;
+      body.innerHTML = `<div class="md">${window.DOMPurify.sanitize(window.mdHtml(r.text), { FORBID_TAGS: ['style', 'form', 'input', 'iframe'], FORBID_ATTR: ['style'] })}${cut}</div>`;
       for (const img of body.querySelectorAll('img')) if (!/^data:/.test(img.getAttribute('src') ?? '')) img.remove();
     } else {
       let text = r.text;

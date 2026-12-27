@@ -12,7 +12,7 @@
   // than DEEP times, or a paragraph with more than SIGNS such signs (LINKS
   // links, which cost most), stays the text it is; one of many lines is read line by line first, and only such a line stays text.
   const DEEP = 12; const SIGNS = 200; const LINKS = 70; const many = (src, re, n) => src.length > n && (src.match(re) ?? []).length > n;
-  const tooMany = (src) => many(src, /\*+|_+|~+|`+|\[|\]\(|<|!/g, SIGNS) || many(src, /\]\(/g, LINKS) || /([*_])\1{199}/.test(src); // (nor one unbroken row of them)
+  const tooMany = (src) => many(src, /\*+|_+|~+|`+|\[|\]\(|<|!/g, SIGNS) || many(src, /\]\(/g, LINKS) || /([*_~])\1{199}/.test(src); // (nor one unbroken row of them)
   class Reader extends marked.Lexer {
     deep = 0; inner = 0;
     blockTokens(src, tokens = [], last = false) {
@@ -25,6 +25,8 @@
       this.inner += 1; try { return super.inlineTokens(src, tokens); } finally { this.inner -= 1; }
     }
   }
+  // any text in Markdown as the window shows it (not yet made safe: DOMPurify does that): read by the same reader, so no text holds it
+  const mdHtml = (text) => marked.parser(new Reader().lex(String(text ?? '')));
   const para = (content) => ({ type: 'paragraph', content }); const code = { type: 'code' }; const strong = { type: 'strong' };
   // each line of a text stays a line of its own, as the agent wrote it
   const lines = (s, marks) => s.split('\n').flatMap((x, i) => [...(i ? [{ type: 'hardBreak' }] : []), ...(x ? [{ type: 'text', text: x, ...(marks.length ? { marks } : {}) }] : [])]);
@@ -118,6 +120,6 @@
     };
     return [say(markdownToAdf(md)), ...new Set(links)].join('\n');
   }
-  if (node) module.exports = { jiraText, markdownToAdf, shownText };
-  else Object.assign(root, { jiraText });
+  if (node) module.exports = { mdHtml, jiraText, markdownToAdf, shownText };
+  else Object.assign(root, { mdHtml, jiraText });
 })(this);
