@@ -719,7 +719,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // (one that the person only talks to is no such session; one of those that was told to stop, and did not, is)
   const ownLeft = (pid, key) => [...talks.values()].find((x) => x.pid === pid && x.key === key && !x.done && (x.holds || x.unstopped || x.again || x.stopped)) ?? null;
   const OWN_LEFT = (key) => `The session ${key} had before could not be stopped yet, so ${key} is not run again: two sessions never work on one ticket.`;
-  const CLOSED_IT = 'Did you close it yourself? Then say so on the ticket, or on its page under Sessions.';
+  const CLOSED_IT = 'Did you close it yourself? Then say so on its page under Sessions.';
   async function endParked(pid, key, because) {
     for (let x; (x = ownLeft(pid, key));) { const out = await stopTalk(x, null, because); if (!out.ok) return { ...out, error: `${out.error} ${CLOSED_IT}` }; if (!x.done) return { ok: false, error: OWN_LEFT(key) }; }
     const r = [...(peek(pid).tickets[key]?.runs ?? [])].reverse().find((x) => x.job && x.sessionId && x.sdir); if (!r || (r.verdict && !r.leaving)) return { ok: true };
