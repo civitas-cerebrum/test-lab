@@ -207,7 +207,8 @@ function ssDetailHtml(s) {
   return `<div class="ss-page open">${head}
     ${ss.note ? `<div class="g fail ss-note">${esc(ss.note)}</div>` : ''}
     ${unusedHtml(s.unused)}
-    <div class="ss-off">${draft ? '<p id="ss-draft"><b>Its draft waits for you.</b></p>' : ''}<p>This session is not running${s.state === 'finished' ? ': its verdict was read and Test Lab stopped it' : ''}. Its conversation is kept.</p>
+    <div class="ss-off">${draft ? '<p id="ss-draft"><b>Its draft waits for you.</b></p>' : ''}<p>This session is not running${s.state === 'finished' && !s.talkStop ? ': its verdict was read and Test Lab stopped it' : ''}. Its conversation is kept.</p>
+      ${s.talkStop ? `<p class="${s.talkStop.limit ? 'g warn' : 'dim'}" id="ss-stopped">You had reopened it to talk to it. ${esc(s.talkStop.why)}</p>` : ''}
       ${s.why ? `<p class="${s.limit_ ? 'g warn' : 'dim'}" id="ss-why">${esc(s.why)}</p>` : ''}
       <p class="dim">${esc(cont[1])} While it works it uses your Claude plan or API key.</p>
       <h4>What it did last</h4>${steps == null ? '<div class="dim">Loading…</div>' : steps.length ? `<ol class="ss-steps">${steps.map((x) => `<li>${esc(x.label)}${x.count > 1 ? ` <span class="faint">×${x.count}</span>` : ''}</li>`).join('')}</ol>` : '<div class="dim">Nothing was recorded for this run.</div>'}
