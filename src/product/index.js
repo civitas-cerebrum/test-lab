@@ -322,10 +322,11 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // drafts and run records, its team's rules with every yes given for them), nothing else. Refused while one of its
   // sessions works, a draft is being posted or the team's check is being asked.
   // what is in the way of removing it: read only, asked before the person is
-  ipcMain.handle('studio-project-in-use', P((id) => ({ ok: true, inUse: pipeline.inUse(id) })));
+  ipcMain.handle('studio-project-in-use', P((id) => ({ ok: true, inUse: pipeline.inUse(id), left: pipeline.leftOn(id) })));
   ipcMain.handle('studio-project-remove', P(async (id) => {
     if (!pipeline.inUse(id).length) await pipeline.endAll(id);
     const p = projects.get(id); if (!p) return { ok: false, error: 'No such project' }; const why = pipeline.inUse(id); if (why.length) return { ok: false, inUse: why, error: why.join(' ') };
+    const kept = pipeline.handOver(id); if (!kept.ok) return kept; // (its sessions that may still work are looked after without it)
     projects.remove(id); approvals.forgetProject(id); const gone = pipeline.forget(id); reportCheck();
     for (const [h, x] of removedPw) if (h.startsWith(`${id}:`)) { clearTimeout(x.timer); removedPw.delete(h); } // (a password kept for "undo")
     for (const name of vault.names()) if (name.startsWith(`account:${id}:`) || name.startsWith(`prop:${id}:`) || ['permissions', 'rules', 'commands'].some((k) => name === `${k}:${id}`)) vault.delete(name);
@@ -406,8 +407,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-requeue', P((pid, key) => pipeline.requeue(pid, String(key))));
   // The Sessions view. The window names a session by Test Lab's own key for it ("run:<project>:<run>"), never by a
   // Claude Code job id: which session that is, and whether Test Lab started it, is decided here from the run records.
-  const runKey = (k) => { const m = /^run:([a-z0-9-]{1,64}):([A-Z][A-Z0-9]+-\d+-[a-z0-9]+)$/.exec(String(k ?? '')); return m && projects.get(m[1]) ? { pid: m[1], runId: m[2] } : null; };
-  const allSessions = () => projects.all().projects.flatMap((p) => pipeline.sessions(p.id));
+  const runKey = (k) => { const m = /^run:([a-z0-9-]{1,64}):([A-Z][A-Z0-9]+-\d+-[a-z0-9]+)$/.exec(String(k ?? '')); return m && (projects.get(m[1]) || pipeline.hasLeft(m[1])) ? { pid: m[1], runId: m[2] } : null; };
+  const allSessions = () => [...projects.all().projects.flatMap((p) => pipeline.sessions(p.id)), ...pipeline.leftSessions()];
   ipcMain.handle('sessions-list', safe(() => ({ ok: true, sessions: allSessions() })));
   ipcMain.handle('session-stop', safe((k) => { const r = runKey(k); return r ? pipeline.stopSession(r.pid, r.runId) : { ok: false, error: 'No such session' }; }));
   ipcMain.handle('session-closed-by-hand', safe((k, sure) => { const r = runKey(k); return r ? pipeline.closedByHand(r.pid, r.runId, { sure: sure === true }) : { ok: false, error: 'No such session' }; }));
@@ -424,6 +425,6 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
 
 // Test Lab's own files, which no session may edit (run-hook.js, own): the projects with their permissions, the vault, the
 // tickets' records; what a person said yes to, the team's rules as last read, and the records of what the runs did
-const ownFiles = (data) => [path.join(data, 'projects.json'), path.join(data, 'vault.json'), path.join(data, 'command-approvals.json'), path.join(data, 'reports.json'), path.join(data, 'requests-handled.json'), { tree: path.join(data, 'rules-cache') }, ...['state.json', 'runs', 'sessions', 'audit.jsonl', 'journal.jsonl'].map((name) => ({ under: path.join(data, 'projects'), name }))];
+const ownFiles = (data) => [path.join(data, 'projects.json'), path.join(data, 'vault.json'), path.join(data, 'command-approvals.json'), path.join(data, 'reports.json'), path.join(data, 'requests-handled.json'), path.join(data, 'left-sessions.json'), { tree: path.join(data, 'rules-cache') }, ...['state.json', 'runs', 'sessions', 'audit.jsonl', 'journal.jsonl'].map((name) => ({ under: path.join(data, 'projects'), name }))];
 
 module.exports = { setupProduct, tokenName, ownFiles };

@@ -35,8 +35,11 @@ function closePty(pty, { win = WIN, kill = end, killSoon = endSoon, listMs = 100
     pty.closingNow = gone(pty.pid, graceMs, alive).then((yes) => { if (yes) return; kill(pty.pid); return gone(pty.pid, graceMs, alive); }).then(() => {}); return pty.closingNow;
   }
   const asked = within(agent._getConsoleProcessList(), listMs, []);
+  // (its turn can take seconds, and Windows gives the number of a program that ended to another one: those seen ended meanwhile are left out)
+  const own = asked.then((list) => new Set([...(Array.isArray(list) ? list : []), pty.pid].filter((pid) => pid > 0 && pid !== process.pid))); const over = new Set();
+  let clock = null; own.then((all) => { clock = setInterval(() => { for (const pid of all) if (!alive(pid)) over.add(pid); }, 25); });
   pty.closingNow = line.then(async () => {
-    const list = await asked; const pids = [...new Set([...(Array.isArray(list) ? list : []), pty.pid])].filter((pid) => pid > 0 && pid !== process.pid);
+    const all = await own; clearInterval(clock); const pids = [...all].filter((pid) => !over.has(pid));
     agent._getConsoleProcessList = () => Promise.resolve([]); // node-pty asks once more, later: the numbers may be other programs' by then
     await within(worker.terminate(), 1000);
     killSoon(pids);

@@ -4,7 +4,7 @@
 // beside the docked panel, and that a secret Claude Code's state quotes shows nowhere.
 // TEST_LAB_SESSIONS_CASE: all (the checks), quit (two terminals open, then quit; tests/window.js runs several at once),
 // panel (tests/window/sessions-panel.js), pictures (the website's pictures, tests/window/pictures.js; only by name).
-const fs = require('node:fs'); const path = require('node:path');
+const fs = require('node:fs'); const path = require('node:path'); const { watch, nameOf } = require('../still-there');
 module.exports = (win, app) => {
   const R = require('./real.js')(win, { input: 'events' });
   const { wait, js, click, key, focusIs, size, rect } = R;
@@ -29,8 +29,12 @@ module.exports = (win, app) => {
   const toList = async () => { await js(`showSessions()`); await until(`studio.view === 'sessions' && !ss.open && ss.loaded`, 8000, 'the Sessions list'); await wait(300); };
   const everywhere = (dir) => { const out = []; const walk = (d) => { for (const n of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, n.name); if (n.isDirectory()) walk(f); else out.push(f); } }; try { walk(dir); } catch { /* gone */ } return out; };
   win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
+  const which = process.env.TEST_LAB_SESSIONS_CASE;
+  // every terminal opened in this launch, from its start on (the coordinator's opens by itself, sometimes before the case
+  // begins): none may be left when the app goes, whoever opened it
+  const spawned = which === 'quit' ? watch() : null; const alive = () => spawned.left();
+  if (spawned) { const lib = require('node-pty'); const spawn = lib.spawn; lib.spawn = (...a) => { const p = spawn(...a); spawned.add(p.pid); return p; }; }
   win.webContents.once('did-finish-load', async () => {
-    const which = process.env.TEST_LAB_SESSIONS_CASE;
     try {
       await until(`typeof studio !== 'undefined' && !!studio.data?.projects?.length && !!chat.health?.coordinator`, 20000, 'the project and a coordinator');
       pid = await js('studio.data.projects[0].id');
@@ -42,9 +46,7 @@ module.exports = (win, app) => {
         // the third and the fourth: a session that prints without a break and is slow to end. The fourth leaves it first,
         // and the app must go on answering (before Windows 11 24H2 both froze the app, src/closepty.js)
         if (['3', '4'].includes(process.env.TEST_LAB_QUIT_N)) fs.writeFileSync(path.join(jobsDir, jobOf('SHOP-104'), 'flood'), '');
-        // every terminal opened in this launch: none may be left when the app goes, whoever opened it
-        const lib = require('node-pty'); const spawned = []; const spawn = lib.spawn; lib.spawn = (...a) => { const p = spawn(...a); spawned.push(p.pid); return p; }; const alive = () => spawned.filter((p) => { try { process.kill(p, 0); return true; } catch { return false; } });
-        app.on('quit', () => { const left = alive(); log(left.length ? `FAILED the app goes and ${left.length} of ${spawned.length} terminals are left` : `z${process.env.TEST_LAB_QUIT_N} terminals left when the app goes: none of`, spawned.length); });
+        app.on('quit', () => { const left = alive(); const n = spawned.all.length; const other = spawned.givenAway().map((p) => `${p} (now ${nameOf(p)})`); log(left.length ? `FAILED the app goes and ${left.length} of ${n} terminals are left: ${left.map((p) => `${p} ${nameOf(p)}`).join(', ')}` : `z${process.env.TEST_LAB_QUIT_N} terminals left when the app goes: none of`, n, other.length ? `| numbers of ended ones that another program has: ${other.join(', ')}` : ''); });
         await js(`openSessionOf(${JSON.stringify(pid)}, 'SHOP-104')`); await attached(15000);
         if (process.env.TEST_LAB_QUIT_N === '4') { await wait(1500); let held = 0; let last = Date.now(); const clock = setInterval(() => { held = Math.max(held, Date.now() - last); last = Date.now(); }, 20); await toList(); await wait(6000); clearInterval(clock); log('z4 left a session that keeps printing: the app was held for at most', held, 'ms'); check(held < 2500, `leaving a session held the app for ${held} ms`); await js(`openSessionOf(${JSON.stringify(pid)}, 'SHOP-104')`); await attached(15000); }
         await js('openChat()'); await until('con.attached', 10000, 'the coordinator console');
@@ -394,6 +396,13 @@ module.exports = (win, app) => {
           log('h3 closed by hand →', one, '|', two); check(/Say yes only if you saw it end/.test(one) && !/still lists/.test(one) && !(await ticket('SHOP-105')).stays, `${one} | ${two}`); await js(`openProjectTicket(${JSON.stringify(pid)}, null)`); }
         fs.rmSync(flag); await until(async () => (await js(`window.lab.sessions.list().then((r) => r.sessions.filter((x) => x.live).length)`)) === 0, 20000, 'both sessions to end'); await js(`openProjectTicket(${JSON.stringify(pid)}, null)`); await until(`!document.getElementById('held-ask')`, 6000, 'the word to go');
       }
+      { // h4 the project is removed while such a session may still work: the question names it, and it stays under Sessions, with its Stop, until it has ended
+        const flag = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'fail-stop'); const text = (q) => js(`document.querySelector(${JSON.stringify(q)})?.innerText.replace(/\\s+/g, ' ') ?? ''`); const cut = async (name, q) => { const [w0, h0] = win.getSize(); for (const w of [1480, 1000, 900]) { win.setSize(w, 900); await wait(450); await shot(`${name}-${w}`); check(!(await js(`[...document.querySelectorAll(${JSON.stringify(`${q}, ${q} *`)})].filter((e) => { const r = e.getBoundingClientRect(); return r.width && (r.right > innerWidth + 1 || r.left < 0); }).length`)), `${name}: cut off at ${w} px`); } win.setSize(w0, h0); await wait(300); };
+        const live = () => js(`window.lab.sessions.list().then((r) => r.sessions.filter((x) => x.live))`); await start('SHOP-105'); await until(async () => (await ticket('SHOP-105')).runs.at(-1).sessionId && jobOf('SHOP-105') && true, 15000, 'its session'); fs.writeFileSync(flag, ''); await js(`window.lab.studio.stop(${JSON.stringify(pid)}, 'SHOP-105')`); await until(async () => (await live())[0]?.unstopped, 10000, 'the refused stop'); const id = (await live())[0].id; check((await js(`window.lab.sessions.goOn(${JSON.stringify(id)})`)).ok, 'go on');
+        await js('openSettings()'); await until(`!!document.querySelector('#sheet [data-sheet=project-remove]')`, 8000, 'Remove'); await click('#sheet [data-sheet=project-remove]'); await until(`!!document.getElementById('project-remove')`, 8000, 'the question'); const asks = await text('#remove-left'); await cut('remove-left', '#overlay .dialog'); await click('#overlay [data-dlg=yes]'); await until(`(async () => !(await S().state()).projects.some((p) => p.id === ${JSON.stringify(pid)}))()`, 10000, 'the project to go'); await wait(500);
+        await js('showSessions()'); await until(`!!document.querySelector('.ss-row[data-key="${id}"]')`, 8000, 'its row under Sessions'); const row = await text(`.ss-row[data-key="${id}"]`); await click(`.ss-row[data-key="${id}"]`); await until(`!!document.getElementById('ss-unstopped')`, 8000, 'its page'); await attached(15000); const page = await text('#ss-unstopped'); const bar = await text('#studio .ss-bar'); await cut('removed-session', '#studio .ss-page'); log('h4 removed →', asks, '|', row, '|', page, '|', bar);
+        check(/^The session of SHOP-105 could not be stopped and may still work\. Test Lab goes on trying to stop it after the project is removed, and shows it under Sessions until it has ended\.$/.test(asks) && /could not be stopped/.test(row) && /was removed from Test Lab, and this session may still work.*I closed it myself…$/.test(page) && !/Go on without/.test(page) && /Stop/.test(bar) && !/Open ticket/.test(bar), 'the session of a removed project is not named, or not looked after');
+        fs.rmSync(flag); await until(async () => !(await live()).length, 25000, 'it to be stopped'); await until(`!document.getElementById('ss-unstopped')`, 8000, 'its page to go'); await shot('removed-ended'); }
       check(!R.opened.length, `something was opened outside the window: ${JSON.stringify(R.opened)}`);
     } catch (err) { log('FAILED', err.message); }
     R.done(); app.quit();
