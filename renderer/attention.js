@@ -67,6 +67,11 @@ function jiraAskHtml() {
   const st = studio.status; const x = jiraTrouble(st); if (!x || studio.builder || studio.view === 'sessions') return '';
   return `<div class="s-note need coord-ask" id="jira-ask" role="status"><div class="ca-text"><b>${esc(x.b)}</b> ${x.next ? esc(x.next) : ''}${x.s === 'poll' && !x.next ? ` ${esc(st.lastError)}.` : ''} ${st.lastPoll ? `The list is from the last check that worked, ${esc(ago(st.lastPoll))}; no` : 'No'} new ticket comes in until this is fixed.</div><span class="frow2"><button type="button" class="btn ${x.retry ? '' : 'primary'}" data-s="${x.s}">${x.retry ? 'try again' : x.s === 'jira-site' ? 'check the site…' : 'open Settings → Jira'}</button></span></div>`;
 }
+// a stage that could not be asked for its tickets: named, with what mends it
+function stagesAskHtml() {
+  const l = studio.status?.lastError ? [] : studio.status?.stagesAside ?? []; if (!l.length || studio.builder || studio.view === 'sessions') return '';
+  return `<div class="s-note need coord-ask" id="stages-aside" role="status"><div class="ca-text">${l.map((x) => `<div><b>The stage "${esc(x.name)}" could not be asked for its tickets.</b> ${esc(x.why)}</div>`).join('')}</div></div>`;
+}
 // more tickets match than Test Lab reads from Jira
 function moreAskHtml() {
   const n = studio.status?.more; if (!n || studio.builder || studio.view === 'sessions') return '';

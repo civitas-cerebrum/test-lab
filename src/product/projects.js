@@ -191,7 +191,7 @@ function problems(p) {
   for (const st of allStages(p)) {
     if (allNames.has(st.name.toLowerCase())) out.push(`Two stages are called "${st.name}"`);
     allNames.add(st.name.toLowerCase());
-    if (st.id !== 'main' && !st.statuses.length && !st.jql) out.push(`Stage "${st.name}": choose the status it picks tickets up in, or write its query`);
+    if (st.id !== 'main' && !asksJira(st)) out.push(noQuery(st));
     for (const to of [st.onPass, st.onFail]) if (to && p.practices.moves.never.includes(to)) out.push(`Stage "${st.name}" would move tickets to "${to}", which is on the never-touch list`);
   }
   const d = p.practices.defects;
@@ -296,7 +296,9 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
       const old = input.id ? all.projects.find((p) => p.id === input.id) : null;
       const perms = changePermissions(old?.workflow.permissions, permissions);
       let p; const had = old ? overIn(() => clean(old, old, perms)) : []; // (what a file written by hand has over a limit stops no other change)
-      const long = overIn(() => { p = clean(input, old ?? {}, perms); }).filter((x) => !had.includes(x)); const bad = [...long, ...problems(p)];
+      const long = overIn(() => { p = clean(input, old ?? {}, perms); }).filter((x) => !had.includes(x)); // (a stage of the file without a status: it asks Jira for nothing and is named beside the tickets. It stops no other change)
+      const stood = (old?.stages ?? []).filter((s) => !asksJira(s)).map((s) => s.id); const waits = p.stages.filter((s) => stood.includes(s.id) && !asksJira(s)).map(noQuery);
+      const bad = [...long, ...problems(p).filter((x) => !waits.includes(x))];
       if (bad.length) return { ok: false, problems: bad };
       let unread = old?.permissionsUnread ?? null;
       if (!old) { try { setSeal(p.id, perms); } catch (err) { if (SWITCHES.some((a) => perms[a])) return { ok: false, problems: [`The permissions could not be kept safely, so nothing was saved: ${err.message}`] }; } }
@@ -433,4 +435,4 @@ function stageJql(p, st) {
 // what the lanes, hints and messages call the project's test environment
 const testEnvName = (p) => String(p?.testEnv ?? '').trim() || p?.environments?.find((e) => e?.name)?.name || 'test env';
 
-module.exports = { asTickets, testEnvName, goneEnv, renamedOf, follow, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, strayToken, unusedTokens, siteOf, emailOf, allStages, stageJql, cleanPractices, jqlProblem, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, permissionText };
+module.exports = { asTickets, testEnvName, goneEnv, asksJira, renamedOf, follow, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, strayToken, unusedTokens, siteOf, emailOf, allStages, stageJql, cleanPractices, jqlProblem, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, permissionText };

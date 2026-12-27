@@ -48,5 +48,22 @@ function lab(name, edit = () => {}, over = {}, pipeline = {}) {
     at(KEY, 'In Review'); let cut = () => {}; const v = lab('c2', (p) => { p.stages = [stage({ id: 'pre' })]; }, {}, { jiraFor: (p) => { const j = createJiraClient({ ...p.jira, token: 'stub-token', baseUrl: jira.url }); const { issue } = j; return Object.assign(j, { issue: async (...a) => { const i = await issue.apply(j, a); cut(); return i; } }); } });
     await v.poll(); cut = () => { cut = () => {}; assert(v.projects.save({ ...v.projects.get(v.pid), stages: [] }).ok); }; r = await v.run(KEY); assert(!r.ok && /stage "Before merge" of SHOP-102 is not in the project any more/.test(r.error), JSON.stringify(r)); assert.equal(v.prompts.length, 0); assert.equal(now_(), 'In Review'); await v.close();
   });
+  await check('4 a stage without a status, or one Jira refuses, is named and holds up no other; Settings can be saved (LAB-D271)', async () => {
+    for (const [i, [name, odd, why]] of [['no status', { statuses: [], jql: '' }, /has no status and no query/], ['a status that is gone', { statuses: ['Gone status'] }, /Jira refused .*Gone status/]].entries()) {
+      at(KEY, 'In Review'); at(OTHER, 'Ready for QA'); const w = lab(`d${i}`, (p) => { p.stages = [stage({ id: 'odd1', name: 'Confirm fixes', ...odd }), stage({ id: 'pre' })]; }); let st = await w.poll(); assert.deepStrictEqual([w.ticket(OTHER)?.state, w.ticket(KEY)?.state, w.ticket(KEY)?.stage], ['queued', 'queued', 'pre'], name); assert.equal(st.lastError, null);
+      assert.equal(st.stagesAside?.length, 1, name); assert.equal(st.stagesAside[0].name, 'Confirm fixes'); assert.match(st.stagesAside[0].why, why); assert.match(JSON.stringify(sessionsBody([{ name: 'Web shop', status: w.pipe.status(w.pid, { brief: true }) }]).projects[0]), /Confirm fixes/); w.restart(); assert.equal(w.pipe.status(w.pid).stagesAside.length, 1, 'known after a restart');
+      const r = w.set({ agent: { budgetUsd: 30 } }); assert(r.ok, r.problems?.join()); assert.equal(w.file().agent.budgetUsd, 30); assert.equal(w.file().stages.length, 2);
+      { const p = w.projects.get(w.pid); const x = w.projects.save({ ...p, stages: [...p.stages, stage({ id: 'new1', name: 'A new one', statuses: [] })] }); assert(!x.ok && /"A new one": choose the status/.test(x.problems.join()) && !/Confirm/.test(x.problems.join()), JSON.stringify(x)); }
+      // a ticket of that stage from before that no other one brings is not taken for one that left
+      at(KEY, 'Elsewhere'); w.edit(KEY, (t) => { t.stage = 'odd1'; t.stageName = 'Confirm fixes'; }); st = await w.poll(); assert.deepStrictEqual([w.ticket(KEY).state, w.ticket(KEY).stage, !!w.ticket(KEY).outside], ['queued', 'odd1', false], name); at(KEY, 'In Review');
+      w.edit(KEY, (t) => { t.stage = 'pre'; t.stageName = 'Before merge'; }); const d = await w.go(); assert.match(w.prompts.at(-1), /Stage: Before merge\./); assert.equal(d.move, 'Ready for QA'); await w.close();
+    }
+    { // a status two stages share, one of them refused: the ticket may be the first one's, so the later one does not get it
+      at(KEY, 'In Review'); const w = lab('d7', (p) => { p.stages = [stage({ id: 'odd1', name: 'Confirm fixes', statuses: ['In Review', 'Gone status'] }), stage({ id: 'pre' })]; }); await w.poll(); assert.equal(w.ticket(KEY), null); await w.close(); }
+    // a query nobody can say anything of: what a later stage finds might be this one's, so new tickets of later ones wait; the main one goes on
+    at(KEY, 'In Review'); at(OTHER, 'Ready for QA'); const w = lab('d8', (p) => { p.stages = [stage({ id: 'odd1', name: 'Confirm fixes', statuses: [], jql: 'project = SHOP AND status = "Gone status"' }), stage({ id: 'pre' })]; }); await w.poll(); assert.equal(w.ticket(OTHER).state, 'queued'); assert.equal(w.ticket(KEY), null); assert.match(w.pipe.status(w.pid).stagesAside[0].why, /tickets of the stages after it/); await w.close();
+    // none could be asked: that is a failed check, not an empty list
+    const v = lab('d9', (p) => { p.workflow.trigger = ['Gone status']; p.stages = [stage({ id: 'odd1', name: 'Confirm fixes', statuses: [] })]; }); const r = await v.pipe.poll(v.pid); assert(!r.ok && /"Test".*Gone status/.test(r.error), JSON.stringify(r)); assert.match(v.pipe.status(v.pid).lastError, /Gone status/); await v.close();
+  });
   jira?.close(); if (bad.length) { console.log(`FAILED: ${bad.length} stage file checks`); process.exit(1); } console.log('all stage file checks passed'); process.exit(0);
 })();
