@@ -389,6 +389,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const allSessions = () => projects.all().projects.flatMap((p) => pipeline.sessions(p.id));
   ipcMain.handle('sessions-list', safe(() => ({ ok: true, sessions: allSessions() })));
   ipcMain.handle('session-stop', safe((k) => { const r = runKey(k); return r ? pipeline.stopSession(r.pid, r.runId) : { ok: false, error: 'No such session' }; }));
+  ipcMain.handle('session-closed-by-hand', safe((k, sure) => { const r = runKey(k); return r ? pipeline.closedByHand(r.pid, r.runId, { sure: sure === true }) : { ok: false, error: 'No such session' }; }));
   ipcMain.handle('session-go-on', safe((k) => { const r = runKey(k); return r ? pipeline.goOn(r.pid, r.runId) : { ok: false, error: 'No such session' }; }));
   ipcMain.handle('session-continue', safe((k) => { const r = runKey(k); if (!r) return { ok: false, error: 'No such session' }; if (!canRun()) return { ok: false, error: whyNot() }; return pipeline.continueSession(r.pid, r.runId); }));
 
