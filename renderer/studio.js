@@ -1660,22 +1660,22 @@ document.addEventListener('keydown', (e) => {
   e.stopPropagation();
   // the Sessions page: j / k, Enter and Esc are its own; s opens it from anywhere in Projects
   if (!document.querySelector('#overlay .dialog') && sessionsKey(e)) { e.preventDefault(); return; }
-  // the preview in place: Esc closes it, ← → step through its list
-  if (state.viewer && !e.metaKey && !e.ctrlKey) { if (e.key === 'Escape') { e.preventDefault(); state.viewer = null; showViewer(); return; } if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); stepViewer(e.key === 'ArrowLeft' ? -1 : 1); return; } }
-  if (state.viewer && e.target?.closest?.('#preview, #viewer')) return; // its own buttons and scrolling; no shortcut reaches the page below
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+  // the preview in place: Esc closes it, ← → step through its list (in a text box they move the text cursor)
+  if (state.viewer && !e.metaKey && !e.ctrlKey) { if (e.key === 'Escape') { e.preventDefault(); state.viewer = null; showViewer(); return; } if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !typing) { e.preventDefault(); stepViewer(e.key === 'ArrowLeft' ? -1 : 1); return; } }
+  if (state.viewer && e.target?.closest?.('#preview, #viewer')) return; // its own buttons and scrolling; no shortcut reaches the page below
   if (e.target.id === 's-find' && e.key === 'Enter') { e.preventDefault(); findTickets(e.target.value); return; }
   // Esc in the search: clear it (a second Esc leaves the box)
   if (e.target.id === 's-find' && e.key === 'Escape') { e.preventDefault(); if (e.target.value || studio.jira) { studio.q = ''; studio.jira = null; renderStudio(); $('#s-find')?.focus(); } else e.target.blur(); return; }
   if (e.key === '/' && !typing && !studio.builder && !document.querySelector('#overlay .dialog')) { e.preventDefault(); $('#s-find')?.focus(); $('#s-find')?.select(); return; }
   // the ticket's tablist: ← → move (wrapping), Home and End go to the ends; 1–6 choose a tab from anywhere on the page
-  const ids = TICKET_TABS.map(([id]) => id);
+  const ids = (studio.foreign ? FOREIGN_TABS : TICKET_TABS).map(([id]) => id); // (the page of a ticket no project owns has no Activity)
   if (e.target.getAttribute?.('role') === 'tab' && e.target.closest('#studio') && ['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) {
-    e.preventDefault(); const i = ids.indexOf(studio.pane);
+    e.preventDefault(); const i = Math.max(0, ids.indexOf(studio.pane)); // (a tab this page does not have: it shows the first)
     const to = e.key === 'Home' ? 0 : e.key === 'End' ? ids.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + ids.length) % ids.length;
     return setPane(ids[to], { focusTab: true });
   }
-  if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && /^[1-6]$/.test(e.key) && studio.sel && !studio.builder && !document.querySelector('#overlay .dialog')) { e.preventDefault(); return setPane(ids[Number(e.key) - 1]); }
+  if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && /^[1-6]$/.test(e.key) && ids[Number(e.key) - 1] && (studio.sel || studio.foreign) && !studio.builder && !document.querySelector('#overlay .dialog')) { e.preventDefault(); return setPane(ids[Number(e.key) - 1]); }
   // the rest of the shortcuts list: j/k (↑ ↓) next and previous ticket, r goes to the ticket's run control, c the console,
   // "," Settings, Esc closes the console
   const free = !typing && !e.metaKey && !e.ctrlKey && !e.altKey && !studio.builder && !document.querySelector('#overlay .dialog');
