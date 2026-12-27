@@ -282,7 +282,7 @@ const movedBack = async (L) => { L.jira.issues[KEY].fields.status.name = 'Ready 
     const before = L.jira.writes.length;
     assert(parts(L, 'unknown').includes(KIND[at]), `not said to be unknown: ${JSON.stringify(ticketParts(L.t()).map((w) => [w.kind, stateOf(w)]))}`);
     const lines = toldOf(L).notDone ?? []; assert(lines.some((x) => /not known whether it is there/.test(x)), `the coordinator is not told: ${JSON.stringify(toldOf(L))}`);
-    const list = groupOf(L.t()); assert.equal(list, 'posting failed', `it stands under ${list}`); if (how === 'Post') assert(L.notes.some((x) => ['post-failed', 'approval'].includes(x.kind)), 'nobody is told at the start');
+    const list = groupOf(L.t()); assert.equal(list, L.t().state === 'posted' && ticketParts(L.t()).filter(open).every(unknown) ? 'may have arrived' : 'posting failed', `it stands under ${list}`); if (how === 'Post') assert(L.notes.some((x) => ['post-failed', 'approval'].includes(x.kind)), 'nobody is told at the start');
     assert.equal(L.jira.writes.length, before, 'the start itself sent something');
     // a pull-request comment and a bug are for a person; the rest is looked for with the next press
     if (['issue', 'pr'].includes(at)) { for (let i = 0; i < 2; i += 1) { if (L.t().state === 'awaiting-approval') await L.post(); else await L.pipe.retryPost(L.pid, KEY); } assert(parts(L, 'unknown').includes(KIND[at]), 'gone from the record although nobody has said what is there'); assert((toldOf(L).notDone ?? []).some((x) => /not known/.test(x))); }

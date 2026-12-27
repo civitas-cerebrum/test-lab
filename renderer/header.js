@@ -59,7 +59,7 @@ function renderStatus() {
   if (!p || !st) { const html = [co, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); sw.hidden = true; fitStatus(el, html, html.replace(/>[^<]*<\/button>/, coordProblem() ? '>Coordinator needs your OK…</button>' : '>No coordinator: why…</button>')); renderSwitcher(); return; }
   sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on); sw.title = `Auto pick-up: ${autoLine(st)}${st.on && !st.auto ? ` Results: ${postsWord(p)}.` : ''}`;
   const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
-  const need = st.tickets.filter(needsMe).length + projectAsks().filter((x) => x.count).length; const held = st.tickets.filter((t) => ['stopped by the check', 'look first'].includes(groupOf(t))).length; const failed = st.tickets.filter((t) => groupOf(t) === 'posting failed').length; const ready = st.tickets.filter((t) => groupOf(t) === 'awaiting-approval').length; const running = st.tickets.filter((t) => ['running', 'posting'].includes(t.state) && !needsMe(t)).length; const paused = n('paused'); const wants = st.tickets.reduce((k, t) => k + requestsWaiting(t).length, 0);
+  const need = st.tickets.filter(needsMe).length + projectAsks().filter((x) => x.count).length; const held = st.tickets.filter((t) => ['stopped by the check', 'look first'].includes(groupOf(t))).length; const failed = st.tickets.filter((t) => groupOf(t) === 'posting failed').length; const maybe = st.tickets.filter((t) => groupOf(t) === 'may have arrived').length; const ready = st.tickets.filter((t) => groupOf(t) === 'awaiting-approval').length; const running = st.tickets.filter((t) => ['running', 'posting'].includes(t.state) && !needsMe(t)).length; const paused = n('paused'); const wants = st.tickets.reduce((k, t) => k + requestsWaiting(t).length, 0);
   // level 0: in full · 1: short words · 2: without the Jira check · 3: without "Auto pick-up on" (the switch
   // beside the line shows it) · 4: what needs you and the coordinator's problem, then "…" · 5: without the "…" ·
   // 6: the problem as one word (its tooltip says what it is) · 7: without it, when the pill beside the line says it
@@ -72,9 +72,10 @@ function renderStatus() {
     // a Jira that cannot be read is said at every width: without it the line would look healthy
     if (trouble) parts.push(studio.busy === 'poll' ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn warn" data-s="${trouble.s}" title="${esc(jiraTroubleTitle(st, trouble))}">${esc(level >= 6 ? 'Jira !' : short ? trouble.short : trouble.words)}</button>`);
     // a post that failed is counted beside the questions; where the line is short, with them
-    const all = level >= 4 ? need + failed : need;
+    const all = level >= 4 ? need + failed + maybe : need;
     if (all) parts.push(`<a data-act="needs" class="need" title="The one that waits longest; again for the next">${all === 1 ? '1 needs you' : `${all} need you`}</a>`);
     if (failed && level < 4) parts.push(`<a data-act="needs" data-what="failed" class="need" title="Something of a post did not reach Jira: click to see what, and to try again">${failed} posting failed</a>`);
+    if (maybe && level < 4) parts.push(`<a data-act="needs" data-what="maybe" class="need" title="No answer came when something was sent: click to look, and say whether it is there">${maybe} may have arrived</a>`);
     if (level >= 4) { if (level === 4 && (ready || wants || held || running || paused)) parts.push('<span class="faint">…</span>'); return parts.join('<span class="sep" aria-hidden="true"> · </span>'); }
     if (ready) parts.push(`<button type="button" class="link-btn need" data-act="ready" title="The oldest draft to post; again for the next">${ready} ${short ? 'ready' : 'ready to post'}</button>`);
     if (wants) parts.push(`<button type="button" class="link-btn need" data-act="requests" title="What the coordinator asks for in Jira, the oldest first; again for the next">${wants} ${wants === 1 ? 'request' : 'requests'}</button>`);
@@ -124,9 +125,9 @@ async function openNeeds(what = null) {
   const all = studio.status?.tickets ?? []; const st = studio.status; if (state.viewer) { state.viewer = null; showViewer(); }
   if (what === 'damage' || (!what && (st?.doubtful || st?.unreadable))) { panelGivesWay(); studio.open = true; studio.view = 'tickets'; studio.foreign = null; studio.builder = null; renderStudio(); renderSwitcher(); const b = document.querySelector('#damage-ask'); b?.scrollIntoView({ block: 'nearest' }); b?.querySelector('button')?.focus({ preventScroll: true }); return; }
   // the one that has waited longest; pressed again on its page, the next one
-  const list = what === 'failed' || what === 'rules' ? [] : groupsOf(all).find((g) => g.states[0] === 'needs-you')?.tickets ?? []; const t = nextOf(list, hereOn());
-  if (!t && what !== 'failed' && st?.notConfirmed) { await openSettings(); document.querySelector('#sheet-custom')?.scrollIntoView({ block: 'start' }); return; }
-  return openTicketAsk(t ?? nextOf(all.filter(postFailed), hereOn()));
+  const list = ['failed', 'maybe', 'rules'].includes(what) ? [] : groupsOf(all).find((g) => g.states[0] === 'needs-you')?.tickets ?? []; const t = nextOf(list, hereOn());
+  if (!t && !['failed', 'maybe'].includes(what) && st?.notConfirmed) { await openSettings(); document.querySelector('#sheet-custom')?.scrollIntoView({ block: 'start' }); return; }
+  return openTicketAsk(t ?? nextOf(all.filter(what === 'maybe' ? maybeArrived : what === 'failed' ? (x) => groupOf(x) === 'posting failed' : postFailed), hereOn()));
 }
 // the ticket whose card is on the screen now
 const hereOn = () => (studio.open && studio.view === 'tickets' && !studio.foreign && !studio.builder && studio.pane === 'overview' && !(typeof sheet !== 'undefined' && sheet.mode) ? studio.sel : null);

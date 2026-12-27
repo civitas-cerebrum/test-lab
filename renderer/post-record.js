@@ -66,7 +66,7 @@
   // each part that is not done, one sentence each, for whoever only reads (the coordinator)
   const notDone = (ws) => ws.filter(open).map((w) => (unknown(w) ? `${upper(nameOf(w))}: not known whether it is there. ${line(w)}.` : `${upper(nameOf(w))} was not sent${line(w) ? `: ${line(w)}` : ' yet'}.`));
   // the title of the notification about a post that did not go through whole
-  const title = (key, ws) => { const bad = ws.filter(open); return `${key}: ${bad.length && bad.every(ruled) ? 'the ticket was not moved' : bad.length && bad.every((w) => ruled(w) || ['waits', 'not tried'].includes(stateOf(w))) ? 'part of the post still waits' : 'posting failed'}`; };
+  const title = (key, ws) => { const bad = ws.filter(open); return `${key}: ${bad.length && bad.every(unknown) ? 'part of the post may have arrived' : bad.length && bad.every(ruled) ? 'the ticket was not moved' : bad.length && bad.every((w) => ruled(w) || ['waits', 'not tried'].includes(stateOf(w))) ? 'part of the post still waits' : 'posting failed'}`; };
   // a person's own words are in it: the comment, the pull-request comment or a bug was changed by hand
   const typedIn = (d) => !!d && (!!d.edited || [...(d.defects ?? []), ...(d.dropped ?? [])].some((x) => x.edited));
   // it was tried, and it is known that nothing of it arrived

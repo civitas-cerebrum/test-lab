@@ -11,7 +11,7 @@ Fields named like `state` are in `sessions.json`. "Send to" names the screen tha
 | `needs-you` | needs you | The run asked something |
 | `awaiting-approval` | ready to post | A draft waits for the owner |
 | `posting` | posting | Being sent now |
-| `posted` | posted | Something was sent to Jira. While a part of it was refused, the window says "posting failed" |
+| `posted` | posted | Something was sent to Jira. While a part of it was refused, the window says "posting failed"; while nothing was refused and only an answer is missing, "may have arrived" |
 | `rejected` | not posted | The owner chose not to post; the draft is kept |
 | `paused` | paused | Paused by the owner, or stopped at a limit (`error` says so) |
 | `failed`, `interrupted`, `stopped` | didn't finish | Ended early, cut off, or stopped by the owner |
