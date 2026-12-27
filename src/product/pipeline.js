@@ -1672,7 +1672,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   async function fileOne(jira, project, key, x, writes, doing = () => {}, auto = false) {
     const late = () => closed; const unsent = { ok: false, retry: true, todo: true, error: CLOSED_FIRST }; // Test Lab is closing: what has not started yet is left for Retry posting
     // what it was (who proposed it, the run's defect it is, its severity) stays with the filed write
-    const by = { ...(x.by ? { by: x.by } : {}), ...(x.defect ? { defect: x.defect } : {}), ...(x.severity ? { severity: x.severity } : {}) };
+    const by = { ...(x.by ? { by: x.by } : {}), ...(x.defect ? { defect: x.defect } : {}), ...(x.runTitle && x.runTitle !== x.summary ? { runTitle: x.runTitle } : {}), ...(x.severity ? { severity: x.severity } : {}) };
     try {
       doing({ kind: 'defect', title: x.summary });
       const made = await jira.createIssue({ project: project.jira.projectKey, type: x.type, summary: x.summary, markdown: x.body, parent: x.parent, labels: x.labels ?? [] });
@@ -1704,7 +1704,9 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const failNote = (writes) => { const failed = writes.filter(postRecord.open); return failed.length ? failed.map((w) => `${w.kind === 'defect' ? 'bug' : w.kind}${w.kind === 'link' ? ` of ${w.key}` : ''}${w.title ? ` "${w.title}"` : w.to ? ` to "${w.to}"` : w.name ? ` ${w.name}` : ''}: ${w.error}`).map((x, i, l) => (i < l.length - 1 ? x.replace(/[.\s]+$/, '') : x)).join('; ') : null; };
   // every bug filed from a ticket, whatever happened to the draft it came from: { title, key }
   const sameTitle = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
-  const filedBefore = (t, title) => (t.filedBugs ?? []).find((b) => sameTitle(b.title, title)) ?? (t.posted?.writes ?? []).find((w) => w.kind === 'defect' && w.ok && sameTitle(w.title, title)) ?? (t.history ?? []).flatMap((h) => h.bugs ?? []).find((b) => b.key && sameTitle(b.title, title)) ?? null;
+  // (by the title it was filed under, or the one its run gave it before somebody changed that: runTitle)
+  const asTitled = (b, title) => sameTitle(b.title, title) || (!!b.runTitle && sameTitle(b.runTitle, title));
+  const filedBefore = (t, title) => (t.filedBugs ?? []).find((b) => asTitled(b, title)) ?? (t.posted?.writes ?? []).find((w) => w.kind === 'defect' && w.ok && asTitled(w, title)) ?? (t.history ?? []).flatMap((h) => h.bugs ?? []).find((b) => b.key && asTitled(b, title)) ?? null;
   // Bugs Jira gave no answer for: each may be there already, whichever draft it was filed from. Kept on the ticket
   // (maybeFiled) until the bug is known to be filed or the person says whether it is there. A later draft asks that (asks):
   // whether one of its own bugs is the same one is not for Test Lab to say. A run numbers its bugs from D1 again and may word
@@ -1725,7 +1727,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     const m = (x.maybeFiled ?? []).find((y) => y.id === id); const d = x.draft; if (!m) return answered(x, id, there); answers(x, id, there);
     x.maybeFiled = x.maybeFiled.filter((y) => y !== m); for (const e of [d, ...(x.earlier ?? [])]) { if (there && e?.dropped) e.dropped = e.dropped.filter((y) => y.uid !== m.id); for (const y of e?.dropped ?? []) if (y.uid === m.id) delete y.unsure; }
     for (const w of [...(x.posted?.writes ?? []), ...(x.posted?.early ?? [])]) if (w.kind === 'defect' && postRecord.unknown(w) && sameTitle(w.title, m.title)) settled(w, there);
-    if (there) (x.filedBugs ??= []).push({ title: m.title, said: true });
+    if (there) (x.filedBugs ??= []).push({ title: m.title, said: true, ...(m.bug?.runTitle ? { runTitle: m.bug.runTitle } : {}) });
     if (!d || x.state !== 'awaiting-approval') { // no draft that waits: one that is missing can be filed from the ticket's page (Reopen)
       if (!there && m.bug?.body) { x.shelved ??= { ...bugDraft(x), defects: [] }; if (!x.shelved.defects.some((y) => sameTitle(y.summary, m.title))) x.shelved.defects.push({ ...m.bug, uid: m.id }); }
       if (x.posted) x.error = failNote(x.posted.writes); return true;
@@ -1753,7 +1755,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     const is = (w) => postRecord.unknown(w) && postRecord.idOf(w) === id;
     const inDraft = (e, w) => { // e: the draft it was sent from, waiting or kept
       const f = { kind: w.kind, ok: true, said: true, name: w.name, path: w.path, to: w.to, url: w.url, title: w.title, note: 'you looked: it is there' }; for (const k of Object.keys(f)) if (f[k] === undefined) delete f[k];
-      if (w.kind === 'defect') { const j = (e.dropped ?? []).findIndex((y) => y.unsure && sameTitle(y.summary, w.title)); if (j < 0) return; const { was, unsure: _u, ...y } = e.dropped.splice(j, 1)[0]; if (there) { (e.done ??= []).push(f); (x.filedBugs ??= []).push({ title: w.title, said: true }); } else (e.defects ??= []).splice(Math.min(Number.isInteger(was) ? was : Infinity, e.defects.length), 0, y); }
+      if (w.kind === 'defect') { const j = (e.dropped ?? []).findIndex((y) => y.unsure && sameTitle(y.summary, w.title)); if (j < 0) return; const { was, unsure: _u, ...y } = e.dropped.splice(j, 1)[0]; if (there) { (e.done ??= []).push(f); (x.filedBugs ??= []).push({ title: w.title, said: true, ...(y.runTitle ? { runTitle: y.runTitle } : {}) }); } else (e.defects ??= []).splice(Math.min(Number.isInteger(was) ? was : Infinity, e.defects.length), 0, y); }
       else if (w.kind === 'pr-comment') { e.lost = (e.lost ?? []).filter((y) => y.kind !== 'pr-comment'); e.pr ??= e.kept?.pr ?? null; e.notes = (e.notes ?? []).filter((n) => !PR_NOTE.test(n)); }
       else if (w.kind === 'comment') delete e.tried?.comment; else if (w.kind === 'move') delete e.tried?.move; else if (w.kind === 'attachment') delete e.tried?.files?.[w.path];
       if (there && w.kind !== 'defect') { const now__ = x.draft; x.draft = e; fold(x, [f]); x.draft = now__; } e.sha = draftSha(e);
@@ -1779,7 +1781,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     const all = [...(t.filedBugs ?? []), ...sent(t.posted?.writes), ...(t.history ?? []).flatMap((h) => h.bugs ?? []), ...sent((t.draft?.filed ?? []).flatMap((f) => f.writes ?? []))].filter((b) => b.key);
     return all.find((b) => defectNo(b.defect) === n) ?? all.filter((b) => !defectNo(b.defect)).find((b) => tellsOf(record(), b.title)) ?? null;
   };
-  const remember = (x, writes) => { for (const w of writes) if (w.kind === 'defect' && w.ok && !(x.filedBugs ?? []).some((b) => b.key === w.key)) (x.filedBugs ??= []).push({ title: w.title, key: w.key, ...(w.defect ? { defect: w.defect } : {}) }); sentNow(x, writes); };
+  const remember = (x, writes) => { for (const w of writes) if (w.kind === 'defect' && w.ok && !(x.filedBugs ?? []).some((b) => b.key === w.key)) (x.filedBugs ??= []).push({ title: w.title, key: w.key, ...(w.defect ? { defect: w.defect } : {}), ...(w.runTitle ? { runTitle: w.runTitle } : {}) }); sentNow(x, writes); };
   // What went to the ticket itself, and when; it outlives the draft and later posts. The comment is kept as the draft had
   // it (without the bugs' keys that joined it on the way).
   const NUMBERS = 'A later run gives the same numbers again, so look whether it is the same bug.'; const SENT_MAX = 80; const sentId = (w) => [w.kind, w.path, w.to, w.kind === 'comment' || w.kind === 'pr-comment' ? w.url : ''].join('|');
@@ -2639,7 +2641,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       if (sm === '' || bd === '' || (sm ?? bd) == null) return { ok: false, error: 'A bug needs a summary and a body' };
       if (sm?.length > LIMITS.summary) return { ok: false, error: `The summary has ${sm.length} characters; Jira takes ${LIMITS.summary}.` };
       if (bd?.length > BODY_MAX) return { ok: false, error: `The body has ${bd.length} characters; Jira takes ${BODY_MAX}.` };
-      return changeDraft(pid, key, (d) => { const x = d.defects?.[placeOf(d.defects, ref, 'uid')]; if (!x) return NO_BUG; if (sm && sm !== x.summary) { const was = (d.renamed ??= []).find((y) => y.to === x.summary); if (was) was.to = sm; else d.renamed.push({ from: x.summary, to: sm }); } /* (the run's own list keeps its words: renderer/bug-rows.js) */ x.summary = sm ?? x.summary; x.body = bd ?? x.body; x.edited = true; return true; });
+      return changeDraft(pid, key, (d) => { const x = d.defects?.[placeOf(d.defects, ref, 'uid')]; if (!x) return NO_BUG; if (sm && sm !== x.summary) { x.runTitle ??= x.summary; const was = (d.renamed ??= []).find((y) => y.to === x.summary); if (was) was.to = sm; else d.renamed.push({ from: x.summary, to: sm }); } /* (the run's own list keeps its words: renderer/bug-rows.js) */ x.summary = sm ?? x.summary; x.body = bd ?? x.body; x.edited = true; return true; });
     },
     // a file the owner adds from the Evidence tab: the same rules as a run's evidence (inside the project or the
     // run's folders, an evidence type, a sane size); it changes the fingerprint like any edit

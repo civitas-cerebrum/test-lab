@@ -106,7 +106,7 @@ async function checkDraft({ cmd, draft, key, type = '', from = '', run = '', fol
             if (x.kind === 'jira-issue') {
               const o = d.defects[Number(x.id.split(':')[1])]; const [first, ...rest] = text.split('\n'); const body = rest.join('\n').trim(); const summary = first.trim();
               if (!body || summary.length > TEXT_MAX.summary || body.length > TEXT_MAX.body) return stop(x, `the bug it wrote needs a first line of at most ${TEXT_MAX.summary} characters, an empty line and a text of at most ${TEXT_MAX.body.toLocaleString('en')}`);
-              o.before ??= { summary: o.summary, body: o.body }; if (summary !== o.summary) { const was = (d.renamed ??= []).find((y) => y.to === o.summary); if (was) was.to = summary; else d.renamed.push({ from: o.summary, to: summary }); } o.summary = summary; o.body = body;
+              o.before ??= { summary: o.summary, body: o.body }; if (summary !== o.summary) { o.runTitle ??= o.summary; const was = (d.renamed ??= []).find((y) => y.to === o.summary); if (was) was.to = summary; else d.renamed.push({ from: o.summary, to: summary }); } o.summary = summary; o.body = body;
             } else if (x.kind === 'pr-body' && d.pr.title != null) { // a new pull request: its first line is the title, as for a bug
               const [first, ...rest] = text.split('\n'); const body = rest.join('\n').trim(); if (!body) return stop(x, 'the pull request it wrote needs a first line as its title, an empty line and a text');
               gate.changed.pr ??= { before: d.pr.text }; d.pr.title = first.trim(); d.pr.text = body;
