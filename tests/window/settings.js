@@ -1,5 +1,6 @@
 // Driven by tests/window.js; fictional data only.
 const fs = require('node:fs'); const path = require('node:path');
+const spoil = (userdata) => { for (const f of ['notifications.json', path.join('achilles', 'settings.json')].map((x) => path.join(userdata, x))) { fs.writeFileSync(f, '{"ki'); fs.rmSync(`${f}.bak`, { force: true }); } };
 module.exports = (win, app) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
@@ -11,6 +12,13 @@ module.exports = (win, app) => {
   win.webContents.once('did-finish-load', async () => {
     try {
       await wait(1500); await until(`!!studio.data`); await js(`document.querySelector('#gear').click()`); await until(`sheet.mode === 'settings' && !!document.querySelector('#sheet [data-group=jira]')`);
+      // 17b4 the second start: the files were damaged while Test Lab was closed, with no good copy. Said, here and for auto-update, until the person chooses again
+      if (process.env.TEST_LAB_SETTINGS_LOST) {
+        await until(`!!document.querySelector('[data-notify-unsure]') && !!document.querySelector('[data-achilles-unsure]')`, 10000);
+        const auto = () => js(`document.querySelector('[data-sheet=achilles-auto]').getAttribute('aria-pressed')`); const lost = [await text('[data-notify-unsure]'), await text('[data-achilles-unsure]'), await auto()]; log('17b4 lost choices:', JSON.stringify(lost)); await shot('17b4-lost-choices'); check(lost[2] === 'false', 'auto-update counts as on after its choice was lost');
+        await js(`document.querySelector('[data-notify-kind=approval]').click()`); await until(`!document.querySelector('[data-notify-unsure]')`); await js(`document.querySelector('[data-notify-kind=approval]').click()`);
+        await js(`document.querySelector('[data-sheet=achilles-auto]').click()`); await until(`!document.querySelector('[data-achilles-unsure]')`); check(await auto() === 'true', 'the new choice is not taken'); log('17b4 chosen again: nothing is said any more'); app.quit(); return;
+      }
       const pid = await js(`studio.pid`);
       // 0 what the page covers cannot be reached with the keyboard; it can again when Settings is closed (17g)
       const under = () => js(`(() => { const had = document.activeElement; const b = [...document.querySelectorAll('#studio button, #studio input')].find((x) => x.getClientRects().length); b?.focus(); const on = !!b && document.activeElement === b; had?.focus?.(); return b ? on : null; })()`);
@@ -110,11 +118,9 @@ module.exports = (win, app) => {
       { const f = path.join(app.getPath('userData'), 'notifications.json'); fs.renameSync(f, `${f}.away`); fs.mkdirSync(f); try { await js(`document.querySelector('[data-notify-kind=approval]').click()`); await until(`!!document.querySelector('[data-notify-failed]')`); } finally { fs.rmdirSync(f); fs.renameSync(`${f}.away`, f); }
         const said = await js(`document.querySelector('[data-notify-failed]').innerText`); const box = await js(`document.querySelector('[data-notify-kind=approval]').checked`); log('17b2 not saved:', said, '| ticked as kept:', box); if (!/^Not saved: ".+" is still on\. /.test(said) || !box) throw new Error('a switch that was not saved says nothing');
         await js(`document.querySelector('[data-notify-kind=approval]').click()`); await until(`!document.querySelector('[data-notify-failed]')`); await js(`document.querySelector('[data-notify-kind=approval]').click()`); await wait(300); }
-      // 17b3 choices that are gone with a damaged file (and its copy) are said, here and for auto-update, until the person chooses again
-      { const of = (...p) => path.join(app.getPath('userData'), ...p); for (const f of [of('notifications.json'), of('achilles', 'settings.json')]) { fs.writeFileSync(f, '{"ki'); fs.rmSync(`${f}.bak`, { force: true }); }
-        await js(`(async () => { await loadAppInfo(); await loadNotify(); })()`); await until(`!!document.querySelector('[data-notify-unsure]') && !!document.querySelector('[data-achilles-unsure]')`);
-        const lost = [await text('[data-notify-unsure]'), await text('[data-achilles-unsure]'), await js(`document.querySelector('[data-sheet=achilles-auto]').getAttribute('aria-pressed')`)]; log('17b3 lost choices:', JSON.stringify(lost)); await shot('17b3-lost-choices'); check(lost[2] === 'false', 'auto-update counts as on after its choice was lost');
-        await js(`document.querySelector('[data-notify-kind=approval]').click()`); await until(`!document.querySelector('[data-notify-unsure]')`); await js(`document.querySelector('[data-notify-kind=approval]').click()`); await js(`document.querySelector('[data-sheet=achilles-auto]').click()`); await until(`!document.querySelector('[data-achilles-unsure]')`); }
+      // 17b3 a file of choices that is damaged while Test Lab runs is put back as it was, its copy gone or not: nothing is lost, so nothing is said
+      { spoil(app.getPath('userData')); await js(`(async () => { await loadAppInfo(); await loadNotify(); renderSheet(); })()`); const now = JSON.parse(await js(`JSON.stringify({ said: !!document.querySelector('[data-notify-unsure], [data-achilles-unsure]'), failed: document.querySelector('[data-notify-kind=post-failed]').checked, approval: document.querySelector('[data-notify-kind=approval]').checked })`));
+        log('17b3 damaged while it runs:', JSON.stringify(now)); check(!now.said && !now.failed && now.approval, `choices damaged while Test Lab runs: ${JSON.stringify(now)}`); }
       const n0 = (global.testLabNotifications ?? []).length;
       await js(`document.querySelector('[data-sheet=notify-test]').click()`); await until(`/Sent/.test(document.querySelector('#notify-settings .n-status').innerText)`);
       log('17c test notification →', await js(`document.querySelector('#notify-settings .n-status').innerText`), '| sent:', (global.testLabNotifications ?? []).length - n0);
@@ -156,3 +162,4 @@ module.exports = (win, app) => {
   });
   const shot = async (name) => { try { fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `settings-${name}.png`), (await require('./capture')(win)).toPNG()); } catch { /* none */ } };
 };
+Object.assign(module.exports, { spoil });

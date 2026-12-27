@@ -263,6 +263,7 @@ function electronBin() {
       ? (await Promise.all([1, 2, 3, 4].map((i) => { const to = path.join(T, `userdata-quit-${i}`); fs.cpSync(extra[step].TEST_LAB_USERDATA, to, { recursive: true }); return launch({ TEST_LAB_USERDATA: to, TEST_LAB_SESSIONS_HOME: coHome(`quit-${i}`), TEST_LAB_CLAUDE_LOG: path.join(T, `claude-quit-${i}.log`), TEST_LAB_QUIT_N: String(i), TEST_LAB_QUIT_TRACE: path.join(T, `quit-${i}.txt`) }); }))).join('\n')
       : step === 'stages' ? `${await launch()}\n${await launch({ TEST_LAB_STAGES_AGAIN: '1' })}` // closed while a refused file waits
       : step === 'two-projects' ? await (async () => { const one = await launch({ TEST_LAB_TWO: 'make' }); if (/FAILED/.test(one)) return one; require('./window/two-projects.js').seed(extra[step].TEST_LAB_USERDATA); return `${one}\n${await launch()}\n${await launch({ TEST_LAB_TWO: 'again' })}`; })()
+      : step === 'settings' ? await (async () => { const one = await launch(); if (/FAILED/.test(one)) return one; require('./window/settings.js').spoil(path.join(T, 'userdata')); return `${one}\n${await launch({ TEST_LAB_SETTINGS_LOST: '1' })}`; })() // its choices damaged while it was closed
       : step === 'drafts' ? `${await launch()}\n${await launch({ TEST_LAB_DRAFTS_AGAIN: '1' })}` // the second start reads what the first one left
         : await launch();
     own?.close(); npm?.close(); npm?.closeAllConnections?.();
