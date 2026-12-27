@@ -10,7 +10,7 @@
   // it is, is no failure.
   const canRetry = (w) => open(w) && !!w.retry && !(w.kind === 'pr-comment' && unknown(w)) && !ruled(w);
   const unknownIn = (t) => (t?.state === 'posting' ? [] : ticketParts(t).filter(unknown));
-  const postFailed = (t) => !t?.notSaved && (['posted', 'rejected'].includes(t?.state) ? (t.state === 'posted' && (t.posted?.writes ?? []).some(canRetry)) || unknownIn(t).length > 0 : t?.state === 'awaiting-approval' && !!t.error && t.error !== t.checkSaid && !gateWaits(t) && !/^Not posted yet|^move to "[^"]*": not moved: /.test(t.error));
+  const postFailed = (t) => !t?.notSaved && (['posted', 'rejected'].includes(t?.state) ? (t.state === 'posted' && (t.posted?.writes ?? []).some(canRetry)) || unknownIn(t).length > 0 : t?.state === 'awaiting-approval' && !!t.error && t.error !== t.checkSaid && !gateWaits(t) && !/^Not posted yet|^Not run again: |^move to "[^"]*": not moved: /.test(t.error));
   // it goes no further without the person: a question, what could not be saved, a ticket another project has posted already or
   // that came back in a way Test Lab does not start a run for by itself (decideWhy)
   const needsMe = (t) => t?.state === 'needs-you' || !!t?.notSaved || !!t?.decide;
