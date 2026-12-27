@@ -2382,6 +2382,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     return dirs.length ? { dirs, refused: dirs.some((d) => refused.get(project.id)?.has(d)) } : null;
   }
   let limitSeen = '';
+  const quietSeen = new Map();
   function tick() {
     if (closed) return; const nobody = !!fullNow(); // Claude's limit holds every start of its own; the lists are kept fresh
     { const says = nobody ? limitText(full) : ''; if (says !== limitSeen) { limitSeen = says; for (const p of projects.all().projects) onChange(p.id); } } // (it holds the tickets of every project: each window's words follow it)
@@ -2394,6 +2395,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       // (a rerun asked for over a draft that waits: the draft stays approvable until this start)
       const askedNext = () => Object.values(st.tickets).filter((t) => (t.state === 'queued' && t.asked) || (t.state === 'awaiting-approval' && t.rerunAsked)).sort((a, b) => goesOnFirst(a, b) || String(a.askedAt ?? a.queuedAt).localeCompare(String(b.askedAt ?? b.queuedAt))).find((t) => !later(t) && !holder(t.key, p.id, true, near) && free(t));
       const quiet = quietOf(p); // no run starts in the team's quiet hours: no ticket is even asked about
+      if (quietSeen.has(p.id) && quietSeen.get(p.id) !== (quiet?.until ?? '')) onChange(p.id); quietSeen.set(p.id, quiet?.until ?? ''); // (the list says so: from their first minute, and no longer than they last)
       if (off) { if (!nobody && !inDoubt(p.id, st) && !quiet && !live.has(p.id) && !starting.has(p.id)) { const asked = askedNext(); if (asked) run(p.id, asked.key, { alone: true, again: !!asked.askedAgain || !!asked.rerunAsked, withoutUntrusted: !!asked.withoutUntrusted }).catch(() => {}); } continue; }
       // (a time that lies ahead says nothing: the clock was put back since. Then the check is due, and so is the end of a wait)
       const since = Date.now() - Date.parse(st.lastPoll); const wait = (notBefore.get(p.id) ?? 0) - Date.now();

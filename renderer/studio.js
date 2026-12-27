@@ -1252,13 +1252,18 @@ function ticketRowHtml(t, st) {
 }
 // the ages move on by themselves, without a redraw
 function refreshAges() { for (const e of document.querySelectorAll('#studio .s-ticket .age')) { const a = shortAge(e.dataset.at); if (e.textContent !== a) e.textContent = a; e.title = ageTip(e.dataset.at, e.dataset.state); } }
+// beside "Queued": why these do not start by themselves now
+function queueNote(l, st) {
+  const off = !st.on && l.some((t) => !t.asked); const asked = l.some((t) => t.asked); const says = [off ? `auto pick-up is off: ${asked ? 'only what was asked for starts by itself' : 'these do not start by themselves'}` : '', st.quiet && (st.on || asked) ? `${st.quiet.text}: no run starts before that` : ''].filter(Boolean);
+  return says.length ? ` <span class="s-gnote">${esc(says.join('; '))}</span>` : '';
+}
 function boardHtml() {
   const p = project(); const st = studio.status;
   if (!p || !st) return '<div class="s-empty dim">loading…</div>';
   // the groups, their order and what a row says: renderer/ticket-list.js, as the header's links have it
   const list = groupsOf(st.tickets.filter(matches)).map((g) => {
     const tip = STATE_TIP[g.states[0]];
-    return `<div class="s-group"${tip ? ` title="${esc(tip)}"` : ''}>${g.title} <span class="n">${g.tickets.length}</span>${g.states[0] === 'queued' && !st.on && g.tickets.some((t) => !t.asked) ? ` <span class="s-gnote">auto pick-up is off: ${g.tickets.some((t) => t.asked) ? 'only what was asked for starts by itself' : 'these do not start by themselves'}</span>` : ''}</div>${g.tickets.map((t) => ticketRowHtml(t, st)).join('')}`;
+    return `<div class="s-group"${tip ? ` title="${esc(tip)}"` : ''}>${g.title} <span class="n">${g.tickets.length}</span>${g.states[0] === 'queued' ? queueNote(g.tickets, st) : ''}</div>${g.tickets.map((t) => ticketRowHtml(t, st)).join('')}`;
   }).join('');
   return `${noteHere() ? `<div class="g fail s-msg" style="padding:0 16px">${esc(noteHere())}</div>` : ''}
     <div id="s-unsaved" role="status">${notSavedElsewhere()}</div>
