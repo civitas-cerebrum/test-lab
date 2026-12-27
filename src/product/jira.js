@@ -40,7 +40,7 @@ const { markdownToAdf } = require('../../renderer/jira-text.js');
 // without looking first. A connection that was never made cannot have done anything.
 const NEVER_LEFT = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'];
 const lostAnswer = (err) => !NEVER_LEFT.includes(err?.cause?.code ?? err?.code);
-// kind: what the header says and where it leads ('signin': the token; 'site': the address; 'unreachable': Jira did not answer, or only with a server error)
+// kind: what the header says and where it leads ('signin': the token; 'site': the address; 'unreachable': Jira did not answer; 'server': it answered with an error of its own, 5xx)
 const refusedSignIn = () => Object.assign(new Error('Jira refused the sign-in: check the e-mail and the API token'), { kind: 'signin' });
 const unsureError = (message, unsure, kind = null) => Object.assign(new Error(message), unsure ? { unsure: true } : {}, kind ? { kind } : {});
 // A server error (any 5xx) may come after the work was done, and so may a "yes" that does not say what was made.
@@ -70,7 +70,7 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
     if ((method === 'GET' || !res.ok) && /AUTHENTICATED_FAILED|AUTHENTICATION_DENIED/.test(res.headers?.get?.('x-seraph-loginreason') ?? '')) throw refusedSignIn();
     if (res.status === 401 || res.status === 403) throw res.status === 401 ? refusedSignIn() : Object.assign(new Error('Jira says this account may not do that'), { status: 403 });
     if (res.status === 404) throw Object.assign(new Error('Jira does not know that address: check the site name'), { status: 404, kind: 'site' });
-    if (!res.ok) { let msg = ''; try { const j = await res.json(); msg = (j.errorMessages ?? []).concat(Object.values(j.errors ?? {})).join('; '); } catch { /* no body */ } throw Object.assign(unsureError(`Jira answered ${res.status}${msg ? `: ${clip(msg, 200)}` : ''}`, method !== 'GET' && res.status >= 500, res.status >= 500 ? 'unreachable' : null), { retryAfterMs: retryAfter(res) }); }
+    if (!res.ok) { let msg = ''; try { const j = await res.json(); msg = (j.errorMessages ?? []).concat(Object.values(j.errors ?? {})).join('; '); } catch { /* no body */ } throw Object.assign(unsureError(`Jira answered ${res.status}${msg ? `: ${clip(msg, 200)}` : ''}`, method !== 'GET' && res.status >= 500, res.status >= 500 ? 'server' : null), { retryAfterMs: retryAfter(res) }); }
     if (res.status === 204) return null;
     // (a zero byte in a ticket's text can be in no program argument and no file name: it is left out, as Jira shows nothing for it)
     if (method === 'GET') { try { return JSON.parse(await res.text(), (_k, v) => (typeof v === 'string' && v.includes('\0') ? v.replaceAll('\0', '') : v)); } catch { return null; } }

@@ -1633,7 +1633,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const no = t && await cannotYet(project, t, stageOf(project, t.stage ?? 'main'), byQueue, resume); if (no) return closed ? { ok: false, error: `The run did not start: ${CLOSING}` } : notStarted(pid, key, no, resume, { byQueue, withoutUntrusted }); }
     let jira; let issue;
     try { jira = jiraFor(project); issue = await jira.issue(key); } catch (err) {
-      if (['signin', 'keychain', 'unreachable'].includes(err.kind)) poll(pid).catch(() => {}); // the header says it now, not at the next check
+      if (['signin', 'keychain', 'unreachable', 'server'].includes(err.kind)) poll(pid).catch(() => {}); // the header says it now, not at the next check
       return { ok: false, error: err.message };
     }
     const at = resume ? null : await placed(pid, project, key, issue.status); if (closed) return { ok: false, error: `The run did not start: ${CLOSING}` };

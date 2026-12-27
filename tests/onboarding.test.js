@@ -89,6 +89,8 @@ const temp = require('./temp.js'); const T = fs.realpathSync.native(temp('t'));
     } finally { B.product.close(); }
     process.env.TEST_LAB_JIRA_BASE = 'http://127.0.0.1:9'; const C = open(path.join(T, 'data')); process.env.TEST_LAB_JIRA_BASE = jira.url;
     try { await C.call['studio-poll'](pid); st = await C.call['studio-status'](pid); assert.equal(st.lastErrorKind, 'unreachable'); assert.match(st.lastError, /could not be reached/); } finally { C.product.close(); }
+    { const real = globalThis.fetch; let code = 500; const E = open(path.join(T, 'data')); globalThis.fetch = async (u, o) => (String(u).startsWith(jira.url) ? new Response(JSON.stringify({ errorMessages: ['Something broke'] }), { status: code }) : real(u, o));
+      try { for (code of [500, 503]) { await E.call['studio-poll'](pid); st = await E.call['studio-status'](pid); assert.equal(st.lastErrorKind, 'server', 'an answer is not "not reachable"'); assert(st.lastError.startsWith(`Jira answered ${code}`), st.lastError); } } finally { globalThis.fetch = real; E.product.close(); } }
     console.log('2 the Jira token: missing said at once, refused and not reachable told apart, a failed check is not repeated at once');
   }
   { // 2b a keychain that is locked: said as that, never as "no token is saved"; the check goes on once it is open

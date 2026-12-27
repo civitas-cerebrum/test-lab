@@ -60,6 +60,7 @@ function jiraTrouble(st) {
   if (st.lastErrorKind === 'keychain') return { s: 'poll', words: 'Jira token cannot be read', short: 'Jira token…', b: 'The saved Jira token cannot be read now.', next: 'This computer\'s keychain is locked, or refused Test Lab. Unlock it, then try again. If that does not help, enter the token again in Settings → Jira.', retry: true };
   if (st.lastErrorKind === 'site') return { s: 'jira-site', words: 'No Jira at this address…', short: 'Jira address…', b: 'There is no Jira at this project\'s address.', next: 'Check the site in the project\'s setup.' };
   if (st.lastErrorKind === 'unreachable') return { s: 'poll', words: 'Jira not reachable', short: 'Jira not reachable', b: 'Jira could not be reached.', next: 'Check the network or VPN. The sign-in is not the problem; Test Lab tries again by itself while auto pick-up is on.', retry: true };
+  if (st.lastErrorKind === 'server') return { s: 'poll', words: 'Jira answered with an error', short: 'Jira error', b: `${why}.`, next: 'Jira itself, or something in front of it, has trouble; your network and the sign-in are not the problem. Test Lab tries again by itself while auto pick-up is on.', retry: true };
   return { s: 'poll', words: 'Jira answered with an error', short: 'Jira error', b: 'Jira answered with an error.', next: '', retry: true };
 }
 const jiraTroubleTitle = (st, x) => `Jira: ${st.lastError}. ${x.retry ? 'Click to try again.' : x.s === 'jira-site' ? 'Click to open the setup.' : 'Click to open Settings → Jira.'}`;
