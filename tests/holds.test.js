@@ -769,5 +769,15 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
     await w.pipe.poll(w.pid); w.pipe.setOn(w.pid, true); w.pipe.tick(); await until(() => w.ticket(KEY).deferred); let t = w.ticket(KEY); assert.equal(t.state, 'queued'); assert.equal(t.deferred.cause, 'jira'); assert.match(t.deferred.reason, /^Jira could not be asked whether SHOP-101 is still to be tested \(Jira did not answer in time\)\.$/); assert.equal(w.kit.starts().length, 0);
     dumb = false; await w.pipe.poll(w.pid); w.pipe.tick(); await until(() => w.pipe.status(w.pid).active?.key === KEY); await w.close();
   });
+  await check('q63 "Run after" on a ticket another project has posted: it is tested by itself when the other run is over; one posted there only after the press is asked about', async () => {
+    for (const before of [true, false]) for (const on of [true, false]) {
+      await fresh(); status('Ready for QA', 'SHOP-102'); const w = world(`q63${before}${on}`, { ...PLAIN, notes: '[fake:pass]' }); const p = w.projects.all().projects[0]; const two = w.projects.save({ ...p, id: undefined, name: 'Other shop' }).project.id; const of = (id, key = KEY) => w.pipe.status(id).tickets.find((t) => t.key === key);
+      for (const id of [w.pid, two]) await w.pipe.poll(id); const post = async () => { await w.run(KEY); const t = await w.settled(KEY); assert((await w.pipe.post(w.pid, KEY, t.draft.sha)).ok); status('Ready for QA'); await w.pipe.poll(two); };
+      if (before) await post(); assert((await w.pipe.run(two, 'SHOP-102')).ok); const r = w.pipe.runAfter(two, KEY); assert(r.ok, JSON.stringify(r)); if (!before) await post(); w.pipe.setOn(two, on);
+      if (before) { assert(!of(two).decide && !of(two).error, JSON.stringify([of(two).decide, of(two).error])); await until(() => { w.kit.answer(w.pipe, two); w.pipe.tick(); return of(two).state === 'running' || of(two).runs.length; }, 20000); }
+      else { await until(() => { w.kit.answer(w.pipe, two); return of(two, 'SHOP-102').state === 'awaiting-approval'; }, 20000); w.pipe.tick(); await wait(300); assert.equal(of(two).state, 'queued'); assert.match(of(two).decide, /already tested and posted/); }
+      await w.pipe.stop(two).catch(() => {}); await w.close();
+    }
+  });
   jira?.close(); console.log('all checks of what waits passed'); process.exit(0); // (the pipelines' timers)
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });
