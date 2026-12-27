@@ -569,8 +569,7 @@ async function writeSessionsCalm() {
   if (gathering) { gatherAgain = true; return; }
   clearTimeout(sessionsSoon); sessionsFrom = 0; const round = sessionsRound; const breath = () => new Promise((r) => { setImmediate(r); }); gathering = true;
   try {
-    const dir = product ? loopFiles() : null; const rows = [];
-    if (dir) { for (const p of product.projects.all().projects ?? []) { await breath(); if (product.projects.get(p.id)) rows.push(sessionsOf(p)); } await breath(); if (round === sessionsRound) putSessions(dir, rows); }
+    const rows = []; if (product && coordDir()) { for (const p of product.projects.all().projects ?? []) { await breath(); if (product.projects.get(p.id)) rows.push(sessionsOf(p)); } await breath(); const dir = round === sessionsRound ? loopFiles() : null; if (dir) putSessions(dir, rows); } // (which folder is asked now, not before the breaths: it may be gone or another one since, and one that is gone would be made again, empty)
   } catch { /* next tick */ } finally { gathering = false; if (gatherAgain) { gatherAgain = false; writeSessionsSoon(); } }
 }
 // Written at once (the notification itself may wait a minute to see whether the owner answers first), once per event.
