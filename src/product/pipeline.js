@@ -1915,12 +1915,12 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
 
   // One defect to Jira: the issue, its link to the ticket and its own evidence. The writes are recorded; false when Jira
   // refused the issue. doing(w): what is about to be sent, kept on disk before it is.
-  async function fileOne(jira, project, key, x, writes, doing = () => {}, auto = false) {
+  async function fileOne(jira, project, key, x, writes, doing = () => {}, auto = false, look = null) {
     const late = () => closed; const unsent = { ok: false, retry: true, todo: true, error: CLOSED_FIRST }; // Test Lab is closing: what has not started yet is left for Retry posting
     // what it was (who proposed it, the run's defect it is, its severity) stays with the filed write
     const by = { ...(x.by ? { by: x.by } : {}), ...(x.defect ? { defect: x.defect } : {}), ...(x.runTitle && x.runTitle !== x.summary ? { runTitle: x.runTitle } : {}), ...(x.severity ? { severity: x.severity } : {}) };
     try {
-      doing({ kind: 'defect', title: x.summary });
+      await look?.(); doing({ kind: 'defect', title: x.summary });
       const made = await jira.createIssue({ project: project.jira.projectKey, type: x.type, summary: x.summary, markdown: x.body, parent: x.parent, labels: x.labels ?? [] });
       const filed = { kind: 'defect', ok: true, key: made.key, url: made.url, title: x.summary, ...by, ...(auto ? { auto: ALONE.defects } : {}), ...(x.link ? { unlinked: true } : {}) }; writes.push(filed); // (unlinked: until its link was made or refused, for a post that breaks off in between)
       const l = { kind: 'link', key: made.key, title: x.summary, type: x.link }; const tried = triedAt(jira); doing(x.link && made.key && !late() ? l : null);
@@ -2219,6 +2219,12 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   }
 
   // why the team's never-touch rules keep Test Lab from this ticket as it is now, or null
+  // Posted by hand, the ticket is read again right before each part: the team may have closed it since the part before.
+  // The part is not sent then, with this reason; when it cannot be read nobody knows, so it is not sent either.
+  async function mayTouch(jira, pid, project, key) {
+    let i; try { i = await jira.issue(key); } catch (err) { if (err.stopped) throw err; throw new Error(`Could not re-read ${key}: ${err.message}`); }
+    const no = untouchable((projects.get(pid) ?? project).practices, key, i); if (no) throw Object.assign(new Error(no), { issue: i }); return i;
+  }
   const untouchable = (pr, key, issue) => (pr.moves.never.includes(issue.status) ? `${key} is now in "${issue.status}", which the team said Test Lab never touches.` : pr.moves.skipLabel && (issue.labels ?? []).includes(pr.moves.skipLabel) ? `${key} has the label "${pr.moves.skipLabel}".` : null);
 
   // Retry posting: only the writes Jira refused, each once, from the posted draft; the comment and the filed bugs that
@@ -2273,7 +2279,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
         try {
           if (unsure && await lookedFor(jira, on, w.kind === 'link' ? { ...w, to: key } : w.was ? { ...w, text: w.was } : w.kind === 'attachment' ? { ...w, others: triedFiles([...(peek(pid).tickets[key]?.posted?.writes ?? []), ...(old ? peek(pid).tickets[key]?.unsettled ?? [] : [])].filter((y, k) => (old ? postRecord.idOf(y) : k) !== i), on, key) } : w)) out = good(w.kind === 'comment' ? { url: `${jira.base ?? ''}/browse/${key}` } : {});
           else {
-            const go = () => { at = triedAt(jira); mark(() => put(i, { ...clean, error: was, unsure: true, tried: at, of: d.at })); };
+            now_ = await mayTouch(jira, pid, project, key); const go = () => { at = triedAt(jira); mark(() => put(i, { ...clean, error: was, unsure: true, tried: at, of: d.at })); };
             if (w.kind === 'comment') { go(); const c = await jira.comment(key, w.text); out = good({ url: c.url }); }
             else if (w.kind === 'attachment') { go(); await attachChecked(jira, project, on, w.path, null, key); out = good(); }
             else if (w.kind === 'link') { go(); await jira.link(w.type, w.key, key); out = good(); }
@@ -2438,6 +2444,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       if (l && !l.unsure && l.status && ownStatus(load(pid).tickets[key], d.at) === l.status) return true;
       left = l; if (left) outside = true; return !left;
     };
+    const look = async () => { if (!auto) try { now_ = await mayTouch(jira, pid, project, key); } catch (err) { if (err.issue) now_ = err.issue; throw err; } };
     let moved = null; let outside = t.outside !== false; const goes = (part) => !auto || (!closed && aloneNow(pid, d, { only, sent: writes, outside }).includes(part));
     const alone = (part) => (auto ? { auto: ALONE[part] } : {});
     // byCheck: the team's check said so, and its next yes takes it back
@@ -2482,12 +2489,12 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
         if (!(await still())) break;
         if (!goes('defects') || !bugMayGo(projects.get(pid), d, x, only)) continue; // turned off while Jira was searched
       }
-      if (!(await fileOne(jira, project, key, x, writes, doing, auto))) unfiled.push(x.summary);
+      if (!(await fileOne(jira, project, key, x, writes, doing, auto, look))) unfiled.push(x.summary);
     }
     if (d.text && goes('comment')) { const why = auto && isGated(project) ? looksSecret('The comment', secretsIn(withBugKeys(d.text, writes), known)) : null; if (why) d.secrets = [...(d.secrets ?? []), why]; } // with the bugs' keys and titles in it
     if (d.text && goes('comment') && await still() && goes('comment')) {
       const text = withBugKeys(d.text, writes); const was = d.tried?.comment;
-      try { const c = await once({ kind: 'comment', text: was?.text ?? text }, was?.at, () => { doing({ kind: 'comment', text }); return jira.comment(key, text); }); url = c.url; writes.unshift({ kind: 'comment', ok: true, url: c.url, ...(c.found && was.text !== text ? { note: 'an earlier try had arrived, with the text from before your last edit' } : {}), ...alone('comment') }); }
+      try { await look(); const c = await once({ kind: 'comment', text: was?.text ?? text }, was?.at, () => { doing({ kind: 'comment', text }); return jira.comment(key, text); }); url = c.url; writes.unshift({ kind: 'comment', ok: true, url: c.url, ...(c.found && was.text !== text ? { note: 'an earlier try had arrived, with the text from before your last edit' } : {}), ...alone('comment') }); }
       catch (err) {
         pass(err);
         const lost = err.unsure ? { unsure: true, tried: err.tried ?? track.doing?.at ?? triedAt(jira) } : {}; const before = err.tried && was.text !== text ? { was: was.text } : {}; // a look that failed: what may be there is that earlier try's text
@@ -2501,7 +2508,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       if (!goes('evidence')) break;
       if (auto) { const why = fileSecret(a, known) ?? unreadEnv(known); if (why) { d.secrets = [...(d.secrets ?? []), why]; break; } }
       const w = { kind: 'attachment', name: a.name, path: a.path };
-      try { await once({ ...w, others: [...triedFiles([...(d.done ?? []), ...writes, ...(Date.now() - Date.parse(t.posted?.at) < 3600e3 ? t.posted.writes ?? [] : [])], key, key), ...Object.keys(d.tried?.files ?? {})] }, d.tried?.files?.[a.path], () => attachChecked(jira, project, key, a.path, bytes?.get(a.path))); writes.push({ ...w, ok: true, ...alone(d.text != null ? 'evidence' : 'bugEvidence') }); } catch (err) { pass(err); writes.push({ ...w, ok: false, retry: true, ...(err.unsure ? { unsure: true, tried: err.tried ?? track.doing?.at ?? triedAt(jira) } : {}), error: saidError(err) }); }
+      try { await look(); await once({ ...w, others: [...triedFiles([...(d.done ?? []), ...writes, ...(Date.now() - Date.parse(t.posted?.at) < 3600e3 ? t.posted.writes ?? [] : [])], key, key), ...Object.keys(d.tried?.files ?? {})] }, d.tried?.files?.[a.path], () => attachChecked(jira, project, key, a.path, bytes?.get(a.path))); writes.push({ ...w, ok: true, ...alone(d.text != null ? 'evidence' : 'bugEvidence') }); } catch (err) { pass(err); writes.push({ ...w, ok: false, retry: true, ...(err.unsure ? { unsure: true, tried: err.tried ?? track.doing?.at ?? triedAt(jira) } : {}), error: saidError(err) }); }
       doing(null);
     }
     let shut = false; // closed while the proof was asked for: what is left stays here
@@ -2513,7 +2520,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
         try {
           let went = {}; const there = d.tried?.move && now_.status === d.move; const tr = there ? null : (await jira.transitions(key)).find((x) => x.to === d.move);
           const no = tr && goes('move') ? await noProof(project, t, d, stage, now_.status, d.move) ?? (await moveStop?.(writes).then((why) => (why ? { kind: 'move', ok: false, to: d.move, retry: true, ...(/^it waits until /.test(why) ? { waits: true } : {}), error: why } : null)) ?? null) : null; shut = !!no && closed; // the last thing before the move
-          if (no) { if (!auto || !closed) writes.push(no); } else if (tr) { if (goes('move') && await still() && goes('move')) { doing({ kind: 'move', to: d.move }); await jira.transition(key, tr.id); moved = d.move; went = { since: now_.updated, toId: tr.toId, ...(await stillInside(jira, project, stage, key, now_.id, d.move)) }; } } else if (there) moved = d.move;
+          if (no) { if (!auto || !closed) writes.push(no); } else if (tr) { if (goes('move') && await still() && goes('move')) { await look(); doing({ kind: 'move', to: d.move }); await jira.transition(key, tr.id); moved = d.move; went = { since: now_.updated, toId: tr.toId, ...(await stillInside(jira, project, stage, key, now_.id, d.move)) }; } } else if (there) moved = d.move;
           else writes.push({ kind: 'move', ok: false, to: d.move, retry: true, error: `Jira offers no move to "${d.move}" from where the ticket is` });
           if (moved) writes.push({ kind: 'move', ok: true, to: d.move, ...went, ...alone('move') });
         } catch (err) { pass(err); writes.push({ kind: 'move', ok: false, to: d.move, retry: true, ...(err.unsure ? { unsure: true, tried: track.doing?.at ?? triedAt(jira) } : {}), error: saidError(err) }); }
@@ -2524,12 +2531,12 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     else if (d.pr && goes('pr') && await still() && goes('pr')) {
       const gh = stopping(githubFor(), stopOf(pid, key, (x) => x?.state === 'posting' && x.sending?.sha === approvedSha));
       if (!gh) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, ...(vault.locked?.('github:token') ? { retry: true, error: "The saved GitHub token cannot be read now: this computer's keychain is locked, or refused Test Lab" } : { retry: false, error: 'No GitHub token is saved' }) });
-      else { doing({ kind: 'pr-comment' }); try { const c = await gh.comment(d.pr.url, d.pr.text); writes.push({ kind: 'pr-comment', ok: true, url: c.url, ...alone('pr') }); } catch (err) { pass(err); writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: !err.unsure, ...(err.unsure ? { unsure: true } : {}), error: saidError(err, PR_MAYBE) }); } }
+      else { try { await look(); doing({ kind: 'pr-comment' }); const c = await gh.comment(d.pr.url, d.pr.text); writes.push({ kind: 'pr-comment', ok: true, url: c.url, ...alone('pr') }); } catch (err) { pass(err); writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: !err.unsure, ...(err.unsure ? { unsure: true } : {}), error: saidError(err, PR_MAYBE) }); } }
     }
     if (!auto && !unfiled.length) writes.push(...barredOf(d)); // what the sign-off rule kept back is told with the rest
     let note = failNote(writes); track.doing = null; // the last write is settled: only its record is left
     const kept = record(pid, key, () => update(pid, (st) => {
-      const x = st.tickets[key]; if (x?.state !== 'posting') return; delete x.sending; movedBy(x, writes);
+      const x = st.tickets[key]; if (x?.state !== 'posting') return; delete x.sending; movedBy(x, writes); if (!auto && !moved && now_.status) seenIn(x, now_.status);
       if (left && x.draft) { if (!left.unsure) { x.outside = true; if (left.status) seenIn(x, left.status); } x.draft.left = left.why; }
       if (auto || d.asked || (unfiled.length && !(x.draft?.by === 'assistant' && x.draft.prior))) {
         // what went is done; what was refused, what is not allowed and what depends on either waits for the person. By hand
