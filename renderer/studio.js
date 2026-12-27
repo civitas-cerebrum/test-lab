@@ -454,7 +454,7 @@ function coordAskHtml() {
     : `<div class="s-note need coord-ask" id="coord-ask" role="status"><div class="ca-text"><b>The coordinator could not start.</b> ${esc(pr.why ?? '')} <span class="dim">${esc(pr.next ?? '')}</span></div><span class="frow2"><button class="btn" data-chat="retry">try again</button><button class="btn" data-act="console">${hasJob() ? 'open its panel' : 'see it in Settings'}</button></span></div>`;
 }
 // health changed: the status line and the Projects ask follow, without redrawing Projects when nothing changed
-function onCoordHealth() { if (typeof renderStatus === 'function') renderStatus(); if (studio.open && (coordAskHtml() !== (studio.coordAsk ?? '') || (!ticket() && !studio.builder && studio.view === 'tickets' && JSON.stringify(projectAsks()) !== studio.asksDrawn))) renderStudio(); }
+function onCoordHealth() { if (typeof renderStatus === 'function') renderStatus(); if (studio.open && (coordAskHtml() !== (studio.coordAsk ?? '') || (!!document.querySelector('#studio #runs-ask') && runsAskHtml() !== studio.runsAsk) || (!ticket() && !studio.builder && studio.view === 'tickets' && JSON.stringify(projectAsks()) !== studio.asksDrawn))) renderStudio(); }
 function coordinatorSetup() {
   const h = typeof chat !== 'undefined' ? chat.health : null;
   if (!h?.workspace || h.workspaceTrusted || h.keepRunning === false) return '';
@@ -1348,7 +1348,7 @@ function renderStudio() {
   studio.drawing = true;
   try { holdScroll(el, () => {
   const loopBeside = studio.view === 'loop' && !studio.builder && project();
-  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${runsAskHtml()}${damageAskHtml()}${jiraAskHtml()}${moreAskHtml()}${studio.view === 'sessions' && !studio.builder ? sessionsPageHtml() : studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
+  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${(studio.runsAsk = runsAskHtml())}${damageAskHtml()}${jiraAskHtml()}${moreAskHtml()}${studio.view === 'sessions' && !studio.builder ? sessionsPageHtml() : studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
   }); } finally { studio.drawing = false; }
   if (typed != null) { const n = $('#studio [data-draft]'); if (n && n.dataset.for === typedFor) n.value = typed; }
