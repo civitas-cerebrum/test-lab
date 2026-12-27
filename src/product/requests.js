@@ -73,6 +73,7 @@ function createRequests(d) {
   }
   const wayTo = async (jira, r) => (await jira.transitions(r.key)).find((x) => same(x.to, r.to)) ?? null; const noWay = (r) => `Jira offers no move to "${r.to}" from where ${r.key} is.`;
   const isDone = (way) => way.category !== 'new' && way.category !== 'indeterminate'; // not known counts as Done
+  const FILE_CLOCK = 20; // ms: Windows dates a file by a clock that moves in steps of up to 16 ms, so a file can look older than it is
   // a request says where the ticket was when it was written: a status that changed since makes it an old one
   const movedSince = async (jira, r) => { const at = (await jira.statusHistory(r.key)).changes.at(-1)?.at; return at && at > Date.parse(r.asked) + (jira.clockAhead?.() ?? 0) ? `The status of ${r.key} changed after this was asked. Look at the ticket and ask again.` : null; };
   async function noMove(project, jira, r, issue) {
@@ -130,7 +131,7 @@ function createRequests(d) {
       const asked = Date.parse(input.at); if (Number.isNaN(asked)) return no('A request needs "at": the time you write it, such as 2026-05-01T10:15:00Z.');
       if (asked - Date.now() > 5 * 60e3) return no(`"at" is in the future: ${input.at}.`);
       if (Date.now() - asked > TAKEN_WITHIN) return no(`The request is from ${new Date(asked).toISOString()}: one older than a day is not taken. Look at the ticket and ask again.`);
-      r.asked = new Date(Math.min(asked, Date.parse(at))).toISOString(); const jira = jiraFor(project); const waiting = (load(pid).tickets[key]?.requests ?? []).filter((x) => x.state === 'waiting');
+      r.asked = new Date(Math.min(asked, Date.parse(at) + FILE_CLOCK)).toISOString(); const jira = jiraFor(project); const waiting = (load(pid).tickets[key]?.requests ?? []).filter((x) => x.state === 'waiting');
       if (waiting.length >= WAITING_MAX) return no(`${WAITING_MAX} requests already wait on ${key}.`);
       let body = ''; let refused = []; let given = ''; const held = new Map(); // the files as they were read, once: what is looked through is what may go
       if (hasText) {
