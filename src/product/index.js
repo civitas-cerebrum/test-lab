@@ -304,8 +304,9 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // sessions works, a draft is being posted or the team's check is being asked.
   // what is in the way of removing it: read only, asked before the person is
   ipcMain.handle('studio-project-in-use', P((id) => ({ ok: true, inUse: pipeline.inUse(id) })));
-  ipcMain.handle('studio-project-remove', P((id) => {
-    const p = projects.get(id); const why = pipeline.inUse(id); if (why.length) return { ok: false, inUse: why, error: why.join(' ') };
+  ipcMain.handle('studio-project-remove', P(async (id) => {
+    if (!pipeline.inUse(id).length) await pipeline.endAll(id);
+    const p = projects.get(id); if (!p) return { ok: false, error: 'No such project' }; const why = pipeline.inUse(id); if (why.length) return { ok: false, inUse: why, error: why.join(' ') };
     projects.remove(id); approvals.forgetProject(id); const gone = pipeline.forget(id); reportCheck();
     for (const [h, x] of removedPw) if (h.startsWith(`${id}:`)) { clearTimeout(x.timer); removedPw.delete(h); } // (a password kept for "undo")
     for (const name of vault.names()) if (name.startsWith(`account:${id}:`) || name.startsWith(`prop:${id}:`) || ['permissions', 'rules', 'commands'].some((k) => name === `${k}:${id}`)) vault.delete(name);
@@ -388,6 +389,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const allSessions = () => projects.all().projects.flatMap((p) => pipeline.sessions(p.id));
   ipcMain.handle('sessions-list', safe(() => ({ ok: true, sessions: allSessions() })));
   ipcMain.handle('session-stop', safe((k) => { const r = runKey(k); return r ? pipeline.stopSession(r.pid, r.runId) : { ok: false, error: 'No such session' }; }));
+  ipcMain.handle('session-go-on', safe((k) => { const r = runKey(k); return r ? pipeline.goOn(r.pid, r.runId) : { ok: false, error: 'No such session' }; }));
   ipcMain.handle('session-continue', safe((k) => { const r = runKey(k); if (!r) return { ok: false, error: 'No such session' }; if (!canRun()) return { ok: false, error: whyNot() }; return pipeline.continueSession(r.pid, r.runId); }));
 
   // for the session terminals (src/main.js): the live job behind a key, the program to attach with, the project's mask

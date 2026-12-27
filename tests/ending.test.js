@@ -1,0 +1,87 @@
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
+// The end of a session, for every caller that ends one: only when Claude Code says that it has ended is a run closed, its
+// project's place free and "stopped" written. Each caller meets a stop that fails, a stop that fails while the list of
+// sessions cannot be read either, and a stop that works only the second time. Fictional data only, stand-ins for Claude Code
+// and Jira. Run: node tests/ending.test.js [caller] (part of npm test)
+const T = fs.realpathSync(process.env.T || require('./temp')('t'));
+let jira = null; const { world, wait, until } = require('./world.js')(T, () => jira); const K = 'SHOP-101'; const NEXT = 'SHOP-102';
+const HAND = { agent: { autonomy: 'autonomous', budgetUsd: 5 }, notes: '[fake:hand]' }; const only = process.argv[2];
+const step = (w, job) => w.kit.state(job)?.tester.step; const up = (w, job) => { const s = w.kit.state(job)?.state; return !!s && s !== 'stopped'; };
+const cue = (w, job, list) => fs.writeFileSync(path.join(w.kit.conf, 'jobs', job, 'cue.json'), JSON.stringify(list)); const last = (w) => w.ticket(K).runs.at(-1); const entry = (w) => w.pipe.sessions(w.pid).find((x) => x.key === K);
+const started = async (w) => { assert((await w.run(K)).ok); const job = await until(() => w.ticket(K).runs.at(-1)?.sessionId && last(w).job); await until(() => step(w, job) === 'hand'); return job; };
+const spend = (w) => { const d = path.join(w.kit.conf, 'projects'); fs.appendFileSync(path.join(d, fs.readdirSync(d)[0], `${last(w).sessionId}.jsonl`), `${JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), message: { id: 'msg_big', model: 'claude-opus-5-5', role: 'assistant', content: [{ type: 'text', text: 'Looking.' }], usage: { input_tokens: 0, output_tokens: 1e6 } } })}\n`); };
+// a session that works again although its ticket is not being tested (an earlier Test Lab left it so, or somebody woke it)
+const wake = (w, job) => { const f = path.join(w.kit.conf, 'jobs', job, 'state.json'); const st = JSON.parse(fs.readFileSync(f, 'utf8')); fs.writeFileSync(f, JSON.stringify({ ...st, state: 'working', status: 'busy', tester: { ...st.tester, step: 'hand' } })); };
+const finished = async (w) => { const job = await started(w); cue(w, job, [{ verdict: true }]); return job; };
+const talking = async (w) => { const job = await finished(w); await w.settled(K); await until(() => !w.pipe.status(w.pid).active && !up(w, job)); assert((await w.pipe.continueSession(w.pid, last(w).id)).ok); return job; };
+const paused = async (w) => { const job = await started(w); assert((await w.pipe.pause(w.pid)).ok); assert.equal(w.ticket(K).state, 'paused'); await until(() => !up(w, job)); wake(w, job); return job; };
+const queued = async (w) => { w.pipe.setOn(w.pid, true); const job = await started(w); cue(w, job, [{ end: 'API Error: Unable to connect to API (ECONNRESET)' }]); await until(() => w.ticket(K).state === 'queued'); await until(() => !up(w, job)); wake(w, job); return job; };
+
+// make: brings the session there. act: what ends it. because: the reason given. now: the ticket while it cannot be stopped; then: once it has ended.
+const CALLERS = {
+  limit: { make: started, act: (w) => spend(w), because: /reached its spending limit/, now: 'needs-you', then: 'paused' },
+  time: { timing: { maxWorkMs: 400 }, make: started, act: () => {}, because: /reached its time limit/, now: 'needs-you', then: 'paused', early: true },
+  'cut off': { make: async (w) => { w.pipe.setOn(w.pid, true); return started(w); }, act: (w, job) => cue(w, job, [{ end: 'API Error: Unable to connect to API (ECONNRESET)' }]), because: /lost its connection/, now: 'needs-you', then: 'queued' },
+  stop: { make: started, act: (w) => w.pipe.stop(w.pid), answers: true, because: /you stopped it/, now: 'needs-you', then: 'stopped' },
+  pause: { make: started, act: (w) => w.pipe.pause(w.pid), answers: true, because: /you paused it/, now: 'needs-you', then: 'paused' },
+  'stop while it starts': { early: true, make: async (w) => { const real = w.kit.driver.start; w.kit.driver.start = async (o) => { const r = await real(o); await wait(250); return r; }; w.going = w.run(K); await until(() => w.pipe.status(w.pid).active); }, act: async (w) => { assert((await w.pipe.stop(w.pid)).ok); await w.going; return null; }, because: /you stopped it/, now: 'needs-you', then: 'stopped' },
+  finished: { make: started, act: (w, job) => cue(w, job, [{ verdict: true }]), because: /its run is over/, now: 'awaiting-approval', then: 'awaiting-approval' },
+  'reopened, idle': { timing: { talkIdleMs: 500 }, make: talking, early: true, act: () => {}, because: /nobody has written to it for/, now: 'awaiting-approval', then: 'awaiting-approval', beside: true },
+  'reopened, stop': { make: talking, act: (w) => w.pipe.stopSession(w.pid, w.ticket(K).runs[0].id), answers: true, because: /you stopped it/, now: 'awaiting-approval', then: 'awaiting-approval', beside: true },
+  'stop on a paused ticket': { make: paused, act: (w) => w.pipe.stop(w.pid, K), answers: true, because: /you stopped it/, now: 'paused', then: 'paused' },
+  'off the queue': { make: queued, act: (w) => { assert(w.pipe.dequeue(w.pid, K).ok); }, because: /off the queue/, now: 'stopped', then: 'stopped' },
+  'start over': { make: paused, act: (w) => w.run(K, { again: true }), answers: true, because: /is run again/, now: 'paused', then: 'paused' },
+  continue: { make: paused, act: (w) => w.run(K, { resume: true }), answers: true, because: /is run again/, now: 'paused', then: 'paused' },
+  'project removed': { make: paused, act: (w) => w.pipe.endAll(w.pid), because: /its project is removed/, now: 'paused', then: 'paused' },
+};
+// how: 'stop' it fails; 'list' it fails and no list comes; 'second' it works the second time
+function arm(w, how) {
+  const { stop, list } = w.kit.driver; let n = 0; w.kit.driver.stop = async (job) => { n += 1; if (how === 'second' && n > 1) return stop(job); if (how === 'list') w.kit.driver.list = async () => null; return { ok: false, error: 'Error: could not stop it' }; };
+  return { tries: () => n, heal: () => { w.kit.driver.stop = stop; w.kit.driver.list = list; }, real: { stop, list } };
+}
+const said = (w) => w.told.filter((e) => /could not be stopped/.test(e.title)); let count = 0;
+const open = async (c) => { jira = await require('./jira-stub.js')(); return world(`e${count += 1}`, HAND, { timing: { needDelayMs: 0, againMs: 60e3, ...c.timing } }); };
+const shut = async (w) => { await w.close(); jira.close(); };
+
+(async () => {
+  for (const [name, c] of Object.entries(CALLERS)) {
+    if (only && only !== name) continue;
+    for (const how of ['stop', 'list', 'second']) {
+      const w = await open(c); let a = null; let job = null;
+      if (c.early) { a = arm(w, how); if (/reopened/.test(name)) { a.heal(); job = await c.make(w); a = arm(w, how); } else job = await c.make(w); } else { job = await c.make(w); a = arm(w, how); }
+      const at = `${name}, ${how}`; const r = await c.act(w, job); job ??= await until(() => last(w)?.job);
+      if (c.answers) { assert(!r.ok && /did not stop the session/.test(r.error) && /Claude plan or API key/.test(r.error), `${at}: ${JSON.stringify(r)}`); if (how === 'list') assert(/does not say which sessions run/.test(r.error), r.error); }
+      if (how !== 'second') {
+        await until(() => entry(w)?.unstopped).catch(() => { throw new Error(`${at}: ${w.ticket(K).state}, and nothing says that it was not stopped`); }); const n = a.tries(); await until(() => a.tries() >= n + 3); const s = entry(w);
+        assert(up(w, job) && s.live && c.because.test(s.waiting) && s.waiting.includes(`claude stop ${job}`), `${at}: ${JSON.stringify(s)}`); assert(how === 'list' ? /may still work.*does not say which sessions run/.test(s.waiting) : /could not be stopped, and it goes on/.test(s.waiting), s.waiting); assert.equal(w.ticket(K).state, c.now, at); assert(w.pipe.inUse(w.pid).length, at); assert.equal(said(w).length, 1, at);
+        const b = w.kit.starts().length; if (!c.beside) { const x = await w.run(NEXT); assert(!x.ok, `${at}: the next run started beside it`); } assert.equal(w.kit.starts().length, b, at); assert.equal(s.holds, !c.beside, at);
+        if (how === 'list' && !c.beside && name !== 'cut off') { // the person goes on knowingly: the project's place is free, the session stays, with its Stop
+          const g = w.pipe.goOn(w.pid, s.id.split(':').at(-1)); assert(g.ok, `${at}: ${g.error}`); assert.equal(w.ticket(K).state, c.then, at); const x = entry(w); assert(x.live && x.unstopped && !x.holds && up(w, job), `${at}: ${JSON.stringify(x)}`); assert(!/no other run/.test(w.pipe.status(w.pid).heldBy?.text ?? '')); w.kit.driver.list = a.real.list;
+          const y = await w.run(NEXT); assert(y.ok, `${at}: ${JSON.stringify(y)}`); await until(() => w.kit.starts().length === b + 1); assert(/Another session \(SHOP-101\) could not be stopped/.test(w.kit.starts().at(-1).prompt), 'the next run is not told'); assert(entry(w).unstopped);
+        }
+        a.heal();
+      }
+      await until(() => !up(w, job)).catch(() => { throw new Error(`${at}: it is not tried again`); }); await until(() => !entry(w)?.live); assert.equal(w.ticket(K).state, c.then, at); if (c.then === 'awaiting-approval') assert(w.ticket(K).draft); a.heal(); await shut(w);
+    }
+    console.log(`ok   ${name}: a stop that fails, one with no list either, and one that works the second time`);
+  }
+  if (!only || only === 'blind') {
+    // Claude Code says that it stopped it, and gives no list: it counts as ended, and is looked for in the next list
+    const w = await open({}); const job = await started(w); const { stop, list } = w.kit.driver; w.kit.driver.stop = async () => { w.kit.driver.list = async () => null; return { ok: true }; }; assert((await w.pipe.stop(w.pid)).ok); assert.equal(w.ticket(K).state, 'stopped'); assert(!entry(w).live);
+    w.kit.driver.stop = async () => ({ ok: false, error: 'Error: could not stop it' }); w.kit.driver.list = list; await until(() => entry(w).unstopped).catch(() => { throw new Error('it works on, and nobody looks'); }); assert(/said that it had, and still lists the session as working/.test(entry(w).waiting), entry(w).waiting); assert(!(await w.run(NEXT)).ok); w.kit.driver.stop = stop; await until(() => !up(w, job)); await until(() => !entry(w).live); assert.equal(said(w).length, 1); await shut(w);
+    // it says so and still lists it as working: not ended. A moment later than that it is
+    const { endSession } = require('../src/product/sessions.js'); const at = (states) => { let n = 0; return endSession({ job: 'a', tries: 2, everyMs: 1, stop: async () => ({ ok: true }), list: async () => { const s = states[Math.min(n++, states.length - 1)]; return s ? [{ id: 'a', state: s }] : []; } }); };
+    assert.equal((await at(['working'])).ok, false); assert.deepEqual(await at(['working', null]), { ok: true }); assert.deepEqual(await at(['working', 'stopped']), { ok: true }); assert.deepEqual(await at(['done']), { ok: true });
+    console.log('ok   blind: a stop Claude Code confirms is looked at again when the list comes');
+  }
+  if (!only || only === 'restart') { // what could not be stopped is known after a restart: held, or gone on without
+    for (const free of [false, true]) { const w = await open({}); const job = await finished(w); const a = arm(w, 'stop'); await until(() => entry(w)?.unstopped); if (free) assert(w.pipe.goOn(w.pid, entry(w).id.split(':').at(-1)).ok); w.restart(); assert(entry(w).live); await until(() => entry(w).unstopped); assert.equal(entry(w).holds, !free); assert.equal(!!w.pipe.status(w.pid).heldBy, !free); assert.equal(w.pipe.inUse(w.pid).length, free ? 0 : 1); a.heal(); await until(() => !up(w, job) && !entry(w).live); assert(!w.pipe.status(w.pid).heldBy); await shut(w); }
+    console.log('ok   restart: it is watched on, and holds its project up unless the person went on');
+  }
+  if (!only || only === 'coordinator') {
+    const loop = require('../src/loop.js'); const { sessionKit } = require('./session-kit.js'); const kit = sessionKit(T, 'co'); const j = path.join(kit.conf, 'jobs', 'c0c0c0c0'); fs.mkdirSync(j, { recursive: true }); fs.writeFileSync(path.join(j, 'state.json'), JSON.stringify({ sessionId: 'co', cwd: T, name: 'QA Loop', state: 'working' })); const go = () => loop.control({ action: 'stop', claudeBin: kit.bin, job: 'c0c0c0c0', coordinator: { name: 'QA Loop' } }); const flag = (n, on) => (on ? fs.writeFileSync(path.join(kit.home, n), '') : fs.rmSync(path.join(kit.home, n), { force: true }));
+    flag('fail-stop', true); let r = await go(); assert(!r.ok && r.still && /did not stop.*goes on and uses your Claude plan/.test(r.error), JSON.stringify(r)); flag('fail-list', true); r = await go(); assert(!r.ok && r.still && /does not say which sessions run/.test(r.error), JSON.stringify(r)); flag('fail-stop', false); flag('fail-list', false); r = await go(); assert(r.ok, r.error); assert.equal(kit.state('c0c0c0c0').state, 'stopped');
+    console.log('ok   coordinator: the same three');
+  }
+  console.log('ending: all checks passed'); process.exit(0);
+})().catch((err) => { console.error('FAILED', err); process.exit(1); });

@@ -203,7 +203,7 @@ function ssDetailHtml(s) {
     <div class="ss-meta"><span class="g ${cls}" aria-hidden="true">${g}</span> <b data-ss-state="${esc(s.state)}">${esc(word)}</b>${s.state === 'needs-you' && s.waiting && !s.unstopped ? ` · ${esc(s.waiting)}` : ''} · ${esc(s.stage)} · started ${esc(agoShort(s.startedAt))}${s.verdict ? ` · verdict: ${esc(s.verdict)}` : ''}${ssCost(s)}${s.project ? ` · ${esc(s.project)}` : ''}</div>`;
   if (s.live) {
     return `<div class="ss-page open">${head}
-      ${s.unstopped && s.waiting ? `<div class="ss-hint g warn" id="ss-unstopped" role="status">${esc(s.waiting)}</div>` : ''}
+      ${s.unstopped && s.waiting ? `<div class="ss-hint g warn" id="ss-unstopped" role="status">${esc(s.waiting)}${s.holds ? ` <button type="button" class="link-btn" data-s="session-go-on" data-key="${esc(s.id)}">Go on without waiting…</button>` : ''}</div>` : ''}
       ${sterm.secrets ? '<div class="ss-hint">Terminal output is live; secrets a command prints may show here.</div>' : ''}
       <div class="ss-hint faint">What you type goes to this session as you, Esc included. <b>${SS_LEAVE}</b> goes back to the list (or ← sessions).</div>
       ${ss.paste?.id === s.id ? `<div class="ss-hint g fail" id="ss-paste" role="status">${esc(ss.paste.text)}</div>` : ''}
@@ -229,10 +229,24 @@ function sessionsPageHtml() {
   return s ? ssDetailHtml(s) : ssListHtml();
 }
 
+// A session that could not be stopped holds its project up: the person can let the project go on, knowing what goes on with it
+const goOnBtn = (pid, runId, cls = 'btn') => `<button type="button" class="${cls}" data-s="session-go-on" data-key="${esc(`run:${pid}:${runId}`)}">Go on without waiting…</button>`;
+async function goOnAsk(id) {
+  const [, pid, runId] = id.split(':'); const k = runId.replace(/-[^-]+$/, '');
+  if (await confirmDialog(`<h3>Go on without waiting for ${esc(k)}?</h3><div>The session of ${esc(k)} may still work, and while it does it uses your Claude plan or API key. It stays under Sessions with its cost and its Stop, and Test Lab goes on trying to stop it.</div><div>The next run of this project can start beside it. A phone it used stays with it. Test accounts cannot be kept apart: the next run uses the same ones.</div>`, [['no', 'Wait'], ['yes', 'Go on', 'primary']]) !== 'yes') return true;
+  const r = await window.lab.sessions.goOn(`run:${pid}:${runId}`); if (!r.ok) { if (studio.view === 'sessions') ss.note = r.error; else say(r.error, null, pid); }
+  await loadStatus(); await refreshSessions(); renderStudio(); return true;
+}
+// above the list of tickets, while such a session keeps the next run from starting
+function heldAskHtml() {
+  const h = studio.status?.heldBy; if (!h || studio.builder || studio.view === 'sessions') return '';
+  return `<div class="s-note need coord-ask" id="held-ask" role="status"><div class="ca-text"><b>${esc(h.key)}: its session could not be stopped.</b> It may go on using your Claude plan or API key. Test Lab tries again by itself, and no other run of this project starts until it has ended.</div><span class="frow2"><button type="button" class="btn primary" data-s="session-held" data-key="${esc(h.key)}" data-run="${esc(h.runId)}">Open its session</button>${goOnBtn(studio.pid, h.runId)}</span></div>`;
+}
 async function sessionsClick(btn) {
   const a = btn.dataset.s; const key = btn.dataset.key;
   if (a === 'session-open') { panelGivesWay(); ss.open = key; ss.note = null; ss.closed = null; ss.sel = key; await refreshSessions(); return true; }
   if (a === 'session-older') { if (!ss.unfolded.delete(key)) ss.unfolded.add(key); renderStudio(); document.querySelector(`#studio [data-s="session-older"][data-key="${CSS.escape(key)}"]`)?.focus(); return true; }
+  if (a === 'session-held') { await openSessionOf(studio.pid, key, btn.dataset.run); return true; }
   if (a === 'sessions-back') { panelGivesWay(); ss.open = null; ss.note = null; ss.closed = null; await stermDetach(); renderStudio(); placeSessionTerm(); return true; }
   if (a === 'session-reattach') { ss.closed = null; ss.note = null; await refreshSessions(); return true; }
   if (a === 'session-stop') {
@@ -241,6 +255,7 @@ async function sessionsClick(btn) {
     if (await confirmDialog(`<h3>Stop the session of ${esc(s.key)}?</h3><div class="dim">${what}</div>`, [['no', 'Keep it running'], ['yes', 'Stop', 'danger']]) !== 'yes') return true;
     ss.busy = key; renderStudio(); const r = await window.lab.sessions.stop(key); ss.busy = null; ss.note = r.ok ? null : `Not stopped: ${r.error}`; await refreshSessions(); return true;
   }
+  if (a === 'session-go-on') return goOnAsk(key);
   if (a === 'session-continue') {
     ss.busy = key; ss.note = null; ss.continuedAt = Date.now(); renderStudio();
     const s = ssOf(key); const go = () => window.lab.sessions.continue(key);

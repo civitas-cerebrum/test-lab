@@ -634,7 +634,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .s-dacts { display: flex; gap: 8px; align-items: center; }
 .s-dropped { display: flex; gap: 6px; align-items: center; }
 .t-card-sum { margin-bottom: 4px; }
-#coord-ask, #runs-ask, #jira-ask { margin: 10px 16px 0; flex: none; border-color: color-mix(in srgb, var(--yellow) 60%, var(--line)); }
+#coord-ask, #runs-ask, #jira-ask, #held-ask { margin: 10px 16px 0; flex: none; border-color: color-mix(in srgb, var(--yellow) 60%, var(--line)); }
 #coord-ask .frow2 { display: flex; gap: 8px; margin-top: 8px; }
 .dialog .cd-path { display: block; overflow-wrap: anywhere; padding: 6px 0; }
 .s-gnote { letter-spacing: 0; color: var(--faint); margin-left: 6px; }

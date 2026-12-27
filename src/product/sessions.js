@@ -140,6 +140,15 @@ function phaseOf(s) {
   if (s.state === 'working' || s.status === 'busy') return 'working';
   return 'idle'; // done: the turn finished and it waits for the next message
 }
+// Ends a session: asks Claude Code to stop it, then looks whether it still lists it. { ok: true } only when it has ended;
+// blind: Claude Code said so, and gave no list to see it in. { ok: false, error, unread }: still there, or, with unread, nobody
+// can tell. (Right after a stop a session may be listed as working a moment longer.) Used for every session Test Lab ends.
+async function endSession({ stop, list, job, tries = 4, everyMs = 500 }) {
+  const out = await stop(job); let l = await list(); const at = () => phaseOf(l.find((x) => x.id === job));
+  if (!out.ok) return l && at() === 'gone' ? { ok: true } : { ok: false, unread: !l, error: out.error };
+  for (let i = 0; l && ['working', 'waiting'].includes(at()); i += 1) { if (i >= tries) return { ok: false, unread: false, error: 'it said that it had, and still lists the session as working' }; await new Promise((r) => setTimeout(r, everyMs)); l = await list(); }
+  return { ok: true, ...(l ? {} : { blind: true }) };
+}
 // What it waits for, in plain words: the session's own line when it has one ("approve Write: …"), else Claude Code's kind.
 const WAITS = { 'permission prompt': 'It asks permission for an action.', 'input needed': 'It asked a question.', 'sandbox request': 'It asks to run something outside its sandbox.', 'worker request': 'One of its experts asks for something.', 'dialog open': 'A dialog is open in its terminal.' };
 function waitText(s, needs = null) {
@@ -379,7 +388,7 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   }
   // copies Test Lab caused and Claude Code did not stop yet: tried again until it says so, or lists them no more
   const copies = new Set();
-  async function endCopies() { for (const id of [...copies]) if ((await stop(id)).ok || ((l) => l && phaseOf(l.find((x) => x.id === id)) === 'gone')(await list())) copies.delete(id); }
+  async function endCopies() { for (const id of [...copies]) if ((await endSession({ stop, list, job: id })).ok) copies.delete(id); }
   // gone from Claude Code's list (a continue of a session still listed would start a copy)
   async function gone(job, { tries = 40, everyMs = 500 } = {}) {
     for (let i = 0; i < tries; i += 1) { const l = await list(); if (l && !l.some((x) => x.id === job)) return true; await new Promise((r) => setTimeout(r, everyMs)); }
@@ -463,4 +472,4 @@ function streamMask(mask, tailOf, out, holdMs = HOLD_MS, longMs = HOLD_LONG_MS) 
   };
 }
 
-module.exports = { exec, streamMask, createSessionDriver, testerArgs, fitBrief, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally, madeBy };
+module.exports = { exec, endSession, streamMask, createSessionDriver, testerArgs, fitBrief, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally, madeBy };
