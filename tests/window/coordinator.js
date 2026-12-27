@@ -254,6 +254,11 @@ module.exports = (win, app, product) => {
         log('b1 attached:', JSON.stringify({ job: note().job, owned: note().owned }), '| done to sessions:', acted().join(', ') || 'nothing');
         check(note().owned === false && !acted().length, 'attaching touched a session, or took it for Test Lab\'s own');
         await js('closeSheet()');
+        // b1a Settings, left open with its list of sessions, says what the header says when the session stops and runs again
+        { const set = () => js("document.querySelector('#sheet [data-group=coordinator] .kvrow')?.innerText.replace(/\\s+/g, ' ') ?? ''"); const row = (x) => x.match(/My loop [^·]*· (running|stopped)/)?.[1]; const said = [];
+          await js('openSettings()'); await until(() => js("!!document.querySelector('#sheet [data-chat=sessions]')"), 8000, 'Settings again'); await js("document.querySelector('#sheet [data-chat=sessions]').click()"); await until(async () => row(await set()) === 'running', 8000, 'the list again');
+          for (const [state, word] of [['stopped', 'stopped'], ['idle', 'running']]) { setJob({ state }); await until(async () => new RegExp(word).test(await js("document.querySelector('#health').innerText")), 30000, `the header to say ${word}`); await wait(1500); const x = await set(); said.push([word, x.match(/session \w+ · (\w+)/)?.[1], row(x)]); }
+          log('b1a the header, Settings and its list:', JSON.stringify(said)); check(said.every(([a, b, c]) => a === b && a === c), `Settings shows an old state of the coordinator: ${JSON.stringify(said)}`); await js('closeSheet()'); }
         // b1b Stop and Restart of a session the person started outside Test Lab stay the person's own, explicit actions:
         // the question names it, the keyboard starts on the safe answer, and without a yes nothing is done to it
         {

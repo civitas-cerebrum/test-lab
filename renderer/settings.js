@@ -5,7 +5,7 @@
 const sheet = { mode: null, data: null, step: 0, values: {}, target: null, note: null, busy: false, jiraTest: null };
 let ONBOARD_STEPS = ['welcome', 'machine', 'atlassian', 'accounts', 'services', 'finish'];
 
-async function openSettings() { if (sheet.mode === 'settings') return; if (typeof panelGivesWay === 'function') panelGivesWay(); for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, envFail: false, jira: null, qnote: null, permNote: null, leaves: false, access: null, held: null, said: null, undos: [], statuses: null, statusFail: null, disc: null, custom: null, projects: null, qedit: null }); /* nothing of the last opening is drawn, or its rows would be kept and saved over what came since */ loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); loadCustom(); }
+async function openSettings() { if (sheet.mode === 'settings') return; if (typeof panelGivesWay === 'function') panelGivesWay(); for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, envFail: false, jira: null, qnote: null, permNote: null, leaves: false, access: null, held: null, said: null, undos: [], statuses: null, statusFail: null, disc: null, custom: null, projects: null, qedit: null }); /* nothing of the last opening is drawn, or its rows would be kept and saved over what came since */ chat.sessions = null; /* the list of sessions is read when it is asked for */ loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); refreshHealth(); loadStatuses(); loadFound(); loadCustom(); }
 // Settings is about the active project (the switcher picks it)
 const sheetProject = () => (sheet.projects ?? []).find((x) => x.id === (typeof studio !== 'undefined' ? studio.pid : null) ?? sheet.studio?.active) ?? (sheet.projects ?? []).find((x) => x.id === sheet.studio?.active) ?? sheet.projects?.[0] ?? null;
 const filterRow = (f) => ({ ...f, stored: { name: f.name, jql: f.jql } });
@@ -104,7 +104,7 @@ function groupHtml(g, { withAsk = false } = {}) {
     <h3>${esc(g.title)}</h3>
     <p class="dim">${esc(g.intro)}</p>
     ${withAsk && g.ask ? `<div class="ask"><b>Where to get this.</b> ${esc(g.ask)}${g.link ? ` <a data-ext="${esc(g.link)}">open the page ↗</a>` : ''}</div>` : ''}
-    ${g.unreadable ? `<p data-unreadable>This file is there but cannot be read (${esc(g.unreadable)}), so what it holds is not shown and nothing can be saved in it: ${esc(g.file)}</p>` : ''}
+    ${g.unreadable ? `<p data-unreadable>${esc(g.file)} ${esc(g.unreadable)}, so nothing can be saved in it and its values may not show here.</p>` : ''}${jira && sheet.data.tokenFolder ? `<p data-unreadable>${esc(sheet.data.tokenFile)} is a folder, not a file, so the token cannot be read or saved.</p>` : ''}
     ${g.fields.map(fieldHtml).join('')}
     ${jira ? `<div class="frow2"><button class="btn" data-sheet="test-jira">test sign-in</button>${t ? `<span class="${t.ok ? 'g pass' : 'g fail'}" style="width:auto">${t.ok ? `✓ signed in as ${esc(t.name)}` : `✗ ${esc(t.error)}`}</span>` : ''}</div>` : ''}
     <p class="faint saved-in">Saved in ${esc(g.file ?? 'the checkout you choose under “This machine”')}${jira && sheet.data.tokenFile ? `; the token in ${esc(sheet.data.tokenFile)}` : ''}</p>
@@ -155,7 +155,7 @@ function coordinatorHtml() {
 }
 // The coordinator's section alone, when its state changed while Settings is open: what is typed elsewhere stays untouched
 function drawCoordinator() {
-  if (sheet.mode !== 'settings') return; const el = document.querySelector('#sheet [data-group=coordinator]'); const html = coordinatorHtml(); if (!el || !html) return;
+  if (typeof sheet === 'undefined' || sheet.mode !== 'settings' || redrawLater('coordinator-set', drawCoordinator)) return; const el = document.querySelector('#sheet [data-group=coordinator]'); const html = coordinatorHtml(); if (!el || !html) return;
   const t = document.createElement('template'); t.innerHTML = html; const now = t.content.firstElementChild; if (now.isEqualNode(el)) return;
   const at = el.contains(document.activeElement) ? document.activeElement.dataset.chat : null; el.replaceWith(now); if (at) (now.querySelector(`[data-chat="${at}"]`) ?? now.querySelector('button'))?.focus({ preventScroll: true });
 }

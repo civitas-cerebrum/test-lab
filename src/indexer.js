@@ -262,7 +262,8 @@ function severityLevel(sev) {
   return { blocker: 'blocker', critical: 'blocker', high: 'high', major: 'high', medium: 'medium', minor: 'low', low: 'low', info: 'info', none: 'none' }[word];
 }
 
-function readDefects(roots, { odd = QUIET } = {}) {
+// read: another way to read one record (doubts.js: with patience, and it wants to know which could not be read)
+function readDefects(roots, { odd = QUIET, read = (file) => readJson(file, odd) } = {}) {
   const defects = new Map();
   for (const root of roots) {
     const base = path.join(root, '.achilles', 'defect-confirmations');
@@ -270,7 +271,7 @@ function readDefects(roots, { odd = QUIET } = {}) {
       for (const f of list(path.join(base, key))) {
         if (!f.endsWith('.json')) continue;
         const file = path.join(base, key, f);
-        const j = readJson(file, odd);
+        const j = read(file, key);
         if (!j) continue;
         // a record kept under a provisional id says what it became: it is that defect, recorded there
         if (typeof j.renumberedTo === 'string' && j.renumberedTo.trim()) continue;

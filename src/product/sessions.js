@@ -428,9 +428,15 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
 // held first, so the start of a secret may show, and its rest is masked. The limit, said in the line above the
 // terminal: a secret drawn out of order, or over several lines, still shows.
 const HOLD_MS = 150; const HOLD_LONG_MS = 1000;
-const CODE = /(\x1b\[[0-9;?]*[ -/]*[@-~])/; const QUIET_CODE = /^\x1b\[(?:0?[KJ]|\?25[hl])$/; const CUT_CODE = /\x1b(?:\[[0-9;?]*)?$/;
+// Every kind of code counts, as the terminal reads them: a string (a title, a link; its own text is masked by itself), a
+// sequence of any form, the short ones (a character set, as in the reset of "tput sgr0"), and single control characters.
+const STRING = '(?:\\x1b[\\]PX^_]|[\\x90\\x98\\x9d-\\x9f])[^\\x07\\x18\\x1a\\x1b\\x9c]*'; const SEQUENCE = '(?:\\x1b\\[|\\x9b)[\\x00-\\x17\\x19\\x1c-\\x3f\\x7f]*'; const SHORT = '\\x1b[ -/]*';
+const CODE = new RegExp(`(${STRING}(?:\\x1b\\\\|[\\x07\\x18\\x1a\\x9c]|(?=\\x1b[^\\\\]))|${SEQUENCE}[@-~\\x18\\x1a]|\\x1b[ -/]+[0-~]|\\x1b[0-OQ-WYZ\\\\\`-~]|[\\x00-\\x07\\x0e-\\x1a\\x1c-\\x1f\\x7f-\\x8f\\x91-\\x97\\x99\\x9a\\x9c])`);
+const CUT_CODE = new RegExp(`(?:${STRING}\\x1b?|${SEQUENCE}|${SHORT})$`); const IS_STRING = new RegExp(`^${STRING}`); const STRING_END = /\x1b\\?|[\x07\x18\x1a\x9c]/; const STRING_MAX = 64_000;
+const QUIET_CODE = /^(?:(?:\x1b\[|\x9b)(?:0?[KJ]|\?25[hl])|[\x00-\x07\x7f])$/;
 function streamMask(mask, tailOf, out, holdMs = HOLD_MS, longMs = HOLD_LONG_MS) {
   let shown = ''; let held = ''; let cut = ''; let timer = null; // shown: let go of, still the start of a possible secret; cut: a code whose end has not come
+  let sent = 0; let inside = false; // sent: how much of that code is out already; inside: a string too long to be kept is going out
   // (what was shown and what is let go of may together be a shorter secret that starts a longer one)
   const letGo = () => { if (!held) return ''; const all = shown + held; const m = mask(all); const now = m.startsWith(shown) ? m.slice(shown.length) : m; shown = all; held = ''; return now; };
   const text = (d) => {
@@ -442,10 +448,17 @@ function streamMask(mask, tailOf, out, holdMs = HOLD_MS, longMs = HOLD_LONG_MS) 
   };
   return (d) => {
     clearTimeout(timer); timer = null;
-    let all = cut + d; cut = ''; const c = CUT_CODE.exec(all); if (c) { cut = c[0]; all = all.slice(0, c.index); }
-    let now = ''; all.split(CODE).forEach((x, i) => { if (x) now += i % 2 ? (QUIET_CODE.test(x) ? x : letGo() + x) : text(x); });
+    let now = '';
+    if (inside) { const e = STRING_END.exec(d); const n = e ? e.index + e[0].length : d.length; now = mask(d.slice(0, n)); d = d.slice(n); inside = !e; }
+    let all = cut + d; let gone = sent; const c = CUT_CODE.exec(all); cut = c ? c[0] : ''; if (c) all = all.slice(0, c.index); if (all) sent = 0;
+    if (all) all.split(CODE).forEach((x, i) => {
+      if (!x) return; const skip = gone; const rest = x.slice(skip); gone = 0; // (the first piece is the code that was cut)
+      now += i % 2 ? (QUIET_CODE.test(x) ? rest : letGo() + (IS_STRING.test(x) ? mask(x).slice(skip) : rest)) : text(rest);
+    });
+    if (cut.length > STRING_MAX && IS_STRING.test(cut)) { now += letGo() + mask(cut); cut = ''; inside = true; }
     if (now) out(now);
-    if (held || cut) timer = setTimeout(() => { timer = null; const last = letGo() + cut; cut = ''; if (last) out(last); }, held && shown.length + held.length >= 4 ? longMs : holdMs);
+    const part = () => (IS_STRING.test(cut) ? '' : cut.slice(sent)); // (a terminal shows nothing of a string before its end: it may wait)
+    if (held || part()) timer = setTimeout(() => { timer = null; const more = part(); const last = letGo() + more; sent += more.length; if (last) out(last); }, held && shown.length + held.length >= 4 ? longMs : holdMs);
   };
 }
 

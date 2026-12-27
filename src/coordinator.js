@@ -19,25 +19,27 @@ const SESSION_ID = /^[a-f0-9-]{36}$/;
 //   keepRunning    Test Lab starts or continues the coordinator whenever none runs (on by default)
 //   stoppedByUser  the person stopped it from Test Lab: it is not started again until they start it
 const DEFAULTS = { keepRunning: true, stoppedByUser: false };
+//   unread         why it is not known whether the person had stopped it: the file was damaged, or cannot be read now. It
+//                  counts as stopped then, and the person is told; starting it settles that
 function createPrefs(file) {
   // (an older build's `watcher` choice no longer exists: it is not read, and a file that still holds it is written
   // again without it, so the file says nothing the app does not do)
   // One that is there and cannot be read now is not taken for none: the choices stay as last known, and nothing is written over it.
-  let last = {}; const held = () => { try { fs.readFileSync(file); return false; } catch (err) { return err.code !== 'ENOENT'; } };
+  // A damaged one is put aside, and its last good copy takes its place (src/product/safe-file.js).
+  let last = null; const held = () => { try { fs.readFileSync(file); return null; } catch (err) { return err.code === 'ENOENT' ? null : err.code ?? 'error'; } };
+  const safe = require('./product/safe-file').createSafeFile({ file, what: "the coordinator's settings", space: 2 }); let lost = null; safe.heard((e) => { if (!e.restored) lost = e; });
+  const unsure = (unread) => ({ ...DEFAULTS, stoppedByUser: true, unread }); const save = (x) => { try { fs.mkdirSync(path.dirname(file), { recursive: true }); safe.write(x); } catch { /* next time */ } };
   const read = () => {
-    if (held()) return { ...DEFAULTS, ...last };
-    try {
-      const all = JSON.parse(fs.readFileSync(file, 'utf8')); const { watcher, ...kept } = all; last = kept;
-      if ('watcher' in all) { try { fs.writeFileSync(file, JSON.stringify(kept, null, 2)); } catch { /* next time */ } }
-      return { ...DEFAULTS, ...kept };
-    } catch { return { ...DEFAULTS }; }
+    const no = held(); if (no) return last ? { ...DEFAULTS, ...last } : unsure(`${file} cannot be read (${no})`);
+    let all = null; try { all = safe.read(); } catch { /* as if it could not be read */ }
+    if (!all && lost) { all = unsure(lost.aside ? `its settings were damaged and are kept as ${lost.aside}` : `${file} is damaged`); lost = null; save(all); }
+    if (!all) return last?.unread ? { ...DEFAULTS, ...last } : { ...DEFAULTS };
+    const { watcher, ...kept } = all; if ('watcher' in all) save(kept); last = kept; return { ...DEFAULTS, ...kept };
   };
   return {
     read,
     set(patch) {
-      const next = { ...read(), ...patch, at: new Date().toISOString() }; last = next; if (held()) return next;
-      try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(next, null, 2)); } catch { /* next time */ }
-      return next;
+      const next = { ...read(), ...patch, at: new Date().toISOString() }; if ('stoppedByUser' in patch) delete next.unread; last = next; if (!held()) save(next); return next;
     },
   };
 }
@@ -140,7 +142,7 @@ function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = f
   const none = (why) => ({ action: 'none', why });
   const twice = (d) => { const key = `${d.action}:${coordinator?.job ?? ''}`; return previous === key ? { ...d, key } : { action: 'none', why: 'checking again before acting', key }; };
   if (!prefs?.keepRunning) return none('off');
-  if (prefs.stoppedByUser) return none('stopped by you');
+  if (prefs.unread) return none(prefs.unread); if (prefs.stoppedByUser) return none('stopped by you');
   if (busy) return none('starting');
   if (!live) return none('no session list');
   if (coordinator && live.some((s) => s.id === coordinator.job)) return none('running');
@@ -260,7 +262,7 @@ function proposalAnswer(key, r) {
 // request) is remembered here and in Test Lab's own data (handled: { has(id), add(id) }). Returns null when it is not
 // to be handled now. refused(name, why): the person is told. closing(): Test Lab is ending, so nothing more is begun, and what
 // could not be done because of it stays under way for the next start.
-const handledHere = new Set(); const answeredHere = new Set(); const UNDER_WAY = 'under-way'; const answerFile = (dir, n) => path.join(dir, n.replace(/\.json$/, '.result.json'));
+const handledHere = new Set(); const answeredHere = new Set(); const toldHere = new Set(); const UNDER_WAY = 'under-way'; const answerFile = (dir, n) => path.join(dir, n.replace(/\.json$/, '.result.json'));
 const jsonIn = (dir) => { try { return fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json')); } catch { return []; } };
 // the requests to look at: first what was cut off, then what is new
 function toTake(dir, max) {
@@ -269,7 +271,8 @@ function toTake(dir, max) {
 }
 function claim(dir, n, { mask, handled = null, refused = () => {}, resumed = false }) {
   const file = path.join(dir, n); const at = path.join(dir, UNDER_WAY, n); const textAt = (f, st) => (st.isFile() && st.size <= 64_000 ? readTextFile(f) : null);
-  if (resumed) { try { const st = fs.lstatSync(at); return { st, text: textAt(at, st), resumed, id: `${n}:${st.mtimeMs}` }; } catch { return null; } } // (not readable now: the next look)
+  if (resumed) { try { const st = fs.lstatSync(at); return { st, text: textAt(at, st), resumed, id: `${n}:${st.mtimeMs}` }; } catch (err) { // not readable now: the next look, and the person is told once
+    if (err.code !== 'ENOENT' && !toldHere.has(at)) { toldHere.add(at); refused(n, `The request ${n} cannot be read (${err.code ?? err.message}), so it is not carried out yet. Test Lab keeps trying. It lies in ${path.dirname(at)}.`); } return null; } }
   let st; try { st = fs.lstatSync(file); } catch { return null; }
   const id = `${path.basename(dir)}/${n}:${st.mtimeMs}:${st.size}`; if (handledHere.has(`${dir}|${id}`) || handled?.has(id)) return null;
   const keep = () => { handledHere.add(`${dir}|${id}`); try { handled?.add(id); } catch { /* it is remembered here until the close */ } };
@@ -289,6 +292,11 @@ function putAway(dir, n, { st }, mask) {
 }
 // One request, from its taking to its answer. work(got) → what is answered. again: also one that has an answer already is asked
 // about (the answer may be an earlier request's; whoever is asked knows it by its id).
+// A file may be looked at while it is being written: one without whole JSON is left until nobody has written to it for settleMs.
+const whole = (dir, settleMs) => ({ name, resumed }) => {
+  if (resumed) return true; const f = path.join(dir, name);
+  try { const st = fs.lstatSync(f); if (!st.isFile() || st.size > 64_000 || Math.abs(Date.now() - Math.max(st.mtimeMs, st.ctimeMs)) >= settleMs) return true; JSON.parse(readTextFile(f)); return true; } catch (err) { return !(err instanceof SyntaxError); }
+};
 async function carryOut(dir, { name: n, resumed }, { mask, handled, refused, closing = () => false, again = false }, work) {
   const file = path.join(dir, n); taking.add(file);
   try {
@@ -301,8 +309,8 @@ async function carryOut(dir, { name: n, resumed }, { mask, handled, refused, clo
 function readStart(file) { const fd = fs.openSync(file, 'r'); try { const b = Buffer.alloc(64_000); return textOf(b.subarray(0, fs.readSync(fd, b, 0, b.length, 0))); } finally { fs.closeSync(fd); } }
 function answerTo(dir, n, body, mask, refused = () => {}) { try { fs.writeFileSync(answerFile(dir, n), String(mask(JSON.stringify({ at: new Date().toISOString(), ...body }, null, 2)))); } catch (err) { refused(n, `The request ${n} was handled, but its answer could not be written (${err.code ?? err.message}): ${body.message ?? body.error ?? ''}`); } }
 const taking = new Set(); // files being taken now: filing can outlast a check, and the next check leaves them alone
-async function takeProposals(dir, propose, max = 20, mask = (x) => x, more = {}) {
-  const list = toTake(dir, max); for (const x of list) taking.add(path.join(dir, x.name));
+async function takeProposals(dir, propose, max = 20, mask = (x) => x, { settleMs = 5000, ...more } = {}) {
+  const list = toTake(dir, 1000).filter(whole(dir, settleMs)).slice(0, max); for (const x of list) taking.add(path.join(dir, x.name));
   try {
     for (const x of list) await carryOut(dir, x, { ...more, mask }, async ({ st, text, resumed }) => {
       try {
@@ -522,8 +530,8 @@ function addEvent(dir, { kind, ticket = null, project = null, title = '', text =
 const phoneFree = (dir, { udid, ticket = null, project = null, reason = '' }) => addEvent(dir, { kind: 'device-released', ticket, project, udid, title: `The phone ${udid} is free`, text: `${ticket ? `${ticket}: ` : ''}${reason}` });
 // A run the coordinator asks for: {"ticket":"SHOP-101","action":"run"} (or "rerun" for a ticket already tested).
 // run(key, action) answers { ok, ... }; the answer is written next to the request, with a line in plain words.
-async function takeRunRequests(dir, run, max = 20, mask = (x) => x, more = {}) {
-  const list = toTake(dir, max);
+async function takeRunRequests(dir, run, max = 20, mask = (x) => x, { settleMs = 5000, ...more } = {}) {
+  const list = toTake(dir, 1000).filter(whole(dir, settleMs)).slice(0, max);
   for (const x of list) await carryOut(dir, x, { ...more, mask }, async ({ st, text, id }) => {
     let out;
     try {
