@@ -757,7 +757,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const leftFile = createSafeFile({ file: path.join(path.dirname(path.resolve(dir)), 'left-sessions.json'), what: 'the sessions of removed projects', ok: (j) => plain(j) && Array.isArray(j.sessions), space: 1 });
   const orphans = new Map(); // job -> slot; gone: what is on record of it
   const saveOrphans = () => leftFile.write({ sessions: [...orphans.values()].map((x) => x.gone) });
-  const orphanFor = (pid, key) => { const p = projects.get(pid); return (p && [...orphans.values()].find((x) => x.key === key && (x.pid === pid || sameJira({ jira: x.gone.jira }, p)))) ?? null; };
+  const orphanFor = (pid, key) => { const l = [...orphans.values()].filter((x) => x.key === key); if (!l.length) return null; /* (asked for every ticket of a list: the project is read only when there is one) */ const p = projects.get(pid); return (p && l.find((x) => x.pid === pid || sameJira({ jira: x.gone.jira }, p))) ?? null; };
   const orphanOf = (pid, runId) => [...orphans.values()].find((x) => x.pid === pid && (x.of === runId || x.runId === runId)) ?? null;
   const goneText = (x, out) => `Its project "${x.gone.project}" was removed from Test Lab, and this session may still work and use your Claude plan or API key. ${!out ? 'It has to stop.' : out.ok ? 'Claude Code said that it stopped it, and does not say which sessions run.' : `Claude Code did not stop it: ${out.error}.`} Test Lab tries again by itself. If that does not help, run "claude stop ${x.job}" in a terminal.`;
   function orphan(gone, more = {}) {
