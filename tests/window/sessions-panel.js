@@ -34,7 +34,7 @@ module.exports = async ({ R, log, check, until, shot, jobsDir, typed, jobOf, tic
       const mid = await js('({ opening: window.__mid, attached: con.attached })'); const gate = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'fail-list'); fs.writeFileSync(gate, '');
       await js('openChat()'); const said = await until(`!con.opening && !con.attached && con.note && con.note !== 'opening…' && !/^Detached/.test(con.note) && con.note`, 10000, 'the refusal said').catch(() => ''); fs.rmSync(gate, { force: true });
       const back = await until('con.attached', 9000, 'the console by itself').then(() => true).catch(() => false); await js('closeChat({ remember: false })');
-      log('p1 closed while opening:', JSON.stringify(mid), '| the list did not answer:', said, '| opened by itself after:', back); check(mid.opening && !mid.attached && !!said && back, `the console after a close while opening, or after a list that did not answer: ${JSON.stringify({ mid, said, back })}`); }
+      log('p1 closed while opening:', JSON.stringify(mid), '| the list did not answer:', said, '| opened by itself after:', back); check(mid.opening && !mid.attached && /did not give its list of sessions/.test(said) && back, `the console after a close while opening, or after a list that did not answer: ${JSON.stringify({ mid, said, back })}`); }
     // every other way to another page makes the panel give way too (it lies over the page there), and none of them is
     // remembered as "closed": the header's tabs, the s key, Settings, and the switcher's "+ New project…"
     const ways = {};

@@ -305,7 +305,8 @@ async function sendToCoordinator({ bin = 'lets-code', claudeBin = 'claude', sess
   const body = String(text ?? '').trim();
   if (!body) return { ok: false, error: 'The message is empty' };
   if (body.length > 4000) return { ok: false, error: 'The message is too long (4,000 characters at most)' };
-  const pid = ((await listSessions(claudeBin)) ?? []).find((a) => a.sessionId === sessionId)?.pid ?? null;
+  const list = await listSessions(claudeBin); if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so the message was not sent' };
+  const pid = list.find((a) => a.sessionId === sessionId)?.pid ?? null;
   if (!Number.isInteger(pid)) return { ok: false, error: 'The coordinator session is not running right now' };
   const missing = await new Promise((res) => { try { const l = launchWith(bin, ['--version']); const c = spawn(l.file, [...l.pre, '--version'], { stdio: 'ignore' }); c.on('error', (e) => res(e.code === 'ENOENT')); c.on('close', () => res(false)); } catch { res(true); } });
   if (missing) return { ok: false, error: 'The session channel (lets-code) is not installed on this machine' };

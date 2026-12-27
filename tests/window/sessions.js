@@ -259,6 +259,9 @@ module.exports = (win, app) => {
         const gone = await js(`!document.getElementById('ss-closed')`);
         log('d attach fails →', failed, '| after "Open terminal again":', gone ? 'the terminal, no stale line' : 'STALE');
         check(/could not attach to [a-f0-9]+: its socket is not answering/.test(failed) && gone, `a failed attach does not show Claude Code's line: ${failed}`);
+        // Claude Code gives no list of its sessions: that is said, not that the session is gone, and not as Claude Code's own words
+        { const list = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'fail-list'); await js(`sessionsClick({ dataset: { s: 'sessions-back' } })`); await wait(300); fs.writeFileSync(list, ''); await click('.ss-row[data-state="working"]'); await until(`!!document.getElementById('ss-closed')`, 8000, 'the missing list said'); const none = await js(`document.getElementById('ss-closed').innerText.replace(/\\s+/g, ' ')`);
+          fs.rmSync(list, { force: true }); await click('[data-s=session-reattach]'); await attached(10000, 'after the list came again'); await wait(200); log('d no list →', none); check(/did not give its list of sessions/.test(none) && !/no longer lists|last line|itself goes on/.test(none), `a list that could not be read is told as: ${none}`); }
         // stopped: nothing about a terminal is left beside "not running"
         await js('sterm.term.focus()'); await key('c', ['control']); await until(`!!document.getElementById('ss-closed')`, 8000, 'closed again');
         await stopAll(); await until(`!ssOf(ss.open)?.live`, 8000, 'the session shown as stopped'); await wait(400);
