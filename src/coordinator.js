@@ -260,7 +260,7 @@ function proposalAnswer(key, r) {
 // request) is remembered here and in Test Lab's own data (handled: { has(id), add(id) }). Returns null when it is not
 // to be handled now. refused(name, why): the person is told. closing(): Test Lab is ending, so nothing more is begun, and what
 // could not be done because of it stays under way for the next start.
-const handledHere = new Set(); const answeredHere = new Set(); const UNDER_WAY = 'under-way'; const answerFile = (dir, n) => path.join(dir, n.replace(/\.json$/, '.result.json'));
+const handledHere = new Set(); const answeredHere = new Set(); const toldHere = new Set(); const UNDER_WAY = 'under-way'; const answerFile = (dir, n) => path.join(dir, n.replace(/\.json$/, '.result.json'));
 const jsonIn = (dir) => { try { return fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json')); } catch { return []; } };
 // the requests to look at: first what was cut off, then what is new
 function toTake(dir, max) {
@@ -269,7 +269,8 @@ function toTake(dir, max) {
 }
 function claim(dir, n, { mask, handled = null, refused = () => {}, resumed = false }) {
   const file = path.join(dir, n); const at = path.join(dir, UNDER_WAY, n); const textAt = (f, st) => (st.isFile() && st.size <= 64_000 ? readTextFile(f) : null);
-  if (resumed) { try { const st = fs.lstatSync(at); return { st, text: textAt(at, st), resumed, id: `${n}:${st.mtimeMs}` }; } catch { return null; } } // (not readable now: the next look)
+  if (resumed) { try { const st = fs.lstatSync(at); return { st, text: textAt(at, st), resumed, id: `${n}:${st.mtimeMs}` }; } catch (err) { // not readable now: the next look, and the person is told once
+    if (err.code !== 'ENOENT' && !toldHere.has(at)) { toldHere.add(at); refused(n, `The request ${n} cannot be read (${err.code ?? err.message}), so it is not carried out yet. Test Lab keeps trying. It lies in ${path.dirname(at)}.`); } return null; } }
   let st; try { st = fs.lstatSync(file); } catch { return null; }
   const id = `${path.basename(dir)}/${n}:${st.mtimeMs}:${st.size}`; if (handledHere.has(`${dir}|${id}`) || handled?.has(id)) return null;
   const keep = () => { handledHere.add(`${dir}|${id}`); try { handled?.add(id); } catch { /* it is remembered here until the close */ } };
