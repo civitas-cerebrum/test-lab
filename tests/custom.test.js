@@ -64,7 +64,8 @@ let jira = null; const { world, BASE, plainStorage, sealFor } = require('./world
       assert.deepEqual(fs.readdirSync(run.sdir).filter((f) => f !== 'session.json').sort(), ['hook.json', 'settings.json'], 'nothing else beside the session');
       assert.deepEqual(fs.readdirSync(path.join(w.kit.data, 'guard')), ['run-hook.js'], 'one guard script');
       assert.deepEqual(fs.readdirSync(path.join(w.repo, '.testlab', 'runs', run.id)).sort(), ['step-1.png', 'verdict.json'], 'nothing else in the run\'s folder');
-      assert.deepEqual(Object.keys(run).sort(), RUN_KEYS, 'what is recorded of the run');
+      const now_ = () => w.ticket('SHOP-101').runs.at(-1); for (let i = 0; now_().leaving && i < 200; i += 1) await new Promise((r) => setTimeout(r, 25)); // (on record only while its session is being stopped)
+      assert.deepEqual(Object.keys(now_()).sort(), RUN_KEYS, 'what is recorded of the run');
       assert.deepEqual(Object.keys(t.draft).sort(), ['at', 'attachments', 'bugs', 'defects', 'doubts', 'move', 'notes', 'pr', 'pull', 'runId', 'secrets', 'sha', 'stage', 'stageName', 'summary', 'text', 'verdict', 'warnings'], 'what is recorded of the draft');
       assert.equal(PL.draftSha({ text: 'a', defects: [], attachments: [{ path: '/x.png' }], move: 'Tested', pr: null }), 'd77243b2b914f901', `a draft's fingerprint is now ${PL.draftSha({ text: 'a', defects: [], attachments: [{ path: '/x.png' }], move: 'Tested', pr: null })}`);
       assert.deepEqual(fs.readdirSync(w.kit.data).sort(), ['guard', 'projects', 'projects.json', 'projects.json.bak', 'vault.json', 'vault.json.bak'], 'no new files (but the last good copies) in Test Lab\'s data folder');

@@ -709,7 +709,7 @@ async function createProject() {
 // answer is given there, as the person, never from a button here.
 function waitingHtml(t, active) {
   const text = active?.key === t.key && active.waiting ? active.waiting : t.waiting?.text ?? 'It needs your answer.';
-  if (t.waiting?.unstopped) return `<div class="s-req" id="t-unstopped"><b>The run could not be stopped</b><div class="tx">${esc(text)}</div><div class="frow2"><button class="btn primary" data-s="open-session" data-key="${esc(t.key)}">Open its session</button>${goOnBtn(studio.pid, t.waiting.runId)}</div></div>`;
+  if (t.waiting?.unstopped) return `<div class="s-req" id="t-unstopped"><b>The run could not be stopped</b><div class="tx">${esc(text)}</div><div class="frow2"><button class="btn primary" data-s="open-session" data-key="${esc(t.key)}">Open its session</button>${goOnBtn(studio.pid, t.waiting.runId)}${closedBtn(`run:${studio.pid}:${t.waiting.runId}`, 'btn')}</div></div>`;
   return `<div class="s-req"><b>The run needs you</b><div class="tx">${esc(text)}</div><div class="frow2"><button class="btn primary" data-s="open-session" data-key="${esc(t.key)}">Open its session</button><span class="dim">You answer in the session's own terminal, as you would in Claude Code.</span></div></div>`;
 }
 // a reopened session's verdict that did not become a draft, until the ticket is run again
@@ -1051,7 +1051,7 @@ function overviewHtml(t, active, canRun) {
   // after a post: the next draft, with the keyboard on it; the page itself stays, so the person sees that it went out
   const next = studio.next === t.key && t.state === 'posted' ? nextOf(readyList(), null) : null;
   const line = next ? `<button type="button" class="s-nextd" data-s="next-draft" data-key="${esc(next.key)}">${esc(t.key)} posted · next: <b>${esc(next.key)}</b> ›</button>` : '';
-  return `${line}${runRowHtml(t, active, canRun)}${requestsHtml(t)}${unknownHtml(t)}${keptHtml(t)}${pin}${published}${shelvedHtml(t)}${lost}${extra}${outcome ? '' : ticketTextHtml(t)}
+  return `${line}${runRowHtml(t, active, canRun)}${requestsHtml(t)}${unknownHtml(t)}${keptHtml(t)}${staysHtml(t)}${pin}${published}${shelvedHtml(t)}${lost}${extra}${outcome ? '' : ticketTextHtml(t)}
     ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${answersHtml(t)}${assumedHtml(t)}
     ${outcome}${unsentHtml(t)}${outcome ? ticketTextHtml(t) : ''}`; // what came of it first, then the ticket's own text
 }

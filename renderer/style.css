@@ -711,6 +711,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .coord-ask .ca-text b { white-space: nowrap; }
 .coord-ask .ca-text code { overflow-wrap: anywhere; }
 .coord-ask > .frow2 { flex: none; }
+#t-stays { flex-wrap: wrap; } #t-stays .ca-text { flex-basis: 320px; }
 /* the search box shows the same ring as every other Tab stop */
 /* the Loop page (beside the ticket list, or alone before there is a project) */
 .s-loop { max-width: 1000px; padding: 8px 24px 24px; }
