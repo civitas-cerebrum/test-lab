@@ -2,10 +2,10 @@
 // that is not there, an issue Jira may already have. Reads only. A person's approval is never held by any of it.
 const fs = require('node:fs');
 const path = require('node:path');
-const { readDefects } = require('../indexer'); const { checkoutRoot, recordRoots, otherCheckouts } = require('../checkout');
+const { readDefects } = require('../indexer'); const { readJsonFile } = require('../text-file'); const { checkoutRoot, recordRoots, otherCheckouts } = require('../checkout');
 
 const base = (p) => String(p ?? '').split(/[\\/]/).pop();
-const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
+const readJson = (f) => { try { return readJsonFile(f); } catch { return null; } };
 
 // A defect's number however it is written: "D3", "d3" and "SHOP-1-D3" are one on SHOP-1. null: not a defect id.
 const defectNo = (id) => /(?:^|-)(D\d+)$/i.exec(String(id ?? '').trim())?.[1]?.toUpperCase() ?? null;
@@ -160,15 +160,17 @@ function recordOf({ repo, key }, n) {
 // A title whose words the record has, three in four, is that defect. A title of a few words would fit anything.
 const tellsOf = (record, title) => { const w = wordsOf(title); return !!record && w.length >= 4 && share(w, record) >= NEAR; };
 // Steps: a list, or a "steps" / "to reproduce" line with something after it that is not the next heading.
-const hasSteps = (body) => /^\s*(?:\d+[.)]|[-*•])\s+\S/m.test(body) || /(?:\bsteps?\b[^\n:]*|\breproduc\w*\b[^\n:]*)(?::\**|\n)\s*(?!\**(?:expected|actual)\b)\S/i.test(body) || /\b(?:to reproduce|repro(?:duction)?)\b[ ,]+\w+/i.test(body);
+const hasSteps = (body) => /^\s*(?:\d+[.)]|[-*•])\s+\S/m.test(body) || /(?:\bsteps?\b[^\n:]{0,300}|\breproduc\w*\b[^\n:]{0,300})(?::\**|\n)\s*(?!\**(?:expected|actual)\b)\S/i.test(body) || /\b(?:to reproduce|repro(?:duction)?)\b[ ,]+\w+/i.test(body);
 const ABOUT = 0.5;
 const about = (title, j) => { const w = wordsOf(title); return w.length ? share(w, [j?.summary, j?.claim, j?.question, j?.actual, j?.expected].filter((x) => typeof x === 'string').join(' ')) : 0; };
 
 // A text that names a file which does not go with it, or points at its attachments when one of them was refused.
-const FILE = /[\w@-][\w@.-]*\.(?:png|jpe?g|gif|webp|webm|mp4|mov|pdf|har|zip|html|log|txt|json|csv)\b/gi;
+// (looked for piece by piece: a pattern that may begin at every character takes the square of a long piece's length)
+const FILE = /^[\w@-][\w@.-]*\.(?:png|jpe?g|gif|webp|webm|mp4|mov|pdf|har|zip|html|log|txt|json|csv)\b/i;
+const filesIn = (text) => (text.match(/[\w@.-]+/g) ?? []).map((x) => FILE.exec(x.replace(/^\.+/, ''))?.[0]).filter(Boolean);
 function textDoubt(text, attached, refused) {
   if (!text) return null;
-  const has = new Set(attached.map((a) => a.name.toLowerCase())); const named = [...new Set(text.match(FILE) ?? [])].filter((f) => !has.has(f.toLowerCase()));
+  const has = new Set(attached.map((a) => a.name.toLowerCase())); const named = [...new Set(filesIn(text))].filter((f) => !has.has(f.toLowerCase()));
   const lost = refused.filter((x) => text.includes(base(x.name)) || /\b(?:attached|attachments?|screenshots?|recordings?|videos?)\b/i.test(text));
   if (lost.length) return `it points at evidence that could not be attached: ${lost.map((x) => `${x.name} (${x.why})`).join(', ')}`;
   return named.length ? `it names evidence that is not attached: ${named.join(', ')}` : null;
@@ -239,7 +241,8 @@ const GOOD_WORD = /(?<![\w-])(?:pass(?:es|ed)?|works?|working|worked|correct(?:l
 const CONTRAST = /\b(?:still|but|however|although|though|yet|except|only|partly|partially|again|not|never|now fails)\b|n['’]t\b/i;
 const NOTHING = /^(?:none|nothing|no|n\/a|-|–|—)\b.{0,20}$/i;
 // The statements of a text, line by line: a table's cells and a heading each stand alone. What it names (links, files) is left out.
-const statements = (text) => String(text ?? '').replace(/https?:\/\/\S+/g, ' … ').replace(/[^\s"'`(|]*\.(?:png|jpe?g|gif|webp|webm|mp4|mov|pdf|har|zip|html?|log|txt|json|csv|md)\b/gi, ' … ')
+// (a file's name is looked for from the beginning of a piece only: from every character, a picture as base64 froze the app)
+const statements = (text) => String(text ?? '').replace(/https?:\/\/\S+/g, ' … ').replace(/(?<![^\s"'`(|])[^\s"'`(|]*\.(?:png|jpe?g|gif|webp|webm|mp4|mov|pdf|har|zip|html?|log|txt|json|csv|md)\b/gi, ' … ')
   .replace(/(?<=\p{L})(?:\*+|__)(?=\p{L})/gu, '') // (fa**ils** is one word to its reader)
   .split('\n').flatMap((l) => l.replace(/[*_`#>]+/g, ' ').split('|')).flatMap((l) => l.split(/(?<=[.!?])\s+/)).map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
 function badStatement(text) {
@@ -255,8 +258,13 @@ function badStatement(text) {
   return null;
 }
 // raw: the run's own words, before a verdict line was put in front of them. own: whether they open with one.
-function contradicts(text, verdict, { own = false, raw = false } = {}) {
-  if (!text || !SAYS[verdict]) return null;
+// Only so much of a text is looked through, as much as a comment may have: past that it is a reason to wait of its own.
+const READ_MAX = 30_000;
+function contradicts(text, verdict, how = {}) {
+  if (!text || !SAYS[verdict]) return null; const all = String(text);
+  return contradictsIn(all.slice(0, READ_MAX), verdict, how) ?? (all.length > READ_MAX + 1 /* the … of a cut one */ ? { silent: 'is too long to be looked through: only its first 30,000 characters were' } : null);
+}
+function contradictsIn(text, verdict, { own = false, raw = false }) {
   const line = OWN_LINE.exec(String(text).trim().replace(/^[*_#\s]+/, '')); const rest = line ? String(text).trim().replace(/^[*_#\s]+/, '').slice(line[0].length).replace(/^\*+/, '') : String(text);
   const bad = badStatement(verdict === 'pass' && SAYS[line?.[1]?.toLowerCase()] === 'pass' ? rest : verdict === 'pass' ? text : rest);
   if (verdict === 'pass') return bad ? { says: bad } : raw && !own && !statements(text).some((s) => GOOD_WORD.test(s)) ? { silent: 'nowhere says that something works or passes' } : null;

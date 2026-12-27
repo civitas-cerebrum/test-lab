@@ -38,6 +38,21 @@ const GROUPS = [
 
 const home = (p) => (typeof p === 'string' ? p.replace(/^~(?=\/|\\|$)/, os.homedir()) : p);
 const readText = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } };
+// The text of a file that is about to be changed. null only when there is none: one that is there and cannot be read, or
+// that this would not write back as it was (another encoding), is refused, so nothing takes its place.
+function textToChange(file) {
+  let raw; const no = (why) => new Error(`${file} ${why}, so nothing was saved and the file was left as it is.`);
+  try { raw = require('./product/safe-file').patient(() => fs.readFileSync(file)); } catch (err) {
+    if (err.code !== 'ENOENT') throw no(`could not be read (${err.code ?? err.message})`);
+    let link = false; try { link = fs.lstatSync(file).isSymbolicLink(); } catch { /* nothing there */ }
+    if (link) throw no('is a link to a file that is not there now');
+    return null;
+  }
+  const text = raw.toString('utf8'); if (text.includes('\0') || !Buffer.from(text, 'utf8').equals(raw)) throw no('is not written as UTF-8 text');
+  return text;
+}
+// why a file that is there cannot be shown, or null
+const unreadable = (p) => { if (!p) return null; try { fs.readFileSync(p); return null; } catch (err) { return err.code === 'ENOENT' ? null : err.code ?? 'error'; } };
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
 const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
@@ -89,8 +104,10 @@ function writePrivate(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const target = fs.existsSync(file) ? fs.realpathSync(file) : file; // a linked .env keeps pointing where it did
   const tmp = `${target}.test-lab.tmp`;
-  fs.writeFileSync(tmp, text, { mode: 0o600 });
-  require('./product/safe-file').patient(() => fs.renameSync(tmp, target)); // (Windows refuses while somebody reads it)
+  try {
+    fs.writeFileSync(tmp, text, { mode: 0o600 });
+    require('./product/safe-file').patient(() => fs.renameSync(tmp, target)); // (Windows refuses while somebody reads it)
+  } catch (err) { fs.rmSync(tmp, { force: true }); throw err; } // it holds the secret as text: never left behind
   try { fs.chmodSync(target, 0o600); } catch { /* not every file system has modes */ }
   return target;
 }
@@ -139,7 +156,7 @@ function describe({ workspace, roots = [], target, env = process.env } = {}) {
   const creds = jiraCredentials(env);
   const groups = GROUPS.map((g) => ({
     id: g.id, title: g.title, intro: g.intro, ask: g.ask ?? null, link: g.link ?? null, advanced: !!g.advanced,
-    file: files[g.file].path, fileExists: !!files[g.file].path && isFile(files[g.file].path),
+    file: files[g.file].path, fileExists: !!files[g.file].path && isFile(files[g.file].path), unreadable: unreadable(files[g.file].path),
     fields: g.fields.map((f) => {
       const raw = f.key === 'JIRA_API_TOKEN' ? creds.token : files[g.file].values[f.key];
       const set = raw !== undefined && raw !== null && raw !== '';
@@ -189,14 +206,15 @@ function save({ values = {}, workspace, roots = [], target, env = process.env })
       if (!p.values.JIRA_API_TOKEN_FILE) byFile.qa.JIRA_API_TOKEN_FILE = p.tokenFile;
     }
   }
-  if (Object.keys(byFile.qa).length) todo.push([p.qa, editEnv(readText(p.qa), byFile.qa)]);
+  if (token) textToChange(p.qa); // (it names the token's file: unread, the token would go to the wrong place)
+  if (Object.keys(byFile.qa).length) todo.push([p.qa, editEnv(textToChange(p.qa), byFile.qa)]);
   const base = newWorkspace ?? workspace;
   const dir = target && checkouts(base, roots).includes(target) ? target : base;
   for (const [kind, name] of [['trunk', '.env.trunk'], ['sandbox', '.env']]) {
     if (!Object.keys(byFile[kind]).length) continue;
     if (!dir) throw new Error('Choose the test-automation checkout first: the test accounts and tokens are saved inside it');
     const file = path.join(dir, name);
-    todo.push([file, editEnv(readText(file), byFile[kind])]);
+    todo.push([file, editEnv(textToChange(file), byFile[kind])]);
   }
   const written = [];
   for (const [file, text] of todo) written.push(writePrivate(file, text));

@@ -1,7 +1,7 @@
 // The coordinator's handbook (src/coordinator-skill): its copy into the coordinator's folder, how a start names it, and
 // that what it says is true: every button, field, file and state it names is looked up in the app. Run: npm test
-const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path'); const vm = require('node:vm');
-const APP = path.join(__dirname, '..'); const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-book-')));
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path'); const vm = require('node:vm');
+const APP = path.join(__dirname, '..'); const temp = require('./temp.js'); const T = fs.realpathSync(temp('t'));
 const { putHandbook, handbookAt, SOURCE, PLUGIN, SKILL } = require('../src/handbook.js'); const coord = require('../src/coordinator.js');
 const failed = []; const check = async (name, fn) => { try { await fn(); console.log(`ok   ${name}`); } catch (err) { failed.push(name); console.log(`FAIL ${name}\n     ${String(err.message ?? err).split('\n').slice(0, 14).join('\n     ')}`); } };
 const read = (...p) => fs.readFileSync(path.join(...p), 'utf8').replace(/\r\n/g, '\n');
@@ -92,12 +92,12 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
   const inRules = (() => {
     const { cleanCustom } = require('../src/product/custom.js'); const team = require('../src/product/team.js').createTeam({ dir: T, now: () => new Date(2026, 11, 4, 23) }); // (a Friday night)
     const custom = cleanCustom({ rules: { source: 'docs/qa-rules.md' }, gate: { argv: ['node', 'check.js'] }, admission: { blackouts: [{ days: ['fri'], from: '22:00', to: '06:00' }] } });
-    return coord.sessionsBody([{ name: 'Web shop', rules: team.forCoordinator({ id: 'p', name: 'Web shop', repo: T, custom }), status: { on: true, more: 500, doubtful: 'The list of tickets could not be read.', tickets: [{ key: 'SHOP-101', state: 'awaiting-approval', decide: 'It came back again.', deferred: { until: at, reason: 'nightly import' }, draft: { gate: { blocked: { what: 'the comment', why: 'it said no' } } } }] }, sessions: [{ key: 'SHOP-101', state: 'working', startedAt: at }] },
+    return coord.sessionsBody([{ name: 'Web shop', rules: team.forCoordinator({ id: 'p', name: 'Web shop', repo: T, custom }), status: { on: true, more: 500, doubtful: 'The list of tickets could not be read.', tickets: [{ key: 'SHOP-101', state: 'awaiting-approval', decide: 'It came back again.', deferred: { until: at, reason: 'nightly import' }, draft: { text: 'c', tried: { comment: { at } }, gate: { blocked: { what: 'the comment', why: 'it said no' } } } }] }, sessions: [{ key: 'SHOP-101', state: 'working', startedAt: at }] },
       { name: 'Back office', rules: team.forCoordinator({ id: 'q', name: 'Back office', repo: T, customOpen: { why: 'changed' } }), status: { tickets: [] } }]);
   })();
   await check('the fields of sessions.json are the ones it lists, no more and no fewer', () => {
     const p = /### sessions\.json\n\n([^\n]+)/.exec(text['references/abilities.md'])[1]; const [top, project, tick, session] = p.split(/Per project:|Per ticket:|The session, when/).map((x) => [...x.matchAll(/`([^`]+)`/g)].map((m) => m[1]).sort());
-    const keys = (o) => Object.keys(o).filter((k) => k !== 'note').sort(); const P = inRules.projects[0]; assert(!['rules', 'moreThanListed', 'waitsForOwner'].some((k) => k in body.projects[0]) && !('waits' in body.projects[0].tickets[0]) && !('stoppedByCheck' in body.projects[0].tickets[0]) && !('needsOwner' in body.projects[0].tickets[0]), 'said to be there only when it applies'); const t = P.tickets[0];
+    const keys = (o) => Object.keys(o).filter((k) => k !== 'note').sort(); const P = inRules.projects[0]; assert(!['rules', 'moreThanListed', 'waitsForOwner'].some((k) => k in body.projects[0]) && !('waits' in body.projects[0].tickets[0]) && !('stoppedByCheck' in body.projects[0].tickets[0]) && !('notDone' in body.projects[0].tickets[0]) && !('needsOwner' in body.projects[0].tickets[0]), 'said to be there only when it applies'); const t = P.tickets[0];
     assert.deepEqual(top, keys(body)); assert.deepEqual(project, keys(P)); assert.deepEqual(tick, keys(t)); assert.deepEqual(session, keys(t.session));
   });
   await check('what it says about the team\'s rules is so', () => {
@@ -114,7 +114,7 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
     const w = { console, setInterval() {}, setTimeout() {}, clearTimeout() {}, clearInterval() {}, requestAnimationFrame() {}, addEventListener() {}, document: any(), localStorage: any(), matchMedia: any(), navigator: { platform: '' }, location: {}, CSS: { escape: (x) => x }, ResizeObserver: Watch, MutationObserver: Watch, IntersectionObserver: Watch, lab: silent, marked: require('marked').marked, DOMPurify: { sanitize: (x) => x } }; w.window = w; vm.createContext(w);
     for (const [, f] of read(APP, 'renderer', 'index.html').matchAll(/<script src="([^"/]+)"/g)) vm.runInContext(read(APP, 'renderer', f), w, { filename: f });
     vm.runInContext("studio.data = { projects: [{ id: 'p', name: 'Web shop', jira: { site: 'x', projectKey: 'SHOP' }, workflow: { jql: '', trigger: [], posts: { comment: true, defects: true, move: true } }, practices: { defects: { mode: 'issue' }, github: {} }, stages: [], filters: [], agent: {} }] }; studio.pid = 'p'; studio.sel = 'SHOP-101'; studio.pane = 'overview'; studio.texts = { 'SHOP-101': { text: 'x' } };", w);
-    const page = (state, posted) => { w.T = { key: 'SHOP-101', summary: 'Checkout', state, resumable: true, waits: [], runs: [{ id: 'SHOP-101-a', sessionId: 's', startedAt: at }], earlier: [{ verdict: 'pass', why: 'a new run started' }], posted: posted ? { at, writes: [{ kind: 'move', ok: false, retry: true, to: 'Done', error: 'no' }] } : undefined,
+    const page = (state, posted) => { w.T = { key: 'SHOP-101', summary: 'Checkout', state, resumable: true, waits: [], runs: [{ id: 'SHOP-101-a', sessionId: 's', startedAt: at }], earlier: [{ verdict: 'pass', why: 'a new run started' }], posted: posted ? { at, writes: [{ kind: 'comment', ok: true }, { kind: 'move', ok: false, retry: true, to: 'Done', error: 'no' }] } : undefined,
       draft: { text: 'c', summary: 'x', sha: 'abc', verdict: 'fail', warnings: [], attachments: [{ name: 'a.png', path: '/a.png', size: 1 }], defects: [{ title: 'b', summary: 'b', id: 'D1', body: 'x', attachments: [] }], filed: [{ key: 'SHOP-109', summary: 'f', attachments: [] }], done: [{ kind: 'comment', at }], move: 'Done' } };
       return vm.runInContext("studio.status = { tickets: [T], active: ['running', 'needs-you'].includes(T.state) ? { key: T.key, runId: 'SHOP-101-a', waiting: T.state === 'needs-you' ? 'Which one?' : null } : null }; ticketPane()", w); };
     return Object.fromEntries(Object.entries(vm.runInContext('STATE_LABEL', w)).map(([s, word]) => { const posted = page(s, true); const never = page(s, false); return [s, { word, posted, never, html: posted + never }]; }));
@@ -161,7 +161,7 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
   });
   await check('its examples are accepted as written', async () => {
     const blocks = (k) => [...all.matchAll(new RegExp(`\`\`\`json ${k}\\n([\\s\\S]*?)\`\`\``, 'g'))].map((m) => m[1]); const dir = path.join(T, 'x'); fs.mkdirSync(dir);
-    const asked = []; assert.equal(blocks('run-request').length, 2); blocks('run-request').forEach((b, i) => fs.writeFileSync(path.join(dir, `SHOP-101-${i}.json`), b)); await coord.takeRunRequests(dir, async (k, o) => { asked.push([k, o]); return { ok: true }; });
+    const asked = []; assert.equal(blocks('run-request').length, 2); blocks('run-request').forEach((b, i) => fs.writeFileSync(path.join(dir, `SHOP-101-${i}.json`), b)); await coord.takeRunRequests(dir, async (k, { req, ...o }) => { assert(req, 'which request it is'); asked.push([k, o]); return { ok: true }; });
     assert.deepEqual(asked, [['SHOP-101', { action: 'run', discardDraft: false }], ['SHOP-101', { action: 'rerun', discardDraft: true }]]);
     const pd = path.join(T, 'p'); fs.mkdirSync(pd); const got = []; const [bug] = blocks('proposal'); fs.writeFileSync(path.join(pd, 'SHOP-101-a.json'), bug); await coord.takeProposals(pd, async (k, b) => { got.push([k, b]); return { ok: true }; }); assert.equal(got[0][0], 'SHOP-101');
     const jd = path.join(T, 'j'); fs.mkdirSync(jd); const sent = []; const [jr] = blocks('jira-request'); fs.writeFileSync(path.join(jd, 'SHOP-101-1.json'), jr); await coord.takeJiraRequests(jd, async (k, b) => { sent.push([k, Object.keys(b).join()]); return { ok: true }; }, { settleMs: 0 }); assert.deepEqual(sent, [['SHOP-101', 'id,at,action,text,attachments,move']]);
@@ -174,7 +174,6 @@ const linkDir = (to, at) => fs.symlinkSync(to, at, process.platform === 'win32' 
     assert.deepEqual(list(SOURCE).filter((f) => !f.endsWith('/') && !/\.md$|^\.claude-plugin\/plugin\.json$/.test(f)), [], 'the handbook holds text only, nothing that runs');
   });
 
-  fs.rmSync(T, { recursive: true, force: true });
   if (failed.length) { console.log(`\n${failed.length} failed: ${failed.join(' · ')}`); process.exit(1); }
   console.log('all handbook checks passed');
 })().catch((err) => { console.error(err); process.exit(1); });

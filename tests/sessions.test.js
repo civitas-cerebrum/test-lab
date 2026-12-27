@@ -1,9 +1,9 @@
-const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os');
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
 // A run as a Claude Code background session: the command lines, the guard hook, the settings file, the transcript read
 // as events and the cost estimate, against the stand-in `claude` (tests/fake-claude-tui.js). Never a real session.
 // Fictional data only. Run: node tests/sessions.test.js (part of npm test)
 const { spawnSync } = require('node:child_process');
-const APP = path.join(__dirname, '..'); const T = process.env.T || fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-s-'));
+const APP = path.join(__dirname, '..'); const newFolder = require('./temp.js'); const T = process.env.T || newFolder('t');
 const hookFile = `${APP}/src/product/run-hook.js`;
 const { publishes, decide, exportLine, handEnv, NEVER } = require(hookFile);
 const S = require(`${APP}/src/product/sessions.js`);
@@ -41,9 +41,13 @@ function standIn(dir) {
   }
   console.log('s1 guard rule: publishing refused in every spelling (git -C, full path, chained, substituted, gh, npm), reading a pull request is not; a read outside the run\'s folders asks, also through a link or a relative path');
 
+  // a script a run wrote is read before it runs, in UTF-16 too: with its mark or without
+  { const shut = `${base}/shut/.testlab/jira`; fs.mkdirSync(shut, { recursive: true }); const line = `Get-Content ${path.resolve(shut).replace(/\\/g, '/')}/a.json\r\n`; const le = Buffer.from(line, 'utf16le'); const be = Buffer.from(line, 'utf16le').swap16();
+    for (const [name, b] of [['utf8', Buffer.from(line)], ['le', le], ['le-mark', Buffer.concat([Buffer.from([0xff, 0xfe]), le])], ['be', be], ['be-mark', Buffer.concat([Buffer.from([0xfe, 0xff]), be])]]) { fs.writeFileSync(`${repo}/${name}.ps1`, b); assert.equal(decide({ tool_name: 'PowerShell', cwd: repo, tool_input: { command: `powershell -File ./${name}.ps1` } }, { roots, protect: [{ tree: shut, shut: true }] }).hookSpecificOutput?.permissionDecision, 'deny', `a script in ${name}`); fs.rmSync(`${repo}/${name}.ps1`); } }
+
   // s1b what an unattended run made itself, and programs' public files: read without a question; all else there still asks
   {
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const { its } = require(hookFile); const os = require('node:os'); const win = process.platform === 'win32';
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const { its } = require(hookFile); const win = process.platform === 'win32';
     const temp = `${base}/temp`; const sid = '8c240205-d89d-481a-9eb5-daeca52e805b'; const other = '11111111-2222-4333-8444-555555555555'; const put = (f, text = 'x') => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); return f; };
     const old = put(`${temp}/old/notes.txt`); const oldFile = put(`${temp}/old.log`); fs.mkdirSync(`${temp}/results-101`); const again = put(`${temp}/shop101-assert/shot.png`); const beside = put(`${temp}/shop101-assert/older.png`); const kit = `${base}/plugins/marketplaces/achilles`; put(`${kit}/skills/a.md`); put(`${base}/plugins/marketplaces/another/b.md`); const mine = `${temp}/shop101-coverage/cart-1/test-failed-1.png`;
     const libs = `${base}/up/node_modules`; put(`${libs}/@example/kit/README.md`); const browsers = `${base}/ms-playwright`; put(`${browsers}/chromium_headless_shell-1260/LICENSE`); put(`${browsers}/mcp-chrome-ab12/Default/Cookies`); const saved = `${base}/claude/projects/-work-shop`; put(`${saved}/${sid}/tool-results/b1.txt`); put(`${saved}/${other}/tool-results/b1.txt`);
@@ -72,7 +76,7 @@ function standIn(dir) {
     for (const tmp of ['/Users/tess', '/Users', '/']) assert.deepEqual(S.madeBy({ cwd: null, roots: [], home: '/Users/tess', user: '/Users/tess', platform: 'linux', env: {}, tmp, P: path.posix }).temp, ['/tmp'], `a temp folder with the home folder in it: ${tmp}`);
     // from the start of a run to the guard's answer, as Claude Code asks it: unattended goes, supervised asks, and a
     // continued run keeps the moment its session began
-    const D = S.createSessionDriver({ bin: () => 'claude', home: () => home, dataDir: data }); const real = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-made-'));
+    const D = S.createSessionDriver({ bin: () => 'claude', home: () => home, dataDir: data }); const real = newFolder('made');
     try {
       for (const [autonomy, want] of [['auto', 'goes'], ['autonomous', 'goes'], ['supervised', 'ask']]) {
         const dir = `${data}/projects/p1/sessions/made-${autonomy}`; assert(D.prepare({ dir, cwd: repo, roots, autonomy }).ok); const conf = () => JSON.parse(fs.readFileSync(`${dir}/hook.json`, 'utf8')); await wait(20);
@@ -105,8 +109,16 @@ function standIn(dir) {
   }
   assert.equal(hook('env', undefined, { CLAUDE_ENV_FILE: envFile }).status, 0, 'run again on a continue with nothing to hand over: no error');
   assert.equal(fs.readFileSync(envFile, 'utf8'), written);
-  assert.equal(exportLine('A', "it's"), "export A='it'\\''s'"); assert.equal(exportLine('A', 'x\ny'), null); assert.equal(exportLine('A;rm', 'x'), null);
+  assert.equal(exportLine('A', "it's"), `export A='it'"'"'s'`); assert.equal(exportLine('A', 'x\ny'), null); assert.equal(exportLine('A;rm', 'x'), null);
   assert.deepEqual(handEnv(`${base}/nowhere`, envFile), { ok: false, why: 'none' });
+  // Claude Code reads the file itself for PowerShell commands, and gives them nothing when one line is of a kind it does not
+  // know. Its rule, as its hooks reference writes it down: NAME=value of plain text, '…' and "…" with \\ before $ ` "
+  { const PLAIN = /^(?:(?:export |declare -x )?[A-Za-z_]\w*=(?:[A-Za-z0-9_@%+=:,.\/-]|'[^']*'|"(?:[^"$`\\]|\\[\s\S])*")*|\s*|#.*)$/;
+    assert(!PLAIN.test("export A='it'\\''s'") && !PLAIN.test('export A="$PATH:x"'), 'the rule knows what it refuses');
+    for (const v of ["it's-101", "'", "''", `a'"b`, "p'a$s`w\\o\"rd !", 'https://shop.example.test/?a=1&b=2', 'C:\\work\\', '%PATH%', ' ', '#x']) { const l = exportLine('A', v); assert.match(l, PLAIN, `PowerShell commands lose every value over ${v}`); if (process.platform !== 'win32') assert.equal(spawnSync('sh', ['-c', `${l}; printf %s "$A"`], { encoding: 'utf8' }).stdout, v, 'and a shell reads it as it was'); } }
+  // what does not get there is said, by name: to the session, and to Test Lab when it was all of it
+  { fs.writeFileSync(`${sdir}/secrets.json`, JSON.stringify({ APP_URL: 'https://shop.example.test', MULTI: null })); const r = hook('env', undefined, { CLAUDE_ENV_FILE: envFile }); assert.match(r.stdout, /could not be set in this session: MULTI\./); assert(!fs.existsSync(`${sdir}/handed.json`)); assert.equal(/Bash tool only.*APP_URL/.test(r.stdout), process.platform === 'win32'); assert(!r.stdout.includes('shop.example'), 'names, never values');
+    fs.writeFileSync(`${sdir}/secrets.json`, JSON.stringify({ A: 'x', B: 'y' })); const n = hook('env', undefined, {}); assert.equal(n.status, 0); assert.match(n.stdout, /could not be set in this session: A, B\./); assert.deepEqual(JSON.parse(fs.readFileSync(`${sdir}/handed.json`, 'utf8')), { missing: ['A', 'B'] }); assert(!fs.existsSync(`${sdir}/secrets.json`)); fs.rmSync(`${sdir}/handed.json`); }
   console.log('s2 guard as a command: deny / ask / nothing on stdout; secrets reach the session\'s env file quoted and whole, their file is removed, a second run is harmless');
 
   // s3 the command lines and the settings file
@@ -126,6 +138,14 @@ function standIn(dir) {
   assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, '"C:/Program Files/nodejs/node.exe" "C:/Users/tess/data/guard/run-hook.js" pre "C:/Users/tess/data/s 1"', 'full paths, forward slashes, quoted: the same in sh, Git Bash and cmd');
   assert(settings.hooks.SessionStart[0].hooks[0].command.includes(' env '));
   assert.equal(settings.env, undefined, 'the settings file carries no values of the project');
+  // Windows: the Git Bash that was found is named, and the PowerShell tool, which gets no value with a slash, stays off
+  assert.deepEqual(S.settingsFor({ node: 'n', script: 's', dir: 'd', bash: 'D:\\Git\\bin\\bash.exe' }).env, { CLAUDE_CODE_GIT_BASH_PATH: 'D:\\Git\\bin\\bash.exe', CLAUDE_CODE_USE_POWERSHELL_TOOL: '0' });
+  { const { gitBash } = require(`${APP}/src/winbin.js`); const on = (...files) => (p) => files.some((f) => f.toLowerCase() === p.toLowerCase()); const G = 'C:\\Program Files\\Git'; const own = `${base}/own-settings.json`; fs.writeFileSync(own, JSON.stringify({ env: { CLAUDE_CODE_GIT_BASH_PATH: 'E:\\g\\bash.exe' } }));
+    for (const [env, files, want, why] of [
+      [{ ProgramFiles: 'C:\\Program Files' }, [`${G}\\bin\\bash.exe`], `${G}\\bin\\bash.exe`, 'the usual folder'], [{ Path: 'C:\\x;D:\\Tools\\Git\\cmd' }, ['D:\\Tools\\Git\\cmd\\git.exe', 'D:\\Tools\\Git\\bin\\bash.exe'], 'D:\\Tools\\Git\\bin\\bash.exe', 'beside the git on the PATH'],
+      [{ PATH: 'D:\\Git\\mingw64\\bin' }, ['D:\\Git\\mingw64\\bin\\git.exe', 'D:\\Git\\usr\\bin\\bash.exe'], 'D:\\Git\\usr\\bin\\bash.exe', 'a small Git'], [{ LOCALAPPDATA: 'C:\\Users\\tess\\AppData\\Local' }, ['C:\\Users\\tess\\AppData\\Local\\Programs\\Git\\bin\\bash.exe'], 'C:\\Users\\tess\\AppData\\Local\\Programs\\Git\\bin\\bash.exe', 'installed for one user'],
+      [{ CLAUDE_CODE_GIT_BASH_PATH: 'D:\\g\\bash.exe', ProgramFiles: 'C:\\Program Files' }, ['D:\\g\\bash.exe', `${G}\\bin\\bash.exe`], 'D:\\g\\bash.exe', 'where it is told'], [{ CLAUDE_CODE_GIT_BASH_PATH: 'D:\\gone\\bash.exe', ProgramFiles: 'C:\\Program Files' }, [`${G}\\bin\\bash.exe`], `${G}\\bin\\bash.exe`, 'told wrong'],
+      [{}, ['E:\\g\\bash.exe'], 'E:\\g\\bash.exe', 'told in the project\'s settings'], [{ PATH: 'C:\\Windows\\System32', SystemRoot: 'C:\\Windows' }, ['C:\\Windows\\System32\\bash.exe'], null, 'Windows\' own bash.exe is WSL'], [{ PATH: 'C:\\x' }, [], null, 'none']]) assert.equal(gitBash({ env, files: [own], exists: on(...files) }), want, why); }
   console.log('s3 command lines: --add-dir first, brief last after a one-value option, permission mode from the supervision choice, never bypass; a continue passes nothing but the session; settings: deny rules, run-folder allow rule, the two hooks');
 
   // s4 the estimate
@@ -275,6 +295,90 @@ function standIn(dir) {
     { const n = kit9.starts().length; const r = await go('[fake:fail]'); const more = kit9.starts().slice(n); assert.equal(more.length, 2, 'asked once'); assert(more[1].resume && /without the defect id/.test(more[1].prompt)); assert.equal(r.state, 'awaiting-approval'); assert.deepEqual(r.sent, []); assert(t9().draft.defects.every((x) => /it has no defect id/.test(x.hold))); assert(!/changed more/.test(r.hold), r.hold); }
     { const n = kit9.starts().length; const r = await go('[fake:fail] [fake:confirmed]'); assert.equal(kit9.starts().length, n + 1, 'nothing to ask'); assert.equal(r.sent.filter((k) => k === 'issue').length, 2, JSON.stringify([r, t9().draft?.defects])); }
     pipe.close(); jira9.close?.(); console.log(`s9 every permission on: a run that ended well goes out by itself, also one found again after a restart; it waits after ${said.join(', ')}; missing defect ids are asked for once`);
+  }
+  // s10 a start whose answer nobody got: its session is the run's own again, or it is ended; never two at work on one ticket,
+  // and a session of the person's with the same name in the same folder is left alone
+  {
+    const jira = await require('./jira-stub.js')(); const { world, until, wait } = require('./world.js')(T, () => jira); const said = []; const K = 'SHOP-101';
+    const open = (name, over = {}) => { const w = world(name, over, { driver: { startMs: 5000, lateMs: 1500 }, jira }); w.kit.timing.seekMs = 2500; jira.issues[K].fields.status.name = 'Ready for QA'; const jobs = path.join(w.kit.home, '.claude', 'jobs');
+      const own = { sessionId: '00000000-0000-4000-8000-00000000abcd', cwd: w.repo, name: `${K} · Test`, state: 'idle', startedAt: new Date().toISOString() }; fs.mkdirSync(path.join(jobs, 'abcdabcd')); fs.writeFileSync(path.join(jobs, 'abcdabcd', 'state.json'), JSON.stringify(own));
+      return Object.assign(w, { late: (o = {}) => fs.writeFileSync(path.join(w.kit.home, 'late-start'), JSON.stringify({ ms: 9000, ...o })), list: (on) => { const f = path.join(w.kit.home, 'fail-list'); if (on) fs.rmSync(f, { force: true }); else fs.writeFileSync(f, ''); },
+        mine: () => fs.readdirSync(jobs).filter((j) => j !== 'abcdabcd' && w.kit.state(j)), working: () => w.mine().filter((j) => !['stopped', 'done'].includes(w.kit.state(j).state)), job: () => w.ticket(K)?.runs.at(-1)?.job ?? null,
+        over: async (name_) => { await w.close(); assert.equal(w.kit.state('abcdabcd').state, 'idle', `${name_}: the person's own session was touched`); said.push(name_); } }); };
+    { // answered too late: the session is found and seen to its end; so is one that is continued
+      const w = open('s10a'); await w.pipe.poll(w.pid); w.late(); const r = await w.run(K); assert(r.ok, JSON.stringify(r)); assert.deepEqual(w.mine(), [w.job()], 'the session is not the run\'s'); await until(() => w.ticket(K).state === 'needs-you');
+      await w.pipe.pause(w.pid); assert.equal(w.ticket(K).state, 'paused'); w.late(); const c = await w.run(K, { resume: true }); assert(c.ok, JSON.stringify(c)); assert.deepEqual(w.mine(), [w.job()]); const t = await w.settled(K); assert.equal(t.state, 'awaiting-approval', t.error); await w.over('a late answer, at a start and at a continue');
+    }
+    { // no answer, and no list to find it in: said; found later it is stopped, also when the next start is what finds it
+      const w = open('s10b'); await w.pipe.poll(w.pid); w.list(false); w.late(); const r = await w.run(K); assert(!r.ok && /did not answer in time/.test(r.error), JSON.stringify(r)); assert.equal(w.ticket(K).state, 'failed'); assert.equal(w.working().length, 1); const [first] = w.mine();
+      w.reopen(); w.list(true); await until(() => w.kit.state(first).state === 'stopped'); await until(() => /found later and stopped/.test(w.ticket(K).error));
+      w.list(false); w.late(); assert(!(await w.run(K)).ok); assert.equal(w.working().length, 1); const [second] = w.working(); { const no = await w.run(K); assert(!no.ok && /does not say what runs/.test(no.error), JSON.stringify(no)); assert.equal(w.mine().length, 2, 'started beside one that may be at work'); } w.list(true); assert((await w.run(K)).ok); assert.equal(w.kit.state(second).state, 'stopped', 'the next start leaves the earlier one at work'); await until(() => w.job()); assert.deepEqual(w.working(), [w.job()]); await w.over('no answer and no list');
+    }
+    { // closed while Claude Code starts it; closed before its session's id is known; closed and then stopped by the person
+      const w = open('s10c'); await w.pipe.poll(w.pid); w.late({ ms: 3000 }); const p = w.run(K); await until(() => w.working().length === 1 && fs.existsSync(path.join(w.ticket(K).runs.at(-1).sdir, 'session.json'))); w.reopen(); await until(() => w.job()); assert.deepEqual(w.mine(), [w.job()]); await p; const t = await w.settled(K); assert.equal(t.state, 'awaiting-approval', t.error); assert.equal(w.mine().length, 1);
+      w.list(false); const q = w.run(K, { again: true }); await until(() => w.ticket(K).runs.length === 2 && w.job()); const job = w.job(); w.reopen(); w.list(true); await until(() => w.ticket(K).state === 'needs-you'); assert.equal(w.job(), job); await q; await w.pipe.stop(w.pid); assert.equal(w.kit.state(job).state, 'stopped'); await w.over('a close in between');
+    }
+    for (const how of ['stop', 'pause']) { // stopped while Claude Code is still starting it: said at once, and gone when it is over
+      const w = open(`s10h-${how}`); await w.pipe.poll(w.pid); w.late({ ms: 2500 }); const p = w.run(K); await until(() => w.ticket(K)?.state === 'running'); const seen = () => w.pipe.status(w.pid).tickets.find((t) => t.key === K); assert(!seen().stopping); assert((await w.pipe[how](w.pid)).ok); assert.equal(seen().state, 'running'); assert.equal(seen().stopping, how, 'nothing says that it is stopping'); await p; await until(() => w.ticket(K).state === (how === 'stop' ? 'stopped' : 'paused')); assert(!seen().stopping); await until(() => !w.working().length); await w.over(`a ${how} while it starts`);
+    }
+    { // Claude Code refuses the stop: the run goes on, and the window is told that it is not stopping any more
+      const heard = []; let w = null; const seen = () => w?.pipe?.status(w.pid).tickets.find((t) => t.key === K); w = world('s10i', { notes: '[fake:slow]' }, { jira, pipeline: { onChange: () => heard.push(seen()?.stopping ?? null) } }); jira.issues[K].fields.status.name = 'Ready for QA'; await w.pipe.poll(w.pid); assert((await w.run(K)).ok); await until(() => w.ticket(K).runs.at(-1).job);
+      const f = path.join(w.kit.home, 'fail-stop'); fs.writeFileSync(f, ''); heard.length = 0; const no = await w.pipe.stop(w.pid); assert(!no.ok && /did not stop the session/.test(no.error), JSON.stringify(no)); assert.equal(heard[0], 'stop'); assert.equal(heard.at(-1), null, 'the window still says that it is stopping'); assert.equal(seen().state, 'running'); fs.rmSync(f); assert((await w.pipe.stop(w.pid)).ok); await w.close(); said.push('a stop Claude Code refuses');
+    }
+    { const w = open('s10d'); await w.pipe.poll(w.pid); w.late({ ms: 3000 }); const p = w.run(K); await until(() => w.working().length === 1); w.list(false); w.reopen(); assert((await w.pipe.stop(w.pid)).ok); assert.equal(w.ticket(K).state, 'stopped'); w.list(true); await until(() => !w.working().length); await p; await w.over('a stop before it is found'); }
+    { // found again after a close, it has the code folders and the spending its run was started with
+      const code = path.join(T, 's10-code'); fs.mkdirSync(code, { recursive: true }); const w = open('s10f', { practices: { preMerge: { where: 'local', codeRepos: [code] } }, workflow: { trigger: ['In QA'] }, stages: [{ id: 'pre', name: 'Before merge', statuses: ['Ready for QA'], purpose: 'pre-merge' }] }); const roots = () => JSON.parse(fs.readFileSync(path.join(w.ticket(K).runs.at(-1).sdir, 'hook.json'), 'utf8')).roots; await w.pipe.poll(w.pid);
+      w.list(false); const p = w.run(K); await until(() => w.job()); assert(roots().includes(code), JSON.stringify([w.ticket(K).stage, roots()])); w.reopen(); w.list(true); await until(() => w.ticket(K).state === 'needs-you'); assert(roots().includes(code), 'closed before its id was known: its code folder is lost'); await p; await w.pipe.pause(w.pid);
+      w.late({ ms: 3000 }); const c = w.run(K, { resume: true }); await until(() => w.working().length === 1); const r0 = w.ticket(K).runs.at(-1); const { cwd } = w.kit.state(w.mine()[0]); const sub = path.join(require('../src/product/sessions.js').projectDir(cwd, w.kit.home), r0.sessionId, 'subagents'); fs.mkdirSync(sub, { recursive: true }); fs.writeFileSync(path.join(sub, 'agent-1.jsonl'), `${JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), message: { id: 'spent-meanwhile', model: 'claude-opus-5-5', usage: { input_tokens: 0, output_tokens: 1e6 }, content: [] } })}\n`);
+      w.reopen(); await until(() => w.job()); assert(roots().includes(code), 'closed during a continue: its code folder is lost'); const r = w.ticket(K).runs.at(-1); assert(r.base < 1, `what its experts spent while Test Lab was closed is not counted: ${r.base}`); await c; await w.pipe.stop(w.pid); await w.over('a close, with its folders and its spending');
+    }
+    { // reopened to talk to, and no answer: the session that came of it is stopped
+      const w = open('s10g'); await w.pipe.poll(w.pid); assert((await w.run(K)).ok); await w.settled(K); const job = w.job(); await until(() => w.kit.state(job).state === 'stopped'); w.list(false); w.late(); const pend = w.pipe.continueSession(w.pid, w.ticket(K).runs.at(-1).id); await wait(300); void pend; w.list(true); await until(() => w.kit.state(job).state !== 'stopped'); w.list(false); const r = await pend; assert(!r.ok, JSON.stringify(r)); w.list(true); await until(() => w.kit.state(job).state === 'stopped'); await w.over('a conversation that was not answered');
+    }
+    { // closed, and no session ever came: the ticket says so, and can be started again
+      const w = open('s10e'); await w.pipe.poll(w.pid); w.late({ ms: 2000, session: false }); const p = w.run(K); await until(() => w.ticket(K)?.state === 'running'); w.reopen(); await until(() => w.ticket(K).state === 'interrupted'); await p; assert.equal(w.pipe.status(w.pid).active, null); assert((await w.run(K)).ok); await until(() => w.job()); assert.deepEqual(w.working(), [w.job()]); await w.over('a close with no session');
+    }
+    jira.close?.(); console.log(`s10 a start nobody saw the end of: its session is watched or stopped, after ${said.join('; ')}`);
+  }
+  // s11 with CLAUDE_CONFIG_DIR set, a run is followed, costed and stopped at its limit as without it, and the coordinator is found
+  {
+    const jira = await require('./jira-stub.js')(); const { world, until, wait } = require('./world.js')(T, () => jira); const K = 'SHOP-101'; const open = async (name, notes, o = {}, driver = {}) => { const w = world(name, { notes, agent: { autonomy: 'autonomous', budgetUsd: 5, ...o } }, { driver, jira, timing: { blindCostMs: 400 } }); jira.issues[K].fields.status.name = 'Ready for QA'; await w.pipe.poll(w.pid); const r = await w.run(K); assert(r.ok, r.error); return w; };
+    const texts = (w) => { try { return fs.readFileSync(path.join(w.kit.data, 'projects', w.pid, 'runs', `${w.ticket(K).runs.at(-1).id}.jsonl`), 'utf8'); } catch { return ''; } };
+    for (const conf of [null, path.join(T, 's11-moved')]) {
+      const w = await open(conf ? 's11b' : 's11a', '[fake:spend]', {}, { conf }); await until(() => w.ticket(K).state === 'paused'); assert.match(w.ticket(K).error, /over the \$5\.00 limit/); assert(w.ticket(K).runs.at(-1).cost > 5, 'cost'); assert(/Handing|achilles|SHOP-101/i.test(texts(w))); assert.equal(w.kit.state(w.ticket(K).runs.at(-1).job).state, 'stopped');
+      const j = path.join(w.kit.conf, 'jobs', 'c0c0c0c0'); fs.mkdirSync(j, { recursive: true }); const st = { sessionId: '00000000-0000-4000-8000-0000000000c0', cwd: w.repo, name: 'QA Loop', state: 'idle' }; fs.writeFileSync(path.join(j, 'state.json'), JSON.stringify(st));
+      const { sessions } = require('../src/coordination.js'); const seen = sessions(w.kit.home).find((x) => x.job === 'c0c0c0c0'); assert(seen && seen.subagents.startsWith(w.kit.conf), 'the coordinator is not found'); const { projectDir } = require('../src/claude-home.js'); fs.mkdirSync(projectDir(w.repo, w.kit.home), { recursive: true }); fs.writeFileSync(path.join(projectDir(w.repo, w.kit.home), `${st.sessionId}.jsonl`), `${JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), message: { content: [{ type: 'text', text: 'Watching.' }] } })}\n`);
+      assert(/Watching\./.test(JSON.stringify(require('../src/loop.js').transcript({ coordinator: { ...st, job: 'c0c0c0c0' }, home: w.kit.home }))), 'its conversation is not found'); const shut = require('../src/coordinator.js').privateOf({ coordinator: { ...st, job: 'c0c0c0c0' }, home: w.kit.home, projectDir }); const trees = shut.map((x) => x.tree); assert(trees.length === 3 && trees.every((d) => d.startsWith(w.kit.conf)), `what no run touches: ${trees}`);
+      const { decide } = require('../src/product/run-hook.js'); const may = (command) => decide({ tool_name: 'Bash', tool_input: { command }, cwd: w.repo }, { roots: [w.repo], protect: shut })?.hookSpecificOutput?.permissionDecision; const u = (d) => d.replace(/\\/g, '/'); const rec = u(trees.find((d) => d.endsWith('.jsonl'))); const C = u(w.kit.conf); const V = conf ? '$CLAUDE_CONFIG_DIR' : C;
+      for (const c of [`cat "${rec}"`, `cat ${C}/projects/*/*.jsonl`, `grep -rh proof ${C}/projects`, `grep -rh proof ${C}`, `cd ${C}/projects && cat -- */*`, `cd ${C}/projects && grep -r proof`, `cat "${V}"/projects/*/*.jsonl`, `grep -r proof ${V}`, `find ${C} -name '*.jsonl' -exec cat {} +`, `tar cf - ${C}/projects | strings`]) assert.equal(may(c), 'deny', `a run may read the coordinator's record: ${c}`); assert.notEqual(may('grep -r proof src'), 'deny'); assert.notEqual(may('cat a.json'), 'deny'); await w.close();
+    }
+    // what a run costs cannot be read: with a limit it is stopped and says why; without one it goes on and says so; a stop Claude Code refuses is tried again
+    const record = (w) => { const r = w.ticket(K).runs.at(-1); const d = path.join(w.kit.conf, 'projects'); return path.join(d, fs.readdirSync(d)[0], `${r.sessionId}.jsonl`); }; const file = (w) => until(() => { try { return w.kit.state(w.ticket(K).runs.at(-1).job).tester.step === 'slow' && fs.existsSync(record(w)) && record(w); } catch { return null; } });
+    const bad = { 'no record': (f) => fs.rmSync(f), 'a record without usage': () => {}, 'a record that cannot be opened': (f) => { fs.rmSync(f); fs.mkdirSync(f); } };
+    let n = 0; for (const [name, spoil] of Object.entries(bad)) { const w = await open(`s11c${n += 1}`, `[fake:slow]${/usage/.test(name) ? ' [fake:mute]' : ''}`); spoil(await file(w)); await until(() => w.ticket(K).state === 'paused').catch(() => { throw new Error(`${name}: ${w.ticket(K).state} goes on with a limit nobody can keep`); }); assert.match(w.ticket(K).error, /what it costs cannot be read: .*\$5\.00 limit could not be kept/); assert(!w.ticket(K).error.includes(w.kit.conf) && !/\.jsonl/.test(w.ticket(K).error), `a file path in the sentence: ${w.ticket(K).error}`); assert(/Its record would be at .*\.jsonl/.test(texts(w)), 'the details do not say which file'); assert.equal(w.kit.state(w.ticket(K).runs.at(-1).job).state, 'stopped'); await w.close(); }
+    { // its first answer takes long: the record is there and nothing is said yet, so nothing is spent
+      const w = await open('s11g', '[fake:slow]'); fs.writeFileSync(await file(w), `${JSON.stringify({ type: 'user', message: { content: 'x' } })}\n${' '.repeat(200_000)}\n`); await wait(2500); assert.equal(w.ticket(K).state, 'running', w.ticket(K).error); assert(!/cannot be read/.test(texts(w))); await w.close(); }
+    { const w = await open('s11d', '[fake:slow]', { budgetUsd: 0 }); fs.rmSync(await file(w)); await until(() => /costs cannot be read/.test(texts(w))); assert.equal(w.ticket(K).state, 'running'); await w.close(); }
+    { const w = await open('s11e', '[fake:slow]'); await file(w); fs.writeFileSync(path.join(w.kit.home, 'fail-stop'), ''); fs.rmSync(await file(w)); await until(() => w.ticket(K).state === 'needs-you'); assert.match(w.ticket(K).waiting.text, /has to stop, because its cost could not be read, and Claude Code did not stop it/); const { job } = w.ticket(K).runs.at(-1); fs.rmSync(path.join(w.kit.home, 'fail-stop')); await until(() => w.ticket(K).state === 'paused'); assert.equal(w.kit.state(job).state, 'stopped'); await w.close(); }
+    { const w = await open('s11f', '[fake:slow]'); await wait(300); const f = await file(w); fs.writeFileSync(path.join(w.kit.home, 'fail-list'), ''); fs.rmSync(f); const { job } = w.ticket(K).runs.at(-1); await until(() => w.kit.state(job).state === 'stopped').catch(() => { throw new Error('with no list of sessions nobody looks at the cost'); }); fs.rmSync(path.join(w.kit.home, 'fail-list')); await until(() => w.ticket(K).state === 'paused'); await w.close(); }
+    delete process.env.CLAUDE_CONFIG_DIR; jira.close?.(); console.log('s11 with CLAUDE_CONFIG_DIR set a run is followed and stopped at its limit, and the coordinator is found; a run with a limit whose cost cannot be read is stopped, whatever the reason; without a limit it says so');
+  }
+  // s12 a file with a byte order mark, or in UTF-16 as Windows PowerShell writes it, is the same file: a verdict, a defect's
+  // record, a request to publish, and what the coordinator asks for; what is kept of it is masked
+  {
+    const mark = '\uFEFF'; const be = (t) => Buffer.from(mark + t, 'utf16le').swap16(); const FORMS = { plain: (t) => Buffer.from(t), 'UTF-8 with a mark': (t) => Buffer.from(mark + t), 'UTF-16': (t) => Buffer.from(mark + t, 'utf16le'), 'UTF-16, the other way round': be, 'UTF-16 without a mark': (t) => Buffer.from(t, 'utf16le') };
+    const jira = await require('./jira-stub.js')(); const { world, until } = require('./world.js')(T, () => jira); const K = 'SHOP-101'; const coord = require('../src/coordinator.js'); const { recordOf } = require('../src/product/doubts.js'); const { readRequest } = require('../src/product/publish.js'); let n = 0;
+    for (const [name, as] of Object.entries(FORMS)) {
+      const w = world(`s12${n += 1}`, { notes: '[fake:hand]' }, { jira }); jira.issues[K].fields.status.name = 'Ready for QA'; await w.pipe.poll(w.pid); assert((await w.run(K)).ok); const r = w.ticket(K).runs.at(-1); await until(() => w.kit.state(r.job).tester.step === 'hand');
+      fs.writeFileSync(path.join(w.repo, '.testlab', 'runs', r.id, 'verdict.json'), as(JSON.stringify({ verdict: 'pass', summary: 'Works: 5 €.', comment: 'Works as described: 5 €.', bugs: [], attachments: [], notTested: [] }))); fs.writeFileSync(path.join(w.kit.conf, 'jobs', r.job, 'cue.json'), JSON.stringify([{ end: 'VERDICT: pass', fine: true }]));
+      await until(() => w.ticket(K).state === 'awaiting-approval').catch(() => { throw new Error(`${name}: the verdict is not read (${w.ticket(K).state})`); }); assert.match(w.ticket(K).draft.text, /Works as described: 5 €\./); await w.close();
+      const at = path.join(w.repo, '.achilles', 'defect-confirmations', K); fs.mkdirSync(at, { recursive: true }); fs.writeFileSync(path.join(at, `${K}-D1.json`), as(JSON.stringify({ ticket: K, 'defect-id': `${K}-D1`, verdict: 'bug', actual: 'Total wrong', evidence: [], recordedAt: new Date().toISOString() }))); assert(recordOf({ repo: w.repo, key: K }, 'D1'), `${name}: the defect's record is not read`);
+      const dir = path.join(w.kit.data, 'asked'); fs.mkdirSync(dir); const put = (o) => fs.writeFileSync(path.join(dir, `${K}-1.json`), as(JSON.stringify(o))); const mask = (x) => String(x).split('hunter2-value').join('••••••'); let got = null;
+      put({ ticket: K, action: 'run', note: 'hunter2-value' }); await coord.takeRunRequests(dir, async (k) => { got = k; return { ok: true }; }, 20, mask); assert.equal(got, K, `${name}: a request for a run`); const kept = fs.readFileSync(path.join(dir, 'done', `${K}-1.json`), 'utf8'); assert(/SHOP-101/.test(kept) && !/hunter2/.test(kept.replace(/\0/g, '')), `${name}: kept as ${JSON.stringify(kept)}`);
+      got = null; put({ ticket: K, summary: 'Total wrong' }); await coord.takeProposals(dir, async (k) => { got = k; return { ok: true }; }, 20, mask); assert.equal(got, K, `${name}: a proposed bug`); got = null; put({ ticket: K, action: 'comment', text: 'x' }); await coord.takeJiraRequests(dir, async (k) => { got = k; return { ok: true }; }, { settleMs: 0, calledMs: 0, mask }); assert.equal(got, K, `${name}: a request for Jira`);
+      const f = path.join(dir, 'p.json'); fs.writeFileSync(f, as(JSON.stringify({ kind: 'nonsense' }))); fs.utimesSync(f, 1, 1); assert.match(readRequest(f).reason, /"kind" must be/, `${name}: a request to publish`);
+    }
+    jira.close?.(); console.log(`s12 ${Object.keys(FORMS).join(', ')}: a verdict, a defect's record, a request to publish and the coordinator's requests are read alike`);
   }
   console.log('all session checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

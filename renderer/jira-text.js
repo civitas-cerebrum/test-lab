@@ -12,7 +12,7 @@
   // than DEEP times, or a paragraph with more than SIGNS such signs (LINKS
   // links, which cost most), stays the text it is; one of many lines is read line by line first, and only such a line stays text.
   const DEEP = 12; const SIGNS = 200; const LINKS = 70; const many = (src, re, n) => src.length > n && (src.match(re) ?? []).length > n;
-  const tooMany = (src) => many(src, /\*+|_+|~+|`+|\[|\]\(|<|!/g, SIGNS) || many(src, /\]\(/g, LINKS);
+  const tooMany = (src) => many(src, /\*+|_+|~+|`+|\[|\]\(|<|!/g, SIGNS) || many(src, /\]\(/g, LINKS) || /([*_])\1{199}/.test(src); // (nor one unbroken row of them)
   class Reader extends marked.Lexer {
     deep = 0; inner = 0;
     blockTokens(src, tokens = [], last = false) {

@@ -239,6 +239,12 @@ module.exports = (win, app) => {
         await click('[data-s=session-reattach]'); await attached(10000, 'opened again'); await wait(250); const foc = await focusIs();
         log('d Ctrl-C in the terminal →', closed, '| stays closed until asked:', still, '| opened again, keyboard:', foc, '| the session:', (await ticket('SHOP-104')).state);
         check(/The terminal closed\. The session itself goes on\./.test(closed) && /Open terminal again/.test(closed) && still && foc === 'session terminal' && (await ticket('SHOP-104')).state === 'running', `a closed terminal is not said and reopened: ${closed}`);
+        // the same in the coordinator's terminal beside it: a button leads back, with the keyboard
+        await until('chat.open && con.attached', 10000, "the coordinator's terminal"); await js('con.term.focus()'); await key('c', ['control']); await until('!con.attached', 8000, 'the coordinator\'s terminal left'); await wait(500);
+        const left = await js(`document.querySelector('#chat-console .bar')?.innerText.replace(/\\s+/g, ' ') ?? ''`); const way = await js(`!!document.querySelector('#chat-console [data-chat=attach]')`); await shot('sessions-coordinator-left'); check(way, `after Ctrl-C in the coordinator's terminal nothing leads back: ${left}`);
+        if (way) { await click('#chat-console [data-chat=attach]'); await until('con.attached', 8000, 'the coordinator attached again'); await wait(300); const kb = await js(`!!document.activeElement?.closest('#chat-console')`); log("d Ctrl-C in the coordinator's terminal →", left, '| opened again, keyboard in it:', kb); check(kb && !(await js(`!!document.querySelector('#chat-console [data-chat=attach]')`)), 'the keyboard is not in the terminal opened again, or the button stays'); }
+        // the session of a ticket is not one to make the coordinator
+        { const j = jobOf('SHOP-104'); const offered = JSON.parse(await js(`window.lab.coordinatorSessions().then(JSON.stringify)`)); const r = JSON.parse(await js(`window.lab.coordinatorAttach(${JSON.stringify(j)}).then(JSON.stringify)`)); log('d offered as the coordinator:', offered.map((x) => x.name).join(', '), "| the ticket's own session:", JSON.stringify(r)); check(j && offered.length && !offered.some((x) => x.job === j) && r.ok === false, "a ticket's session is offered, or taken, as the coordinator"); }
         // attaching fails: Claude Code's own line, and again the button
         await js(`sessionsClick({ dataset: { s: 'sessions-back' } })`); await wait(300); fs.writeFileSync(path.join(jobsDir, job, 'fail-attach'), '');
         await click('.ss-row[data-state="working"]'); await until(`!!document.getElementById('ss-closed')`, 8000, 'the failed attach said');
@@ -296,6 +302,11 @@ module.exports = (win, app) => {
         check(st.open === id0 && st.attached && /the ticket's draft was replaced and waits for your approval\. The earlier draft is kept/.test(said), `the person was moved out of the session, or is not told that the draft was replaced: ${JSON.stringify(st)} ${said}`);
         check(/^✓ finished$/.test(mark) && glyph === '◇', `a session open to talk to is not told apart from a working one: ${mark} / ${glyph}`);
         await js(`window.lab.sessions.stop(${JSON.stringify(id0)})`); await until(async () => !fs.readdirSync(jobsDir).some((id) => id === job && JSON.parse(fs.readFileSync(path.join(jobsDir, id, 'state.json'), 'utf8')).state !== 'stopped') || true, 3000);
+        // stopped after its new verdict, and continued from there: the page stays on this session, under the run it did last
+        { const page = () => js(`JSON.stringify({ open: ss.open, key: document.querySelector('.ss-bar .who b')?.textContent ?? null, state: document.querySelector('[data-ss-state]')?.dataset.ssState ?? null })`).then(JSON.parse);
+          await js('refreshSessions()'); const stopped = await page(); check(stopped.key === 'SHOP-104' && stopped.state === 'finished' && stopped.open !== id0, `stopping the session after its new verdict leaves its page: ${JSON.stringify(stopped)}`);
+          await click('[data-s=session-continue]'); await attached(20000, 'of the session continued again'); const again = await page(); log('f stopped, then continued after a new verdict → the page:', JSON.stringify([stopped, again])); check(again.key === 'SHOP-104' && again.state === 'open', `continuing it leaves its page: ${JSON.stringify(again)}`);
+          await js(`window.lab.sessions.stop(ss.open)`); await js('refreshSessions()'); }
         await js(`openProjectTicket(${JSON.stringify(pid)}, 'SHOP-104')`); await until(`!!document.getElementById('earlier-draft')`, 8000, 'the earlier draft on the ticket');
         const kept = await js(`document.getElementById('earlier-draft').innerText.replace(/\\s+/g, ' ')`); await shot('sessions-earlier-draft');
         await until(`!document.querySelector('[data-s=restore-draft]').disabled`, 8000, 'the way back'); await click('[data-s=restore-draft]');
@@ -318,7 +329,7 @@ module.exports = (win, app) => {
       // h a code folder Claude Code does not trust: the run is not started, the ticket names the folder and offers the
       // run without it; Claude Code's trust record is not touched
       {
-        const other = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'testlab-untrusted-')); const cfg = fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8');
+        const other = fs.mkdtempSync(path.join(process.env.TEST_LAB_OUTSIDE, 'untrusted-')); const cfg = fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8');
         check(await setProject(`p.notes = 'Team note. [fake:slow]'; p.practices.preMerge = { where: 'local', codeRepos: [${JSON.stringify(other)}] }`), 'the project was not saved');
         await js(`window.lab.studio.poll(${JSON.stringify(pid)})`); const t5 = await ticket('SHOP-105'); const n0 = calls().filter((c) => c.argv.includes('--settings')).length;
         await js(`window.lab.studio.requeue(${JSON.stringify(pid)}, 'SHOP-105')`); const r = await js(`window.lab.studio.run(${JSON.stringify(pid)}, 'SHOP-105')`);
@@ -338,6 +349,11 @@ module.exports = (win, app) => {
         log('h on the ticket →', without, '|', gone);
         check(without.includes(other) && /Claude Code does not trust it/.test(without) && gone.includes(other) && /the folder does not exist\)\. Put the folder back at that path/.test(gone) && !fs.existsSync(other), `the ticket does not name the code folder its run goes without: "${without}" | "${gone}"`);
         await stopAll();
+        // h2 stopped while Claude Code still starts its session: the ticket says so until it is over, and offers no second stop
+        fs.writeFileSync(path.join(process.env.TEST_LAB_SESSIONS_HOME, 'late-start'), JSON.stringify({ ms: 6000 })); js(`void window.lab.studio.run(${JSON.stringify(pid)}, 'SHOP-105', { again: true })`); await until(`!!document.querySelector('#studio .s-pane .runctl [data-s=stop]')`, 5000, 'the run to be starting');
+        await click('#studio .s-pane .runctl [data-s=stop]'); await until(`!!document.querySelector('#overlay [data-pick=stop], #overlay .danger')`, 4000, 'the question'); await click('#overlay .danger'); const says = await until(`document.querySelector('#studio [data-stopping]')?.innerText`, 3000, 'a word that it is stopping').catch(() => ''); const head = await js(`document.querySelector('#studio .s-thead')?.innerText.replace(/\\s+/g, ' ') ?? ''`); const again = await js(`!!document.querySelector('#studio .s-pane .runctl')`); await shot('sessions-stopping');
+        log('h2 stopped during its start →', says, '|', head, '| controls:', again); check(/^● Stopping: Claude Code is still starting its session\. It is ended as soon as it is there, and nothing is tested\./.test(says) && /stopping/.test(head) && !again, `a run stopped during its start does not say so: "${says}" | ${head}`);
+        await until(async () => (await ticket('SHOP-105')).state === 'stopped', 20000, 'the end of it'); await until(`!document.querySelector('#studio [data-stopping]')`, 5000, 'the word to go');
       }
       check(!R.opened.length, `something was opened outside the window: ${JSON.stringify(R.opened)}`);
     } catch (err) { log('FAILED', err.message); }

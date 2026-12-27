@@ -1,7 +1,7 @@
 // What a newcomer changes and undoes: the project's settings one part at a time, a draft's status move, a draft that was
 // not posted, and a run cut by quitting. Pure logic, stand-in Jira, fictional data only. Run: npm test
-const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
-const APP = path.join(__dirname, '..'); const T = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-use-'));
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
+const APP = path.join(__dirname, '..'); const temp = require('./temp.js'); const T = temp('t');
 const { createProjects, patched } = require(`${APP}/src/product/projects.js`);
 const { createPipeline } = require(`${APP}/src/product/pipeline.js`);
 const { sessionKit } = require('./session-kit.js');
@@ -42,6 +42,18 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   assert((await part({ never: [] })).ok); assert.deepEqual(get().practices.moves.never, []);
   assert((await part({ repo: '/elsewhere', jira: { site: 'evil.example' } })).ok); assert.equal(get().repo, repo, 'only the fields Settings may set'); assert.equal(get().jira.site, 'x.atlassian.net');
   assert((await part({ notes: 'Staging resets every night.' })).ok); assert.equal(get().notes, 'Staging resets every night.', 'what every run should know is not saved from Settings'); assert.equal(get().agent.budgetUsd, 30);
+  { // a list the page read earlier: what was saved since stays; what the page saw and left out goes
+    const env = (name) => ({ name, url: `https://${name.toLowerCase()}.example.test` }); const names = () => get().environments.map((e) => e.name).join(); assert((await part({ environments: [env('Review'), env('Staging')] })).ok);
+    assert((await part({ environments: [env('Review-app')], known: ['Review'] })).ok); assert.equal(names(), 'Review-app,Staging', 'an environment the page never saw is deleted'); assert((await part({ environments: [env('Review-app')], known: ['Review-app', 'Staging'] })).ok); assert.equal(names(), 'Review-app', 'one taken away is back');
+    assert((await part({ accounts: [{ label: 'Later', username: 'l@example.test', password: 'pw-later' }] })).ok); const r = await part({ accounts: [{ label: 'Mine', username: 'm@example.test', env: '' }], known: [] }); assert.deepEqual(r.project.accounts.map((a) => [a.label, a.passwordSet]), [['Mine', false], ['Later', true]], 'an account the page never saw loses its password'); assert((await part({ accounts: [], environments: [] })).ok);
+    { // what the page saw and somebody took away meanwhile does not come back with a save of the rest; what the person takes back does
+      const two = await part({ accounts: [{ label: 'Admin', username: 'a@example.test', password: 'pw-a' }, { label: 'Buyer', username: 'b@example.test', password: 'pw-b' }], environments: [env('Review'), env('Staging')] }); const seen = two.project.accounts.map((a) => ({ label: a.label, username: a.username, env: a.env })); const known = seen.map((a) => a.env); const accs = () => get().accounts.map((a) => a.label).join();
+      assert((await part({ accounts: [seen[0]], known, removed: known[1] })).ok); let r2 = await part({ accounts: [{ ...seen[0], username: 'new@example.test' }, seen[1]], known }); assert(r2.ok, r2.error); assert.equal(accs(), 'Admin', 'an account that was removed elsewhere is back'); assert.deepEqual(r2.gone, [known[1]]); assert.equal(get().accounts[0].username, 'new@example.test', 'the rest is not saved'); assert.equal(r2.project.accounts[0].passwordSet, true);
+      r2 = await part({ accounts: [seen[0], { ...seen[1], restore: known[1] }], known }); assert(r2.ok && !r2.gone); assert.equal(accs(), 'Admin,Buyer', 'taken back by the person');
+      assert((await part({ environments: [env('Review')], known: ['Review', 'Staging'] })).ok); r2 = await part({ environments: [env('Review'), env('Staging'), env('Third')], known: ['Review', 'Staging'] }); assert.equal(names(), 'Review,Third', 'an environment that was removed elsewhere is back'); assert.deepEqual(r2.gone, ['Staging']); assert((await part({ accounts: [], environments: [] })).ok); }
+    assert((await part({ never: ['Done'] })).ok); assert((await part({ neverTouch: { name: 'Closed', on: true } })).ok); assert.deepEqual(get().practices.moves.never, ['Done', 'Closed']); assert((await part({ neverTouch: { name: 'Done', on: false } })).ok); assert.deepEqual(get().practices.moves.never, ['Closed']); assert((await part({ never: [] })).ok);
+    const q = (x) => calls['studio-save-queries']({ pid, ...x }); const f = (name) => ({ name, jql: 'project = SHOP' }); assert((await q({ jql: 'project = SHOP', filters: [f('One'), f('Two')] })).ok); assert((await q({ filters: [f('Uno')], known: ['One'] })).ok); assert.deepEqual([get().filters.map((x) => x.name).join(), get().workflow.jql], ['Uno,Two', 'project = SHOP']); assert((await q({ filters: [f('Two')], known: ['Uno', 'Two'] })).ok); assert((await q({ filters: [f('Uno'), f('Two'), f('New')], known: ['Uno', 'Two'] })).ok); assert.equal(get().filters.map((x) => x.name).join(), 'Two,New', 'a filter that was removed elsewhere is back'); assert((await q({ jql: '', filters: [] })).ok);
+  }
   console.log('u2 settings save one part at a time and leave the rest of the project as it is');
 
   // 3 test accounts: the password goes to the vault, never to the file or the answer; a removed account takes it along

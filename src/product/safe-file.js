@@ -2,7 +2,8 @@
 // empty, of the wrong shape or not readable is put aside under a dated name, and the last good copy (kept beside it after
 // every good write) takes its place. Whoever listens (heard) is told what happened, so that nothing goes on by itself on
 // a record that may be old or gone; once for each damage, and only when everything is settled, so it may read again. A copy
-// that is damaged too is put aside as well. A file that cannot even be put aside is left alone: it is read-only until it can.
+// that is damaged too is put aside as well. A file that is sound but for some of its records (sift) is kept aside whole; those
+// records come from the last good copy, or are left out, and that is told too. It never takes the place of the good copy. A file that cannot even be put aside is left alone: it is read-only until it can.
 'use strict';
 const fs = require('node:fs'); const path = require('node:path');
 
@@ -20,7 +21,9 @@ const stamp = () => new Date().toISOString().replace(/\.\d+Z$/, '').replace(/[:T
 // what: the file in plain words. ok(j): whether this is the file's shape. space: how it is laid out.
 // read(): the content, null when there is none, a copy of its own for each caller. view(): the same for looking only: one
 // frozen object for all, taken from the file again when that is another one than before (its time, size or number). write(j). heard(fn): fn({ what, file, restored, copyAt, aside, stuck }).
-function createSafeFile({ file, what, ok = plain, mode, space = 0 }) {
+// sift(j): { j: the content without its odd records, odd: [{ name, field }] }, or null when all are sound; mend(j, copy, odd):
+// { j, back: [names] }, with those the copy has.
+function createSafeFile({ file, what, ok = plain, mode, space = 0, sift = () => null, mend = (j) => ({ j, back: [] }) }) {
   const bak = `${file}.bak`; let last = null; let copied = false; let stuck = null; let blind = false; const queue = []; let listener = null; let telling = false;
   let lost = false; // it was told that nothing good is left, and nothing good was read or written since
   let noCopy = false; // the copy is damaged and could not be put aside: there is none until the next good write
@@ -34,10 +37,22 @@ function createSafeFile({ file, what, ok = plain, mode, space = 0 }) {
   const deliver = () => { if (!listener || telling) return; telling = true; try { while (queue.length) { const e = queue.shift(); try { listener(e); } catch (err) { console.error(what, err.message); } } } finally { telling = false; } };
   const tell = (x) => { queue.push({ what, file, ...x }); deliver(); };
   const asideName = (f) => { for (let i = 1; ; i += 1) { const to = `${f}.broken-${stamp()}${i > 1 ? `-${i}` : ''}`; if (!fs.existsSync(to)) return to; } };
+  const keepAside = (f) => { const to = asideName(f); patient(() => fs.copyFileSync(f, to)); return path.basename(to); };
+  // the last good copy, without what is odd in it (an earlier version could save such a one as good)
+  const copyNow = () => { try { const j = good(fs.readFileSync(bak, 'utf8')); return j && (sift(j)?.j ?? j); } catch { return null; } };
+  // some records are odd: the file is kept aside as it is before anything is written in its place
+  function mended(j, found) {
+    let aside = null; const m = mend(found.j, copyNow(), found.odd); const text = JSON.stringify(m.j, null, space);
+    try { aside = keepAside(file); } catch (err) { last = text; same = null; if (!stuck) { stuck = err.code ?? 'error'; tell({ stuck, restored: false, aside: null }); } return m.j; } // (nothing is written over it until it can be kept)
+    last = text; stuck = null; blind = false; lost = false; let at = null; try { at = fs.statSync(bak).mtime.toISOString(); } catch { /* there is none */ }
+    try { put(file, text); same = markOf(); copy(text); } catch { same = null; } // (it is in memory, the odd one is kept aside; the next write tries again)
+    tell({ odd: found.odd.map((x) => ({ ...x, back: m.back.includes(x.name) })), restored: m.back.length > 0, copyAt: at, aside }); return good(text);
+  }
   function fromCopy() {
     if (noCopy) return null; let text;
     try { text = patient(() => fs.readFileSync(bak, 'utf8')); } catch (err) { if (err.code === 'ENOENT') return null; text = null; }
-    if (text != null && good(text)) { let at = null; try { at = fs.statSync(bak).mtime.toISOString(); } catch { /* gone again */ } return { text, at }; }
+    const kept = text != null ? good(text) : null; const odd = kept && sift(kept); if (odd) { try { keepAside(bak); } catch { /* it is only the copy */ } text = JSON.stringify(odd.j, null, space); }
+    if (kept) { let at = null; try { at = fs.statSync(bak).mtime.toISOString(); } catch { /* gone again */ } return { text, at, odd: odd?.odd ?? [] }; }
     try { patient(() => fs.renameSync(bak, asideName(bak))); } catch { noCopy = true; }
     return null;
   }
@@ -47,10 +62,10 @@ function createSafeFile({ file, what, ok = plain, mode, space = 0 }) {
       aside = asideName(file);
       try { patient(() => fs.renameSync(file, aside)); } catch (err) { if (!stuck) { stuck = err.code ?? 'error'; tell({ stuck, restored: false, aside: null }); } return last ? good(last) : null; }
     }
-    let text = last; let copyAt = null; if (text == null) { const c = fromCopy(); text = c?.text ?? null; copyAt = c?.at ?? null; }
+    let text = last; let copyAt = null; let odd = []; if (text == null) { const c = fromCopy(); text = c?.text ?? null; copyAt = c?.at ?? null; odd = c?.odd ?? []; }
     const quiet = (gone && last != null) || (text == null && lost); stuck = null; lost = text == null;
     if (text != null) { last = text; try { put(file, text); } catch { /* it is in memory and in the copy: the next read or write tries again */ } }
-    if (!quiet) tell({ restored: text != null, copyAt, aside: aside && path.basename(aside) });
+    if (!quiet) tell({ restored: text != null, copyAt, aside: aside && path.basename(aside), ...(odd.length ? { out: odd.map((x) => x.name) } : {}) });
     return text == null ? null : good(text);
   }
   // the file as this last read or wrote it: what it holds is known, so a save does not read it from the disk first
@@ -64,6 +79,7 @@ function createSafeFile({ file, what, ok = plain, mode, space = 0 }) {
       return recover(false);
     }
     const j = good(text); if (!j) return recover(false);
+    const found = sift(j); if (found) return mended(j, found);
     last = text; stuck = null; blind = false; lost = false; if (!copied) copy(text); same = copied ? mark : null; return j;
   }
   let seen = null; // { mark, j }: what view() gave last, and the file it was read from

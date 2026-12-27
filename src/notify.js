@@ -5,6 +5,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const { obj, parsed } = require('./shape');
 
 const KINDS = [
   { id: 'needs-you', label: 'A run or the coordinator needs your answer', hint: 'after a minute without an answer' },
@@ -21,12 +22,14 @@ const NEED_DELAY_MS = 60_000;
 function createNotifier({ Notification, file, onClick = () => {}, setTimer = setTimeout, clearTimer = clearTimeout, log = () => {} }) {
   const told = new Set(); // event ids already shown (or dropped because their kind is off)
   const waiting = new Map(); // id -> timer
-  const readPrefs = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; } };
+  const readPrefs = () => { try { return parsed(fs.readFileSync(file, 'utf8')) ?? {}; } catch { return {}; } };
   const prefs = () => { const j = readPrefs(); return Object.fromEntries(KINDS.map((k) => [k.id, j.kinds?.[k.id] !== false])); };
   const setKind = (kind, on) => {
     if (!KINDS.some((k) => k.id === kind)) return { ok: false, error: `No such kind: ${kind}` };
-    const j = readPrefs(); j.kinds = { ...(j.kinds ?? {}), [kind]: !!on };
-    fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(j, null, 2));
+    // (one that is there and cannot be read now holds the other choices: it is not written over)
+    try { fs.readFileSync(file); } catch (err) { if (err.code !== 'ENOENT') return { ok: false, error: `Your choices could not be read (${err.code ?? err.message}), so nothing was saved: ${file}` }; }
+    const j = readPrefs(); j.kinds = { ...(obj(j.kinds) ?? {}), [kind]: !!on };
+    try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(j, null, 2)); } catch (err) { return { ok: false, error: `${file} cannot be written (${err.code ?? err.message})` }; }
     return { ok: true, kinds: prefs() };
   };
   const supported = () => { try { return !!Notification && (typeof Notification.isSupported !== 'function' || Notification.isSupported()); } catch { return false; } };

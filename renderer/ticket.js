@@ -45,13 +45,13 @@ async function refreshTicketActivity() {
   if (!tk.ctx.get(key)) await loadCtx(key);
   const r = tk.ctx.get(key)?.reach;
   if (r?.pid) {
-    const st = await window.lab.studio.status(r.pid); const t = st?.tickets?.find((x) => x.key === key);
+    const st = await window.lab.studio.status(r.pid); const t = st?.tickets?.find((x) => x.key === key); if (a.key !== key) return; // another ticket was opened meanwhile
     a.pid = r.pid; a.project = r.project; a.coordinator = null; a.runs = t?.runs ?? [];
     a.live = st?.active?.key === key; if (a.live) a.runId = st.active.runId; else if (!a.runId || !a.runs.some((x) => x.id === a.runId)) a.runId = a.runs.at(-1)?.id ?? null;
-    const ev = a.runId ? await window.lab.studio.events(r.pid, a.runId) : null; a.events = ev?.ok ? ev.events : [];
+    const run = a.runId; const ev = run ? await window.lab.studio.events(r.pid, run) : null; if (a.key !== key || a.runId !== run) return; a.events = ev?.ok ? ev.events : [];
   } else {
     a.pid = null;
-    const tr = await window.lab.loopTranscript(a.agent);
+    const agent = a.agent; const tr = await window.lab.loopTranscript(agent); if (a.key !== key || a.agent !== agent) return;
     a.experts = (tr?.experts ?? []).filter((x) => x.ticket === key);
     a.coordinator = !!(tr && !tr.missing && (a.experts.length || tk.ctx.get(key)?.reach?.coordinator));
     a.events = (tr?.events ?? []).filter((e) => a.agent || JSON.stringify(e).includes(key));

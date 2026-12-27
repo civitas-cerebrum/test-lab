@@ -1,7 +1,7 @@
 // What Test Lab may do on its own: one permission per action, all off unless the person turned it on. Product mode against
 // the stand-in Jira and scripted runs (tests/scripted-engine.js), invented data only. Run: npm test (after the product checks)
-const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
-const APP = path.join(__dirname, '..'); const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-perm-')));
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
+const APP = path.join(__dirname, '..'); const temp = require('./temp.js'); const T = fs.realpathSync(temp('t'));
 const { createJiraClient, adfText } = require(`${APP}/src/product/jira.js`); const { createGithub, createPullState = () => null } = require(`${APP}/src/product/github.js`);
 const { createProjects, mayAlone, permissionText } = require(`${APP}/src/product/projects.js`);
 const { createPipeline, draftSha } = require(`${APP}/src/product/pipeline.js`);
@@ -187,7 +187,7 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
       L.pipe.close(); L.pipe = L.open(`${L.dir}/state`, { engine: { start: (x) => createFakeEngine().start({ ...x, onTurnEnd: async (y) => { const out = x.prompt.match(/write the verdict file at:?\s*(\S+verdict\.json)/i)[1]; const v = JSON.parse(fs.readFileSync(out, 'utf8')); v.attachments = texts.map((t, i) => { const p = path.join(path.dirname(out), `d${i}`, 'result.png'); fs.mkdirSync(path.dirname(p)); fs.writeFileSync(p, t); return p; }); fs.writeFileSync(out, JSON.stringify(v)); return x.onTurnEnd(y); } }) } });
       jira.attached[KEY] = []; await runs(L); if (!alone) await L.pipe.post(L.pid, KEY, tk(L).draft.sha); for (let i = 0; i < 3; i++) { const t = tk(L); if (t.state === 'awaiting-approval') await L.pipe.post(L.pid, KEY, t.draft.sha); else if (t.posted?.writes.some((w) => !w.ok && w.retry)) await L.pipe.retryPost(L.pid, KEY); }
       const label = `${name}, ${alone ? 'alone' : 'approved'}`; const files = tk(L).posted.writes.filter((w) => w.kind === 'attachment'); assert.equal(jira.attached[KEY].length, want, `${label}: in Jira`); assert.equal(files.length, 2, label); assert.equal(files.filter((w) => w.ok).length, want, `${label}: on record ${JSON.stringify(files)}`);
-      if (want === 1) assert(files.some((w) => !w.ok && w.unsure && /may be this one or the other one of this draft\. It may have arrived/.test(w.error)), JSON.stringify(files)); L.pipe.close();
+      if (want === 1) assert(files.some((w) => !w.ok && w.unsure && /may be this one or another one\. It may have arrived/.test(w.error)), JSON.stringify(files)); L.pipe.close();
     }
     // what cannot be looked up is not "not there": it is not sent, and the next look finds it
     for (const [what, kind, look] of [['comment', 'comment', 'comments'], ['attach', 'attachment', 'attachments'], ['link', 'link', 'linked']]) for (const page of [true, false]) {
@@ -661,5 +661,5 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
       n = jira.writes.length; const cut = L.open(kept); t = tk(L, cut); assert.equal(t.state, 'awaiting-approval'); assert.match(t.error, /closed while it was posting/); assert.equal(since(n).length, 0, 'nothing goes by itself'); assert((await cut.post(L.pid, KEY, t.draft.sha)).ok); assert(!kinds(since(n)).some((k) => ['issue', 'comment'].includes(k)), `the comment is found in Jira and not sent twice: ${kinds(since(n))}`); cut.close(); }
     tidy(); console.log('P10 closing Test Lab stops what goes by itself at the next write; the next start says why the rest waits, once, and nothing is lost or sent twice');
   }
-  jira.close(); fs.rmSync(T, { recursive: true, force: true }); console.log('all permission checks passed'); process.exit(0);
+  jira.close(); console.log('all permission checks passed'); process.exit(0);
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

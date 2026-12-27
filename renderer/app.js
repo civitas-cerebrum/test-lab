@@ -186,11 +186,15 @@ function renderBoard() {
 
 // The Loop: read-only. Every lane with its hint and count, its tickets (keys open the ticket page) and one "this
 // week" line. j/k move between keys, Enter opens; the board and its list are gone (step 12).
-function loopOwner(key) { const k = String(key ?? '').split('-')[0]; return (typeof studio !== 'undefined' ? studio.data?.projects ?? [] : []).find((p) => p.jira?.projectKey === k) ?? null; }
-function openLoopTicket(itemId) {
+// the projects of its Jira project, the chosen one first
+function loopOwners(key) { const k = String(key ?? '').split('-')[0]; return (studio.data?.projects ?? []).filter((p) => p.jira?.projectKey === k).sort((a, b) => Number(b.id === studio.pid) - Number(a.id === studio.pid)); }
+// The loop tests tickets that no pickup query found: only a project that has the ticket in its list has a page for it.
+// Any other opens read-only, and the chosen project stays.
+async function openLoopTicket(itemId) {
   const it = state.model.items.find((i) => i.id === itemId); if (!it) return;
-  const owner = loopOwner(it.ticket);
-  if (owner && typeof openProjectTicket === 'function') openProjectTicket(owner.id, it.ticket); else openForeignTicket(it);
+  const owners = loopOwners(it.ticket); const ask = studio.opening = {};
+  for (const p of owners) { const r = await S().status(p.id).catch(() => null); if (studio.opening !== ask) return; if (r?.ok && r.tickets.some((t) => t.key === it.ticket)) return openProjectTicket(p.id, it.ticket); }
+  openForeignTicket(it, owners[0] ?? null);
 }
 function renderLanes() {
   const items = visible({ ignoreLane: true });
@@ -223,8 +227,8 @@ function det(key, cls, summary, inner, openByDefault = false) {
 }
 function mediaList(key, files) { state.lists[key] = files; return key; }
 function tile(listKey, i, f) {
-  if (f.kind === 'image') return `<div class="tile" data-list="${esc(listKey)}" data-i="${i}" title="${esc(f.rel ?? f.name)}"><img loading="lazy" decoding="async" src="${esc(fileUrl(f.path))}" alt=""><div class="cap">${esc(f.name)}</div></div>`;
-  return `<div class="tile video" data-list="${esc(listKey)}" data-i="${i}" title="${esc(f.rel ?? f.name)}"><div class="ph">▶</div><div class="cap">${esc(f.name)} · ${bytes(f.size)}</div></div>`;
+  if (f.kind === 'image') return `<button type="button" class="tile" data-list="${esc(listKey)}" data-i="${i}" title="${esc(f.rel ?? f.name)}"><img loading="lazy" decoding="async" src="${esc(fileUrl(f.path))}" alt=""><div class="cap">${esc(f.name)}</div></button>`;
+  return `<button type="button" class="tile video" data-list="${esc(listKey)}" data-i="${i}" title="${esc(f.rel ?? f.name)}"><div class="ph" aria-hidden="true">▶</div><div class="cap">${esc(f.name)} · ${bytes(f.size)}</div></button>`;
 }
 // a picture that cannot be read (empty, cut short, not an image) becomes a file tile: the file glyph and its name,
 // never the browser's broken-image icon; it still opens in the viewer
@@ -236,7 +240,7 @@ document.addEventListener('error', (e) => {
 const KIND_ICON = { video: '▶', image: '▣', doc: '¶', text: '≡', file: '◫', missing: '∅' };
 function fileRow(listKey, i, f) {
   if (!f.path) return `<div class="frow faint"><span class="g">∅</span><span class="nm" style="cursor:default" title="${esc(f.ref)}">${esc(f.name)} (not on disk)</span><span></span><span></span></div>`;
-  return `<div class="frow"><span class="g idle">${KIND_ICON[f.kind] ?? '◫'}</span><span class="nm" data-list="${esc(listKey)}" data-i="${i}" title="${esc(f.path)}">${esc(f.rel ?? f.name)}</span><span class="faint">${f.size != null ? bytes(f.size) : ''}</span><button class="btn" data-reveal="${esc(f.path)}">reveal</button></div>`;
+  return `<div class="frow"><span class="g idle">${KIND_ICON[f.kind] ?? '◫'}</span><button type="button" class="nm" data-list="${esc(listKey)}" data-i="${i}" title="${esc(f.path)}">${esc(f.rel ?? f.name)}</button><span class="faint">${f.size != null ? bytes(f.size) : ''}</span><button class="btn" data-reveal="${esc(f.path)}">reveal</button></div>`;
 }
 function filesBlock(listKey, files, cap = 400) {
   mediaList(listKey, files);
@@ -351,7 +355,7 @@ function tabScenarios(d) {
         ${scenarioSteps(s)}
         ${s.oracle ? `<dt>checks</dt><dd>${esc(s.oracle)}</dd>` : ''}
         ${s.note ? `<dt>source</dt><dd>${esc(s.note)}</dd>` : ''}
-        ${s.spec ? `<dt>spec</dt><dd><a class="path" data-view-path="${esc(s.specPath)}">${esc(s.spec)}</a></dd>` : ''}
+        ${s.spec ? `<dt>spec</dt><dd><button type="button" class="link-btn path" data-view-path="${esc(s.specPath)}">${esc(s.spec)}</button></dd>` : ''}
       </dl>
       ${(s.results ?? []).map((r, i) => {
         const [c2, g2, l2] = resultGlyph(r);
@@ -547,7 +551,7 @@ function docsOf(d) {
 }
 function tabDocs(d) {
   const { ticket, reports, briefs } = docsOf(d);
-  const rows = (key, files) => { mediaList(key, files); return `<div class="box">${files.map((f, i) => `<div class="frow"><span class="g idle">¶</span><span class="nm" data-list="${esc(key)}" data-i="${i}" title="${esc(f.path)}">${esc(f.run ? `${f.run} / ${f.rel}` : `${f.group.split('/').pop()} / ${f.rel}`)}</span><span class="faint">${bytes(f.size)}</span><span class="faint">${esc(ago(f.mtime))}</span></div>`).join('')}</div>`; };
+  const rows = (key, files) => { mediaList(key, files); return `<div class="box">${files.map((f, i) => `<div class="frow"><span class="g idle">¶</span><button type="button" class="nm" data-list="${esc(key)}" data-i="${i}" title="${esc(f.path)}">${esc(f.run ? `${f.run} / ${f.rel}` : `${f.group.split('/').pop()} / ${f.rel}`)}</button><span class="faint">${bytes(f.size)}</span><span class="faint">${esc(ago(f.mtime))}</span></div>`).join('')}</div>`; };
   let html = '';
   if (ticket.length) html += `<div class="sec">TICKET DOCUMENTS · ${ticket.length}</div>${rows('docs:ticket', ticket)}`;
   if (reports.length) html += `<div class="sec">RUN REPORTS · ${reports.length}</div>${rows('docs:reports', reports)}`;
@@ -563,7 +567,7 @@ function tabPosts(d) {
   }).join('')}</table></div>` : '<div class="box dim">Nothing has been posted for this ticket.</div>';
   if (d.drafts.length) {
     mediaList('drafts', d.drafts.map((f) => ({ ...f, kind: 'doc' })));
-    html += `<div class="sec">DRAFTS ON DISK · ${d.drafts.length}</div><div class="box">${d.drafts.map((f, i) => `<div class="frow"><span class="g idle">¶</span><span class="nm" data-list="drafts" data-i="${i}">${esc(f.name)}</span><span></span><span class="faint">${esc(ago(f.mtime))}</span></div>`).join('')}</div>`;
+    html += `<div class="sec">DRAFTS ON DISK · ${d.drafts.length}</div><div class="box">${d.drafts.map((f, i) => `<div class="frow"><span class="g idle">¶</span><button type="button" class="nm" data-list="drafts" data-i="${i}">${esc(f.name)}</button><span></span><span class="faint">${esc(ago(f.mtime))}</span></div>`).join('')}</div>`;
   }
   if (d.answered.length) html += `<div class="sec">QUESTIONS ANSWERED</div><div class="box">${d.answered.map((a) => `<div>${esc(typeof a === 'string' ? a : JSON.stringify(a))}</div>`).join('')}</div>`;
   return html;
@@ -709,14 +713,14 @@ function runVerdictHtml(c) {
 function runCtlHtml() {
   const c = state.runCtl; if (!c || c.key !== state.ticket) return '';
   return playHtml(c.t, c.active, c.canRun, (act) => `data-act="runctl" data-do="${act}" data-pid="${esc(c.pid)}" data-key="${esc(c.key)}"`)
-    + (state.runCtlNote ? `<span class="g fail" style="margin-left:8px">${esc(state.runCtlNote)}</span>` : '');
+    + (state.runCtlNote && !(state.runCtlWaits && !c.t?.deferred) ? `<span class="g fail" style="margin-left:8px">${esc(state.runCtlNote)}</span>` : '');
 }
 async function runCtl(el) {
   const { do: what, pid, key } = el.dataset;
   const S = window.lab.studio;
   const ok = (opts, fn) => withOk(pid, key, opts, fn); // a start asks for the folder's OK first, as on the ticket page
   const r = what === 'pause' ? await S.pause(pid) : what === 'enqueue' ? await S.enqueue(pid, key) : what === 'stop' ? await S.stop(pid, key) : what === 'resume' ? await ok({ resume: true }, () => S.resume(pid, key)) : what === 'again' ? await ok({}, () => S.requeue(pid, key).then(() => S.run(pid, key, { again: true }))) : await ok({}, () => S.run(pid, key));
-  state.runCtlNote = r && r.ok === false ? r.error ?? 'That did not work.' : null;
+  state.runCtlNote = r && r.ok === false ? r.error ?? 'That did not work.' : null; state.runCtlWaits = !!r?.deferred; // (said only as long as it waits)
   await refreshRunCtl(key);
 }
 // project events arrive one per run event: refresh at most every 300 ms, after the burst
@@ -761,25 +765,33 @@ function closeDetail() { state.ticket = null; state.hit = null; state.detail = n
 // On Projects the preview opens in place, over the ticket's panel (#preview, outside the redrawn page, so a playing
 // video survives a redraw); elsewhere the full-window viewer
 function placePreview() {
-  const p = $('#preview'); if (!p || p.hidden) return;
-  const panel = $('#studio #s-panel'); if (!panel || !studio.open) { state.viewer = null; p.hidden = true; p.innerHTML = ''; return; }
+  const p = $('#preview'); if (!p) return; const panel = $('#studio #s-panel'); if (panel) panel.inert = !p.hidden; if (p.hidden) return; // (what the preview covers takes neither Tab nor Enter)
+  if (!panel || !studio.open) { state.viewer = null; opener = null; p.hidden = true; p.innerHTML = ''; return; }
   const r = panel.getBoundingClientRect(); const top = Math.max(r.top, 0); const bottom = Math.min(r.bottom, innerHeight);
   Object.assign(p.style, { left: `${r.left}px`, top: `${top}px`, width: `${r.width}px`, height: `${Math.max(120, bottom - top)}px` });
 }
 addEventListener('resize', () => placePreview());
 async function showViewer() {
-  const v = state.viewer;
+  const v = state.viewer; const had = document.activeElement; const inside = !!had?.closest?.('#preview, #viewer'); const act = inside ? had.dataset.act : null;
   const inPlace = typeof studio !== 'undefined' && studio.open && !!$('#studio #s-panel');
   const el = inPlace ? $('#preview') : $('#viewer');
   const other = inPlace ? $('#viewer') : $('#preview'); if (other) { other.hidden = true; other.innerHTML = ''; }
-  if (!v) { el.hidden = true; el.innerHTML = ''; return; }
+  if (!v) {
+    el.hidden = true; el.innerHTML = ''; placePreview();
+    // back to what opened it, unless the person is somewhere else already
+    if (inside || had === document.body) { if (opener?.mark && studio.open) refocus($('#studio'), opener.mark); else if (opener?.el?.isConnected) opener.el.focus({ preventScroll: true }); }
+    opener = null; return;
+  }
+  if (!opener) opener = { el: had, mark: focusMark($('#studio')) };
   const f = v.list[v.i];
   el.hidden = false; if (inPlace) placePreview();
   const nav = v.list.length > 1 ? `<button class="btn" data-act="prev">← prev</button><span class="dim">${v.i + 1} / ${v.list.length}</span><button class="btn" data-act="next">next →</button>` : '';
-  el.innerHTML = `<div class="v-head"><span class="nm">${esc(f.name)}</span><span class="pth" title="${esc(f.path)}">${esc(f.path)}</span>${nav}
+  el.innerHTML = `<span tabindex="0" data-edge="last"></span><div class="v-head"><span class="nm" title="${esc(f.name)}">${esc(f.name)}</span><span class="pth" title="${esc(f.path)}">${esc(f.path)}</span>${nav}
       <button class="btn" data-reveal="${esc(f.path)}">reveal</button><button class="btn" data-openpath="${esc(f.path)}">open externally</button><button class="x" style="margin-left:0" data-act="close-viewer">esc ✕</button></div>
-    <div class="v-body" id="vbody"></div>`;
-  if (inPlace) { el.firstElementChild.classList.add('p-head'); const b = el.querySelector('.v-body'); b.id = 'pbody'; b.classList.add('p-body'); placePreview(); }
+    <div class="v-body" id="vbody"></div><span tabindex="0" data-edge="first"></span>`;
+  // the keyboard goes along: into the preview when it opens, and it stays on "next" while stepping
+  if (act) el.querySelector(`[data-act="${act}"]`)?.focus({ preventScroll: true }); if (!el.contains(document.activeElement)) el.focus({ preventScroll: true });
+  if (inPlace) { el.querySelector('.v-head').classList.add('p-head'); const b = el.querySelector('.v-body'); b.id = 'pbody'; b.classList.add('p-body'); placePreview(); }
   const body = el.querySelector('.v-body');
   if (f.kind === 'image') body.innerHTML = `<img src="${esc(fileUrl(f.path))}" alt="">`;
   // the video exactly as a tracker's player shows it: no caption track or .vtt sidecar is added, so a video whose
@@ -802,6 +814,11 @@ async function showViewer() {
     }
   } else body.innerHTML = `<div class="dim" style="text-align:center">Test Lab does not render this file type (${bytes(f.size ?? 0)}).<br><br><button class="btn" data-openpath="${esc(f.path)}">open externally</button> <button class="btn" data-reveal="${esc(f.path)}">reveal in folder</button></div>`;
 }
+let opener = null; // what had the focus when the preview opened
+// Tab stays in the preview: past its last control comes the first one, and the other way round
+document.addEventListener('focusin', (e) => {
+  const to = e.target.dataset?.edge; if (!to) return; const all = [...e.target.parentElement.querySelectorAll('button, a[href], video, [tabindex="0"]:not([data-edge])')]; (to === 'first' ? all[0] : all.at(-1))?.focus();
+});
 function openViewer(list, i) { state.viewer = { list, i }; showViewer(); }
 function stepViewer(n) { const v = state.viewer; if (!v) return; v.i = (v.i + n + v.list.length) % v.list.length; showViewer(); }
 function viewPath(p) { const name = p.split(/[\\/]/).pop(); const ext = name.split('.').pop().toLowerCase(); openViewer([{ path: p, name, kind: ext === 'md' ? 'doc' : ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) ? 'image' : ['mp4', 'webm', 'mov'].includes(ext) ? 'video' : 'text' }], 0); }
@@ -849,7 +866,7 @@ document.addEventListener('click', (e) => {
     else if (act === 'ready' || act === 'requests') openOldest(act);
     else if (act === 'coord-ok') openCoordinatorAsk();
     else if (act === 'studio') { panelGivesWay(); studio.view = 'tickets'; studio.foreign = null; openStudio(); }
-    else if (act === 'console' || act === 'health') { if (chat.open && !el.classList.contains('ss-row') && !(act === 'health' && coordWord()?.[0] === 'need')) closeChat(); else openChat(); } // the Sessions list's row only ever opens it; so does the pill while a question waits
+    else if (act === 'console' || act === 'health') { if (chat.open && !el.classList.contains('ss-row') && !(act === 'health' && coordWord()?.[0] === 'need')) closeChat(); else openCoordinator(); } // the Sessions list's row only ever opens it; so does the pill while a question waits
     else if (act === 'open-project') { if (typeof openProjectTicket === 'function') openProjectTicket(el.dataset.pid, el.dataset.key); }
     else if (act === 'open-session') openSessionOf(el.dataset.pid, el.dataset.key);
     else if (act === 'unrouted') { state.showUnrouted = !state.showUnrouted; renderMain(); }
@@ -906,12 +923,13 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'Enter') { if (state.sel) openLoopTicket(state.sel); }
   else if (e.key === ',') openSettings();
   else if (e.key === 'p') { panelGivesWay(); openStudio(); }
-  else if (e.key === 'c') { e.preventDefault(); openChat(); }
+  else if (e.key === 'c') { e.preventDefault(); openCoordinator(); }
   else if (state.ticket && /^[1-7]$/.test(e.key) && (!state.detail?.projectOnly || Number(e.key) === 7)) { state.tab = TABS[Number(e.key) - 1]; renderDetail(); onTicketTab(); }
 });
 
 async function load() {
-  state.model = await window.lab.model();
+  // Projects needs nothing of the loop's model: it opens also when that cannot be had
+  try { state.model = await window.lab.model(); } catch (err) { console.error('the loop could not be read', err); if (!state.model) { if (!state.onboarded) { state.onboarded = true; openStudio(); } return; } }
   document.body.classList.toggle('plain-titlebar', state.model.platform !== 'darwin');
   if (state.ticket && !state.model.tickets[state.ticket]) { state.ticket = null; state.detail = null; }
   renderLoop(); renderSide(); renderMain();
@@ -924,7 +942,7 @@ async function load() {
   if (!state.onboarded) { state.onboarded = true; openStudio(); }
   if (state.ticket) await loadDetail(); else renderDetail();
 }
-window.lab.onChanged(() => { load(); if (chat.open) refreshCo().then(renderChat); });
+window.lab.onChanged(() => { load(); if (studio.open && studio.det?.key === shownKey()) readShown(); /* a run's files changed: the counts on the ticket's tabs too */ if (chat.open) refreshCo().then(renderChat); });
 window.lab.onJira(async () => { if (state.model) { state.model.jira = (await window.lab.model()).jira; stamp(); } });
 window.lab.onOpenSettings(() => openSettings());
 // the app menu's setup entry: the 3-step setup (the old onboarding sheet only behind the development flag)

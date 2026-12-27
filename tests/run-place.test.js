@@ -1,10 +1,10 @@
 // A run's own place: the adb it finds asks first whether the run has the phone, and what it leaves running is stopped.
 // A stand-in SDK whose adb only writes down that it was called; real shells and processes. Run: npm test
-const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 if (process.platform === 'win32') { console.log('run places: not on Windows'); return; }
 const { createPlaces } = require('../src/product/run-place.js');
-const P = 'FAKE0PIXEL01'; const P2 = 'FAKE0PIXEL02'; const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "testlab-place's-"))); // a quote in the path
+const P = 'FAKE0PIXEL01'; const P2 = 'FAKE0PIXEL02'; const temp = require('./temp.js'); const T = fs.realpathSync(temp("place's")); // a quote in the path
 const ME = process.pid; // a run's processes are found by its name: another suite on this machine at the same time must not have the same ones
 const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const until = async (fn, what, ms = 12_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = fn(); if (v) return v; await wait(25); } throw new Error(`timed out: ${what}`); };
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -26,7 +26,7 @@ const sh = (place, line) => { fs.rmSync(calls, { force: true }); const r = spawn
     p.hold(P2); r = sh(p, 'adb shell ls'); assert.equal(r.calls, '', 'two phones: it must say which'); r = sh(p, `adb -s ${P2} shell ls`); assert(r.calls); p.drop(P2);
     // a lease nobody refreshed for ten minutes is over, whatever Test Lab got round to; another run has its own
     const x = new Date(Date.now() - 11 * 60e3); for (const f of p.marksForTest()) fs.utimesSync(f, x, x); assert.equal(sh(p, `adb -s ${P} shell ls`).calls, ''); p.hold(P); assert(sh(p, `adb -s ${P} shell ls`).calls); const q = A.open('SHOP-2-r1'); assert.equal(sh(q, `adb -s ${P} shell ls`).calls, ''); p.drop(P); assert.equal(sh(p, `adb -s ${P} shell ls`).calls, '');
-    assert.equal(tree(), before, "the owner's SDK is as it was"); await p.end(); await q.end(); assert.deepEqual(fs.readdirSync(path.join(T, 'places')), [], 'nothing is left behind'); assert(fs.existsSync(real)); console.log('R1 the adb a run finds lets a call through only for a phone the run has; the SDK itself is not touched');
+    assert.equal(tree(), before, "the owner's SDK is as it was"); await p.end(); await q.end(); assert(!fs.existsSync(path.join(T, 'places')), 'nothing is left behind, the folder of the places neither'); assert(fs.existsSync(real)); console.log('R1 the adb a run finds lets a call through only for a phone the run has; the SDK itself is not touched');
   }
   { // R2 the ways a text check misses, all through the real shell
     const A = places(); const p = A.open(`SHOP-1-r2-${ME}`); fs.mkdirSync(path.join(T, 'scripts')); fs.writeFileSync(path.join(T, 'scripts', 'apk.sh'), `#!/bin/sh\nadb -s ${P} install x.apk\n`, { mode: 0o755 }); fs.writeFileSync(path.join(T, 'scripts', 'x.mjs'), `import { spawnSync } from 'node:child_process'; import path from 'node:path'; spawnSync('ad' + 'b', ['-s', '${P}', 'shell', 'x']); spawnSync(path.join(process.env.ANDROID_HOME, 'platform-tools', 'adb'), ['-s', '${P}', 'shell', 'y']);`); fs.writeFileSync(path.join(T, 'Makefile'), `device-test:\n\t@adb -s ${P} shell x\n`);
@@ -49,5 +49,5 @@ const sh = (place, line) => { fs.rmSync(calls, { force: true }); const r = spawn
     // a group number the system gave to somebody else since
     const p = A.open(`SHOP-3-r-${ME}`); const c = spawn('sleep', ['300'], { detached: true, stdio: 'ignore' }); fs.appendFileSync(p.groupsForTest(), `${c.pid} ${Math.floor(Date.now() / 1000) - 3600}\n`); await p.end(); assert(alive(c.pid), 'a process that only has the same number'); process.kill(c.pid); console.log('R4 what a run left running is stopped at its end, at closing and after a crash; nothing else is');
   }
-  fs.rmSync(T, { recursive: true, force: true }); console.log('all run-place checks passed');
+  console.log('all run-place checks passed');
 })().catch((err) => { console.error(err); process.exit(1); });

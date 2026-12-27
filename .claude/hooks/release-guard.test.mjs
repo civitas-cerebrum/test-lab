@@ -1,15 +1,15 @@
 // Tests for release-guard.mjs: node --test .claude/hooks/release-guard.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { apiCall, decide } from './release-guard.mjs';
+import temp from '../../tests/temp.js'; // its folders go when it passes
 
 const here = dirname(fileURLToPath(import.meta.url));
-const dirWith = version => { const d = mkdtempSync(join(tmpdir(), 'rg-')); writeFileSync(join(d, 'package.json'), JSON.stringify({ version })); return d; };
+const dirWith = version => { const d = temp(); writeFileSync(join(d, 'package.json'), JSON.stringify({ version })); return d; };
 const at5 = dirWith('0.4.5'), at9 = dirWith('0.2.9');
 const bash = (command, dir = at5) => decide({ tool_name: 'Bash', tool_input: { command } }, dir)?.decision ?? 'silent';
 const each = (commands, want, dir) => { for (const c of commands) assert.equal(bash(c, dir), want, c); };
@@ -255,7 +255,7 @@ test('the registration runs the guard of its own project and is quiet everywhere
     const r = spawnSync('sh', ['-c', command], { input, cwd, env, encoding: 'utf8' });
     return [r.status, r.stdout, r.stderr];
   };
-  const elsewhere = mkdtempSync(join(tmpdir(), 'rg-'));
+  const elsewhere = temp();
   const repo = dirWith('0.2.9');
   mkdirSync(join(repo, '.claude', 'hooks'), { recursive: true });
   copyFileSync(join(here, 'release-guard.mjs'), join(repo, '.claude', 'hooks', 'release-guard.mjs'));

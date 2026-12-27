@@ -13,10 +13,19 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+// The tools of Claude Code that run a command, and the command of a call to one of them (null: another tool). Every guard of
+// a run asks here, and so do the matchers in the session's settings (sessions.js), so that none knows fewer than another.
+const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor'];
+const commandOf = (input) => (SHELL_TOOLS.includes(input?.tool_name) ? String(input.tool_input?.command ?? '') : null);
+
 // Never available to a run, whatever the supervision: anything that publishes outside the machine. Posting is the
-// app's job, after the approval gate. These are the session's deny rules; `publishes` below is the second line.
+// app's job, after the approval gate. These are the session's deny rules; `publishes` below is the second line. Claude Code
+// holds Monitor to the rules for Bash. There are none for PowerShell on purpose: on Windows with Git Bash, Claude Code turns
+// its PowerShell tool off as long as only Bash has such rules, and one PowerShell(…) rule here would turn it on for every
+// run. Where it is on all the same, `publishes` is what stops it.
 const NEVER = ['Bash(git push *)', 'Bash(gh pr create *)', 'Bash(gh pr comment *)', 'Bash(gh pr merge *)', 'Bash(gh pr review *)', 'Bash(gh pr edit *)', 'Bash(gh pr close *)', 'Bash(gh pr reopen *)', 'Bash(gh pr ready *)', 'Bash(gh issue *)', 'Bash(gh release *)', 'Bash(gh api *)', 'Bash(npm publish *)'];
 const PUBLISH_REFUSED = 'Publishing (push, pull requests, issues, releases, packages) is not available to a run. Test Lab posts results itself, as the person approved or allowed.';
+const HIDDEN_REFUSED = `${PUBLISH_REFUSED} This command names its program in a way that cannot be read, and what follows are the words of one that publishes. If it does something else, write it plainly, with the program by its own name.`;
 
 // A command line taken apart the way a shell does it: one list of words for each simple command, quotes and escapes
 // resolved, what stands in $( ) or ` ` or in brackets as commands of its own.
@@ -38,16 +47,48 @@ function commandsIn(line, depth = 0) {
   }
   end(); return out;
 }
-const programOf = (w) => String(w).split(/[\\/]/).at(-1).toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
+// The same for PowerShell: a backtick escapes, a backslash is a plain character, quotes are doubled inside themselves, a comma
+// joins a list, { } holds commands, @' '@ is a text. A list of texts in brackets, @('push','x'), is words where it stands.
+const PS_LIST = /^@?\(\s*(?:'[^']*'|"[^"$`]*"|[\w./:-]+)(?:\s*,\s*(?:'[^']*'|"[^"$`]*"|[\w./:-]+))*\s*\)/;
+function commandsInPs(line, depth = 0) {
+  const out = []; let words = []; let w = null; let list = 0; const s = String(line ?? '').replace(/`\r?\n/g, ' '); if (depth > 4) return out;
+  const word = () => { if (w != null) words.push(w); w = null; }; const end = () => { word(); if (words.length) out.push(words); words = []; };
+  const inner = (from) => { let n = 1; let i = from; for (; i < s.length && n; i += 1) { if (s[i] === '(') n += 1; else if (s[i] === ')') n -= 1; } out.push(...commandsInPs(s.slice(from, n ? i : i - 1), depth + 1)); return i; };
+  const escaped = (c) => ({ n: '\n', r: '\r', t: '\t', 0: '' }[c] ?? c ?? '');
+  const text = (from, to) => { let t = ''; for (let i = from; i < to; i += 1) { if (s[i] === '`') { i += 1; t += escaped(s[i]); } else if (s[i] === '$' && s[i + 1] === '(') i = inner(i + 2) - 1; else if (s[i] === '"' && s[i + 1] === '"') { i += 1; t += '"'; } else t += s[i]; } return t; };
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i]; const here = ch === '@' && /^@(['"])[ \t]*\r?\n/.exec(s.slice(i, i + 200));
+    if (here) { const from = i + here[0].length; const e = s.indexOf(`\n${here[1]}@`, from - 1); const to = e < 0 ? s.length : e; w = (w ?? '') + (here[1] === '"' ? text(from, to) : s.slice(from, to)); i = to + 2; }
+    else if (ch === '`') { i += 1; w = (w ?? '') + (s[i] ?? ''); }
+    else if (ch === "'") { let k = i + 1; let t = ''; for (; k < s.length; k += 1) { if (s[k] !== "'") t += s[k]; else if (s[k + 1] === "'") { t += "'"; k += 1; } else break; } w = (w ?? '') + t; i = k; }
+    else if (ch === '"') { let k = i + 1; for (let n = 0; k < s.length; k += 1) { if (s[k] === '`') k += 1; else if (s[k] === '$' && s[k + 1] === '(') { n += 1; k += 1; } else if (n && s[k] === ')') n -= 1; else if (!n && s[k] === '"') { if (s[k + 1] === '"') k += 1; else break; } } w = (w ?? '') + text(i + 1, Math.min(k, s.length)); i = k; }
+    else if (ch === '<' && s[i + 1] === '#') { const e = s.indexOf('#>', i + 2); i = e < 0 ? s.length : e + 1; }
+    else if (ch === '#' && w == null) { const e = s.indexOf('\n', i); i = (e < 0 ? s.length : e) - 1; }
+    else if ((ch === '@' || ch === '(') && words.length && w == null && PS_LIST.test(s.slice(i, i + 4000))) { list += 1; if (ch === '@') i += 1; }
+    else if (ch === ')' && list) { list -= 1; word(); }
+    else if (/[;&|\n(){}]/.test(ch)) end();
+    else if (/[\s<>,]/.test(ch)) word();
+    else w = (w ?? '') + ch;
+  }
+  end(); return out;
+}
+const programOf = (w) => String(w).split(/[\\/]/).at(-1).toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, '');
 // the words after a program's own options, some of which take the next word as their value
 function past(words, i, takes) { let k = i; while (k < words.length && words[k].startsWith('-')) k += takes.test(words[k]) ? 2 : 1; return k; }
 const GIT_SENDS = /^(push|send-pack|send-email|request-pull|http-push|remote-(https?|ftps?|ext|fd))$/; const PACKAGE_SENDS = /^(publish|unpublish|dist-tag|deprecate)$/;
-const LINE = new Set(['sh', 'bash', 'rbash', 'zsh', 'dash', 'ksh', 'fish', 'ash', 'csh', 'tcsh', 'cmd', 'powershell', 'pwsh', 'eval', 'ssh', 'su', 'watch', 'env', 'parallel', 'script']); // these read one of their words as a command line
+const LINE = new Set(['sh', 'bash', 'rbash', 'zsh', 'dash', 'ksh', 'fish', 'ash', 'csh', 'tcsh', 'cmd', 'powershell', 'pwsh', 'eval', 'ssh', 'su', 'watch', 'env', 'parallel', 'script', 'iex', 'invoke-expression']); // these read one of their words as a command line
+const PS_READS = /^(powershell|pwsh|iex|invoke-expression)$/; // … and these as PowerShell
+const PS_CODED = /^[-/]e(c|n|nc|nco\w*)?$/i; const plain = (v) => { try { return Buffer.from(String(v ?? ''), 'base64').toString('utf16le'); } catch { return ''; } }; // powershell -EncodedCommand
+const PS_FETCH = /^(iwr|irm|invoke-webrequest|invoke-restmethod)$/; const JIRA_GITHUB = /(^|[/.@])(atlassian\.net|api\.github\.com|uploads\.github\.com)([/:?]|$)/i; const WRITES = /^(POST|PUT|PATCH|DELETE|MERGE)$/i;
 // Does one simple command publish? Looked for at every word, so also behind env, xargs, npx or find -exec.
 function sends(words) {
   for (let i = 0; i < words.length; i += 1) {
     const name = programOf(words[i]); const rest = words.slice(i + 1);
-    if (LINE.has(name) && (rest.some((w) => /\s/.test(w) && publishes(w)) || (name === 'eval' && publishes(rest.join(' '))))) return true;
+    const as = PS_READS.test(name) ? 'PowerShell' : 'Bash';
+    if (LINE.has(name) && (rest.some((w) => /\s/.test(w) && publishes(w, as)) || (/^(eval|iex|invoke-expression)$/.test(name) && publishes(rest.join(' '), as)))) return true;
+    if (/^(powershell|pwsh)$/.test(name) && rest.some((w, j) => PS_CODED.test(w) && publishes(plain(rest[j + 1]), 'PowerShell'))) return true;
+    // Start-Process git -ArgumentList 'push origin x': the program and its words, however they are divided
+    if (/^(start-process|saps|start)$/.test(name) && rest.some((w) => /\s/.test(w)) && sends(rest.filter((w) => !/^-(filepath|argumentlist|args)$/i.test(w)).flatMap((w, j) => (j ? w.split(/\s+/).map((x) => x.replace(/^["']|["']$/g, '')) : [w])).filter(Boolean))) return true;
     if (name === 'git') {
       const k = past(words, i + 1, /^(-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env|--super-prefix)$/); const sub = words[k] ?? ''; const more = words.slice(k + 1);
       if (GIT_SENDS.test(sub) || (/^(subtree|lfs)$/.test(sub) && more.includes('push')) || (sub === 'svn' && more.includes('dcommit')) || (sub === 'p4' && more.includes('submit'))) return true;
@@ -68,16 +109,63 @@ function sends(words) {
       if (PACKAGE_SENDS.test(words[k] ?? '')) return true;
     }
     if ((name === 'gem' && rest[0] === 'push') || (name === 'twine' && rest.includes('upload')) || (/^(docker|podman)$/.test(name) && (rest[0] === 'push' || (rest[0] === 'image' && rest[1] === 'push')))) return true;
-    if (name === 'curl' && rest.some((w) => /(^|[/.@])(atlassian\.net|api\.github\.com|uploads\.github\.com)([/:?]|$)/i.test(w)) && rest.some((w, j) => /^(-X|--request=?)(POST|PUT|PATCH|DELETE)$/i.test(w) || (/^(-X|--request)$/.test(w) && /^(POST|PUT|PATCH|DELETE)$/i.test(rest[j + 1] ?? '')) || /^(-[dFT]|--(data|form|json|upload-file))/.test(w))) return true;
+    if ((name === 'curl' || PS_FETCH.test(name)) && rest.some((w) => JIRA_GITHUB.test(w)) && rest.some((w, j) => (/^-(me\w*|custommethod):?$/i.test(w) && WRITES.test(rest[j + 1] ?? '')) || /^-(me\w*|custommethod):(post|put|patch|delete|merge)$/i.test(w) || (PS_FETCH.test(name) && /^-(infile|form)\b/i.test(w)))) return true;
+    if (name === 'curl' && rest.some((w) => JIRA_GITHUB.test(w)) && rest.some((w, j) => /^(-X|--request=?)(POST|PUT|PATCH|DELETE)$/i.test(w) || (/^(-X|--request)$/.test(w) && /^(POST|PUT|PATCH|DELETE)$/i.test(rest[j + 1] ?? '')) || /^(-[dFT]|--(data|form|json|upload-file))/.test(w))) return true;
   }
   return false;
 }
 
+// The command with the variables it sets itself to plain texts read as those texts: g=git; $g push · $g = 'git'; & $g push ·
+// g=gi; g+=t · $p = @{ Method = 'Post' }; irm @p. What comes from elsewhere (the environment, a file, a program) stays as it
+// is written; with `sure`, so does a variable that is also set to something that cannot be read.
+function filled(command, tool, sure = false) {
+  let c = command.replace(/\$\{(\w+)\}/g, (_m, n) => `$${n}`); const ps = tool === 'PowerShell'; const has = new Map(); const splat = new Map(); if (!/[$@]\w/.test(c)) return c;
+  const text = String.raw`'[^'\n]*'|"[^"$\x60\n]*"`; const bare = (v) => v.replace(/^['"]|['"]$/g, '');
+  const read = new Map(); const set = (n, plus, v) => { has.set(n, plus ? `${has.get(n) ?? ''}${v}` : v); read.set(n, (read.get(n) ?? 0) + 1); };
+  if (!ps) for (const m of c.matchAll(new RegExp(String.raw`(?:^|[\s;&|(])(\w+)(\+?)=(${text}|[\w./:@-]+)(?=[\s;&|)]|$)`, 'g'))) set(m[1], m[2], bare(m[3]));
+  else {
+    for (const m of c.matchAll(new RegExp(String.raw`\$(?:\w+:)?(\w+)\s*(\+?)=\s*(@?\(?\s*(?:${text})(?:\s*,\s*(?:${text}))*\s*\)?)(\s*(?:[;\n)}|&#]|$))?`, 'g'))) { const all = m[3].match(new RegExp(text, 'g')); splat.set(m[1].toLowerCase(), all.join(' ')); if (all.length === 1) { set(m[1].toLowerCase(), m[2], bare(all[0])); if (m[4] == null) read.set(m[1].toLowerCase(), -1e9); } } // ('gi' + 't': only its first part was read)
+    for (const m of c.matchAll(/\$(\w+)\s*=\s*(?:\[\w+\]\s*)?@\{([^{}]*)\}/g)) splat.set(m[1].toLowerCase(), m[2].split(/[;\n]/).map((x) => /^\s*["']?(\w+)["']?\s*=\s*(\S.*?)\s*$/.exec(x)).filter(Boolean).map((x) => `-${x[1]} ${x[2]}`).join(' '));
+    c = c.replace(/(^|[\s;(])@(\w+)/g, (all, before, n) => (splat.has(n.toLowerCase()) ? `${before}${splat.get(n.toLowerCase())}` : all));
+  }
+  if (sure) for (const n of has.keys()) if ([...c.matchAll(new RegExp(ps ? String.raw`\$(?:\w+:)?${n}\s*[-+*/]?=(?!=)` : String.raw`(?:^|[\s;&|(])${n}\+?=`, ps ? 'gi' : 'g'))].length > read.get(n)) has.delete(n);
+  return c.replace(/\$(?:(?:env|script|global|local):)?(\w+)(?!\w|\s*\+?=)/gi, (all, n, at) => {
+    const v = has.get(ps ? n.toLowerCase() : n); if (v == null) return all; if (!/\s/.test(v)) return v;
+    const before = c.slice(0, at); const part = before.split(/[;&|\n(]/).at(-1); const inText = (before.split('"').length - 1) % 2 === 1;
+    return inText || !(ps || /^\s*(echo|printf)\b/.test(part)) ? v : `"${v}"`; // (sh parts it into words; PowerShell does not, and what is only printed is no command)
+  });
+}
+// What stands for a program and only the shell can work out, each as one unreadable word: $(which git), `which git`, ${X#a} ·
+// & (Get-Command git), & ('gi' + 't')
+function veiled(command, tool) {
+  let c = command.replace(/\$\{[^{}]*\}/g, '$_x'); const ps = tool === 'PowerShell'; if (!ps) c = c.replace(/`[^`]*`/g, '$_x');
+  for (const open of ps ? [/\$\(/, /(?:^|[\s;{(|&])[&.]\s*\(/] : [/\$\(/]) for (let m; (m = open.exec(c));) {
+    const from = m.index + m[0].length; let n = 1; let i = from; for (; i < c.length && n; i += 1) { if (c[i] === '(') n += 1; else if (c[i] === ')') n -= 1; }
+    c = `${c.slice(0, from - (m[0].endsWith('$(') ? 2 : 1))}$_x${c.slice(i)}`;
+  }
+  return c;
+}
+// A program nobody can read here ($X push, $(which git) push, & $x pr create), and words after it that publish with git, gh or npm
+const BEFORE = /^(sudo|env|command|time|nohup|exec|then|do|else|if|while|until|!|\.|\{|\w+=.*)$/;
+function hidden(words) {
+  let i = 0; while (i < words.length - 1 && BEFORE.test(words[i])) i += 1; if (!/\$[\w{]/.test(programOf(words[i] ?? ''))) return false;
+  const k = past(words, i + 1, /^(-C|-c|--git-dir|--work-tree|-R|--repo|--prefix)$/); const [sub, act] = [words[k] ?? '', words[k + 1] ?? ''];
+  return GIT_SENDS.test(sub) || PACKAGE_SENDS.test(sub) || (sub === 'pr' && /^(create|comment|merge|review|edit|close|reopen|ready)$/.test(act)) || (sub === 'issue' && /^(create|comment|edit|close|reopen|delete|transfer)$/.test(act)) || (sub === 'release' && /^(create|edit|upload|delete)$/.test(act));
+}
+
 // The patterns in NEVER miss `git -C dir push`, `/usr/bin/git push`, `cd x && git push`, an alias in a subshell and the
-// like. Anything that looks like publishing is refused here as well, on every Bash call, whoever approved it.
-function publishes(command) {
-  const c = String(command ?? '');
-  if (commandsIn(c).some((words) => sends(words))) return true;
+// like. Anything that looks like publishing is refused here as well, on every call that runs a command, whoever approved it.
+const publishes = (command, tool = 'Bash') => !!publishing(command, tool);
+// null, 'sends', or 'hidden': its program cannot be read, and the words after it are those of one that publishes
+function publishing(command, tool) {
+  const c = String(command ?? ''); const all = tool === 'PowerShell' ? commandsInPs(c) : commandsIn(c);
+  const parts = tool === 'PowerShell' ? commandsInPs : commandsIn;
+  if (all.some((words) => sends(words))) return 'sends';
+  const f = filled(c, tool); if (f !== c && parts(f).some((words) => sends(words))) return 'sends';
+  const sure = filled(c, tool, true); const v = veiled(sure, tool);
+  for (const x of new Set([sure, v])) if ((tool !== 'PowerShell' || /(^|[\s;{(|&])[&.]\s*["']?\$\w/.test(x)) && parts(x).some(hidden)) return 'hidden'; // (in PowerShell only & and . start what a variable names)
+  // (only read in PowerShell's own way: the rougher look below would take its here-strings and comments for commands)
+  if (tool === 'PowerShell') return all.some((words) => words.length === 1 && /^(iex|invoke-expression)$/i.test(words[0])) && all.flat().some((w) => /\s/.test(w) && w !== c && publishes(w, tool)) ? 'sends' : null; // 'git …' | iex
   // each simple command on its own: split on ; && || | newlines and command substitutions
   for (const seg of c.split(/;|&&|\|\||\||\n|\$\(|\)|`/)) {
     const words = seg.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
@@ -85,12 +173,12 @@ function publishes(command) {
       if (!/(^|[\\/])git(\.exe)?$/i.test(words[i])) continue;
       let k = i + 1; // skip git's own options to reach the subcommand
       while (k < words.length && words[k].startsWith('-')) k += /^(-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env)$/.test(words[k]) ? 2 : 1;
-      if (/^(push|send-email|request-pull)$/.test(words[k] ?? '')) return true;
+      if (/^(push|send-email|request-pull)$/.test(words[k] ?? '')) return 'sends';
     }
   }
   // gh: reading a pull request (view, diff, checks, list, status, checkout) is how a pre-merge stage finds the change
   return /\bgh\s+pr\s+(?!(view|diff|checks|list|status|checkout)\b)\S/.test(c) || /\bgh\s+pr\s*$/.test(c) || /\bgh\s+(issue|release|api|repo|gist|secret|workflow)\b/.test(c) || /\b(npm|pnpm|yarn)\s+publish\b/.test(c)
-    || /\bcurl\b[^|;&]*-X\s*(POST|PUT|PATCH|DELETE)\b[^|;&]*atlassian\.net/i.test(c);
+    || /\bcurl\b[^|;&]*-X\s*(POST|PUT|PATCH|DELETE)\b[^|;&]*atlassian\.net/i.test(c) ? 'sends' : null;
 }
 
 // A path's real form when only part of it exists (its nearest existing folder, real, and the rest as written), so a
@@ -152,6 +240,16 @@ function its(file, made, { cwd, tool = 'Read', rest = [], sessionId = null, prot
   });
 }
 
+// UTF-16 text, which PowerShell and some editors write on Windows: 'le' or 'be', by its mark or, without one, because it reads
+// as text that way: no NUL character, no half characters, no control characters. null: other text, or no text at all
+const CONTROL = /[\0-\x06\x0e-\x1a\x1c-\x1f\ufffe\uffff]/;
+function utf16(buf) {
+  if (buf[0] === 0xff && buf[1] === 0xfe) return 'le'; if (buf[0] === 0xfe && buf[1] === 0xff) return 'be'; if (!buf.includes(0)) return null;
+  const b = Buffer.from(buf.subarray(0, Math.min(buf.length, 8000) & ~1)); const zeros = [0, 0]; for (let i = 0; i < b.length; i += 1) if (!b[i]) zeros[i % 2] += 1;
+  const kind = zeros[1] >= zeros[0] ? 'le' : 'be'; const t = (kind === 'be' ? b.swap16() : b).toString('utf16le').replace(/[\ud800-\udbff]$/, ''); // (the last character may be cut)
+  return !CONTROL.test(t) && t.isWellFormed() ? kind : null;
+}
+const textOf = (buf) => { const k = utf16(buf); return k ? (k === 'be' ? Buffer.from(buf.subarray(0, buf.length & ~1)).swap16() : buf).toString('utf16le') : buf.toString('utf8'); };
 // Git Bash on Windows writes C:\work as /c/work; a path a run took from a command may look like that.
 const native = (p, platform = process.platform) => (platform === 'win32' && typeof p === 'string' ? p.replace(/^[\\/]([A-Za-z])(?=[\\/]|$)/, (_m, d) => `${d.toUpperCase()}:`).replace(/^[A-Z]:$/, '$&\\') : p);
 // a pattern with each choice of its braces written out: "{a,b}/*" is "a/*" and "b/*". null: more than anybody means
@@ -225,9 +323,10 @@ function mayMean(word, protect, cwd) {
 }
 // A folder above what is shut: 'in' is one that has little else of interest to a run (from the hidden folder down:
 // .testlab, .claude), 'above' one outside the run's own folders (the home folder, say). null: not above it, or the project's
+// top: the folder Claude Code keeps all its files in, which is not hidden when CLAUDE_CONFIG_DIR moved it
 function parentOf(dir, protect, cwd, roots) {
   const d = low(realish(dir, cwd)); const at = d.endsWith(path.sep) ? d : d + path.sep; let found = null;
-  for (const x of shutOf(protect)) { const tree = low(realish(x.tree, cwd)); if (!tree.startsWith(at)) continue; if (tree.slice(at.length - 1).split(path.sep).slice(1, -1).some((n) => n.startsWith('.'))) found ??= 'above'; else if (tree.split(path.sep).slice(0, -1).some((n) => n.startsWith('.'))) return 'in'; }
+  for (const x of shutOf(protect)) { const tree = low(realish(x.tree, cwd)); if (!tree.startsWith(at)) continue; const top = x.top ? low(realish(x.top, cwd)) : null; if (top && (d === top || d.startsWith(top + path.sep))) return 'in'; if (top?.startsWith(at)) found ??= 'above'; if (tree.slice(at.length - 1).split(path.sep).slice(1, -1).some((n) => n.startsWith('.'))) found ??= 'above'; else if (tree.split(path.sep).slice(0, -1).some((n) => n.startsWith('.'))) return 'in'; }
   return found === 'above' && (roots ?? []).length && !outside(dir, roots, cwd) ? null : found;
 }
 const LISTS = /^(ls|dir|cd|pushd|popd|test|\[|\[\[|mkdir|stat|du|echo|printf|pwd|dirname|basename|realpath|readlink|file|tree|git|for|export|set-location|get-location|test-path)$/;
@@ -246,7 +345,7 @@ const named = (text, protect, cwd) => { const c = low(text.replace(/\\+/g, '/').
 function touches(command, protect, cwd, { roots = null, since = 0 } = {}, depth = 0) {
   if (!shutOf(protect).length || depth > 3) return null; if (inShut('.', protect, cwd)) return 'named'; const home = require('node:os').homedir();
   let line = String(command ?? ''); if (named(line, protect, cwd)) return 'named';
-  line = line.replace(/\$(HOME\b|\{HOME\}|env:USERPROFILE\b|env:HOME\b)/gi, () => home); const vars = new Map();
+  line = line.replace(/\$(HOME\b|\{HOME\}|env:USERPROFILE\b|env:HOME\b)/gi, () => home); const top = shutOf(protect).find((x) => x.top)?.top; if (top) line = line.replace(/\$(CLAUDE_CONFIG_DIR\b|\{CLAUDE_CONFIG_DIR\}|env:CLAUDE_CONFIG_DIR\b)/gi, () => top); const vars = new Map();
   for (const m of line.matchAll(/(?:^|[\s;&(])\$?([A-Za-z_]\w*)\s?=\s?("[^"$`]*"|'[^']*'|[^\s;&|)$`"']+)/g)) vars.set(m[1], m[2].replace(/^["']|["']$/g, ''));
   for (let i = 0; i < 3 && vars.size; i += 1) line = line.replace(/\$\{(\w+)\}|\$(\w+)/g, (all, a, b) => vars.get(a ?? b) ?? all); if (named(line, protect, cwd)) return 'named';
   let out = null; const say = (x) => { if (x === 'named' || !out) out = x; };
@@ -264,7 +363,7 @@ function touches(command, protect, cwd, { roots = null, since = 0 } = {}, depth 
       }
       if (goes && !args.some((w) => /[\\/]/.test(w)) && parentOf('.', protect, at, roots)) say('parent');
       const file = RUNS.test(name) ? args.find((w) => /\.\w+$|\//.test(w)) : /[\\/]/.test(words[0]) ? words[0] : null;
-      if (file) { let body = null; try { const f = path.resolve(at, native(file)); const st = fs.statSync(f); if (st.isFile() && st.size < 1e6 && Math.max(st.mtimeMs, st.ctimeMs) >= since) body = fs.readFileSync(f, 'utf8'); } catch { /* none */ } if (body != null && !body.includes('\0')) { if (named(body, protect, at)) return 'named'; if (SHELLS.test(path.basename(file))) { const x = touches(body, protect, at, { roots, since }, depth + 1); if (x) say(x); } } }
+      if (file) { let body = null; try { const f = path.resolve(at, native(file)); const st = fs.statSync(f); if (st.isFile() && st.size < 1e6 && Math.max(st.mtimeMs, st.ctimeMs) >= since) body = textOf(fs.readFileSync(f)); } catch { /* none */ } if (body != null && !body.includes('\0')) { if (named(body, protect, at)) return 'named'; if (SHELLS.test(path.basename(file))) { const x = touches(body, protect, at, { roots, since }, depth + 1); if (x) say(x); } } }
     }
   }
   return out;
@@ -274,10 +373,10 @@ function touches(command, protect, cwd, { roots = null, since = 0 } = {}, depth 
 function decide(input, { roots = null, protect = null, made = null } = {}) {
   const tool = input?.tool_name; const t = input?.tool_input ?? {};
   const say = (permissionDecision, permissionDecisionReason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
-  if (tool === 'Bash' && publishes(t.command)) return say('deny', PUBLISH_REFUSED);
+  const command = commandOf(input); const sent = command == null ? null : publishing(command, tool); if (sent) return say('deny', sent === 'hidden' ? HIDDEN_REFUSED : PUBLISH_REFUSED);
   if (shutOf(protect).length) {
     const cwd = native(input?.cwd) || process.cwd();
-    if (/^(Bash|PowerShell|Monitor)$/.test(tool ?? '')) { const x = touches(t.command, protect, cwd, { roots, since: made?.since ?? 0 }); if (x) return say('deny', SHUT[x]); }
+    if (command != null) { const x = touches(command, protect, cwd, { roots, since: made?.since ?? 0 }); if (x) return say('deny', SHUT[x]); }
     if (/^(Read|Glob|Grep)$/.test(tool ?? '')) {
       const places = placesOf(tool, t) ?? []; if (places.some(({ at, rest }) => inShut(at, protect, cwd) || (rest.length && mayMean([at, ...rest].join('/'), protect, cwd)))) return say('deny', SHUT.named);
       if (tool === 'Grep' && (places.length ? places : [{ at: '.' }]).some(({ at }) => parentOf(at, protect, cwd, roots))) return say('deny', SHUT.parent);
@@ -292,32 +391,44 @@ function decide(input, { roots = null, protect = null, made = null } = {}) {
   return {};
 }
 
-// One line of a shell's env file. Single quotes keep every character as it is; a quote inside is closed, escaped and
-// reopened. A name that is not a plain variable name or a value with a line break is left out (never half-written).
+// One line of a shell's env file. Single quotes keep every character as it is; a quote inside stands in double quotes between
+// two such parts, never behind a backslash: Claude Code reads this file itself for its PowerShell commands, and one line it
+// does not know (its hooks reference: "Persisted variables in PowerShell commands") keeps every value from them. A name
+// that is not a plain variable name or a value with a line break is left out (never half-written).
 function exportLine(name, value) {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(name)) || typeof value !== 'string' || /[\r\n\0]/.test(value)) return null;
-  return `export ${name}='${value.replace(/'/g, `'\\''`)}'`;
+  return `export ${name}='${value.replace(/'/g, `'"'"'`)}'`;
 }
 // SessionStart: Claude Code names a file (CLAUDE_ENV_FILE) whose lines its later Bash commands start with. The run's
 // secrets go there and nowhere else; the file Test Lab left them in is removed here, the moment it was read.
 // place.sh: the run's own adb and the mark on what it starts (run-place.js). Never on Windows, where a line that is no
 // plain NAME='value' would keep the whole file from Claude Code's PowerShell commands.
+// What did not get there is told to the session (what is printed here is) by name, and to Test Lab in handed.json when that
+// was none of its values. (Test Lab knows of a value no variable can hold, null in the file, before the start.)
 function handEnv(dir, envFile) {
   if (envFile && process.platform !== 'win32') { let place = null; try { place = fs.readFileSync(path.join(dir, 'place.sh'), 'utf8'); } catch { /* none: a run without phones */ } if (place) fs.appendFileSync(envFile, place); }
   const file = path.join(dir, 'secrets.json');
   let j = null; try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return { ok: false, why: 'none' }; }
   try { fs.rmSync(file, { force: true }); } catch { /* Test Lab removes it too */ }
-  if (!envFile) return { ok: false, why: 'no env file' };
+  const tell = (missing) => { if (missing.length) process.stdout.write(`These environment variables could not be set in this session: ${missing.join(', ')}. What needs one of them is blocked; say so by its name.\n`); };
+  if (!envFile) { const missing = Object.keys(j ?? {}); fs.writeFileSync(path.join(dir, 'handed.json'), JSON.stringify({ missing })); tell(missing); return { ok: false, why: 'no env file' }; }
   const lines = Object.entries(j ?? {}).map(([k, v]) => exportLine(k, v)).filter(Boolean);
   if (lines.length) fs.appendFileSync(envFile, `${lines.join('\n')}\n`);
+  tell(Object.entries(j ?? {}).filter(([k, v]) => !exportLine(k, v)).map(([k]) => k));
+  const slashed = process.platform === 'win32' ? Object.entries(j ?? {}).filter(([k, v]) => exportLine(k, v) && /[\\/]/.test(v)).map(([k]) => k) : [];
+  if (slashed.length) process.stdout.write(`These environment variables are set for the Bash tool only, a PowerShell tool would not have them: ${slashed.join(', ')}. Use Bash for what needs them; powershell started from Bash has them too.\n`);
   return { ok: true, count: lines.length };
 }
+
+// Which session this is, for Test Lab: Claude Code may answer a start too late, or while Test Lab is closed. The first one
+// after a start counts (Test Lab removes the file before each).
+function sayWho(dir) { const id = JSON.parse(readStdin()).session_id; if (/^[a-f0-9-]{36}$/.test(id)) fs.writeFileSync(path.join(dir, 'session.json'), JSON.stringify({ sessionId: id, at: Date.now() }), { flag: 'wx' }); }
 
 function readStdin() { try { return fs.readFileSync(0, 'utf8'); } catch { return ''; } }
 
 if (require.main === module) {
   const [mode, dir] = process.argv.slice(2);
-  if (mode === 'env') { try { handEnv(String(dir ?? ''), process.env.CLAUDE_ENV_FILE); } catch { /* the run goes on without them and says so */ } process.exit(0); }
+  if (mode === 'env') { try { handEnv(String(dir ?? ''), process.env.CLAUDE_ENV_FILE); } catch { /* the run goes on without them and says so */ } try { sayWho(String(dir ?? '')); } catch { /* known already, or found by its job */ } process.exit(0); }
   if (mode === 'pre') {
     let input = null; try { input = JSON.parse(readStdin()); } catch { input = null; }
     let held = {}; try { held = JSON.parse(fs.readFileSync(path.join(String(dir ?? ''), 'hook.json'), 'utf8')) ?? {}; } catch { held = {}; }
@@ -329,4 +440,4 @@ if (require.main === module) {
   process.exit(2);
 }
 
-module.exports = { NEVER, PUBLISH_REFUSED, publishes, decide, own, its, native, outside, realish, exportLine, handEnv };
+module.exports = { SHELL_TOOLS, commandOf, NEVER, PUBLISH_REFUSED, publishes, decide, own, its, native, outside, realish, exportLine, handEnv, utf16, textOf };

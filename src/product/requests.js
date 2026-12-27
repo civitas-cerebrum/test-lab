@@ -7,7 +7,7 @@
 // back right after. The record, refusals too, stays on the ticket.
 'use strict';
 const crypto = require('node:crypto'); const fs = require('node:fs');
-const { mayAlone, allStages } = require('./projects'); const { textDoubt } = require('./doubts');
+const { triedParts, idOf, words, unknown } = require('../../renderer/post-record.js'); const { mayAlone, allStages } = require('./projects'); const { textDoubt } = require('./doubts');
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex'); const now = () => new Date().toISOString();
 const same = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
@@ -24,7 +24,7 @@ const NAMED = /^([A-Z][A-Z0-9]+-\d+)(?:-.*)?\.json$/;
 
 // The mark a review leaves next to a file: <file>.reviewed.json, { "reviewed": true, "sha256": "<of the file>" }.
 function reviewDoubt(file, hash) {
-  let m = null; try { m = JSON.parse(fs.readFileSync(`${file}.reviewed.json`, 'utf8')); } catch { m = null; }
+  let m = null; try { m = require('../text-file').readJsonFile(`${file}.reviewed.json`); } catch { m = null; }
   if (m?.reviewed !== true && m?.masked !== true) return 'is not marked as reviewed or masked'; return m.sha256 === hash ? null : 'changed after it was reviewed';
 }
 // What one click approves: everything that is sent, and what of it already went.
@@ -40,10 +40,12 @@ function createRequests(d) {
   const change = (pid, key, id, fn) => { let out = null; update(pid, (st) => { const r = st.tickets[key]?.requests?.find((x) => x.id === id); if (r && fn(r, st.tickets[key]) !== false) { r.sha = fingerprint(r); out = r; } }); return out; };
   const target = (pid, key) => ({ screen: 'ticket', pid, key }); const some = (r) => (r.writes ?? []).some((w) => w.ok);
   const what = (r) => (r.action === 'move' ? `move it to "${r.to}"` : r.action === 'both' ? `post a comment and move it to "${r.to}"` : 'post a comment');
+  // what of it was sent and never answered: nobody is told that it was not sent
+  const open = (r) => triedParts(r.draft).filter(unknown); const notKnown = (r) => (open(r).length ? ` Not known whether it is in Jira: ${words(open(r))}. Look at the ticket before anything of it is asked for again.` : '');
   const did = (r) => (r.action === 'move' ? `Moved to "${r.to}"` : r.action === 'both' ? `Posted, then moved to "${r.to}"` : 'Posted');
   const may = (project, r) => r.fresh && (r.text == null || mayAlone(project, 'comment', r.at)) && (!r.to || mayAlone(project, 'move', r.at));
   const answer = (r) => (r.state === 'refused' ? { ok: false, id: r.id, ticket: r.key, state: 'refused', error: r.error } : { ok: true, id: r.id, ticket: r.key, action: r.action, state: r.state === 'sending' ? 'waiting' : r.state, ...(r.how ? { how: r.how } : {}), ...(r.url ? { url: r.url } : {}), ...(r.state !== 'done' && some(r) ? { sent: r.writes.filter((w) => w.ok).map((w) => w.name ?? w.kind) } : {}),
-    note: r.state === 'done' ? `${did(r)}, ${r.how}.` : r.state === 'declined' ? `The owner said no: ${some(r) ? 'the rest is not sent' : 'nothing is sent'}. Do not ask for the same again.` : `It waits for the owner's click in Test Lab.${[...(r.hold ?? []), r.error].filter(Boolean).map((h) => ` ${h}`).join('')}` });
+    note: r.state === 'done' ? `${did(r)}, ${r.how}.` : r.state === 'declined' ? `The owner said no: ${some(r) || open(r).length ? 'the rest is not sent' : 'nothing is sent'}.${notKnown(r)} Do not ask for the same again.` : `It waits for the owner's click in Test Lab.${[...(r.hold ?? []), r.error].filter(Boolean).map((h) => ` ${h}`).join('')}${notKnown(r)}` });
   // the outcome beside the file; told: which one was written there, so a start after a crash writes what is missing
   const tell = (pid, r) => { let ok = true; try { ok = onRequest({ file: r.file, ...answer(r) }) !== false; } catch { ok = false; } if (ok && r.told !== r.state) change(pid, r.key, r.id, (x) => { if (x.state !== r.state) return false; x.told = r.state; return true; }); };
   const say = (pid, r, n) => { notify({ target: target(pid, r.key), ...n }); change(pid, r.key, r.id, (x) => { x.noted = true; }); }; // noted: the person was told that it waits (or a start tells them)
@@ -71,6 +73,7 @@ function createRequests(d) {
   }
   const wayTo = async (jira, r) => (await jira.transitions(r.key)).find((x) => same(x.to, r.to)) ?? null; const noWay = (r) => `Jira offers no move to "${r.to}" from where ${r.key} is.`;
   const isDone = (way) => way.category !== 'new' && way.category !== 'indeterminate'; // not known counts as Done
+  const FILE_CLOCK = 20; // ms: Windows dates a file by a clock that moves in steps of up to 16 ms, so a file can look older than it is
   // a request says where the ticket was when it was written: a status that changed since makes it an old one
   const movedSince = async (jira, r) => { const at = (await jira.statusHistory(r.key)).changes.at(-1)?.at; return at && at > Date.parse(r.asked) + (jira.clockAhead?.() ?? 0) ? `The status of ${r.key} changed after this was asked. Look at the ticket and ask again.` : null; };
   async function noMove(project, jira, r, issue) {
@@ -128,7 +131,7 @@ function createRequests(d) {
       const asked = Date.parse(input.at); if (Number.isNaN(asked)) return no('A request needs "at": the time you write it, such as 2026-05-01T10:15:00Z.');
       if (asked - Date.now() > 5 * 60e3) return no(`"at" is in the future: ${input.at}.`);
       if (Date.now() - asked > TAKEN_WITHIN) return no(`The request is from ${new Date(asked).toISOString()}: one older than a day is not taken. Look at the ticket and ask again.`);
-      r.asked = new Date(Math.min(asked, Date.parse(at))).toISOString(); const jira = jiraFor(project); const waiting = (load(pid).tickets[key]?.requests ?? []).filter((x) => x.state === 'waiting');
+      r.asked = new Date(Math.min(asked, Date.parse(at) + FILE_CLOCK)).toISOString(); const jira = jiraFor(project); const waiting = (load(pid).tickets[key]?.requests ?? []).filter((x) => x.state === 'waiting');
       if (waiting.length >= WAITING_MAX) return no(`${WAITING_MAX} requests already wait on ${key}.`);
       let body = ''; let refused = []; let given = ''; const held = new Map(); // the files as they were read, once: what is looked through is what may go
       if (hasText) {
@@ -193,9 +196,24 @@ function createRequests(d) {
     if (tried.comment && r.draft.text != null && await arrived(jira, key, { kind: 'comment', text: tried.comment.text ?? r.draft.text, tried: tried.comment.at })) found.push({ kind: 'comment', ok: true, url: `${jira.base ?? ''}/browse/${key}`, ...(r.auto ? { auto: true } : {}) });
     for (const a of r.draft.attachments ?? []) if (tried.files?.[a.path] && await arrived(jira, key, { kind: 'attachment', path: a.path, tried: tried.files[a.path] }) === true) found.push({ kind: 'attachment', name: a.name, path: a.path, ok: true, ...(r.auto ? { auto: true } : {}) });
     if (tried.move && r.draft.move && await arrived(jira, key, { kind: 'move', to: r.draft.move, tried: tried.move })) found.push({ kind: 'move', to: r.draft.move, ok: true, ...(r.auto ? { auto: true } : {}) });
-    if (!found.length) return false; let all = false;
-    update(pid, (st) => { const t = st.tickets[key]; const x = t.requests.find((y) => y.id === id); enter(t, x, x.auto); d.fold(t, found); d.movedBy(t, found); all = d.allGone(t.draft); leave(t, all ? 'posted' : 'waiting', x.error); });
+    return !!found.length && noted(pid, key, id, found);
+  }
+  // Parts of it that are there after all join its record; a request that is over stays over. true: all of it had gone out.
+  function noted(pid, key, id, found) {
+    let all = false;
+    update(pid, (st) => { const t = st.tickets[key]; const x = t.requests.find((y) => y.id === id); const { state, error, autoAt } = x; enter(t, x, x.auto); x.autoAt = autoAt; d.fold(t, found); d.movedBy(t, found); all = d.allGone(t.draft); leave(t, all ? 'posted' : 'waiting', error); if (state !== 'waiting' && state !== 'sending' && !all) { x.state = state; x.error = error; x.noted = true; } x.sha = fingerprint(x); });
     return all;
+  }
+  // The person looked at a part that had no answer: it is there, or it is not and may be sent with the next click.
+  function settle(pid, key, id, part, there) {
+    return inLine(`${pid}:${key}`, () => {
+      const r = recOf(pid, key, id); const w = r && r.state !== 'sending' ? triedParts(r.draft).find((y) => idOf({ ...y, of: r.id }) === part) : null; if (!w) return r?.answers?.some((a) => a.id === part && a.there === there) ? { ok: true } : { ok: false, error: 'That was answered already. Nothing was changed.' }; // (a double click is no error)
+      if (!FREE.includes(load(pid).tickets[key].state)) return { ok: false, error: `${key} is in use at this moment. Try again when that is done.` };
+      if (there) { const { unsure: _u, tried: _t, retry: _r, error: _e, text: _x, ...own } = w; noted(pid, key, id, [{ ...own, ok: true, said: true, note: 'you looked: it is there' }]); }
+      else change(pid, key, id, (x) => { if (w.kind === 'attachment') delete x.draft.tried.files[w.path]; else delete x.draft.tried[w.kind]; });
+      change(pid, key, id, (x) => { x.answers = [...(x.answers ?? []), { id: part, there }].slice(-20); });
+      tell(pid, recOf(pid, key, id)); return { ok: true };
+    });
   }
   const tellDone = (pid, r) => { if (r.writes.every((w) => w.auto)) notify({ kind: 'alone', id: `${pid}:${r.id}`, target: target(pid, r.key), title: `${r.key}: ${r.action === 'move' ? `moved to "${r.to}"` : r.action === 'both' ? `posted a comment and moved to "${r.to}"` : 'posted a comment'} for the coordinator`, body: 'Without approval, as you allowed in Settings → Permissions.' }); tell(pid, r); };
   async function send(pid, key, id, { auto = false } = {}) {
@@ -240,7 +258,7 @@ function createRequests(d) {
   // notification that was not shown, is made up for.
   const CUT = 'Test Lab was closed while it was going out. What may have arrived is looked for in Jira before anything is sent.';
   function recover() {
-    for (const p of projects.all().projects) {
+    for (const p of projects.all().projects) try {
       const cut = []; const all = Object.values(load(p.id).tickets);
       if (all.some((t) => t.draft?.asked || t.requests?.some((r) => r.state === 'sending'))) update(p.id, (st) => { for (const t of Object.values(st.tickets)) { if (t.draft?.asked) { cut.push(t.draft.asked); leave(t, 'waiting', CUT); } for (const r of t.requests ?? []) if (r.state === 'sending') { cut.push(r.id); r.state = 'waiting'; r.noted = false; r.error = CUT; r.sha = fingerprint(r); } } });
       const recent = (r) => Date.now() - Date.parse(r.takenAt) < CLICK_WITHIN;
@@ -250,9 +268,9 @@ function createRequests(d) {
         if (x.state === 'waiting' && !x.noted) say(p.id, x, was ? { kind: 'approval', id: `${p.id}:${r.id}:cut`, title: `${r.key}: a coordinator request was cut off`, body: x.error } : askedNote(p.id, x));
         tell(p.id, recOf(p.id, r.key, r.id));
       });
-    }
+    } catch (err) { console.error('requests of', p.id, err.message); } // (one project's record never keeps the others, or the window, from starting)
   }
-  return { ask, decide, unread, refusedNote, leave, recover };
+  return { ask, decide, settle, unread, refusedNote, leave, recover };
 }
 
 module.exports = { createRequests };

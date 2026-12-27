@@ -37,8 +37,8 @@ function carryYes(gate, { key, type }, before, after) { const sum = (text) => su
 const holdsOf = (gate) => [...new Set(Object.values(gate?.passed ?? {}).map((y) => y.hold).filter(Boolean))];
 
 // open: the team's rules in the project file are not the ones the person confirmed
-const openText = (open) => `this project's plugins and checks ${open.why === 'removed' ? 'were taken out of the project file outside Test Lab' : open.why === 'changed' ? 'were changed outside Test Lab' : 'were not confirmed in this Test Lab yet'}. Look at them and confirm them in Settings → Project → Advanced: plugins and checks`;
-const unconfirmed = (cmd, what) => cmd.open ? openText(cmd.open) : `${what} ${cmd.changed ? 'is not the command you confirmed' : cmd.unsealed ? 'needs your yes once more (it was given before Test Lab kept it safe, or written by another program)' : 'is not confirmed yet'}. Look at it and confirm it in Settings → Project → Advanced: plugins and checks`;
+const openText = (open) => open.why === 'unread' ? "what you confirmed of this project's plugins and checks cannot be read: this computer's keychain is locked, or refused Test Lab. Unlock it and try again" : `this project's plugins and checks ${open.why === 'removed' ? 'were taken out of the project file outside Test Lab' : open.why === 'changed' ? 'were changed outside Test Lab' : 'were not confirmed in this Test Lab yet'}. Look at them and confirm them in Settings → Project → Advanced: plugins and checks`;
+const unconfirmed = (cmd, what) => cmd.open ? openText(cmd.open) : cmd.unread ? `your yes to ${what} cannot be read: this computer's keychain is locked, or refused Test Lab. Unlock it and try again` : `${what} ${cmd.changed ? 'is not the command you confirmed' : cmd.unsealed ? 'needs your yes once more (it was given before Test Lab kept it safe, or written by another program)' : 'is not confirmed yet'}. Look at it and confirm it in Settings → Project → Advanced: plugins and checks`;
 
 // A file the check named to go out instead: only from the run's folder or from beside the file it was given, whatever it
 // links to, and small enough. { file } or { error }
@@ -106,7 +106,7 @@ async function checkDraft({ cmd, draft, key, type = '', from = '', run = '', fol
             if (x.kind === 'jira-issue') {
               const o = d.defects[Number(x.id.split(':')[1])]; const [first, ...rest] = text.split('\n'); const body = rest.join('\n').trim(); const summary = first.trim();
               if (!body || summary.length > TEXT_MAX.summary || body.length > TEXT_MAX.body) return stop(x, `the bug it wrote needs a first line of at most ${TEXT_MAX.summary} characters, an empty line and a text of at most ${TEXT_MAX.body.toLocaleString('en')}`);
-              o.before ??= { summary: o.summary, body: o.body }; o.summary = summary; o.body = body;
+              o.before ??= { summary: o.summary, body: o.body }; if (summary !== o.summary) { const was = (d.renamed ??= []).find((y) => y.to === o.summary); if (was) was.to = summary; else d.renamed.push({ from: o.summary, to: summary }); } o.summary = summary; o.body = body;
             } else if (x.kind === 'pr-body' && d.pr.title != null) { // a new pull request: its first line is the title, as for a bug
               const [first, ...rest] = text.split('\n'); const body = rest.join('\n').trim(); if (!body) return stop(x, 'the pull request it wrote needs a first line as its title, an empty line and a text');
               gate.changed.pr ??= { before: d.pr.text }; d.pr.title = first.trim(); d.pr.text = body;
@@ -128,10 +128,10 @@ async function checkDraft({ cmd, draft, key, type = '', from = '', run = '', fol
 
 // The proof before a passed ticket is moved: { ok } or { ok: false, error }
 async function prove({ cmd, values, env = {}, mask = (x) => x }) {
-  if (!cmd.confirmed) return { ok: false, error: `not moved: ${unconfirmed(cmd, 'the proof before the move')}` };
+  if (!cmd.confirmed) return { ok: false, undecided: true, error: `not moved: ${unconfirmed(cmd, 'the proof before the move')}` };
   const r = await runCommand({ ...cmd, values, env, mask, fields: PROOF }); const told = r.said ? [r.said.reason, ...(r.said.problems ?? [])].filter(Boolean) : r.lines; const words = told.length ? `: ${told.slice(0, 8).join(' / ')}` : '';
-  if (!r.ran) return { ok: false, error: `not moved: the team's proof gave no answer, ${r.error}${words}` };
-  if (r.code === 0 && r.unread) return { ok: false, error: `not moved: ${r.unread.replace("the check's", "the proof's")}${words}` };
+  if (!r.ran) return { ok: false, undecided: true, error: `not moved: the team's proof gave no answer, ${r.error}${words}` };
+  if (r.code === 0 && r.unread) return { ok: false, undecided: true, error: `not moved: ${r.unread.replace("the check's", "the proof's")}${words}` };
   return r.code === 0 && r.said?.ok !== false ? { ok: true } : { ok: false, error: `not moved: the team's proof said no${r.code ? ` (code ${r.code})` : ''}${words}` };
 }
 

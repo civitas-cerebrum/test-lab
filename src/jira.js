@@ -3,13 +3,15 @@ const legacy = require('./legacy');
 // timeout, and every failure swallowed, so without a network the app behaves exactly as before.
 const fs = require('node:fs');
 const path = require('node:path');
+const { plain, obj, when, wordsOf, parsed } = require('./shape');
 
 const TIMEOUT_MS = 8000;
 const BATCH = 60;
 
 function createJira({ cacheFile, site, credentials, baseUrl = null }) {
   let cache = { issues: {}, fetchedAt: null };
-  try { cache = { issues: {}, fetchedAt: null, ...JSON.parse(fs.readFileSync(cacheFile, 'utf8')) }; } catch { /* no cache yet */ }
+  // (only what has the right form: the loop's titles come from here)
+  try { const j = parsed(fs.readFileSync(cacheFile, 'utf8')); cache = { fetchedAt: when(j?.fetchedAt), issues: Object.fromEntries(Object.entries(obj(j?.issues) ?? {}).filter(([, i]) => plain(i)).map(([k, i]) => [k, { ...wordsOf(i, ['summary', 'status', 'type', 'parent']), at: when(i.at) }])) }; } catch { /* no cache yet */ }
   const status = { state: 'idle', lastError: null, lastOk: cache.fetchedAt, busy: false };
   const base = () => baseUrl ?? (site() ? `https://${site()}` : null);
 
@@ -46,7 +48,7 @@ function createJira({ cacheFile, site, credentials, baseUrl = null }) {
     if (status.busy) return 0;
     if (!base() || !creds.email || !creds.token) { status.state = 'not set up'; return 0; }
     const day = Date.now() - 24 * 3600e3;
-    const want = [...new Set(keys)].filter((k) => /^[A-Z][A-Z0-9]+-\d+$/.test(k) && (force || !cache.issues[k] || Date.parse(cache.issues[k].at) < day));
+    const want = [...new Set(keys)].filter((k) => /^[A-Z][A-Z0-9]+-\d+$/.test(k) && (force || !cache.issues[k] || !(Date.parse(cache.issues[k].at) >= day)));
     if (!want.length) return 0;
     status.busy = true;
     const got = {};

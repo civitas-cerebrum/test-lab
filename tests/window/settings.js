@@ -12,6 +12,9 @@ module.exports = (win, app) => {
     try {
       await wait(1500); await until(`!!studio.data`); await js(`document.querySelector('#gear').click()`); await until(`sheet.mode === 'settings' && !!document.querySelector('#sheet [data-group=jira]')`);
       const pid = await js(`studio.pid`);
+      // 0 what the page covers cannot be reached with the keyboard; it can again when Settings is closed (17g)
+      const under = () => js(`(() => { const had = document.activeElement; const b = [...document.querySelectorAll('#studio button, #studio input')].find((x) => x.getClientRects().length); b?.focus(); const on = !!b && document.activeElement === b; had?.focus?.(); return b ? on : null; })()`);
+      const covered = await under(); log('0 a button under the page takes the keyboard:', covered); check(covered === false, `what Settings covers takes the keyboard: ${covered}`);
       // 1 Settings is a page under the header (the prototype's), not a modal: Jira, Project, Permissions, Notifications, Coordinator, App
       const page = JSON.parse(await js(`(() => { const s = document.querySelector('#sheet'); const r = s.getBoundingClientRect(); const top = document.querySelector('#top').getBoundingClientRect();
         return JSON.stringify({ left: Math.round(r.left), width: Math.round(r.width), under: Math.round(r.top - top.bottom), title: s.querySelector('h2')?.textContent, groups: [...s.querySelectorAll('section.sgroup > h3')].filter((h) => h.checkVisibility()).map((h) => h.textContent.trim()), text: s.innerText.replace(/\\s+/g, ' '), setupEntries: [...s.querySelectorAll('button, a')].filter((b) => b.offsetParent && /run setup|onboarding/i.test(b.textContent)).length,
@@ -99,6 +102,10 @@ module.exports = (win, app) => {
       const kept = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'notifications.json'), 'utf8')).kinds;
       log('17b switched off "post failed" → kept:', JSON.stringify(kept), '| still unchecked after redraw:', await js(`!document.querySelector('[data-notify-kind=post-failed]').checked`));
       if (kept['post-failed'] !== false || !(await js(`!document.querySelector('[data-notify-kind=post-failed]').checked`))) throw new Error('the switch was not kept');
+      // 17b2 a switch that cannot be saved says so, and the box is as it is kept (a folder in the file's place: not writable on any system)
+      { const f = path.join(app.getPath('userData'), 'notifications.json'); fs.renameSync(f, `${f}.away`); fs.mkdirSync(f); try { await js(`document.querySelector('[data-notify-kind=approval]').click()`); await until(`!!document.querySelector('[data-notify-failed]')`); } finally { fs.rmdirSync(f); fs.renameSync(`${f}.away`, f); }
+        const said = await js(`document.querySelector('[data-notify-failed]').innerText`); const box = await js(`document.querySelector('[data-notify-kind=approval]').checked`); log('17b2 not saved:', said, '| ticked as kept:', box); if (!/^Not saved: ".+" is still on\. /.test(said) || !box) throw new Error('a switch that was not saved says nothing');
+        await js(`document.querySelector('[data-notify-kind=approval]').click()`); await until(`!document.querySelector('[data-notify-failed]')`); await js(`document.querySelector('[data-notify-kind=approval]').click()`); await wait(300); }
       const n0 = (global.testLabNotifications ?? []).length;
       await js(`document.querySelector('[data-sheet=notify-test]').click()`); await until(`/Sent/.test(document.querySelector('#notify-settings .n-status').innerText)`);
       log('17c test notification →', await js(`document.querySelector('#notify-settings .n-status').innerText`), '| sent:', (global.testLabNotifications ?? []).length - n0);
@@ -133,6 +140,7 @@ module.exports = (win, app) => {
       const front = JSON.parse(await js(`JSON.stringify({ sheet: sheet.mode ?? null, studio: !!studio.open, chat: typeof chat !== 'undefined' && !!chat.open })`));
       log('17g update notification clicked with Settings open →', JSON.stringify(front));
       fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, 'settings-update-click.png'), (await require('./capture')(win)).toPNG());
+      check(await under() === true, 'after Settings is closed the page does not take the keyboard');
       if (front.sheet || !front.studio || front.chat) throw new Error(`the click left something over its target: ${JSON.stringify(front)}`);
     } catch (err) { log('FAILED', err.stack ?? err); }
     app.quit();

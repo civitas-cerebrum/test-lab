@@ -12,8 +12,10 @@ const legacy = require('./legacy');
 // Sibling checkouts of the workspace are read too: runs often keep their evidence there.
 const fs = require('node:fs');
 const os = require('node:os');
+const { claudeDir } = require('./claude-home'); const { textOf, readTextFile } = require('./text-file');
 const path = require('node:path');
 const { recordRoots } = require('./checkout');
+const { plain, obj, objs, word, words, when, shown, wordsOf, wordMap } = require('./shape');
 
 const KEY_RE = /\b[A-Z][A-Z0-9]+-\d+\b/g;
 const isKey = (v) => typeof v === 'string' && /^[A-Z][A-Z0-9]+-\d+$/.test(v);
@@ -39,8 +41,8 @@ const DEFAULT_STATUSES = {
 const lanesFor = (env) => LANES.map((l) => (l.id === '2' ? { ...l, name: env, hint: `Confirm on ${env}` } : l.id === '3-trunk' ? { ...l, name: `Rework on ${env}`, hint: `Confirm a Rework on ${env}` } : l));
 // the pipeline config's statuses; an older config names the test-env statuses "trunk" (read as testEnv, never written)
 function statusesOf(cfg) {
-  const { trunk, ...own } = cfg?.jira?.statuses ?? {};
-  return { ...DEFAULT_STATUSES, ...own, testEnv: own.testEnv ?? trunk ?? DEFAULT_STATUSES.testEnv };
+  const own = obj(obj(cfg?.jira)?.statuses) ?? {}; const names = (v) => (word(v) ? [word(v)] : Array.isArray(v) ? words(v) : null);
+  return { development: names(own.development) ?? DEFAULT_STATUSES.development, testEnv: names(own.testEnv) ?? names(own.trunk) ?? DEFAULT_STATUSES.testEnv, test: word(own.test) || DEFAULT_STATUSES.test };
 }
 
 // ---------- safe readers ----------
@@ -50,17 +52,31 @@ const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } 
 const list = (p) => { try { return fs.readdirSync(p).filter((n) => !n.endsWith('.tmp')); } catch { return []; } };
 const readText = (p, max = 0) => {
   try {
-    if (!max) return fs.readFileSync(p, 'utf8');
+    if (!max) return readTextFile(p);
     const fd = fs.openSync(p, 'r');
     try {
       const buf = Buffer.alloc(max);
-      return buf.subarray(0, fs.readSync(fd, buf, 0, max, 0)).toString('utf8');
+      return textOf(buf.subarray(0, fs.readSync(fd, buf, 0, max, 0)));
     } finally { fs.closeSync(fd); }
   } catch { return null; }
 };
-const readJson = (p) => { const t = readText(p); if (t == null) return null; try { return JSON.parse(t); } catch { return null; } };
-// A partly written last line simply fails to parse and is dropped.
-const readJsonl = (p) => (readText(p) ?? '').split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+// A file that should hold one object: that object, or null. odd(file) is told of a file that is there and holds
+// something else, so the window can name it (one that was written this moment may just not be whole yet).
+const QUIET = () => {};
+const readJson = (p, odd = QUIET) => {
+  const t = readText(p); if (t == null) { if (exists(p)) odd(p); return null; }
+  let j; try { j = JSON.parse(t); } catch { if (Date.now() - (stat(p)?.mtimeMs ?? 0) > 5000) odd(p); return null; }
+  if (!plain(j)) odd(p);
+  return obj(j);
+};
+// Lines of objects. A line that holds something else stays as null (the loop counts its place by lines); a partly
+// written last line is dropped.
+const readJsonl = (p, odd = QUIET) => {
+  const lines = (readText(p) ?? '').split('\n').filter((l) => l.trim());
+  return lines.flatMap((l, i) => { let j = null; try { j = JSON.parse(l); } catch { if (i === lines.length - 1) return []; } if (!plain(j)) odd(p); return [obj(j)]; });
+};
+// what should be a list of objects in a file, and is not one through and through
+const oddList = (v) => v != null && (!Array.isArray(v) || !v.every(plain));
 
 // ---------- settings ----------
 function parseEnv(text) {
@@ -80,8 +96,8 @@ function loadSettings(env = process.env) {
   const qaEnvFile = env[legacy.envKey('ENV')] ?? path.join(os.homedir(), '.config', legacy.NAME, 'env');
   const qaEnv = parseEnv(readText(qaEnvFile) ?? '');
   const expand = (p) => (typeof p === 'string' ? p.replace(/^~(?=\/|$)/, os.homedir()) : p);
-  const workspace = expand(env.TEST_LAB_WORKSPACE ?? file.workspace ?? env[legacy.envKey('WORKSPACE')] ?? qaEnv[legacy.envKey('WORKSPACE')] ?? null);
-  return { workspace, extraRoots: (file.roots ?? []).map(expand), configPath: configPath(), testEnv: typeof file.testEnv === 'string' ? file.testEnv : null, role: env[legacy.envKey('ROLE')] ?? qaEnv[legacy.envKey('ROLE')] ?? null };
+  const workspace = expand(env.TEST_LAB_WORKSPACE ?? (word(file.workspace) || null) ?? env[legacy.envKey('WORKSPACE')] ?? qaEnv[legacy.envKey('WORKSPACE')] ?? null);
+  return { workspace, extraRoots: words(file.roots).map(expand), configPath: configPath(), testEnv: typeof file.testEnv === 'string' ? file.testEnv : null, role: env[legacy.envKey('ROLE')] ?? qaEnv[legacy.envKey('ROLE')] ?? null };
 }
 
 // The workspace first, then its parent and siblings that hold runs or evidence.
@@ -105,7 +121,7 @@ function discoverRoots(settings) {
 }
 
 function pluginConfig() {
-  const cache = path.join(os.homedir(), '.claude', 'plugins', 'cache');
+  const cache = path.join(claudeDir(), 'plugins', 'cache');
   for (const market of list(cache)) {
     const base = path.join(cache, market, legacy.NAME);
     for (const version of list(base).sort().reverse()) {
@@ -147,7 +163,7 @@ function agentLog(agentId, home = os.homedir()) {
   const hit = agentLogs.get(agentId);
   if (hit?.file && stat(hit.file)) return hit.file;
   if (hit && !hit.file && Date.now() < hit.missUntil) return null;
-  const base = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'projects');
+  const base = path.join(claudeDir(home), 'projects');
   const name = `agent-${agentId}.jsonl`;
   for (const proj of list(base)) {
     for (const session of list(path.join(base, proj))) {
@@ -160,13 +176,13 @@ function agentLog(agentId, home = os.homedir()) {
 }
 function expertsOf(rdir, progress, home) {
   return (Array.isArray(progress?.experts) ? progress.experts : []).map((x) => {
-    const slug = String(x?.slug ?? '');
+    const slug = word(x?.slug) ?? '';
     let lastAt = null;
     for (const f of [agentLog(x?.agentId, home), slug && /^[\w.-]+$/.test(slug) ? path.join(rdir, 'scratch', slug) : null]) {
       const m = f ? stat(f)?.mtime?.toISOString() : null;
       if (m && (!lastAt || m > lastAt)) lastAt = m;
     }
-    return { role: String(x?.role ?? ''), slug, since: typeof x?.since === 'string' ? x.since : null, lastAt };
+    return { role: word(x?.role) ?? '', slug, since: when(x?.since), lastAt };
   }).filter((x) => x.slug || x.role);
 }
 // A plan step that names a working expert's slug (e.g. "... (author reuse-run)") is running, whatever the plan says yet.
@@ -178,7 +194,7 @@ function markWorking(stages, experts) {
   });
 }
 
-function readRuns(roots, { home } = {}) {
+function readRuns(roots, { home, odd = QUIET } = {}) {
   const runs = new Map();
   const seenDirs = new Set();
   for (const root of roots) {
@@ -188,13 +204,14 @@ function readRuns(roots, { home } = {}) {
       const rdir = real(path.join(dir, name));
       if (!rdir || seenDirs.has(rdir)) continue;
       seenDirs.add(rdir);
-      const progress = readJson(path.join(rdir, 'progress.json'));
-      const resume = readJson(path.join(rdir, 'resume.json'));
+      const progress = readJson(path.join(rdir, 'progress.json'), odd);
+      const resume = readJson(path.join(rdir, 'resume.json'), odd);
       if (!progress && !resume) continue;
-      const task = progress?.task ?? (typeof resume?.task === 'string' ? resume.task : '') ?? '';
+      if (oddList(progress?.stages)) odd(path.join(rdir, 'progress.json'));
+      const task = word(progress?.task) ?? (typeof resume?.task === 'string' ? resume.task : '') ?? '';
       const text = `${task} ${typeof resume?.task === 'string' ? resume.task : ''} ${typeof resume?.workflow === 'string' ? resume.workflow : ''}`;
       const keys = [...new Set([resume?.parent, resume?.ticket].filter(isKey).concat(text.match(KEY_RE) ?? []))];
-      let activityAt = progress?.updatedAt ?? null;
+      let activityAt = when(progress?.updatedAt);
       for (const sub of ['', 'reports', 'briefs']) {
         const m = stat(path.join(rdir, sub))?.mtime?.toISOString();
         if (m && (!activityAt || m > activityAt)) activityAt = m;
@@ -207,14 +224,14 @@ function readRuns(roots, { home } = {}) {
         root,
         task: String(task),
         workflow: typeof resume?.workflow === 'string' ? resume.workflow : null,
-        startedAt: progress?.startedAt ?? null,
-        updatedAt: progress?.updatedAt ?? null,
+        startedAt: when(progress?.startedAt),
+        updatedAt: when(progress?.updatedAt),
         activityAt,
-        ended: progress?.ended ? String(progress.ended) : null,
-        position: progress?.position ?? null,
-        stages: markWorking((progress?.stages ?? []).map((s) => ({ name: String(s.name ?? ''), ...stageState(s.status) })), experts),
+        ended: progress?.ended ? shown(progress.ended) : null,
+        position: word(progress?.position),
+        stages: markWorking(objs(progress?.stages).map((s) => ({ name: word(s.name) ?? '', ...stageState(word(s.status)) })), experts),
         experts,
-        finished: progress?.finished ?? [],
+        finished: Array.isArray(progress?.finished) ? progress.finished : [],
         resumeTicket: isKey(resume?.ticket) ? resume.ticket : null,
         resumeParent: isKey(resume?.parent) ? resume.parent : null,
         prs: Array.isArray(resume?.prs) ? resume.prs.filter((p) => typeof p === 'string') : [],
@@ -245,7 +262,7 @@ function severityLevel(sev) {
   return { blocker: 'blocker', critical: 'blocker', high: 'high', major: 'high', medium: 'medium', minor: 'low', low: 'low', info: 'info', none: 'none' }[word];
 }
 
-function readDefects(roots) {
+function readDefects(roots, { odd = QUIET } = {}) {
   const defects = new Map();
   for (const root of roots) {
     const base = path.join(root, '.achilles', 'defect-confirmations');
@@ -253,19 +270,20 @@ function readDefects(roots) {
       for (const f of list(path.join(base, key))) {
         if (!f.endsWith('.json')) continue;
         const file = path.join(base, key, f);
-        const j = readJson(file);
-        if (!j || typeof j !== 'object') continue;
+        const j = readJson(file, odd);
+        if (!j) continue;
         // a record kept under a provisional id says what it became: it is that defect, recorded there
         if (typeof j.renumberedTo === 'string' && j.renumberedTo.trim()) continue;
-        const id = String(j['defect-id'] ?? f.replace(/\.json$/, ''));
+        const id = shown(j['defect-id']) ?? f.replace(/\.json$/, '');
         const d = {
           id,
           dirKey: key,
           ticketKey: isKey(j.ticket) ? j.ticket : key,
-          verdict: String(j.verdict ?? 'unknown'),
+          verdict: word(j.verdict) ?? 'unknown',
           severity: severityLevel(j.severity),
-          title: String(j.summary ?? j.question ?? j.actual ?? id).slice(0, 400),
-          recordedAt: j.recordedAt ?? stat(file)?.mtime?.toISOString() ?? null,
+          title: (word(j.summary) ?? word(j.question) ?? word(j.actual) ?? id).slice(0, 400),
+          // (one that is there and is no date stays unknown: the file's own date would pass it off as made in the last run)
+          recordedAt: j.recordedAt == null ? stat(file)?.mtime?.toISOString() ?? null : when(j.recordedAt),
           build: typeof j.build === 'string' ? j.build : typeof j['build-under-test'] === 'string' ? j['build-under-test'] : null,
           run: typeof j.recordedBy?.run === 'string' ? j.recordedBy.run : null,
           renumberedFrom: typeof j.renumbering?.from === 'string' ? j.renumbering.from : null,
@@ -306,31 +324,48 @@ function collectTitles(titles, text) {
 }
 
 // ---------- the model ----------
+const blankTicket = (key, { title = null, jiraStatus = null, url = null } = {}) => ({
+  key, title, jiraStatus, url, blocked: 0, fixed: [], subtasks: [], subtaskTitles: {}, subtaskStatus: {}, signedOff: null, defects: { bug: 0, total: 0 }, filed: { total: 0, fixed: 0, notFixed: 0 }, hasState: false,
+});
+// a ticket file, in the form the rest of the model counts on
+function ticketOf(t, file, odd) {
+  if ([t.stages, t.writes].some(oddList) || [t.fixed, t.answered].some((v) => v != null && !Array.isArray(v))) odd(file);
+  return {
+    ticket: t.ticket, fixed: words(t.fixed), answered: Array.isArray(t.answered) ? t.answered : [],
+    stages: objs(t.stages).map((s) => ({ ...s, ...wordsOf(s, ['stage', 'subtask', 'outcome', 'runId', 'env']), at: when(s.at) })),
+    writes: objs(t.writes).map((w) => ({ ...w, ...wordsOf(w, ['what', 'where', 'runId']), at: when(w.at) })),
+  };
+}
 function buildModel(settings = loadSettings(), jiraIssues = {}) {
   const roots = discoverRoots(settings);
   const ws = roots[0] ?? null;
-  const cfg = pluginConfig();
+  const cfg = pluginConfig(); const site = word(obj(cfg?.jira)?.site);
+  const unread = new Set(); const odd = (file) => unread.add(file);
   const statuses = statusesOf(cfg);
   const env = String(settings.testEnv ?? '').trim() || 'test env';
   const onTestEnv = (e) => !!e && (e === 'trunk' || String(e).toLowerCase() === env.toLowerCase());
-  const jiraBase = cfg?.jira?.site ? `https://${cfg.jira.site}/browse/` : null;
+  const jiraBase = site ? `https://${site}/browse/` : null;
   const holds = ws ? recordRoots(ws).filter((r) => exists(path.join(r, '.achilles'))) : []; const pipe = ws ? path.join(holds.find((r) => exists(path.join(r, '.achilles', 'pipeline'))) ?? ws, '.achilles', 'pipeline') : null;
   // pipeline: a team's own QA pipeline works in one of these folders (without one there is no loop to show)
-  const base = { lanes: lanesFor(env), testEnv: env, roots, pipeline: [...roots, ...holds].some((r) => exists(path.join(r, '.achilles', 'pipeline'))), workspace: ws, jiraSite: cfg?.jira?.site ?? null, settings: { configPath: settings.configPath }, generatedAt: new Date().toISOString() };
+  const base = { lanes: lanesFor(env), testEnv: env, roots, pipeline: [...roots, ...holds].some((r) => exists(path.join(r, '.achilles', 'pipeline'))), workspace: ws, jiraSite: site, settings: { configPath: settings.configPath }, generatedAt: new Date().toISOString() };
   if (!ws || !holds.length) {
     return { ...base, error: ws ? `No .achilles directory under ${ws}` : 'No workspace configured', items: [], tickets: {}, loop: {}, activity: [] };
   }
 
   const ticketFiles = list(path.join(pipe, 'tickets')).filter((f) => f.endsWith('.json'))
-    .map((f) => readJson(path.join(pipe, 'tickets', f))).filter((t) => t && isKey(t.ticket));
-  const current = readJson(path.join(pipe, 'current.json'));
-  const watch = readJson(path.join(pipe, 'watch.json')) ?? {};
-  const events = readJsonl(path.join(pipe, 'inbox.jsonl'));
-  const cursor = readJson(path.join(pipe, 'cursor.json'))?.offset ?? 0;
-  const log = readJsonl(path.join(pipe, 'log.jsonl'));
+    .map((f) => { const file = path.join(pipe, 'tickets', f); const t = readJson(file, odd); if (t && !isKey(t.ticket)) odd(file); return t && isKey(t.ticket) ? ticketOf(t, file, odd) : null; }).filter(Boolean);
+  const at = (name) => path.join(pipe, name);
+  const claim = readJson(at('current.json'), odd); if (claim?.run && !isKey(claim.ticket)) odd(at('current.json'));
+  const current = isKey(claim?.ticket) ? { ...claim, ...wordsOf(claim, ['stage', 'env', 'platform']), subtask: isKey(claim.subtask) ? claim.subtask : null, claimedAt: when(claim.claimedAt), summary: wordMap(claim.summary), event: obj(claim.event) } : null;
+  const seen = readJson(at('watch.json'), odd) ?? {}; if ([seen.statuses, seen.readiness].some((v) => v != null && !plain(v))) odd(at('watch.json'));
+  const watch = { statuses: wordMap(seen.statuses), readiness: wordMap(seen.readiness), polledAt: when(seen.polledAt) };
+  // (a line keeps its place: the cursor counts lines)
+  const events = readJsonl(at('inbox.jsonl'), odd).map((e) => (e ? { ...e, ...wordsOf(e, ['id', 'key', 'status', 'kind', 'source']), at: when(e.at) } : null));
+  const offset = readJson(at('cursor.json'), odd)?.offset ?? 0; const cursor = Number.isInteger(offset) && offset >= 0 ? offset : 0; if (cursor !== offset) odd(at('cursor.json'));
+  const log = readJsonl(at('log.jsonl'), odd).filter(Boolean).map((l) => ({ ...l, ...wordsOf(l, ['key', 'ticket', 'stage', 'reason', 'source']), at: when(l.at) }));
   const moves = parseMoves(readText(path.join(pipe, 'moves.md')));
-  const runs = readRuns(roots);
-  const defects = readDefects(roots);
+  const runs = readRuns(roots, { odd });
+  const defects = readDefects(roots, { odd });
 
   // subtask -> parent, from everything that names both
   const parentOf = new Map();
@@ -398,10 +433,7 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
 
   const items = [];
   const tickets = {};
-  const ticket = (key) => (tickets[key] ??= {
-    key, title: titles.get(key) ?? null, jiraStatus: jiraIssues[key]?.status ?? watch.statuses?.[key] ?? null, url: jiraBase ? jiraBase + key : null,
-    blocked: 0, fixed: [], subtasks: [], signedOff: null, defects: { bug: 0, total: 0 }, filed: { total: 0, fixed: 0, notFixed: 0 }, hasState: false,
-  });
+  const ticket = (key) => (tickets[key] ??= blankTicket(key, { title: titles.get(key) ?? null, jiraStatus: jiraIssues[key]?.status ?? watch.statuses?.[key] ?? null, url: jiraBase ? jiraBase + key : null }));
   const usedRuns = new Set();
   const now = Date.now();
 
@@ -447,12 +479,12 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
   // a re-run, or a run started again after Test Lab was closed, replaces the earlier row instead of adding one, and
   // an earlier run that never ended is not counted as in progress any more.
   const adhocOf = (r) => r.subject ?? r.ticket;
-  const when = (r) => r.startedAt ?? r.activityAt ?? '';
+  const whenOf = (r) => r.startedAt ?? r.activityAt ?? '';
   const newestAdhoc = new Map(); const adhocCount = new Map();
   for (const r of runs.values()) {
     if (usedRuns.has(r.id) || !r.ticket) continue;
     const k = adhocOf(r); adhocCount.set(k, (adhocCount.get(k) ?? 0) + 1);
-    const best = newestAdhoc.get(k); if (!best || when(r) > when(best)) newestAdhoc.set(k, r);
+    const best = newestAdhoc.get(k); if (!best || whenOf(r) > whenOf(best)) newestAdhoc.set(k, r);
   }
   for (const r of runs.values()) {
     if (usedRuns.has(r.id) || !r.ticket) continue;
@@ -476,7 +508,7 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
   // the poll records a readiness for parents only, so those keys tell parents from subtasks
   const watchedParents = new Set(Object.keys(watch.readiness ?? {}));
   const knownParents = new Set([...ticketFiles.map((t) => t.ticket).filter((k) => !parentOf.has(k)), ...parentOf.values(), ...watchedParents]);
-  const excluded = new Set(cfg?.fence?.exclude ?? []);
+  const excluded = new Set(words(obj(cfg?.fence)?.exclude));
   const testEnvPass = (sub) => onTestEnv(stagesBySub.get(sub)?.env) && stagesBySub.get(sub)?.outcome === 'pass';
   const readyToSign = (parent) => {
     const subs = [...parentOf].filter(([, p]) => p === parent).map(([sub]) => sub).filter((sub) => watch.statuses?.[sub] !== undefined || stagesBySub.has(sub));
@@ -485,9 +517,10 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
   const ranStage0 = new Set(ticketFiles.filter((t) => (t.stages ?? []).some((s) => s.stage === '0' && s.outcome !== 'blocked')).map((t) => t.ticket));
   const confirmedOnTestEnv = new Set(ticketFiles.flatMap((t) => (t.stages ?? []).filter((s) => onTestEnv(s.env) && s.outcome !== 'blocked' && s.subtask).map((s) => s.subtask)));
   const pending = new Map();
-  for (const e of events.slice(cursor)) if (e.key) pending.set(e.key, e);
+  const waiting = events.slice(cursor).filter(Boolean);
+  for (const e of waiting) if (e.key) pending.set(e.key, e);
   for (const e of pending.values()) {
-    if (currentItem && (e.key === currentItem.subtask || e.id === current?.event?.id)) continue;
+    if (currentItem && (e.key === currentItem.subtask || (e.id && e.id === word(current?.event?.id)))) continue;
     const status = e.status ?? watch.statuses?.[e.key] ?? null;
     const isParent = knownParents.has(e.key) || status === statuses.test || status === 'Tested';
     const rework = reworks.has(e.key);
@@ -510,7 +543,7 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
     if (lane && prev && prev.run === false && status && String(prev.reason ?? '').endsWith(` in ${status}`)) { lane = null; why = `${prev.reason} (the loop's own decision on ${String(prev.at).slice(0, 10)})`; }
     if (excluded.has(toParent(e.key))) { lane = null; why = 'excluded by the fence: tested by hand before the pipeline'; }
     const likely = !!lane && !fenced;
-    const owner = likely ? cfg?.stageOwners?.[lane] ?? null : null;
+    const owner = likely ? word(obj(cfg?.stageOwners)?.[lane]) : null;
     items.push({
       id: `event:${e.id ?? e.key}`, status: 'upcoming', lane: likely ? lane : 'unrouted', ticket: toParent(e.key),
       subtask: toParent(e.key) !== e.key ? e.key : null, outcome: null, runId: null, at: e.at ?? null, source: 'inbox',
@@ -574,11 +607,13 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
     tickets,
     loop: {
       current: currentItem ? { ticket: currentItem.ticket, subtask: currentItem.subtask, lane: currentItem.lane, runId: currentItem.runId, claimedAt: current.claimedAt, activityAt: currentItem.activityAt } : null,
-      queued: Math.max(0, events.length - cursor),
+      queued: waiting.length,
       lastPoll: watch.polledAt ?? null,
       watched: Object.keys(watch.statuses ?? {}).length,
     },
     activity,
+    // files that are damaged or hold something else than they should: named on the Loop page, as the folder shows them
+    unread: [...unread].map((f) => { const top = [...roots, ...holds].find((r) => f.startsWith(r + path.sep)); return top ? path.join(path.basename(top), path.relative(top, f)) : f; }).sort(),
     // kept for detail lookups, stripped before the model crosses to the window
     keys: [...new Set([...Object.keys(tickets), ...parentOf.keys(), ...reworks.keys()])],
     _internal: { runs, defects, ticketFiles, parentOf, reworks, moves, pipe, titles },
@@ -698,10 +733,10 @@ function specScenarios(roots, keys) {
 }
 
 function ticketDetail(model, key) {
-  if (!model?._internal) return null; // no loop workspace (a new project): there is nothing of this ticket on disk
-  const { runs, defects, ticketFiles, parentOf, reworks, moves, pipe } = model._internal;
-  const tk = model.tickets[key];
-  if (!tk) return null;
+  if (!model?.roots?.length || !isKey(key)) return null; // no folder: there is nothing of this ticket on disk
+  // (a folder without a loop, or a ticket the loop has no record of, can still have its evidence, specs and documents)
+  const { runs, defects, ticketFiles, parentOf, reworks, moves, pipe, titles } = model._internal ?? { runs: new Map(), defects: new Map(), ticketFiles: [], parentOf: new Map(), reworks: new Map(), moves: [], pipe: null, titles: new Map() };
+  const tk = model.tickets[key] ?? blankTicket(key, { title: titles.get(key) ?? null });
   const keys = [key, ...[...parentOf].filter(([, p]) => p === key).map(([s]) => s)];
   const state = ticketFiles.find((t) => t.ticket === key) ?? { stages: [], writes: [], fixed: [], answered: [] };
   const myRuns = [...runs.values()].filter((r) => r.ticket === key).sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? ''));
@@ -772,8 +807,8 @@ function ticketDetail(model, key) {
     s.expected ??= anns.find((a) => a.type === 'expected')?.description.trim() ?? null;
     const dir = path.dirname(f.path);
     (s.results ??= []).push({
-      status: j.status, expected: j.expectedStatus ?? null, outcome: j.outcome ?? null, durationMs: j.durationMs ?? null,
-      at: j.startTime ?? f.mtime, dir, bundle: path.basename(path.dirname(dir)), group: f.group,
+      status: shown(j.status), expected: word(j.expectedStatus), outcome: word(j.outcome), durationMs: Number.isFinite(j.durationMs) ? j.durationMs : null,
+      at: when(j.startTime) ?? f.mtime, dir, bundle: path.basename(path.dirname(dir)), group: f.group,
       errors: (Array.isArray(j.errors) ? j.errors : []).slice(0, 4).map((e) => String(typeof e === 'string' ? e : e?.message ?? '').replace(/\u001b\[[0-9;]*m/g, '').slice(0, 1500)).filter(Boolean),
     });
     scenarios.set(id, s);
@@ -789,7 +824,7 @@ function ticketDetail(model, key) {
   for (const root of model.roots) {
     for (const k of keys) {
       const j = readJson(path.join(root, '.achilles', 'adversarial-verification', `${k}.json`));
-      if (j && (!verification || (j.ranAt ?? '') > (verification.ranAt ?? ''))) verification = { ...j, _key: k };
+      if (j && (!verification || (when(j.ranAt) ?? '') > (verification.ranAt ?? ''))) verification = { ...j, ranAt: when(j.ranAt), _key: k };
     }
   }
   const criteria = verification?.criteria && typeof verification.criteria === 'object'
@@ -819,18 +854,18 @@ function ticketDetail(model, key) {
       current: current?.build ?? null, currentRun: current?.id ?? null,
       same: foundOn && current?.build ? buildId(foundOn) === buildId(current.build) : null,
     };
-    const asList = (v) => (Array.isArray(v) ? v : v ? [v] : []).map((x) => (typeof x === 'string' ? x : JSON.stringify(x)));
+    const asList = (v) => (Array.isArray(v) ? v : v ? [v] : []).map(shown).filter(Boolean);
     const refs = [...asList(j.video), ...(Array.isArray(j.evidence) ? j.evidence.filter((e) => typeof e === 'string') : [])];
     return {
-      id: d.id, verdict: d.verdict, severity: d.severity, severityReason: j.severity?.reason ?? null, title: d.title,
+      id: d.id, verdict: d.verdict, severity: d.severity, severityReason: shown(obj(j.severity)?.reason), title: d.title,
       renumberedFrom: d.renumberedFrom ? d.renumberedFrom.replace(/^.*-(D\d+)$/, '$1') : null, auditLine: d.auditLine ?? null, audit: !!d.audit,
-      surface: j.surface ?? null, recordedAt: d.recordedAt, file: d.file,
-      steps: asList(j.steps), expected: j.expected ? String(j.expected) : null, actual: j.actual ? String(j.actual) : null,
-      question: j.question ? String(j.question) : null,
-      rootCause: (Array.isArray(j['root-cause']) ? j['root-cause'] : j['root-cause'] ? [j['root-cause']] : [])
-        .map((r) => (typeof r === 'string' ? { explanation: r } : { layer: r.layer ?? null, location: r.location ?? null, explanation: r.explanation ?? null })),
-      reproduction: j.reproduction && typeof j.reproduction === 'object' ? j.reproduction : null,
-      nextAction: j.handover?.['next-action'] ?? null,
+      surface: shown(j.surface), recordedAt: d.recordedAt, file: d.file,
+      steps: asList(j.steps), expected: j.expected ? shown(j.expected) : null, actual: j.actual ? shown(j.actual) : null,
+      question: j.question ? shown(j.question) : null,
+      rootCause: (Array.isArray(j['root-cause']) ? j['root-cause'] : [j['root-cause']]).filter((r) => (typeof r === 'string' ? r : plain(r)))
+        .map((r) => (typeof r === 'string' ? { explanation: r } : { layer: shown(r.layer), location: shown(r.location), explanation: shown(r.explanation) })),
+      reproduction: obj(j.reproduction),
+      nextAction: shown(obj(j.handover)?.['next-action']),
       evidence: refs.map((r) => resolveRef(r, d.root)).filter(Boolean),
       report: resolveRef(j.report, d.root),
       filed: d.filed,
@@ -840,11 +875,12 @@ function ticketDetail(model, key) {
 
   // posts: what went out, and the drafts kept for it
   const drafts = [];
-  for (const f of list(path.join(pipe, 'drafts'))) {
+  for (const f of pipe ? list(path.join(pipe, 'drafts')) : []) {
     if (f.endsWith('.md') && matches(f)) drafts.push({ path: path.join(pipe, 'drafts', f), name: f, mtime: stat(path.join(pipe, 'drafts', f))?.mtime?.toISOString() ?? null });
   }
   drafts.sort((a, b) => (b.mtime ?? '').localeCompare(a.mtime ?? ''));
 
+  if (!model.tickets[key] && !files.length && !scenarios.size && !criteria.length && !drafts.length) return null; // nothing at all
   const blocked = (state.stages ?? []).filter((s) => s.outcome === 'blocked' && !s.runId);
   return {
     key,
@@ -861,7 +897,7 @@ function ticketDetail(model, key) {
     criteria,
     verification: verification ? {
       key: verification._key, ranAt: verification.ranAt ?? null,
-      coverageGaps: Array.isArray(verification.coverageGaps) ? verification.coverageGaps.map(String) : [],
+      coverageGaps: Array.isArray(verification.coverageGaps) ? verification.coverageGaps.map(shown).filter(Boolean) : [],
       negativeControl: verification.negativeControl ?? null,
     } : null,
     files,
@@ -870,9 +906,11 @@ function ticketDetail(model, key) {
   };
 }
 
+// what the window gets when the files could not be read at all: it opens, and Projects works without them
+const emptyModel = (error) => ({ lanes: LANES, testEnv: 'test env', roots: [], pipeline: false, workspace: null, jiraSite: null, settings: { configPath: configPath() }, generatedAt: new Date().toISOString(), error, items: [], tickets: {}, loop: {}, activity: [], unread: [] });
 const publicModel = (model) => { const { _internal, ...rest } = model; return rest; };
 
-module.exports = { readDefects, lanesFor, statusesOf, readRuns, specScenarios, scenarioText, buildId, loadSettings, discoverRoots, buildModel, ticketDetail, publicModel, kindOf, LANES };
+module.exports = { emptyModel, readDefects, lanesFor, statusesOf, readRuns, specScenarios, scenarioText, buildId, loadSettings, discoverRoots, buildModel, ticketDetail, publicModel, kindOf, LANES };
 
 if (require.main === module) {
   const model = buildModel();

@@ -2,18 +2,13 @@
 // {type}…) comes from Jira or a draft, so it only ever becomes text inside one argument, and may not turn an argument
 // into an option. It gets what a run gets, and no Claude or Jira sign-in; it has a time limit, and what it prints is
 // cut and masked before anyone sees or keeps it.
-const path = require('node:path'); const fs = require('node:fs'); const { spawn, spawnSync } = require('node:child_process');
-const { launcher, onPath } = require('../winbin');
+const fs = require('node:fs'); const { spawn, spawnSync } = require('node:child_process');
+const { launcher, program } = require('../winbin');
 const { runEnv } = require('./sessions');
 
 const KEEP = 256 * 1024; // of each stream; the rest is read and dropped
 const WIN = process.platform === 'win32';
 
-// The program a first line names: by full path, by a path from the folder it runs in, or looked up as a terminal would.
-function program(name, cwd) {
-  if (path.isAbsolute(name) || /[\\/]/.test(name)) { const p = path.resolve(cwd, name); return fs.existsSync(p) ? p : null; }
-  return onPath(name, WIN ? ['.exe', '.cmd', '.bat', '.com', ''] : ['']);
-}
 function fill(argv, values) {
   const out = [];
   for (const [i, a] of argv.entries()) {
@@ -32,7 +27,8 @@ function kill(child) {
 // a terminal's colours and other codes, which are no part of the text: taken out before a secret is looked for in it
 const plain = (s) => String(s ?? '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[\]P^_][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, '');
 
-// { ran, code, said, unread, lines, error }: ran is false when it could not be started or did not end in time (error says why).
+// { ran, code, said, unread, lines, error }: ran is false when it could not be started or did not end in time (error says why);
+// begun: it was started all the same, so what it was to do may be done.
 // said: the answer it printed as JSON (`fields`: what it may hold), null when it gave none; unread: why an answer cannot be told.
 // alive: a Set the running programs are kept in, so that closing Test Lab can stop them.
 // lines: what it printed, masked and short enough to show (errLines: only what it wrote as errors).
@@ -53,11 +49,11 @@ function runCommand({ argv, cwd, timeoutSec, values = {}, env = {}, mask: hide =
     const text = (k) => mask(Buffer.concat(out[k]).toString('utf8'));
     const shown = (raw) => { const all = raw.split(/\r?\n/).map((x) => x.trimEnd()).filter((x) => x.trim()); return [...all.slice(0, 12).map((x) => (x.length > 300 ? `${x.slice(0, 300)}…` : x)), ...(all.length > 12 ? [`(${all.length - 12} more lines)`] : [])]; };
     const lines = () => shown(`${text('stdout')}\n${text('stderr')}`);
-    const timedOut = () => finish({ ran: false, code: null, stdout: text('stdout'), lines: lines(), error: `it did not finish within ${timeoutSec} second${timeoutSec === 1 ? '' : 's'} and was stopped` });
+    const timedOut = () => finish({ ran: false, begun: true, code: null, stdout: text('stdout'), lines: lines(), error: `it did not finish within ${timeoutSec} second${timeoutSec === 1 ? '' : 's'} and was stopped` });
     let hard = null; const timer = setTimeout(() => { late = true; kill(child); hard = setTimeout(timedOut, 2000); }, timeoutSec * 1000);
     for (const k of ['stdout', 'stderr']) child[k].on('data', (d) => { if (size[k] < KEEP) { out[k].push(d.subarray(0, KEEP - size[k])); } size[k] += d.length; });
     child.on('error', (err) => finish({ ran: false, code: null, stdout: '', lines: [], error: err.code === 'EACCES' ? `"${argv[0]}" is not a program that can be started` : `it could not be started (${err.code ?? err.message})` }));
-    child.on('close', (code, signal) => (late ? timedOut() : code == null ? finish({ ran: false, code: null, stdout: text('stdout'), lines: lines(), error: `it was ended by ${signal}` }) : finish({ ran: true, code, stdout: text('stdout'), ...answerIn(text('stdout'), { fields, cut: size.stdout > KEEP, mask }), lines: lines(), errLines: shown(text('stderr')), error: null })));
+    child.on('close', (code, signal) => (late ? timedOut() : code == null ? finish({ ran: false, begun: true, code: null, stdout: text('stdout'), lines: lines(), error: `it was ended by ${signal}` }) : finish({ ran: true, code, stdout: text('stdout'), ...answerIn(text('stdout'), { fields, cut: size.stdout > KEEP, mask }), lines: lines(), errLines: shown(text('stderr')), error: null })));
   });
 }
 // What a check answers. Nothing, or plain words: its exit code says it all. As soon as there is a { or [ in it, it means to

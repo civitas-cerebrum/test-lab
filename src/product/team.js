@@ -14,7 +14,7 @@ const { parseRule } = require('./allow-rules');
 function pluginOf(dir) {
   try { if (!fs.statSync(dir).isDirectory()) return { error: `The plugin folder ${dir} is not a folder` }; } catch { return { error: `The plugin folder ${dir} does not exist` }; }
   try {
-    const j = JSON.parse(fs.readFileSync(path.join(dir, '.claude-plugin', 'plugin.json'), 'utf8'));
+    const j = require('../text-file').readJsonFile(path.join(dir, '.claude-plugin', 'plugin.json'));
     return typeof j?.name === 'string' && j.name.trim() ? { name: j.name.trim().slice(0, 80) } : { error: `${path.join(dir, '.claude-plugin', 'plugin.json')} gives the plugin no name` };
   } catch (err) { return { error: err.code === 'ENOENT' ? `${dir} is not a Claude Code plugin: it has no .claude-plugin/plugin.json` : `${path.join(dir, '.claude-plugin', 'plugin.json')} cannot be read` }; }
 }
@@ -63,6 +63,7 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   // ticket waiting; anything else is a no, with what it printed.
   async function admission({ project, key, issue, env, mask }) {
     const cmd = approvals?.state(project, 'admission'); if (!cmd) return null;
+    if (cmd.unread) return { ok: false, error: `Your yes to the check before a run cannot be read, so no run starts in ${project.name}: this computer's keychain is locked, or refused Test Lab. Unlock it and try again.` };
     if (!cmd.confirmed) return { ok: false, error: `The check before a run ${cmd.changed ? 'is not the command you confirmed' : cmd.unsealed ? 'needs your yes once more' : 'is not confirmed yet'}, so no run starts in ${project.name}. Look at it and confirm it in Settings → Project → Advanced: plugins and checks.` };
     const r = await runCommand({ ...cmd, alive, values: { key, type: issue.type ?? '', from: issue.status ?? '' }, env, mask, fields: { ok: 'flag', problems: 'texts', defer: 'seconds', reason: 'text' } });
     if (!r.ran) return { ok: false, error: `The check before a run did not give an answer: ${r.error}.${r.lines.length ? ` It printed: ${r.lines.join(' / ')}` : ''}` };
@@ -122,7 +123,7 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
 
   // What a run may ask Test Lab to publish, or null: { push: […], pr: […] }
   const publishes = (project) => { if (project?.customOpen) return null; const p = customOf(project)?.publish; return p && (p.push.length || p.pr.length) ? p : null; };
-  const askFor = (p, folder) => `Write ${path.join(folder, 'publish-requests')}${path.sep}<n>.json with a new number each time (1.json, 2.json, …, 10.json: no zeros in front, no other name is read) and nothing but these fields, then wait for <n>.result.json beside it; it says "done", or "refused" with the reason. Do not look for another way when it is refused; say it in the verdict.${p.push.length ? `\n- A push of a branch of the project folder: {"kind":"push","remote":"…","branch":"…"}. Allowed: ${p.push.map((x) => `${x.branch} to ${x.remote} (${x.repo})`).join('; ')}. Never the main branch, never a force push, a tag or a delete.` : ''}${p.pr.length ? `\n- A pull request: {"kind":"pr","repo":"owner/name","head":"…","base":"…","title":"…","bodyFile":"…"}, its text in a file in ${folder}. Allowed in: ${p.pr.map((x) => x.repo).join(', ')}. The branch has to be there already.` : ''}`;
+  const askFor = (p, folder) => `Write ${path.join(folder, 'publish-requests')}${path.sep}<n>.json with a new number each time (1.json, 2.json, …, 10.json: no zeros in front, no other name is read) and nothing but these fields, then wait for <n>.result.json beside it; it says "done", "refused" with the reason, or "unsure": it may have gone through. Do not look for another way when it is refused, and do not ask again when it is unsure; say it in the verdict.${p.push.length ? `\n- A push of a branch of the project folder: {"kind":"push","remote":"…","branch":"…"}. Allowed: ${p.push.map((x) => `${x.branch} to ${x.remote} (${x.repo})`).join('; ')}. Never the main branch, never a force push, a tag or a delete.` : ''}${p.pr.length ? `\n- A pull request: {"kind":"pr","repo":"owner/name","head":"…","base":"…","title":"…","bodyFile":"…"}, its text in a file in ${folder}. Allowed in: ${p.pr.map((x) => x.repo).join(', ')}. The branch has to be there already.` : ''}`;
   function brief(x, { rulesFile, folder, size = 0 }) {
     const parts = [];
     if (x.plugins.length) parts.push(`Plugins of the team, loaded in this session beside Achilles: ${x.plugins.map((p) => `${p.name} (${p.dir})`).join(', ')}.`);

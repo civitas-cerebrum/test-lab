@@ -7,8 +7,8 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path'); const os = require('node:os');
-const { rules: phoneRules } = require('./coordination-files');
-const { called } = require('./loop'); const { patient } = require('./product/safe-file');
+const { rules: phoneRules, shellWord } = require('./coordination-files'); const { ticketParts, notDone, unknown } = require('../renderer/post-record.js');
+const { claudeDir, jobDir } = require('./claude-home'); const { textOf, readTextFile, readJsonFile } = require('./text-file'); const { called } = require('./loop'); const { patient } = require('./product/safe-file');
 
 const READY = 'ready';
 const WATCHING = 'watching';
@@ -22,9 +22,12 @@ const DEFAULTS = { keepRunning: true, stoppedByUser: false };
 function createPrefs(file) {
   // (an older build's `watcher` choice no longer exists: it is not read, and a file that still holds it is written
   // again without it, so the file says nothing the app does not do)
+  // One that is there and cannot be read now is not taken for none: the choices stay as last known, and nothing is written over it.
+  let last = {}; const held = () => { try { fs.readFileSync(file); return false; } catch (err) { return err.code !== 'ENOENT'; } };
   const read = () => {
+    if (held()) return { ...DEFAULTS, ...last };
     try {
-      const all = JSON.parse(fs.readFileSync(file, 'utf8')); const { watcher, ...kept } = all;
+      const all = JSON.parse(fs.readFileSync(file, 'utf8')); const { watcher, ...kept } = all; last = kept;
       if ('watcher' in all) { try { fs.writeFileSync(file, JSON.stringify(kept, null, 2)); } catch { /* next time */ } }
       return { ...DEFAULTS, ...kept };
     } catch { return { ...DEFAULTS }; }
@@ -32,7 +35,7 @@ function createPrefs(file) {
   return {
     read,
     set(patch) {
-      const next = { ...read(), ...patch, at: new Date().toISOString() };
+      const next = { ...read(), ...patch, at: new Date().toISOString() }; last = next; if (held()) return next;
       try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(next, null, 2)); } catch { /* next time */ }
       return next;
     },
@@ -76,7 +79,7 @@ function coordinatorPrompt({ resume = false, cwd, checkout = null, folders = [],
     '',
     `Test Lab's QA loop (you drive it for the owner through files in ${dir}, and you are where they ask how the testing is going):`,
     `- Where things stand: read ${path.join(dir, 'sessions.json')} first, at that moment, and answer from it: every project, its tickets, what each needs, why a draft waits, the last Jira error. "writtenAt" is renewed about every 20 seconds while Test Lab is open: when it is more than two minutes old, Test Lab is closed and the file is old; say so.`,
-    `- What just happened: run \`node ${path.join(dir, 'wait-events.js')} <after> <seconds>\` in the background (after: the number of the last event you saw; the first time, "lastEvent" from sessions.json). It ends when Test Lab records an event (a run needs the owner, a draft waits for the owner's approval, a run stopped before a result, something was sent without approval as the owner allowed, or could not be posted) and prints it. Tell the owner in one line (not for "device-released", a phone that became free: that one is for you), then wait again from that number. When it prints a timeout, wait again.`,
+    `- What just happened: run \`node ${shellWord(path.join(dir, 'wait-events.js'))} <after> <seconds>\` in the background (after: the number of the last event you saw; the first time, "lastEvent" from sessions.json). It ends when Test Lab records an event (a run needs the owner, a draft waits for the owner's approval, a run stopped before a result, something was sent without approval as the owner allowed, or could not be posted) and prints it. Tell the owner in one line (not for "device-released", a phone that became free: that one is for you), then wait again from that number. When it prints a timeout, wait again.`,
     `- To have a ticket tested: write ${path.join(dir, 'run-requests')}/<TICKET>-<anything>.json with {"ticket":"SHOP-101","action":"run"} ("rerun" for a ticket that was already tested; only when the owner told you to replace a draft that waits for their approval, add "discardDraft": true). Test Lab starts or queues the run, or refuses it, and writes the outcome next to it as <same name>.result.json. Tell the owner what it says. Do not test a Test Lab project's ticket yourself unless the owner asks you to.`,
     `- Propose bugs: never file them in Jira yourself. Write each bug as a JSON file in ${path.join(dir, 'proposals')} named <TICKET>-<anything>.json, with at least "ticket" (one a Test Lab project has), "summary", and "steps" (a list), "actual" or "description". Test Lab puts it in that ticket's approval queue, or files it at once where the owner allowed that and the bug is confirmed, and writes the outcome next to it as <same name>.result.json. Read that and tell the owner which of the two happened.`,
     `- ${jiraRequestText(path.join(dir, 'jira-requests'))}`,
@@ -133,7 +136,7 @@ function startArgs({ stopped = null, mode = READY, cwd, checkout = null, folders
 //   previous    the key of the last decision: a start or continue is made only when two checks in a row agree, so a
 //               coordinator that is restarting (or Test Lab itself, starting up) is not taken for a missing one
 //   noContinue  continuing the remembered coordinator failed (its conversation may be gone): start a new one instead
-function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = false, failedAt = 0, previous = null, noContinue = false, now = Date.now() }) {
+function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = false, failedAt = 0, previous = null, noContinue = false, runs = [], now = Date.now() }) {
   const none = (why) => ({ action: 'none', why });
   const twice = (d) => { const key = `${d.action}:${coordinator?.job ?? ''}`; return previous === key ? { ...d, key } : { action: 'none', why: 'checking again before acting', key }; };
   if (!prefs?.keepRunning) return none('off');
@@ -147,9 +150,10 @@ function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = f
   if (failedAt && now - failedAt < 10 * 60e3) return none('failed recently');
   if (!noContinue && coordinator?.sessionId && SESSION_ID.test(coordinator.sessionId)) return twice({ action: 'continue', why: `continue ${coordinator.name ?? coordinator.job}` });
   if (!workspace) return none('no folder');
-  // a loop-like session in, above or inside the folders it would serve: open it, do not start a second one
-  const near = live.filter((s) => s.cwd && /qa|loop|pipeline/i.test(s.name ?? '') && [workspace, cwd].some((f) => f && (inside(f, s.cwd) || inside(s.cwd, f))));
-  if (near.length) return none(`a loop session already exists (${near.map((s) => s.name).join(', ')})`);
+  // a loop-like session in, above or inside the folders it would serve: open it, do not start a second one (runs: the
+  // sessions Test Lab started for tickets, whatever their names)
+  const near = live.filter((s) => s.cwd && !runs.includes(s.id) && /qa|loop|pipeline/i.test(s.name ?? '') && [workspace, cwd].some((f) => f && (inside(f, s.cwd) || inside(s.cwd, f))));
+  if (near.length) return { ...none(`a loop session already exists (${near.map((s) => s.name).join(', ')})`), beside: near.map((s) => s.name) };
   return twice({ action: 'start', why: 'none running' });
 }
 
@@ -216,7 +220,7 @@ function coordinatorHold(co, key) {
 // folder, so the coordinator runs in the folder that holds the projects: from the folder all of them share, the
 // highest folder below the home folder that has Claude Code memory or a CLAUDE.md, else the shared folder itself.
 // override (coordinator-settings.json "folder") wins when it contains the projects.
-function chooseFolder({ workspace, folders = [], home, claudeHome = path.join(home, '.claude'), override = null, exists = fs.existsSync }) {
+function chooseFolder({ workspace, folders = [], home, claudeHome = claudeDir(home), override = null, exists = fs.existsSync }) {
   const all = [workspace, ...folders].filter(Boolean).map((f) => path.resolve(f));
   if (!all.length) return null;
   if (override && all.every((f) => inside(f, path.resolve(override)))) return path.resolve(override);
@@ -241,6 +245,7 @@ function proposalAnswer(key, r) {
   if (!r?.ok) return `Not proposed: ${r?.error ?? 'that did not work'}`;
   if (r.alone) return `Filed as ${r.filed}${r.url ? ` (${r.url})` : ''}: "${r.summary}". Test Lab filed it at once, without approval, because the owner's bug permission is on. Tell the owner its key.${r.refused?.length ? ` Not attached: ${r.refused.join(', ')}.` : ''}`;
   if (r.filed) return `"${r.summary}" was already filed as ${r.filed}. Not proposed again.`;
+  if (r.unsure) return `"${r.summary}" may have arrived in Jira: it was sent, and no answer came. Look in Jira first. It is not filed again by itself; the owner is asked about it in Test Lab, Projects → ${r.project} → ${key}.`;
   if (r.already) return `"${r.summary}" is already in ${key}'s approval queue (${r.waiting} waiting). Nothing is posted until the owner approves.`;
   const how = r.parent ? `a ${r.type} sub-task of ${key}` : `a ${r.type} linked to ${key} (${r.link})`;
   return `Added to ${key}'s approval queue as ${how}: "${r.summary}". ${r.waiting} bug${r.waiting === 1 ? '' : 's'} now wait${r.waiting === 1 ? 's' : ''} there. ${r.note && !/^It waits for the owner's approval in Test Lab\.$/.test(r.note) ? `${r.note} ` : ''}This bug is not posted yet: the owner reviews, edits and approves it in Test Lab, Projects → ${r.project} → ${key} (ready to post; every bug waiting there is filed with the one post).${r.attached?.length ? ` Evidence to attach: ${r.attached.join(', ')}.` : ''}${r.refused?.length ? ` Not attached: ${r.refused.join(', ')}.` : ''}`;
@@ -248,45 +253,70 @@ function proposalAnswer(key, r) {
 // A request that was handled is kept in done/, where the coordinator can see what it asked. It is the coordinator's
 // own text and may hold a secret of a project, so it is not kept as it came: its text is written anew with the
 // secrets masked (`mask`), like everything else Test Lab leaves in these folders, and the answer is masked the same way.
-// A request is handled once: it is moved to "done" before anything is done for it, so one that cannot be moved is
-// refused, not done at every look. Which ones were handled (name, time and size: the same name written anew is a new
-// request) is remembered here and in Test Lab's own data (handled: { has(id), add(id) }). The text, or null when it is not
-// to be handled now. refused(name, why): the person is told.
-const handledHere = new Set();
-function claim(dir, n, { mask, handled = null, refused = () => {} }) {
-  const file = path.join(dir, n); let st; try { st = fs.lstatSync(file); } catch { return null; }
+// A request is done when it is answered. While Test Lab works on it, it lies as it came in under-way/ (one that cannot be
+// moved there is refused, not done at every look); then its answer is written, and only then it goes to done/. What still lies in
+// under-way/ at the next start was cut off by the end of Test Lab: it is taken up again (resumed), and whoever carries it out
+// knows what of it happened already. Which ones were taken (name, time and size: the same name written anew is a new
+// request) is remembered here and in Test Lab's own data (handled: { has(id), add(id) }). Returns null when it is not
+// to be handled now. refused(name, why): the person is told. closing(): Test Lab is ending, so nothing more is begun, and what
+// could not be done because of it stays under way for the next start.
+const handledHere = new Set(); const answeredHere = new Set(); const UNDER_WAY = 'under-way'; const answerFile = (dir, n) => path.join(dir, n.replace(/\.json$/, '.result.json'));
+const jsonIn = (dir) => { try { return fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json')); } catch { return []; } };
+// the requests to look at: first what was cut off, then what is new
+function toTake(dir, max) {
+  const free = (n) => !taking.has(path.join(dir, n)); const old = jsonIn(path.join(dir, UNDER_WAY)).filter(free);
+  return [...old.map((name) => ({ name, resumed: true })), ...jsonIn(dir).filter((n) => free(n) && !old.includes(n)).map((name) => ({ name, resumed: false }))].slice(0, max);
+}
+function claim(dir, n, { mask, handled = null, refused = () => {}, resumed = false }) {
+  const file = path.join(dir, n); const at = path.join(dir, UNDER_WAY, n); const textAt = (f, st) => (st.isFile() && st.size <= 64_000 ? readTextFile(f) : null);
+  if (resumed) { try { const st = fs.lstatSync(at); return { st, text: textAt(at, st), resumed, id: `${n}:${st.mtimeMs}` }; } catch { return null; } } // (not readable now: the next look)
+  let st; try { st = fs.lstatSync(file); } catch { return null; }
   const id = `${path.basename(dir)}/${n}:${st.mtimeMs}:${st.size}`; if (handledHere.has(`${dir}|${id}`) || handled?.has(id)) return null;
   const keep = () => { handledHere.add(`${dir}|${id}`); try { handled?.add(id); } catch { /* it is remembered here until the close */ } };
   try {
-    const answer = path.join(dir, n.replace(/\.json$/, '.result.json')); if (fs.existsSync(answer) && !fs.statSync(answer).isFile()) throw new Error(`there is a folder where its answer goes (${path.basename(answer)})`);
-    const text = st.isFile() && st.size <= 64_000 ? fs.readFileSync(file, 'utf8') : null; const cut = text ?? (st.isFile() ? readStart(file) : null);
-    const to = path.join(dir, 'done', String(mask(n))); fs.mkdirSync(path.join(dir, 'done'), { recursive: true }); fs.renameSync(file, to); keep();
-    if (cut !== null) try { fs.writeFileSync(to, String(mask(cut))); } catch { fs.rmSync(to, { force: true }); } // written anew with the secrets masked, or not kept
-    return { st, text };
-  } catch (err) { keep(); const why = `The request ${n} could not be put away (${err.code ?? err.message}), so it was not carried out.`; try { fs.writeFileSync(path.join(dir, n.replace(/\.json$/, '.result.json')), String(mask(JSON.stringify({ at: new Date().toISOString(), ok: false, error: why, message: `Not started: ${why}` }, null, 2)))); } catch { /* the person is told */ } refused(n, why); return null; }
+    const answer = answerFile(dir, n); if (fs.existsSync(answer) && !fs.statSync(answer).isFile()) throw new Error(`there is a folder where its answer goes (${path.basename(answer)})`);
+    const to = path.join(dir, 'done', String(mask(n))); for (const d of ['done', UNDER_WAY]) fs.mkdirSync(path.join(dir, d), { recursive: true });
+    if (st.isFile() && fs.existsSync(to) && !fs.statSync(to).isFile()) throw new Error(`there is a folder with its name in ${path.join('done', String(mask(n)))}`);
+    const text = textAt(file, st); fs.rmSync(answer, { force: true }); /* an earlier request's, with this name */ fs.renameSync(file, at); keep();
+    return { st, text, resumed, id: `${n}:${st.mtimeMs}` };
+  } catch (err) { keep(); const why = `The request ${n} could not be put away (${err.code ?? err.message}), so it was not carried out.`; try { fs.writeFileSync(answerFile(dir, n), String(mask(JSON.stringify({ at: new Date().toISOString(), ok: false, error: why, message: `Not started: ${why}` }, null, 2)))); } catch { /* the person is told */ } refused(n, why); return null; }
 }
-function readStart(file) { const fd = fs.openSync(file, 'r'); try { const b = Buffer.alloc(64_000); return b.toString('utf8', 0, fs.readSync(fd, b, 0, b.length, 0)); } finally { fs.closeSync(fd); } }
-function answerTo(dir, n, body, mask, refused = () => {}) { try { fs.writeFileSync(path.join(dir, n.replace(/\.json$/, '.result.json')), String(mask(JSON.stringify({ at: new Date().toISOString(), ...body }, null, 2)))); } catch (err) { refused(n, `The request ${n} was handled, but its answer could not be written (${err.code ?? err.message}): ${body.message ?? body.error ?? ''}`); } }
+// Answered: kept in done/, written anew with the secrets masked, or not kept.
+function putAway(dir, n, { st }, mask) {
+  const at = path.join(dir, UNDER_WAY, n); const to = path.join(dir, 'done', String(mask(n)));
+  try { fs.mkdirSync(path.dirname(to), { recursive: true }); if (st.isFile()) fs.writeFileSync(to, String(mask(st.size <= 64_000 ? readTextFile(at) : readStart(at)))); else fs.renameSync(at, to); } catch { try { fs.rmSync(to, { force: true }); } catch { /* a folder */ } }
+  try { patient(() => fs.rmSync(at, { recursive: true, force: true })); } catch { /* the next start finds it answered */ }
+}
+// One request, from its taking to its answer. work(got) → what is answered. again: also one that has an answer already is asked
+// about (the answer may be an earlier request's; whoever is asked knows it by its id).
+async function carryOut(dir, { name: n, resumed }, { mask, handled, refused, closing = () => false, again = false }, work) {
+  const file = path.join(dir, n); taking.add(file);
+  try {
+    if (closing()) return; const got = claim(dir, n, { mask, handled, refused, resumed }); if (!got) return;
+    if (resumed && (answeredHere.has(`${dir}|${got.id}`) || (!again && fs.existsSync(answerFile(dir, n))))) return putAway(dir, n, got, mask); // Test Lab ended between the answer and this, or the file could not be removed then
+    const out = await work(got); if (closing() && out.ok === false) return; // nothing came of it: the next start takes it up
+    answerTo(dir, n, out, mask, refused); answeredHere.add(`${dir}|${got.id}`); putAway(dir, n, got, mask);
+  } finally { taking.delete(file); }
+}
+function readStart(file) { const fd = fs.openSync(file, 'r'); try { const b = Buffer.alloc(64_000); return textOf(b.subarray(0, fs.readSync(fd, b, 0, b.length, 0))); } finally { fs.closeSync(fd); } }
+function answerTo(dir, n, body, mask, refused = () => {}) { try { fs.writeFileSync(answerFile(dir, n), String(mask(JSON.stringify({ at: new Date().toISOString(), ...body }, null, 2)))); } catch (err) { refused(n, `The request ${n} was handled, but its answer could not be written (${err.code ?? err.message}): ${body.message ?? body.error ?? ''}`); } }
 const taking = new Set(); // files being taken now: filing can outlast a check, and the next check leaves them alone
 async function takeProposals(dir, propose, max = 20, mask = (x) => x, more = {}) {
-  let names = []; try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json') && !taking.has(path.join(dir, n))).slice(0, max); } catch { return 0; }
-  for (const n of names) taking.add(path.join(dir, n));
-  for (const n of names) {
-    const file = path.join(dir, n); const got = claim(dir, n, { ...more, mask }); if (!got) { taking.delete(file); continue; }
-    let out;
-    try {
-      const { st, text } = got; if (!st.isFile()) throw new Error('A proposal is one file with JSON in it; this is a folder.');
-      if (st.size > 64_000) throw new Error('The proposal is over 64 kB.');
-      const input = JSON.parse(text);
-      const key = String(input?.ticket ?? '');
-      if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
-      const { ticket, ...bug } = input;
-      out = (await propose(key, bug, { madeAt: st.mtime.toISOString() })) ?? { ok: false, error: 'Not proposed' }; out = { ...out, message: proposalAnswer(key, out) };
-    } catch (err) { out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; }
-    answerTo(dir, n, out, mask, more.refused);
-    taking.delete(file);
-  }
-  return names.length;
+  const list = toTake(dir, max); for (const x of list) taking.add(path.join(dir, x.name));
+  try {
+    for (const x of list) await carryOut(dir, x, { ...more, mask }, async ({ st, text, resumed }) => {
+      try {
+        if (!st.isFile()) throw new Error('A proposal is one file with JSON in it; this is a folder.');
+        if (st.size > 64_000) throw new Error('The proposal is over 64 kB.');
+        const input = JSON.parse(text);
+        const key = String(input?.ticket ?? '');
+        if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
+        const { ticket, ...bug } = input;
+        const out = (await propose(key, bug, { madeAt: st.mtime.toISOString(), ...(resumed ? { resumed } : {}) })) ?? { ok: false, error: 'Not proposed' }; return { ...out, message: proposalAnswer(key, out) };
+      } catch (err) { return { ok: false, error: String(err.message ?? err).slice(0, 300) }; }
+    });
+  } finally { for (const x of list) taking.delete(path.join(dir, x.name)); }
+  return list.length;
 }
 // What the owner allowed Test Lab to do on its own, for the coordinator to read. Written by Test Lab whenever it differs
 // from what is on disk, so an edit by anybody else is put right; Test Lab never reads a permission from it.
@@ -297,24 +327,23 @@ async function takeProposals(dir, propose, max = 20, mask = (x) => x, more = {})
 // record shows it writing exactly this; the record can be a moment behind, so one with the proof is left for calledMs. unread(name,
 // error): one that never reached ask().
 async function takeJiraRequests(dir, ask, { settleMs = 5000, calledMs = 10_000, max = 20, mask = (x) => x, unread = () => {}, proven = () => false, called = () => false, ...more } = {}) {
-  let names = []; try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json') && !taking.has(path.join(dir, n))).slice(0, 1000); } catch { return 0; }
-  const files = names.map((name) => {
-    const x = { name, age: Infinity, input: null, key: /^([A-Z][A-Z0-9]+-\d+)/.exec(name)?.[1] ?? null };
-    try { const st = fs.lstatSync(path.join(dir, name)); x.age = Math.max(0, Date.now() - Math.max(st.mtimeMs, st.ctimeMs)); if (st.isFile() && st.size <= 64_000) x.input = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { /* not readable, or not whole */ }
+  const files = toTake(dir, 1000).map(({ name, resumed }) => {
+    const file = path.join(dir, resumed ? UNDER_WAY : '', name); const x = { name, resumed, age: Infinity, input: null, key: /^([A-Z][A-Z0-9]+-\d+)/.exec(name)?.[1] ?? null };
+    try { const st = fs.lstatSync(file); if (!resumed) x.age = Math.max(0, Date.now() - Math.max(st.mtimeMs, st.ctimeMs)); if (st.isFile() && st.size <= 64_000) x.input = readJsonFile(file); } catch { /* not readable, or not whole */ }
     x.alone = x.input?.action === 'move' && x.input.text == null; x.keys = [x.key, String(x.input?.ticket ?? '')].filter(Boolean); return x;
   });
   const ready = files.filter((x) => (x.input ? !x.alone || (x.age >= settleMs && !files.some((y) => y !== x && !y.alone && y.keys.some((k) => x.keys.includes(k)))) : x.age >= settleMs)).filter((x) => !x.input || x.age >= calledMs || !proven(x.input.proof) || called(path.join(dir, x.name), x.input));
-  const order = [...ready.filter((x) => !x.alone), ...ready.filter((x) => x.alone)].slice(0, max).map((x) => x.name); const bare = (x) => mask(String(x).replace(PROOFS, 'taken out')); // the proof is kept nowhere
-  for (const n of order) taking.add(path.join(dir, n));
-  for (const n of order) {
-    const got = claim(dir, n, { ...more, mask: bare }); let out; if (!got) { taking.delete(path.join(dir, n)); continue; }
-    try {
-      const { st, text } = got; if (!st.isFile()) throw new Error('Not a file.'); if (st.size > 64_000) throw new Error('The request is over 64 kB.');
-      let input; try { input = JSON.parse(text); } catch { throw new Error('It is not valid JSON.'); } const key = String(input?.ticket ?? ''); if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
-      const { ticket, proof, ...rest } = input; out = (await ask(key, rest, { madeAt: new Date(Math.min(st.mtimeMs, st.ctimeMs)).toISOString(), file: n, proven: proven(proof), called: called(path.join(dir, n), input) })) ?? { ok: false, error: 'Not taken' }; // (a file's own date can be set to anything, the time it was put there cannot)
-    } catch (err) { out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; try { unread(n, out.error); } catch { /* only said */ } }
-    answerTo(dir, n, out, bare, more.refused); taking.delete(path.join(dir, n));
-  }
+  const order = [...ready.filter((x) => !x.alone), ...ready.filter((x) => x.alone)].slice(0, max); const bare = (x) => mask(String(x).replace(PROOFS, 'taken out')); // the proof is kept nowhere
+  for (const x of order) taking.add(path.join(dir, x.name));
+  try {
+    for (const x of order) { const n = x.name; await carryOut(dir, x, { ...more, mask: bare, again: true }, async ({ st, text }) => {
+      try {
+        if (!st.isFile()) throw new Error('Not a file.'); if (st.size > 64_000) throw new Error('The request is over 64 kB.');
+        let input; try { input = JSON.parse(text); } catch { throw new Error('It is not valid JSON.'); } const key = String(input?.ticket ?? ''); if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
+        const { ticket, proof, ...rest } = input; return (await ask(key, rest, { madeAt: new Date(Math.min(st.mtimeMs, st.ctimeMs)).toISOString(), file: n, proven: proven(proof), called: called(path.join(dir, n), input) })) ?? { ok: false, error: 'Not taken' }; // (a file's own date can be set to anything, the time it was put there cannot)
+      } catch (err) { const out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; try { unread(n, out.error); } catch { /* only said */ } return out; }
+    }); }
+  } finally { for (const x of order) taking.delete(path.join(dir, x.name)); }
   return order.length;
 }
 // The outcome again, when the owner decides later
@@ -356,7 +385,7 @@ const jiraRequestText = (dir) => `A Jira comment or status move the owner asks f
 
 // what no run reads, writes in or names: the folder of requests, and the record of the coordinator's session (its start
 // message has the proof), also as Claude Code keeps it for the job
-const privateOf = ({ dir = null, coordinator: c = null, home, projectDir }) => [dir && path.join(dir, 'jira-requests'), ...(c?.sessionId && c.cwd ? ['.jsonl', ''].map((x) => path.join(projectDir(c.cwd, home), `${c.sessionId}${x}`)) : []), c?.job ? path.join(home, '.claude', 'jobs', c.job) : null].filter(Boolean).map((tree) => ({ tree, shut: true }));
+const privateOf = ({ dir = null, coordinator: c = null, home, projectDir }) => [...(dir ? [{ tree: path.join(dir, 'jira-requests'), shut: true }] : []), ...[...(c?.sessionId && c.cwd ? ['.jsonl', ''].map((x) => path.join(projectDir(c.cwd, home), `${c.sessionId}${x}`)) : []), ...(c?.job ? [jobDir(c.job, home)] : [])].map((tree) => ({ tree, shut: true, top: claudeDir(home) }))];
 function writePermissions(dir, projects) { // [{ name, projectKey, text, may: { defects, comment, move, pr } }]
   const file = path.join(dir, 'permissions.json');
   const body = JSON.stringify({ note: 'What Test Lab may do in Jira and GitHub without the owner\'s approval, per project, as set by the owner in Settings → Permissions. For information only: Test Lab writes this file and never reads it.', jiraRequests: jiraRequestText(path.join(dir, 'jira-requests')), projects }, null, 2);
@@ -387,7 +416,7 @@ const trustRecord = (folder) => { const real = realOf(folder); return gitRoot(re
 // Claude Code keys its project records by path with forward slashes, on Windows too (C:/Users/...)
 const trustKey = (d) => (process.platform === 'win32' ? String(d).replace(/\\/g, '/') : String(d));
 function trusted(configFile, folder) {
-  let j = null; try { j = JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch { return false; }
+  let j = null; try { j = readJsonFile(configFile); } catch { return false; }
   const projects = j?.projects ?? {};
   const yes = (d) => projects[trustKey(d)]?.hasTrustDialogAccepted === true || projects[d]?.hasTrustDialogAccepted === true;
   const home = realOf(os.homedir());
@@ -403,8 +432,10 @@ function trusted(configFile, folder) {
 // Where Test Lab and the coordinator exchange files: a dot-folder inside the folder the coordinator runs in, which
 // Claude Code already lets it use. Created on demand; in a git checkout it is excluded locally (.git/info/exclude,
 // never a tracked .gitignore). Files of the old place (Test Lab's data folder) are moved once.
+const isFolder = (d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } };
 const coordDirFor = (cwd) => path.join(cwd, '.testlab', 'coordination');
 function prepareCoordDir(cwd, { legacy = null } = {}) {
+  if (!isFolder(cwd)) throw new Error(`The folder ${cwd} does not exist.`); // it was moved or renamed: never made again, empty, in its place
   const dir = coordDirFor(cwd);
   fs.mkdirSync(dir, { recursive: true });
   const git = path.join(cwd, '.git');
@@ -453,13 +484,13 @@ const read = () => { let names = []; try { names = fs.readdirSync(dir); } catch 
 const writeIfChanged = (file, text) => { try { if (fs.readFileSync(file, 'utf8') === text) return false; } catch { /* not there */ } fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.tmp`; fs.writeFileSync(tmp, text); patient(() => fs.renameSync(tmp, file)); return true; };
 // projects: [{ name, permissions (in words), status (pipeline.status), sessions (pipeline.sessions) }]. No secrets, no session ids:
 // the coordinator reads states, it does not reach into a session. writtenAt: written anew at every look (20 s), changed or
-// not, so an old time says that Test Lab is closed. needsOwner: the ticket does not start by itself, the owner decides. waitsBecause: why a draft is not sent by itself. jiraError: the last
+// not, so an old time says that Test Lab is closed. needsOwner: the ticket does not start by itself, the owner decides. waitsBecause: why a draft is not sent by itself. notDone: what of a post is not known to be in Jira, or was not sent, one sentence each. jiraError: the last
 // Jira check failed with this; jiraErrorKind: signin, keychain, site or unreachable, where that is known. foldersNeedOk: the folders
 // Claude Code was not told runs may work in: a queued ticket that needs one waits, and its error says so. estimatedCostUsd: the ticket's latest run in all, over the times it was continued.
 function sessionsBody(projects, { lastEvent = 0, at = new Date().toISOString() } = {}) {
   return { note: 'Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.', writtenAt: at, lastEvent, projects: projects.map(({ name, permissions, status, sessions = [], rules = null }) => ({
     project: name, autoPickup: !!status.on, withoutApproval: permissions ?? null, checkedJiraAt: status.lastPoll ?? null, jiraError: status.lastError ?? null, jiraErrorKind: status.lastError ? status.lastErrorKind ?? null : null, ...(status.more ? { moreThanListed: status.more } : {}), ...(status.doubtful ? { waitsForOwner: status.doubtful } : {}), foldersNeedOk: status.trust?.dirs ?? [], ...(rules ? { rules } : {}),
-    tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null, waitsBecause: t.waits ?? [], ...(t.decide ? { needsOwner: t.decide } : {}), ...(t.deferred ? { waits: { until: t.deferred.until, reason: t.deferred.reason } } : {}), ...(t.state === 'awaiting-approval' && t.draft?.gate?.blocked ? { stoppedByCheck: `${t.draft.gate.blocked.what}: ${t.draft.gate.blocked.why}` } : {}),
+    tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null, ...((l) => (l.length ? { notDone: l } : {}))(notDone(ticketParts(t).filter((w) => t.state === 'awaiting-approval' ? unknown(w) : t.state !== 'posting'))), waitsBecause: t.waits ?? [], ...(t.decide ? { needsOwner: t.decide } : {}), ...(t.deferred ? { waits: { until: t.deferred.until, reason: t.deferred.reason } } : {}), ...(t.state === 'awaiting-approval' && t.draft?.gate?.blocked ? { stoppedByCheck: `${t.draft.gate.blocked.what}: ${t.draft.gate.blocked.why}` } : {}),
       session: s ? { state: s.unsaved ? 'ended' : s.state, needs: s.unsaved ? null : s.waiting ?? null, startedAt: s.startedAt, estimatedCostUsd: s.total ?? null } : null }; }),
   })) };
 }
@@ -481,7 +512,7 @@ async function runRequest({ pipeline: P, projects, whyNot = () => null }, key, i
   const p = all.find((x) => P.status(x.id).tickets.some((t) => t.key === key)) ?? (mine(active) ? active : all.find(mine));
   if (!p) return { ok: false, error: `No Test Lab project here is for ${of} tickets, and none has ${key} in its list. The projects are ${all.map((x) => `${x.name} (${x.jira?.projectKey ?? 'no key'})`).join(', ')}. The owner can still run it from the window, in the project they choose.` };
   const why = whyNot(); if (why) return { ok: false, error: why };
-  return P.request(p.id, key, { action: input.action === 'rerun' ? 'rerun' : 'run', discardDraft: input.discardDraft === true });
+  return P.request(p.id, key, { action: input.action === 'rerun' ? 'rerun' : 'run', discardDraft: input.discardDraft === true, req: input.req ?? null });
 }
 // One event, numbered so the coordinator can ask for "everything after n". The newest 200 are kept.
 function addEvent(dir, { kind, ticket = null, project = null, title = '', text = '', udid = null }) {
@@ -499,19 +530,19 @@ const phoneFree = (dir, { udid, ticket = null, project = null, reason = '' }) =>
 // A run the coordinator asks for: {"ticket":"SHOP-101","action":"run"} (or "rerun" for a ticket already tested).
 // run(key, action) answers { ok, ... }; the answer is written next to the request, with a line in plain words.
 async function takeRunRequests(dir, run, max = 20, mask = (x) => x, more = {}) {
-  let names = []; try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json')).slice(0, max); } catch { return 0; }
-  for (const n of names) {
-    const got = claim(dir, n, { ...more, mask }); if (!got) continue; let out;
+  const list = toTake(dir, max);
+  for (const x of list) await carryOut(dir, x, { ...more, mask }, async ({ st, text, id }) => {
+    let out;
     try {
-      const stat = got.st; if (!stat.isFile()) throw new Error('A request is one file with JSON in it; this is a folder.'); if (stat.size > 8000) throw new Error('The request is over 8 kB.');
-      let input; try { input = JSON.parse(got.text); } catch { throw new Error('The request is not valid JSON. It should read {"ticket":"SHOP-101","action":"run"}.'); } const key = String(input?.ticket ?? ''); const action = input?.action ?? 'run';
+      if (!st.isFile()) throw new Error('A request is one file with JSON in it; this is a folder.'); if (st.size > 8000) throw new Error('The request is over 8 kB.');
+      let input; try { input = JSON.parse(text); } catch { throw new Error('The request is not valid JSON. It should read {"ticket":"SHOP-101","action":"run"}.'); } const key = String(input?.ticket ?? ''); const action = input?.action ?? 'run';
       if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
       if (action !== 'run' && action !== 'rerun') throw new Error('"action" must be "run" or "rerun".');
-      out = (await run(key, { action, discardDraft: input?.discardDraft === true })) ?? { ok: false, error: 'Not started' };
+      out = (await run(key, { action, discardDraft: input?.discardDraft === true, req: id })) ?? { ok: false, error: 'Not started' }; // (req: which request it is, so that one taken up again starts nothing twice)
     } catch (err) { out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; }
-    answerTo(dir, n, { ...out, message: out.ok ? out.message ?? 'Done.' : `Not started: ${out.error}` }, mask, more.refused);
-  }
-  return names.length;
+    return { ...out, message: out.ok ? out.message ?? 'Done.' : `Not started: ${out.error}` };
+  });
+  return list.length;
 }
 
 // The owner allowed it in Test Lab's question: record in Claude Code's own config that it trusts this one folder, as
@@ -526,7 +557,7 @@ function allowTrust({ configFile, folder, backupDir, now = new Date(), beforeWri
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let raw = null; try { raw = fs.readFileSync(configFile, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') return { ok: false, error: `Claude Code's settings (${configFile}) could not be read: ${err.message}` }; }
     let j = {};
-    if (raw != null) { try { j = JSON.parse(raw); } catch { return { ok: false, error: `Claude Code's settings (${configFile}) are not valid JSON, so Test Lab left them alone.` }; } }
+    if (raw != null) { try { j = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch { return { ok: false, error: `Claude Code's settings (${configFile}) are not valid JSON, so Test Lab left them alone.` }; } }
     if (!j || typeof j !== 'object' || Array.isArray(j)) return { ok: false, error: `Claude Code's settings (${configFile}) are not what Test Lab expects, so it left them alone.` };
     if (j.projects && typeof j.projects === 'object' && j.projects[trustKey(real)]?.hasTrustDialogAccepted === true) return { ok: true, folder: real, already: true };
     if (raw != null) { // the backup is of what is about to be changed (a second attempt backs up the fresh read)
@@ -538,12 +569,11 @@ function allowTrust({ configFile, folder, backupDir, now = new Date(), beforeWri
     j.projects = j.projects ?? {};
     j.projects[trustKey(real)] = { ...(j.projects[trustKey(real)] ?? {}), hasTrustDialogAccepted: true };
     beforeWrite(attempt);
-    let now2 = null; try { now2 = fs.readFileSync(configFile, 'utf8'); } catch { /* gone */ }
+    let now2 = null; try { now2 = fs.readFileSync(configFile, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') continue; /* there, and not readable now: never written over */ }
     if (now2 !== raw) continue; // changed under it: start again from what is there now
     const tmp = `${configFile}.testlab-${process.pid}-${Date.now()}.tmp`;
     let mode = 0o600; try { mode = fs.statSync(configFile).mode & 0o777; } catch { /* new file */ }
-    fs.writeFileSync(tmp, JSON.stringify(j, null, 2), { mode });
-    patient(() => fs.renameSync(tmp, configFile));
+    try { fs.writeFileSync(tmp, JSON.stringify(j, null, 2), { mode }); patient(() => fs.renameSync(tmp, configFile)); } catch (err) { fs.rmSync(tmp, { force: true }); return { ok: false, backup, error: `Claude Code's settings (${configFile}) could not be written (${err.code ?? err.message}); nothing was changed.` }; } // (a copy of them is not left behind)
     if (!trusted(configFile, real)) return { ok: false, backup, error: `Claude Code's settings did not keep the answer for ${real}.` };
     return { ok: true, backup, folder: real };
   }
@@ -557,7 +587,9 @@ function foldersOf(args, cwd) {
   return [...new Set(out.filter(Boolean))];
 }
 // Why a start failed, in plain words, and what to do next.
-function explainStart({ folder = null, workspace = null, error = '' }) {
+// own: Test Lab itself did not start it, and Claude Code was never asked
+function explainStart({ folder = null, workspace = null, error = '', own = false, next = null }) {
+  if (own) return { kind: 'failed', why: `Test Lab did not start one: ${error}`, next: next ?? 'Then press try again.' };
   if (folder) {
     const own = workspace && path.resolve(folder) === path.resolve(workspace);
     return { kind: 'trust', folder, why: own ? `The coordinator works in ${folder}, and Claude Code has not been told yet that you trust that folder.` : `Claude Code does not trust ${folder} yet.`,
@@ -569,4 +601,4 @@ function explainStart({ folder = null, workspace = null, error = '' }) {
   return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
 }
 
-module.exports = { autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, heldList, listedHold, takeProposals, takeJiraRequests, writeResult, createProofs, calledBy, jiraRequestText, proposalAnswer, privateOf, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, phoneFree, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+module.exports = { isFolder, autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, heldList, listedHold, takeProposals, takeJiraRequests, writeResult, createProofs, calledBy, jiraRequestText, proposalAnswer, privateOf, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, phoneFree, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };

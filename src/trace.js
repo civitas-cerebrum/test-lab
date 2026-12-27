@@ -33,8 +33,9 @@ async function readSteps(zipPath) {
     if (!line) continue;
     let e;
     try { e = JSON.parse(line); } catch { continue; }
+    if (!e || typeof e !== 'object') continue;
     if (e.type === 'before' && e.callId) {
-      const at = (e.stack ?? [])[0];
+      const at = Array.isArray(e.stack) ? e.stack[0] : null;
       const step = {
         id: e.callId, parent: e.parentId ?? null, title: String(e.title ?? e.apiName ?? e.method ?? '').slice(0, 400), kind: e.method ?? e.class ?? '',
         start: e.startTime ?? null, ms: null, error: null,

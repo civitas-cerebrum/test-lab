@@ -6,7 +6,7 @@
 // Every change is made under device-leases.json.lock (created exclusively), on a fresh read, written beside the file and
 // renamed over it. A lease ends after ten minutes without a heartbeat. What cannot be read right counts as busy and is
 // never overwritten: a wrong guess here would put two runs on one phone.
-// This file stands alone (Node's own modules only): Test Lab copies it next to the leases as device-lease.cjs, the
+// This file needs Node's own modules only, and on Windows winbin.js: Test Lab copies both next to the leases, this one as device-lease.cjs, the
 // command the coordinator uses, so both sides run the same code.
 'use strict';
 const fs = require('node:fs');
@@ -130,11 +130,16 @@ function look(dir, udid, holder = null) {
   if (st === 'ahead' && e.holder !== holder) { if (!seenAhead(e)) once(dir, udid, noteAhead(udid)); return { free: false, why: 'unreadable', text: aheadText(udid, e) }; }
   return st === 'expired' || e.holder === holder ? { free: true, lease: e } : { free: false, why: 'held', lease: e, text: heldText(udid, e) };
 }
-// The coordinator's command, kept the same as this file.
+// Windows starts npx, npm or wdio only through what winbin.js knows. Beside this file, or beside the copy of it in a workspace
+const STARTER = 'start-program.cjs'; const winbin = () => (process.platform !== 'win32' ? null : require(fs.existsSync(path.join(__dirname, STARTER)) ? `./${STARTER}` : './winbin'));
+// The coordinator's command, kept the same as this file, and what it starts programs with.
 function installCommand(dir) {
-  const to = path.join(dir, COMMAND); const body = fs.readFileSync(__filename, 'utf8'); let was = null; try { was = fs.readFileSync(to, 'utf8'); } catch { /* not yet */ }
-  if (was !== body) { fs.mkdirSync(dir, { recursive: true }); const tmp = `${to}.${process.pid}.tmp`; fs.writeFileSync(tmp, body); fs.renameSync(tmp, to); }
-  return to;
+  for (const [from, name] of [[path.join(__dirname, fs.existsSync(path.join(__dirname, 'winbin.js')) ? 'winbin.js' : STARTER), STARTER], [__filename, COMMAND]]) put(from, path.join(dir, name));
+  return path.join(dir, COMMAND);
+}
+function put(from, to) {
+  const body = fs.readFileSync(from, 'utf8'); let was = null; try { was = fs.readFileSync(to, 'utf8'); } catch { /* not yet */ }
+  if (was !== body) { fs.mkdirSync(path.dirname(to), { recursive: true }); const tmp = `${to}.${process.pid}.tmp`; fs.writeFileSync(tmp, body); fs.renameSync(tmp, to); }
 }
 
 module.exports = { FILE, COMMAND, COORDINATOR, isCoordinator, TTL_MS, LOCK_STALE_MS, take, beat, release, releaseNow, releaseMine, look, read, stateOf, installCommand, lockForTest: lockNow, breakForTest: (dir, id) => removeLeftover(lockOf(dir), id), idForTest: (dir) => idOf(lockOf(dir)), claimForTest: (dir) => claimOf(lockOf(dir), idOf(lockOf(dir))) };
@@ -182,7 +187,8 @@ async function guard(dir, udid, me, cmd, args) {
   await sleep(0); if (stop) return 143;
   const got = await take(dir, udid, me); if (!got.ok) { process.stdout.write(`${got.text}\n`); return 1; }
   await sleep(0); if (stop) { await release(dir, udid, me); return 143; }
-  child = spawn(cmd, args, { stdio: 'inherit', shell: false, detached: true, windowsHide: true }); let over = false; let lost = null; let beatAt = Date.now();
+  let to; try { const W = winbin(); const bin = W && W.program(cmd); to = bin ? W.launchWith(bin, args) : { file: cmd, pre: [] }; } catch (err) { process.stdout.write(`${err.message}\n`); await release(dir, udid, me); return 127; }
+  child = spawn(to.file, [...to.pre, ...args], { stdio: 'inherit', shell: false, detached: true, windowsHide: true }); let over = false; let lost = null; let beatAt = Date.now();
   if (child.pid && process.connected) process.send({ pid: child.pid }, () => {});
   const ended = new Promise((resolve) => { child.on('error', (err) => { process.stdout.write(`${err.message}\n`); resolve(127); }); child.on('exit', (c, s) => resolve(c ?? (s ? 143 : 1))); });
   const timer = setInterval(async () => {

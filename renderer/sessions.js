@@ -105,6 +105,8 @@ window.addEventListener('resize', () => placeSessionTerm());
 async function refreshSessions() {
   const r = await window.lab.sessions.list();
   if (r?.ok) { ss.list = r.sessions; ss.loaded = true; }
+  // the open session did another run meanwhile (continued, or a new verdict): it is listed under that one, and stays open
+  if (ss.open && !ssOf(ss.open)) { const to = ss.list.find((x) => (x.runs ?? []).some((id) => `run:${x.pid}:${id}` === ss.open)); if (to) { if (ss.closed?.id === ss.open) ss.closed = null; if (ss.paste?.id === ss.open) ss.paste.id = to.id; ss.open = to.id; } }
   const cur = ss.open ? ssOf(ss.open) : null;
   // the open session ended (its verdict was read, or it was stopped): its terminal goes, what it did last is shown
   if (ss.open && sterm.key === ss.open && (!cur || !cur.live)) await stermDetach();
@@ -117,18 +119,23 @@ async function refreshSessions() {
   if (studio.open && studio.view === 'sessions') { renderStudio(); placeSessionTerm(); }
   if (typeof renderSwitcher === 'function') renderSwitcher();
 }
+// the number of bugs the ticket's page gives for this run; null (not said) when the ticket's results are another run's
+async function bugsOfRun(s) {
+  const st = await window.lab.studio.status(s.pid).catch(() => null); const t = st?.tickets?.find((x) => x.key === s.key); if (!t?.draft || t.draft.runId !== s.runId) return null;
+  const dd = await window.lab.ticket(s.key).catch(() => null); return bugsOf(t, dd).filter((b) => b.state !== 'not a bug').length;
+}
 // what a stopped session did last, in plain steps, from its run's record
 async function loadLast(s) {
   ss.lastFor = s.id; ss.last = null;
-  const r = await window.lab.studio.events(s.pid, s.runId);
+  const r = await window.lab.studio.events(s.pid, s.runId); const bugs = s.state === 'finished' ? await bugsOfRun(s) : null;
   if (ss.lastFor !== s.id) return;
-  ss.last = r?.ok ? plainSteps(r.events, { state: s.state === 'finished' ? 'awaiting-approval' : s.ticketState }).slice(-8) : [];
+  ss.last = r?.ok ? plainSteps(r.events, { state: s.state === 'finished' ? 'awaiting-approval' : s.ticketState, bugs }).slice(-8) : [];
   if (studio.open && studio.view === 'sessions') renderStudio();
 }
 function showSessions(openId = null) {
   panelGivesWay(); // (a panel over the page makes room for the page the person goes to)
   if (state.viewer) { state.viewer = null; showViewer(); }
-  studio.open = true; studio.view = 'sessions'; studio.foreign = null; studio.builder = null;
+  studio.open = true; studio.view = 'sessions'; studio.foreign = null; leaveSetup();
   ss.open = openId; ss.note = null; ss.lastFor = null; ss.last = null;
   if (!openId) { ss.closed = null; stermDetach(); } // the list: no terminal is left attached, or lying over it
   renderStudio(); renderSwitcher(); placeSessionTerm();
@@ -141,7 +148,7 @@ function leaveSessions() { clearInterval(ss.timer); ss.timer = null; stermDetach
 async function openSessionOf(pid, key, runId = null) {
   panelGivesWay();
   showSessions(); await refreshSessions();
-  const s = (runId ? ss.list.find((x) => x.pid === pid && x.runId === runId) : null) ?? ssSorted().find((x) => x.pid === pid && x.key === key) ?? null;
+  const s = (runId ? ss.list.find((x) => x.pid === pid && (x.runId === runId || x.runs?.includes(runId))) : null) ?? ssSorted().find((x) => x.pid === pid && x.key === key) ?? null;
   if (s) { ss.open = s.id; ss.note = null; await refreshSessions(); }
 }
 
@@ -156,7 +163,7 @@ const ssManyProjects = () => new Set(ss.list.map((x) => x.pid)).size > 1;
 function ssCoordinatorHtml() {
   // the coordinator's own state: a ticket's session that waits is its own row, below
   const h = typeof chat !== 'undefined' && chat.health ? ownOf(chat.health) : null; const co = h?.coordinator;
-  if (!co) return '<div class="ss-co dim">The coordinator is not running. <a data-act="console">Open its panel</a> to start it.</div>';
+  if (!co) return '<div class="ss-co dim">The coordinator is not running. <button type="button" class="link-btn" data-act="console">Start it in Settings</button></div>';
   const word = h.status === 'needs-you' ? 'needs you' : h.status === 'working' ? 'working' : h.status === 'idle' ? 'idle' : (h.label ?? h.status ?? '');
   return `<button class="ss-row co${ss.sel === -1 ? ' sel' : ''}" data-act="console"><span class="g ${h.status === 'needs-you' ? 'warn' : h.status === 'working' ? 'run' : 'idle'}" aria-hidden="true">${h.status === 'needs-you' ? '◐' : '●'}</span><span class="k">Coordinator</span><span class="t">${esc(co.name ?? '')}</span><span class="st">${h.attached ? 'yours' : 'Test Lab\'s own'}</span><span class="w"><b>${esc(word)}</b> · opens in its panel</span></button>`;
 }
@@ -172,6 +179,8 @@ function ssListHtml() {
 }
 // a finished session whose draft the person still has to look at
 const ssDraft = (s) => s.state === 'finished' && s.latest !== false && s.ticketState === 'awaiting-approval';
+// a verdict the reopened session wrote that did not become a draft: what it says, and why it is not used
+const unusedHtml = (x) => (x ? `<div class="ss-hint g warn" id="ss-unused" role="status">Its new verdict (${esc(x.verdict)}${x.summary ? `: ${esc(x.summary)}` : ''}) was not made a draft. ${esc(x.why)}${x.comment ? `<details data-keep="unused:${esc(x.at)}"${studio.kept[`unused:${x.at}`] ? ' open' : ''}><summary>What it wrote</summary><div class="tx" style="white-space:pre-wrap">${esc(x.comment)}</div></details>` : ''}</div>` : '');
 function ssDetailHtml(s) {
   const [g, cls, word] = ssMark(s);
   const busy = ss.busy === s.id; const draft = ssDraft(s) && !s.live; // what it was for waits on the ticket: that comes first
@@ -189,12 +198,14 @@ function ssDetailHtml(s) {
       <div class="ss-hint faint">What you type goes to this session as you, Esc included. <b>${SS_LEAVE}</b> goes back to the list (or ← sessions).</div>
       ${ss.paste?.id === s.id ? `<div class="ss-hint g fail" id="ss-paste" role="status">${esc(ss.paste.text)}</div>` : ''}
       ${s.newVerdict ? `<div class="ss-hint" id="ss-replaced">It wrote a new verdict (${esc(s.newVerdict)}): ${s.ticketState === 'posted' ? 'it was posted to Jira, as you allowed under Settings → Permissions. The ticket shows what was sent.' : s.ticketState === 'posting' ? 'it is being posted to Jira, as you allowed under Settings → Permissions.' : 'the ticket\'s draft was replaced and waits for your approval. The earlier draft is kept on the ticket, where you can bring it back.'}</div>` : ''}
+      ${unusedHtml(s.unused)}
       ${ss.note ? `<div class="g fail ss-note">${esc(ss.note)}</div>` : ''}
       ${ss.closed?.id === s.id ? `<div class="ss-closed" id="ss-closed"><div><b>${ss.closed.failed ? 'The terminal could not open.' : 'The terminal closed.'}</b> The session itself goes on.${ss.closed.line ? ` Claude Code's last line: <code>${esc(ss.closed.line)}</code>` : ''}</div><button class="btn primary" data-s="session-reattach" data-key="${esc(s.id)}">Open terminal again</button></div>` : '<div class="ss-slot" aria-label="The session\'s terminal"></div>'}</div>`;
   }
   const steps = ss.lastFor === s.id && ss.last ? ss.last : null;
   return `<div class="ss-page open">${head}
     ${ss.note ? `<div class="g fail ss-note">${esc(ss.note)}</div>` : ''}
+    ${unusedHtml(s.unused)}
     <div class="ss-off">${draft ? '<p id="ss-draft"><b>Its draft waits for you.</b></p>' : ''}<p>This session is not running${s.state === 'finished' ? ': its verdict was read and Test Lab stopped it' : ''}. Its conversation is kept.</p>
       ${s.why ? `<p class="${s.limit_ ? 'g warn' : 'dim'}" id="ss-why">${esc(s.why)}</p>` : ''}
       <p class="dim">${esc(cont[1])} While it works it uses your Claude plan or API key.</p>
@@ -225,7 +236,7 @@ async function sessionsClick(btn) {
     const r = (s?.pid ? await withOk(s.pid, s.key, { resume: true }, go) : await go()) ?? { ok: false, asked: true }; ss.busy = null; ss.note = r.ok || r.asked ? null : `Not continued: ${r.error}`;
     // a continued run is a new run of the ticket: the same session, listed under its new run
     await refreshSessions();
-    if (r.ok && !ssOf(key)?.live) { const s0 = ssOf(key); const now = s0 ? ss.list.find((x) => x.pid === s0.pid && x.key === s0.key && x.live) : null; if (now) { ss.open = now.id; await refreshSessions(); } }
+    if (r.ok && s && ss.open && !ssOf(ss.open)?.live) { const now = ss.list.find((x) => x.pid === s.pid && x.key === s.key && x.live); if (now) { ss.open = now.id; await refreshSessions(); } }
     return true;
   }
   return false;

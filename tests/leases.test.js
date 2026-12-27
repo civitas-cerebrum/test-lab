@@ -29,7 +29,7 @@ if (process.argv[2] === 'racer') {
 if (process.argv[2] === 'crasher') { const L = require(MODULE); L.lockForTest(process.argv[3]); process.kill(process.pid, 'SIGKILL'); return; }
 
 const L = require(MODULE);
-const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-lease-'))); let n = 0;
+const temp = require('./temp.js'); const T = fs.realpathSync(temp('t')); let n = 0;
 const fresh = () => { const d = path.join(T, `d${++n}`); fs.mkdirSync(d); return d; };
 const file = (d) => path.join(d, 'device-leases.json'); const lock = (d) => path.join(d, 'device-leases.json.lock');
 const disk = (d) => JSON.parse(fs.readFileSync(file(d), 'utf8'));
@@ -141,5 +141,5 @@ const old = (min) => new Date(Date.now() - min * 60e3).toISOString();
     assert(L.releaseNow(d, 'C', { holder: 'SHOP-9-other-lab' }).ok); assert.deepEqual(Object.keys(disk(d)), ['B']); fs.writeFileSync(file(d), '{'); assert.deepEqual(await L.releaseMine(d, () => true), []); assert.deepEqual(await L.releaseMine(path.join(d, 'nowhere'), () => true), []);
     console.log('L8 leftovers of its own are let go at start-up; the coordinator\'s and another Test Lab\'s stay');
   }
-  fs.rmSync(T, { recursive: true, force: true }); console.log('all lease checks passed');
+  console.log('all lease checks passed');
 })().catch((err) => { console.error(err); process.exit(1); });

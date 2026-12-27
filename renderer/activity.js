@@ -23,6 +23,8 @@
     }
     return null;
   }
+  // what went wrong, in its own first sentence ("over the $5.00 limit" has no end in its middle)
+  const whyOf = (e) => (e.kind === 'error' && String(e.text ?? '').trim() ? clip(String(e.text).trim().split(/[.!?](?=\s)/)[0].replace(/[.\s]+$/, ''), 160) : null);
   const FINISHED = ['awaiting-approval', 'posted', 'rejected'];
   const DIDNT = ['failed', 'interrupted', 'stopped'];
   function plainSteps(events, { state, bugs } = {}) {
@@ -31,10 +33,10 @@
     const phase = (label) => String(label ?? '').replace(/, \d+ of \d+$/, '');
     for (const e of events ?? []) {
       if (e.kind === 'turn') { turn.push(e); continue; }
-      const label = stepOf(e); const last = steps.at(-1);
+      const label = stepOf(e); const last = steps.at(-1); const why = whyOf(e);
       // a phase that starts again right after itself stays one row, counted (count is a field: the label stays plain)
-      if (label && last && phase(last.label) === label) { if (label !== 'Started the run') last.count += 1; last.raw.push(...turn, e); } // (a session's start and its status line are one start)
-      else if (label) steps.push({ label, at: e.at ?? null, raw: [...turn, e], count: 1 });
+      if (label && last && phase(last.label) === label && (last.why ?? null) === why) { if (label !== 'Started the run') last.count += 1; last.raw.push(...turn, e); } // (a session's start and its status line are one start)
+      else if (label) steps.push({ label, ...(why ? { why } : {}), at: e.at ?? null, raw: [...turn, e], count: 1 });
       else if (last) last.raw.push(...turn, e);
       else steps.push({ label: 'Started the run', at: e.at ?? null, raw: [...turn, e], count: 1 });
       turn = [];
@@ -43,7 +45,7 @@
     }
     if (!steps.length && !turn.length) return [];
     for (const x of steps) x.state = 'done';
-    if (FINISHED.includes(state)) { const n = Number(bugs) || 0; steps.push({ label: `Finished: ${n ? `${n} bug${n === 1 ? '' : 's'}` : 'no bugs'} found`, at: turn.at(-1)?.at ?? null, raw: turn, state: 'done', count: 1 }); }
+    if (FINISHED.includes(state)) { /* (a caller that does not know the number says none) */ const n = Number(bugs) || 0; steps.push({ label: bugs == null ? 'Finished' : `Finished: ${n ? `${n} bug${n === 1 ? '' : 's'}` : 'no bugs'} found`, at: turn.at(-1)?.at ?? null, raw: turn, state: 'done', count: 1 }); }
     else if (DIDNT.includes(state)) steps.push({ label: "Didn't finish", at: turn.at(-1)?.at ?? null, raw: turn, state: 'failed', count: 1 });
     else { if (turn.length && steps.length) steps.at(-1).raw.push(...turn); if (steps.length && ['running', 'needs-you', 'posting'].includes(state)) steps.at(-1).state = 'now'; }
     return steps;
@@ -68,14 +70,14 @@
         blocks.push(b); if (stage) by.set(stage, b);
       }
       b.steps.push(x); b.raw.push(...x.raw); b.at = x.at ?? b.at;
-      const part = end ? null : known ? known[2] : stage === 'Your messages' ? 'message' : null;
+      const part = end ? null : x.why ? x.why : known ? known[2] : stage === 'Your messages' ? 'message' : null;
       if (part) b.parts.set(part, (b.parts.get(part) ?? 0) + (x.count ?? 1));
       if (x.state === 'now') b.state = 'now'; else if (x.state === 'failed') b.state = 'failed';
     }
     for (const b of blocks) {
-      const parts = [...b.parts].map(([n, c]) => `${n}${c > 1 ? ` ×${c}` : ''}`).join(', ');
+      const all = [...b.parts]; const parts = (b.stage === 'Problems' ? all.slice(-1) : all).map(([n, c]) => `${n}${c > 1 ? ` ×${c}` : ''}`).join(', ');
       const said = b.stage === 'Your messages' ? b.steps.reduce((n, x) => n + (x.count ?? 1), 0) : 0;
-      b.label = b.end ? b.stage : said ? (said === 1 ? 'Your message' : `Your messages ×${said}`) : parts ? `${b.stage}: ${parts}` : b.stage;
+      b.label = b.end ? b.stage : said ? (said === 1 ? 'Your message' : `Your messages ×${said}`) : parts ? `${b.stage}: ${parts}${b.stage === 'Problems' && all.length > 1 ? ` (and ${all.length - 1} more)` : ''}` : b.stage;
       delete b.parts;
     }
     return blocks;

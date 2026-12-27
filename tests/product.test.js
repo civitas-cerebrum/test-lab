@@ -1,7 +1,7 @@
 const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
 // Product mode against a stand-in Jira and the scripted engine. Fictional data only. Run: npm test
 const os = require('node:os');
-const APP = path.join(__dirname, '..'); const T = process.env.T || fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-'));
+const APP = path.join(__dirname, '..'); const temp = require('./temp.js'); const T = process.env.T || temp('t');
 const { createJiraClient, adfText } = require(`${APP}/src/product/jira.js`);
 const { discoverJira, discoverRepo } = require(`${APP}/src/product/discover.js`);
 const { createProjects, triggerJql } = require(`${APP}/src/product/projects.js`);
@@ -80,6 +80,23 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert(projects.save({ ...named.project, testEnv: '' }).ok); assert.equal(projects.get(pid).testEnv, '');
   } vault.set(`account:${pid}:ADMIN`, 'hunter2-fixture'); vault.set(`prop:${pid}:BROWSERSTACK_ACCESS_KEY`, 'bs-secret-fixture');
   assert.deepEqual(saved.project.properties.map((x) => [x.name, x.secret, x.value]), [['BROWSERSTACK_ACCESS_KEY', true, ''], ['FLAGS_HOST', false, 'https://flags.example.test']]);
+  // 2l what is over its limit is refused with the reason and nothing is saved, for every field that has one; at its limit it
+  // is kept whole. A file written by hand is read as it is, and what it has too much of stops no other change
+  { const x = (n) => 'x'.repeat(n); const f = `${dir}/projects.json`; const base = saved.project; const rows = (n, fn) => Array.from({ length: n }, (_, i) => fn(i)); const stage = (o) => ({ stages: [{ name: 'Sign-off', statuses: ['Done'], ...o }] }); const pr = (k, o) => ({ practices: { ...base.practices, [k]: { ...base.practices[k], ...o } } }); const wf = (o) => ({ workflow: { ...base.workflow, ...o } });
+    const env = (o, i = 0) => ({ name: `env ${i}`, url: 'https://shop.example.test', envFile: '', ...o }); const acc = (o, i = 0) => ({ label: `Account ${i}`, username: 'qa', env: `ACC_${i}`, ...o });
+    const LIMITS = { 'the pickup query': [2000, (n) => wf({ jql: x(n) })], 'the main stage': [60, (n) => wf({ name: x(n) })], 'its environment': [40, (n) => wf({ environment: x(n) })], 'statuses to test': [10, (n) => wf({ trigger: rows(n, (i) => `S${i}`) })], 'issue types': [20, (n) => wf({ types: rows(n, (i) => `T${i}`) })], 'the project name': [80, (n) => ({ name: x(n) })], notes: [4000, (n) => ({ notes: x(n) })], 'the environment name': [40, (n) => ({ testEnv: x(n) })], 'the e-mail': [200, (n) => ({ jira: { ...base.jira, email: x(n) } })],
+      stages: [8, (n) => ({ stages: rows(n, (i) => ({ name: `Stage ${i}`, statuses: ['Done'] })) })], "a stage's name": [60, (n) => stage({ name: x(n) })], "a stage's query": [2000, (n) => stage({ jql: x(n) })], "a stage's words": [2000, (n) => stage({ instructions: x(n) })], "a stage's statuses": [10, (n) => stage({ statuses: rows(n, (i) => `S${i}`) })],
+      filters: [20, (n) => ({ filters: rows(n, (i) => ({ name: `F${i}`, jql: 'a = b' })) })], "a filter's query": [2000, (n) => ({ filters: [{ name: 'Mine', jql: x(n) }] })], "a filter's name": [60, (n) => ({ filters: [{ name: x(n), jql: 'a = b' }] })], environments: [10, (n) => ({ environments: rows(n, (i) => env({}, i)) })], "an environment's name": [40, (n) => ({ environments: [env({ name: x(n) })] })], "an environment's address": [300, (n) => ({ environments: [env({ url: `https://${x(n - 8)}` })] })],
+      accounts: [20, (n) => ({ accounts: rows(n, (i) => acc({}, i)) })], "an account's name": [60, (n) => ({ accounts: [acc({ label: x(n) })] })], "an account's user name": [200, (n) => ({ accounts: [acc({ username: x(n) })] })], properties: [40, (n) => ({ properties: rows(n, (i) => ({ name: `P_${i}`, value: '1' })) })], "a property's value": [2000, (n) => ({ properties: [{ name: 'HOST', value: x(n) }] })], "a property's name": [60, (n) => ({ properties: [{ name: x(n).toUpperCase(), value: '1' }] })], "a property's description": [300, (n) => ({ properties: [{ name: 'HOST', value: '1', description: x(n) }] })],
+      'the seed command': [300, (n) => pr('testData', { mode: 'seed', seed: x(n) })], 'the prefix': [30, (n) => pr('testData', { prefix: x(n) })], 'words about test data': [2000, (n) => pr('testData', { notes: x(n) })], 'the format of a bug': [3000, (n) => pr('defects', { template: x(n) })], labels: [10, (n) => pr('defects', { labels: rows(n, (i) => `l${i}`) })], 'never touched': [30, (n) => pr('moves', { never: rows(n, (i) => `N${i}`) })], 'the skip label': [60, (n) => pr('moves', { skipLabel: x(n) })], 'words about sign-ins': [1000, (n) => pr('credentials', { note: x(n) })], 'the last line': [200, (n) => pr('comments', { disclose: x(n) })], 'the style': [2000, (n) => pr('comments', { style: x(n) })], 'the most words': [2000, (n) => pr('comments', { maxWords: n })], 'code folders': [6, (n) => pr('preMerge', { codeRepos: rows(n, (i) => `/code/${i}`) })], 'the start command': [300, (n) => pr('preMerge', { start: x(n) })] };
+    const last = (o) => JSON.stringify(o).match(/x{20,}|"[A-Za-z]+_?\d+"/g)?.at(-1) ?? ''; const wrong = [];
+    for (const [what, [max, part]] of Object.entries(LIMITS)) {
+      const before = fs.readFileSync(f, 'utf8'); const r = projects.save({ ...base, ...part(max + 1) }); if (r.ok || !r.problems.some((p) => p.includes(max.toLocaleString('en')))) wrong.push(`${what}: ${r.ok ? 'saved' : r.problems}`); if (fs.readFileSync(f, 'utf8') !== before) wrong.push(`${what}: something was saved`);
+      const fits = projects.save({ ...base, ...part(max) }); if (!fits.ok || !JSON.stringify(projects.get(base.id)).toLowerCase().includes(last(part(max)).toLowerCase())) wrong.push(`${what}, at its limit: ${fits.problems ?? 'cut'}`); }
+    assert.deepEqual(wrong, [], wrong.join('\n')); assert(projects.save(base).ok);
+    const j = JSON.parse(fs.readFileSync(f, 'utf8')); const long = `project = SHOP AND status = "Ready for QA" ${'AND labels != later '.repeat(110)}AND labels != never`; j.projects.find((p) => p.id === base.id).workflow.jql = long; fs.writeFileSync(f, JSON.stringify(j)); const by = createProjects({ file: f }); const read = by.get(base.id); assert.equal(read.workflow.jql, long.trim(), 'a query written by hand lost its end');
+    assert(by.save({ ...read, notes: 'Another change.' }).ok); assert.equal(by.get(base.id).workflow.jql, long.trim()); assert(!by.save({ ...read, workflow: { ...read.workflow, jql: `${long} x` } }).ok); assert(projects.save(base).ok);
+    console.log(`2l ${Object.keys(LIMITS).length} limits: one more is refused with the reason and nothing saved, at the limit it is kept whole; a longer one written by hand is read whole`); }
   for (const bad of ['ANTHROPIC_API_KEY', 'PATH', 'ADMIN_PASSWORD', 'NODE_OPTIONS']) assert.equal(projects.save({ ...saved.project, properties: [{ name: bad, value: 'x' }] }).ok, false, bad);
   assert.equal(projects.save({ ...saved.project, properties: [{ name: 'A_KEY', value: '1' }, { name: 'a-key', value: '2' }] }).ok, false, 'duplicate');
   assert.equal(saved.project.agent.autonomy, 'supervised'); assert.equal(projects.save({ ...saved.project, id: undefined, name: 'Fresh', agent: undefined }).project.agent.autonomy, 'auto', 'new projects start in auto mode');
@@ -180,7 +197,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     // an earlier build's record: attachments by name only, no target or build on the run; the files are found through
     // the draft, one gone from disk says so, and the build is "not recorded" rather than guessed
     const { outFiles, testedOf } = require(`${APP}/src/product/pipeline.js`);
-    const ev = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-old-')); fs.writeFileSync(path.join(ev, 'a.png'), 'x');
+    const ev = temp('old'); fs.writeFileSync(path.join(ev, 'a.png'), 'x');
     const old = { prs: [{ url: 'https://github.com/acme/shop/pull/40217' }], summary: '[Android] Pay', runs: [{ id: 'X-1-a', endedAt: 'x' }],
       draft: { attachments: [{ name: 'a.png', path: path.join(ev, 'a.png') }, { name: 'b.png', path: path.join(ev, 'b.png') }] },
       posted: { writes: [{ kind: 'attachment', ok: true, name: 'a.png' }, { kind: 'attachment', ok: true, name: 'b.png' }, { kind: 'attachment', ok: false, name: 'c.png', error: 'no' }, { kind: 'attachment', ok: true, name: 'nowhere.png' }] } };
@@ -202,7 +219,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     { // 4v the real record's header (an anonymised replica, tests/window/posted-fixture.js): the PR head is "head `<sha>`"
       // in backticks next to the PR; "main, commit <sha>" further down is the baseline, never the build tested; the market
       // is in the header ("Backend: UK staging"), the comment opening with "## QA: KEY", not a verdict line
-      const fx = require(`${APP}/tests/window/posted-fixture.js`); const rec = fx.ticketRecord(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-rec-')));
+      const fx = require(`${APP}/tests/window/posted-fixture.js`); const rec = fx.ticketRecord(temp('rec'));
       assert.equal(buildOf(rec.draft.text)?.sha, fx.HEAD, `the PR head, not the main baseline: ${JSON.stringify(buildOf(rec.draft.text))}`);
       assert.equal(buildOf(`The same tests ran on a main build without this PR (main, commit ${fx.MAIN}) on the same phone.`), null, 'a commit labelled main is never the build tested');
       assert.equal(buildOf('baseline commit 9d0e3a71f, PR head `b7c41d2e`').sha, 'b7c41d2e');
@@ -283,14 +300,29 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     const rid = pS.status(pid).tickets.find((t) => t.key === 'SHOP-101').runs.at(-1).id; const rdir = path.join(projects.get(pid).repo, '.testlab', 'runs', rid);
     fs.writeFileSync(path.join(rdir, 'notes'), 'logged in with hunter2-fixture, twice: hunter2-fixture\n'); fs.mkdirSync(path.join(rdir, 'deep', 'er'), { recursive: true }); fs.writeFileSync(path.join(rdir, 'deep', 'er', 'trace.out'), 'é key bs-secret-fixture é\n');
     const big = Buffer.alloc(2.5 * (1 << 20), 'x'); big.write('hunter2-fixture', (1 << 20) - 7); big.write('hunter2-fixture', 2 * (1 << 20) + 300); fs.writeFileSync(path.join(rdir, 'big.log'), big);
-    const bin = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 13]), Buffer.from('hunter2-fixture')]); fs.writeFileSync(path.join(rdir, 'shot.png'), bin); fs.writeFileSync(path.join(rdir, 'clean.txt'), 'nothing here\n'); const cleanAt = fs.statSync(path.join(rdir, 'clean.txt')).mtimeMs;
+    const bin = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 13]), Buffer.from('hunter2-fixture')]); fs.writeFileSync(path.join(rdir, 'shot.png'), bin); fs.writeFileSync(path.join(rdir, 'clean.txt'), 'nothing here\n');
+    // UTF-16, as PowerShell writes it: with its mark and without, both byte orders, lines of it added to other text, a large one
+    const u16 = (t, be = false) => { const b = Buffer.from(t, 'utf16le'); return be ? b.swap16() : b; }; const LE = Buffer.from([0xff, 0xfe]); const BE = Buffer.from([0xfe, 0xff]); const say = 'signed in as Jörg (Привет) with hunter2-fixture\r\nthen bs-secret-fixture\r\n'; const masked = say.replace(/hunter2-fixture|bs-secret-fixture/g, '••••••');
+    const wide = { 'le-mark.log': [LE, u16(say)], 'le.log': [u16(say)], 'be-mark.log': [BE, u16(say, true)], 'be.log': [u16(say, true)], 'le-big.log': [LE, u16(`${'x'.repeat((1 << 19) - 5)}${say}${'y'.repeat(1 << 19)}`)] }; for (const [f, b] of Object.entries(wide)) fs.writeFileSync(path.join(rdir, f), Buffer.concat(b));
+    fs.writeFileSync(path.join(rdir, 'mixed.log'), Buffer.concat([Buffer.from('started\n'), u16(say)])); fs.writeFileSync(path.join(rdir, 'mixed-late.log'), Buffer.concat([Buffer.from('started\n'.repeat(1500)), u16(say)]));
+    // archives and a database hold the word as it is, and stay whole byte by byte
+    const zip = Buffer.concat([Buffer.from([0x50, 0x4b, 3, 4, 0x14, 0, 0, 0, 0, 0]), Buffer.alloc(16, 1), Buffer.from('a.txthunter2-fixture'), Buffer.from([0x50, 0x4b, 5, 6]), Buffer.alloc(18)]); const tar = Buffer.concat([Buffer.concat([Buffer.from('a.txt'), Buffer.alloc(507)]), Buffer.concat([Buffer.from('hunter2-fixture'), Buffer.alloc(497)]), Buffer.alloc(1024)]); const db = Buffer.concat([Buffer.from('SQLite format 3\0'), Buffer.from([0x10, 0, 1, 1, 0, 0x40, 0x20, 0x20, 0, 0, 0, 2]), Buffer.from('hunter2-fixture'), u16('hunter2-fixture')]);
+    const raw = { 'a.zip': zip, 'a.tar': tar, 'a.db': db }; for (const [f, b] of Object.entries(raw)) fs.writeFileSync(path.join(rdir, f), b); const cleanAt = fs.statSync(path.join(rdir, 'clean.txt')).mtimeMs;
     await pS.stop(pid); await until(() => pS.status(pid).tickets.find((t) => t.key === 'SHOP-101').state === 'stopped', 8000);
     assert.equal(fs.readFileSync(path.join(rdir, 'notes'), 'utf8'), 'logged in with ••••••, twice: ••••••\n', 'a text file with no extension keeps the secret after a stopped run');
     assert.equal(fs.readFileSync(path.join(rdir, 'deep', 'er', 'trace.out'), 'utf8'), 'é key •••••• é\n');
     { const b = fs.readFileSync(path.join(rdir, 'big.log'), 'utf8'); assert(!b.includes('hunter2') && !b.includes('fixture') && b.split('••••••').length === 3 && b.replace(/••••••/g, '').replace(/x/g, '') === '', 'a secret across a read boundary of a large file is not masked'); }
+    for (const [f, [a, b]] of Object.entries(wide)) { const be = f.startsWith('be'); const mark = b ? a : Buffer.alloc(0); const want = f === 'le-big.log' ? `${'x'.repeat((1 << 19) - 5)}${masked}${'y'.repeat(1 << 19)}` : masked; assert(fs.readFileSync(path.join(rdir, f)).equals(Buffer.concat([mark, u16(want, be)])), `${f} keeps a secret, or is not the same text any more`); }
+    for (const [f, first] of [['mixed.log', 'started\n'], ['mixed-late.log', 'started\n'.repeat(1500)]]) assert(fs.readFileSync(path.join(rdir, f)).equals(Buffer.concat([Buffer.from(first), u16(masked)])), `${f}: UTF-16 lines after other text keep a secret`);
+    for (const [f, b] of Object.entries(raw)) assert(fs.readFileSync(path.join(rdir, f)).equals(b), `${f} was rewritten`);
     assert(fs.readFileSync(path.join(rdir, 'shot.png')).equals(bin), 'a binary file was rewritten'); assert.equal(fs.statSync(path.join(rdir, 'clean.txt')).mtimeMs, cleanAt, 'a file with no secret was rewritten');
     assert(!fs.readdirSync(rdir, { recursive: true }).some((f) => /masking/.test(String(f))), 'a working file was left behind');
-    console.log('8d a stopped run\'s folder: every text-like file masked by content (no extension, nested, 2.5 MB across a read boundary), binary untouched');
+    console.log('8d a stopped run\'s folder: every text-like file masked by content (no extension, nested, 2.5 MB across a read boundary, UTF-16 with and without its mark), pictures, archives and a database untouched');
+    // 8e a ticket too long for a Windows command line: its brief goes by a file in the run's folder, masked like the rest
+    { const f = jira.issues['SHOP-101'].fields; const was = f.description; f.description = `Pay with a card. hunter2-fixture ${'It says "paid". '.repeat(1200)}THE END`; const notes = projects.get(pid).notes; assert(projects.save({ ...projects.get(pid), notes: `${'How we work. '.repeat(300)}"""` }).ok); await pS.poll(pid); pS.requeue(pid, 'SHOP-101'); assert((await pS.run(pid, 'SHOP-101')).ok); f.description = was; projects.save({ ...projects.get(pid), notes });
+      const id = pS.status(pid).tickets.find((t) => t.key === 'SHOP-101').runs.at(-1).id; const at = path.join(projects.get(pid).repo, '.testlab', 'runs', id, 'brief.md'); const st = kit.starts().at(-1); assert(st.prompt.length < 2000 && st.prompt.includes(at), `${st.prompt.length} characters on the command line`);
+      const text = fs.readFileSync(at, 'utf8'); assert(/THE END/.test(text) && /End with one line: VERDICT/.test(text) && text.includes('••••••') && !text.includes('hunter2-fixture'), 'the whole brief, masked'); await pS.stop(pid); await until(() => pS.status(pid).tickets.find((t) => t.key === 'SHOP-101').state === 'stopped', 8000);
+      console.log('8e a brief too long for a Windows command line is read from a file in the run\'s folder'); }
     pS.close();
   }
   assert(evText.includes('••••••') && draft3.includes('••••••') && evText.includes('FLAGS_HOST=https://flags.example.test'));
@@ -609,13 +641,13 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     // a ticket Jira does not have is said as that, whichever way it was asked for
     for (const r of [await pD.enqueue(pid, 'SHOP-999'), await pD.run(pid, 'SHOP-999')]) assert(!r.ok && /^Jira has no ticket SHOP-999\b/.test(r.error), `an unknown ticket: ${JSON.stringify(r)}`);
     assert(tk9('SHOP-104').target && tk9('SHOP-104').target.env, `the target is known before a run: ${JSON.stringify(tk9('SHOP-104').target)}`);
-    { // remove from the queue: a ticket queued by hand and never run is gone again; one that ran keeps its record, out of the queue;
+    { // remove from the queue: the ticket keeps its record, out of the queue, whether it ran or not;
       // the poll does not put either back; a ticket that is not queued is not touched
       assert.equal(typeof pD.dequeue, 'function');
       assert((await pD.enqueue(pid, 'SHOP-107')).ok); assert.equal(tk9('SHOP-107').state, 'queued');
-      assert(pD.dequeue(pid, 'SHOP-107').ok); assert.equal(tk9('SHOP-107'), undefined, 'a hand-queued, never-run ticket is gone');
+      assert(pD.dequeue(pid, 'SHOP-107').ok); assert.equal(tk9('SHOP-107').state, 'removed', 'a hand-queued, never-run ticket is remembered as removed');
       assert.equal(pD.dequeue(pid, 'SHOP-107').ok, false, 'nothing to remove twice');
-      await pD.poll(pid); assert.equal(tk9('SHOP-107'), undefined, 'a Jira check does not bring it back');
+      await pD.poll(pid); assert.equal(tk9('SHOP-107').state, 'removed', 'a Jira check does not bring it back');
       // one that ran is kept, as removed from the queue by you (not "out of scope": it still matches the query); a Jira
       // check keeps it there, in the query or out of it; ▶ or the clock brings it back
       assert((await pD.enqueue(pid, 'SHOP-105')).ok); const st9 = path.join(dir, 'state9');
@@ -678,6 +710,12 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     for (const r of [await expired.find(pid, 'search', 'SHOP-101'), await expired.find(pid, 'search', 'discount'), await expired.filter(pid, 0)]) {
       assert.equal(r.ok, false); assert.equal(r.signIn, true); assert.equal(r.error, 'Jira needs you to sign in again.');
     }
+    // Jira fails: that is said, never that the ticket does not exist
+    { const down = createSearch({ projects: withFilter, pipeline: pS, jiraFor: () => ({ ...client, search: async () => { throw new Error('Jira answered 500: Internal server error'); } }) }); for (const t of ['SHOP-105', '105']) { const r = await down.find(pid, 'search', t); assert(!r.ok && /^Jira answered 500/.test(r.error ?? ''), `${t}, while Jira fails: ${JSON.stringify(r)}`); } }
+    // more than one page: all of it, and beyond what is read it says that there is more
+    { const add = (n) => { for (let i = 1; i <= n; i += 1) jira.issues[`SHOP-${20000 + i}`] = { ...structuredClone(jira.issues['SHOP-101']), id: String(90000 + i), key: `SHOP-${20000 + i}`, fields: { ...structuredClone(jira.issues['SHOP-101'].fields), summary: 'One of many', issuetype: { name: 'Bug' } } }; }; const had = (await search.filter(pid, 0)).tickets.length;
+      add(120); for (const r of [await search.filter(pid, 0), await search.find(pid, 'sprint')]) assert(r.tickets.length >= had + 120 && !r.more, `the first ${r.tickets.length} stand there as all`); assert((await search.find(pid, 'search', 'One of many')).more, 'the first 50 found by words are not all');
+      add(520); for (const r of [await search.filter(pid, 0), await search.find(pid, 'sprint')]) assert(r.tickets.length === 500 && r.more === true, `${r.tickets.length} of more, and nothing says so`); for (const k of Object.keys(jira.issues)) if (/^SHOP-20\d{3}$/.test(k)) delete jira.issues[k]; }
     // searching never starts a run
     assert.equal(pS.status(pid).active, null);
     pS.close();
@@ -732,7 +770,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   // 14 Windows: an npm .cmd shim is resolved to the program it wraps, so no shell re-reads the arguments
   {
     const { launcher } = require('../src/winbin');
-    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-win-'));
+    const W = temp('win');
     const npmDir = path.join(W, 'npm'); fs.mkdirSync(path.join(npmDir, 'node_modules', '@anthropic-ai', 'claude-code', 'bin'), { recursive: true });
     const exe = path.join(npmDir, 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe'); fs.writeFileSync(exe, '');
     const js = path.join(npmDir, 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js'); fs.writeFileSync(js, '');
@@ -761,7 +799,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   }
   {
     const { readRuns } = require(`${APP}/src/indexer.js`);
-    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-live-')); const home = path.join(W, 'home');
+    const W = temp('live'); const home = path.join(W, 'home');
     const run = path.join(W, 'ws', '.achilles', 'runs', 'qa-live1'); fs.mkdirSync(path.join(run, 'scratch', 'reuse-run'), { recursive: true });
     const old = '2026-01-01T10:00:00.000Z';
     fs.writeFileSync(path.join(run, 'progress.json'), JSON.stringify({ run: 'qa-live1', task: 'Verify DEMO-1', updatedAt: old, startedAt: old,
@@ -863,7 +901,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     // the start, so nothing is started; the ticket waits in the queue, names the folder, and the person may run without
     // it. Trust is never added without their click.
     {
-      const other = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-other-')); const was = projects.get(pid); const trust = new Set();
+      const other = temp('other'); const was = projects.get(pid); const trust = new Set();
       const sv = projects.save({ ...was, notes: 'Team note.', stages: [{ id: 'pre', name: 'Before merge', purpose: 'pre-merge', statuses: ['In Review'], onPass: null, onFail: null, posts: { comment: true, defects: false, move: false, pr: false } }], practices: { ...was.practices, preMerge: { where: 'local', codeRepos: [other] } } }); assert(sv.ok, JSON.stringify(sv));
       const starts = []; const spy = { ...kit.driver, start: (o) => { starts.push(o.args); return kit.driver.start(o); } };
       const pT = mk({ dir: `${dir}/stateT`, sessions: spy, trustedDir: (d) => trust.has(d) });
@@ -910,6 +948,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert(steps.slice(0, -1).every((x) => x.state === 'done') && steps.at(-1).state === 'done');
     assert.equal(plainSteps(events.slice(0, 9), { state: 'running' }).at(-1).state, 'now', 'the step in progress is marked now');
     assert.equal(plainSteps(events.slice(0, 9), { state: 'failed' }).at(-1).label, "Didn't finish");
+    assert.equal(plainSteps([...events.slice(0, 13), ev({ kind: 'turn', ok: true })], { state: 'posted' }).at(-1).label, 'Finished', 'a number nobody gave is said to be none');
     assert.equal(plainSteps([...events.slice(0, 13), ev({ kind: 'turn', ok: true })], { state: 'posted', bugs: 0 }).at(-1).label, 'Finished: no bugs found');
     assert.equal(plainSteps([...events.slice(0, 13), ev({ kind: 'turn', ok: true })], { state: 'posted', bugs: 1 }).at(-1).label, 'Finished: 1 bug found');
     assert.deepEqual(plainSteps([], { state: 'queued' }), []);
@@ -930,6 +969,9 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       assert.deepEqual(blocks.map((b) => b.label), ['Setup: started the run', 'Scenarios: reading the change', 'Build: getting the build ready ×4', 'Testing: run ×4, review ×3', 'Bug checks: checking suspected bugs', 'Report: writing the report', 'Finished: 2 bugs found']);
       assert(blocks.every((b) => b.steps.length && b.raw.length >= b.steps.length), 'each block keeps its phases and their lines');
       assert.equal(blocks.reduce((n, b) => n + b.raw.length, 0), mix.length, 'every event is under one block');
+      // a problem says what it is, in its own first sentence; the same one again is counted, an earlier other one is told of
+      const err = (text) => ev({ kind: 'error', text }); const told = (...l) => stageBlocks(plainSteps([ev({ kind: 'you', system: true }), ...l], { state: 'running' })).at(-1).label; const blind = err('What this run costs cannot be read: Claude Code keeps no record of its session. The cost shown is too low.');
+      assert.equal(told(blind), 'Problems: What this run costs cannot be read: Claude Code keeps no record of its session'); assert.equal(told(blind, blind), `${told(blind)} ×2`); assert.equal(told(blind, err('Stopped at about $5.20 (estimated), over the $5.00 limit. ▶ continues it.')), 'Problems: Stopped at about $5.20 (estimated), over the $5.00 limit (and 1 more)'); assert.equal(told(err('')), 'Problems: something went wrong');
       assert.deepEqual(stageBlocks(plainSteps(mix.slice(0, 6), { state: 'running' })).filter((b) => b.state === 'now').map((b) => b.stage), ['Build'], 'the stage in progress is marked now');
     }
     console.log('16b plain activity: events become plain steps (started, reading, planning, build, tests n of m, suspected bugs, finished), unknown events kept, raw lines kept');
@@ -941,7 +983,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     const { draftSha } = require(`${APP}/src/product/pipeline.js`);
     const repo = `${dir}/repo`; const ev = path.join(repo, '.achilles', 'runs', 'qa-main1', 'evidence'); fs.mkdirSync(ev, { recursive: true });
     fs.writeFileSync(path.join(ev, 'main-repro.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
-    const outside = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-outside-')), 'other.png'); fs.writeFileSync(outside, 'x');
+    const outside = path.join(temp('outside'), 'other.png'); fs.writeFileSync(outside, 'x');
     const pv = projects.save({ ...projects.get(pid), id: undefined, name: 'Payments', notes: '', stages: [], agent: { autonomy: 'autonomous' }, workflow: { ...projects.get(pid).workflow, jql: '', posts: { comment: true, defects: true, move: false, pr: false } },
       practices: { ...projects.get(pid).practices, defects: { mode: 'comment', issueType: 'Bug', linkType: 'Relates', labels: ['found by qa'] }, moves: { never: ['Done'], skipLabel: '' }, comments: { maxWords: 0 } } }, { permissions: { comment: true, move: true, pr: true } });
     assert(pv.ok, JSON.stringify(pv.problems)); const P = pv.project.id;
@@ -1124,7 +1166,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   }
   {
     const { specScenarios } = require(`${APP}/src/indexer.js`);
-    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-spec-')); const d = path.join(W, 'tests', 'platform', 'demo-7'); fs.mkdirSync(d, { recursive: true });
+    const W = temp('spec'); const d = path.join(W, 'tests', 'platform', 'demo-7'); fs.mkdirSync(d, { recursive: true });
     fs.writeFileSync(path.join(d, 'demo-7.spec.ts'), "| DEMO-7 | ticket |\ntest('SHOPT-000201 · cancel returns to checkout', async () => {});\ntest('SHOPT-000202 · back returns to checkout', async () => {});\n");
     fs.mkdirSync(path.join(W, 'tests', 'e2e'), { recursive: true }); fs.writeFileSync(path.join(W, 'tests', 'e2e', 'other-1.spec.ts'), "test('SHOPT-000999 · not this ticket', async () => {});\n");
     assert.deepEqual([...specScenarios([W], ['DEMO-7']).keys()].sort(), ['SHOPT-000201', 'SHOPT-000202'], 'device specs one folder down count; the ticket key and other tickets do not');
@@ -1133,7 +1175,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   // ("test env" when none is set); stage records that say env "trunk" or the configured name both count; lane ids stay
   {
     const { buildModel } = require(`${APP}/src/indexer.js`);
-    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-env-')); const P = path.join(W, '.achilles', 'pipeline'); fs.mkdirSync(path.join(P, 'tickets'), { recursive: true });
+    const W = temp('env'); const P = path.join(W, '.achilles', 'pipeline'); fs.mkdirSync(path.join(P, 'tickets'), { recursive: true });
     fs.writeFileSync(path.join(P, 'watch.json'), JSON.stringify({ statuses: { 'DEMO-10': 'In test', 'DEMO-11': 'In trunk', 'DEMO-12': 'In trunk', 'DEMO-13': 'In trunk' } }));
     fs.writeFileSync(path.join(P, 'inbox.jsonl'), ['DEMO-10', 'DEMO-11', 'DEMO-12', 'DEMO-13'].map((key, i) => JSON.stringify({ id: `e${i}`, key })).join('\n'));
     fs.writeFileSync(path.join(P, 'tickets', 'DEMO-10.json'), JSON.stringify({ ticket: 'DEMO-10', stages: [{ stage: '2', env: 'trunk', outcome: 'pass', subtask: 'DEMO-12' }, { stage: '2', env: 'acceptance', outcome: 'pass', subtask: 'DEMO-13' }, { stage: '1', env: 'pr', outcome: 'pass', subtask: 'DEMO-11' }] }));
@@ -1167,7 +1209,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert.equal(buildId('/Downloads/shop-DEV-appUk-debug.apk, versionCode 1720004286'), '1720004286');
     assert.equal(buildId('PR head CI build shop-5.2.0.1720033441-appUk-debug.apk (~/Caches/b7c41d2e.../)'), '1720033441');
     assert.equal(buildId('vc1720033441 / b7c41d2e'), '1720033441');
-    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-build-')); const A = path.join(W, '.achilles');
+    const W = temp('build'); const A = path.join(W, '.achilles');
     const run = (id, at, build) => { const d = path.join(A, 'runs', id); fs.mkdirSync(d, { recursive: true });
       fs.writeFileSync(path.join(d, 'progress.json'), JSON.stringify({ task: 'DEMO-5 verify', startedAt: at, updatedAt: at, stages: [] }));
       fs.writeFileSync(path.join(d, 'resume.json'), JSON.stringify({ ticket: 'DEMO-5', build })); };
@@ -1191,7 +1233,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     // defect's evidence, and its words), D1 and D8 in the comment, D2 and D5 not bugs; the severity is the run's
     const fx = require(`${APP}/tests/window/posted-fixture.js`); const { buildModel, ticketDetail } = require(`${APP}/src/indexer.js`);
     const { bugRows } = require(`${APP}/renderer/bug-rows.js`);
-    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-real-')); fx.seedRepo(W);
+    const W = temp('real'); fx.seedRepo(W);
     const det = ticketDetail(buildModel({ workspace: W, extraRoots: [], configPath: null }, {}), fx.KEY); assert(det, 'ticket detail');
     const rec = Object.fromEntries(det.bugs.map((b) => [b.id.replace(/^.*-(D\d+)$/, '$1'), b]));
     assert.deepEqual(Object.keys(rec).sort(), ['D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8'], 'every defect once, the renumbered record under its new id');
@@ -1203,6 +1245,9 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert.equal(rows.length, 8, rows.map((r) => `${r.id} ${r.key ?? ''} ${r.state}`).join(' | ')); assert.deepEqual(got, fx.EXPECT);
     // never a guess: a filed bug that carries none of a defect's files and shares too few of its words stays its own row
     const odd = { ...t, posted: { ...t.posted, writes: [...t.posted.writes, { kind: 'defect', ok: true, key: 'SHOP-4999', url: 'https://jira.example.test/browse/SHOP-4999', title: '[Android] Order history sorts by restaurant name', by: 'assistant' }] } };
+    // a bug an earlier post could not file and the draft holds again is one to file, without the old refusal; one that is not in the draft stays "not filed"
+    { const refused = (title) => ({ kind: 'defect', title, ok: false, error: 'Jira answered 400' }); const x = (state) => bugRows({ state, posted: { writes: [refused('Total is wrong'), refused('Old one')] }, draft: { text: '', defects: [{ summary: 'Total is wrong', body: 'New words' }] } }, null).map((r) => [r.title, r.state, r.error ?? null]);
+      for (const state of ['awaiting-approval', 'posting']) assert.deepEqual(x(state), [['Old one', 'not filed', 'Jira answered 400'], ['Total is wrong', 'to file', null]]); }
     const oddRows = bugRows(odd, det); assert.equal(oddRows.length, 9); assert.equal(oddRows.find((r) => r.key === 'SHOP-4999').id ?? null, null);
     console.log('19b the real record\'s bugs: one row each, joined by the files and words they share; the renumbered D2 is D3; severity from the run:', rows.map((r) => `${r.id}=${r.key ?? r.state}`).join(' '));
   }
@@ -1243,7 +1288,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     {
       // the remembered coordinator is the coordinator, even when another session in the folder owns a run in flight
       const coordination = require(`${APP}/src/coordination.js`);
-      const JH = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-jobs-')); const WS = path.join(JH, 'ws'); fs.mkdirSync(WS);
+      const JH = temp('jobs'); const WS = path.join(JH, 'ws'); fs.mkdirSync(WS);
       const job = (id, o) => { fs.mkdirSync(path.join(JH, '.claude', 'jobs', id), { recursive: true }); fs.writeFileSync(path.join(JH, '.claude', 'jobs', id, 'state.json'), JSON.stringify({ sessionId: `00000000-0000-4000-8000-${id.padStart(12, '0')}`, cwd: WS, state: 'idle', ...o })); };
       job('aaaa0001', { name: 'QA Loop', state: 'stopped' }); job('bbbb0002', { name: 'other work', fan: [{ label: `node ${require(`${APP}/src/legacy.js`).NAME}.mjs watch` }] });
       const mf = path.join(JH, 'coordinator.json'); fs.writeFileSync(mf, JSON.stringify({ job: 'aaaa0001' }));
@@ -1255,7 +1300,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert.equal(d({ coordinator: { ...stopped, owned: false } }), 'none', "a session Test Lab did not start (the person's own loop) is never continued by Test Lab");
     assert.equal(d({ coordinator: { ...stopped, owned: true } }), 'continue', 'one it started is');
     { const coordination = require(`${APP}/src/coordination.js`);
-      const JH = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-jobs-')); const WS = path.join(JH, 'ws'); fs.mkdirSync(WS);
+      const JH = temp('jobs'); const WS = path.join(JH, 'ws'); fs.mkdirSync(WS);
       const job = (id, o) => { fs.mkdirSync(path.join(JH, '.claude', 'jobs', id), { recursive: true }); fs.writeFileSync(path.join(JH, '.claude', 'jobs', id, 'state.json'), JSON.stringify({ sessionId: `00000000-0000-4000-8000-${id.padStart(12, '0')}`, cwd: WS, ...o })); };
       job('dddd0004', { name: 'QA Loop', state: 'stopped' });
       const mf = path.join(JH, 'coordinator.json'); coordination.rememberIn(mf);
@@ -1288,7 +1333,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert(withReq.at(-1).endsWith('Test Lab relays a request REQ-X') && withReq.includes(W) && /The test-automation checkout, where the ticket watcher runs, is \/work\/checkout/.test(withReq.at(-1)), 'a relayed request rides in the start prompt; the checkout outside the folder is added and named');
     console.log('20b ready prompt: no ticket by itself, delegates, runs tests, improves conventions through the project\'s change process, posts nothing, names the held tickets file');
     const c = { job: 'aaaa1111', name: 'QA Loop', watching: false, state: 'idle', sessionId: stopped.sessionId, cwd: W };
-    const running = new Map([['aaaa1111', { id: 'aaaa1111', state: 'idle' }]]); const home = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-home-'));
+    const running = new Map([['aaaa1111', { id: 'aaaa1111', state: 'idle' }]]); const home = temp('home');
     const h = (o) => loop.health({ model: { loop: {} }, coordinator: c, running, home, ...o });
     assert.equal(h({ mode: 'ready' }).status, 'ready', 'ready mode without a watcher is ready, not a warning');
     assert.equal(h({ mode: 'watching' }).label, 'watcher not running', 'watching mode without a watcher is still a warning');
@@ -1368,7 +1413,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       pipeA.setOn(pid, false); pipeA.close();
     }
     // the folder: where the owner's project memory applies, containing every project
-    const H = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-fold-')); const GH = path.join(H, 'Documents', 'GitHub'); const repoA = path.join(GH, 'payments'); const repoB = path.join(GH, 'shop');
+    const H = temp('fold'); const GH = path.join(H, 'Documents', 'GitHub'); const repoA = path.join(GH, 'payments'); const repoB = path.join(GH, 'shop');
     for (const x of [repoA, repoB]) fs.mkdirSync(x, { recursive: true });
     const mem = (dir) => { const m = path.join(H, '.claude', 'projects', dir.replace(/[^A-Za-z0-9]/g, '-'), 'memory'); fs.mkdirSync(m, { recursive: true }); fs.writeFileSync(path.join(m, 'MEMORY.md'), '- note'); };
     assert.equal(coord.chooseFolder({ workspace: repoA, home: H }), repoA, 'no memory anywhere: the project folder');
@@ -1391,7 +1436,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     // 20h the QA loop as the coordinator sees and drives it: sessions.json says where every ticket stands (no session
     // ids, no secrets), each event is a numbered file the waiting script prints once, and a run request is answered in words
     {
-      const cd2 = coord.prepareCoordDir(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-loop-')));
+      const cd2 = coord.prepareCoordDir(temp('loop'));
       assert.equal(fs.readFileSync(path.join(cd2, 'wait-events.js'), 'utf8'), coord.WAIT_EVENTS, 'the waiting script is put beside the files');
       const stat = { on: true, lastPoll: '2026-12-01T10:00:00Z', tickets: [{ key: 'SHOP-101', summary: 'Checkout', state: 'needs-you', stageName: 'Test' }, { key: 'SHOP-102', summary: 'Badge', state: 'awaiting-approval', stageName: 'Test', draft: { verdict: 'fail' } }] };
       const sess = [{ key: 'SHOP-101', state: 'needs-you', waiting: 'Approve Bash: npx playwright test', startedAt: '2026-12-01T10:01:00Z', cost: 0.5, total: 1.5, id: 'run:p:SHOP-101-x', sessionId: 'not-for-the-file' }];
@@ -1487,7 +1532,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       console.log('20h the QA loop for the coordinator: sessions.json (states, no session ids), numbered events printed once by wait-events.js (newest 200 kept), run requests answered in words and taken once');
     }
     console.log('20g a start needs Claude Code to trust its workspace: read from its record; files exchanged in <workspace>/.testlab; trust recorded only on Allow, for that folder, with a backup');
-    { const c = require(`${APP}/src/coordinator.js`); const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-trust-')); const cfg = path.join(dir, 'claude.json');
+    { const c = require(`${APP}/src/coordinator.js`); const dir = temp('trust'); const cfg = path.join(dir, 'claude.json');
       // a folder as Claude Code keys its record: as is, and on Windows resolved with forward slashes (C:/w/repo)
       const K = (p) => (process.platform === 'win32' ? path.resolve(p).replace(/\\/g, '/') : p);
       assert.equal(c.trusted(cfg, '/x'), false, 'no record: not trusted');
@@ -1499,12 +1544,13 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       assert.deepEqual(c.foldersOf(args, '/w/repo'), ['/w/repo'], 'only the workspace needs trust');
       const t = c.explainStart({ folder: '/w/repo', workspace: '/w/repo' });
       assert(t.kind === 'trust' && /works in \/w\/repo/.test(t.why) && /let it use the folder/.test(t.next));
+      const mine = c.explainStart({ error: 'A loop session already exists here (QA login checks · idle), and two would post twice.', own: true, next: 'Attach it.' }); assert(/^Test Lab did not start one: A loop session/.test(mine.why) && mine.next === 'Attach it.', JSON.stringify(mine));
       const f = c.explainStart({ error: 'Error: something odd happened' });
       assert(f.kind === 'failed' && /something odd happened/.test(f.why) && /try again/.test(f.next));
       assert(/not signed in/.test(c.explainStart({ error: 'Please log in' }).why));
       // the exchange folder: inside the workspace, created on demand, excluded locally in a git checkout (never in a
       // tracked .gitignore), the old data folder's files moved once
-      const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-ws-')); fs.mkdirSync(path.join(ws, '.git', 'info'), { recursive: true }); fs.writeFileSync(path.join(ws, '.git', 'info', 'exclude'), '# local\n*.log');
+      const ws = temp('ws'); fs.mkdirSync(path.join(ws, '.git', 'info'), { recursive: true }); fs.writeFileSync(path.join(ws, '.git', 'info', 'exclude'), '# local\n*.log');
       const old = path.join(dir, 'data', 'coordination'); fs.mkdirSync(path.join(old, 'requests'), { recursive: true });
       fs.writeFileSync(path.join(old, 'held-by-coordinator.json'), '{"tickets":[{"key":"SHOP-7"}]}'); fs.writeFileSync(path.join(old, 'requests', 'rq-1.json'), '{"id":"rq-1"}');
       assert(!fs.existsSync(path.join(ws, '.testlab')), 'nothing before it is needed');
@@ -1519,7 +1565,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       // trust as Claude Code reads it: a folder inside a git checkout counts only by the checkout root's own entry (a
       // trusted folder above the checkout does not count); a plain folder counts by its own entry or one above it; the
       // home folder's trust is never recorded
-      { const top = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-tr-')); const realTop = fs.realpathSync(top);
+      { const top = temp('tr'); const realTop = fs.realpathSync(top);
         const gitWs = path.join(top, 'git-ws'); fs.mkdirSync(path.join(gitWs, '.git'), { recursive: true }); fs.mkdirSync(path.join(gitWs, 'sub'));
         const plain = path.join(top, 'plain'); fs.mkdirSync(plain);
         const wt = path.join(top, 'worktree'); fs.mkdirSync(wt); fs.writeFileSync(path.join(wt, '.git'), 'gitdir: /elsewhere/.git/worktrees/x');
@@ -1561,7 +1607,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     const shown = []; const timers = [];
     class N { constructor(o) { this.o = o; this.h = {}; } on(e, f) { this.h[e] = f; } show() { shown.push(this); N.after?.(this); } }
     N.isSupported = () => true;
-    const clicks = []; const nf = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tl-nf-')), 'notifications.json');
+    const clicks = []; const nf = path.join(temp('nf'), 'notifications.json');
     const nt = createNotifier({ Notification: N, file: nf, onClick: (t) => clicks.push(t), setTimer: (f, ms) => { timers.push({ f, ms }); return timers.length; }, clearTimer: (i) => { timers[i - 1].f = null; } });
     assert.deepEqual(Object.values(nt.prefs()), nt.kinds.map(() => true), 'every kind on by default');
     assert(nt.event({ kind: 'approval', id: 'p:K-1:abc', title: 'K-1 ready', target: { screen: 'ticket', pid: 'p', key: 'K-1' } }).ok);
@@ -1596,9 +1642,9 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert.equal(startRefusal({ env: { TEST_LAB_ENGINE: 'fake' }, packaged: true }), null, 'a packaged app ignores test variables');
     // the setup step (renamed bundle, own id, terminal helper) is a function, run by npm start and by bin/test-lab.js alike
     const { prepare, BUNDLE_ID } = require(`${APP}/scripts/dev-name.js`);
-    const fakeElectron = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-el-')); const c = path.join(d, 'dist', 'Electron.app', 'Contents'); fs.mkdirSync(path.join(c, 'MacOS'), { recursive: true });
+    const fakeElectron = () => { const d = temp('el'); const c = path.join(d, 'dist', 'Electron.app', 'Contents'); fs.mkdirSync(path.join(c, 'MacOS'), { recursive: true });
       fs.writeFileSync(path.join(c, 'Info.plist'), '<dict>\n\t<key>CFBundleIdentifier</key>\n\t<string>com.github.Electron</string>\n\t<key>CFBundleName</key>\n\t<string>Electron</string>\n</dict>'); fs.writeFileSync(path.join(d, 'path.txt'), 'Electron.app/Contents/MacOS/Electron'); return d; };
-    const fakePty = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-pty-')); const h = path.join(d, 'prebuilds', 'darwin-arm64', 'spawn-helper'); fs.mkdirSync(path.dirname(h), { recursive: true }); fs.writeFileSync(h, ''); fs.chmodSync(h, 0o644); return d; };
+    const fakePty = () => { const d = temp('pty'); const h = path.join(d, 'prebuilds', 'darwin-arm64', 'spawn-helper'); fs.mkdirSync(path.dirname(h), { recursive: true }); fs.writeFileSync(h, ''); fs.chmodSync(h, 0o644); return d; };
     const checkDone = (el, pty) => {
       if (process.platform === 'darwin') {
         const plist = fs.readFileSync(path.join(el, 'dist', 'Test Lab.app', 'Contents', 'Info.plist'), 'utf8');
@@ -1614,7 +1660,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     // 20 the scenarios tab shows each scenario's steps in plain language: as the composing stage wrote them (Achilles
     // TB-I5 `step` / `expected` annotations), else derived from the spec's step captions, else "not recorded"
     const { specScenarios, ticketDetail, buildModel } = require(`${APP}/src/indexer.js`);
-    const W = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-steps-')); const d = path.join(W, 'tests', 'platform', 'demo-8'); fs.mkdirSync(d, { recursive: true });
+    const W = temp('steps'); const d = path.join(W, 'tests', 'platform', 'demo-8'); fs.mkdirSync(d, { recursive: true });
     fs.writeFileSync(path.join(d, 'demo-8.spec.ts'), [
       "test.describe('DEMO-8 checkout', () => {",
       "  test.afterEach(async ({ caption }) => { await caption('Step 9: a hook caption is no step of a test'); });",
@@ -1667,9 +1713,9 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   // 21 the fresh-install check installs into a home of its own: Achilles' install script registers its folder in Claude
   // Code's settings, and that must never be the owner's. A stand-in npm notes the environment it gets and stops there.
   if (process.platform !== 'win32') {
-    const { spawnSync } = require('node:child_process'); const at = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-npm-')); const bin = path.join(at, 'bin'); fs.mkdirSync(bin); const seen = path.join(at, 'seen.json');
+    const { spawnSync } = require('node:child_process'); const at = temp('npm'); const bin = path.join(at, 'bin'); fs.mkdirSync(bin); const seen = path.join(at, 'seen.json');
     fs.writeFileSync(path.join(bin, 'npm'), `#!${process.execPath}\nif (process.argv[2] === 'config') { console.log(${JSON.stringify(path.join(at, 'cache'))}); process.exit(0); }\nrequire('fs').writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args: process.argv.slice(2), home: require('os').homedir(), claude: process.env.CLAUDE_CONFIG_DIR ?? null })); process.exit(1);\n`, { mode: 0o755 });
-    const r = spawnSync(process.execPath, [path.join(__dirname, 'fresh-install.js'), 'studio'], { env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` }, encoding: 'utf8' }); assert.equal(r.status, 1, 'the stand-in npm stops it');
+    const r = spawnSync(process.execPath, [path.join(__dirname, 'fresh-install.js'), 'studio'], { env: { ...process.env, TMPDIR: at, /* it fails here, so it keeps its folder: in ours */ PATH: `${bin}${path.delimiter}${process.env.PATH}` }, encoding: 'utf8' }); assert.equal(r.status, 1, 'the stand-in npm stops it');
     const got = JSON.parse(fs.readFileSync(seen, 'utf8')); const real = os.userInfo().homedir; assert.equal(got.args[0], 'ci');
     const within = (p, root) => { const x = path.relative(root, p); return x === '' || (!x.startsWith('..') && !path.isAbsolute(x)); };
     assert(/testlab-fresh-/.test(got.home) && !within(got.home, path.join(real, '.claude')) && got.home !== real, `npm ci runs in the home ${got.home}`); assert(got.claude && within(got.claude, got.home), `Claude Code's settings of npm ci: ${got.claude}`);

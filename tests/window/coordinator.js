@@ -195,6 +195,11 @@ module.exports = (win, app, product) => {
         const h = await until(async () => { const x = await health(); return x.status === 'ready' ? x : null; }, 8000, 'status ready');
         log('k2 status:', h.label, '| sessions:', jobs().join(', '));
         check(jobs().length === 1, 'a second session exists');
+        // k3 it cannot be continued any more: "try again" says so, and "Keep running" then starts a new one, not in ten minutes
+        const failStart = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'fail-start'); await js("window.lab.loopControl('stop')"); fs.writeFileSync(failStart, 'Error: out of order'); await js('window.lab.coordinatorKeep(true)');
+        await until(async () => /out of order/.test((await health()).problem?.why ?? '') && bgs().length === 3, 12000, 'the continue and the new start both refused'); await wait(2500); check(bgs().length === 3, 'refused starts go on by themselves');
+        fs.writeFileSync(failStart, 'resume only\nError: that conversation is gone'); await js('window.lab.coordinatorRetry()'); const why = (await health()).problem?.why ?? ''; await until(() => bgs().length === 5, 8000, 'a new coordinator after the one that cannot be continued'); await until(async () => (await health()).status === 'ready', 8000, 'the new one ready');
+        const last = bgs().slice(-2).map((c) => c.argv.includes('--resume')); log('k3 try again:', why, '| then a new one:', JSON.stringify(last)); check(/conversation is gone/.test(why) && last[0] && !last[1], 'not one try to continue, then one new coordinator'); fs.rmSync(failStart);
       } else if (which === 'adopted') {
         // the person's own loop, stopped, remembered from before (no owned mark): Test Lab shows it and never continues
         // it or starts one beside it on its own, however many checks pass
@@ -223,6 +228,17 @@ module.exports = (win, app, product) => {
         const pid = await until(() => js('window.lab.studio.state().then((s) => s.projects[0]?.id ?? null)'), 8000, 'a project');
         const status = () => js(`window.lab.studio.status(${JSON.stringify(pid)})`);
         win.setContentSize(1480, 900); for (let i = 0; i < 40 && (await js('innerWidth')) !== 1480; i++) await wait(50); await js(`window.dispatchEvent(new Event('resize'))`); await wait(300);
+        // b0 "My loop" works here, so Test Lab starts no second one: said as Test Lab's own word, in the open Settings and on
+        // Projects, kept by "try again" (which starts nothing either), and each link to the coordinator leads somewhere
+        { const sec = () => js("document.querySelector('#sheet [data-group=coordinator]')?.innerText.replace(/\\s+/g, ' ') ?? ''"); const banner = () => js("document.querySelector('#studio #coord-ask')?.innerText.replace(/\\s+/g, ' ') ?? ''"); const says = /Test Lab did not start one: A loop session already exists here \((My loop|QA login checks) .*use another session/;
+          // (said before anybody presses start, and "c" leads to it)
+          setJob({ name: 'My loop' }); const link = "document.querySelector('#status [data-act=coord-ok]')?.innerText ?? ''"; await until(async () => /No coordinator/.test(await js(`(refreshHealth().then(() => { if (studio.open) renderStudio(); }), ${link})`)), 45000, 'the header to say why there is no coordinator'); await js("document.activeElement?.blur?.(); document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true, cancelable: true }))"); await until(() => js("sheet.mode === 'settings' && !!document.querySelector('#coord-beside')"), 6000, '"c" to lead to the reason'); const why = await js("document.querySelector('#coord-beside').innerText"); log('b0 not pressed yet:', why); check(/started none: a loop session is here already \(My loop\)/.test(why), why); await js('closeSheet()');
+          for (const name of ['QA login checks', 'My loop']) { setJob({ name }); await wait(900); await js('openSettings()'); await until(() => js("!!document.querySelector('#sheet [data-group=coordinator] [data-chat=start]')"), 8000, 'the start button'); await js("document.querySelector('#sheet [data-group=coordinator] [data-chat=start]').click()"); await until(() => js("!!document.querySelector('#overlay .dialog [data-dlg=yes]')"), 4000, 'the question'); await js("document.querySelector('#overlay .dialog [data-dlg=yes]').click()");
+            await until(async () => new RegExp(name).test(await sec()), 5000, `Settings to say why nothing was started for ${name}`); const s = await sec(); check(says.test(s) && !/Claude Code refused|not signed in/.test(s), `Test Lab's own refusal is shown as another's: ${s}`); await js('closeSheet()'); }
+          await js('(async () => { if (!studio.open) await openStudio(); studio.view = "tickets"; await refreshHealth(); renderStudio(); })()'); await until(async () => says.test(await banner()), 5000, 'the reason on Projects'); await shot('coordinator-own-refusal');
+          await js("document.querySelector('#studio #coord-ask [data-chat=retry]').click()"); await wait(1800); const kept = await banner(); check(says.test(kept) && !acted().length, `"try again" takes the reason away, or starts one: ${kept}`);
+          const leads = {}; for (const [what, go] of [['see why', "document.querySelector('#status [data-act=coord-ok]')"], ['the banner', "document.querySelector('#studio #coord-ask [data-act=console]')"], ['Sessions', "document.querySelector('.ss-co [data-act=console]')"]]) { if (what === 'Sessions') { await js('showSessions()'); await wait(500); } await js(`(${go}).click()`); await wait(900); leads[what] = await js("sheet.mode === 'settings' && document.querySelector('#sheet [data-group=coordinator]').contains(document.activeElement)"); await js('closeSheet()'); }
+          log('b0 not started beside My loop:', kept.slice(0, 260), '| links lead to it:', JSON.stringify(leads)); check(Object.values(leads).every(Boolean), `a link to the coordinator does nothing: ${JSON.stringify(leads)}`); await js("(async () => { studio.view = 'tickets'; await openStudio(); })()"); }
         // b1 Settings → Coordinator lists the sessions in the project's folders; attach changes only which one is used
         await js('openSettings()'); await until(() => js("!!document.querySelector('#sheet [data-chat=sessions]')"), 8000, 'Settings → Coordinator');
         await js("document.querySelector('#sheet [data-chat=sessions]').click()");
@@ -231,6 +247,9 @@ module.exports = (win, app, product) => {
         await js("document.querySelector('#coord-sessions').scrollIntoView({ block: 'center' })"); await wait(200); await shot('coordinator-sessions');
         await js(`document.querySelector('#sheet [data-job=${J}]').click()`);
         await until(async () => note().job === J && (await js("document.querySelector('#coord-kind')?.innerText ?? ''")).startsWith('Attached'), 8000, 'attached');
+        // at once, before anything else tells the window: the switch asks about that session, and nothing goes to it unseen
+        await flip(); await until(() => js("!!document.querySelector('#overlay .dialog')"), 8000, 'a question'); const first = await js("document.querySelector('#overlay .dialog').innerText.replace(/\\s+/g, ' ')"); check(await js("!!document.querySelector('#overlay #attached-ask')"), `right after attaching, the switch asks about something else: ${first.slice(0, 200)}`); await js("document.querySelector('#overlay [data-dlg=no]').click()"); await wait(300);
+        const unseen = await js(`S().on(${JSON.stringify(pid)}, true)`); log('b1c the switch right after attaching:', first.slice(0, 80), '| without having seen the message:', JSON.stringify(unseen)); check(unseen.ok === false && /have not seen the message/.test(unseen.error) && !asks().length, 'a message nobody was shown was sent');
         await shot('coordinator-attached-settings');
         log('b1 attached:', JSON.stringify({ job: note().job, owned: note().owned }), '| done to sessions:', acted().join(', ') || 'nothing');
         check(note().owned === false && !acted().length, 'attaching touched a session, or took it for Test Lab\'s own');
@@ -272,6 +291,8 @@ module.exports = (win, app, product) => {
         const st = await status(); const q = st.tickets.find((t) => t.key === 'SHOP-160');
         log('b3 its watcher runs → header:', await line(), '| Test Lab\'s own runs:', st.active ? st.active.key : 'none', '| queued SHOP-160:', q?.state);
         check(!st.active && (!q || !q.runs.length) && !st.tickets.some((t) => t.state === 'running'), 'Test Lab ran a ticket beside the coordinator');
+        // b3b the switch still shows off while the session has begun to watch: pressing it on asks for nothing, least of all to stop
+        { const n = asks().length; await js("(() => { const s = studio.status; studio.status = { ...s, on: false, auto: { ...s.auto, on: false } }; renderStatus(); })()"); const was = await pressed(); await flip(); await wait(900); log('b3b pressed while it showed off:', was, '→', await pressed(), '| messages:', asks().length - n); check(was === 'false' && await pressed() === 'true' && asks().length === n && !(await js("!!document.querySelector('#overlay .dialog')")), 'pressing the switch on sent the session the opposite'); }
         // b4 an open Loop page follows the loop: its ticket in progress appears, though this project posted on it before
         await js('showLoop()'); await wait(400);
         const row = () => js("document.querySelector('#studio .s-loop .loop-row[data-lane=\"2\"]')?.innerText.replace(/\\s+/g, ' ') ?? ''");
@@ -302,6 +323,13 @@ module.exports = (win, app, product) => {
         check(/^Switch auto pick-up on for /.test(asked) && st6.on === true && !st6.auto && bgs().length === 1 && !/mode: watching/.test(bgs().at(-1).argv.at(-1)) && asks().length === 2 && /Auto pick-up on/.test(head6) && !/QA Loop/.test(head6), 'the switch still drives the own coordinator instead of Test Lab\'s own runner');
         await flip(); await until(async () => await pressed() === 'false', 8000, 'auto pick-up off again');
         check(!back.ok && /still running/.test(back.error) && JSON.parse(fs.readFileSync(f, 'utf8')).state === 'stopped', 'two loops could run at once');
+        // b7 the person stops Test Lab's own and attaches the other: when that one ends by itself, that is told, and not as the person's stop
+        const itself = async () => { const h = await health(); return h.own ?? h; }; // (the coordinator's own state: a ticket that waits for an answer comes before it)
+        const told = () => (global.testLabNotifications ?? []).map((n) => `${n.options?.title ?? n.title}: ${n.options?.body ?? n.body}`).filter((x) => /^The coordinator stopped/.test(x)); const ends = async (what) => { const n = told().length; setJob({ state: 'stopped', fan: [] }); await until(async () => (await itself()).status === 'down', 8000, 'it to be seen as ended'); await wait(1200); const h = await itself(); log(`b7 ${what} →`, h.label, '|', h.reason, '|', told().at(-1)); check(!prefs().stoppedByUser && !/stopped by you/.test(h.label) && !/You stopped/.test(h.reason), `the person is said to have stopped it: ${h.reason}`); check(told().length === n + 1 && /does not start it again/.test(told().at(-1)), `nobody was told: ${JSON.stringify(told())}`); };
+        check((await js("window.lab.loopControl('stop')")).ok && prefs().stoppedByUser === true, 'its own was not stopped'); await wait(600); setJob({ state: 'idle' }); const at7 = await js(`window.lab.coordinatorAttach(${JSON.stringify(J)})`); check(at7.ok, at7.error); await until(async () => (await itself()).status !== 'down', 8000, 'the attached one'); await wait(900); await ends('attached, then ended by itself');
+        // b8 stopped here, started again elsewhere, ended by itself; a restart of it is Claude Code's own: it gets no message, so no proof
+        setJob({ state: 'idle' }); await until(async () => (await itself()).status !== 'down', 8000, 'it again'); const n8 = bgs().length; check((await js("window.lab.loopControl('restart')")).ok && calls().some((c) => c.argv[0] === 'respawn' && c.argv[1] === J) && bgs().length === n8, 'a session of the person was sent a message, or a proof, by a restart');
+        check((await js("window.lab.loopControl('stop')")).ok, 'not stopped'); await wait(1200); check((await itself()).label === 'stopped by you' && prefs().stoppedByUser, 'a stop from here is not said'); setJob({ state: 'idle' }); await until(async () => (await itself()).status !== 'down', 8000, 'it once more'); await wait(900); await ends('stopped here, started elsewhere, ended by itself');
       } else if (which === 'stopped') {
         await wait(3500);
         const h = await health();
@@ -384,8 +412,11 @@ module.exports = (win, app, product) => {
         log('t3 allowed → terminal never shown:', !(await js('con.attached')), '| start tried at once:', bgs().length, '| it failed:', h2.label, '·', h2.problem.why.slice(0, 110));
         check(bgs().length === 1, `one answer started it ${bgs().length} times`);
         check(!(await js('con.attached')) && /too old for background sessions/.test(h2.problem.why) && /try again/.test(await js("document.querySelector('#studio #coord-ask')?.innerText.replace(/\\s+/g, ' ') ?? ''")), 'the real reason is not shown with try again');
+        // pressed while the cause is still there: the same answer, and the button can be pressed again
+        { const n = bgs().length; await js("(async () => { if (!studio.open) openStudio(); await refreshHealth(); renderStudio(); document.querySelector('#studio #coord-ask [data-chat=retry]').click(); })()"); await until(() => bgs().length === n + 1, 8000, 'the second try'); await until(async () => (await health()).problem?.kind === 'failed', 6000, 'the failure shown again'); await wait(2500);
+          const again = await js("document.querySelector('#studio #coord-ask [data-chat=retry]')?.disabled ?? null"); log('t3b after a second failure, try again is off:', again); check(again === false, 'try again stays disabled after a failed try'); }
         fs.rmSync(path.join(process.env.TEST_LAB_SESSIONS_HOME, 'fail-start'));
-        const t0 = Date.now(); await js("(async () => { if (!studio.open) openStudio(); await refreshHealth(); renderStudio(); document.querySelector('#studio #coord-ask [data-chat=retry]').click(); })()");
+        const t0 = Date.now(); await js("(async () => { document.querySelector('#studio #coord-ask [data-chat=retry]').click(); })()");
         await until(async () => (await health()).status === 'ready', 8000, 'ready after try again');
         log('t4 try again → ready in', Date.now() - t0, 'ms | sessions:', jobs().length, '| no --add-dir:', !bgs().at(-1).argv.includes('--add-dir'));
         check(jobs().length === 1 && Date.now() - t0 < 8000, 'try again did not start it at once');
@@ -404,6 +435,7 @@ module.exports = (win, app, product) => {
         await until(() => js("!!document.querySelector('#overlay .dialog [data-dlg=yes]')"), 4000, 'the start confirmation');
         await js("document.querySelector('#overlay .dialog [data-dlg=yes]').click()"); await wait(2500);
         log('r1b Settings:', none.slice(0, 60), '| start → attempts:', bgs().length);
+        { const said = await js("document.querySelector('#sheet [data-group=coordinator]').innerText.replace(/\\s+/g, ' ')"); log('r1c the refusal in the open Settings:', said.slice(0, 260)); check(/Not done: .*you trust that folder/.test(said), `Settings, left open, does not say that the start was refused: ${said}`); }
         check(/None yet/.test(none) && bgs().length === 2, `the Settings start is not exactly one attempt: ${bgs().length}`);
         await js('closeSheet()');
         await js('openChat()'); await wait(600); await js('(async () => { await refreshHealth(); renderChat(); })()');
@@ -424,6 +456,11 @@ module.exports = (win, app, product) => {
         await until(async () => (await health()).status === 'ready', 8000, 'ready after try again');
         log('r4 accepted → ready | attempts:', bgs().length, '| sessions:', jobs().length);
         check(bgs().length === 4 && jobs().length === 1, 'not one coordinator after try again');
+        // r5 a good start from Settings shows there too, and the old refusal goes
+        for (const j of jobs()) { await js('window.lab.loopControl("stop")'); await wait(800); fs.rmSync(path.join(jobsDir, j), { recursive: true, force: true }); } fs.rmSync(path.join(data, 'coordinator.json'), { force: true });
+        await until(async () => !(await health()).coordinator, 8000, 'no session any more'); await js('openSettings()'); await js("chat.togNote = 'Not done: an old refusal'; refreshHealth()"); await until(() => js("!!document.querySelector('#sheet [data-group=coordinator] [data-chat=start]')"), 8000, 'the start button again');
+        await js("document.querySelector('#sheet [data-group=coordinator] [data-chat=start]').click()"); await until(() => js("!!document.querySelector('#overlay .dialog [data-dlg=yes]')"), 4000, 'the start confirmation'); await js("document.querySelector('#overlay .dialog [data-dlg=yes]').click()");
+        await until(async () => { const x = await js("document.querySelector('#sheet [data-group=coordinator]').innerText"); return !/None yet|Starting|old refusal/.test(x) && /Started by Test Lab/.test(x); }, 9000, 'Settings, left open, to show the coordinator it started'); await js('closeSheet()');
       } else if (which === 'project') {
         // a project is configured and the coordinator cannot start yet: the ask is not hidden behind the project's own
         // status. It shows in the header line and on Projects without opening the console, and in the console banner
@@ -512,9 +549,12 @@ module.exports = (win, app, product) => {
         const go = async (a) => { const r = await js(`window.lab.loopControl('${a}')`); await wait(600); return r; }; const seen = async (what) => { await until(() => js('refreshHealth().then(() => true)')); return js(what); };
         const own1 = bgs().length; await until(async () => (await health()).coordinator?.job !== 'c0c0c0c0' && (await health()).status === 'ready', 10000, 'its own session up');
         const plant = () => { fs.mkdirSync(path.join(at.dir, 'hooks'), { recursive: true }); fs.writeFileSync(path.join(at.dir, 'hooks', 'hooks.json'), '{}'); }; const planted = () => fs.existsSync(path.join(at.dir, 'hooks'));
-        plant(); let r = await go('restart'); const re = calls().filter((c) => c.argv[0] === 'respawn').length; log('d3 restarted →', r.ok, '| planted is', planted() ? 'still there' : 'gone'); check(r.ok && re === 1 && !planted(), `a restart loads what was planted: ${JSON.stringify({ r, re })}`); await until(async () => (await health()).status === 'ready', 10000, 'up after the restart');
+        // a restart gives its session a new proof, in its own conversation: the old one no longer counts, and nobody is told that it stopped
+        const proofIn = (c) => /tlp_[\w-]{30,}/.exec(c.argv.at(-1))?.[0] ?? null; const told = () => (global.testLabNotifications ?? []).filter((n) => /The coordinator stopped/.test(n.options?.title ?? n.title ?? '')).length; const told0 = told();
+        plant(); let r = await go('restart'); const again = bgs().at(-1); log('d3 restarted →', r.ok, '| planted is', planted() ? 'still there' : 'gone', '|', again.argv.slice(0, 2).join(' '), '| a new proof:', !!proofIn(again) && proofIn(again) !== proofIn(first)); check(r.ok && !planted(), `a restart loads what was planted: ${JSON.stringify(r)}`);
+        check(bgs().length === own1 + 1 && again.argv[1] === '--resume' && proofIn(again) && proofIn(again) !== proofIn(first) && !calls().some((c) => c.argv[0] === 'respawn'), `a restarted coordinator has no proof for what it asks: ${JSON.stringify(again.argv).slice(0, 300)}`); await until(async () => (await health()).status === 'ready', 10000, 'up after the restart');
         r = await go('stop'); check(r.ok, `not stopped: ${r.error}`); plant(); r = await go('start'); check(!planted(), 'a continued session loads what was planted'); const cont = bgs().at(-1); log('d3 continued →', r.ok ? cont.argv.slice(0, 2).join(' ') : r.error);
-        check(r.ok && bgs().length === own1 + 1 && cont.argv.length === 4 && cont.argv[1] === '--resume' && cont.argv.at(-1).includes(at.file), `not continued as it was: ${JSON.stringify(cont.argv.slice(0, -1))}`);
+        check(told() === told0, 'a restart is told as a coordinator that stopped'); check(r.ok && bgs().length === own1 + 2 && cont.argv.length === 4 && cont.argv[1] === '--resume' && cont.argv.at(-1).includes(at.file), `not continued as it was: ${JSON.stringify(cont.argv.slice(0, -1))}`);
         // d4 the copy fails: the coordinator is continued all the same, is not told of a handbook, and the three places say so (no project here, so Projects shows the setup: its note is drawn beside it)
         const real = book.putHandbook; const broken = (left) => { book.putHandbook = () => ({ ok: false, error: 'the disk is full', left, dir: at.dir }); };
         broken(false); await go('stop'); r = await go('start'); const bare = bgs().at(-1); check(r.ok && bare.argv.includes('--resume') && !/SKILL\.md|handbook/.test(bare.argv.at(-1)), `a failed copy stopped the coordinator, or a handbook that is not there is named: ${r.error ?? ''}`);
@@ -522,7 +562,7 @@ module.exports = (win, app, product) => {
         await until(() => js("renderChat(), !!document.querySelector('#coord-handbook')"), 6000, 'the panel to say it'); const panel = await say('coord-handbook'); const home = await js("(() => { const b = studio.builder; studio.builder = null; const d = document.createElement('div'); d.innerHTML = coordAskHtml(); studio.builder = b; return d.querySelector('#coord-ask-handbook')?.textContent ?? ''; })()"); await js('openSettings().then(() => true)'); await until(() => js("!!document.querySelector('#coord-handbook-set')"), 6000, 'Settings to say it'); const sett = await say('coord-handbook-set'); await shot('coordinator-handbook');
         log('d4 without it →', panel.slice(0, 120)); for (const [where, t] of [['the panel', panel], ['Projects', home], ['Settings', sett]]) check(/works without its handbook/.test(t) && /the disk is full/.test(t), `${where} does not say it: "${t}"`);
         // d5 something stays in its place that could be a program: no restart, and no going on with a session that may load it
-        broken(true); const before = calls().length; r = await go('restart'); check(!r.ok && /was not restarted/.test(r.error) && !calls().slice(before).some((c) => c.argv[0] === 'respawn'), `restarted with it: ${JSON.stringify(r)}`);
+        broken(true); const before = calls().length; r = await go('restart'); check(!r.ok && /was not restarted/.test(r.error) && !calls().slice(before).some((c) => ['respawn', 'stop'].includes(c.argv[0]) || c.argv.includes('--bg')), `restarted with it: ${JSON.stringify(r)}`);
         await go('stop'); r = await go('start'); const fresh = bgs().at(-1); log('d5 left in place → restart refused | started again:', fresh.argv.slice(0, -1).join(' ')); check(r.ok && !fresh.argv.includes('--resume') && !fresh.argv.includes('--plugin-dir'), `not a new session without it: ${r.error ?? JSON.stringify(fresh.argv.slice(0, -1))}`); check(/started a new conversation.*works without its handbook/.test((await health()).handbook ?? ''), 'that a new conversation was started is not said');
         // d6 put right: said no more
         book.putHandbook = real; await go('stop'); r = await go('start'); check(r.ok && bgs().at(-1).argv.at(-1).includes(at.file) && !(await health()).handbook, 'it can be copied again, and that is not seen');

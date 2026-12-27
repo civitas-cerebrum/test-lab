@@ -112,7 +112,7 @@ function jiraTokenLine(p, j) {
 }
 async function jiraSignedIn(pid) {
   await S().poll(pid); await loadStudio(); sheet.projects = studio.data?.projects ?? sheet.projects;
-  if (sheet.mode === 'settings') renderSheet(); if (studio.open) renderStudio(); else renderStatus();
+  if (sheet.mode === 'settings') { renderSheet(); if (sheetProject()?.id === pid) await loadStatuses(true); } if (studio.open) renderStudio(); else renderStatus();
 }
 
 /* ---------- Settings → Project: remove it from Test Lab ---------- */

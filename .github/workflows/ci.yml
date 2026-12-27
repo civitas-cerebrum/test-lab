@@ -26,10 +26,14 @@ jobs:
         run: npm ci
       - name: Dev hook tests (release guard)
         run: npm run test:hooks
-      - name: Product tests
-        run: npm test
+      - name: Product tests (npm test, going on after a file that fails)
+        run: node tests/each.js
       - name: Window tests
+        if: ${{ !cancelled() }}
         run: npm run test:window
+      - name: Windows checks (each does it the old way first, which has to fail, and then the way it is now)
+        if: always() && runner.os == 'Windows'
+        run: node tests/windows.test.js
 
       - name: Launcher .dmg builds, and the launcher installs the latest Test Lab
         if: runner.os == 'macOS'
@@ -83,7 +87,11 @@ jobs:
           node-version: '24'
       - name: Install
         run: npm ci
-      - name: Product tests
-        run: npm test
+      - name: Product tests (npm test, going on after a file that fails)
+        run: node tests/each.js
       - name: Window tests with terminals
+        if: ${{ !cancelled() }}
         run: node tests/window.js studio sessions sessions-quit sessions-panel
+      - name: Windows checks (each does it the old way first, which has to fail, and then the way it is now)
+        if: always() && runner.os == 'Windows'
+        run: node tests/windows.test.js

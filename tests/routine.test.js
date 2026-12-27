@@ -1,9 +1,9 @@
 // Routine questions: which ones Test Lab may answer for the person with the default the question itself marks, and the
 // switch that allows it (off, sealed like every permission). Invented questions only.
-const assert = require('node:assert'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
 const { routineAnswer, routineBrief, keptSubject, saidDoubt, gapsOf, KINDS } = require('../src/product/routine.js'); const { createProjects, routineOn } = require('../src/product/projects.js');
 const q = (question, options, o = {}) => ({ kind: 'question', questions: [{ question, header: '', multi: false, options: options.map((x) => (typeof x === 'string' ? { label: x, description: '' } : x)), ...o }] });
-const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-routine-')));
+const temp = require('./temp.js'); const T = fs.realpathSync(temp('t'));
 // R1 answered: exactly the questions Test Lab defines, word for word, and nothing else
 const asked = (k) => ({ kind: 'question', questions: [{ question: k.question, header: k.header, multi: false, options: k.options.map((o) => ({ ...o })) }] });
 assert.deepEqual(KINDS.map((k) => k.id), ['wait-longer', 'other-scenarios', 'extra-check'], 'nothing that repeats a step: Test Lab cannot see whether a step only reads'); assert.equal(new Set(KINDS.map((k) => k.id)).size, KINDS.length);
@@ -58,4 +58,4 @@ for (const posting of ['auto', 'confirm', undefined]) for (const known of [null,
   for (const o of [createProjects({ file: f2, seal: s2 }), createProjects({ file: f2, seal: s2 })]) { const x = o.get('p1').workflow.permissions; assert(!x.routine && !x.comment && !routineOn(o.get('p1'), new Date().toISOString()), `an upgrade (${posting}, ${known ? 'sealed' : 'no seal'}) turned something on`); } assert(!/"routine":true/.test(m.get('p1')), 'the seal says off as well');
 }
 console.log('R5 the switch: off, turned on only by the person, sealed; an edited file, an upgrade or no keychain does not turn it on');
-fs.rmSync(T, { recursive: true, force: true }); console.log('all routine-question checks passed');
+console.log('all routine-question checks passed');
