@@ -37,7 +37,7 @@ const GROUPS = [
 ];
 
 const home = (p) => (typeof p === 'string' ? p.replace(/^~(?=\/|\\|$)/, os.homedir()) : p);
-const readText = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } };
+const readText = (p) => { try { return require('./text-file').readTextFile(p); } catch { return null; } };
 // The text of a file that is about to be changed. null only when there is none: one that is there and cannot be read, or
 // that this would not write back as it was (another encoding), is refused, so nothing takes its place.
 function textToChange(file) {

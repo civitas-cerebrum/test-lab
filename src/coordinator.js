@@ -403,8 +403,8 @@ function writePermissions(dir, projects) { // [{ name, projectKey, text, may: { 
 }
 
 // A ticket the coordinator lists as its own in held-by-coordinator.json (the claim of a coordinator without the QA pipeline).
-const heldList = (file) => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return Array.isArray(j?.tickets) ? j.tickets : []; } catch { return []; } };
-function listedHold(list, key, who = 'the coordinator') { // list: heldList(file), or the file
+const heldList = (file) => { try { const j = readJsonFile(file); return Array.isArray(j?.tickets) ? j.tickets : []; } catch { return []; } };
+function listedHold(list, key, who = 'the coordinator', runs = true) { // list: heldList(file), or the file
   const t = (typeof list === 'string' ? heldList(list) : list).find((x) => x && (x.key === key || x === key));
   return t ? `${key} is held by ${called(who, 'the coordinator')}, which is working on it${t.since ? ` since ${t.since}` : ''}. Test Lab does not start a project run on a ticket the coordinator holds: both would test it and draft for it. Wait until the coordinator finishes it, or ask it in its panel to release it.` : null;
 }
