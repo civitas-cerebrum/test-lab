@@ -631,6 +631,8 @@ let jira = null; const { world, BASE, plainStorage, sealFor } = require('./world
     const lines = Array.from({ length: 2000 }, (_, i) => `\x1b[${1 + (i % 40)};1Hrow ${i} \x1b[31mfirst-fixture-secret\x1b[0m\r\n`).join(''); const real = fs.readFileSync; let reads = 0; fs.readFileSync = (...a) => { reads += 1; return real(...a); };
     try { piece(lines); } finally { fs.readFileSync = real; } assert(reads < 40, `one piece read ${reads} files`); assert(got.join('').includes('row 1999') && !got.join('').includes('first-fixture-secret'), 'a secret shows');
     got.length = 0; w.vault.set('github:token', 'second-fixture-secret'); piece('now second-fixture-secret.\r\n'); assert(!got.join('').includes('second-fixture'), got.join('')); assert.equal(p.id, w.pid);
+    { // the same words in the other ways a program writes them, also cut in two (LAB-D234)
+      const pw = 'Tr1"ck/y&Fix+ture'; w.vault.set('github:token', pw); for (const x of [JSON.stringify({ password: pw }), `https://qa:${encodeURIComponent(pw)}@shop.example.test/`, `Basic ${Buffer.from(`qa:${pw}`).toString('base64')} `]) for (let i = 1; i < x.length; i += 1) { const g = []; const f = streamMask(m.mask, m.tail, (t) => g.push(t), 5, 5); m.look(); f(x.slice(0, i)); f(`${x.slice(i)}\r\n`); const all = g.join(''); assert(all.includes('••••••') && !/ck|ture|VHIx|aXgrd/.test(all), `cut at ${i}: ${all}`); } }
     console.log('c16 a terminal\'s piece with 6000 codes: one look at the secrets, all masked; a new secret counts from the next piece on');
   }
   { // c14 the README's example is one Test Lab takes as it stands (paths of the computer it is read on aside), and names every part

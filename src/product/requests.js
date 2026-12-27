@@ -89,7 +89,7 @@ function createRequests(d) {
   // the checks of a comment: what makes it wait for a person although the permission is on
   async function commentDoubts(project, jira, r, body, refused, given) {
     const known = knownIn(project); const out = [...r.draft.warnings]; if (HIDDEN.test(r.text)) out.push('The comment has invisible characters.');
-    const secret = looksSecret('The comment', secretsIn(given, known)); if (secret && !r.draft.secrets.includes(secret)) out.push(`${secret}${secretsOf(project).some((k) => given.includes(k)) ? ' The ones Test Lab knows are shown and sent as ••••••.' : ''}`);
+    const secret = looksSecret('The comment', secretsIn(given, known)); if (secret && !r.draft.secrets.includes(secret)) out.push(`${secret}${maskOf(project)(given) !== given ? ' The ones Test Lab knows are shown and sent as ••••••.' : ''}`);
     out.push(...r.draft.secrets); const named = textDoubt(body, r.attachments, refused); if (named) out.push(`${named[0].toUpperCase()}${named.slice(1)}.`);
     for (const x of refused) out.push(`${x.name} cannot be attached: ${x.why}.`);
     for (const a of r.attachments) { const why = reviewDoubt(a.path, a.sha256); if (why) out.push(`${a.name} ${why}.`); }

@@ -16,7 +16,7 @@ const { pending: pendingRequests, answer: answerRequest, readRequest, what, MAX_
 const { tokenName, siteOf, allStages, goneEnv, stageJql, mayAlone, routineOn, permissionText, ACTIONS } = require('./projects');
 const { adfText, markdownToAdf } = require('./jira');
 const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, saysOtherwise, contradicts, duplicateDoubt, recordOf, tellsOf, unreadSaid } = require('./doubts');
-const { secretsIn, secretsInFile, envSecrets, hideSecrets, IN_TIME } = require('./secrets');
+const { secretsIn, secretsInFile, envSecrets, hideSecrets, everySpelling, IN_TIME } = require('./secrets');
 const { WAIT, netTurn, limitTurn, limitText } = require('./waits'); const { needOf: phoneNeedOf, askedForPhone } = require('./device'); const { createRequests } = require('./requests'); const { CONF: PHONES } = require('./phones'); const { routineBrief, gapsOf, saysGaps } = require('./routine'); const { lines: routineLines, CONF: ROUTINE, LOG: ANSWERED } = require('./run-routine');
 const { plainSteps } = require('../../renderer/activity.js');
 const { buildOf } = require('../../renderer/build-text.js'); const postRecord = require('../../renderer/post-record.js');
@@ -349,7 +349,9 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     ...(project.properties ?? []).filter((x) => x.secret).map((x) => vault.get(`prop:${project.id}:${x.name}`)),
     ...project.accounts.map((a) => vault.get(`account:${project.id}:${a.env}`))].filter((v) => typeof v === 'string' && v.length >= 4).flatMap((v) => [...new Set([v, v.normalize('NFC'), v.normalize('NFD')])]) // (an é can be written as one character or as two)
     .sort((a, b) => b.length - a.length);
-  const masker = (secrets) => (text) => (typeof text !== 'string' || !secrets.length ? text : secrets.reduce((t, s) => t.split(s).join('••••••'), text));
+  // (in every way a program writes it down: in JSON, in an address, in a page, in base64)
+  const maskWith = (words) => (text) => (typeof text !== 'string' || !words.length ? text : words.reduce((t, s) => (t.includes(s) ? t.split(s).join('••••••') : t), text));
+  const masker = (secrets) => maskWith(everySpelling(secrets));
   // Secrets in what would go out (secrets.js): said by the key's name. The project's env files are read for it each time,
   // and nothing of them is kept. x.secret: the bug's hold is this one; it keeps the reason it had before.
   // unread: the env files that are there and cannot be read; what would go out waits, since it was not held against them.
@@ -1238,8 +1240,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   const { utf16 } = require('./run-hook'); // (a NUL byte beside every letter is UTF-16; several in a row, or other control characters, are no text)
   function isText(b) { return !b.includes(0) || !!utf16(b) || !/\0{3}|[\x01-\x06\x0e-\x1a\x1c-\x1f]/.test(b.toString('latin1')); }
   function maskFile(f, secrets) {
-    // (each secret also as JSON writes it: a quote or a backslash in a password is written differently inside a .json file)
-    const words = [...new Set(secrets.flatMap((x) => [x, JSON.stringify(x).slice(1, -1)]))].filter(Boolean); let keys = []; let keep = 0; const dots = new Map();
+    const words = everySpelling(secrets); let keys = []; let keep = 0; const dots = new Map();
     const swap = (text) => keys.reduce((t, k) => t.split(k).join(dots.get(k)), text);
     const MASK_PIECE = 1 << 20; let fd; let out = null; const tmp = `${f}.masking-${process.pid}`;
     try {
@@ -2785,8 +2786,8 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
     // piece can hold thousands of the terminal's own codes with a bit of text between each. Looked up for every bit,
     // a session that printed much held the app for seconds, or for good. When it fails, the last ones known count.
     terminalMask(pid = null) {
-      let secrets = []; const look = () => { try { secrets = pid ? secretsOf(projects.get(pid)) : everySecret(); } catch { /* the last ones */ } }; look();
-      return { look, mask: (text) => masker(secrets)(text), tail: (text) => {
+      let secrets = []; const look = () => { try { secrets = everySpelling(pid ? secretsOf(projects.get(pid)) : everySecret()); } catch { /* the last ones */ } }; look();
+      return { look, mask: (text) => maskWith(secrets)(text), tail: (text) => {
         let n = 0;
         for (const s of secrets) for (let k = Math.min(s.length - 1, text.length); k > n; k--) if (text.endsWith(s.slice(0, k))) { n = k; break; }
         return n;
