@@ -1011,6 +1011,7 @@ function overviewHtml(t, active, canRun) {
     : t.state === 'queued' && studio.status?.quiet ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: ${esc(studio.status.quiet.text)}. No run starts before that.</div>` : '';
   const extra = waits && (t.state === 'queued' || t.rerunAsked || studio.status?.asking === t.key) ? waits : t.state === 'queued' && !t.needsOk && !t.decide ? `<div class="dim" id="queued-says">${t.runs?.length ? '' : 'Not run yet. '}${esc(queuedSays(t))}</div>`
     : t.stopping ? `<div data-stopping role="status"><span class="g run">●</span> ${t.stopping === 'pause' ? 'Pausing' : 'Stopping'}: ${t.runs?.at(-1)?.job ? 'Claude Code is ending its session.' : `Claude Code is still starting its session. It is ended as soon as it is there${t.stopping === 'pause' ? '' : ', and nothing is tested'}.`}</div>`
+    : active && t.state !== 'needs-you' && studio.status?.silent ? `<div id="run-silent"><span class="g warn">●</span> Not known how it is doing: Claude Code does not answer. <a data-s="pane" data-pane="activity">activity ›</a> <a data-s="open-session" data-key="${esc(t.key)}">open its session ›</a></div>`
     : active && t.state !== 'needs-you' ? `<div><span class="g run">●</span> Running in a Claude Code session of its own <a data-s="pane" data-pane="activity">activity ›</a> <a data-s="open-session" data-key="${esc(t.key)}">open its session ›</a></div>` : '';
   const pin = earlierDraftHtml(t) + pinHtml(t, active); // what happened to the draft comes first: it is not below the fold
   const outcome = d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${jiraText(outcomeText(d))}</div></section>` : '';
@@ -1323,7 +1324,7 @@ function renderStudio() {
   studio.drawing = true;
   try { holdScroll(el, () => {
   const loopBeside = studio.view === 'loop' && !studio.builder && project();
-  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${runsAskHtml()}${heldAskHtml()}${damageAskHtml()}${jiraAskHtml()}${moreAskHtml()}${studio.view === 'sessions' && !studio.builder ? sessionsPageHtml() : studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
+  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${runsAskHtml()}${silentHtml()}${heldAskHtml()}${damageAskHtml()}${jiraAskHtml()}${moreAskHtml()}${studio.view === 'sessions' && !studio.builder ? sessionsPageHtml() : studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
   }); } finally { studio.drawing = false; }
   if (typed != null) { const n = $('#studio [data-draft]'); if (n && n.dataset.for === typedFor) n.value = typed; }

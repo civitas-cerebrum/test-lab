@@ -237,6 +237,11 @@ async function goOnAsk(id) {
   const r = await window.lab.sessions.goOn(`run:${pid}:${runId}`); if (!r.ok) { if (studio.view === 'sessions') ss.note = r.error; else say(r.error, null, pid); }
   await loadStatus(); await refreshSessions(); renderStudio(); return true;
 }
+// Claude Code gives no list of its sessions: said on every page of the project while something of it is followed
+function silentHtml() {
+  const s = studio.status?.silent; if (!s || studio.builder) return '';
+  return `<div class="s-note need coord-ask" id="silent-ask" role="status"><div class="ca-text"><b>Claude Code does not answer.</b> ${esc(s)} Costs, limits and a finished result are still looked at. Test Lab asks again by itself; run <code>claude agents</code> in a terminal to see why it does not answer.</div></div>`;
+}
 // above the list of tickets, while such a session keeps the next run from starting
 function heldAskHtml() {
   const h = studio.status?.heldBy; if (!h || studio.builder || studio.view === 'sessions') return '';

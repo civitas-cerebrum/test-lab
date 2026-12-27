@@ -476,7 +476,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   // Test Lab starts it, looks at it every few seconds (Claude Code's own list of sessions, the verdict file, the
   // session's transcript) and stops it when its verdict is read. The person talks to it in its terminal; nothing here
   // answers for them. Only sessions recorded on this project's own runs are ever stopped or continued.
-  const T = { pollMs: 5000, stallMs: STALL_MS, maxWorkMs: MAX_WORK_MS, workSaveMs: 30e3, talkIdleMs: 30 * 60e3, needDelayMs: NEED_DELAY_MS, goneTries: 40, goneEveryMs: 500, secretsGraceMs: 20e3, seekMs: 60e3, strayMs: 120e3, blindCostMs: 60e3, endLooks: 12, landedMs: 45e3, ...WAIT, ...timing };
+  const T = { pollMs: 5000, stallMs: STALL_MS, maxWorkMs: MAX_WORK_MS, workSaveMs: 30e3, talkIdleMs: 30 * 60e3, needDelayMs: NEED_DELAY_MS, goneTries: 40, goneEveryMs: 500, secretsGraceMs: 20e3, seekMs: 60e3, strayMs: 120e3, blindCostMs: 60e3, endLooks: 12, silentMs: 15e3, silentTellMs: 2 * 60e3, landedMs: 45e3, ...WAIT, ...timing };
   const money = (n) => `$${Number(n).toFixed(2)}`;
   const span = (ms) => (ms >= 3600e3 ? `${Math.round(ms / 360e3) / 10} hours` : ms >= 60e3 ? `${Math.round(ms / 60e3)} minutes` : `${Math.round(ms / 1000)} seconds`);
   const validVerdict = (f) => { try { const v = patient(() => readJsonFile(f)); return v && VERDICTS.includes(v.verdict) && typeof v.comment === 'string' && v.comment.trim() ? v : null; } catch { return null; } };
@@ -990,19 +990,46 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
   }
   let sweeping = false; async function sweepStrays() { if (sweeping || closed) return; sweeping = true; try { await sessions.endCopies?.(); for (const x of [...strays.values()]) { if (closed) return; await endStray(x); } } finally { sweeping = false; } }
   let looking = false;
+  // Claude Code does not say which sessions run. After a short while the page says so, and what is not known meanwhile;
+  // when it lasts, one notification does. { since, shown, told }, null while it answers
+  let silence = null; const SILENT = 'Claude Code does not answer with its list of sessions, so Test Lab does not know whether a session still works, waits for you or has ended.';
+  const listCame = () => { const was = silence; silence = null; if (was?.shown) for (const p of projects.all().projects) onChange(p.id); };
+  function silent(slots) {
+    silence ??= { since: Date.now() }; const ms = Date.now() - silence.since; if (ms < T.silentMs || !slots.length) return;
+    if (!silence.shown) { silence.shown = true; for (const pid of new Set(slots.map((x) => x.pid))) onChange(pid); }
+    if (!silence.told && ms >= T.silentTellMs) { silence.told = true; const x = slots[0]; const keys = [...new Set(slots.map((y) => y.key))]; notify({ kind: 'needs-you', id: `silent:${silence.since}`, target: { screen: 'ticket', pid: x.pid, key: x.key }, title: 'Claude Code does not answer', body: `Test Lab does not know how ${keys.length > 3 ? `${keys.length} sessions are` : `${keys.join(', ')} ${keys.length === 1 ? 'is' : 'are'}`} doing: "claude agents" gives no list of sessions. Run it in a terminal to see why.` }); }
+  }
+  // What does not need that list goes on without it: the cost and the limits, a question the session's own file names, and a
+  // verdict that is complete (the same on two looks, and the session's own record says that its turn ended after it).
+  // Whether the session has gone, or is idle, is not concluded.
+  async function lookBlind(slot) {
+    const project = projects.get(slot.pid); if (!project || slot.done || slot.ending || slot.stopped || slot.asking || closed) return;
+    const t0 = slot.seenAt ?? Date.now(); slot.seenAt = Date.now(); if (slot.allow == null) slot.allow = allowOf(slot, project); drain(slot); collect(slot);
+    const v = slot.talk ? freshVerdict(slot) : slot.outFile ? validVerdict(slot.outFile) ?? slot.first ?? null : null; const turn = (() => { try { return slot.reader?.turn()?.state ?? null; } catch { return null; } })();
+    const mark = v && turn === 'ended' && !brokeOff({ ...slot, whileClosed: false }) ? `${markOf(slot.outFile)}` : null; slot.blindLooks = mark && mark === slot.blindMark ? (slot.blindLooks ?? 1) + 1 : 1; slot.blindMark = mark;
+    if (mark && !slot.talk && (slot.serving || wants(slot)) && (slot.waitedFor ??= Date.now()) > Date.now() - 10 * 60e3) { serve(slot); return; }
+    if (mark && slot.blindLooks >= 2) return slot.talk ? talkVerdict(slot) : end(slot, { stop: true, cut: null });
+    if (slot.again) return slot.again();
+    const needs = sessions.needsOf(slot.job); const rests = !!needs || turn === 'ended' || (slot.phase === 'waiting' && turn === null); const ms = rests ? 0 : slot.seenAt - t0;
+    slot.worked = (slot.worked ?? 0) + ms; if (slot.worked - (slot.workedSaved ?? 0) >= T.workSaveMs) keepWorked(slot);
+    if (await tooDear(slot, project, ms)) return;
+    if (slot.worked >= T.maxWorkMs) return limit(slot, `Stopped after ${span(T.maxWorkMs)} of work without a verdict. ▶ continues it for another ${span(T.maxWorkMs)}.`, 'it reached its time limit');
+    if (needs) { const text = S.waitText(null, needs); if (slot.waiting?.text !== text) setWaiting(slot, text); slot.waiting.blind = true; } else if (slot.waiting?.blind) clearWaiting(slot);
+  }
   async function watch() {
     for (const slot of live.values()) if (slot.seek && !slot.done) seek(slot).catch(() => {});
     for (const slot of [...talks.values()]) if (slot.seek && !slot.done) await seekTalk(slot).catch(() => {});
     const slots = [...live.values(), ...talks.values()].filter((x) => x.job && !x.done);
+    if (!slots.length) listCame(); // (nothing is waited for)
     if (looking || (!slots.length && !saidGone.size)) return; looking = true;
     try {
       const listed = await sessions.list();
       if (!listed) { // Claude Code did not answer: nothing is concluded from that, but what the runs spend is still looked at
         for (const slot of slots) slot.sure = false;
-        for (const slot of slots) { const project = projects.get(slot.pid); if (!project || slot.ending || slot.stopped || slot.asking || closed) continue; const t0 = slot.seenAt ?? Date.now(); slot.seenAt = Date.now(); if (slot.allow == null) slot.allow = allowOf(slot, project); drain(slot); try { if (slot.again) await slot.again(); else await tooDear(slot, project, slot.phase === 'waiting' || slot.phase === 'idle' ? 0 : slot.seenAt - t0); } catch { /* the next look */ } }
+        silent(slots); for (const slot of slots) { try { await lookBlind(slot); } catch { /* the next look */ } }
         return;
       }
-      takeBack(listed);
+      listCame(); takeBack(listed);
       for (const slot of slots) { try { await look(slot, listed.find((x) => x.id === slot.job) ?? null); } catch { /* one session's trouble does not stop the others */ } }
     } finally { looking = false; }
   }
@@ -2822,7 +2849,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const st = peek(pid); const slot = live.get(pid); const project = projects.get(pid);
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, removed: 7, skipped: 8 };
       const co = autoOf(project); const line = lineOf(project, st, co ? false : !!st.on); let known = null; const knownOnce = () => (known ??= knownIn(project, { shown: true })); const doubt = inDoubt(pid, st); const near = nearOf(pid); // each worked out once for all tickets
-      return { on: co ? co.on : !!st.on, auto: co, ...((x) => (x ? { heldBy: { key: x.key, runId: x.of, text: heldBy(x) } } : {}))(holding(pid)), ...(team && hasRules(project) ? { ...(project.customOpen ? { notConfirmed: openText(project.customOpen) } : {}), quiet: team.quiet(project), gated: isGated(project), asking: asking.get(pid) ?? null } : {}), lastPoll: st.lastPoll, lastError: st.lastError, lastErrorKind: st.lastErrorKind, ...(doubt ? { doubtful: doubt.text } : {}), ...(stateFile(pid).stuck() ? { unreadable: file(pid) } : {}), ...(st.more ? { more: PICKUP_MAX } : {}), trust: project ? trustOf(project, st) : null, active: activeOf(slot), ...(fullNow() ? { limit: { text: limitText(full), held: !!full.held } } : {}),
+      return { on: co ? co.on : !!st.on, auto: co, ...(silence?.shown && [...live.values(), ...talks.values()].some((x) => x.pid === pid && x.job && !x.done) ? { silent: SILENT } : {}), ...((x) => (x ? { heldBy: { key: x.key, runId: x.of, text: heldBy(x) } } : {}))(holding(pid)), ...(team && hasRules(project) ? { ...(project.customOpen ? { notConfirmed: openText(project.customOpen) } : {}), quiet: team.quiet(project), gated: isGated(project), asking: asking.get(pid) ?? null } : {}), lastPoll: st.lastPoll, lastError: st.lastError, lastErrorKind: st.lastErrorKind, ...(doubt ? { doubtful: doubt.text } : {}), ...(stateFile(pid).stuck() ? { unreadable: file(pid) } : {}), ...(st.more ? { more: PICKUP_MAX } : {}), trust: project ? trustOf(project, st) : null, active: activeOf(slot), ...(fullNow() ? { limit: { text: limitText(full), held: !!full.held } } : {}),
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
         tickets: Object.values(st.tickets).map((t) => ({ ...t, ...(line.includes(t.key) ? { place: line.indexOf(t.key) + 1 } : {}), ...(t.deferred && forQuiet(t) && !quietOf(project) ? { deferred: undefined } : {}), ...(((l) => (l ? { stageGone: l } : {}))(t.state === 'awaiting-approval' ? draftLost(project, t.draft, t) : null)), earlier: earlierOf(t), draftBefore: undefined, sent: undefined, maybeFiled: undefined, maybe: (t.maybeFiled ?? []).filter((m) => m.id && !filedBefore(t, m.title)).map((m) => ({ id: m.id, title: m.title })), ...(brief ? {} : { ...((l) => (l.length ? { has: l.map(({ id, w }) => ({ id, kind: w.kind, key: w.key, said: w.said, url: w.url, at: w.at })) } : {}))(t.state === 'awaiting-approval' ? hasAlready(t, t.draft) : []), target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && [...FINISHED_STATES, 'posting'].includes(t.state) ? testedOf(project, t) : null, out: outFiles(t) }), ...(slot?.stopped && !slot.done && slot.key === t.key ? { stopping: slot.stopped } : {}), hold: holdSaid(project, t, knownOnce, doubt), waits: waitsSaid(project, t, knownOnce, doubt), ...(brief ? {} : recovery(pid, t, project)), ...(brief ? {} : placeNow(pid, project, t)), ...waitsForOk(project, t), ...heldNow(pid, t, near), ...postedElsewhere(pid, t, co ? co.on : !!st.on, near), ...((x) => (x && (x.why === 'unsure' ? t.state === 'posted' : t.state === 'queued') && staysPut(t) ? { decide: x.text, decideWhy: x.why } : {}))(turnOf(t)), ...(unsaved(slot) && slot.key === t.key ? { notSaved: true, error: unsavedSaid(slot) } : {}), ...([...adrift].some((x) => x.sent && x.pid === pid && x.key === t.key) ? { notSaved: true, error: SENT_UNSAVED } : {}), ...([...talks.values()].some((x) => x.verdictUnsaved && x.pid === pid && x.key === t.key) ? { notSaved: true, error: `The new verdict of its reopened session could not be saved yet${TRIED}` } : {}) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
