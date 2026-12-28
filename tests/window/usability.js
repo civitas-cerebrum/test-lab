@@ -6,6 +6,7 @@ module.exports = (win, app) => {
   const T = process.env.T; const repo = `${T}/prod1/repo`;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
+  const madeUp = require('./made-up')(js);
   const log = (...a) => console.log('[h]', ...a);
   const check = (ok, msg) => { if (!ok) throw new Error(msg); };
   const until = async (code, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(100); } throw new Error(`timed out: ${code.slice(0, 120)}`); };
@@ -30,18 +31,20 @@ module.exports = (win, app) => {
       // 1 what the app needs is said before anything is typed, with one thing to do when it is missing
       log('u1 first screen:', await text('#s-ready')); await shot('1-connect');
       const why = {};
+      await madeUp(async () => {
       for (const [name, engine, prereqs] of [['missing', { checked: true, installed: false }], ['old', { checked: true, installed: true, old: true, version: '2.0.1' }], ['signed out', { checked: true, installed: true, version: '2.1.330' }], ['ready', { checked: true, installed: true, version: '2.1.330', signedIn: true, plan: 'max' }], ['no node', { checked: true, installed: true, version: '2.1.330', signedIn: true }, { node: null, npm: null, git: 'git version 2.50.0' }], ['no git', { checked: true, installed: true, version: '2.1.330', signedIn: true }, { node: 'v22.1.0', npm: '10.0.0', git: null }]]) {
         await js(`(() => { window.__d ??= { data: { ...studio.data }, pre: studio.prereqs }; Object.assign(studio.data, { demo: false, canRun: false, engine: { mode: 'claude-code', claude: ${JSON.stringify(engine)} } }); studio.prereqs = ${JSON.stringify(prereqs ?? { node: 'v22.1.0', npm: '10.0.0', git: 'git version 2.50.0 (Apple Git-155)' })}; renderStudio(); })()`);
         why[name] = await text('#s-ready'); if (name === 'missing') await shot('1b-no-claude');
       }
       await js(`(() => { Object.assign(studio.data, window.__d.data); studio.prereqs = window.__d.pre; renderStudio(); })()`);
+      })();
       log('u1b states:', JSON.stringify(why));
       check(/not found.*claude\.com\/code.*check again/.test(why.missing) && /too old\. Each ticket is tested in a Claude Code background session, which needs 2\.1\.326 or newer\..*claude update/.test(why.old) && /not signed in.*claude auth login/.test(why['signed out']) && /✓ This computer is ready: Claude Code 2\.1\.330, signed in \(max plan\) · Node\.js 22\.1\.0 · git 2\.50\.0$/.test(why.ready) && /Node\.js was not found/.test(why['no node']) && /git was not found/.test(why['no git']), `the readiness line does not say what is missing and what to do: ${JSON.stringify(why)}`);
       // 1c the way out for someone without Claude Code works before any project exists, and what was typed stays
-      await fill('[data-b="jira.site"]', 'typed.atlassian.net'); await js(`(() => { Object.assign(studio.data, { demo: false, canRun: false, engine: { mode: 'claude-code', claude: { checked: true, installed: false } } }); renderStudio(); })()`);
+      await fill('[data-b="jira.site"]', 'typed.atlassian.net'); await madeUp(async () => { await js(`(() => { Object.assign(studio.data, { demo: false, canRun: false, engine: { mode: 'claude-code', claude: { checked: true, installed: false } } }); renderStudio(); })()`);
       await click('#s-ready [data-s=open-app-settings]'); await until(`sheet.mode === 'settings' && !!document.querySelector('#sheet [data-group=app]')`); const app1 = await js(`(() => { sheet.studio = { ...sheet.studio, demo: false }; renderSheet(); const m = document.querySelector('#sheet [data-engine-mode]'); return !!m && m.checkVisibility(); })()`); await shot('1c-app');
       const modes = await js(`(async () => { const a = await S().engine({ mode: 'api-key' }); const x = (await S().state()).engine.mode; await S().engine({ mode: 'claude-code' }); return [x, (await S().state()).engine.mode].join(); })()`);
-      await js(`closeSheet()`); await wait(200); const typed = await js(`document.querySelector('[data-b="jira.site"]')?.value`); log('u1c engine choice before a project:', app1, modes, '| typed site kept:', typed); check(app1 && modes === 'api-key,claude-code' && typed === 'typed.atlassian.net', 'Settings → App cannot be reached from the first screen, or loses what was typed');
+      await js(`closeSheet()`); await wait(200); const typed = await js(`document.querySelector('[data-b="jira.site"]')?.value`); log('u1c engine choice before a project:', app1, modes, '| typed site kept:', typed); check(app1 && modes === 'api-key,claude-code' && typed === 'typed.atlassian.net', 'Settings → App cannot be reached from the first screen, or loses what was typed'); })();
       await fill('[data-b="jira.site"]', ''); await js(`loadStudio()`); await js(`renderStudio()`);
       // 2 one button: it connects, naming the first empty box, then continues; the message goes when the box is filled
       check(!(await js(`!!document.querySelector('[data-s=jira-connect]')`)) && (await text('[data-s=next]')) === 'connect →', 'step 1 has two buttons for one action');
@@ -185,15 +188,19 @@ module.exports = (win, app) => {
       }
       await js(`document.querySelector('#sheet .s-body').scrollTop = 0`); await shot('11c-settings'); { const t = await small('#sheet'); check(!t.length, `controls under 28px in Settings: ${t}`); }
       // 11d Settings → App: where the setup sends someone without Claude Code; an API key can be given, and goes in one way
+      await madeUp(async () => {
       await js(`(() => { window.__s = sheet.studio; sheet.studio = { ...sheet.studio, demo: false, engine: { mode: 'api-key', keySet: false, claude: {} } }; renderSheet(); })()`); const keyed = await text('#sheet [data-group=app]'); const keyBox = await js(`document.querySelector('#sheet [data-sheet-claude-key]')?.type`);
       await js(`(() => { sheet.studio = { ...window.__s, demo: false, engine: { mode: 'claude-code', claude: { checked: true, installed: false } } }; renderSheet(); })()`); const none = await text('#sheet [data-group=app]'); await js(`(() => { sheet.studio = window.__s; renderSheet(); })()`);
       log('u11d engine:', keyed.slice(0, 160), '|', none.slice(0, 160)); check(keyBox === 'password' && /no key saved yet/.test(keyed) && /check and save/.test(keyed) && /not found: install it/.test(none), 'Settings → App cannot set how runs reach Claude');
+      }, { settings: true })();
       await js(`closeSheet()`);
       // 11e a run cut by quitting, and one stopped by the limit, say so, with what each button does
       const card = async (state, error, events, more = {}) => { await js(`(() => { const t = studio.status.tickets.find((x) => x.key === 'SHOP-102'); window.__t ??= { ...t }; Object.assign(t, { state: ${JSON.stringify(state)}, error: ${JSON.stringify(error)}, resumable: true, runs: [{ id: 'x' }], ...${JSON.stringify(more)} }); studio.sel = t.key; studio.pane = 'overview'; studio.events = ${JSON.stringify(events)}; renderStudio(); })()`); const r = await text('#pin'); await shot(`11e-${state}`); return r; };
+      await madeUp(async () => {
       const cut = await card('interrupted', 'Test Lab was closed while this run was waiting for your answer.', []); const spent = await card('paused', 'Stopped at about $15.20 (estimated), over the $15.00 limit. ▶ continues it with another $15.00.', [], { limit: true }); // the pipeline's own words for a limit stop (tests/product.test.js 17 checks them); here: what the card adds
       await js(`(() => { const t = studio.status.tickets.find((x) => x.key === 'SHOP-102'); for (const k of Object.keys(t)) delete t[k]; Object.assign(t, window.__t); studio.events = []; renderStudio(); })()`);
       log('u11e recovery:', cut, '|', spent); check(/Test Lab was closed while this run was waiting for your answer/.test(cut) && /Continue goes on where it stopped/.test(cut) && /Start over begins a fresh run/.test(cut) && /Reached its limit/.test(spent) && /about \$15\.20 \(estimated\), over the \$15\.00 limit/.test(spent) && /Settings → Project/.test(spent), `the recovery card does not say what happened: ${cut} | ${spent}`);
+      })();
       // 12 a second project: signed in with the saved token, at the project list
       await js(`(() => { const s = document.querySelector('#top [data-s-change=project]'); s.value = '__new'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await until(`!!studio.builder?.jira.me`); await wait(150);
       log('u12 new project:', await text('.s-step .g.pass.s-msg'), '| token box:', await js(`document.querySelector('[data-b="jira.token"]').placeholder`)); await shot('12-second'); check(!!(await js(`document.querySelectorAll('[data-b=projectKey] option').length > 100`)) && /saved/.test(await js(`document.querySelector('[data-b="jira.token"]').placeholder`)), 'a second project asks for the token again');
