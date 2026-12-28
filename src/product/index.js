@@ -150,7 +150,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const authOf = () => (readEngine() === 'api-key' ? { apiKey: vault.get('claude:api-key'), claudePath: null } : { apiKey: null, claudePath: claude.path });
 
   const safe = (fn) => async (_e, ...args) => { try { return await fn(...args); } catch (err) { return { ok: false, error: String(err?.message ?? err).slice(0, 400) }; } };
-  const pub = (p) => ({ ...p, repoUnsure: !!p.repo && !isFull(p.repo), jiraTokenSet: vault.has(tokenName(p.jira.site, p.jira.email)) || !!pipelineToken(p.jira.email), accounts: p.accounts.map((a) => ({ ...a, passwordSet: vault.has(`account:${p.id}:${a.env}`) })), properties: (p.properties ?? []).map((x) => ({ ...x, valueSet: x.secret ? vault.has(`prop:${p.id}:${x.name}`) : !!x.value })), githubSet: vault.has('github:token') });
+  const pub = (p) => ({ ...p, repoUnsure: !!p.repo && !isFull(p.repo), repoGone: isFull(p.repo) && !require('node:fs').existsSync(p.repo), jiraTokenSet: vault.has(tokenName(p.jira.site, p.jira.email)) || !!pipelineToken(p.jira.email), accounts: p.accounts.map((a) => ({ ...a, passwordSet: vault.has(`account:${p.id}:${a.env}`) })), properties: (p.properties ?? []).map((x) => ({ ...x, valueSet: x.secret ? vault.has(`prop:${p.id}:${x.name}`) : !!x.value })), githubSet: vault.has('github:token') });
 
   // The list of projects was damaged, its copy too: a first start again, unless it is said. The file that was put aside, until
   // a project is saved (a list from which every project was removed is there, and empty).
@@ -247,6 +247,16 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     return { ok: true, project: pub(r.project), ...(r.warnings ? { warnings: r.warnings } : {}) };
   }));
   // Settings edits only the queries: the pickup query (empty = built from the workflow) and the saved filters.
+  // Settings → Project → "Choose it again": the folder alone, where the one that is saved is not there or not known. The
+  // same follows as after the setup: the runs so far keep the folder they ran in, and what waited for it goes on.
+  ipcMain.handle('studio-save-folder', safe(async ({ pid, repo }) => {
+    const found = await discoverRepo(String(repo ?? '')); if (!found.ok) return { ok: false, error: found.error }; if (atHome(found.dir)) return { ok: false, error: 'Runs cannot work in your home folder' };
+    const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
+    const r = projects.save({ ...p, repo: found.dir }); if (!r.ok) return { ok: false, error: (r.problems ?? []).join(' ') || r.error };
+    if (p.repo !== r.project.repo) pipeline.leftFolder(r.project.id, p.repo);
+    onProjectsChanged(); Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {}); pipeline.retryWaiting(r.project.id);
+    return { ok: true, project: pub(r.project) };
+  }));
   ipcMain.handle('studio-save-test-env', safe(({ pid, name }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
     const r = projects.save({ ...p, testEnv: String(name ?? '').trim() });
