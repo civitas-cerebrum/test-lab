@@ -76,7 +76,9 @@ function bringBack(id) {
 }
 const setupOf = (id) => (id ? (studio.data?.projects ?? []).find((p) => p.id === id)?.name || 'a project' : 'a new project');
 const asideHtml = () => (studio.builder || studio.view !== 'tickets' || studio.foreign || !studio.data?.projects.length ? '' : [...setupsAside.keys()].map((id) => `<div class="s-note coord-ask" data-setup-aside="${esc(id)}" role="status"><div class="ca-text">The setup of <b>${esc(setupOf(id))}</b> is not finished.</div><span class="frow2"><button type="button" class="btn" data-s="setup-drop" data-id="${esc(id)}">drop it</button><button type="button" class="btn primary" data-s="setup-on" data-id="${esc(id)}">go on</button></span></div>`).join(''));
-for (const on of ['input', 'change', 'click']) document.addEventListener(on, (e) => { if (studio.builder && e.target.closest?.(on === 'click' ? '#studio .s-step button' : '#studio .s-step')) studio.builder.typed = true; }, true);
+for (const on of ['input', 'change', 'click']) document.addEventListener(on, (e) => { if (studio.builder && e.target.closest?.(on === 'click' ? '#studio .s-step button' : '#studio .s-step')) { studio.builder.typed = true; if (on === 'input' && e.target.matches('textarea, input:not([type=checkbox]):not([type=radio]):not([data-project-find])')) studio.builder.text = true; } }, true);
+// text typed in it goes only after a yes (what was only chosen, without a question)
+const dropSetup = async (b) => !b?.text || await confirmDialog(`<h3>Drop what you typed in the setup of ${esc(setupOf(b.id))}?</h3>`, [['keep', 'Keep it'], ['drop', 'Drop it', 'danger']]) === 'drop';
 function newBuilder(from = null) {
   const b = freshBuilder(from); b.rulesOf = projectAt(b); b.start = builtOf(b); // (which Jira project its statuses and rules were set for: setup-project.js)
   b.propose = { wf: !from || !from.workflow.trigger.length, practices: !from?.practices }; return b;
@@ -1694,8 +1696,8 @@ document.addEventListener('click', async (e) => {
   if (a === 'new') return startNew();
   if (a === 'edit') return startEdit();
   if (a === 'setup-on') { bringBack(btn.dataset.id); return renderStudio(); }
-  if (a === 'setup-drop') { setupsAside.delete(btn.dataset.id); tokensLeft(); renderStudio(); if (document.activeElement === document.body) landFocus(); return; }
-  if (a === 'builder-cancel') { leaveSetup(); return renderStudio(); }
+  if (a === 'setup-drop') { const { id } = btn.dataset; const x = setupsAside.get(id); if (!await dropSetup(x) || setupsAside.get(id) !== x) return; setupsAside.delete(id); tokensLeft(); renderStudio(); if (document.activeElement === document.body) landFocus(); return; }
+  if (a === 'builder-cancel') { if (!await dropSetup(b) || studio.builder !== b) return; leaveSetup(); return renderStudio(); }
   if (b) {
     if (a === 'open-queries') { const pid = studio.builder?.id ?? studio.pid; putAside(); renderStudio(); await openSettings(); document.querySelector('#sheet [data-group=jira]')?.scrollIntoView({ block: 'start' }); return; }
     if (a === 'back') { b.step -= 1; b.problems = null; studio.note = null; return renderStudio(); }
