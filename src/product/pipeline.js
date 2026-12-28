@@ -417,6 +417,12 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     const rest = (x) => { hide(x.prDropped, 'text'); for (const y of [...(x.defects ?? []), ...(x.dropped ?? [])]) for (const k of ['summary', 'body', 'runTitle']) hide(y, k); for (const y of x.renamed ?? []) for (const k of ['from', 'to']) hide(y, k); };
     rest(d); for (const x of t.earlier ?? []) if (!x.wasPosted) { hide(x, 'text'); hide(x.pr, 'text'); hide(x.prWaits, 'text'); rest(x); }
   }
+  // what went to Jira or the pull request, or may have, is kept as it was sent, so that it is known again: said once at the draft when it stands there
+  const STILL_SENT = 'It is hidden in this draft. What was already sent, or may have been, still has it: in Jira or on the pull request, and in Test Lab\'s record of it.';
+  function sentHas(t, d, known) {
+    const has = (x) => (typeof x === 'string' ? ((to) => to !== x && !to.startsWith(NOT_SHOWN))(hideSecrets(x, known)) : !!x && typeof x === 'object' && Object.values(x).some(has));
+    const of = (x) => [x.kept, x.done, x.lost, x.filed, x.wentOut]; return has([t.posted, t.unsettled, t.sent, t.maybeFiled, t.filedBugs, ...of(d), ...(t.earlier ?? []).flatMap((x) => (x.wasPosted ? [x] : of(x)))]);
+  }
   const canHide = (project, t, knownOf) => t.state === 'awaiting-approval' && !!project && !!(t.draft?.secrets?.length || t.draft?.defects?.some((x) => x.secret)) && hiddenIn(project, t.draft, knownOf()).did; // (knownOf: looked up once for all tickets)
   function markSecrets(project, d, known = knownIn(project)) {
     const until = Date.now() + IN_TIME; for (const x of d.defects ?? []) markBug(x, known, until);
@@ -3343,7 +3349,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     editPr(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The pull-request comment is empty. To send none, leave it out.' }; if (body.length > PR_MAX) return { ok: false, error: `The pull-request comment has ${body.length} characters; the limit is ${PR_MAX}.` }; return changeDraft(pid, key, (d) => { if (!d.pr) return false; d.pr.text = body; d.edited = true; return true; }); },
     lookPr: (pid, key) => lookPullAgain(pid, key).then((r) => r ?? { ok: false, error: 'There is nothing to look up for this draft.' }),
     // what looks like a secret in the texts of a draft, put there by the person or let through: covered when they say so
-    hideTyped(pid, key) { return changeDraft(pid, key, (d, t) => { const known = knownIn(projects.get(pid)); const x = hiddenIn(projects.get(pid), d, known); if (!x.did) return x.left ? 'It could not be hidden without the text around it. Take it out by hand.' : 'There is nothing to hide in this draft.'; x.put(); hideKept(t, d, known); d.edited = true; return true; }); },
+    hideTyped(pid, key) { return changeDraft(pid, key, (d, t) => { const known = knownIn(projects.get(pid)); const x = hiddenIn(projects.get(pid), d, known); if (!x.did) return x.left ? 'It could not be hidden without the text around it. Take it out by hand.' : 'There is nothing to hide in this draft.'; x.put(); hideKept(t, d, known); d.notes = [...(d.notes ?? []).filter((y) => y !== STILL_SENT), ...(sentHas(t, d, known) ? [STILL_SENT] : [])]; d.edited = true; return true; }); },
     dropPr(pid, key) { return changeDraft(pid, key, (d) => { if (d.prWaits) { d.prDropped = d.prWaits; delete d.prWaits; return true; } if (!d.pr) return false; d.prDropped = d.pr; d.pr = null; return true; }); },
     restorePr(pid, key) { return changeDraft(pid, key, (d) => { if (d.pr || !d.prDropped) return false; d[d.prDropped.url ? 'pr' : 'prWaits'] = d.prDropped; delete d.prDropped; return true; }); },
     // "don't file" sets a bug aside: it is not sent, and restore puts it back until the draft is sent or closed
