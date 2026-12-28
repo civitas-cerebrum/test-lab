@@ -7,6 +7,7 @@
 //   not tried  nothing was sent, because Test Lab was closing (todo)
 //   waits      it is still to go, or goes after something else (waits)
 //   settled    a person looked: it is not there, and nothing sends it any more
+// past: a bug an earlier draft had filed. It is in the record, and no post counts it as its own.
 (function (root) {
   const CLOSING = /Test Lab was clos(?:ed|ing)/;
   // (what an earlier version kept says it in its words only)
@@ -60,7 +61,7 @@
   // more, only the ticket's record says it
   const same = (a, b) => a.kind === b.kind && (a.kind === 'defect' ? (a.key && b.key ? a.key === b.key : String(a.title ?? '').trim().toLowerCase() === String(b.title ?? '').trim().toLowerCase()) : (a.path ?? '') === (b.path ?? '') && (a.to ?? '') === (b.to ?? ''));
   function sentOf(t, d) {
-    if (!d) return []; const l = [...draftParts({ filed: d.filed, done: d.done }), ...(d.wentOut ?? []), ...(t?.posted?.writes ?? []).filter((w) => w.of && w.of === d.at)].filter((w) => w.ok && (w.kind === 'defect' || !w.key));
+    if (!d) return []; const l = [...draftParts({ filed: d.filed, done: d.done }), ...(d.wentOut ?? []), ...(t?.posted?.writes ?? []).filter((w) => w.of && w.of === d.at)].filter((w) => w.ok && !w.past && (w.kind === 'defect' || !w.key));
     return l.filter((w, i) => l.findIndex((y) => same(y, w)) === i);
   }
   const contentOf = (d) => [...(d?.defects ?? []).map((x) => ({ kind: 'defect', title: x.summary })), ...(d?.text != null ? [{ kind: 'comment' }] : []), ...(d?.attachments ?? []).map((a) => ({ kind: 'attachment', path: a.path })), ...(d?.move ? [{ kind: 'move', to: d.move }] : []), ...(d?.pr ? [{ kind: 'pr-comment' }] : [])];
@@ -74,7 +75,8 @@
 
   const andList = (l) => (l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l.at(-1)}`); const some = (n, a, b) => `${n} ${n === 1 ? a : b}`;
   // "1 bug, the comment and 2 files"
-  function words(ws) {
+  function words(all) {
+    const ws = all.filter((w) => !w.past);
     const n = (k) => ws.filter((w) => w.kind === k).length; const to = ws.find((w) => w.kind === 'move')?.to;
     return andList([n('defect') ? some(n('defect'), 'bug', 'bugs') : null, n('comment') ? 'the comment' : null, n('attachment') ? some(n('attachment'), 'file', 'files') : null, n('link') ? some(n('link'), 'link between tickets', 'links between tickets') : null, to ? `the move to "${to}"` : null, n('pr-comment') ? 'the pull request comment' : null].filter(Boolean));
   }
@@ -94,7 +96,7 @@
   // a person's own words are in it: the comment, the pull-request comment or a bug was changed by hand
   const typedIn = (d) => !!d && (!!d.edited || [...(d.defects ?? []), ...(d.dropped ?? [])].some((x) => x.edited));
   // it was tried, and it is known that nothing of it arrived
-  const nothingWent = (ws) => ws.some(open) && !ws.some((w) => w.ok || unknown(w));
+  const nothingWent = (ws) => ws.some(open) && !ws.some((w) => (w.ok && !w.past) || unknown(w));
   const api = { sentOf, wentOf, asideOf, asideSays, nothingWent, typedIn, stateOf, ruled, open, unknown, kept, partOf, idOf, lostBug, lostBugs, triedParts, barred, draftParts, ticketParts, ofDraft, words, told, nameOf, notDone, title };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.postRecord = api;
 })(this);

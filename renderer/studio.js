@@ -339,7 +339,8 @@ function weekLine() {
   const posted = (studio.status?.tickets ?? []).filter((t) => t.posted && recent(t.posted.at) && (t.state !== 'rejected' || (t.posted.writes ?? []).some((w) => w.ok)));
   const tested = new Set([...done.map((i) => i.ticket), ...posted.map((t) => t.key)]).size;
   // the bugs filed here and those the loop filed itself, each once
-  const own = posted.flatMap((t) => (t.posted.writes ?? []).filter((w) => w.kind === 'defect' && w.ok).map((w, i) => w.key ?? `${t.key}/${i}`));
+  // (by the day each was filed: the last post of a ticket may be about other bugs than the one before it, or found an old one again)
+  const own = (studio.status?.tickets ?? []).flatMap((t) => [...(t.filedBugs ?? []).filter((b) => recent(b.at)), ...(posted.includes(t) ? t.posted.writes ?? [] : []).filter((w) => w.kind === 'defect' && w.ok && !w.past)].map((w) => w.key ?? `${t.key}/${String(w.title ?? '').trim().toLowerCase()}`));
   const bugs = new Set([...own, ...(state.model?.loop?.filed ?? []).filter((x) => recent(x.at)).map((x) => x.key)]).size;
   const fixed = new Set(done.filter((i) => ['3', '3-pr', '3-trunk'].includes(i.lane) && /pass/.test(i.outcome ?? '')).map((i) => i.ticket)).size;
   const signed = new Set([...done.filter((i) => i.lane === '4' && /pass/.test(i.outcome ?? '')).map((i) => i.ticket), ...Object.values(state.model?.tickets ?? {}).filter((t) => recent(t.signedOff?.at)).map((t) => t.key)]).size;
@@ -1058,7 +1059,7 @@ function postingHtml(t) {
 function postedHtml(t, below = false) { // below: under the ticket's state card, which has the focus mark and says what is wrong now
   const p = t.posted; const writes = p.writes ?? [];
   const files = sentFiles(t) ?? []; const open = files.filter((f) => f.path); mediaList('s-posted', open);
-  const nAtt = writes.filter((w) => w.kind === 'attachment' && w.ok).length; const nBug = writes.filter((w) => w.kind === 'defect' && w.ok).length;
+  const nAtt = writes.filter((w) => w.kind === 'attachment' && w.ok).length; const nBug = writes.filter((w) => w.kind === 'defect' && w.ok && !w.past).length;
   const line = (w) => {
     const alone = w.auto ? ` <span class="faint s-alone">${esc(w.auto)}</span>` : w.note ? ` <span class="faint">${esc(w.note)}</span>` : '';
     if (w.kind === 'attachment') {
@@ -1066,7 +1067,7 @@ function postedHtml(t, below = false) { // below: under the ticket's state card,
       const i = f?.path ? open.indexOf(f) : -1;
       return `<div class="pw att">✓ attached ${i >= 0 ? `<button type="button" class="link-btn" data-list="s-posted" data-i="${i}" title="Open ${esc(w.name)}">${esc(w.name)}</button>` : `${esc(w.name)} <span class="faint">(no longer on disk)</span>`}${w.key ? ` <span class="faint">to ${esc(w.key)}</span>` : ''}${alone}</div>`;
     }
-    if (w.kind === 'defect') return `<div class="pw bug">✓ bug ${w.url ? `<a class="jira" data-href="${esc(w.url)}">${esc(w.key ?? '')}</a>` : esc(w.key ?? '')} ${esc(w.title ?? '')}${unnamedSays(w)}${alone}</div>`;
+    if (w.kind === 'defect') return `<div class="pw bug">✓ bug ${w.url ? `<a class="jira" data-href="${esc(w.url)}">${esc(w.key ?? '')}</a>` : esc(w.key ?? '')} ${esc(w.title ?? '')}${w.past ? ' <span class="faint">in Jira since an earlier post</span>' : ''}${unnamedSays(w)}${alone}</div>`;
     return `<div class="pw dim">✓ ${esc(w.kind === 'move' ? `moved to "${w.to}"` : w.kind === 'pr-comment' ? 'pull-request comment' : w.kind === 'link' ? `linked ${w.key}` : w.kind)}${w.url ? ` · <a class="jira" data-href="${esc(w.url)}">open</a>` : ''}${alone}</div>`;
   };
   const byItself = writes.some((w) => w.auto);
@@ -1305,7 +1306,7 @@ function doneHtml(t, d) {
   const say = (w) => (w.kind === 'defect' ? `Bug ${w.key ? `${w.key} ` : ''}"${w.title}" is in Jira` : w.kind === 'comment' ? 'Comment posted' : w.kind === 'move' ? `Moved to ${w.to}` : w.kind === 'pr-comment' ? 'Pull-request comment posted' : `Attached ${w.name}`);
   const link = (url, text) => (url ? ` <a class="jira" data-href="${esc(url)}">${text}</a>` : '');
   return `<div class="s-done" data-done><div class="s-part">Already done · ${filed.length + rest.length}</div>
-    ${filed.map((f) => `<div class="s-item s-filed"><span class="grow"><b>${esc(f.summary)}</b> <span class="faint">${esc(f.key ?? '')} · ${esc(f.auto ?? 'filed')}${link(f.url, 'open in Jira')}</span>${unnamedSays((f.writes ?? []).find((w) => w.kind === 'defect'))}${(f.writes ?? []).filter((w) => !w.ok).map((w) => `<div class="g warn" style="width:auto">${esc(w.name ?? w.kind)}: ${esc(w.error)}</div>`).join('')}</span></div>`).join('')}
+    ${filed.map((f) => `<div class="s-item s-filed"><span class="grow"><b>${esc(f.summary)}</b> <span class="faint">${esc(f.key ?? '')} · ${esc(f.auto ?? ((f.writes ?? []).some((w) => w.past) ? 'in Jira since an earlier post' : 'filed'))}${link(f.url, 'open in Jira')}</span>${unnamedSays((f.writes ?? []).find((w) => w.kind === 'defect'))}${(f.writes ?? []).filter((w) => !w.ok).map((w) => `<div class="g warn" style="width:auto">${esc(w.name ?? w.kind)}: ${esc(w.error)}</div>`).join('')}</span></div>`).join('')}
     ${rest.map((w) => `<div class="s-item"><span class="grow">${esc(say(w))} <span class="faint">${esc(w.auto ?? '')}${link(w.url, 'open in Jira')}</span></span></div>`).join('')}
     ${d.kept?.text ? `<details><summary class="faint">the comment as posted</summary><pre class="s-pre">${esc(d.kept.text)}</pre></details>` : ''}</div>`;
 }
