@@ -140,7 +140,7 @@ function renderAllow() {
   if (!chat.allow) { el?.remove(); allowAsked?.close(); allowAsked = null; return; }
   const fresh = !el; if (!el) { el = document.createElement('div'); el.id = 'coord-dialog'; document.body.appendChild(el); }
   const a = chat.allow; const pb = chat.health?.problem;
-  const dir = (pb?.allow ? pb.recordAt ?? pb.folder : null) ?? chat.health?.workspaceRecord ?? chat.health?.workspace ?? '';
+  const dir = (pb?.allow ? pb.shownAt ?? pb.folder : null) ?? chat.health?.workspaceShown ?? chat.health?.workspace ?? '';
   const asked = pb?.allow ? pb.folder : chat.health?.workspace;
   el.innerHTML = `<div class="cd-box" role="dialog" aria-modal="true"><h3>Let the coordinator work in this folder?</h3>
     <code class="cd-path">${esc(dir)}</code>${asked && dir !== asked ? `<p class="dim">The coordinator works in ${esc(asked)}, inside that git checkout; Claude Code keeps its trust at the checkout's root.</p>` : ''}

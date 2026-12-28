@@ -14,10 +14,10 @@ const homeOnly = (fs) => fs.some((f) => f.home); // no OK can be given for one o
 async function allowRuns(pid, key = null, folders = runsNeed()) {
   if (!folders.length) return true;
   if (folders.some((f) => f.home)) { await confirmDialog(`<h3>Runs cannot work in your home folder</h3><div>${esc(HOME_WORDS)}</div>`, [['no', 'Close']]); return false; }
-  const inside = folders.filter((f) => f.record !== f.dir); const code = folders.filter((f) => !f.own); let error = null;
+  const inside = folders.filter((f) => f.shown !== f.dir); const code = folders.filter((f) => !f.own); let error = null;
   for (;;) {
     const yes = await confirmDialog(`<div id="runs-allow"><h3>Let runs work in ${folders.length === 1 ? 'this folder' : 'these folders'}?</h3>
-      ${[...new Set(folders.map((f) => f.record))].map((d) => `<code class="cd-path">${esc(d)}</code>`).join('')}
+      ${[...new Map(folders.map((f) => [f.record, f.shown])).values()].map((d) => `<code class="cd-path">${esc(d)}</code>`).join('')}
       ${inside.length ? `<p class="dim">${folderCodes(inside)} ${inside.length === 1 ? 'is' : 'are'} inside that git checkout; Claude Code keeps its OK for the whole checkout.</p>` : ''}
       <p>Every test is a Claude Code session ${code.length === folders.length ? 'that reads this code folder' : 'in the project\'s folder'}, and Claude Code has not been told yet that you trust ${folders.length === 1 ? 'it' : 'them'}. Trusting a folder lets Claude Code sessions read and act on files in it.</p>
       <p class="dim">On Allow, Test Lab records your OK in Claude Code's settings for ${folders.length === 1 ? 'this folder' : 'these folders'} only, after keeping a copy of those settings.${coordWaitsToo() ? ' The coordinator works here too: the same OK counts for it.' : ''} Tickets that wait in the queue then go on by themselves if auto pick-up is on.</p>
