@@ -2706,6 +2706,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     });
     return out ?? { ok: false, error: 'The draft changed meanwhile. Read it again.' };
   }
+  // for the person: once Jira has answered, the pull request itself is looked at too, and the draft's line about it is of now
+  const lookPullAgain = async (pid, key) => { const r = await lookPull(pid, key); if (r?.ok) await checkPull(pid, key).catch(() => {}); return r; };
   const inHand = new Map(); // `${pid}:${key}` -> the last thing in line: a run's own sends and proposed bugs take turns
   function inLine(slot, fn) { const p = (inHand.get(slot) ?? Promise.resolve()).then(fn); const quiet = p.catch(() => {}); inHand.set(slot, quiet); quiet.then(() => { if (inHand.get(slot) === quiet) inHand.delete(slot); }); return p; }
 
@@ -2763,7 +2765,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     if (d.sha !== approvedSha || draftSha(d) !== approvedSha) return { ok: false, error: 'The draft changed after you read it. Read it again, then post.' };
     { const gone = draftLost(project, d, t); if (gone) return notNow(`Not posted: the stage "${gone}" of this draft was removed from the project. Choose the stage it counts for, or put it aside.`); if (draftUnsure(project, d, t)) return { ok: false, error: `Not posted: an earlier version of Test Lab recorded this draft for the stage "${d.stageName ?? 'Test'}" and may have mistaken it for another one. Choose the stage it counts for, or put it aside.` }; }
     if (d.asks?.length && d.defects?.length) return notNow(`Not posted: ${maybeText(d.asks)} Say in the draft whether it is there, then post.`);
-    if (d.prWaits) { if (auto) return { ok: false, error: `${PR_UNREAD}, so it waits for you` }; const r = await lookPull(pid, key); if (r && !r.ok) return notNow(`Not posted: ${r.error}`); if (r?.found) return notNow('Not posted yet: Jira shows the pull request now, and its comment is in the draft. Read it, then post.'); }
+    if (d.prWaits) { if (auto) return { ok: false, error: `${PR_UNREAD}, so it waits for you` }; const r = await lookPullAgain(pid, key); if (r && !r.ok) return notNow(`Not posted: ${r.error}`); if (r?.found) return notNow('Not posted yet: Jira shows the pull request now, and its comment is in the draft. Read it, then post.'); }
     if (!auto) {
       const error = unseen(pid, key, project, d); if (error) return notNow(error);
       const said = d.asked || !partsLeft(d) ? null /* (nothing is sent: it is only marked done) */ : await movedSince(pid, key, stageOf(project, d.stage ?? t.stage ?? 'main'), [ownStatus(t, d.at), d.tried?.move && ofLastRun(t, d.at) ? d.move : null].filter(Boolean)); if (said) return notNow(`Not posted yet: ${said} Post it again if it may go.`);
@@ -3330,7 +3332,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     // the pull request's comment: its words, or left out ("restore" puts it back). It is fingerprinted, looked through for
     // secrets and asked about by the team's check again, like any other part
     editPr(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The pull-request comment is empty. To send none, leave it out.' }; if (body.length > PR_MAX) return { ok: false, error: `The pull-request comment has ${body.length} characters; the limit is ${PR_MAX}.` }; return changeDraft(pid, key, (d) => { if (!d.pr) return false; d.pr.text = body; d.edited = true; return true; }); },
-    lookPr: (pid, key) => lookPull(pid, key).then((r) => r ?? { ok: false, error: 'There is nothing to look up for this draft.' }),
+    lookPr: (pid, key) => lookPullAgain(pid, key).then((r) => r ?? { ok: false, error: 'There is nothing to look up for this draft.' }),
     // what looks like a secret in the texts of a draft, put there by the person or let through: covered when they say so
     hideTyped(pid, key) { return changeDraft(pid, key, (d) => { const x = hiddenIn(projects.get(pid), d); if (!x.did) return x.left ? 'It could not be hidden without the text around it. Take it out by hand.' : 'There is nothing to hide in this draft.'; x.put(); d.edited = true; return true; }); },
     dropPr(pid, key) { return changeDraft(pid, key, (d) => { if (d.prWaits) { d.prDropped = d.prWaits; delete d.prWaits; return true; } if (!d.pr) return false; d.prDropped = d.pr; d.pr = null; return true; }); },
