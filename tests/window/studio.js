@@ -770,7 +770,8 @@ module.exports = (win, app, getProduct = () => null) => {
         // the header from 1480 down to 900px with a busy status line (needs you, ready, running, paused) and the coordinator pill:
         // nothing clipped, nothing under the auto pick-up switch, the switcher names the project once and stays compact
         { const fit = {};
-          await js(`(() => { window.__st = studio.status; window.__hh = chat.health; window.__rh = refreshHealth; refreshHealth = async () => {}; const states = ['needs-you', 'awaiting-approval', 'running', 'paused']; studio.status = { ...studio.status, lastPoll: new Date().toISOString(), tickets: studio.status.tickets.map((t, i) => ({ ...t, state: states[i % 4] })) }; chat.health = { ...(chat.health ?? {}), coordinator: { name: 'QA Loop', job: 'abc12345' }, status: 'ready', own: { status: 'ready', mode: 'ready', label: 'ready' }, problem: null }; renderStatus(); renderPill(); })()`);
+          // (first the answer of a look that is under way, which would come over what is put here)
+          await js(`(async () => { window.__rh = refreshHealth; refreshHealth = async () => {}; await window.lab.loopStatus(); window.__st = studio.status; window.__hh = chat.health; const states = ['needs-you', 'awaiting-approval', 'running', 'paused']; studio.status = { ...studio.status, lastPoll: new Date().toISOString(), tickets: studio.status.tickets.map((t, i) => ({ ...t, state: states[i % 4] })) }; chat.health = { ...(chat.health ?? {}), coordinator: { name: 'QA Loop', job: 'abc12345' }, status: 'ready', own: { status: 'ready', mode: 'ready', label: 'ready' }, problem: null }; renderStatus(); renderPill(); })()`);
           const [w0, h0] = win.getContentSize();
           for (const w of [1480, 1280, 1100, 900]) {
             for (const pill of ['+pill', '', '+question', '+problem']) { // (+problem: the longest the header gets, a coordinator that needs an OK, in its pill and on the line)

@@ -522,7 +522,9 @@ module.exports = (win, app, product) => {
         // the owner's screen: a session that cannot start shows its ask in the status line AND the pill, side by side
         // (the queue went on after the OK: its run is stopped first, or "1 needs you" takes the ask's place in the narrow line)
         await js(`(async () => { await S().on(studio.pid, false); await S().stop(studio.pid); })()`); await until(() => js(`(async () => { await loadStatus(); return !studio.status.active && !studio.status.tickets.some((t) => ['running', 'needs-you'].includes(t.state)); })()`), 10000, 'the run stopped');
-        await js(`(() => { window.__rh = refreshHealth; refreshHealth = async () => {}; window.__h = chat.health; chat.health = { ...chat.health, problem: { kind: 'start', why: 'Claude Code refused to start it: a long reason that would push things around if it were shown in full.', next: 'Press try again.' }, coordinatorLabel: 'could not start', own: { ...(chat.health.own ?? {}), status: 'down' } }; renderStatus(); renderPill(); })()`); await wait(300);
+        // (a look at the coordinator that is under way still brings its answer, over what is put here: answers come in the order asked,
+        // so one of our own is waited for first)
+        await js(`(async () => { window.__rh = refreshHealth; refreshHealth = async () => {}; await window.lab.loopStatus(); window.__h = chat.health; chat.health = { ...chat.health, problem: { kind: 'start', why: 'Claude Code refused to start it: a long reason that would push things around if it were shown in full.', next: 'Press try again.' }, coordinatorLabel: 'could not start', own: { ...(chat.health.own ?? {}), status: 'down' } }; renderStatus(); renderPill(); })()`); await wait(300);
         await noOverlap('p6 ask + pill', true);
         await js(`(async () => { refreshHealth = window.__rh; chat.health = window.__h; await refreshHealth(); })()`);
         check(bgs().length === 1, `one answer started it ${bgs().length} times`);
