@@ -405,9 +405,17 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     return !!why;
   }
   // the texts of a draft with what looks like a secret covered. did: there is some; left: a text that would be lost with it stays; put(): writes them
+  const NOT_SHOWN = '•••••• (not shown';
   function hiddenIn(project, d, known = knownIn(project)) {
-    const puts = []; let left = false; for (const [o, k] of [[d, 'text'], [d.pr, 'text'], [d.prWaits, 'text'], ...(d.defects ?? []).flatMap((x) => [[x, 'summary'], [x, 'body']])]) { const was = o?.[k]; const to = was && hideSecrets(was, known); if (!was || to === was) continue; if (to.startsWith('•••••• (not shown')) left = true; else puts.push([o, k, to]); }
+    const puts = []; let left = false; for (const [o, k] of [[d, 'text'], [d.pr, 'text'], [d.prWaits, 'text'], ...(d.defects ?? []).flatMap((x) => [[x, 'summary'], [x, 'body']])]) { const was = o?.[k]; const to = was && hideSecrets(was, known); if (!was || to === was) continue; if (to.startsWith(NOT_SHOWN)) left = true; else puts.push([o, k, to]); }
     return { did: puts.length > 0, left, put() { for (const [o, k, to] of puts) o[k] = to; } };
+  }
+  // the same text where nothing goes out from: left out of the draft, in the note of a bug that was given another title, in the
+  // drafts set aside before. (A draft that was posted is the record of what Jira has: it stays as it is.)
+  function hideKept(t, d, known) {
+    const hide = (o, k) => { const was = o?.[k]; if (typeof was !== 'string') return; const to = hideSecrets(was, known); if (!to.startsWith(NOT_SHOWN)) o[k] = to; };
+    const rest = (x) => { hide(x.prDropped, 'text'); for (const y of [...(x.defects ?? []), ...(x.dropped ?? [])]) for (const k of ['summary', 'body', 'runTitle']) hide(y, k); for (const y of x.renamed ?? []) for (const k of ['from', 'to']) hide(y, k); };
+    rest(d); for (const x of t.earlier ?? []) if (!x.wasPosted) { hide(x, 'text'); hide(x.pr, 'text'); hide(x.prWaits, 'text'); rest(x); }
   }
   const canHide = (project, t, knownOf) => t.state === 'awaiting-approval' && !!project && !!(t.draft?.secrets?.length || t.draft?.defects?.some((x) => x.secret)) && hiddenIn(project, t.draft, knownOf()).did; // (knownOf: looked up once for all tickets)
   function markSecrets(project, d, known = knownIn(project)) {
@@ -3334,7 +3342,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     editPr(pid, key, text) { const body = String(text ?? '').trim(); if (!body) return { ok: false, error: 'The pull-request comment is empty. To send none, leave it out.' }; if (body.length > PR_MAX) return { ok: false, error: `The pull-request comment has ${body.length} characters; the limit is ${PR_MAX}.` }; return changeDraft(pid, key, (d) => { if (!d.pr) return false; d.pr.text = body; d.edited = true; return true; }); },
     lookPr: (pid, key) => lookPullAgain(pid, key).then((r) => r ?? { ok: false, error: 'There is nothing to look up for this draft.' }),
     // what looks like a secret in the texts of a draft, put there by the person or let through: covered when they say so
-    hideTyped(pid, key) { return changeDraft(pid, key, (d) => { const x = hiddenIn(projects.get(pid), d); if (!x.did) return x.left ? 'It could not be hidden without the text around it. Take it out by hand.' : 'There is nothing to hide in this draft.'; x.put(); d.edited = true; return true; }); },
+    hideTyped(pid, key) { return changeDraft(pid, key, (d, t) => { const known = knownIn(projects.get(pid)); const x = hiddenIn(projects.get(pid), d, known); if (!x.did) return x.left ? 'It could not be hidden without the text around it. Take it out by hand.' : 'There is nothing to hide in this draft.'; x.put(); hideKept(t, d, known); d.edited = true; return true; }); },
     dropPr(pid, key) { return changeDraft(pid, key, (d) => { if (d.prWaits) { d.prDropped = d.prWaits; delete d.prWaits; return true; } if (!d.pr) return false; d.prDropped = d.pr; d.pr = null; return true; }); },
     restorePr(pid, key) { return changeDraft(pid, key, (d) => { if (d.pr || !d.prDropped) return false; d[d.prDropped.url ? 'pr' : 'prWaits'] = d.prDropped; delete d.prDropped; return true; }); },
     // "don't file" sets a bug aside: it is not sent, and restore puts it back until the draft is sent or closed
