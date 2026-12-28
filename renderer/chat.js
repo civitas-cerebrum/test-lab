@@ -32,6 +32,9 @@ function sendSize({ repaint = false, wait = null, why = 'size' } = {}) {
     con.backTimer = setTimeout(back, 1000);
   }, wait ?? (repaint ? 0 : 180));
 }
+const WIPES = /\x1b\[[23]?J|\x1bc|\x1b\[\?(?:47|1047|1049)[hl]/;
+// more than control codes and spaces (a code cut off at the end of an output is none either)
+const drawsText = (d) => /\S/.test(d.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g, '').replace(/\x1b\[[0-?]*[ -/]*(?:[@-~]|$)/g, '').replace(/\x1b(?:[ -/]*[0-~]|$)/g, '').replace(/[\x00-\x1f\x7f]/g, ''));
 function redrawConsole() { if (!con.term) return; try { con.fit.fit(); } catch { /* not laid out */ } con.term.clear(); sendSize({ repaint: true }); con.term.focus(); }
 function placeConsole() {
   const host = $('#chat-console');
@@ -51,9 +54,15 @@ function placeConsole() {
     con.term.attachCustomKeyEventHandler((e) => { if (!con.attached) return false; if (e.type === 'keydown' && e.ctrlKey && !e.altKey && !e.metaKey && (e.key === ']' || e.code === 'BracketRight')) { e.preventDefault(); $('#chat [data-chat=close]')?.focus(); return false; } return true; });
     con.term.onData((d) => { if (con.attached) window.lab.consoleInput(d); });
     con.term.onResize(() => { con.moved = true; sendSize({ why: 'resized' }); });
-    window.lab.onConsoleData((d) => { if (con.fresh) { con.fresh = false; con.term.reset(); } con.term.write(d); con.drew?.(); });
+    // An output that wipes the screen waits for the text that belongs on it: on Windows a terminal's first output, and what it
+    // sends when it is resized, can be the wiping alone, and a session that ended right then left an empty panel where what it
+    // said last should stay.
+    window.lab.onConsoleData((d) => {
+      con.drew?.(); con.held = (con.held ?? '') + d; if ((con.fresh || WIPES.test(con.held)) && !drawsText(con.held)) return;
+      if (con.fresh) { con.fresh = false; con.term.reset(); } con.term.write(con.held); con.held = '';
+    });
     window.lab.onConsoleNote((text) => { if (!text) { con.paste = null; clearTimeout(con.pasteTimer); consoleBar(); return; } con.paste = text; consoleBar(); clearTimeout(con.pasteTimer); con.pasteTimer = setTimeout(() => { con.paste = null; consoleBar(); }, 30e3); });
-    window.lab.onConsoleExit(() => { con.attached = false; con.left = chat.acting ? null : jobNow(); /* (what a restart ends comes back with it) */ con.note = 'This terminal was closed.'; consoleBar(); refreshHealth(); }); // (whether the session runs is said by its state)
+    window.lab.onConsoleExit(() => { con.attached = false; con.held = ''; con.left = chat.acting ? null : jobNow(); /* (what a restart ends comes back with it) */ con.note = 'This terminal was closed.'; consoleBar(); refreshHealth(); }); // (whether the session runs is said by its state)
     new ResizeObserver(() => { if (!host.hidden) { try { con.fit.fit(); } catch { /* not laid out yet */ } } }).observe(host);
   }
   try { con.fit.fit(); } catch { /* not laid out yet */ }
@@ -86,7 +95,7 @@ function consoleBar() {
 async function attachConsole() {
   if (con.opening) return; con.opening = true; con.left = null;
   con.note = 'opening…'; consoleBar();
-  con.fresh = true; // (emptied when the session draws: what it said last stays when it cannot be opened)
+  con.fresh = true; con.held = ''; // (emptied when the session draws: what it said last stays when it cannot be opened)
   let r; try { r = await window.lab.consoleOpen({ cols: con.term.cols, rows: con.term.rows }); } catch (err) { r = { ok: false, error: `The panel could not be opened: ${String(err?.message ?? err).slice(0, 200)}` }; }
   con.attached = !!r.ok; con.note = r.ok ? null : r.error; con.opening = false; con.secrets = !!r.secrets;
   if (!chat.open) { detachConsole(); return; } // closed while it was opening: let go of again
@@ -229,7 +238,7 @@ function renderChat() {
   if (stopped && !chat.startInfo) window.lab.loopStartInfo().then((i) => { chat.startInfo = i; if (chat.open) renderChat(); });
   // (every redraw comes by here, also one for a file that changed: a terminal the person left stays closed, or what they type goes to the session again)
   if (stopped) con.left = null;
-  if (!stopped && !chat.ending && !con.attached && !con.opening && con.term && !(con.left && con.left === jobNow())) attachConsole();
+  if (!stopped && !chat.acting && !chat.ending && !con.attached && !con.opening && con.term && !(con.left && con.left === jobNow())) attachConsole();
 }
 
 /* Resizing: the panel's width (dragging its left edge) and the banner's height (dragging the line under it). The
