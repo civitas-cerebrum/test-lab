@@ -179,8 +179,8 @@ function electronBin() {
   for (const step of STEPS.filter((x) => (only.length ? only.includes(x) : !x.startsWith('pictures')))) {
     const harness = step.startsWith('coordinator') ? 'coordinator' : step.startsWith('sessions') || step === 'pictures' ? 'sessions' : step;
     // on Windows a window never shown gets no wheel input: the studio step (wheel checks 8r, 8t) shows it, without focus
-    // so do the real mouse events of the clicks step
-    if (process.platform === 'win32' && ['studio', 'clicks', 'daily', 'stages', 'two-projects', 'custom', 'custom-run', 'inbox', 'drafts', 'slips', 'auto-run'].includes(step)) extra[step] = { ...(extra[step] ?? {}), TEST_LAB_SHOW_WINDOW: '1' };
+    // so do the real mouse events of the clicks step, and of every other one that sends them through the debugger
+    if (process.platform === 'win32' && ['studio', 'keyboard', 'focus', 'clicks', 'daily', 'stages', 'two-projects', 'custom', 'custom-run', 'inbox', 'drafts', 'slips', 'auto-run'].includes(step)) extra[step] = { ...(extra[step] ?? {}), TEST_LAB_SHOW_WINDOW: '1' };
     // a ticket posted by an earlier build (tests/window/posted-fixture.js), in a copy of the studio step's data, with a
     // stand-in coordinator that is waiting for an answer
     if (step === 'posted') {
