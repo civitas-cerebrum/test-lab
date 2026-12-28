@@ -402,8 +402,8 @@ module.exports = (win, app, product) => {
         await js('closeChat()'); await js('openStudio()'); await wait(800);
         await js('(() => { studio.builder ??= newBuilder(); studio.builder.step = BUILD_STEPS.indexOf("review"); renderStudio(); })()'); await wait(300);
         const setup = await js("document.querySelector('#studio #coord-setup')?.innerText.replace(/\\s+/g, ' ') ?? document.querySelector('#coord-setup')?.innerText.replace(/\\s+/g, ' ') ?? ''");
-        log('t2 setup Review step:', setup.slice(0, 150), '| on the Review screen:', await js("/Review/.test(document.querySelector('.s-build h2')?.innerText ?? '')"));
-        check(setup.includes(dataDir) && /has not been told you trust/.test(setup) && await js("/Review/.test(document.querySelector('.s-build h2')?.innerText ?? '')"), 'the setup step does not ask for the folder');
+        log('t2 setup Review step:', setup.slice(0, 150), '| on the Review screen:', await js("/Review/.test(document.querySelector('.s-build h2:not(.s-setupof)')?.innerText ?? '')"));
+        check(setup.includes(dataDir) && /has not been told you trust/.test(setup) && await js("/Review/.test(document.querySelector('.s-build h2:not(.s-setupof)')?.innerText ?? '')"), 'the setup step does not ask for the folder');
         // its button opens Test Lab's own question: the folder, what trusting means, Allow and Not now; no terminal
         await js("document.querySelector('#coord-setup [data-chat=allow-ask]').click()"); await wait(300);
         const dlg = await js("document.querySelector('#coord-dialog')?.innerText.replace(/\\s+/g, ' ') ?? ''");
