@@ -4,6 +4,7 @@ module.exports = (win, app, getProduct = () => null) => {
   const T = process.env.T;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
+  const madeUp = require('./made-up')(js);
   const log = (...a) => console.log('[h]', ...a);
   const shot = async (name) => { await require('./capture')(win); await wait(300); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `studio-${name}.png`), (await require('./capture')(win)).toPNG()); };
   const click = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return false; b.click(); return true; })()`);
@@ -770,9 +771,8 @@ module.exports = (win, app, getProduct = () => null) => {
         // the header from 1480 down to 900px with a busy status line (needs you, ready, running, paused) and the coordinator pill:
         // nothing clipped, nothing under the auto pick-up switch, the switcher names the project once and stays compact
         { const fit = {};
-          // (first the answers of looks that are under way, which would come over what is put here; and no new ones meanwhile: the
-          // run stopped just before still changes its ticket)
-          await js(`(async () => { window.__rh = refreshHealth; refreshHealth = async () => {}; window.__ls = loadStatus; loadStatus = async () => {}; await window.lab.loopStatus(); await S().status(studio.pid); window.__st = studio.status; window.__hh = chat.health; const states = ['needs-you', 'awaiting-approval', 'running', 'paused']; studio.status = { ...studio.status, lastPoll: new Date().toISOString(), tickets: studio.status.tickets.map((t, i) => ({ ...t, state: states[i % 4] })) }; chat.health = { ...(chat.health ?? {}), coordinator: { name: 'QA Loop', job: 'abc12345' }, status: 'ready', own: { status: 'ready', mode: 'ready', label: 'ready' }, problem: null }; renderStatus(); renderPill(); })()`);
+          await madeUp(async () => {
+          await js(`(() => { window.__st = studio.status; window.__hh = chat.health; const states = ['needs-you', 'awaiting-approval', 'running', 'paused']; studio.status = { ...studio.status, lastPoll: new Date().toISOString(), tickets: studio.status.tickets.map((t, i) => ({ ...t, state: states[i % 4] })) }; chat.health = { ...(chat.health ?? {}), coordinator: { name: 'QA Loop', job: 'abc12345' }, status: 'ready', own: { status: 'ready', mode: 'ready', label: 'ready' }, problem: null }; renderStatus(); renderPill(); })()`);
           const [w0, h0] = win.getContentSize();
           for (const w of [1480, 1280, 1100, 900]) {
             for (const pill of ['+pill', '', '+question', '+problem']) { // (+problem: the longest the header gets, a coordinator that needs an OK, in its pill and on the line)
@@ -790,7 +790,7 @@ module.exports = (win, app, getProduct = () => null) => {
             refit[s] = await js(`(() => { const st = document.querySelector('#status'); return { pill: document.querySelector('#health').textContent, over: st.scrollWidth > st.clientWidth + 1 }; })()`); }
           log('4c after the pill changed its words:', JSON.stringify(refit)); if (refit['needs-you'].over || !/1 question/.test(refit['needs-you'].pill)) throw new Error(`the status line is cut after the pill's words changed: ${JSON.stringify(refit)}`);
           win.setContentSize(w0, h0); await wait(300);
-          await js(`(async () => { refreshHealth = window.__rh; loadStatus = window.__ls; studio.status = window.__st; chat.health = window.__hh; await loadStatus(); renderStudio(); renderPill(); })()`);
+          })();
           log('4c header fit:', JSON.stringify(fit));
           // the header keeps its height at every width (a second row moved the page under the pointer); below 1100 the line may end in "…", with what needs you still on it
           const bad = Object.entries(fit).filter(([w, f]) => f.h !== 44 || !f.needSeen || (/ready|running|paused/.test(f.text) ? false : !/ready to post.*running.*paused/.test(f.tip)) || !f.seen || f.over || f.clipped.length || f.under || f.sw > 200 || /·/.test(f.label) || (w === '1480' && !/Auto pick-up/.test(f.text)) || (parseInt(w, 10) >= 1280 && !/problem|question/.test(w) && !/paused/.test(f.text)) || (/problem/.test(w) && !(parseInt(w, 10) >= 1280 ? /Coordinator needs your OK/ : parseInt(w, 10) >= 1100 ? /Coordinator/ : /needs you/).test(f.text)) || (f.pillCut && !/question/.test(w)) || !/need/.test(f.text) || f.gear > parseInt(w, 10));

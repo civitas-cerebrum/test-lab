@@ -6,6 +6,7 @@ const fs = require('node:fs'); const path = require('node:path');
 module.exports = (win, app, product) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
+  const madeUp = require('./made-up')(js);
   const log = (...a) => console.log('[h]', ...a);
   const until = async (fn, ms = 30_000, what = 'condition') => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await wait(150); } let state = ''; try { const h = await js('window.lab.loopStatus()'); state = JSON.stringify({ status: h?.status, problem: h?.problem, why: h?.why ?? h?.reason, starts: bgs().length, last: bgs().at(-1)?.argv?.slice(0, -1) }).slice(0, 900); } catch { /* window gone */ } throw new Error(`timed out: ${what} | state: ${state}`); };
   const calls = () => { try { return fs.readFileSync(process.env.TEST_LAB_CLAUDE_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
@@ -309,7 +310,7 @@ module.exports = (win, app, product) => {
         log('b3 its watcher runs → header:', await line(), '| Test Lab\'s own runs:', st.active ? st.active.key : 'none', '| queued SHOP-160:', q?.state);
         check(!st.active && (!q || !q.runs.length) && !st.tickets.some((t) => t.state === 'running'), 'Test Lab ran a ticket beside the coordinator');
         // b3b the switch still shows off while the session has begun to watch: pressing it on asks for nothing, least of all to stop
-        { const n = asks().length; await js("(() => { const s = studio.status; studio.status = { ...s, on: false, auto: { ...s.auto, on: false } }; renderStatus(); })()"); const was = await pressed(); await flip(); await wait(900); log('b3b pressed while it showed off:', was, '→', await pressed(), '| messages:', asks().length - n); check(was === 'false' && await pressed() === 'true' && asks().length === n && !(await js("!!document.querySelector('#overlay .dialog')")), 'pressing the switch on sent the session the opposite'); }
+        { const n = asks().length; await js("(() => { const s = studio.status; studio.status = { ...s, on: false, auto: { ...s.auto, on: false } }; renderStatus(); const b = document.querySelector('#autorun'); window.__was = b.getAttribute('aria-pressed'); b.click(); })()"); const was = await js('window.__was'); await wait(900); /* (pressed in the same breath: the next look puts it right) */ log('b3b pressed while it showed off:', was, '→', await pressed(), '| messages:', asks().length - n); check(was === 'false' && await pressed() === 'true' && asks().length === n && !(await js("!!document.querySelector('#overlay .dialog')")), 'pressing the switch on sent the session the opposite'); }
         // b4 an open Loop page follows the loop: its ticket in progress appears, though this project posted on it before
         await js('showLoop()'); await wait(400);
         const row = () => js("document.querySelector('#studio .s-loop .loop-row[data-lane=\"2\"]')?.innerText.replace(/\\s+/g, ' ') ?? ''");
@@ -527,11 +528,10 @@ module.exports = (win, app, product) => {
         // the owner's screen: a session that cannot start shows its ask in the status line AND the pill, side by side
         // (the queue went on after the OK: its run is stopped first, or "1 needs you" takes the ask's place in the narrow line)
         await js(`(async () => { await S().on(studio.pid, false); await S().stop(studio.pid); })()`); await until(() => js(`(async () => { await loadStatus(); return !studio.status.active && !studio.status.tickets.some((t) => ['running', 'needs-you'].includes(t.state)); })()`), 10000, 'the run stopped');
-        // (a look at the coordinator that is under way still brings its answer, over what is put here: answers come in the order asked,
-        // so one of our own is waited for first)
-        await js(`(async () => { window.__rh = refreshHealth; refreshHealth = async () => {}; await window.lab.loopStatus(); window.__h = chat.health; chat.health = { ...chat.health, problem: { kind: 'start', why: 'Claude Code refused to start it: a long reason that would push things around if it were shown in full.', next: 'Press try again.' }, coordinatorLabel: 'could not start', own: { ...(chat.health.own ?? {}), status: 'down' } }; renderStatus(); renderPill(); })()`); await wait(300);
+        await madeUp(async () => {
+        await js(`(() => { chat.health = { ...chat.health, problem: { kind: 'start', why: 'Claude Code refused to start it: a long reason that would push things around if it were shown in full.', next: 'Press try again.' }, coordinatorLabel: 'could not start', own: { ...(chat.health.own ?? {}), status: 'down' } }; renderStatus(); renderPill(); })()`); await wait(300);
         await noOverlap('p6 ask + pill', true);
-        await js(`(async () => { refreshHealth = window.__rh; chat.health = window.__h; await refreshHealth(); })()`);
+        })();
         check(bgs().length === 1, `one answer started it ${bgs().length} times`);
       } else if (which === 'allow') {
         // plan B when Claude Code's settings cannot be read safely: nothing is written, the reason shows with try again;

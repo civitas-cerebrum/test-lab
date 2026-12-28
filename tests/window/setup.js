@@ -4,6 +4,7 @@ const fs = require('node:fs'); const path = require('node:path');
 module.exports = (win, app) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
+  const madeUp = require('./made-up')(js);
   const log = (...a) => console.log('[h]', ...a);
   const until = async (code, ms = 30_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js(code); if (v) return v; await wait(120); } throw new Error(`timed out: ${code.slice(0, 90)}`); };
   const click = (sel) => js(`document.querySelector(${JSON.stringify(sel)}).click()`);
@@ -60,12 +61,12 @@ module.exports = (win, app) => {
       if (!/Without asking you: nothing\./.test(said) || !/Only after you approve: create bug tickets, post comments on tickets, move tickets and comment on pull requests\./.test(said) || !/routine questions: wait for you/.test(said)) throw new Error(`the review does not say what will and will not happen without asking: ${said}`);
       const calm = await js(`document.querySelectorAll('.s-warn').length`);
       // Review checks Claude is ready before finishing: a run engine that is not signed in / not found blocks Create
-      { await js(`(() => { window.__d = { demo: studio.data.demo, canRun: studio.data.canRun, engine: studio.data.engine }; Object.assign(studio.data, { demo: false, canRun: false, engine: { mode: 'claude-code', claude: { found: false } } }); renderStudio(); })()`);
+      await madeUp(async () => { await js(`(() => { window.__d = { demo: studio.data.demo, canRun: studio.data.canRun, engine: studio.data.engine }; Object.assign(studio.data, { demo: false, canRun: false, engine: { mode: 'claude-code', claude: { found: false } } }); renderStudio(); })()`);
         const shown = await js(`document.querySelector('.s-step')?.innerText.replace(/\\s+/g, ' ').match(/Claude[^.]*not ready[^.]*\\./)?.[0] ?? ''`);
         await click('[data-s=create]'); await wait(300); const blocked = await js(`JSON.stringify({ note: studio.note, still: !!studio.builder })`);
         await js(`(() => { Object.assign(studio.data, window.__d); studio.note = null; renderStudio(); })()`);
         log('s4b Claude not ready → Review says:', shown, '| create:', blocked);
-        if (!shown || !JSON.parse(blocked).still || !/Claude Code/.test(JSON.parse(blocked).note ?? '')) throw new Error(`Review lets you finish while Claude is not ready: ${JSON.stringify({ shown, blocked })}`); }
+        if (!shown || !JSON.parse(blocked).still || !/Claude Code/.test(JSON.parse(blocked).note ?? '')) throw new Error(`Review lets you finish while Claude is not ready: ${JSON.stringify({ shown, blocked })}`); })();
       // create: the project exists with the defaults, and the board lists its tickets
       await click('[data-s=create]'); await until(`!studio.builder && studio.status && studio.status.tickets.length > 0`, 15000);
       const made = JSON.parse(await js(`JSON.stringify({ practices: { mode: studio.data.projects[0]?.practices.defects.mode, issueType: studio.data.projects[0]?.practices.defects.issueType, never: studio.data.projects[0]?.practices.moves.never }, name: studio.data.projects[0]?.name, trigger: studio.data.projects[0]?.workflow.trigger, permissions: studio.data.projects[0]?.workflow.permissions, repo: !!studio.data.projects[0]?.repo, tickets: studio.status.tickets.length })`));
