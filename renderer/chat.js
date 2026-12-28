@@ -5,7 +5,7 @@
 const chat = { mode: 'console', health: null, act: null, acting: false, startInfo: null, open: false, co: null };
 
 // The loop's own terminal. Everything typed here goes to the coordinator as you; nothing is sent on open or close.
-const con = { term: null, fit: null, attached: false, note: null, sizeTimer: null, sent: null, moved: false, repaint: false, shown: false, drew: null, backTimer: null, nudges: [] };
+const con = { term: null, fit: null, attached: false, note: null, sizeTimer: null, sent: null, moved: false, repaint: false, shown: false, drew: null, backTimer: null, nudges: [], left: null /* the job whose terminal ended by itself or with Ctrl-C: not opened again before it is asked for */ };
 // Tell the session the terminal's size once the size has settled (a drag would otherwise send dozens), then nudge
 // it by a column and back: Claude Code repaints the whole screen on a size change, which clears anything drawn at
 // another width. Nothing is typed into the session.
@@ -53,7 +53,7 @@ function placeConsole() {
     con.term.onResize(() => { con.moved = true; sendSize({ why: 'resized' }); });
     window.lab.onConsoleData((d) => { if (con.fresh) { con.fresh = false; con.term.reset(); } con.term.write(d); con.drew?.(); });
     window.lab.onConsoleNote((text) => { if (!text) { con.paste = null; clearTimeout(con.pasteTimer); consoleBar(); return; } con.paste = text; consoleBar(); clearTimeout(con.pasteTimer); con.pasteTimer = setTimeout(() => { con.paste = null; consoleBar(); }, 30e3); });
-    window.lab.onConsoleExit(() => { con.attached = false; con.note = 'This terminal was closed.'; consoleBar(); refreshHealth(); }); // (whether the session runs is said by its state)
+    window.lab.onConsoleExit(() => { con.attached = false; con.left = chat.acting ? null : jobNow(); /* (what a restart ends comes back with it) */ con.note = 'This terminal was closed.'; consoleBar(); refreshHealth(); }); // (whether the session runs is said by its state)
     new ResizeObserver(() => { if (!host.hidden) { try { con.fit.fit(); } catch { /* not laid out yet */ } } }).observe(host);
   }
   try { con.fit.fit(); } catch { /* not laid out yet */ }
@@ -84,7 +84,7 @@ function consoleBar() {
   if (was !== bar.hidden) requestAnimationFrame(() => { try { con.fit.fit(); } catch { /* not laid out */ } });
 }
 async function attachConsole() {
-  if (con.opening) return; con.opening = true;
+  if (con.opening) return; con.opening = true; con.left = null;
   con.note = 'opening…'; consoleBar();
   con.fresh = true; // (emptied when the session draws: what it said last stays when it cannot be opened)
   let r; try { r = await window.lab.consoleOpen({ cols: con.term.cols, rows: con.term.rows }); } catch (err) { r = { ok: false, error: `The panel could not be opened: ${String(err?.message ?? err).slice(0, 200)}` }; }
@@ -114,7 +114,7 @@ async function coordControl(action) {
   chat.ending = r.ok && action === 'stop'; // (until its state is read again: its terminal is not opened once more)
   noteCoord(r.ok ? null : `Not done: ${r.error}`);
   if (r.ok) { con.attached = false; con.note = null; chat.startInfo = null; }
-  setTimeout(async () => { chat.ending = false; await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat(); drawCoordinator(); }, r.ok ? 1500 : 0);
+  setTimeout(async () => { chat.ending = false; if (r.ok) con.left = null; await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat(); drawCoordinator(); }, r.ok ? 1500 : 0);
   if (chat.open) renderChat();
 }
 
@@ -188,7 +188,7 @@ function renderPill() {
 
 // The console drawer: the coordinator session's own terminal (Claude Code's TUI) and nothing else, under an
 // icon-only header. Stopped: the kept scrollback and a Start bar naming the command Test Lab would run.
-const hasJob = () => !!(chat.health?.coordinator?.job ?? chat.co?.coordinator?.job);
+const jobNow = () => chat.health?.coordinator?.job ?? chat.co?.coordinator?.job ?? null; const hasJob = () => !!jobNow();
 const ownOf = (h) => (h?.own ? { ...h, ...h.own, product: null } : h); // the coordinator's own status, not a project's
 const coordStopped = () => ownOf(chat.health)?.status === 'down';
 function coordWord(hh = chat.health) {
@@ -227,7 +227,9 @@ function renderChat() {
   });
   placeConsole();
   if (stopped && !chat.startInfo) window.lab.loopStartInfo().then((i) => { chat.startInfo = i; if (chat.open) renderChat(); });
-  if (!stopped && !chat.ending && !con.attached && !con.opening && con.term) attachConsole();
+  // (every redraw comes by here, also one for a file that changed: a terminal the person left stays closed, or what they type goes to the session again)
+  if (stopped) con.left = null;
+  if (!stopped && !chat.ending && !con.attached && !con.opening && con.term && !(con.left && con.left === jobNow())) attachConsole();
 }
 
 /* Resizing: the panel's width (dragging its left edge) and the banner's height (dragging the line under it). The
@@ -283,8 +285,8 @@ const rememberPanel = (open) => { try { localStorage.setItem(PANEL_KEY, open ? '
 // quiet: opened by Test Lab itself (at start), so it does not take the keyboard from where the person is
 async function openChat({ quiet = false } = {}) {
   // already open (it is by default): asked for again, the keyboard goes to the coordinator's console
-  if (chat.open && !quiet) { chat.quiet = false; rememberPanel(true); if (con.attached) termFocus(con.term); else renderChat(); return true; }
-  await Promise.all([refreshCo(), refreshHealth()]); if (!hasJob()) return false; chat.quiet = quiet; chat.open = true; if (!quiet) rememberPanel(true); renderChat(); return true;
+  if (chat.open && !quiet) { chat.quiet = false; rememberPanel(true); if (con.attached) termFocus(con.term); else { con.left = null; renderChat(); } return true; }
+  await Promise.all([refreshCo(), refreshHealth()]); if (!hasJob()) return false; chat.quiet = quiet; chat.open = true; con.left = null; if (!quiet) rememberPanel(true); renderChat(); return true;
 }
 // The coordinator is where the owner checks how the testing goes: once there is one, its panel is open unless the
 // owner closed it (remembered).
@@ -349,7 +351,7 @@ document.addEventListener('click', async (e) => {
   else if (act === 'attach-session' || act === 'own-session') {
     b.disabled = true;
     const r = act === 'own-session' ? await window.lab.coordinatorOwn() : await window.lab.coordinatorAttach(b.dataset.job);
-    noteCoord(r.ok ? r.note : `Not changed: ${r.error}`); if (r.ok) { chat.sessions = null; chat.startInfo = null; con.attached = false; }
+    noteCoord(r.ok ? r.note : `Not changed: ${r.error}`); if (r.ok) { chat.sessions = null; chat.startInfo = null; con.attached = false; con.left = null; }
     await Promise.all([refreshCo(), refreshHealth(), loadStatus()]); if (studio.open) renderStudio(); else renderStatus(); // (the switch in the header may stand for that session now)
     if (chat.open) renderChat(); if (sheet.mode === 'settings') renderSheet();
   }
