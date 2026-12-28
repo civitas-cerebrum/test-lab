@@ -131,16 +131,16 @@ function quickJiraHtml(b) {
 }
 // "connect": the first empty box is named and gets the cursor; an empty token uses the one saved for this site and e-mail
 async function connectJira(b) {
-  const j = b.jira; const miss = (path, why) => { j.error = why; renderStudio(); document.querySelector(`#studio [data-b="${path}"]`)?.focus(); };
+  const j = b.jira; const miss = (path, why) => { j.error = why; if (studio.builder !== b) return; renderStudio(); document.querySelector(`#studio [data-b="${path}"]`)?.focus(); };
   if (!j.site.trim()) return miss('jira.site', 'Enter your Jira site, for example yourteam.atlassian.net.');
   if (!j.email.trim()) return miss('jira.email', 'Enter the e-mail you sign in to Jira with.');
   Object.assign(j, { busy: true, error: null }); renderStudio();
-  const r = await S().jiraConnect({ site: j.site, email: j.email, token: j.token }); if (studio.builder !== b) { if (!studio.builder) S().setupLeft().catch(() => {}); return; }
+  const r = await S().jiraConnect({ site: j.site, email: j.email, token: j.token }); if (studio.builder !== b && ![...setupsAside.values()].includes(b)) { if (!studio.builder) tokensLeft(); return; } // (given up; one that only waits takes its answer)
   j.busy = false;
   if (!r.ok) { j.me = null; return miss('jira.token', r.error === 'Enter the API token.' ? 'Paste your API token. The link below the box makes one.' : r.error); }
   Object.assign(j, { site: r.site ?? j.site, email: r.email ?? j.email, me: r.me, projects: r.projects, recent: r.recent ?? [], fromPipeline: !!r.fromPipeline, token: '' });
   if (!r.projects.some((p) => p.key === b.projectKey)) b.projectKey = r.projects.length === 1 ? r.projects[0].key : '';
-  renderStudio(); (document.querySelector('#studio [data-project-find]') ?? document.querySelector('#studio [data-b="projectKey"]'))?.focus();
+  if (studio.builder !== b) return; renderStudio(); (document.querySelector('#studio [data-project-find]') ?? document.querySelector('#studio [data-b="projectKey"]'))?.focus();
 }
 // What was found in the folder, by name and with the file it was read in; and what a folder without git cannot give
 // Every address a folder names, once: the ones of .env.<name> carry that name and file. A live one is only offered, never taken by itself.

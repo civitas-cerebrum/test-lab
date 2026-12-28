@@ -63,7 +63,18 @@ function takeSaved(b, now) {
 }
 // the setup is closed without saving: what it stored on the way (a Jira token) goes, unless a project uses it
 // (what was connected in it may have saved a project's token: the header and the banner are read again)
-function leaveSetup() { if (!studio.builder) return; studio.builder = null; S().setupLeft().catch(() => {}).then(loadStatus).then(() => { if (studio.open) renderStudio(); else renderStatus(); }).catch(() => {}); }
+function leaveSetup() { if (!studio.builder) return; studio.builder = null; tokensLeft().then(loadStatus).then(() => { if (studio.open) renderStudio(); else renderStatus(); }).catch(() => {}); }
+// (not while another setup waits to be gone on with: it may use what was stored)
+const tokensLeft = () => (setupsAside.size ? Promise.resolve() : S().setupLeft().catch(() => {}));
+// A setup something was typed or chosen in, left for a ticket or for Sessions: it waits, one for each project and one for a new
+// one, in the window only, as it does behind Settings. "Projects", or opening the same setup, goes on with it; cancel ends it.
+const setupsAside = new Map();
+function putAside() { const b = studio.builder; if (!b?.typed) return leaveSetup(); const k = b.id ?? ''; setupsAside.delete(k); setupsAside.set(k, b); studio.builder = null; loadStatus().then(() => { if (studio.open) renderStudio(); else renderStatus(); }).catch(() => {}); }
+function bringBack(id = [...setupsAside.keys()].at(-1)) {
+  const b = setupsAside.get(id ?? ''); if (!b) return null; setupsAside.delete(id ?? ''); if (b.id && !studio.data?.projects.some((p) => p.id === b.id)) return null;
+  studio.builder = b; studio.note = null; (async () => { if (b.id) await syncBuilder(b); if (studio.builder !== b) return; await enterStep(); renderStudio(); })().catch(() => {}); return b;
+}
+for (const on of ['input', 'change', 'click']) document.addEventListener(on, (e) => { if (studio.builder && e.target.closest?.(on === 'click' ? '#studio .s-step button' : '#studio .s-step')) studio.builder.typed = true; }, true);
 function newBuilder(from = null) {
   const b = freshBuilder(from); b.rulesOf = projectAt(b); b.start = builtOf(b); // (which Jira project its statuses and rules were set for: setup-project.js)
   b.propose = { wf: !from || !from.workflow.trigger.length, practices: !from?.practices }; return b;
@@ -133,7 +144,8 @@ async function loadStatus() {
   const run = t?.runs?.at(-1)?.id ?? null;
   if (run !== studio.eventsRun) { studio.eventsRun = run; const events = run ? (await S().events(pid, run)).events ?? [] : []; if (studio.pid === pid && studio.eventsRun === run) studio.events = events; }
 }
-async function openStudio() { studio.open = true; renderStudio(); await loadStudio(); if (!studio.data?.projects.length && !studio.builder) studio.builder = newBuilder(); renderStudio(); }
+// back: the person asks for Projects, and goes on with the setup they left
+async function openStudio({ back = false } = {}) { studio.open = true; if (back && !studio.builder) bringBack(); renderStudio(); await loadStudio(); if (!studio.data?.projects.length && !studio.builder && !bringBack()) studio.builder = newBuilder(); renderStudio(); }
 // Enter in the search box: ask Jira; the answer shows under your own tickets as "From Jira"
 async function findTickets(text) {
   const pid = studio.pid; if (!pid) return;
@@ -146,7 +158,7 @@ async function findTickets(text) {
 async function openProjectTicket(pid, key) {
   if (key && typeof panelGivesWay === 'function') panelGivesWay();
   studio.foreign = null; studio.view = 'tickets'; studio.open = true; renderStudio(); await loadStudio();
-  if (studio.data?.projects.some((x) => x.id === pid)) { const other = studio.pid !== pid || studio.sel !== key; showProject(pid, key); leaveSetup(); renderStudio(); await loadStatus(); if (other || waitsForMe(ticket())) studio.pane = 'overview'; } // (what waits for the person is on Overview, whatever tab was used last)
+  if (studio.data?.projects.some((x) => x.id === pid)) { const other = studio.pid !== pid || studio.sel !== key; showProject(pid, key); putAside(); renderStudio(); await loadStatus(); if (other || waitsForMe(ticket())) studio.pane = 'overview'; } // (what waits for the person is on Overview, whatever tab was used last)
   renderStudio();
 }
 // Switching auto pick-up on for the first time: say what will happen and what it costs, and what goes to Jira without
@@ -184,12 +196,13 @@ async function confirmAutoPickup(pid) {
 // the project switcher's "+ New project…" and "Edit this project's setup…"
 // a new project signs in to the Jira the last one uses, with the token saved for it, and starts at the project list
 async function startNew() {
-  if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; const near = project() ?? studio.data?.projects[0]; const b = studio.builder = newBuilder(); studio.note = null;
+  if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; if (bringBack(null)) return renderStudio(); const near = project() ?? studio.data?.projects[0]; const b = studio.builder = newBuilder(); studio.note = null;
   if (near) Object.assign(b.jira, { site: near.jira.site, email: near.jira.email });
   if (near?.jiraTokenSet && quickSetup()) return connectJira(b);
   renderStudio();
 }
-async function startEdit() { if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; const b = studio.builder = newBuilder(project()); renderStudio(); const r = await S().jiraConnect({ site: b.jira.site, email: b.jira.email, token: '' }); if (studio.builder !== b) return; // (cancelled, or another setup was opened since)
+// (anew: a banner asks for one box of it, so it opens where that box is)
+async function startEdit({ anew = false } = {}) { if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; const kept = bringBack(studio.pid); if (kept && !anew) return renderStudio(); const b = kept ?? newBuilder(project()); if (kept) kept.step = newBuilder(project()).step; studio.builder = b; renderStudio(); const r = await S().jiraConnect({ site: b.jira.site, email: b.jira.email, token: '' }); if (studio.builder !== b) return; // (cancelled, or another setup was opened since)
   if (r.ok) Object.assign(b.jira, { me: r.me, projects: r.projects, recent: r.recent }); else { b.step = BUILD_STEPS.indexOf('jira'); b.jira.error = r.error; } await enterStep(); renderStudio(); }
 // Choose a tab on the ticket page. From the keyboard the focus follows the tab; from a click the focus stays where the click put it.
 // The run's files for the ticket (scenarios, evidence, bugs, documents), read from disk as the board reads them
@@ -292,6 +305,7 @@ async function openSetup(p = (studio.data?.projects ?? []).find((x) => x.id === 
   if (typeof panelGivesWay === 'function') panelGivesWay();
   if (!studio.open) openStudio(); if (!studio.data) await loadStudio();
   if (!p) p = (studio.data?.projects ?? []).find((x) => x.id === studio.pid) ?? null;
+  if (studio.builder?.typed) putAside(); if (bringBack(p?.id ?? null)) return renderStudio();
   studio.builder = newBuilder(p ?? undefined); renderStudio(); if (typeof enterStep === 'function') await enterStep();
 }
 // the Loop is a team's own pipeline: without one there is no such page, and the tickets are home
@@ -772,10 +786,10 @@ async function createProject() {
   practices.defects.labels = b.labelsText.split(',').map((x) => x.trim()).filter(Boolean);
   practices.preMerge.codeRepos = b.codeReposText.split('\n').map((x) => x.trim()).filter(Boolean);
   const stages = b.stages.map((x) => ({ ...x, here: x.here !== false && x.here !== 'false' }));
-  const r = await S().saveProject({ permissions: Object.keys(b.permsTouched).length ? b.permsTouched : null, secrets, githubToken: b.githubToken, project: { stages, practices, properties, id: b.id, name: b.name || b.projectKey, repo: b.repo, ...(b.testEnv != null ? { testEnv: b.testEnv } : {}), jira: { site: b.jira.site, email: b.jira.email, projectKey: b.projectKey }, workflow: { ...b.wf, jql: b.customJql ? b.wf.jql : '' }, filters: b.filters, environments: b.environments, accounts, team: b.team, agent: b.agent, notes: b.notes }, passwords });
+  const r = await S().saveProject({ more: setupsAside.size > 0, permissions: Object.keys(b.permsTouched).length ? b.permsTouched : null, secrets, githubToken: b.githubToken, project: { stages, practices, properties, id: b.id, name: b.name || b.projectKey, repo: b.repo, ...(b.testEnv != null ? { testEnv: b.testEnv } : {}), jira: { site: b.jira.site, email: b.jira.email, projectKey: b.projectKey }, workflow: { ...b.wf, jql: b.customJql ? b.wf.jql : '' }, filters: b.filters, environments: b.environments, accounts, team: b.team, agent: b.agent, notes: b.notes }, passwords });
   made();
   if (!r.ok) { b.problems = r.problems ?? [r.error]; renderStudio(); $('#studio .s-problems')?.scrollIntoView({ block: 'center' }); return; } // Review is longer than the window: the reason comes into view
-  studio.builder = null; showProject(r.project.id); if (r.warnings?.length) studio.note = r.warnings.join(' ');
+  studio.builder = null; for (const [k, x] of setupsAside) if (x === b) setupsAside.delete(k); showProject(r.project.id); if (r.warnings?.length) studio.note = r.warnings.join(' ');
   const looked = begin('poll'); await loadStudio(); renderStudio(); // the list says it is looking until Jira has answered
   try { await S().poll(studio.pid); } finally { looked(); } await loadStatus(); renderStudio();
   if (document.activeElement === document.body || (document.activeElement?.id === 's-find' && !studio.q)) landFocus(); // the tickets are there now
@@ -1679,7 +1693,7 @@ document.addEventListener('click', async (e) => {
   if (a === 'edit') return startEdit();
   if (a === 'builder-cancel') { leaveSetup(); return renderStudio(); }
   if (b) {
-    if (a === 'open-queries') { const pid = studio.builder?.id ?? studio.pid; leaveSetup(); renderStudio(); await openSettings(); document.querySelector('#sheet [data-group=jira]')?.scrollIntoView({ block: 'start' }); return; }
+    if (a === 'open-queries') { const pid = studio.builder?.id ?? studio.pid; putAside(); renderStudio(); await openSettings(); document.querySelector('#sheet [data-group=jira]')?.scrollIntoView({ block: 'start' }); return; }
     if (a === 'back') { b.step -= 1; b.problems = null; studio.note = null; return renderStudio(); }
     if (a === 'ready-check') return checkReady(true);
     if (a === 'open-app-settings') { await openSettings(); document.querySelector('#sheet [data-group=app]')?.scrollIntoView({ block: 'start' }); return; }

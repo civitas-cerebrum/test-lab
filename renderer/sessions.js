@@ -148,7 +148,7 @@ async function loadLast(s) {
 function showSessions(openId = null) {
   panelGivesWay(); // (a panel over the page makes room for the page the person goes to)
   if (state.viewer) { state.viewer = null; showViewer(); }
-  studio.open = true; studio.view = 'sessions'; studio.foreign = null; leaveSetup();
+  studio.open = true; studio.view = 'sessions'; studio.foreign = null; putAside();
   ss.open = openId; ss.note = null; ss.lastFor = null; ss.last = null;
   if (!openId) { ss.closed = null; stermDetach(); } // the list: no terminal is left attached, or lying over it
   renderStudio(); renderSwitcher(); placeSessionTerm();
