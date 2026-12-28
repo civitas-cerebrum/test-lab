@@ -519,11 +519,23 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   const T = { pollMs: 5000, stallMs: STALL_MS, maxWorkMs: MAX_WORK_MS, workSaveMs: 30e3, talkIdleMs: 30 * 60e3, needDelayMs: NEED_DELAY_MS, goneTries: 40, goneEveryMs: 500, secretsGraceMs: 20e3, seekMs: 60e3, strayMs: 120e3, blindCostMs: 60e3, endLooks: 12, silentMs: 15e3, silentTellMs: 2 * 60e3, landedMs: 45e3, unreadMs: 30e3, ...WAIT, ...timing };
   const money = (n) => `$${Number(n).toFixed(2)}`;
   const span = (ms) => (ms >= 3600e3 ? `${Math.round(ms / 360e3) / 10} hours` : ms >= 60e3 ? `${Math.round(ms / 60e3)} minutes` : `${Math.round(ms / 1000)} seconds`);
-  const validVerdict = (f) => { try { const v = patient(() => readJsonFile(f)); return v && VERDICTS.includes(v.verdict) && typeof v.comment === 'string' && v.comment.trim() ? v : null; } catch { return null; } };
+  // { v: the verdict or null, unread: why the file is there and cannot be read (another program holds it), damaged: it is no
+  // JSON }. A file that cannot be read is never taken for one that is not there.
+  const verdictAt = (f) => { try { const v = patient(() => readJsonFile(f)); return { v: v && VERDICTS.includes(v.verdict) && typeof v.comment === 'string' && v.comment.trim() ? v : null }; } catch (err) { return { v: null, damaged: !err.code, unread: err.code && !['ENOENT', 'ENOTDIR'].includes(err.code) ? err.code : null }; } };
+  const validVerdict = (f) => verdictAt(f).v;
   // a run's first verdict, kept outside the folder the run writes in: when it is asked for something afterwards, or
   // continued after a restart, this one stands
   const firstFile = (pid, runId) => path.join(dir, pid, 'runs', `${runId}.first.json`);
-  const keepFirst = (pid, runId, v) => { try { fs.writeFileSync(firstFile(pid, runId), JSON.stringify(v)); } catch { /* it is in memory; a restart then reads the run's own file */ } };
+  const keepFirst = (pid, runId, v) => { const f = firstFile(pid, runId); try { fs.writeFileSync(`${f}.tmp`, JSON.stringify(v)); patient(() => fs.renameSync(`${f}.tmp`, f)); return true; } catch { return false; } };
+  // The verdict that stands for a run on record: { v, unread }. r.firstOf: the run whose earlier verdict it goes on from, when
+  // that could not be read (or not be copied) at its start; the run itself, when its own copy could not be read.
+  const firstVerdict = (pid, r) => { const x = verdictAt(firstFile(pid, r.id)); const unread = x.unread ?? (x.damaged || (!x.v && r.firstOf === r.id) ? 'damaged' : null); if (x.v || unread || !r.firstOf || r.firstOf === r.id) return { v: x.v, unread }; const b = runOf(pid, r.firstOf); return b ? earlierVerdict(pid, b) : { v: null, unread: 'gone' }; };
+  const earlierVerdict = (pid, b) => { const x = firstVerdict(pid, b); if (x.v || x.unread) return x; const y = verdictAt(path.join(runDir(homeOf(projects.get(pid), b), b.id), 'verdict.json')); return { v: y.v, unread: y.unread ?? null }; };
+  const findFirst = (slot) => { if (slot.first || !slot.firstUnread) return; const r = runOf(slot.pid, slot.runId); if (!r) return; const x = firstVerdict(slot.pid, r); slot.firstUnread = x.unread; if (x.v) { slot.first = x.v; keepFirst(slot.pid, slot.runId, maskDeep(slot.mask, x.v)); } };
+  // a verdict file that is held is waited for, for a while, before the run is closed without it
+  const waitsToRead = (slot) => { if (halted(slot) || slot.mustEnd || slot.then) return false; const held = slot.talk ? markOf(slot.outFile) !== slot.seen && verdictAt(slot.outFile).unread : (!slot.first && slot.firstUnread) || (slot.outFile && verdictAt(slot.outFile).unread); if (!held) { slot.unreadSince = null; return false; } return Date.now() - (slot.unreadSince ??= Date.now()) < T.unreadMs; };
+  const HOLDS = 'Another program may hold the file.'; const FIRST_UNREAD = `This run may have given another verdict before this one: the file with it could not be read, so the two could not be compared. ${HOLDS} So nothing went out by itself: it waits for you.`;
+  const SECOND_UNREAD = `The run was at work again after its first verdict, and what it wrote then could not be read. ${HOLDS} The first verdict stands and waits for you.`;
   // A run belongs to the folder it was started in: its session, its verdict and its evidence are there, also after the
   // project was given another folder. (r: a run on record, or a run that is watched; both name it)
   const homeOf = (project, r) => (project && r?.repo && r.repo !== project.repo ? { ...project, repo: r.repo } : project);
@@ -675,7 +687,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     emit(slot, v ? { at: now(), kind: 'turn', ok: true, subtype: 'success', cost, text: `VERDICT: ${v.verdict}` } : failure === 'Stopped by you.' || paused ? { at: now(), kind: 'status', text: failure ?? 'Paused by you.', live: true } : { at: now(), kind: 'error', text: failure ?? 'The run ended without a verdict.' });
   }
   function close(slot, { failure = null, paused = false, cut = null, wait = null }) {
-    collect(slot); finishRun(slot.pid, slot.key, slot.runId, slot.outFile, spentOf(slot), failure, paused, slot.first, cut, null, wait);
+    collect(slot); findFirst(slot); finishRun(slot.pid, slot.key, slot.runId, slot.outFile, spentOf(slot), failure, paused, slot.first, cut, null, wait, !slot.first && slot.firstUnread ? FIRST_UNREAD : null);
   }
   // Every end that is wanted is on the run's record before it is asked for (r.mustEnd): by, the person's stop or pause; limit, a
   // limit it reached; cut, what it was cut off for. So it is kept while Claude Code refuses it, and over a restart or a crash,
@@ -940,13 +952,14 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     // taken: it is removed now, and the run's record says its commands are without those values.
     if (!slot.secretsSeen && Date.now() - slot.at >= T.secretsGraceMs) { slot.secretsSeen = true; if (sessions.dropSecrets(slot.sdir)) emit(slot, { at: now(), kind: 'error', text: 'The session did not pick up the project\'s accounts and settings (its start hook did not run), so its commands run without them. Stop the run and start it again; if it happens again, check that Node.js is installed.' }); else { const h = sessions.handed?.(slot.sdir); if (h?.missing?.length) emit(slot, { at: now(), kind: 'error', text: `Claude Code took none of the project's accounts and settings for this session, so its commands run without them: ${h.missing.join(', ')}. Stop the run and start it again.` }); } }
     if (slot.allow == null) slot.allow = allowOf(slot, project);
-    drain(slot); collect(slot);
+    drain(slot); collect(slot); findFirst(slot);
     const v = slot.talk ? freshVerdict(slot) : slot.outFile ? validVerdict(slot.outFile) ?? slot.first ?? null : null;
     // found again at the start of Test Lab with its verdict there and no work under way: it ended while Test Lab was closed
     if (slot.adopted && !slot.lookedAt) slot.whileClosed = !!v && (phase === 'gone' || phase === 'idle'); else if (phase === 'working' || phase === 'waiting') slot.whileClosed = false;
     slot.lookedAt = true; if (!slot.talk) setRoutine(slot); slot.phase = phase; slot.asksFor = s?.waitingFor ?? null;
     // the verdict counts when it reads whole on two looks in a row and the session is no longer working (a file
     // caught half-written does not parse; one still being improved is not taken from under the session)
+    if (phase !== 'working' && waitsToRead(slot)) return;
     slot.verdictLooks = v && phase !== 'working' ? (slot.verdictLooks ?? 0) + 1 : 0;
     if (v && !slot.talk && !halted(slot) && (slot.serving || wants(slot)) && (slot.waitedFor ??= Date.now()) > Date.now() - 10 * 60e3) { serve(slot); return; } // what it asked to publish is answered before the run is closed
     if (v && (slot.verdictLooks >= 2 || phase === 'gone')) {
@@ -954,7 +967,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       // its turn is over by Claude Code's list, and its transcript does not say so (yet): it is looked at a while longer
       const unsure = cut && phase === 'idle' && !slot.whileClosed && slot.reader?.turn()?.state !== 'broke';
       if (unsure && slot.verdictLooks < T.endLooks) return;
-      if (!slot.talk && !cut && phase !== 'gone' && !slot.askedIds && !halted(slot)) { const x = validVerdict(slot.outFile); const bare = bareBugs(x); if (bare.length || (x && !saysGaps(x) && lessRun(slot))) { askIds(slot, v, bare).catch(() => {}); return; } }
+      if (!slot.talk && !cut && phase !== 'gone' && !slot.askedIds && !slot.firstUnread && !halted(slot)) { const x = validVerdict(slot.outFile); const bare = bareBugs(x); if (bare.length || (x && !saysGaps(x) && lessRun(slot))) { askIds(slot, v, bare).catch(() => {}); return; } }
       return slot.talk ? talkVerdict(slot, cut) : end(slot, { stop: phase !== 'gone', cut });
     }
     if (phase === 'gone') {
@@ -1085,11 +1098,11 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   function setRoutine(slot) { const x = lessOf(slot.sdir); if (!x?.hook) return; const on = autoIsOn(slot.pid) && routineOn(projects.get(slot.pid), now()); if (x.on !== on) try { putLess(slot.sdir, { ...x, on }); } catch { /* the next look */ } }
   const bareBugs = (v) => (Array.isArray(v?.bugs) ? v.bugs : []).filter((b) => b?.title && !defectNo(b.id)).map((b) => `"${clip(b.title, 200)}"`);
   async function askIds(slot, v, bare) {
-    slot.askedIds = true; slot.asking = true; slot.first ??= v; keepFirst(slot.pid, slot.runId, maskDeep(slot.mask, slot.first)); // the copy is without the project's secrets
+    slot.askedIds = true; slot.asking = true; slot.first ??= v; const kept = keepFirst(slot.pid, slot.runId, maskDeep(slot.mask, slot.first)); // the copy is without the project's secrets; a run whose verdict cannot be kept is not asked
     let asked = false; let job = null; let ended = false; const gaps = lessRun(slot) && !saysGaps(v);
     try {
       const project = homeOf(projects.get(slot.pid), slot);
-      if (project && (ended = (await unlisted(slot.job)).ok) && !halted(slot) && !closed) {
+      if (kept && project && (ended = (await unlisted(slot.job)).ok) && !halted(slot) && !closed) {
         drain(slot); slot.reader.newTurn(); slot.asked = Date.now();
         const out = await sessions.resume({ cwd: project.repo, sessionId: slot.sessionId, auth: authFor(), dir: slot.sdir, secrets: shellEnv(project),
           prompt: slot.mask(`${bare.length ? `The verdict file lists ${bare.length === 1 ? 'a bug' : 'bugs'} without the defect id: ${bare.join(', ')}. For each one, look up the id its independent confirmation is recorded under in ${besideRepo(project.repo, slot.key)}.achilles/defect-confirmations/${slot.key}/ and write the verdict file at ${slot.outFile} again with those ids added and nothing else changed: the verdict, the bugs and every text stay as they are, and any other change is not used. If a bug has no recorded confirmation, leave the id out and it waits for the person: never make one up, and record nothing yourself.` : ''}${gaps ? `${bare.length ? ' ' : ''}The verdict file does not say what was not tested. Add the key "notTested": a list of {"what": "<what was not tested, and why>", "criterion": true or false: whether the ticket asks for it}, or an empty list when nothing was left out. Say what is true: a gap you name is no fault. Write the verdict file at ${slot.outFile} again with that key added and nothing else changed${bare.length ? ' but the ids' : ''}.` : ''} Then end with the VERDICT line.`) });
@@ -1151,10 +1164,11 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // Whether the session has gone, or is idle, is not concluded.
   async function lookBlind(slot) {
     const project = projects.get(slot.pid); if (!project || slot.done || slot.ending || slot.stopped || slot.asking || closed) return;
-    const t0 = slot.seenAt ?? Date.now(); slot.seenAt = Date.now(); if (slot.allow == null) slot.allow = allowOf(slot, project); drain(slot); collect(slot);
+    const t0 = slot.seenAt ?? Date.now(); slot.seenAt = Date.now(); if (slot.allow == null) slot.allow = allowOf(slot, project); drain(slot); collect(slot); findFirst(slot);
     const v = slot.talk ? freshVerdict(slot) : slot.outFile ? validVerdict(slot.outFile) ?? slot.first ?? null : null; const turn = (() => { try { return slot.reader?.turn()?.state ?? null; } catch { return null; } })();
     const mark = v && turn === 'ended' && !brokeOff({ ...slot, whileClosed: false }) ? `${markOf(slot.outFile)}` : null; slot.blindLooks = mark && mark === slot.blindMark ? (slot.blindLooks ?? 1) + 1 : 1; slot.blindMark = mark;
     if (mark && !slot.talk && !halted(slot) && (slot.serving || wants(slot)) && (slot.waitedFor ??= Date.now()) > Date.now() - 10 * 60e3) { serve(slot); return; }
+    if (mark && waitsToRead(slot)) return;
     if (mark && slot.blindLooks >= 2) return slot.talk ? talkVerdict(slot) : end(slot, { stop: true, cut: null });
     if (slot.again) return slot.again();
     const needs = sessions.needsOf(slot.job); const rests = !!needs || turn === 'ended' || (slot.phase === 'waiting' && turn === null); const ms = rests ? 0 : slot.seenAt - t0;
@@ -1314,8 +1328,9 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
         const r = t.runs?.at(-1);
         if (r?.sdir && !live.has(p.id)) { // (without a job: closed while it started, see seek; without its session's id: the first look gets it)
           try { fs.rmSync(eventsFile(p.id, r.id), { force: true }); } catch { /* read again below */ }
-          const slot = { pid: p.id, key: t.key, repo: r.repo ?? p.repo, runId: r.id, job: r.job ?? null, sessionId: r.sessionId ?? null, sdir: r.sdir, ...(r.job ? {} : { seek: { since: Date.parse(r.startedAt) || 0, until: Date.now() + T.seekMs, from: r.from ?? 0, base: r.base ?? null, resumed: !!r.resumedFrom } }), outFile: path.join(runDir(homeOf(p, r), r.id), 'verdict.json'), mask: maskFor(p.id, p), waiting: null, adopted: true, plugins: r.plugins ?? [], achillesDir: r.achillesDir ?? null, first: validVerdict(firstFile(p.id, r.id)), at: Date.parse(r.startedAt) || Date.now() };
-          slot.askedIds = !!slot.first; slot.reader = r.job && r.sessionId ? sessions.reader({ cwd: r.repo ?? p.repo, sessionId: r.sessionId, from: r.from ?? 0 }) : null; slot.base = r.base ?? 0; slot.before = r.before ?? 0; slot.worked = slot.workedSaved = Number(r.worked) || 0; slot.allow = null; // the limit is read at the first look (the sign-in mode is not known this early)
+          const slot = { pid: p.id, key: t.key, repo: r.repo ?? p.repo, runId: r.id, job: r.job ?? null, sessionId: r.sessionId ?? null, sdir: r.sdir, ...(r.job ? {} : { seek: { since: Date.parse(r.startedAt) || 0, until: Date.now() + T.seekMs, from: r.from ?? 0, base: r.base ?? null, resumed: !!r.resumedFrom } }), outFile: path.join(runDir(homeOf(p, r), r.id), 'verdict.json'), mask: maskFor(p.id, p), waiting: null, adopted: true, plugins: r.plugins ?? [], achillesDir: r.achillesDir ?? null, first: null, at: Date.parse(r.startedAt) || Date.now() };
+          { const x = firstVerdict(p.id, r); slot.first = x.v; slot.firstUnread = x.unread; slot.askedIds = !!(x.v || x.unread); if (x.unread) r.firstOf ??= r.id; }
+          slot.reader = r.job && r.sessionId ? sessions.reader({ cwd: r.repo ?? p.repo, sessionId: r.sessionId, from: r.from ?? 0 }) : null; slot.base = r.base ?? 0; slot.before = r.before ?? 0; slot.worked = slot.workedSaved = Number(r.worked) || 0; slot.allow = null; // the limit is read at the first look (the sign-in mode is not known this early)
           { const must = r.mustEnd ?? (r.stopAsked ? { by: r.stopAsked } : null); if (must) { slot.mustEnd = must; if (slot.job) slot.again = () => goOnEnding(slot); } } // it was to end: that is asked again at the first look
           // what it waited for when Test Lab closed stands until the first look says otherwise
           const w = t.state === 'needs-you' && t.waiting?.runId === r.id && t.waiting.text ? t.waiting : null; if (w) slot.waiting = { id: waitId(slot, w.text), text: w.text, since: w.since, again: true, ...(w.text === STALLED ? { stall: true } : {}) };
@@ -1699,7 +1714,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   const brokeHow = (t) => (t?.state === 'queued' && t.deferred?.resume && t.deferred.cut ? null : t?.limit ? 'reached a limit' : t?.state === 'queued' ? 'was stopped or paused' : t?.state === 'paused' && !t.cutOff ? 'was paused' : t?.state === 'stopped' ? 'was stopped' : t?.state === 'interrupted' ? 'was interrupted' : 'broke off');
   function finishRun(pid, key, runId, outFile, cost, failure, paused = false, first = null, cut = null, begin = null, wait = null, hold = null) {
     const project = homeOf(projects.get(pid), runOf(pid, runId) ?? [...talks.values()].find((x) => x.runId === runId)); const clean = (x) => (x ? maskDeep(masker(project ? secretsOf(project) : everySecret()), x) : null);
-    const last = clean(validVerdict(outFile)); first = clean(first); let v = first ?? last; const valid = !!v; // masked before any of it is copied: the build and the pull request it names stay on the run
+    const read = verdictAt(outFile); const last = clean(read.v); first = clean(first); let v = first ?? last; const valid = !!v; // masked before any of it is copied: the build and the pull request it names stay on the run
     maskVerdict(outFile, pid); // however the run ended: a verdict, a stop, a failure, a limit (read first: what differs from the first verdict is looked for in what it wrote)
     update(pid, (st) => {
       const t = st.tickets[key]; if (!t) return; begin?.(t);
@@ -1712,10 +1727,11 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
         // stopped by a limit, or because something it needs was gone (cutOff), not by the person: said as such
         delete t.limit; delete t.cutOff; if (paused && can && failure && !stopped) { const off = /phone/.test(cut ?? '') ? 'phone' : cut === 'it lost its connection' ? 'claude' : null; if (off) t.cutOff = off; else t.limit = cut === 'its cost could not be read' ? 'cost' : true; }
         t.error = paused ? (can ? (failure && !stopped ? failure : 'Paused by you. ▶ continues the run where it stopped.') : 'Paused before the run had a session to continue; "Start over" begins it again.') : stopped ? 'Stopped by you. On its ticket, "Start over" begins a fresh run; to go on where it stopped instead, continue its session.' : failure || 'The run ended without a verdict.';
+        if (read.unread) t.error = `${stopped || paused ? `${t.error} ` : ''}Its verdict file is there, but could not be read (${read.unread}). ${HOLDS} Nothing was posted.${stopped || paused ? '' : ' ▶ continues the run.'}`;
         return;
       }
       const known = knownIn(project);
-      const changed = cut ? [`The run had already written its verdict, but ${cut} before it had ended. So nothing went out by itself: it waits for you.`] : []; if (hold) changed.push(hold);
+      const changed = cut ? [`The run had already written its verdict, but ${cut} before it had ended. So nothing went out by itself: it waits for you.`] : []; if (hold) changed.push(hold); if (first && read.unread) changed.push(SECOND_UNREAD);
       { const ids = chainOf(t, runId); const broke = cut ? null : t.runs.find((r) => r.broke && ids.has(r.id))?.broke; if (broke) changed.push(`This run ${broke} and was continued after that. So nothing went out by itself: it waits for you.`); }
       if (first && last) {
         const differs = verdictChanges(first, last, (x) => hideSecrets(x, known));
@@ -1983,15 +1999,15 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     fs.mkdirSync(outDir, { recursive: true }); S.excludeLocally(project.repo); fs.mkdirSync(path.dirname(eventsFile(pid, runId)), { recursive: true });
     const outFile = path.join(outDir, 'verdict.json');
     const slot = { pid, key, repo: project.repo, runId, job: null, sessionId: before?.sessionId ?? null, sdir, outFile, mask: maskFor(pid, project), waiting: null, base: 0, allow: 0, reader: null, first: null, at: Date.now(), plugins: before ? before.plugins ?? [] : x?.plugins?.map((p) => p.dir) ?? [], achillesDir: before ? before.achillesDir ?? null : x?.achilles?.dir ?? pluginDir() };
-    // continued after it had given its verdict (it was cut off in between): that verdict stands, and only missing ids are
+    let firstOf = null; // continued after it had given its verdict (it was cut off in between): that verdict stands, and only missing ids are
     // taken from what comes now
-    if (before && before.verdict == null) { slot.first = validVerdict(firstFile(pid, before.id)) ?? validVerdict(path.join(runDir(homeOf(project, before), before.id), 'verdict.json')); if (slot.first) keepFirst(pid, runId, maskDeep(slot.mask, slot.first)); }
+    if (before && before.verdict == null) { const e = earlierVerdict(pid, before); slot.first = e.v; slot.firstUnread = e.unread; if (e.unread || (e.v && !keepFirst(pid, runId, maskDeep(slot.mask, e.v)))) firstOf = before.id; }
     // the Achilles a run used is on its record; a continued one goes on with the copy its session was started with
     // (the one that came with Test Lab is another one after an update of Test Lab: what its folder holds now is what the run gets)
     const achilles = before ? achillesOf(before) : x?.achilles?.version ?? pluginVersion(); const which = { ...(achilles ? { achilles } : {}), ...(slot.achillesDir ? { achillesDir: slot.achillesDir } : {}) };
     const goesOn = !!before && !!known?.deferred?.resume && by !== 'person' ? known.tried ?? null : null; if (goesOn) { slot.before = goesOn.spent ?? 0; slot.worked = slot.workedSaved = goesOn.worked ?? 0; } const cutFor = before && known?.state === 'queued' ? known.deferred?.cut ?? null : null;
     live.set(pid, slot); if (desk) desks.set(slot, desk); let was = null; let posting = false; // its draft is going out right now (it may have been approved while Jira was read): a run would replace it
-    try { update(pid, (st) => { if (st.tickets[key]?.state === 'posting') { posting = true; return; } delete st.tickets[key]?.starts; delete st.tickets[key]?.startLost; was = st.tickets[key] ? structuredClone(st.tickets[key]) : null; const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); t.state = 'running'; delete t.stood; delete t.wentOut; delete t.hereToo; t.status = issue.status; delete t.ownMove; t.movedOut = null; t.error = null; if (t.draft) keepDraft(t, 'a new run started'); t.draft = null; delete t.waiting; delete t.cutOff; delete t.limit; delete t.asked; delete t.askedAgain; delete t.rerunAsked; delete t.notStarted; delete t.deferred; if (!goesOn) delete t.tried; delete t.withoutUntrusted; if (by === 'person') delete t.yourTurn; else setTurn(t, null); delete t.pressed; const { askedBy } = t; delete t.askedBy; t.prs = [...prs]; if (!githubPull(prs) && prs.unread?.includes('GitHub')) t.prsUnread = true; else delete t.prsUnread; t.runs.push({ id: runId, repo: project.repo, startedAt: now(), by, ...(askedBy ? { req: askedBy } : {}), ...(off ? { off } : {}), stage: stage.id, target: { ...runTarget(project, t, stage), ...startedOn(before) }, envs: before ? before.envs ?? null : envsOf(project, stage), sdir, ...which, ...(x?.custom ? team.record(x) : {}), ...(before?.plugins ? { plugins: before.plugins } : {}), ...(before ? { resumedFrom: before.id, sessionId: before.sessionId, ...((how) => (how ? { broke: how } : {}))(brokeHow(known)) } : {}), ...(goesOn ? { before: slot.before, worked: slot.worked } : {}), ...(autoIsOn(pid) ? { less: true } : {}) }); });
+    try { update(pid, (st) => { if (st.tickets[key]?.state === 'posting') { posting = true; return; } delete st.tickets[key]?.starts; delete st.tickets[key]?.startLost; was = st.tickets[key] ? structuredClone(st.tickets[key]) : null; const t = st.tickets[key] ?? (st.tickets[key] = { key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: stage.id, stageName: stage.name, queuedAt: now(), runs: [], history: [] }); t.state = 'running'; delete t.stood; delete t.wentOut; delete t.hereToo; t.status = issue.status; delete t.ownMove; t.movedOut = null; t.error = null; if (t.draft) keepDraft(t, 'a new run started'); t.draft = null; delete t.waiting; delete t.cutOff; delete t.limit; delete t.asked; delete t.askedAgain; delete t.rerunAsked; delete t.notStarted; delete t.deferred; if (!goesOn) delete t.tried; delete t.withoutUntrusted; if (by === 'person') delete t.yourTurn; else setTurn(t, null); delete t.pressed; const { askedBy } = t; delete t.askedBy; t.prs = [...prs]; if (!githubPull(prs) && prs.unread?.includes('GitHub')) t.prsUnread = true; else delete t.prsUnread; t.runs.push({ id: runId, ...(firstOf ? { firstOf } : {}), repo: project.repo, startedAt: now(), by, ...(askedBy ? { req: askedBy } : {}), ...(off ? { off } : {}), stage: stage.id, target: { ...runTarget(project, t, stage), ...startedOn(before) }, envs: before ? before.envs ?? null : envsOf(project, stage), sdir, ...which, ...(x?.custom ? team.record(x) : {}), ...(before?.plugins ? { plugins: before.plugins } : {}), ...(before ? { resumedFrom: before.id, sessionId: before.sessionId, ...((how) => (how ? { broke: how } : {}))(brokeHow(known)) } : {}), ...(goesOn ? { before: slot.before, worked: slot.worked } : {}), ...(autoIsOn(pid) ? { less: true } : {}) }); });
     } catch (err) { live.delete(pid); try { fs.rmSync(outDir, { recursive: true, force: true }); } catch { /* a leftover folder harms nothing */ } return { ok: false, error: `${key} did not start: that could not be saved (${err.code ?? err.message}). The disk may be full, or another program holds the file.` }; }
     if (posting) { live.delete(pid); fs.rmSync(outDir, { recursive: true, force: true }); return { ok: false, error: `${key} is being posted right now. Start it again when that is done.` }; }
     // (whether a bug was filed is as the ticket knows it now: one left out then may have been filed since, or may be in Jira)
