@@ -262,7 +262,7 @@ function loopStatus() {
   // the coordinator's own state, whatever the project's status shows (the console and its pill read this)
   // (with its own question: a run that waits has its own, on its ticket and under Sessions, and the two are never mixed)
   const own = { status: h.status, mode: h.mode, label: h.label, reason: h.reason, questions: h.questions ?? null, detail: h.detail ?? null };
-  return { ...pick, own, problem, beside: h.status === 'down' && !problem && !co.coordinator && pr.keepRunning && !pr.stoppedByUser ? ensureBeside : null, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, panelDefault: !(HARNESS && process.env.TEST_LAB_PANEL_DEFAULT === '0'), watcher: co.coordinator?.owned === false && !!co.coordinator.watching && !!running?.has(co.coordinator.job), attached: co.coordinator?.owned === false, asked: asked && asked.job === co.coordinator?.job ? asked : null, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, workspaceRecord: w ? coord.trustRecord(w) : null, coordDir: w ? coord.coordDirFor(w) : null }; })(), handbook: co.coordinator?.owned === false ? null : handbookProblem, stoppedByUser: !!pr.stoppedByUser && !pr.unread, starting: ensuring, why: ensureWhy };
+  return { ...pick, own, problem, beside: h.status === 'down' && !problem && !co.coordinator && pr.keepRunning && !pr.stoppedByUser ? ensureBeside : null, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, panelDefault: !(HARNESS && process.env.TEST_LAB_PANEL_DEFAULT === '0'), watcher: co.coordinator?.owned === false && !!co.coordinator.watching && !!running?.has(co.coordinator.job), attached: co.coordinator?.owned === false, asked: asked && asked.job === co.coordinator?.job ? asked : null, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, workspaceRecord: w ? coord.askedAt(w) : null, coordDir: w ? coord.coordDirFor(w) : null }; })(), handbook: co.coordinator?.owned === false ? null : handbookProblem, stoppedByUser: !!pr.stoppedByUser && !pr.unread, starting: ensuring, why: ensureWhy };
 }
 function productHealth() {
   if (!product) return null;
@@ -390,7 +390,7 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
   const doubt = check ? need.find((f) => !coord.trusted(claudeConfig(), f)) : null;
   const ws = resumeIt ? c.cwd : plan.cwd;
   if (ws && !coord.isFolder(ws)) return { ok: false, error: `The folder ${ws} does not exist, so the coordinator was not started. Put it back, or choose another one in Settings.` };
-  if (doubt) { startProblem = { ...coord.explainStart({ folder: doubt, workspace: ws }), allow: true, recordAt: coord.trustRecord(doubt) }; return { ok: false, trust: doubt, error: `${startProblem.why} ${startProblem.next}` }; }
+  if (doubt) { startProblem = { ...coord.explainStart({ folder: doubt, workspace: ws }), allow: true, recordAt: coord.askedAt(doubt) }; return { ok: false, trust: doubt, error: `${startProblem.why} ${startProblem.next}` }; }
   migrateCoordDir(); ensureCoordDir(ws); writeHolds(ws);
   const book = prepareHandbook(ws, { owned: c?.owned !== false });
   // something that is not the handbook stays where a session may have been told to load it from: that session is not
@@ -412,10 +412,10 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
       return { ...r, error: `${r.error} ${r.next}` };
     } else if (/ is already running$/.test(r.error ?? '')) return r; // one loop at a time: not a start problem to show
     else {
-      const named = !r.own && /trust/i.test(r.error ?? '') ? need.find((f) => String(r.error).includes(f)) ?? ws : null;
+      const named = !r.own && /trust/i.test(r.error ?? '') ? coord.namedIn(r.error, need) ?? ws : null;
       // refused by Claude Code itself: held until the owner presses try again, whatever the record says
       // refused by Claude Code as not trusted: the same question (Allow) for the folder it named, one this start needs
-      startProblem = { ...coord.explainStart({ folder: named, workspace: ws, error: r.error, own: r.own, next: r.next }), refused: true, ...(named ? { allow: true, recordAt: coord.trustRecord(named) } : {}) };
+      startProblem = { ...coord.explainStart({ folder: named, workspace: ws, error: r.error, own: r.own, next: r.next }), refused: true, ...(named ? { allow: true, recordAt: coord.askedAt(named) } : {}) };
       if (named && path.resolve(named) !== path.resolve(ws)) Object.assign(startProblem, { why: `Claude Code refused to start: it does not trust ${named}, which the coordinator needs.`, next: 'Press "let it use the folder…" and Allow: Test Lab records your OK in Claude Code\'s settings for that folder only and starts the coordinator.' });
       return { ...r, trust: named, error: `${startProblem.why} ${startProblem.next}` };
     }

@@ -33,7 +33,8 @@ module.exports = (win, app, product) => {
   const pill = () => js("document.querySelector('#health')?.textContent ?? ''");
   const head = () => js("document.querySelector('#chat .c-head')?.innerText.replace(/\\s+/g, ' ') ?? ''");
   const check = (ok, msg) => { if (!ok) throw new Error(msg); };
-  const trusts = (dir) => { try { const p = JSON.parse(fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8')).projects ?? {}; const fwd = (x) => x.replace(/\\/g, '/'); return !!(p[dir]?.hasTrustDialogAccepted || p[fs.realpathSync(dir)]?.hasTrustDialogAccepted || p[fwd(fs.realpathSync(dir))]?.hasTrustDialogAccepted); } catch { return false; } };
+  const okKey = (dir) => { const real = fs.realpathSync.native(dir); return process.platform === 'win32' ? real.replace(/\\/g, '/') : real; }; // where Allow records it: the long name, which Claude Code reads however the folder was given to it
+  const trusts = (dir) => { try { const p = JSON.parse(fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8')).projects ?? {}; const fwd = (x) => x.replace(/\\/g, '/'); return !!(p[dir]?.hasTrustDialogAccepted || p[fs.realpathSync(dir)]?.hasTrustDialogAccepted || p[fwd(fs.realpathSync(dir))]?.hasTrustDialogAccepted || p[okKey(dir)]?.hasTrustDialogAccepted); } catch { return false; } };
   const shot = async (name) => { try { const img = await require('./capture')(win); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `${name}.png`), img.toPNG()); } catch { /* no screenshot */ } };
   win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
   win.webContents.once('did-finish-load', async () => {
@@ -377,7 +378,7 @@ module.exports = (win, app, product) => {
           log('t0 the status line opens the dialog | console opened:', await js('chat.open'));
           check(!(await js('chat.open')), 'the status line opened the console instead of the dialog');
           await js("document.querySelector('#coord-dialog [data-chat=not-now]').click()"); await wait(400);
-          check(!JSON.parse(fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8')).projects[fs.realpathSync(dataDir)], 'trusted without a yes');
+          check(!trusts(dataDir), 'trusted without a yes');
           await js("document.querySelector('#studio #coord-ask [data-chat=allow-ask]').click()");
           await until(() => js("!!document.querySelector('#coord-dialog [data-chat=allow]')"), 8000, 'the dialog from Projects');
           await js("document.querySelector('#coord-dialog [data-chat=not-now]').click()"); await wait(400);
@@ -415,10 +416,10 @@ module.exports = (win, app, product) => {
         const decided = JSON.parse(fs.readFileSync(path.join(data, 'coordinator-settings.json'), 'utf8')).trustAllowed;
         const was = JSON.parse(cfgBefore); const now = JSON.parse(fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8'));
         const backups = fs.readdirSync(path.join(data, 'claude-config-backups'));
-        log('t2d Allow → trusted:', trusts(dataDir), '| only that key:', JSON.stringify(now) === JSON.stringify({ ...was, projects: { ...was.projects, [process.platform === 'win32' ? dataDir.replace(/\\/g, '/') : dataDir]: { hasTrustDialogAccepted: true } } }), '| backup:', backups.length, '| decision kept:', JSON.stringify(decided).slice(0, 140));
-        check(trusts(dataDir) && JSON.stringify(now) === JSON.stringify({ ...was, projects: { ...was.projects, [process.platform === 'win32' ? dataDir.replace(/\\/g, '/') : dataDir]: { hasTrustDialogAccepted: true } } }), 'more than that folder\'s trust changed');
+        log('t2d Allow → trusted:', trusts(dataDir), '| only that key:', JSON.stringify(now) === JSON.stringify({ ...was, projects: { ...was.projects, [okKey(dataDir)]: { hasTrustDialogAccepted: true } } }), '| backup:', backups.length, '| decision kept:', JSON.stringify(decided).slice(0, 140));
+        check(trusts(dataDir) && JSON.stringify(now) === JSON.stringify({ ...was, projects: { ...was.projects, [okKey(dataDir)]: { hasTrustDialogAccepted: true } } }), 'more than that folder\'s trust changed');
         check(backups.length === 1 && fs.readFileSync(path.join(data, 'claude-config-backups', backups[0]), 'utf8') === cfgBefore, 'no backup of Claude Code\'s settings as they were');
-        check(decided?.folder === dataDir && !Number.isNaN(Date.parse(decided.at)), 'the decision was not recorded');
+        check(decided?.folder === fs.realpathSync.native(dataDir) && !Number.isNaN(Date.parse(decided.at)), 'the decision was not recorded');
         await until(async () => (await health()).problem?.kind === 'failed', 6000, 'the failure shown');
         const h2 = await health(); await js('(async () => { await refreshHealth(); renderChat(); })()');
         log('t3 allowed → terminal never shown:', !(await js('con.attached')), '| start tried at once:', bgs().length, '| it failed:', h2.label, '·', h2.problem.why.slice(0, 110));
@@ -599,7 +600,7 @@ module.exports = (win, app, product) => {
         await js("document.querySelector('#coord-dialog [data-chat=allow]').click()");
         await until(async () => (await health()).status === 'ready', 15000, 'ready after Allow');
         const was = JSON.parse(before); const now = JSON.parse(fs.readFileSync(cfg, 'utf8'));
-        const wsKey = process.platform === 'win32' ? ws.replace(/\\/g, '/') : ws; // Claude Code's key: C:/... on Windows
+        const wsKey = okKey(ws);
         log('g2 Allow → recorded at the checkout root:', now.projects[wsKey]?.hasTrustDialogAccepted === true, '| starts:', bgs().length);
         check(JSON.stringify(now) === JSON.stringify({ ...was, projects: { ...was.projects, [wsKey]: { hasTrustDialogAccepted: true } } }) && bgs().length === 1, 'not recorded at the checkout root, or not one start');
       } else throw new Error(`unknown case ${which}`);
