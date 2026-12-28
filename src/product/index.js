@@ -367,6 +367,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-draft-edit', P((pid, key, text) => pipeline.editDraft(pid, String(key), text)));
   ipcMain.handle('studio-draft-edit-pr', P((pid, key, text) => pipeline.editPr(pid, String(key), text)));
   ipcMain.handle('studio-draft-look-pr', P((pid, key) => pipeline.lookPr(pid, String(key))));
+  ipcMain.handle('studio-draft-hide', P((pid, key) => pipeline.hideTyped(pid, String(key))));
   ipcMain.handle('studio-draft-drop-pr', P((pid, key) => pipeline.dropPr(pid, String(key))));
   ipcMain.handle('studio-draft-restore-pr', P((pid, key) => pipeline.restorePr(pid, String(key))));
   ipcMain.handle('studio-draft-drop-defect', P((pid, key, i) => pipeline.dropDefect(pid, String(key), refOf(i))));
