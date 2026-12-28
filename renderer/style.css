@@ -442,6 +442,7 @@ body.docked #chat { box-shadow: none; }
 .s-say { display: flex; gap: 8px; } .s-say input { flex: 1; }
 .s-old .md { border-left: 2px solid var(--line); padding-left: 10px; }
 #studio .g { width: auto; display: inline; }
+#studio :is(div, p).g { display: block; text-align: left; } /* a sentence of its own: inline it ran on from the words before it */
 .s-jql { display: block; width: 100%; margin: 6px 0; padding: 8px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .s-step code { font-family: var(--mono); font-size: 12px; }
 div.s-ticket { cursor: default; }
