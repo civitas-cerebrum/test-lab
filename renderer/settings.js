@@ -301,7 +301,7 @@ function renderSheet() {
   kept.push(...[...el.querySelectorAll('[data-access$=":password"], [data-sheet-claude-key]')].map((x) => [keyOf(x), x.value]));
   sheet.drawing = true; // a box taken away by the redraw loses the focus too, but nobody left it
   try {
-  el.innerHTML = `<div class="s-card"><div class="s-head">${head}<button class="x" data-sheet="close" aria-label="Close Settings">esc ✕</button></div>${links}<div class="s-body">${body}</div>${foot ? `<div class="s-foot">${foot}</div>` : ''}</div>`;
+  el.innerHTML = `<div class="s-card" data-where="${sheet.mode === 'settings' ? 'settings' : `start:${ONBOARD_STEPS[sheet.step]}`}"><div class="s-head">${head}<button class="x" data-sheet="close" aria-label="Close Settings">esc ✕</button></div>${links}<div class="s-body">${body}</div>${foot ? `<div class="s-foot">${foot}</div>` : ''}</div>`;
   for (const [k, v] of kept) { const x = k && el.querySelector(k); if (x) x.value = v; }
   } finally { sheet.drawing = false; }
   refocus(el, mark);

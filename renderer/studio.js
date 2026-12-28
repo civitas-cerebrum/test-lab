@@ -687,7 +687,7 @@ function practicesStep() {
 function builderHtml() {
   const b = studio.builder;
   const last = b.step === BUILD_STEPS.length - 1; const lost = studio.data?.lost; const seen = () => { try { return localStorage.getItem('lostList'); } catch { return null; } };
-  return `<div class="s-build"><h2 class="s-setupof">Setup of ${esc(setupOf(b.id))}</h2>${lost && !studio.data.projects.length && seen() !== lost.name ? `<div class="s-note" id="lost-list" role="status">The list of projects could not be read. The damaged file is kept in Test Lab's data folder: <code title="${esc(`${lost.folder}${/^[A-Z]:/.test(lost.folder) ? '\\' : '/'}${lost.name}`)}">${esc(lost.name)}</code> <button type="button" class="link-btn" data-s="lost-seen">dismiss</button></div>` : ''}<div class="s-steps">${BUILD_STEPS.map((s, i) => `<span class="${i === b.step ? 'on' : i < b.step ? 'done' : ''}">${i < b.step ? '✓' : i + 1} ${quickSetup() && s === 'jira' ? 'Connect Jira' : STEP_TITLES[s]}</span>`).join('')}</div>
+  return `<div class="s-build" data-where="setup:${BUILD_STEPS[b.step]}${quickSetup() && BUILD_STEPS[b.step] === 'jira' && toConnect(b) ? ':connect' : ''}"><h2 class="s-setupof">Setup of ${esc(setupOf(b.id))}</h2>${lost && !studio.data.projects.length && seen() !== lost.name ? `<div class="s-note" id="lost-list" role="status">The list of projects could not be read. The damaged file is kept in Test Lab's data folder: <code title="${esc(`${lost.folder}${/^[A-Z]:/.test(lost.folder) ? '\\' : '/'}${lost.name}`)}">${esc(lost.name)}</code> <button type="button" class="link-btn" data-s="lost-seen">dismiss</button></div>` : ''}<div class="s-steps">${BUILD_STEPS.map((s, i) => `<span class="${i === b.step ? 'on' : i < b.step ? 'done' : ''}">${i < b.step ? '✓' : i + 1} ${quickSetup() && s === 'jira' ? 'Connect Jira' : STEP_TITLES[s]}</span>`).join('')}</div>
     <div class="s-step">${builderStep()}</div>
     ${studio.note ? `<div class="g fail s-msg s-navnote" role="alert">${esc(studio.note)}</div>` : ''}
     <div class="s-nav">${studio.data?.projects.length ? '<button class="btn" data-s="builder-cancel">cancel</button>' : ''}<span class="grow"></span>${b.step > 0 ? '<button class="btn" data-s="back">← back</button>' : ''}<button class="btn primary" data-s="${last ? 'create' : 'next'}" ${isBusy('create') || (b.jira.busy && quickSetup()) ? 'disabled' : ''}>${last ? (b.id ? 'save project' : 'create project') : quickSetup() && BUILD_STEPS[b.step] === 'jira' && toConnect(b) ? (b.jira.busy ? 'connecting…' : 'connect →') : 'continue →'}</button></div></div>`;
@@ -705,7 +705,7 @@ async function discover() {
   const b = studio.builder; if (!b) return; followProject(b); b.disc = null; b.discError = null; renderStudio();
   const ask = b.discAsked = {}; const of = askedAt(b); const r = await S().jiraDiscover({ site: b.jira.site, email: b.jira.email, projectKey: b.projectKey });
   if (studio.builder !== b || b.discAsked !== ask || askedAt(b) !== of) return; // closed, or another project was chosen or asked for since: this answer is not about it
-  if (!r.ok) { b.discError = r.error; renderStudio(); return; }
+  if (!r.ok) { b.discError = r.error; refusedOver(b); renderStudio(); return; }
   b.disc = r; b.discOf = of; const propose = b.propose; b.propose = null; // proposed once for a project: what is chosen after that stays
   if (propose?.wf) Object.assign(b.wf, { trigger: [...r.proposal.trigger], types: [...r.proposal.types], onPass: r.proposal.onPass ?? '', onFail: r.proposal.onFail ?? '', assignedTo: r.proposal.assignedTo ?? 'anyone' });
   if (propose?.practices && r.practices) {
@@ -714,7 +714,7 @@ async function discover() {
   }
   const known = new Map(b.team.map((t) => [t.accountId, t.role]));
   b.team = r.team.map((u) => ({ accountId: u.accountId, name: u.name, role: known.get(u.accountId) ?? u.role }));
-  renderStudio();
+  refusedOver(b); renderStudio();
 }
 // Work on the builder that asked: the person may have closed or replaced it while the answer was on its way.
 // One look at a time for one folder: leaving the box and "continue" ask for the same
@@ -746,16 +746,19 @@ async function lookInFolder(b) {
     if (!b.accounts.length) { const users = R.accountVars.filter((n) => /(USER|USERNAME|EMAIL|LOGIN)(_|$)/.test(n)); b.accounts = users.slice(0, 6).map((n) => ({ label: n.replace(/_(USER|USERNAME|EMAIL|LOGIN).*$/, '').replace(/_/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase()), username: '', password: '', env: n.replace(/_(USER|USERNAME|EMAIL|LOGIN).*$/, '') })); }
     b.found = { env: none.env ? b.environments.map((e) => ({ of: e, name: e.name, url: e.url })) : [], acc: none.acc ? b.accounts.map((a) => ({ of: a, label: a.label, env: a.env })) : [], seed: none.seed ? '' : b.practices.testData.seed, source: none.source !== b.practices.credentials.source };
   }
-  renderStudio();
+  refusedOver(b); renderStudio();
 }
 const noProjects = (b) => (b.jira.me && b.jira.projects?.length === 0 ? `Jira shows ${b.jira.me.name} no project. Ask your Jira administrator for access to one, then connect again.` : '');
 const noStatuses = (b) => (b.disc && !b.disc.statuses.length ? `Jira shows no statuses for ${b.projectKey}. Ask your Jira administrator whether you may see its workflow, or choose another project.` : '');
 const toConnect = (b) => !b.jira.me || b.jira.projects?.length === 0; // (nothing to go on with yet: the button asks Jira again)
+// What "continue" was refused for goes once it is no longer so: Jira answered, or the folder was read
+const refusedOver = (b) => { if (studio.note && studio.note === b.refused && canLeave() !== b.refused) studio.note = b.refused = null; };
 function canLeave() {
   const b = studio.builder; const step = BUILD_STEPS[b.step]; const d = studio.data ?? {};
   if (step === 'claude' && !d.demo && !d.canRun) return d.engine?.unsure ? 'Choose what runs use: Claude Code on this computer, or an API key.' : d.engine?.mode === 'api-key' ? 'Check and save a Claude API key, or choose Claude Code.' : 'Claude Code needs to be installed and signed in (see above), or choose an API key.';
   if (step === 'jira' && (!b.jira.me || !b.projectKey)) return b.jira.me ? noProjects(b) || 'Choose the project to test.' : 'Connect to Jira to continue.';
   if (['workflow', 'pick'].includes(step) && noStatuses(b) && !b.wf.trigger.length && !(b.customJql && b.wf.jql.trim())) return noStatuses(b);
+  if (['workflow', 'pick'].includes(step) && !b.disc && !b.discError && !b.wf.trigger.length && !(b.customJql && b.wf.jql.trim())) return 'The statuses are still being read from Jira. Continue once they are here.';
   if (step === 'workflow' && !b.wf.trigger.length && !(b.customJql && b.wf.jql.trim())) return 'Click the status where tickets wait for a tester, or write your own pickup query.';
   if (step === 'workflow') { const st = allBuilderStages(b)[0]; for (const to of [st.onPass, st.onFail]) if (to && b.practices.moves.never.includes(to)) return `"${st.name || 'A stage'}" would move a ${to === st.onPass ? 'passed' : 'failed'} ticket to "${to}", which is on the never-touch list (Test Lab never moves tickets into it). Choose the status a ${to === st.onPass ? 'tested' : 'failed'} ticket goes to before it is closed, or "leave it where it is". Take "${to}" off the never-touch list (How you work) only if Test Lab should close tickets.`; }
   if (step === 'project' && !b.repo) return 'Choose the project folder.';
@@ -1707,7 +1710,7 @@ document.addEventListener('click', async (e) => {
     if (a === 'open-app-settings') { await openSettings(); document.querySelector('#sheet [data-group=app]')?.scrollIntoView({ block: 'start' }); return; }
     if (a === 'next' && quickSetup() && BUILD_STEPS[b.step] === 'jira' && toConnect(b)) return b.jira.busy ? undefined : connectJira(b);
     if (a === 'next' && ['pick', 'project'].includes(BUILD_STEPS[b.step]) && b.repo.trim() && !b.repoInfo) { if (b.leaving) return; b.leaving = true; const at = b.step; try { await inspectRepo(b); } finally { b.leaving = false; } if (studio.builder !== b || b.step !== at) return; } // (one click goes one step: another one, made while the folder was read, counts for nothing)
-    if (a === 'next') { const why = canLeave(); if (why) { const s = BUILD_STEPS[b.step]; if (s === 'claude') b.claude.error = why; else if (s === 'jira') b.jira.error = why; else studio.note = why; renderStudio(); $('#studio .s-step .g.fail.s-msg, #studio .s-navnote')?.scrollIntoView({ block: 'nearest' }); return; } b.step += 1; studio.note = null; renderStudio(); await enterStep(); return; }
+    if (a === 'next') { const why = canLeave(); if (why) { const s = BUILD_STEPS[b.step]; if (s === 'claude') b.claude.error = why; else if (s === 'jira') b.jira.error = why; else studio.note = b.refused = why; renderStudio(); $('#studio .s-step .g.fail.s-msg, #studio .s-navnote')?.scrollIntoView({ block: 'nearest' }); return; } b.step += 1; studio.note = null; renderStudio(); await enterStep(); return; }
     if (a === 'create') return createProject();
     if (a === 'claude-check') { if (!b.claude.key && studio.data.claudeKeySet) return; b.claude.busy = true; b.claude.error = null; renderStudio(); const r = await S().claudeKey(b.claude.key); b.claude.busy = false; if (r.ok) { b.claude.key = ''; await loadStudio(); } else b.claude.error = r.error; return renderStudio(); }
     if (a === 'jira-connect' && quickSetup()) return connectJira(b);
