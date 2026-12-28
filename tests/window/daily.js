@@ -100,13 +100,23 @@ module.exports = (win, app) => {
       await part('d11 removing says everything that is in the way, before it asks', async (ok) => {
         await js(`S().run(${JSON.stringify(pid)}, 'SHOP-102', {}).then((r) => r.ok || S().resume(${JSON.stringify(pid)}, 'SHOP-102'))`); await until2('SHOP-102', 'needs-you');
         const id = await js(`window.lab.sessions.list().then((l) => (l.sessions ?? l).find((x) => x.key === 'SHOP-101').id)`); await js(`window.lab.sessions.continue(${JSON.stringify(id)})`); await wait(800);
-        const asks = async () => { await js('openSettings()'); await until(`!!document.querySelector('#sheet [data-sheet=project-remove]')`); await click('#sheet [data-sheet=project-remove]'); await wait(700); return js(`!!document.querySelector('#project-remove')`); };
+        const asks = async () => { await js('openSettings()'); await until(`!!document.querySelector('#sheet [data-sheet=project-remove]')`); await click('#sheet [data-sheet=project-remove]'); await until(`!!document.querySelector('#remove-note, #project-remove')`).catch(() => {}); await wait(200); return js(`!!document.querySelector('#project-remove')`); };
         const asked = await asks(); await shot('remove'); const t = await text('#remove-note'); ok(!asked, 'it asks first and refuses afterwards'); ok(/SHOP-101/.test(t) && /SHOP-102/.test(t), `it names: ${t || 'nothing'}`); await js(`document.querySelector('#overlay [data-dlg=no]')?.click()`);
         await js(`(async () => { await S().stop(${JSON.stringify(pid)}); await window.lab.sessions.stop(${JSON.stringify(id)}); })()`); await wait(1500); await js('closeSheet?.()').catch(() => {}); const again = await asks(); ok(again && stored()?.id === pid, 'with nothing in the way it does not ask, or it has removed the project already'); await click('#overlay [data-dlg=no]'); await wait(300); ok(stored()?.id === pid, '"Keep it" removed the project'); await js('closeSheet?.()').catch(() => {}); await js(`openStudio()`); await wait(300);
       });
       // the coordinator, as the main process reports it
       const { ipcMain } = require('electron'); let coord = { status: 'ready', mode: 'ready', label: 'ready', reason: 'ready' };
       ipcMain.removeHandler('loop-status'); ipcMain.handle('loop-status', () => ({ ...coord, coordinator: { name: 'QA Loop', job: 'abc12345' }, keepRunning: true, panelDefault: false, problem: null }));
+      await part('d11b what comes in late does not take a button of Settings away from under the pointer', async (ok) => {
+        // what the project's folder says is read when Settings opens, and drawn above the button: it came between the pointer and the press, which then met nothing
+        await js(`S().run(${JSON.stringify(pid)}, 'SHOP-102', {}).then((r) => r.ok || S().resume(${JSON.stringify(pid)}, 'SHOP-102'))`); await until2('SHOP-102', 'needs-you');
+        await js(`(() => { const now = loadFound; window.lateFound = null; loadFound = () => { window.lateFound = now; loadFound = now; return Promise.resolve(); }; const p = studio.data.projects.find((x) => x.id === studio.pid); delete accessRows(p).found; })()`);
+        await js('openSettings()'); const b = await find('#sheet [data-sheet=project-remove]'); await wait(600); const q = await find('#sheet [data-sheet=project-remove]'); await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: q.x, y: q.y }); await wait(60);
+        const h0 = await js(`document.getElementById('sheet').scrollHeight`); await js(`lateFound()`); await wait(150); const h1 = await js(`document.getElementById('sheet').scrollHeight`); ok(h1 > h0, `nothing came in above it (${h0}, ${h1}): this check sees nothing`);
+        for (const type of ['mousePressed', 'mouseReleased']) await cdp('Input.dispatchMouseEvent', { type, x: q.x, y: q.y, button: 'left', clickCount: 1 });
+        await until(`!!document.querySelector('#remove-note, #project-remove')`, 5000).catch(() => ok(false, 'the press met nothing: the button had moved away'));
+        await js(`S().stop(${JSON.stringify(pid)})`); await js('closeSheet()'); await js('openStudio()'); await wait(300);
+      });
       await part('d12 the coordinator asks: the open panel says so, and its pill only opens', async (ok) => {
         await js('refreshHealth()'); await click('#health'); await until(`chat.open`); await wait(300); const ready = await text('#chat'); await shot('panel'); ok(/Ask me how the testing is going, or why something waits\./.test(ready), 'the panel does not say what to ask');
         coord = { status: 'needs-you', label: 'needs your answer', reason: 'asked', questions: [{ question: 'Which market is this for?' }] }; await js('refreshHealth()'); await wait(300); const now = await text('#chat'); await shot('panel-asks'); ok(/Which market is this for/.test(now) && !/· ready/.test(now), `the open panel says: ${now.slice(0, 160)}`);

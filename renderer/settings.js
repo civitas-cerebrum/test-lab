@@ -270,7 +270,7 @@ const SHEET_LINKS = [['[data-group=permissions]', 'Permissions'], ['[data-group=
 function renderSheet() {
   if (redrawLater('sheet', renderSheet)) return;
   if (sheet.drawing) { setTimeout(renderSheet, 0); return; } // see renderStudio
-  const el = $('#sheet'); const mark = focusMark(el);
+  const el = $('#sheet'); const mark = focusMark(el); const under = pointerMark(el);
   $('#gear')?.setAttribute('aria-expanded', String(!!sheet.mode && sheet.mode === 'settings'));
   $('#studio').inert = !!(sheet.mode && sheet.data); // what the page covers takes neither Tab nor Enter: a setup left open under it cannot be saved unseen, over what is changed here
   if (!sheet.mode || !sheet.data) { el.hidden = true; el.innerHTML = ''; el.classList.remove('page'); return; }
@@ -305,7 +305,7 @@ function renderSheet() {
   for (const [k, v] of kept) { const x = k && el.querySelector(k); if (x) x.value = v; }
   } finally { sheet.drawing = false; }
   refocus(el, mark);
-  $('.s-body', el).scrollTop = keep;
+  $('.s-body', el).scrollTop = keep; keepUnder(el, sheet.mode === 'settings' ? el : $('.s-body', el), under); // (Settings is a page: all of it scrolls)
 }
 
 // Only what was typed in the fields on screen is sent; empty means "leave as it is".

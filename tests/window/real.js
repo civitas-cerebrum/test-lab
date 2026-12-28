@@ -27,7 +27,9 @@ const viaProtocol = (win) => {
     }
   };
   const at = async (x, y, { times = 1, hold = 80 } = {}) => { await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }); for (let i = 1; i <= times; i++) { await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: i }); await wait(hold); await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: i }); } await wait(150); };
-  const click = async (sel, o) => { const p = await find(sel); await at(p.x, p.y, o); };
+  // the pointer goes there first, and the press comes where the element is then, as a hand does it: what came in between the
+  // look and the press moved it away
+  const click = async (sel, o) => { const p = await find(sel); await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y }); const q = await find(sel); await at(q.x, q.y, o); };
   const KEYS = { Enter: [13, '\r'], Tab: [9], Escape: [27], ' ': [32, ' '], Backspace: [8] };
   const key = async (k) => { const [vk, text] = KEYS[k] ?? [k.toUpperCase().charCodeAt(0), k]; const o = { key: k, code: k === ' ' ? 'Space' : k.length === 1 ? `Key${k.toUpperCase()}` : k, windowsVirtualKeyCode: vk }; await cdp('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...o, ...(text ? { text, unmodifiedText: text } : {}) }); await cdp('Input.dispatchKeyEvent', { type: 'keyUp', ...o }); await wait(90); };
   const insert = (text) => cdp('Input.insertText', { text });
