@@ -242,7 +242,8 @@ function covered(text, known, time) {
 // a page, and in base64, on its own or inside "user:password". Longest first, so that no part of one is left standing.
 // Base64 shifts with what stands before the value, so its core is taken for each of the three places it can begin at: the
 // characters that the value alone decides. A short core could be an ordinary word or stand in any long line, so it needs
-// six characters that are no plain word; a value of four characters is found in the other ways only.
+// six characters that are no plain word; a value of four characters is found in the other ways only. Where the value ends the
+// text, its last character is known too: it goes with the core, and so do the = after it, which some programs leave out.
 const spelled = new Map(); const PLAIN_WORD = /^(?:[A-Za-z]?[a-z]+|[A-Z]+|\d+)$/;
 function spellings(value) {
   let l = spelled.get(value); if (l) return l;
@@ -257,7 +258,8 @@ function spellings(value) {
   const inUrl = []; try { const u = new URL('https://a.test/'); u.password = value; inUrl.push(u.password); u.pathname = `/-${value}`; inUrl.push(u.pathname.slice(2)); u.search = `?-${value}`; inUrl.push(u.search.slice(2)); u.hash = `#-${value}`; inUrl.push(u.hash.slice(2)); inUrl.push(new URLSearchParams([['a', value]]).toString().slice(2), encodeURI(value)); } catch { /* half a character: as it is */ }
   for (const u of [...inUrl.filter((x) => x.length >= value.length), url(value), all(value), every(value)]) for (const x of [u, plus(u)]) add(x, low(x), url(x), low(url(low(x))));
   for (const q of ['&quot;', '&#34;', '&#x22;', '"']) for (const a of ['&#39;', '&#x27;', '&apos;', '&#039;', "'"]) add(page(value, q, a));
-  for (const o of [0, 1, 2]) { const b = Buffer.concat([Buffer.alloc(o), Buffer.from(value)]); const c = b.toString('base64').slice([0, 2, 3][o], Math.floor((b.length * 8) / 6)); if (c.length >= 6 && !PLAIN_WORD.test(c)) add(c, c.replace(/\+/g, '-').replace(/\//g, '_'), url(c), low(url(c))); }
+  for (const o of [0, 1, 2]) { const b = Buffer.concat([Buffer.alloc(o), Buffer.from(value)]); const whole = b.toString('base64').slice([0, 2, 3][o]); const c = whole.slice(0, Math.floor((b.length * 8) / 6) - [0, 2, 3][o]); if (c.length < 6 || PLAIN_WORD.test(c)) continue;
+    for (const x of [c, whole, whole.replace(/=+$/, '')]) for (const y of [x, x.replace(/\+/g, '-').replace(/\//g, '_')]) add(y, url(y), low(url(y))); }
   l = [...out].filter(Boolean).sort((a, b) => b.length - a.length); if (spelled.size > 500) spelled.clear(); spelled.set(value, l); return l;
 }
 const everySpelling = (values) => [...new Set(values.flatMap(spellings))].sort((a, b) => b.length - a.length);
