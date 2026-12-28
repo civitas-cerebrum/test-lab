@@ -137,7 +137,7 @@ async function openNeeds(what = null) {
 const hereOn = () => (studio.open && studio.view === 'tickets' && !studio.foreign && !studio.builder && studio.pane === 'overview' && !(typeof sheet !== 'undefined' && sheet.mode) ? studio.sel : null);
 // "ready to post" and the coordinator's requests in the status line: the same, for those
 async function openOldest(what) {
-  const all = studio.status?.tickets ?? []; if (studio.builder) return;
+  const all = studio.status?.tickets ?? []; // (from the setup too, which it leaves like "needs you")
   const t = nextOf(what === 'requests' ? askingFirst(all) : readyList(), hereOn()); if (t) return openTicketCard(t.key, what === 'requests' ? '[data-request]' : '#pin');
 }
 // a ticket's page on its state card, with the keyboard on the card
