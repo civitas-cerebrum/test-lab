@@ -251,7 +251,7 @@ function electronBin() {
         TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_CLAUDE_CONFIG: allTrusted, TEST_LAB_CLAUDE_LOG: path.join(T, `claude-${step}.log`), TEST_LAB_LETS_CODE_BIN: standIn('fake-lets-code.js'), TEST_LAB_LETS_CODE_LOG: path.join(T, `lets-code-${step}.log`),
         TEST_LAB_SESSION_POLL_MS: '250', TEST_LAB_FAKE_STEP_MS: '250', TEST_LAB_PANEL_DEFAULT: '0', ...(step.startsWith('coordinator') || step.startsWith('sessions') || step === 'pictures' ? {} : { TEST_LAB_AUTO_COORDINATOR: '0' }), ...extra[step], ...more };
       // Chromium's own files go to the check's folder from the first moment, before the app has read where its data is
-      const child = require('node:child_process').spawn(electron, ['--use-mock-keychain', `--user-data-dir=${env.TEST_LAB_USERDATA}`, root], { env }); running.add(child); temp.always(placesOf(env.TEST_LAB_USERDATA)); // its runs live on when it quits, and so does their folder beside ours
+      const child = require('node:child_process').spawn(electron, ['--use-mock-keychain', ...require('./window/covered.js').START, `--user-data-dir=${env.TEST_LAB_USERDATA}`, root], { env }); running.add(child); temp.always(placesOf(env.TEST_LAB_USERDATA)); // its runs live on when it quits, and so does their folder beside ours
       let out = ''; const take = (d) => { out += String(d).replace(/^\[h\] /gm, `[h] ${((Date.now() - t0) / 1000).toFixed(1)}s `); }; child.stdout.on('data', take); child.stderr.on('data', take); // each line with when it came
       // a step that hangs is ended and fails with what it said so far, instead of holding the computer it runs on
       const mins = Number(process.env.TEST_LAB_STEP_MINUTES) || 12; const which = env.TEST_LAB_QUIT_N ? ` (quit ${env.TEST_LAB_QUIT_N})` : '';

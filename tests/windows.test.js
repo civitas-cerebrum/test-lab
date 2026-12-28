@@ -115,6 +115,13 @@ part('quotes', 'the commands the coordinator is told run as they are printed, in
   }
 });
 
+part('covered', 'a window of the checks draws also when another one lies over it', () => {
+  const file = path.join(APP, 'tests', 'window', 'covered.js'); const { START } = require(file); const electron = require('electron');
+  const drew = (flags, n) => { const r = spawnSync(electron, [...flags, `--user-data-dir=${path.join(T, `covered-${n}`)}`, file], { encoding: 'utf8', timeout: 60000, env: { ...process.env, TEST_LAB_COVERED: '1' } }); const m = /\[covered\] (\{.*\})/.exec(r.stdout ?? ''); assert(m, `it did not start: ${r.error?.message ?? r.stderr}`); return JSON.parse(m[1]); };
+  const old = drew([], 1); const now = drew(START, 2); console.log(`     as it was: ${JSON.stringify(old)} | now: ${JSON.stringify(now)}`);
+  assert(old.alone > 0 && old.covered === 0, 'a covered window draws after all: the start of the checks needs no switch any more'); assert(now.covered > 0, 'a covered window draws nothing: a step stops there');
+});
+
 // (how soon a number comes back is up to Windows: when none does within the time, the part says so and shows nothing)
 part('numbers', 'the number of a program that ended is given to another one, and is not taken for the first', async () => {
   const { spawn } = require('node:child_process'); const { watch, nameOf, lives } = require('./still-there'); const sys = (f) => path.join(SYS, 'System32', f); const opts = { stdio: 'ignore', windowsHide: true };
