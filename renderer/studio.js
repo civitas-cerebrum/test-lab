@@ -208,7 +208,7 @@ async function startNew() {
 }
 // (anew: a banner asks for one box of it, so it opens where that box is)
 async function startEdit({ anew = false } = {}) { if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; const kept = bringBack(studio.pid); if (kept && !anew) return renderStudio(); const b = kept ?? newBuilder(project()); if (kept) kept.step = newBuilder(project()).step; studio.builder = b; renderStudio(); const r = await S().jiraConnect({ site: b.jira.site, email: b.jira.email, token: '' }); if (studio.builder !== b) return; // (cancelled, or another setup was opened since)
-  if (r.ok) Object.assign(b.jira, { me: r.me, projects: r.projects, recent: r.recent }); else { b.step = BUILD_STEPS.indexOf('jira'); b.jira.error = r.error; } await enterStep(); renderStudio(); }
+  if (r.ok) Object.assign(b.jira, { me: r.me, projects: r.projects, recent: r.recent }); else { b.step = BUILD_STEPS.indexOf('jira'); b.jira.error = r.error; } await enterStep(); renderStudio(); if (!r.ok) showRefused(); }
 // Choose a tab on the ticket page. From the keyboard the focus follows the tab; from a click the focus stays where the click put it.
 // The run's files for the ticket (scenarios, evidence, bugs, documents), read from disk as the board reads them
 async function fetchDet(key, force = false) {
@@ -784,10 +784,10 @@ function claudeNotReady() {
 }
 async function createProject() {
   const b = studio.builder;
-  if (quickSetup() && claudeNotReady()) { studio.note = claudeNotReady(); return renderStudio(); }
-  { const pr = b.practices; const why = !quickSetup() ? null : pr.defects.mode !== 'comment' && !pr.defects.issueType ? 'Choose the issue type for bugs, or report them in the ticket comment.' : pr.testData.mode === 'seed' && !pr.testData.seed.trim() ? 'Give the seed command, or choose another way to get test data.' : null; if (why) { studio.note = why; return renderStudio(); } }
+  if (quickSetup() && claudeNotReady()) { studio.note = claudeNotReady(); renderStudio(); return $('#studio .s-step .g.fail.s-msg')?.scrollIntoView({ block: 'nearest' }); }
+  { const pr = b.practices; const why = !quickSetup() ? null : pr.defects.mode !== 'comment' && !pr.defects.issueType ? 'Choose the issue type for bugs, or report them in the ticket comment.' : pr.testData.mode === 'seed' && !pr.testData.seed.trim() ? 'Give the seed command, or choose another way to get test data.' : null; if (why) { studio.note = why; renderStudio(); return showRefused(); } }
   const made = begin('create'); renderStudio();
-  { const why = await syncBuilder(b); if (why) { made(); studio.note = why; return renderStudio(); } }
+  { const why = await syncBuilder(b); if (why) { made(); studio.note = why; renderStudio(); return showRefused(); } }
   const envs = new Set([...b.accounts, ...(b.start?.accounts ?? [])].map((a) => a.env).filter(Boolean)); const freeEnv = (i) => { while (envs.has(`ACCOUNT_${i}`)) i += 1; envs.add(`ACCOUNT_${i}`); return `ACCOUNT_${i}`; }; // (never the one of another account, also not of one taken away here: it names the password, which would then be kept for the new one)
   const passwords = {}; const accounts = b.accounts.filter((a) => a.label && a.username).map((a, i) => { const env = (a.env || freeEnv(i + 1)).toUpperCase().replace(/[^A-Z0-9_]/g, '_'); if (a.password) passwords[env] = a.password; return { label: a.label, username: a.username, env }; });
   const secrets = {}; const properties = b.properties.filter((x) => x.name.trim()).map((x) => { const name = x.name.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_'); if (x.secret && x.value) secrets[name] = x.value; return { name, description: x.description, secret: x.secret, value: x.secret ? '' : x.value }; });
@@ -1463,6 +1463,23 @@ function inView(e) {
   for (let x = e.parentElement; x; x = x.parentElement) if (/auto|scroll|hidden/.test(getComputedStyle(x).overflowY)) { const b = x.getBoundingClientRect(); top = Math.max(top, b.top); end = Math.min(end, b.bottom); }
   return r.height > 0 && r.top >= top - 1 && r.bottom <= end + 1;
 }
+// The field a refused step is about, found by what is said. Of several with one answer to choose, the one that holds the refused one
+const ABOUT = [[/^Choose the project to test/, '[data-b="projectKey"]'], [/^Enter your Jira site/, '[data-b="jira.site"]'], [/^Enter the e-mail/, '[data-b="jira.email"]'], [/would move a passed/, '[data-b$="onPass"]'], [/would move a failed/, '[data-b$="onFail"]'], [/^(?:Click the status|The statuses are|Jira shows no statuses)/, '[data-s=trigger]'], [/^Give every stage/, '[data-b^="stages."]'], [/^Choose the issue type/, '[data-b="practices.defects.issueType"]'], [/preview address/i, '[data-b="practices.preMerge.previewUrl"]'], [/^Give the seed command/, '[data-b="practices.testData.seed"]'], [/folder/i, '[data-b="repo"]']];
+// What was refused and its field, as far as they are in the form that scrolls (a note under the form is always in view)
+function refusedParts() {
+  const b = studio.builder; const form = $('#studio .s-step'); if (!b || !form) return null; const jira = BUILD_STEPS[b.step] === 'jira';
+  const why = jira ? b.jira.error : studio.note; if (!why) return null; const line = jira ? form.querySelector('.s-jiraerr, .g.fail.s-msg') : null;
+  const sel = ABOUT.find(([say]) => say.test(why))?.[1] ?? (jira ? (b.jira.me ? '[data-b="projectKey"]' : '[data-b="jira.token"]') : null); const all = sel ? [...form.querySelectorAll(sel)] : [];
+  const bad = /^Give every stage/.test(why) ? b.stages.findIndex((x) => !x.name.trim() || !x.statuses.length) : -1; // (the stage that lacks its name or status)
+  const e = all.find((x) => (bad >= 0 ? x.dataset.b === `stages.${bad}.name` : b.practices.moves.never.includes(x.value))) ?? all[0]; return { form, parts: [line, e?.closest('.field, .kvrow') ?? e].filter(Boolean) };
+}
+// Both are shown, the reason and what it asks for: the reason is put in above the field and pushed it under the bar with the buttons
+function showRefused() {
+  const r = refusedParts(); if (!r?.parts.length) return; for (const e of r.parts) { const fold = e.closest('details'); if (fold) fold.open = true; }
+  const c = r.form.getBoundingClientRect(); const at = r.parts.map((e) => e.getBoundingClientRect()); const top = Math.min(...at.map((x) => x.top)); const end = Math.max(...at.map((x) => x.bottom));
+  if (end > c.bottom) r.form.scrollTop += Math.ceil(end - c.bottom); const up = c.top - (top - Math.max(0, Math.ceil(end - c.bottom))); if (up > 0) r.form.scrollTop -= Math.ceil(up);
+}
+const refusedSeen = () => { const r = refusedParts(); return !!r?.parts.length && r.parts.every(inView); };
 function landFocus() {
   const step = $('#studio .s-step'); const seen = (x) => !x.disabled && x.checkVisibility();
   const e = step ? [...step.querySelectorAll('input, select, textarea')].find(seen) ?? $('#studio .s-nav .btn.primary') : $('#studio .s-ticket.on') ?? $('#studio .s-ticket') ?? $('#s-find');
@@ -1483,7 +1500,7 @@ function renderStudio() {
   if (!studio.open) { renderStatus(); placeSessionTerm(); return; }
   const draftEl = $('#studio [data-draft]'); const typed = draftEl && document.activeElement === draftEl ? draftEl.value : null; const typedFor = draftEl?.dataset.for;
   // (the keyboard does not go on to the same button of another project's ticket: Enter there would post that one)
-  if (other) lost.mark = null; const mark = other && document.activeElement?.closest?.('#s-panel') ? null : focusMark(el); const typing = studio.builder && el.contains(document.activeElement) && inView(document.activeElement);
+  if (other) lost.mark = null; const mark = other && document.activeElement?.closest?.('#s-panel') ? null : focusMark(el); const typing = studio.builder && el.contains(document.activeElement) && inView(document.activeElement); const refused = refusedSeen();
   const d = studio.data;
   // Choosing an option re-renders the screen; keep every scrolled area where it was (a new step starts at the top).
   const view = studio.builder ? `step:${studio.builder.step}` : `board:${studio.pid}`;
@@ -1500,7 +1517,8 @@ function renderStudio() {
   }); } finally { studio.drawing = false; }
   if (typed != null) { const n = $('#studio [data-draft]'); if (n && n.dataset.for === typedFor) n.value = typed; }
   clearOfBars(); if (stepped) landFocus(); else refocus(el, mark);
-  // (a banner that came above the setup makes its form smaller: the field with the keyboard in it stays in view)
+  // (a banner that came above the setup makes its form smaller: what was refused, and the field with the keyboard in it, stay in view)
+  if (refused && !stepped && !refusedSeen()) showRefused();
   if (typing && !stepped && el.contains(document.activeElement) && !inView(document.activeElement)) document.activeElement.scrollIntoView({ block: 'nearest' });
   renderStatus();
   placePreview();
@@ -1711,7 +1729,7 @@ document.addEventListener('click', async (e) => {
     if (a === 'open-app-settings') { await openSettings(); document.querySelector('#sheet [data-group=app]')?.scrollIntoView({ block: 'start' }); return; }
     if (a === 'next' && quickSetup() && BUILD_STEPS[b.step] === 'jira' && toConnect(b)) return b.jira.busy ? undefined : connectJira(b);
     if (a === 'next' && ['pick', 'project'].includes(BUILD_STEPS[b.step]) && b.repo.trim() && !b.repoInfo) { if (b.leaving) return; b.leaving = true; const at = b.step; try { await inspectRepo(b); } finally { b.leaving = false; } if (studio.builder !== b || b.step !== at) return; } // (one click goes one step: another one, made while the folder was read, counts for nothing)
-    if (a === 'next') { const why = canLeave(); if (why) { const s = BUILD_STEPS[b.step]; if (s === 'claude') b.claude.error = why; else if (s === 'jira') b.jira.error = why; else studio.note = b.refused = why; renderStudio(); $('#studio .s-step .g.fail.s-msg, #studio .s-navnote')?.scrollIntoView({ block: 'nearest' }); return; } b.step += 1; studio.note = null; renderStudio(); await enterStep(); return; }
+    if (a === 'next') { const why = canLeave(); if (why) { const s = BUILD_STEPS[b.step]; if (s === 'claude') b.claude.error = why; else if (s === 'jira') b.jira.error = why; else studio.note = b.refused = why; renderStudio(); $('#studio .s-step .g.fail.s-msg, #studio .s-navnote')?.scrollIntoView({ block: 'nearest' }); showRefused(); return; } b.step += 1; studio.note = null; renderStudio(); await enterStep(); return; }
     if (a === 'create') return createProject();
     if (a === 'claude-check') { if (!b.claude.key && studio.data.claudeKeySet) return; b.claude.busy = true; b.claude.error = null; renderStudio(); const r = await S().claudeKey(b.claude.key); b.claude.busy = false; if (r.ok) { b.claude.key = ''; await loadStudio(); } else b.claude.error = r.error; return renderStudio(); }
     if (a === 'jira-connect' && quickSetup()) return connectJira(b);

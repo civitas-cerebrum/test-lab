@@ -131,7 +131,7 @@ function quickJiraHtml(b) {
 }
 // "connect": the first empty box is named and gets the cursor; an empty token uses the one saved for this site and e-mail
 async function connectJira(b) {
-  const j = b.jira; const miss = (path, why) => { j.error = why; if (studio.builder !== b) return; renderStudio(); document.querySelector(`#studio [data-b="${path}"]`)?.focus(); };
+  const j = b.jira; const miss = (path, why) => { j.error = why; if (studio.builder !== b) return; renderStudio(); document.querySelector(`#studio [data-b="${path}"]`)?.focus(); showRefused(); };
   if (!j.site.trim()) return miss('jira.site', 'Enter your Jira site, for example yourteam.atlassian.net.');
   if (!j.email.trim()) return miss('jira.email', 'Enter the e-mail you sign in to Jira with.');
   Object.assign(j, { busy: true, error: null }); renderStudio();
