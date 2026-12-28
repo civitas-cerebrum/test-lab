@@ -51,6 +51,7 @@ function postsWord(p) {
 }
 function renderStatus() {
   const el = document.getElementById('status'); if (!el || typeof studio === 'undefined') return;
+  if (redrawLater('status', renderStatus)) return; // (drawn again under a press, the line has another "needs you" when the button comes up, and the click was lost)
   const st = studio.status; const p = typeof project === 'function' ? project() : null;
   const sw = document.getElementById('autorun');
   // one ask when the coordinator and the runs wait for the same folder
