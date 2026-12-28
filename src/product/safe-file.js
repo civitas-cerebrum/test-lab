@@ -89,6 +89,8 @@ function createSafeFile({ file, what, ok = plain, mode, space = 0, sift = () => 
   }
   return {
     read, view, stuck: () => stuck,
+    // whether what read() gives is all there is: 'held' (it cannot be read now), 'lost' (nothing good was left), or null
+    gap: () => { read(); return stuck || blind ? 'held' : lost ? 'lost' : null; },
     write(j) {
       if (stuck) { read(); if (stuck) throw Object.assign(new Error(`Test Lab cannot read ${what} (${stuck}), so nothing is written over it: ${file}`), { code: stuck }); }
       // it could not be read a moment ago, and still cannot: what is there is put aside before anything takes its place

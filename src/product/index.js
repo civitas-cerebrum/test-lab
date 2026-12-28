@@ -174,12 +174,15 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // A sign-in no project uses any more takes its token with it: the one a project had before, and one a setup brought that
   // was not saved. Only those are looked at here: with a damaged list of projects every token would look unused.
   const setupTokens = new Set();
-  const dropTokens = (names) => { const gone = unusedTokens(vault.names(), projects.all().projects).filter((n) => names.has(n)); for (const n of gone) vault.delete(n); };
+  // No token goes while the list cannot be read or was lost: every one would look unused, also one a project needs.
+  const listGap = () => projects.gap() ?? (lostList() ? 'lost' : null);
+  const onceLost = () => { try { return require('node:fs').readdirSync(data).some((n) => /^projects\.json(?:\.bak)?\.broken-/.test(n)); } catch { return true; } }; // (a list made anew since does not know what the old one used)
+  const dropTokens = (names) => { if (listGap()) return; const gone = unusedTokens(vault.names(), projects.all().projects).filter((n) => names.has(n)); for (const n of gone) vault.delete(n); };
   // What a setup brought is also noted in the vault (by a digest, never the value), until it is saved or given up: when Test Lab
-  // is quit in the middle of one, the next start finds it, and no setup is open then. Not while the list of projects is lost.
+  // is quit in the middle of one, the next start finds it, and no setup is open then. After a loss of the list the notes are dropped, and the tokens stay.
   const noteOf = (name) => `setup:${require('node:crypto').createHash('sha256').update(name).digest('hex').slice(0, 32)}`;
-  const setupOver = () => { dropTokens(setupTokens); for (const n of setupTokens) vault.delete(noteOf(n)); setupTokens.clear(); };
-  try { const names = vault.names(); for (const n of names) if (n.startsWith('jira:') && names.includes(noteOf(n))) setupTokens.add(n); if (setupTokens.size && !lostList()) setupOver(); } catch (err) { console.error('a sign-in of a setup that was not finished could not be removed:', err.code ?? err.message); }
+  const setupOver = () => { const gap = listGap(); if (gap === 'held') return; if (!gap) dropTokens(setupTokens); for (const n of setupTokens) vault.delete(noteOf(n)); setupTokens.clear(); };
+  try { const names = vault.names(); for (const n of names) if (n.startsWith('jira:') && names.includes(noteOf(n))) setupTokens.add(n); if (setupTokens.size) setupOver(); } catch (err) { console.error('a sign-in of a setup that was not finished could not be removed:', err.code ?? err.message); }
   ipcMain.handle('studio-setup-left', safe(() => { setupOver(); return { ok: true }; }));
   ipcMain.handle('studio-jira-connect', safe(async ({ site: typedSite, email: typedEmail, token }) => {
     const site = siteOf(typedSite); const email = emailOf(typedEmail); const name = tokenName(site, email); // cleaned once, here: the window goes on with what this answers
@@ -336,7 +339,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     for (const name of vault.names()) if (name.startsWith(`account:${id}:`) || name.startsWith(`prop:${id}:`) || ['permissions', 'rules', 'commands'].some((k) => name === `${k}:${id}`)) vault.delete(name);
     const token = tokenName(p.jira.site, p.jira.email); const shared = projects.all().projects.some((x) => tokenName(x.jira.site, x.jira.email) === token);
     // with it every token no project uses, such as one it had before; not the one a setup that is open has just brought
-    dropTokens(new Set(vault.names().filter((n) => n === token || !setupTokens.has(n))));
+    dropTokens(new Set(onceLost() ? [token] : vault.names().filter((n) => n === token || !setupTokens.has(n))));
     onProjectsChanged(); send('studio-changed', { pid: id }); return { ok: true, tokenKept: shared, ...(gone.ok ? {} : { left: gone.error }) };
   }));
   ipcMain.handle('studio-set-active', safe((id) => { projects.setActive(String(id)); onProjectsChanged(); return { ok: true }; }));

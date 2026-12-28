@@ -295,7 +295,7 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
     if (changed) try { write(all); } catch (err) { console.error('projects', err.message); }
   }());
   return {
-    askAgain, heard: store.heard,
+    askAgain, heard: store.heard, gap: store.gap,
     all: () => read(),
     get: (id) => read().projects.find((p) => p.id === id) ?? null,
     active() { const a = read(); return a.projects.find((p) => p.id === a.active) ?? a.projects[0] ?? null; },

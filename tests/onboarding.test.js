@@ -175,7 +175,14 @@ const temp = require('./temp.js'); const T = fs.realpathSync.native(temp('t'));
     // a setup that waits while another is saved keeps what it stored
     assert((await connect(X, 'y.atlassian.net')).ok); const p = (await X.call['studio-state']()).projects[0]; assert((await X.call['studio-save-project']({ more: true, project: p })).ok); assert(names().includes(half), 'the save of another setup took it'); await X.call['studio-setup-left'](); assert(!names().includes(half));
     // the list of projects is lost: nobody can say what is used, so nothing goes
-    assert((await connect(X, 'x.atlassian.net')).ok); X.product.close(); for (const n of ['projects.json', 'projects.json.bak']) fs.writeFileSync(path.join(D, n), '{ broken'); X = open(D); await X.call['studio-state'](); assert(names().includes(own), 'a token went while the list of projects was lost'); X.product.close();
+    // (held: another program does not let it be read; its token stays then too, and goes on being known as a setup's)
+    assert((await connect(X, 'x.atlassian.net')).ok); X.product.close(); const left = () => names().includes(own); const list = (n) => path.join(D, n);
+    { const real = fs.readFileSync; const { renameSync } = fs; const held = (f) => { if (/projects\.json(\.bak)?$/.test(String(f))) throw Object.assign(new Error('EPERM: held'), { code: 'EPERM' }); }; fs.readFileSync = (f, ...a) => { held(f); return real(f, ...a); }; fs.renameSync = (f, ...a) => { held(f); return renameSync(f, ...a); };
+      try { X = open(D); await X.call['studio-setup-left'](); } finally { fs.readFileSync = real; fs.renameSync = renameSync; } assert(left(), 'a token went while the list of projects could not be read'); assert(names().some((n) => n.startsWith('setup:')), 'it is not known as a setup\'s any more'); X.product.close(); }
+    for (const n of ['projects.json', 'projects.json.bak']) fs.writeFileSync(list(n), '{ broken'); X = open(D); await X.call['studio-state'](); assert(left(), 'at the start with a lost list'); await X.call['studio-setup-left'](); assert(left(), 'a setup that is left while the list is lost takes a token in use');
+    assert((await connect(X, 'x.atlassian.net')).ok); await X.call['studio-setup-left'](); assert(left(), 'the same, connected again'); X.product.close(); X = open(D); await X.call['studio-setup-left'](); assert(left(), 'after another start');
+    // a list made anew does not know what the old one used: only the removed project's own token goes
+    assert((await connect(X, 'y.atlassian.net')).ok); const y = await X.call['studio-save-project']({ project: base(checkout('half-two'), { jira: { site: 'y.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' } }) }); assert(y.ok, JSON.stringify(y)); assert(left()); assert((await X.call['studio-project-remove'](y.project.id)).ok); assert(left() && !names().includes(half), names().join()); X.product.close();
     console.log('10 a Jira token of a setup that was quit in the middle is removed at the next start, and only that');
   }
   jira.close?.();
