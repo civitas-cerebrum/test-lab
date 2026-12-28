@@ -48,7 +48,8 @@ module.exports = (win, app) => {
       check(q.queued.length && q.left.length, `the own query did not change the queue: ${JSON.stringify(q)}`);
       // 5o a ticket the query no longer finds is "Out of scope" (the list's group, its status line, the Loop page), with
       // the tooltip saying what that means; "left the status" is gone everywhere
-      { const TIP = "Not in the pickup query (any more); Test Lab won't run it by itself. It is queued once Jira moves it there.";
+      { check(q.out.length, `no queued ticket left the query, so there is none to look at (the studio step before leaves one, when it ends well): ${JSON.stringify(q)}`);
+        const TIP = "Not in the pickup query (any more); Test Lab won't run it by itself. It is queued once Jira moves it there.";
         await js(`(async () => { studio.view = 'tickets'; studio.sel = ${JSON.stringify(q.out[0])}; studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`); await wait(200);
         const out = JSON.parse(await js(`JSON.stringify((() => { const g = [...document.querySelectorAll('#studio .s-list .s-group')].find((x) => /OUT OF SCOPE/.test(x.innerText)); const st = document.querySelector('#studio .s-thead .dim [data-state]'); return { group: g?.innerText.trim() ?? null, groupTip: g?.title ?? null, state: st?.innerText.trim() ?? null, stateTip: st?.title ?? null, old: /left the status/i.test(document.body.innerText) }; })())`));
         await js(`(async () => { await showLoop(); })()`).catch(() => {}); await wait(300);
