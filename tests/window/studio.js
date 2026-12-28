@@ -461,10 +461,12 @@ module.exports = (win, app, getProduct = () => null) => {
         let screen = ''; for (let i = 0; i < 60 && !/ask about this ticket/.test(screen); i++) { await wait(150); screen = await termText(); }
         const talk = JSON.parse(await js(`JSON.stringify({ meta: document.querySelector('#studio .ss-meta').innerText.replace(/\\s+/g, ' '), buttons: [...document.querySelectorAll('#studio .ss-bar button')].map((b) => b.textContent.trim()), ticket: studio.status.tickets.find((t) => t.key === 'SHOP-101').state, active: studio.status.active })`));
         await shot('8k-session-reopened');
-        await click('#studio [data-s=session-stop]'); await until(`!!document.querySelector('#overlay .dialog')`);
+        await js(`document.querySelector('#studio [data-s=session-stop]').focus()`); await click('#studio [data-s=session-stop]'); await until(`!!document.querySelector('#overlay .dialog')`);
         const dlg = await js(`document.querySelector('#overlay .dialog').innerText.replace(/\\s+/g, ' ')`);
         await js(`[...document.querySelectorAll('#overlay .dialog button')].find((b) => b.textContent.trim() === 'Stop').click()`);
         await until(`document.querySelector('#studio [data-ss-state]')?.dataset.ssState === 'finished' && document.querySelector('#session-console').hidden`, 15000);
+        { await wait(200); const kb = JSON.parse(await js(`JSON.stringify({ on: document.activeElement?.dataset?.s ?? document.activeElement?.tagName, said: document.getElementById('ss-stopped')?.innerText ?? '', off: document.querySelector('#studio .ss-off')?.innerText ?? '' })`)); log('8k after Stop:', JSON.stringify(kb));
+          if (kb.on !== 'session-continue' || !/You stopped it\./.test(kb.said) || /its verdict was read/.test(kb.off)) throw new Error(`after Stop the keyboard is on ${kb.on}, or the page gives another reason: ${JSON.stringify(kb)}`); }
         const jw1 = (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).length;
         log('8k a finished session reopened to talk:', JSON.stringify({ row, talk, screen: screen.replace(/\s+/g, ' ').trim().slice(0, 160), dlg, jira: [jw0, jw1] }));
         if (!/finished.*verdict: /.test(row) || !/open to talk to/.test(talk.meta) || talk.buttons.join('|') !== '← sessions|Stop|Open ticket' || talk.ticket !== 'posted' || talk.active || !/ask about this ticket/.test(screen)) throw new Error(`a finished session is not reopened to talk, or the ticket changed: ${JSON.stringify({ row, talk, screen })}`);

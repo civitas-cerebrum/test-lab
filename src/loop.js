@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const { launchWith } = require('./winbin');
 const { SHELL_TOOLS } = require('./product/run-hook');
-const { copyOf } = require('./product/sessions');
+const { copyOf, endSession } = require('./product/sessions');
 const os = require('node:os');
 const path = require('node:path');
 const { obj, objs, parsed } = require('./shape');
@@ -204,7 +204,7 @@ function run(bin, args, { cwd, timeoutMs = 30000 } = {}) {
 
 async function listSessions(claudeBin) {
   const r = await run(claudeBin, ['agents', '--json'], { timeoutMs: 15000 });
-  try { const all = JSON.parse(r.out); if (r.code !== 0 || !Array.isArray(all)) return null; return all.map((a) => ({ id: String(a.id ?? ''), pid: a.pid ?? null, name: a.name ?? null, state: a.state ?? a.status ?? null, waitingFor: a.waitingFor ?? null, cwd: a.cwd ?? null, sessionId: a.sessionId ?? null })); } catch { return null; }
+  try { const all = JSON.parse(r.out); if (r.code !== 0 || !Array.isArray(all)) return null; return all.map((a) => ({ id: String(a.id ?? ''), pid: a.pid ?? null, name: a.name ?? null, state: a.state ?? a.status ?? null, status: a.status ?? null, waitingFor: a.waitingFor ?? null, cwd: a.cwd ?? null, sessionId: a.sessionId ?? null })); } catch { return null; }
 }
 
 // Sessions in or above the checkout: a loop that exists, running or not, must be reopened, never doubled.
@@ -239,11 +239,11 @@ function startDecision({ live, coordinator = null, workspace, cwd = workspace, r
 //   { ok, job } · { ok: false, copy: true, error, next } when it stayed a copy, or one could not be stopped
 const COPY_WAITS = [1500, 3000, 6000]; // before the second, third and fourth try
 const strays = new Set(); // copies that could not be stopped: nothing is continued while one of them may run
+const ending = (claudeBin, job, more = {}) => endSession({ job, list: () => listSessions(claudeBin), stop: async (id) => { const r = await run(claudeBin, ['stop', id]); return r.code === 0 ? { ok: true } : { ok: false, error: clip(r.out, 300) || `claude stopped with code ${r.code}` }; }, ...more });
 async function stopCopy(claudeBin, id) {
   strays.add(id);
   for (let i = 0; i < 3; i += 1) {
-    if ((await run(claudeBin, ['stop', id])).code === 0) { strays.delete(id); return true; }
-    const l = await listSessions(claudeBin); if (l && !l.some((s) => s.id === id)) { strays.delete(id); return true; }
+    if ((await ending(claudeBin, id)).ok) { strays.delete(id); return true; }
     await new Promise((res) => setTimeout(res, 300));
   }
   return false;
@@ -287,8 +287,11 @@ async function control({ action, claudeBin, workspace, cwd = workspace, job, coo
     return late ? { ok: true, note: 'Started; Claude Code took long to answer.', job: late } : ok(r, 'Started.');
   }
   if (!/^[a-f0-9]{6,12}$/.test(String(job ?? ''))) return { ok: false, error: 'No coordinator session to act on' };
-  if (!((await listSessions(claudeBin)) ?? []).some((s) => s.id === job)) return { ok: false, error: 'That session is not in Claude Code\'s list any more' };
-  if (action === 'stop') return ok(await run(claudeBin, ['stop', job]), 'Stopped. Its conversation is kept.');
+  { const l = await listSessions(claudeBin); if (l && !l.some((s) => s.id === job)) return { ok: false, error: 'That session is not in Claude Code\'s list any more' }; } // (no list says nothing)
+  if (action === 'stop') { // stopped only when Claude Code says so; still: it may work on (src/main.js tries again)
+    const x = await ending(claudeBin, job); if (x.ok) return { ok: true, note: 'Stopped. Its conversation is kept.' };
+    return { ok: false, still: true, error: `Claude Code did not stop ${called(coordinator?.name, 'the coordinator')}: ${String(x.error).replace(/[.\s]+$/, '')}. ${x.unread ? 'It does not say which sessions run, so the session may still work and use' : 'The session goes on and uses'} your Claude plan or API key. Test Lab tries again by itself; if that does not help, run "claude stop ${job}" in a terminal.` };
+  }
   if (action === 'restart') return ok(await run(claudeBin, ['respawn', job], { timeoutMs: 60000 }), 'Restarted.');
   return { ok: false, error: 'Unknown action' };
 }

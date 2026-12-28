@@ -19,6 +19,22 @@ const SESSION_ID = /^[a-f0-9-]{36}$/;
 //   keepRunning    Test Lab starts or continues the coordinator whenever none runs (on by default)
 //   stoppedByUser  the person stopped it from Test Lab: it is not started again until they start it
 const DEFAULTS = { keepRunning: true, stoppedByUser: false };
+// The person's Stop of the coordinator, until Claude Code says that it has ended: written down (stopping) before it is asked,
+// so that it is asked again after Test Lab was closed or killed in between, and dropped when they start it again.
+// control(job, coordinator): asks for the stop, as src/loop.js does. ended(): it has, or is not in the list any more
+function createStop({ prefs, control, ended = () => {} }) {
+  let known; let busy = false; const save = (x, more = {}) => { known = x; prefs().set({ stopping: x ? { job: x.job, name: x.coordinator?.name ?? null } : null, ...more }); }; const OVER = { stoppedByUser: true }; // (it stays stopped until the person starts it again)
+  const wanted = () => { if (known === undefined) { const x = prefs()?.read().stopping; if (!prefs()) return null; known = typeof x?.job === 'string' && x.job ? { job: x.job, coordinator: { name: typeof x.name === 'string' ? x.name : null }, error: 'Test Lab tries again by itself.' } : null; } return known; };
+  return {
+    wanted, drop() { if (wanted()) save(null); },
+    async ask(job, coordinator) { const x = { job, coordinator, error: 'Test Lab tries again by itself.' }; save(x); const r = await control(job, coordinator); if (known === x) { if (r.still) x.error = r.error; else save(null, r.ok ? OVER : {}); } return r; },
+    async again() {
+      const x = wanted(); if (!x || busy) return; busy = true;
+      try { const r = await control(x.job, x.coordinator); if (known !== x) return; if (r.still) { x.error = r.error; return; } save(null, OVER); ended(); } catch { /* the next look */ } finally { busy = false; }
+    },
+  };
+}
+
 function createPrefs(file) {
   // (an older build's `watcher` choice no longer exists: it is not read, and a file that still holds it is written
   // again without it, so the file says nothing the app does not do)
@@ -601,4 +617,4 @@ function explainStart({ folder = null, workspace = null, error = '', own = false
   return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
 }
 
-module.exports = { isFolder, autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, heldList, listedHold, takeProposals, takeJiraRequests, writeResult, createProofs, calledBy, jiraRequestText, proposalAnswer, privateOf, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, phoneFree, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+module.exports = { createStop, isFolder, autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, heldList, listedHold, takeProposals, takeJiraRequests, writeResult, createProofs, calledBy, jiraRequestText, proposalAnswer, privateOf, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, phoneFree, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
