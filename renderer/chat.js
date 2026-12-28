@@ -197,6 +197,7 @@ function renderChat() {
   document.body.classList.toggle('has-chat', chat.open);
   if (chat.open && !hasJob()) chat.open = false; // no coordinator session: no console
   if (!chat.open) { el.hidden = true; layoutDock(); placeConsole(); return; }
+  if (redrawLater('chat', renderChat)) return; // (news of the session or a file while a button here is held down: drawn anew, it lost the press)
   el.hidden = false;
   const h = ownOf(chat.health); const co = chat.health?.coordinator ?? chat.co?.coordinator;
   const stopped = coordStopped(); const w = coordWord();

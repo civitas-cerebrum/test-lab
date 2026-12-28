@@ -270,6 +270,10 @@ module.exports = (win, app, product) => {
         // the question names it, the keyboard starts on the safe answer, and without a yes nothing is done to it
         {
           await js('openChat()'); await until(() => js("!!document.querySelector('#chat [data-chat=stop]')"), 8000, 'the panel of the attached session');
+          { // a button of the panel, held down while news comes: the press still counts
+            await wait(400); const [x, y] = JSON.parse(await js("(() => { const r = document.querySelector('#chat [data-chat=stop]').getBoundingClientRect(); return JSON.stringify([Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]); })()")); const mouse = (type) => win.webContents.sendInputEvent({ type, x, y, button: 'left', clickCount: 1 });
+            mouse('mouseMove'); await wait(50); mouse('mouseDown'); await wait(80); await js('renderChat()'); await wait(80); mouse('mouseUp'); await wait(600); const came = await js("document.querySelector('#overlay .dialog h3')?.textContent ?? ''"); log('b1b the panel drawn during the press on Stop:', came || 'nothing'); check(came, 'a press on Stop is lost when the panel is drawn during it'); await js("document.querySelector('#overlay [data-dlg=no]').click()"); await wait(500);
+          }
           const asked = [];
           for (const act of ['stop', 'restart']) {
             await js(`document.querySelector('#chat [data-chat=${act}]').click()`); await until(() => js("!!document.querySelector('#overlay .dialog h3')"), 8000, `the ${act} question`);
