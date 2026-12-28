@@ -67,13 +67,15 @@ function leaveSetup() { if (!studio.builder) return; studio.builder = null; toke
 // (not while another setup waits to be gone on with: it may use what was stored)
 const tokensLeft = () => (setupsAside.size ? Promise.resolve() : S().setupLeft().catch(() => {}));
 // A setup something was typed or chosen in, left for a ticket or for Sessions: it waits, one for each project and one for a new
-// one, in the window only, as it does behind Settings. "Projects", or opening the same setup, goes on with it; cancel ends it.
+// one, in the window only. A line above the tickets says so (asideHtml); nothing opens it but that, and the person opening the same setup.
 const setupsAside = new Map();
 function putAside() { const b = studio.builder; if (!b?.typed) return leaveSetup(); const k = b.id ?? ''; setupsAside.delete(k); setupsAside.set(k, b); studio.builder = null; loadStatus().then(() => { if (studio.open) renderStudio(); else renderStatus(); }).catch(() => {}); }
-function bringBack(id = [...setupsAside.keys()].at(-1)) {
+function bringBack(id) {
   const b = setupsAside.get(id ?? ''); if (!b) return null; setupsAside.delete(id ?? ''); if (b.id && !studio.data?.projects.some((p) => p.id === b.id)) return null;
   studio.builder = b; studio.note = null; (async () => { if (b.id) await syncBuilder(b); if (studio.builder !== b) return; await enterStep(); renderStudio(); })().catch(() => {}); return b;
 }
+const setupOf = (id) => (id ? (studio.data?.projects ?? []).find((p) => p.id === id)?.name || 'a project' : 'a new project');
+const asideHtml = () => (studio.builder || studio.view !== 'tickets' || studio.foreign || !studio.data?.projects.length ? '' : [...setupsAside.keys()].map((id) => `<div class="s-note coord-ask" data-setup-aside="${esc(id)}" role="status"><div class="ca-text">The setup of <b>${esc(setupOf(id))}</b> is not finished.</div><span class="frow2"><button type="button" class="btn" data-s="setup-drop" data-id="${esc(id)}">drop it</button><button type="button" class="btn primary" data-s="setup-on" data-id="${esc(id)}">go on</button></span></div>`).join(''));
 for (const on of ['input', 'change', 'click']) document.addEventListener(on, (e) => { if (studio.builder && e.target.closest?.(on === 'click' ? '#studio .s-step button' : '#studio .s-step')) studio.builder.typed = true; }, true);
 function newBuilder(from = null) {
   const b = freshBuilder(from); b.rulesOf = projectAt(b); b.start = builtOf(b); // (which Jira project its statuses and rules were set for: setup-project.js)
@@ -144,8 +146,8 @@ async function loadStatus() {
   const run = t?.runs?.at(-1)?.id ?? null;
   if (run !== studio.eventsRun) { studio.eventsRun = run; const events = run ? (await S().events(pid, run)).events ?? [] : []; if (studio.pid === pid && studio.eventsRun === run) studio.events = events; }
 }
-// back: the person asks for Projects, and goes on with the setup they left
-async function openStudio({ back = false } = {}) { studio.open = true; if (back && !studio.builder) bringBack(); renderStudio(); await loadStudio(); if (!studio.data?.projects.length && !studio.builder && !bringBack()) studio.builder = newBuilder(); renderStudio(); }
+// tickets: the person asks for Projects: always the tickets of the chosen project, also from the setup, which then waits (without a project the setup is the page)
+async function openStudio({ tickets = false } = {}) { studio.open = true; if (tickets && studio.data?.projects.length) putAside(); renderStudio(); await loadStudio(); if (!studio.data?.projects.length && !studio.builder && !bringBack()) studio.builder = newBuilder(); renderStudio(); }
 // Enter in the search box: ask Jira; the answer shows under your own tickets as "From Jira"
 async function findTickets(text) {
   const pid = studio.pid; if (!pid) return;
@@ -196,7 +198,7 @@ async function confirmAutoPickup(pid) {
 // the project switcher's "+ New project…" and "Edit this project's setup…"
 // a new project signs in to the Jira the last one uses, with the token saved for it, and starts at the project list
 async function startNew() {
-  if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; if (bringBack(null)) return renderStudio(); const near = project() ?? studio.data?.projects[0]; const b = studio.builder = newBuilder(); studio.note = null;
+  if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; if (bringBack('')) return renderStudio(); const near = project() ?? studio.data?.projects[0]; const b = studio.builder = newBuilder(); studio.note = null;
   if (near) Object.assign(b.jira, { site: near.jira.site, email: near.jira.email });
   if (near?.jiraTokenSet && quickSetup()) return connectJira(b);
   renderStudio();
@@ -305,7 +307,7 @@ async function openSetup(p = (studio.data?.projects ?? []).find((x) => x.id === 
   if (typeof panelGivesWay === 'function') panelGivesWay();
   if (!studio.open) openStudio(); if (!studio.data) await loadStudio();
   if (!p) p = (studio.data?.projects ?? []).find((x) => x.id === studio.pid) ?? null;
-  if (studio.builder?.typed) putAside(); if (bringBack(p?.id ?? null)) return renderStudio();
+  if (studio.builder?.typed) putAside(); if (bringBack(p?.id)) return renderStudio();
   studio.builder = newBuilder(p ?? undefined); renderStudio(); if (typeof enterStep === 'function') await enterStep();
 }
 // the Loop is a team's own pipeline: without one there is no such page, and the tickets are home
@@ -682,7 +684,7 @@ function practicesStep() {
 function builderHtml() {
   const b = studio.builder;
   const last = b.step === BUILD_STEPS.length - 1; const lost = studio.data?.lost; const seen = () => { try { return localStorage.getItem('lostList'); } catch { return null; } };
-  return `<div class="s-build">${lost && !studio.data.projects.length && seen() !== lost.name ? `<div class="s-note" id="lost-list" role="status">The list of projects could not be read. The damaged file is kept in Test Lab's data folder: <code title="${esc(`${lost.folder}${/^[A-Z]:/.test(lost.folder) ? '\\' : '/'}${lost.name}`)}">${esc(lost.name)}</code> <button type="button" class="link-btn" data-s="lost-seen">dismiss</button></div>` : ''}<div class="s-steps">${BUILD_STEPS.map((s, i) => `<span class="${i === b.step ? 'on' : i < b.step ? 'done' : ''}">${i < b.step ? '✓' : i + 1} ${quickSetup() && s === 'jira' ? 'Connect Jira' : STEP_TITLES[s]}</span>`).join('')}</div>
+  return `<div class="s-build"><h2 class="s-setupof">Setup of ${esc(setupOf(b.id))}</h2>${lost && !studio.data.projects.length && seen() !== lost.name ? `<div class="s-note" id="lost-list" role="status">The list of projects could not be read. The damaged file is kept in Test Lab's data folder: <code title="${esc(`${lost.folder}${/^[A-Z]:/.test(lost.folder) ? '\\' : '/'}${lost.name}`)}">${esc(lost.name)}</code> <button type="button" class="link-btn" data-s="lost-seen">dismiss</button></div>` : ''}<div class="s-steps">${BUILD_STEPS.map((s, i) => `<span class="${i === b.step ? 'on' : i < b.step ? 'done' : ''}">${i < b.step ? '✓' : i + 1} ${quickSetup() && s === 'jira' ? 'Connect Jira' : STEP_TITLES[s]}</span>`).join('')}</div>
     <div class="s-step">${builderStep()}</div>
     ${studio.note ? `<div class="g fail s-msg s-navnote" role="alert">${esc(studio.note)}</div>` : ''}
     <div class="s-nav">${studio.data?.projects.length ? '<button class="btn" data-s="builder-cancel">cancel</button>' : ''}<span class="grow"></span>${b.step > 0 ? '<button class="btn" data-s="back">← back</button>' : ''}<button class="btn primary" data-s="${last ? 'create' : 'next'}" ${isBusy('create') || (b.jira.busy && quickSetup()) ? 'disabled' : ''}>${last ? (b.id ? 'save project' : 'create project') : quickSetup() && BUILD_STEPS[b.step] === 'jira' && toConnect(b) ? (b.jira.busy ? 'connecting…' : 'connect →') : 'continue →'}</button></div></div>`;
@@ -1485,7 +1487,7 @@ function renderStudio() {
   studio.drawing = true;
   try { holdScroll(el, () => {
   const loopBeside = studio.view === 'loop' && !studio.builder && project();
-  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${(studio.runsAsk = runsAskHtml())}${silentHtml()}${heldAskHtml()}${damageAskHtml()}${jiraAskHtml()}${stagesAskHtml()}${moreAskHtml()}${studio.view === 'sessions' && !studio.builder ? sessionsPageHtml() : studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
+  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${(studio.runsAsk = runsAskHtml())}${silentHtml()}${heldAskHtml()}${damageAskHtml()}${jiraAskHtml()}${stagesAskHtml()}${moreAskHtml()}${asideHtml()}${studio.view === 'sessions' && !studio.builder ? sessionsPageHtml() : studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
   }); } finally { studio.drawing = false; }
   if (typed != null) { const n = $('#studio [data-draft]'); if (n && n.dataset.for === typedFor) n.value = typed; }
@@ -1691,6 +1693,8 @@ document.addEventListener('click', async (e) => {
   if (a === 'lost-seen') { try { localStorage.setItem('lostList', studio.data.lost.name); } catch { /* storage off */ } studio.data.lost = null; return renderStudio(); }
   if (a === 'new') return startNew();
   if (a === 'edit') return startEdit();
+  if (a === 'setup-on') { bringBack(btn.dataset.id); return renderStudio(); }
+  if (a === 'setup-drop') { setupsAside.delete(btn.dataset.id); tokensLeft(); renderStudio(); if (document.activeElement === document.body) landFocus(); return; }
   if (a === 'builder-cancel') { leaveSetup(); return renderStudio(); }
   if (b) {
     if (a === 'open-queries') { const pid = studio.builder?.id ?? studio.pid; putAside(); renderStudio(); await openSettings(); document.querySelector('#sheet [data-group=jira]')?.scrollIntoView({ block: 'start' }); return; }

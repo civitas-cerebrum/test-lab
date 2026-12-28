@@ -774,6 +774,9 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 #notify-settings .n-status.bad { color: var(--red, #e66); }
 /* the setup's step pills: a clear gap under the header (the activity list's .s-steps rule sets no padding) */
 #studio .s-build > .s-steps { padding: 20px 0 8px; margin: 0; }
+/* whose setup it is, above the steps; and the line above the tickets while one waits (a long name wraps) */
+.s-setupof { margin: 16px 0 0; font-size: 14px; font-weight: 600; color: var(--dim); overflow-wrap: anywhere; } #studio .s-setupof + .s-steps { padding-top: 10px; }
+[data-setup-aside] { margin: 10px 16px 0; flex: none; } [data-setup-aside] .ca-text b { white-space: normal; overflow-wrap: anywhere; }
 #studio .s-ticket .g.ready { color: var(--accent); } /* ready to post: the accent dot (the prototype); ⚠ is only "needs you" */
 #studio .qbox input:focus { outline: none; } /* its box has the ring */
 

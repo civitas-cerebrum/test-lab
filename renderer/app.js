@@ -875,7 +875,7 @@ document.addEventListener('click', (e) => {
     else if (act === 'needs') openNeeds(el.dataset.what);
     else if (act === 'ready' || act === 'requests') openOldest(act);
     else if (act === 'coord-ok') openCoordinatorAsk();
-    else if (act === 'studio') { panelGivesWay(); studio.view = 'tickets'; studio.foreign = null; openStudio({ back: true }); }
+    else if (act === 'studio') { panelGivesWay(); studio.view = 'tickets'; studio.foreign = null; openStudio({ tickets: true }); }
     else if (act === 'console' || act === 'health') { if (chat.open && !el.classList.contains('ss-row') && !(act === 'health' && coordWord()?.[0] === 'need')) closeChat(); else openCoordinator(); } // the Sessions list's row only ever opens it; so does the pill while a question waits
     else if (act === 'open-project') { if (typeof openProjectTicket === 'function') openProjectTicket(el.dataset.pid, el.dataset.key); }
     else if (act === 'open-session') openSessionOf(el.dataset.pid, el.dataset.key);
@@ -932,7 +932,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'k' || e.key === 'ArrowUp') { e.preventDefault(); moveSel(-1); }
   else if (e.key === 'Enter') { if (state.sel) openLoopTicket(state.sel); }
   else if (e.key === ',') openSettings();
-  else if (e.key === 'p') { panelGivesWay(); openStudio({ back: true }); }
+  else if (e.key === 'p') { panelGivesWay(); openStudio({ tickets: true }); }
   else if (e.key === 'c') { e.preventDefault(); openCoordinator(); }
   else if (state.ticket && /^[1-7]$/.test(e.key) && (!state.detail?.projectOnly || Number(e.key) === 7)) { state.tab = TABS[Number(e.key) - 1]; renderDetail(); onTicketTab(); }
 });
