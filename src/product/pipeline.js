@@ -2249,14 +2249,14 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
 
   // One defect to Jira: the issue, its link to the ticket and its own evidence. The writes are recorded; false when Jira
   // refused the issue. doing(w): what is about to be sent, kept on disk before it is.
-  async function fileOne(jira, project, key, x, writes, doing = () => {}, auto = false, look = null) {
+  async function fileOne(jira, project, key, x, writes, doing = () => {}, auto = false, look = null, unnamed = false) {
     const late = () => closed; const unsent = { ok: false, retry: true, todo: true, error: CLOSED_FIRST }; // Test Lab is closing: what has not started yet is left for Retry posting
     // what it was (who proposed it, the run's defect it is, its severity) stays with the filed write
     const by = { ...(x.by ? { by: x.by } : {}), ...(x.defect ? { defect: x.defect } : {}), ...(x.runTitle && x.runTitle !== x.summary ? { runTitle: x.runTitle } : {}), ...(x.severity ? { severity: x.severity } : {}) };
     try {
       await look?.(); doing({ kind: 'defect', title: x.summary });
       const made = await jira.createIssue({ project: project.jira.projectKey, type: x.type, summary: x.summary, markdown: x.body, parent: x.parent, labels: x.labels ?? [] });
-      const filed = { kind: 'defect', ok: true, key: made.key, url: made.url, title: x.summary, ...by, ...(auto ? { auto: ALONE.defects } : {}), ...(x.link ? { unlinked: true } : {}) }; writes.push(filed); // (unlinked: until its link was made or refused, for a post that breaks off in between)
+      const filed = { kind: 'defect', ok: true, key: made.key, url: made.url, title: x.summary, ...by, ...(unnamed ? { unnamed } : {}), ...(auto ? { auto: ALONE.defects } : {}), ...(x.link ? { unlinked: true } : {}) }; writes.push(filed); // (unlinked: until its link was made or refused, for a post that breaks off in between)
       const l = { kind: 'link', key: made.key, title: x.summary, type: x.link }; const tried = triedAt(jira); doing(x.link && made.key && !late() ? l : null);
       if (x.link && made.key && late()) writes.push({ ...l, ...unsent });
       else if (x.link && made.key) await jira.link(x.link, made.key, key).then(() => { delete filed.unlinked; }).catch((err) => err.stopped ? writes.push({ ...l, ...unsent, error: err.message }) : writes.push({ ...l, ok: false, retry: true, ...(err.unsure ? { unsure: true, tried } : {}), error: saidError(err) }));
@@ -2857,6 +2857,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     const once = async (w, tried, send) => { if (tried && await lookedFor(jira, key, { ...w, tried })) return { url: `${jira.base ?? ''}/browse/${key}`, found: true }; if (auto && closed) throw new Error(CLOSED_FIRST); doing({ ...w, others: undefined }); return send(); };
     // the bugs first, then the one comment, which names the new bugs' keys (it is never edited afterwards)
     const known = auto ? knownIn(project) : []; // sent without a person: what goes is looked at once more, files as they are now
+    // a bug filed after its comment has gone: the comment cannot name it any more, and the record says so (unnamed)
+    const commentWent = d.text == null && postRecord.sentOf(t, d).some((w) => w.kind === 'comment');
     const unfiled = []; // proposed bugs Jira refused: they stay in the queue for another try
     for (const x of d.defects ?? []) {
       if (auto) {
@@ -2869,12 +2871,12 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
         if (!(await still())) break;
         if (!goes('defects') || !bugMayGo(projects.get(pid), d, x, only)) continue; // turned off while Jira was searched
       }
-      if (!(await fileOne(jira, project, key, x, writes, doing, auto, look))) unfiled.push(x.summary);
+      if (!(await fileOne(jira, project, key, x, writes, doing, auto, look, commentWent))) unfiled.push(x.summary);
     }
     if (d.text && goes('comment')) { const why = auto && isGated(project) ? looksSecret('The comment', secretsIn(withBugKeys(d.text, writes), known)) : null; if (why) d.secrets = [...(d.secrets ?? []), why]; } // with the bugs' keys and titles in it
     if (d.text && goes('comment') && await still() && goes('comment')) {
       const text = withBugKeys(d.text, writes); const was = d.tried?.comment;
-      try { await look(); const c = await once({ kind: 'comment', text: was?.text ?? text }, was?.at, () => { doing({ kind: 'comment', text }); return jira.comment(key, text); }); url = c.url; writes.unshift({ kind: 'comment', ok: true, url: c.url, ...(c.found && was.text !== text ? { note: 'an earlier try had arrived, with the text from before your last edit' } : {}), ...alone('comment') }); }
+      try { await look(); const c = await once({ kind: 'comment', text: was?.text ?? text }, was?.at, () => { doing({ kind: 'comment', text }); return jira.comment(key, text); }); url = c.url; if (c.found) for (const w of writes) if (w.kind === 'defect' && w.ok && w.key && !String(was.text ?? '').includes(w.key)) w.unnamed = true; writes.unshift({ kind: 'comment', ok: true, url: c.url, ...(c.found && was.text !== text ? { note: 'an earlier try had arrived, with the text from before your last edit' } : {}), ...alone('comment') }); }
       catch (err) {
         pass(err);
         const lost = err.unsure ? { unsure: true, tried: err.tried ?? track.doing?.at ?? triedAt(jira) } : {}; const before = err.tried && was.text !== text ? { was: was.text } : {}; // a look that failed: what may be there is that earlier try's text
