@@ -1584,14 +1584,14 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
         assert(c.trusted(cf, plain), 'a plain folder below a trusted one starts');
         assert(!c.trusted(cf, gitWs) && !c.trusted(cf, path.join(gitWs, 'sub')) && !c.trusted(cf, wt), 'a checkout below a trusted folder is not trusted (Claude Code refuses it)');
         assert(!c.trusted(cf, os.homedir()), 'the home folder is never trusted for a background session');
-        assert.deepEqual(c.trustRecord(path.join(gitWs, 'sub')), fs.realpathSync(gitWs), 'a checkout\'s trust is recorded at its root');
-        assert.equal(c.trustRecord(plain), fs.realpathSync(plain));
+        assert.deepEqual(c.trustRecord(path.join(gitWs, 'sub')), fs.realpathSync.native(gitWs), 'a checkout\'s trust is recorded at its root');
+        assert.equal(c.trustRecord(plain), fs.realpathSync.native(plain));
         const r = c.allowTrust({ configFile: cf, folder: path.join(gitWs, 'sub'), backupDir: path.join(top, 'b') });
-        assert(r.ok && r.folder === fs.realpathSync(gitWs) && c.trusted(cf, path.join(gitWs, 'sub')) && c.trusted(cf, gitWs), 'Allow records it where Claude Code reads it'); }
+        assert(r.ok && r.folder === fs.realpathSync.native(gitWs) && c.trusted(cf, path.join(gitWs, 'sub')) && c.trusted(cf, gitWs), 'Allow records it where Claude Code reads it'); }
       // plan B: the owner allowed it; Test Lab records the trust for that folder only, with a backup, nothing else changed
       const cfg2 = path.join(dir, 'claude2.json'); const orig = { numStartups: 7, theme: 'dark', projects: { '/elsewhere': { allowedTools: ['Read'], hasTrustDialogAccepted: false } }, oauthAccount: { emailAddress: 'someone@example.com' } };
       fs.writeFileSync(cfg2, JSON.stringify(orig)); fs.chmodSync(cfg2, 0o600);
-      const realWs = fs.realpathSync(ws);
+      const realWs = fs.realpathSync.native(ws); // (the long name, where Windows gives a short one too)
       const ok = c.allowTrust({ configFile: cfg2, folder: ws, backupDir: path.join(dir, 'backups'), now: new Date('2026-12-18T10:00:00Z') });
       assert(ok.ok, ok.error); assert.equal(fs.readFileSync(ok.backup, 'utf8'), JSON.stringify(orig), 'a backup of the file as it was');
       const after = JSON.parse(fs.readFileSync(cfg2, 'utf8'));
