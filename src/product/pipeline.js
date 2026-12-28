@@ -1466,7 +1466,7 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       const where = r ?? (path.isAbsolute(p) ? realish(p) : null);
       const name = clip(at(where) ?? path.basename(p), 200);
       const ext = path.extname(r ?? p).toLowerCase();
-      const why = !path.isAbsolute(p) ? 'not a full path' : !roots.some((root) => inside(where, root)) ? 'outside the project' : !r || !st ? 'not found' : !st.isFile() ? 'not a file'
+      const why = !path.isAbsolute(p) ? 'not a full path' : !roots.some((root) => inside(where, root)) ? 'outside the project' : !r && p.includes('••••••') ? 'its name has a saved password, so it was not looked for: give it another name' : !r || !st ? 'not found' : !st.isFile() ? 'not a file'
         : !ATTACH_EXT.test(r) ? `not evidence: ${ext || 'no extension'}` : st.size > 25 * 1024 * 1024 ? `too large: ${Math.round(st.size / 1048576)} MB, the limit is 25 MB` : null;
       if (why) { refused.push({ name, why }); continue; }
       if (out.some((a) => a.path === r)) continue;
@@ -1520,21 +1520,24 @@ function createPipeline({ trustedDir = () => true, trustedRepo = () => true, dir
       patient(() => fs.renameSync(tmp, f)); return true;
     } catch { try { if (out != null) fs.closeSync(out); fs.rmSync(tmp, { force: true }); } catch { /* nothing to clean */ } return false; } finally { if (fd != null) { try { fs.closeSync(fd); } catch { /* closed */ } } }
   }
-  function maskRunFolder(dir, secrets) {
-    if (!secrets?.length) return 0;
+  // (their names too, also of folders: what the texts call them is masked the same way, so it still finds them. keep: the verdict file)
+  function maskRunFolder(dir, secrets, keep = null) {
+    if (!secrets?.length) return 0; const mask = masker(secrets); const dirs = [];
+    const rename = (d, name) => { const to = mask(name); const from = path.join(d, name); if (to === name || from === keep) return; const { name: base, ext } = path.parse(to); let at = path.join(d, to); for (let n = 2; fs.existsSync(at); n += 1) at = path.join(d, `${base} (${n})${ext}`); try { patient(() => fs.renameSync(from, at)); changed++; } catch { /* another program holds it: its text is masked all the same */ } };
     const MASK_FILES = 5000; let seen = 0; let changed = 0; const todo = [dir];
     while (todo.length && seen < MASK_FILES) {
       const d = todo.pop(); let list = []; try { list = fs.readdirSync(d, { withFileTypes: true }); } catch { continue; }
       for (const e of list) {
-        if (e.isSymbolicLink()) continue;
-        if (e.isDirectory()) { if (e.name !== '.git' && e.name !== 'node_modules') todo.push(path.join(d, e.name)); continue; }
+        if (e.isSymbolicLink()) { rename(d, e.name); continue; }
+        if (e.isDirectory()) { if (e.name !== '.git' && e.name !== 'node_modules') { todo.push(path.join(d, e.name)); dirs.push([d, e.name]); } continue; }
         if (!e.isFile() || ++seen > MASK_FILES) continue;
-        if (maskFile(path.join(d, e.name), secrets)) changed++;
+        if (maskFile(path.join(d, e.name), secrets)) changed++; rename(d, e.name);
       }
     }
+    for (const [d, name] of dirs.reverse()) rename(d, name); // (what is inside one first: it was found later)
     return changed;
   }
-  function maskVerdict(outFile, pid) { try { const p = projects.get(pid); return p ? maskRunFolder(path.dirname(outFile), secretsOf(p)) : 0; } catch { return 0; } }
+  function maskVerdict(outFile, pid) { try { const p = projects.get(pid); return p ? maskRunFolder(path.dirname(outFile), secretsOf(p), outFile) : 0; } catch { return 0; } }
   // Every draft that a new run, a new verdict or a brought-back draft set aside is kept with the ticket, newest first
   // (the last EARLIER_MAX of them), with the edits typed into it.
   const EARLIER_MAX = 6;
