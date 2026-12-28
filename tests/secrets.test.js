@@ -113,6 +113,11 @@ put('out/p.png', `DB_PASSWORD=${S}`); assert.deepEqual(secretsInFile(path.join(r
     if (Buffer.byteLength(v) >= 5) for (const user of ['', 'a:', 'qa:', 'tess:', 'tester@example.test:']) for (const [name, f] of [['base64', (t) => t], ['base64 for an address', (t) => t.replace(/\+/g, '-').replace(/\//g, '_')], ['base64 in an address', encodeURIComponent]]) {
       const x = f(Buffer.from(user + v + (user.length % 2 ? '\n' : '')).toString('base64')); const got = mask([v], `Basic ${x}`); const [l, r] = got.slice(6).split('••••••'); if (r === undefined || r.replace(/%3D|=/g, '').length > 4 || l.length > Math.ceil((user.length * 4) / 3) + 1) bad.push(`${name} of ${user}${v}: ${got}`); }
   }
+  // at the end of a text nothing of the value is left in base64, whatever its length: with the = and without, as it is and for an address
+  for (const v of ['Rust-Egret-9054-lo', 'Rust-Egret-9054-loa', 'Rust-Egret-9054-loam', '>>?~Wren??>', '>>?~Wren??>>', '>>?~Wren??>>?', 'Shop1', 'Shop12', 'Shop1-3']) for (const user of ['', 'a:', 'qa:']) {
+    const b = Buffer.from(user + v); const ways = [b.toString('base64'), b.toString('base64url')]; ways.push(ways[0].replace(/=+$/, ''), ways[0].replace(/\+/g, '-').replace(/\//g, '_'), encodeURIComponent(ways[0]), low(encodeURIComponent(ways[0])));
+    for (const x of ways) { const got = mask([v], `<${x}>`); if (!(user ? /^<[\w+/%-]{1,6}••••••>$/ : /^<••••••>$/).test(got)) bad.push(`base64 to its end, ${user}${v}: ${x} -> ${got}`); }
+  }
   const words = 'The tester opened the shop, passed the demo step and tested it. Words like this, admin, latest, Contest, dGVz, YWRt, VERDICT: pass, 12:45, order 123456, aGVsbG8 and MTIz stand as they are.';
   for (const v of ['q9z!', 'a1&b', 'zz<1', 'p"w1', 'hey1', '9 81']) if (mask([v], words) !== words) bad.push(`a short value covers ordinary words: ${v}: ${mask([v], words)}`);
   // nothing that a short value's base64 leaves is a plain word or a number, and none of four characters is looked for
