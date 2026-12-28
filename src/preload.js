@@ -85,6 +85,8 @@ contextBridge.exposeInMainWorld('lab', {
     events: (...a) => ipcRenderer.invoke('studio-events', ...a),
     draftEdit: (...a) => ipcRenderer.invoke('studio-draft-edit', ...a),
     editPr: (...a) => ipcRenderer.invoke('studio-draft-edit-pr', ...a),
+    lookPr: (...a) => ipcRenderer.invoke('studio-draft-look-pr', ...a),
+    hideTyped: (...a) => ipcRenderer.invoke('studio-draft-hide', ...a),
     dropPr: (...a) => ipcRenderer.invoke('studio-draft-drop-pr', ...a),
     restorePr: (...a) => ipcRenderer.invoke('studio-draft-restore-pr', ...a),
     dropDefect: (...a) => ipcRenderer.invoke('studio-draft-drop-defect', ...a),
