@@ -166,6 +166,18 @@ const temp = require('./temp.js'); const T = fs.realpathSync.native(temp('t'));
     assert.equal((await X.call['studio-engine']({ mode: 'claude-code' })).mode, 'claude-code'); await until(async () => (await X.call['studio-status'](id)).active, 'the queue to go on once it is chosen'); s = await X.call['studio-status'](id); assert(!s.noEngine); assert(!('lost' in JSON.parse(fs.readFileSync(f, 'utf8')))); await X.product.pipeline.stop(id); X.product.close();
     console.log('9 a damaged choice of what runs use: the last good copy is used, or nothing starts until it is chosen again');
   }
+  { // 10 quit in the middle of a setup: the token it had stored goes at the next start; a project's own, and one nobody noted, stay
+    const D = path.join(T, 'half-setup'); const file = path.join(D, 'vault.json'); const names = () => Object.keys(JSON.parse(fs.readFileSync(file, 'utf8'))).sort(); const own = 'jira:x.atlassian.net:qa_example.test'; const half = 'jira:y.atlassian.net:qa_example.test'; const connect = (X, site) => X.call['studio-jira-connect']({ site, email: 'qa@example.test', token: 'stub-token' });
+    let X = open(D); assert((await connect(X, 'x.atlassian.net')).ok); assert((await X.call['studio-save-project']({ project: base(checkout('half-shop')) })).ok); assert.deepEqual(names().filter((n) => /^(jira|setup):/.test(n)), [own], 'a note stays after the save');
+    assert((await connect(X, 'y.atlassian.net')).ok); assert((await connect(X, 'x.atlassian.net')).ok); assert(names().includes(half), 'not stored while the setup is open'); X.product.close();
+    { const v = JSON.parse(fs.readFileSync(file, 'utf8')); v['jira:old.atlassian.net:qa_example.test'] = v[own]; fs.writeFileSync(file, JSON.stringify(v)); }
+    X = open(D); assert.deepEqual(names().filter((n) => /^(jira|setup):/.test(n)), ['jira:old.atlassian.net:qa_example.test', own], 'the token of a setup that was quit'); assert.equal((await X.call['studio-state']()).projects[0].jiraTokenSet, true);
+    // a setup that waits while another is saved keeps what it stored
+    assert((await connect(X, 'y.atlassian.net')).ok); const p = (await X.call['studio-state']()).projects[0]; assert((await X.call['studio-save-project']({ more: true, project: p })).ok); assert(names().includes(half), 'the save of another setup took it'); await X.call['studio-setup-left'](); assert(!names().includes(half));
+    // the list of projects is lost: nobody can say what is used, so nothing goes
+    assert((await connect(X, 'x.atlassian.net')).ok); X.product.close(); for (const n of ['projects.json', 'projects.json.bak']) fs.writeFileSync(path.join(D, n), '{ broken'); X = open(D); await X.call['studio-state'](); assert(names().includes(own), 'a token went while the list of projects was lost'); X.product.close();
+    console.log('10 a Jira token of a setup that was quit in the middle is removed at the next start, and only that');
+  }
   jira.close?.();
   console.log('onboarding: all checks passed'); process.exit(0);
 })().catch((err) => { console.error(err); process.exit(1); });

@@ -175,7 +175,11 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // was not saved. Only those are looked at here: with a damaged list of projects every token would look unused.
   const setupTokens = new Set();
   const dropTokens = (names) => { const gone = unusedTokens(vault.names(), projects.all().projects).filter((n) => names.has(n)); for (const n of gone) vault.delete(n); };
-  const setupOver = () => { dropTokens(setupTokens); setupTokens.clear(); };
+  // What a setup brought is also noted in the vault (by a digest, never the value), until it is saved or given up: when Test Lab
+  // is quit in the middle of one, the next start finds it, and no setup is open then. Not while the list of projects is lost.
+  const noteOf = (name) => `setup:${require('node:crypto').createHash('sha256').update(name).digest('hex').slice(0, 32)}`;
+  const setupOver = () => { dropTokens(setupTokens); for (const n of setupTokens) vault.delete(noteOf(n)); setupTokens.clear(); };
+  try { const names = vault.names(); for (const n of names) if (n.startsWith('jira:') && names.includes(noteOf(n))) setupTokens.add(n); if (setupTokens.size && !lostList()) setupOver(); } catch (err) { console.error('a sign-in of a setup that was not finished could not be removed:', err.code ?? err.message); }
   ipcMain.handle('studio-setup-left', safe(() => { setupOver(); return { ok: true }; }));
   ipcMain.handle('studio-jira-connect', safe(async ({ site: typedSite, email: typedEmail, token }) => {
     const site = siteOf(typedSite); const email = emailOf(typedEmail); const name = tokenName(site, email); // cleaned once, here: the window goes on with what this answers
@@ -185,7 +189,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     const client = jiraWith({ site, email, token: t });
     const me = await client.myself();
     const list = await client.projects();
-    if (String(token ?? '').trim()) { vault.set(name, t); setupTokens.add(name); }
+    if (String(token ?? '').trim()) { vault.set(noteOf(name), 'setup'); vault.set(name, t); setupTokens.add(name); }
     return { ok: true, site, email, me: { name: me.name }, projects: list, recent: await client.recentProjects(), fromPipeline };
   }));
   ipcMain.handle('studio-jira-discover', safe(async ({ site, email, projectKey }) => {
@@ -221,7 +225,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
       vault.delete(k);
     }
   };
-  ipcMain.handle('studio-save-project', safe(({ project, passwords = {}, secrets = {}, githubToken = '', permissions = null }) => {
+  ipcMain.handle('studio-save-project', safe(({ project, passwords = {}, secrets = {}, githubToken = '', permissions = null, more = false }) => {
     if (String(githubToken ?? '').trim().length > 300) return { ok: false, problems: ['The GitHub token has more than 300 characters, so it is not one: paste the token only'] };
     const before = project.id ? projects.get(String(project.id)) : null;
     // the setup knows nothing of the team's rules and tools: they stay as stored, whatever it sends
@@ -231,7 +235,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     const keep = new Set(r.project.properties.filter((x) => x.secret).map((x) => x.name));
     for (const x of before?.properties ?? []) if (x.secret && !keep.has(x.name)) vault.delete(`prop:${r.project.id}:${x.name}`);
     for (const x of r.project.properties) { const v = secrets[x.name]; if (x.secret && typeof v === 'string' && v) vault.set(`prop:${r.project.id}:${x.name}`, v); }
-    dropPasswords(before, r.project); if (before) setupTokens.add(tokenName(before.jira.site, before.jira.email)); setupOver();
+    dropPasswords(before, r.project); { const had = before && tokenName(before.jira.site, before.jira.email); if (more) { if (had) dropTokens(new Set([had])); } else { if (had) setupTokens.add(had); setupOver(); } } // (more: another setup waits to be gone on with, and may use what it stored)
     for (const a of r.project.accounts) { const pw = passwords[a.env]; if (typeof pw === 'string' && pw) vault.set(`account:${r.project.id}:${a.env}`, pw); }
     if (typeof githubToken === 'string' && githubToken.trim()) vault.set('github:token', githubToken.trim());
     onProjectsChanged();
