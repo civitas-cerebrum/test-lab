@@ -439,20 +439,30 @@ function gitRoot(real) { for (let d = real; ; d = path.dirname(d)) { if (fs.exis
 const trustRecord = (folder) => { const real = realFolder(folder); return gitRoot(real) ?? real; };
 // Claude Code keys its project records by path with forward slashes, on Windows too (C:/Users/...)
 const trustKey = (d) => (process.platform === 'win32' ? String(d).replace(/\\/g, '/') : String(d));
-function trusted(configFile, folder) {
+// The names under which Claude Code looks a folder up: the real path as the disk spells it, and on Windows also the one its
+// start folder has when links are followed but a short name (RUNNER~1) or a letter made with subst stays (asked of Claude
+// Code 2.1.358: either is accepted; a linked name or other capitals are not). Allow writes the first, which every start reads.
+function claudeNames(folder, { platform = process.platform, native = fs.realpathSync.native, plain = fs.realpathSync } = {}) {
+  let real = null; try { real = native(String(folder)); } catch { return [path.resolve(String(folder))]; }
+  if (platform !== 'win32') return [real];
+  let own = real; try { own = plain(String(folder)); } catch { /* the one name */ }
+  return own.toLowerCase() === real.toLowerCase() ? [real] : [real, own];
+}
+function trusted(configFile, folder, how) {
   let j = null; try { j = readJsonFile(configFile); } catch { return false; }
   const projects = j?.projects ?? {};
   const yes = (d) => projects[trustKey(d)]?.hasTrustDialogAccepted === true || projects[d]?.hasTrustDialogAccepted === true;
-  const home = realFolder(os.homedir());
-  const real = realFolder(folder);
-  if (real === home) return false;
-  const root = gitRoot(real);
-  if (root) return root !== home && yes(root);
-  for (const start of new Set([path.resolve(folder), real])) {
-    for (let d = start; ; d = path.dirname(d)) { if (d !== home && yes(d)) return true; if (path.dirname(d) === d) break; }
-  }
-  return false;
+  const homes = claudeNames(os.homedir()); const atHome = (d) => homes.includes(d);
+  return claudeNames(folder, how).some((name) => {
+    if (atHome(name)) return false;
+    const root = gitRoot(name); if (root) return !atHome(root) && yes(root);
+    for (let d = name; ; d = path.dirname(d)) { if (!atHome(d) && yes(d)) return true; if (path.dirname(d) === d) return false; }
+  });
 }
+// the folder whose OK is asked for, as it is shown: another name than the person's only when it is another folder
+const askedAt = (folder) => { const at = trustRecord(folder); return sameFolder(at, folder) ? folder : at; };
+// the folder a refusal of Claude Code names, which writes it in its own spelling (the longest: "web" is in "web-shop" too)
+const namedIn = (error, folders) => folders.map((f) => [f, Math.max(...[f, ...claudeNames(f)].map((n) => (String(error).includes(n) ? n.length : 0)))]).filter(([, n]) => n).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 // Where Test Lab and the coordinator exchange files: a dot-folder inside the folder the coordinator runs in, which
 // Claude Code already lets it use. Created on demand; in a git checkout it is excluded locally (git-exclude.js),
 // never in a tracked .gitignore. Files of the old place (Test Lab's data folder) are moved once.
@@ -617,4 +627,4 @@ function explainStart({ folder = null, workspace = null, error = '', own = false
   return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
 }
 
-module.exports = { createStop, isFolder, autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, heldList, listedHold, takeProposals, takeJiraRequests, writeResult, createProofs, calledBy, jiraRequestText, proposalAnswer, privateOf, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, phoneFree, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+module.exports = { createStop, isFolder, autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, askedAt, claudeNames, namedIn, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, heldList, listedHold, takeProposals, takeJiraRequests, writeResult, createProofs, calledBy, jiraRequestText, proposalAnswer, privateOf, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, phoneFree, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };

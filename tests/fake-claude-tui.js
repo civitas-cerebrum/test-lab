@@ -40,10 +40,16 @@ const readConfig = () => { try { return JSON.parse(fs.readFileSync(config, 'utf8
 // entry or one above it
 // Claude Code keys a folder with forward slashes on Windows (C:/Users/...); the fixtures may write either form
 const key = (d) => (process.platform === 'win32' ? d.replace(/\\/g, '/') : d);
+// (asked of Claude Code 2.1.358 on Windows: the folder's entry counts under its long name, and under the name the folder
+// was started with, a short one or a letter made with subst; a refusal gives the long one)
+const longName = (d) => { try { return fs.realpathSync.native(d); } catch { return path.resolve(d); } };
 const isTrusted = (dir) => {
-  const raw = readConfig().projects ?? {}; const p = new Proxy(raw, { get: (o, d) => o[key(String(d))] ?? o[d] }); const real = (() => { try { return fs.realpathSync(dir); } catch { return path.resolve(dir); } })();
-  for (let d = real; ; d = path.dirname(d)) { if (fs.existsSync(path.join(d, '.git'))) return !!p[d]?.hasTrustDialogAccepted; if (path.dirname(d) === d) break; }
-  for (let d = real; ; d = path.dirname(d)) { if (p[d]?.hasTrustDialogAccepted) return true; if (path.dirname(d) === d) return false; }
+  const raw = readConfig().projects ?? {}; const yes = (d) => (raw[key(d)] ?? raw[d])?.hasTrustDialogAccepted === true;
+  const own = (() => { try { return fs.realpathSync(dir); } catch { return path.resolve(dir); } })();
+  return [...new Set([longName(dir), own])].some((real) => {
+    for (let d = real; ; d = path.dirname(d)) { if (fs.existsSync(path.join(d, '.git'))) return yes(d); if (path.dirname(d) === d) break; }
+    for (let d = real; ; d = path.dirname(d)) { if (yes(d)) return true; if (path.dirname(d) === d) return false; }
+  });
 };
 
 // ── a tester session, played as a script ──
@@ -238,7 +244,7 @@ if (argv.includes('--bg')) {
   if (config) {
     const a = argv.indexOf('--add-dir'); const dirs = [];
     if (a >= 0) for (let k = a + 1; k < argv.length && !argv[k].startsWith('--'); k += 1) dirs.push(argv[k]);
-    if (!isTrusted(process.cwd())) { process.stderr.write(`Error: Workspace not trusted. Run \`claude\` in ${process.cwd()} once and accept the trust prompt, then retry.\n`); process.exit(1); }
+    if (!isTrusted(process.cwd())) { process.stderr.write(`Error: Workspace not trusted. Run \`claude\` in ${longName(process.cwd())} once and accept the trust prompt, then retry.\n`); process.exit(1); }
     const no = dirs.find((d) => !isTrusted(d));
     if (no) { process.stderr.write(`Added folder not trusted: ${no}. Leave out its --add-dir or, if you trust it and everything in its repository or folder, start claude there once and accept the trust prompt.\n`); process.exit(1); }
     // Claude Code refusing although its record says trusted (a record kept under another key, say)

@@ -235,8 +235,11 @@ function tile(listKey, i, f) {
 document.addEventListener('error', (e) => {
   const img = e.target; if (img?.tagName !== 'IMG') return; if (img.closest('.v-body')) { const no = document.createElement('div'); no.className = 'dim'; no.setAttribute('role', 'status'); no.style.padding = '16px'; no.textContent = 'This file cannot be shown as a picture: it is empty, damaged or not a picture. "open externally" opens it in another program.'; img.replaceWith(no); return; }
   const t = img.closest('.tile'); if (!t || t.classList.contains('broken')) return;
-  t.classList.add('broken'); t.title = `${t.title} (cannot be shown as a picture)`;
-  const ph = document.createElement('div'); ph.className = 'ph'; ph.setAttribute('aria-hidden', 'true'); ph.textContent = KIND_ICON.file; img.replaceWith(ph);
+  // (not while the button is down on it: with the pressed picture gone the browser sends no click, and the preview stays shut)
+  const swap = () => { if (redrawLater(img, swap)) return; if (!img.isConnected) return;
+    t.classList.add('broken'); t.title = `${t.title} (cannot be shown as a picture)`;
+    const ph = document.createElement('div'); ph.className = 'ph'; ph.setAttribute('aria-hidden', 'true'); ph.textContent = KIND_ICON.file; img.replaceWith(ph); };
+  swap();
 }, true);
 const KIND_ICON = { video: '▶', image: '▣', doc: '¶', text: '≡', file: '◫', missing: '∅' };
 function fileRow(listKey, i, f) {

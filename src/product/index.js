@@ -346,7 +346,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // the folders runs need the person's OK for, with where Claude Code keeps it (a checkout's root) and whether it can be kept at all
   const homeDir = () => { try { return require('node:fs').realpathSync(require('node:os').homedir()); } catch { return require('node:os').homedir(); } };
   const atHome = (dir) => coord.sameFolder(coord.trustRecord(dir), homeDir()); // Claude Code keeps no OK for the home folder, nor for one whose git repository is the home folder
-  const folderInfo = (pid, dirs) => dirs.map((dir) => ({ dir, record: coord.trustRecord(dir), home: atHome(dir), own: coord.sameFolder(dir, projects.get(pid)?.repo) }));
+  const folderInfo = (pid, dirs) => dirs.map((dir) => ({ dir, record: coord.trustRecord(dir), shown: coord.askedAt(dir), home: atHome(dir), own: coord.sameFolder(dir, projects.get(pid)?.repo) }));
   // a token that is not there is known without asking Jira, also when nothing asks (auto pick-up off)
   const noToken = (pid) => { const p = projects.get(pid); if (!p || tokenFor(p.jira.site, p.jira.email)) return {}; const no = noTokenOf(p.jira.site, p.jira.email); return { lastError: no.error, lastErrorKind: no.kind }; };
   const statusOf = (pid, how) => ({ ...pipeline.status(pid, how), ...noToken(pid) }); // for the window and for the coordinator's file: both are told the same

@@ -1584,14 +1584,23 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
         assert(c.trusted(cf, plain), 'a plain folder below a trusted one starts');
         assert(!c.trusted(cf, gitWs) && !c.trusted(cf, path.join(gitWs, 'sub')) && !c.trusted(cf, wt), 'a checkout below a trusted folder is not trusted (Claude Code refuses it)');
         assert(!c.trusted(cf, os.homedir()), 'the home folder is never trusted for a background session');
-        assert.deepEqual(c.trustRecord(path.join(gitWs, 'sub')), fs.realpathSync(gitWs), 'a checkout\'s trust is recorded at its root');
-        assert.equal(c.trustRecord(plain), fs.realpathSync(plain));
+        assert.deepEqual(c.trustRecord(path.join(gitWs, 'sub')), fs.realpathSync.native(gitWs), 'a checkout\'s trust is recorded at its root');
+        assert.equal(c.trustRecord(plain), fs.realpathSync.native(plain));
         const r = c.allowTrust({ configFile: cf, folder: path.join(gitWs, 'sub'), backupDir: path.join(top, 'b') });
-        assert(r.ok && r.folder === fs.realpathSync(gitWs) && c.trusted(cf, path.join(gitWs, 'sub')) && c.trusted(cf, gitWs), 'Allow records it where Claude Code reads it'); }
+        assert(r.ok && r.folder === fs.realpathSync.native(gitWs) && c.trusted(cf, path.join(gitWs, 'sub')) && c.trusted(cf, gitWs), 'Allow records it where Claude Code reads it');
+        // Windows gives one folder two names (RUNNER~1, a letter made with subst): Claude Code takes the OK under either, so an
+        // earlier one under the short name counts; nothing above or beside it does. A link stands for the short name here.
+        const short = path.join(top, 'GIT~1'); fs.symlinkSync(gitWs, short, 'junction'); const win = { platform: 'win32', plain: () => short }; const only = (d) => { const f = path.join(top, 'one.json'); fs.writeFileSync(f, JSON.stringify({ projects: { [K(d)]: { hasTrustDialogAccepted: true } } })); return f; };
+        assert.deepEqual(c.claudeNames(gitWs, win), [fs.realpathSync.native(gitWs), short]); assert.deepEqual(c.claudeNames(gitWs, { ...win, plain: () => fs.realpathSync.native(gitWs).toUpperCase() }), [fs.realpathSync.native(gitWs)], 'other capitals are no second name: Claude Code refuses them');
+        assert(c.trusted(only(short), gitWs, win) && c.trusted(only(fs.realpathSync.native(gitWs)), gitWs, win), 'an OK kept under the other name of the folder is not seen'); assert(!c.trusted(only(top), gitWs, win) && !c.trusted(only(plain), gitWs, win) && !c.trusted(only(path.join(short, 'sub')), gitWs, win), 'another folder counts');
+        if (process.platform !== 'win32') assert(!c.trusted(only(short), short), 'a linked name counts, and Claude Code refuses it');
+        assert.equal(c.askedAt(gitWs), gitWs); assert.equal(c.askedAt(path.join(gitWs, 'sub')), fs.realpathSync.native(gitWs)); assert.equal(c.askedAt(short), short, 'the same folder under two names is said to be inside another one');
+        const near = path.join(top, 'git-ws-2'); fs.mkdirSync(near); const said = (d) => `Error: Workspace not trusted. Run \`claude\` in ${fs.realpathSync.native(d)} once and accept the trust prompt, then retry.`;
+        assert.equal(c.namedIn(said(near), [gitWs, near]), near, 'the refusal is taken for another folder'); assert.equal(c.namedIn(said(gitWs), [near, short]), short, 'a refusal in the long name is not known'); assert.equal(c.namedIn('Error: x', [gitWs]), null); }
       // plan B: the owner allowed it; Test Lab records the trust for that folder only, with a backup, nothing else changed
       const cfg2 = path.join(dir, 'claude2.json'); const orig = { numStartups: 7, theme: 'dark', projects: { '/elsewhere': { allowedTools: ['Read'], hasTrustDialogAccepted: false } }, oauthAccount: { emailAddress: 'someone@example.com' } };
       fs.writeFileSync(cfg2, JSON.stringify(orig)); fs.chmodSync(cfg2, 0o600);
-      const realWs = fs.realpathSync(ws);
+      const realWs = fs.realpathSync.native(ws); // (the long name, where Windows gives a short one too)
       const ok = c.allowTrust({ configFile: cfg2, folder: ws, backupDir: path.join(dir, 'backups'), now: new Date('2026-12-18T10:00:00Z') });
       assert(ok.ok, ok.error); assert.equal(fs.readFileSync(ok.backup, 'utf8'), JSON.stringify(orig), 'a backup of the file as it was');
       const after = JSON.parse(fs.readFileSync(cfg2, 'utf8'));
