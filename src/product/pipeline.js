@@ -1509,7 +1509,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       const why = !path.isAbsolute(p) ? 'not a full path' : !roots.some((root) => inside(where, root)) ? 'outside the project' : !r && p.includes('••••••') ? 'its name has a saved password, so it was not looked for: give it another name' : !r || !st ? 'not found' : !st.isFile() ? 'not a file'
         : !ATTACH_EXT.test(r) ? `not evidence: ${ext || 'no extension'}` : st.size > 25 * 1024 * 1024 ? `too large: ${Math.round(st.size / 1048576)} MB, the limit is 25 MB` : null;
       if (why) { refused.push({ name, why }); continue; }
-      if (out.some((a) => a.path === r)) continue;
+      // (named twice; or two names that became one when the saved password in them was hidden: the other file is beside it, with a number. Which one was meant is not known)
+      if (out.some((a) => a.path === r)) { const { dir: at2, name: base, ext: e2 } = path.parse(r); if (p.includes('••••••') && fs.existsSync(path.join(at2, `${base} (2)${e2}`)) && !refused.some((x) => x.name === name)) refused.push({ name, why: 'another file has the same name now that the saved password in it is hidden: give it another name' }); continue; }
       if (out.length < FILES_MAX) out.push({ path: r, name: path.basename(r), size: st.size }); else refused.push({ name, why: `only ${FILES_MAX} files go along` });
     }
     if (all.length > LOOKED_AT) refused.push({ name: `${all.length - LOOKED_AT} more`, why: `only the first ${LOOKED_AT} were looked at` });
