@@ -69,6 +69,9 @@ new MutationObserver(() => { if (questions.length) pageBehind(); }).observe(docu
 const DIALOG_SETTLES = 500;
 function confirmDialog(html, buttons) {
   const el = document.getElementById('overlay');
+  // One question at a time in this place. Both clicks of a double click asked when the answer they wait for came late: the
+  // second question was drawn over the first, which nobody could answer any more, and the page behind stayed locked.
+  questions.find((q) => q.root === el)?.leave();
   return new Promise((resolve) => {
     const opened = performance.now(); let press = null;
     const done = (v) => { el.innerHTML = ''; el.onclick = null; el.onpointerdown = null; q.close(); resolve(v); };
