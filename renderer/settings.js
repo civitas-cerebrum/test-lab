@@ -190,7 +190,7 @@ function projectHtml() {
   const first = (p.environments ?? []).find((e) => e?.name)?.name || 'test env';
   const v = sheet.envEdit ?? p.testEnv ?? '';
   return `<section class="sgroup" data-group="project"><h3>Project</h3>
-    ${kv('Project folder', `<code>${esc(p.repo ?? '')}</code>`)}
+    ${kv('Project folder', `<code>${esc(p.repo ?? '')}</code>${p.repoUnsure ? `<div class="s-warn" id="sheet-folder" role="status">This folder was saved without its full path, so which one it means is not known, and no test starts. <button type="button" class="link-btn" data-sheet="other-folder">Choose it again</button></div>` : ''}`)}
     ${kv('<label for="sheet-env">Test environment name</label>', `<span class="frow2"><input id="sheet-env" type="text" data-sheet-env="${esc(p.id)}" value="${esc(v)}" placeholder="${esc(first)}" spellcheck="false" style="width:220px">${sheet.envNote ? `<span class="${sheet.envFail ? 'g fail' : 'dim'}" style="width:auto">${esc(sheet.envNote)}</span>` : ''}</span>
       <div class="faint">Where merged work is confirmed.${hasLoop() ? ` Names the Loop's lanes ("Rework on ${esc(v.trim() || first)}");` : ''} Empty: the first environment's name.</div>`)}
     ${kv('Check Jira every', `<span class="frow2">${sheetSel('wf.pollMinutes', withStored(POLL_EVERY, p.workflow.pollMinutes, (n) => `${n} minutes`), p.workflow.pollMinutes)}${said('wf.pollMinutes')}</span>`)}
@@ -371,6 +371,7 @@ document.addEventListener('click', async (e) => {
   }
   else if (act === 'statuses-again') await loadStatuses(true);
   else if (act === 'project-remove') await removeProject((sheet.projects ?? []).find((x) => x.id === b.dataset.pid));
+  else if (act === 'other-folder') await attentionClick(act);
   else if (act === 'run-setup') {
     const p = (sheet.projects ?? []).find((x) => x.id === b.dataset.pid); if (!p) return;
     await openSetup(p);

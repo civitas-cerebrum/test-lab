@@ -1,8 +1,7 @@
 // The workflow builder's eyes: what a team's Jira project and repository already say about how they work, turned
 // into a proposed testing workflow the person confirms or corrects. Reads only; nothing here writes anywhere.
 const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
+const path = require('node:path'); const { isFull, notFull, folderOf } = require('../full-path');
 const { execFile } = require('node:child_process');
 
 const exists = (p) => { try { fs.accessSync(p); return true; } catch { return false; } };
@@ -106,12 +105,9 @@ async function discoverJira(client, project) {
 // (never waited for by the whole app: on a slow disk each answer takes seconds, and every click made meanwhile would be kept for what comes after)
 const git = (dir, args) => new Promise((done) => { execFile('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 5000, windowsHide: true }, (err, out) => done(err ? null : out.trim())); });
 
-// A folder as people type it: spaces around it do not count, and ~ is the home folder on every system (~\ on Windows)
-function folderOf(typed, home = os.homedir()) {
-  const p = String(typed ?? '').trim(); return p === '~' ? home : /^~[\\/]/.test(p) ? path.join(home, ...p.slice(2).split(/[\\/]+/)) : p;
-}
 async function discoverRepo(typed, home) {
   const dir = folderOf(typed, home);
+  if (dir && !isFull(dir)) return { ok: false, error: notFull(dir) };
   if (!dir || !exists(dir)) return { ok: false, error: 'That folder does not exist' };
   let st; try { st = fs.statSync(dir); } catch { st = null; }
   if (!st?.isDirectory()) return { ok: false, error: 'That is not a folder' };

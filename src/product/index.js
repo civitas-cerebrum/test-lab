@@ -5,7 +5,7 @@ const { pkgDir } = require('../pkgdir');
 const { createVault } = require('./vault');
 const { createProjects, patched, asTickets, SWITCHES, triggerJql, generatedJql, tokenName, strayToken, unusedTokens, siteOf, emailOf, jqlProblem } = require('./projects');
 const { createJiraClient } = require('./jira');
-const { discoverJira, discoverRepo } = require('./discover');
+const { discoverJira, discoverRepo } = require('./discover'); const { isFull } = require('../full-path');
 const { createSearch } = require('./search.js');
 const { createPipeline } = require('./pipeline');
 const { createSessionDriver } = require('./sessions'); const { claudeConfigFile } = require('../claude-home'); const { createPhones } = require('./phones'); const { createPlaces, placesOf } = require('./run-place'); const { createAdb, findAdb } = require('./device');
@@ -150,7 +150,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const authOf = () => (readEngine() === 'api-key' ? { apiKey: vault.get('claude:api-key'), claudePath: null } : { apiKey: null, claudePath: claude.path });
 
   const safe = (fn) => async (_e, ...args) => { try { return await fn(...args); } catch (err) { return { ok: false, error: String(err?.message ?? err).slice(0, 400) }; } };
-  const pub = (p) => ({ ...p, jiraTokenSet: vault.has(tokenName(p.jira.site, p.jira.email)) || !!pipelineToken(p.jira.email), accounts: p.accounts.map((a) => ({ ...a, passwordSet: vault.has(`account:${p.id}:${a.env}`) })), properties: (p.properties ?? []).map((x) => ({ ...x, valueSet: x.secret ? vault.has(`prop:${p.id}:${x.name}`) : !!x.value })), githubSet: vault.has('github:token') });
+  const pub = (p) => ({ ...p, repoUnsure: !!p.repo && !isFull(p.repo), jiraTokenSet: vault.has(tokenName(p.jira.site, p.jira.email)) || !!pipelineToken(p.jira.email), accounts: p.accounts.map((a) => ({ ...a, passwordSet: vault.has(`account:${p.id}:${a.env}`) })), properties: (p.properties ?? []).map((x) => ({ ...x, valueSet: x.secret ? vault.has(`prop:${p.id}:${x.name}`) : !!x.value })), githubSet: vault.has('github:token') });
 
   // The list of projects was damaged, its copy too: a first start again, unless it is said. The file that was put aside, until
   // a project is saved (a list from which every project was removed is there, and empty).

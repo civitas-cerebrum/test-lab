@@ -3,7 +3,7 @@
 // into an option. It gets what a run gets, and no Claude or Jira sign-in; it has a time limit, and what it prints is
 // cut and masked before anyone sees or keeps it.
 const fs = require('node:fs'); const { spawn, spawnSync } = require('node:child_process');
-const { launcher, program } = require('../winbin');
+const { launcher, program } = require('../winbin'); const { isFull } = require('../full-path');
 const { runEnv } = require('./sessions');
 
 const KEEP = 256 * 1024; // of each stream; the rest is read and dropped
@@ -36,6 +36,7 @@ function runCommand({ argv, cwd, timeoutSec, values = {}, env = {}, mask: hide =
   const mask = (s) => hide(plain(s));
   return new Promise((resolve) => {
     const no = (error, more = {}) => resolve({ ran: false, code: null, stdout: '', said: null, unread: null, lines: [], error, ...more });
+    if (!isFull(cwd)) return no(`its folder "${cwd}" is not a full path`);
     try { if (!fs.statSync(cwd).isDirectory()) return no(`its folder ${cwd} is not a folder`); } catch { return no(`its folder ${cwd} does not exist`); }
     if (alive?.closed) return no('Test Lab was closing');
     const f = fill(argv, values); if (f.error) return no(f.error);

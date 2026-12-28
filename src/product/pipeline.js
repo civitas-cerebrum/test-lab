@@ -7,7 +7,7 @@
 const fs = require('node:fs'); const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { NEED_DELAY_MS } = require('../notify'); const { recordRoots } = require('../checkout');
+const { NEED_DELAY_MS } = require('../notify'); const { recordRoots } = require('../checkout'); const { isFull } = require('../full-path');
 // a git worktree, or a folder inside a repository: Achilles records at the checkout's root, which is named first
 const besideRepo = (repo, key) => (repo ? recordRoots(repo).slice(1).map((r) => `${path.join(r, '.achilles', 'defect-confirmations', key)} or in `).join('') : ''); const { createSafeFile, plain, patient } = require('./safe-file');
 const { siftTickets, mendTickets } = require('./ticket-shape'); const { parsed } = require('../shape'); const S = require('./sessions'); const { readJsonFile } = require('../text-file');
@@ -559,7 +559,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // project was given another folder. (r: a run on record, or a run that is watched; both name it)
   const homeOf = (project, r) => (project && r?.repo && r.repo !== project.repo ? { ...project, repo: r.repo } : project);
   const foldersOf = (pid, key) => [...new Set((peek(pid).tickets[key]?.runs ?? []).map((r) => r.repo).filter(Boolean))];
-  const goneSaid = (project) => `The folder this run started in is not there any more: ${project.repo}. A new run (↻) works in the project's folder.`;
+  const goneSaid = (project) => `${isFull(project.repo) ? 'The folder this run started in is not there any more' : 'The folder this run started in was saved without its full path, so it is not known'}: ${project.repo}. A new run (↻) works in the project's folder.`;
   // the ticket's last run that was one: a try to continue it that started no session changed nothing, so it can be tried again
   const lastRun = (t) => [...(t?.runs ?? [])].reverse().find((r) => !(r.resumedFrom && !r.job && (r.notStarted || r.endedAt))) ?? null;
   const sessionOf = (t) => [...(t?.runs ?? [])].reverse().find((r) => r.sessionId && r.job && r.sdir) ?? null; // the run whose session goes on when the ticket's work is continued
@@ -583,7 +583,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // (own: the team's plugin folders this session was started with)
   const ownDirs = (slot) => [...(slot.plugins ?? []), ...(slot.achillesDir ? [slot.achillesDir] : [])];
   const rootsFor = (project, readDirs, sessionId, own = []) => [project.repo, ...recordRoots(project.repo).slice(1).map((r) => path.join(r, '.achilles')), ...readDirs, pluginDir(), ...own, sessionId ? sessions.ownFiles({ cwd: project.repo, sessionId }) : null].filter(Boolean);
-  const isDir = (d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } };
+  const isDir = (d) => { if (!isFull(d)) return false; try { // (one saved by an older Test Lab as "work/shop": it would be another folder each time)
+     return fs.statSync(d).isDirectory(); } catch { return false; } };
   const codeDirsOf = (project, stage) => { const pm = project.practices.preMerge; return stage?.purpose === 'pre-merge' && pm.where === 'local' ? pm.codeRepos : []; };
   const readDirsOf = (project, stage) => codeDirsOf(project, stage).filter(isDir);
   // Claude Code starts a session only in a folder the person said it may work in, and with --add-dir folders likewise.
@@ -1068,7 +1069,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   const waitFor = (why) => ({ error: why.reason, later: { cause: why.cause, reason: why.reason, until: new Date(Date.now() + T.againMs).toISOString(), ...(why.udid ? { udid: why.udid } : {}) } });
   // The project folder was moved, renamed, or is on a disk that is not there: nothing starts, and nothing is made in its place
   // (an empty folder would be tested, and keep the real one from taking its name back). It is looked for again by itself.
-  const folderGone = (project) => { if (isDir(project.repo)) return null; const reason = `The project folder ${project.repo} does not exist. Put it back, or choose the right one in the project's settings.`; return { error: `${reason} Nothing was started.`, later: { fix: true, reason, until: new Date(Date.now() + T.againMs).toISOString() } }; };
+  const folderGone = (project) => { if (isDir(project.repo)) return null; const reason = isFull(project.repo) ? `The project folder ${project.repo} does not exist. Put it back, or choose the right one in the project's settings.` : `The project folder "${project.repo}" was saved without its full path, so which folder it means is not known. Choose it again in the project's settings.`; return { error: `${reason} Nothing was started.`, later: { fix: true, reason, until: new Date(Date.now() + T.againMs).toISOString() } }; };
   // The environment its stage names was renamed or removed: nothing starts, and no other one is taken in its place.
   const envGone = (project, stage, goesOn = false) => { const name = goneEnv(project, stage); if (!name) return null; const reason = `The stage "${stage.name}" tests on "${name}", and this project has no environment of that name. ${goesOn ? 'Add it to continue this run, or choose another one for the stage and start the run over' : 'Add it, or choose another one for the stage'}, in Settings → Project → Environments.`; return { error: `${reason} Nothing was started.`, later: { fix: true, reason, until: new Date(Date.now() + T.againMs).toISOString() } }; };
   // Its session was told of other environments than the stage tests on by now: it is not continued, whoever or whatever asks

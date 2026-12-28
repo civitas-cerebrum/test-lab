@@ -6,7 +6,7 @@
 // the Projects runs never work the same ticket.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const path = require('node:path'); const os = require('node:os');
+const path = require('node:path'); const { isFull } = require('./full-path'); const os = require('node:os');
 const { rules: phoneRules, shellWord } = require('./coordination-files'); const { ticketParts, notDone, unknown } = require('../renderer/post-record.js'); const { choiceOf } = require('../renderer/ticket-list.js');
 const { claudeDir, jobDir, projectDir, realFolder, inside, sameFolder } = require('./claude-home'); const { excludeLocally } = require('./git-exclude'); const { textOf, readTextFile, readJsonFile } = require('./text-file'); const { called } = require('./loop'); const { patient } = require('./product/safe-file');
 
@@ -242,9 +242,10 @@ function coordinatorHold(co, key) {
 // highest folder below the home folder that has Claude Code memory or a CLAUDE.md, else the shared folder itself.
 // override (coordinator-settings.json "folder") wins when it contains the projects.
 function chooseFolder({ workspace, folders = [], home, override = null, exists = fs.existsSync }) {
-  const all = [workspace, ...folders].filter(Boolean).map((f) => path.resolve(f));
+  // (a project's folder saved without its full path, by an older Test Lab, is no folder yet: it would be another one at each start)
+  const all = [workspace, ...folders.filter((f) => isFull(f))].filter(Boolean).map((f) => path.resolve(f));
   if (!all.length) return null;
-  if (override && all.every((f) => inside(f, path.resolve(override)))) return path.resolve(override);
+  if (override && isFull(override) && all.every((f) => inside(f, path.resolve(override)))) return path.resolve(override);
   let common = all[0];
   while (!all.every((f) => inside(f, common)) && path.dirname(common) !== common) common = path.dirname(common);
   // projects in unrelated places would share only the home folder or the disk's root: too wide, so the checkout itself
