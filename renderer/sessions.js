@@ -109,8 +109,8 @@ function placeSessionTerm() {
   if (!sterm.shown) {
     sterm.shown = true; termFocus(sterm.term);
     // after "Continue": the second half of a double click lands on the button's place when the terminal is already
-    // up, and takes the keyboard to the page. Half a second on, a keyboard that is nowhere is the session's again.
-    if (Date.now() - (ss.continuedAt ?? 0) < 20e3) { ss.continuedAt = 0; setTimeout(() => { if (sterm.shown && document.activeElement === document.body) termFocus(sterm.term); }, 500); }
+    // up, and takes the keyboard to the page. Half a second on, a keyboard that is nowhere is the session's again (not while it is being stopped: Stop is off then, and the keyboard goes to what takes its place).
+    if (Date.now() - (ss.continuedAt ?? 0) < 20e3) { ss.continuedAt = 0; setTimeout(() => { if (sterm.shown && !ss.busy && document.activeElement === document.body) termFocus(sterm.term); }, 500); }
   }
 }
 window.addEventListener('resize', () => placeSessionTerm());
