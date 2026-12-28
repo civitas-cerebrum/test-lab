@@ -4,7 +4,7 @@
 // beside the docked panel, and that a secret Claude Code's state quotes shows nowhere.
 // TEST_LAB_SESSIONS_CASE: all (the checks), quit (two terminals open, then quit; tests/window.js runs several at once),
 // panel (tests/window/sessions-panel.js), pictures (the website's pictures, tests/window/pictures.js; only by name).
-const fs = require('node:fs'); const path = require('node:path');
+const fs = require('node:fs'); const path = require('node:path'); const { watch, nameOf } = require('../still-there');
 module.exports = (win, app) => {
   const R = require('./real.js')(win, { input: 'events' });
   const { wait, js, click, key, focusIs, size, rect } = R;
@@ -29,8 +29,12 @@ module.exports = (win, app) => {
   const toList = async () => { await js(`showSessions()`); await until(`studio.view === 'sessions' && !ss.open && ss.loaded`, 8000, 'the Sessions list'); await wait(300); };
   const everywhere = (dir) => { const out = []; const walk = (d) => { for (const n of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, n.name); if (n.isDirectory()) walk(f); else out.push(f); } }; try { walk(dir); } catch { /* gone */ } return out; };
   win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
+  const which = process.env.TEST_LAB_SESSIONS_CASE;
+  // every terminal opened in this launch, from its start on (the coordinator's opens by itself, sometimes before the case
+  // begins): none may be left when the app goes, whoever opened it
+  const spawned = which === 'quit' ? watch() : null; const alive = () => spawned.left();
+  if (spawned) { const lib = require('node-pty'); const spawn = lib.spawn; lib.spawn = (...a) => { const p = spawn(...a); spawned.add(p.pid); return p; }; }
   win.webContents.once('did-finish-load', async () => {
-    const which = process.env.TEST_LAB_SESSIONS_CASE;
     try {
       await until(`typeof studio !== 'undefined' && !!studio.data?.projects?.length && !!chat.health?.coordinator`, 20000, 'the project and a coordinator');
       pid = await js('studio.data.projects[0].id');
@@ -42,9 +46,7 @@ module.exports = (win, app) => {
         // the third and the fourth: a session that prints without a break and is slow to end. The fourth leaves it first,
         // and the app must go on answering (before Windows 11 24H2 both froze the app, src/closepty.js)
         if (['3', '4'].includes(process.env.TEST_LAB_QUIT_N)) fs.writeFileSync(path.join(jobsDir, jobOf('SHOP-104'), 'flood'), '');
-        // every terminal opened in this launch: none may be left when the app goes, whoever opened it
-        const lib = require('node-pty'); const spawned = []; const spawn = lib.spawn; lib.spawn = (...a) => { const p = spawn(...a); spawned.push(p.pid); return p; }; const alive = () => spawned.filter((p) => { try { process.kill(p, 0); return true; } catch { return false; } });
-        app.on('quit', () => { const left = alive(); log(left.length ? `FAILED the app goes and ${left.length} of ${spawned.length} terminals are left` : `z${process.env.TEST_LAB_QUIT_N} terminals left when the app goes: none of`, spawned.length); });
+        app.on('quit', () => { const left = alive(); const n = spawned.all.length; const other = spawned.givenAway().map((p) => `${p} (now ${nameOf(p)})`); log(left.length ? `FAILED the app goes and ${left.length} of ${n} terminals are left: ${left.map((p) => `${p} ${nameOf(p)}`).join(', ')}` : `z${process.env.TEST_LAB_QUIT_N} terminals left when the app goes: none of`, n, other.length ? `| numbers of ended ones that another program has: ${other.join(', ')}` : ''); });
         await js(`openSessionOf(${JSON.stringify(pid)}, 'SHOP-104')`); await attached(15000);
         if (process.env.TEST_LAB_QUIT_N === '4') { await wait(1500); let held = 0; let last = Date.now(); const clock = setInterval(() => { held = Math.max(held, Date.now() - last); last = Date.now(); }, 20); await toList(); await wait(6000); clearInterval(clock); log('z4 left a session that keeps printing: the app was held for at most', held, 'ms'); check(held < 2500, `leaving a session held the app for ${held} ms`); await js(`openSessionOf(${JSON.stringify(pid)}, 'SHOP-104')`); await attached(15000); }
         await js('openChat()'); await until('con.attached', 10000, 'the coordinator console');
@@ -144,7 +146,7 @@ module.exports = (win, app) => {
         const how = {};
         how.row = await focusIs(); // (opened above with a script click: the page had no focus to lose)
         await toList(); await click('.ss-row[data-state="needs-you"]'); await attached(); await wait(250); how.click = await focusIs();
-        await toList(); await js(`(() => { ss.sel = ssSorted().find((x) => x.key === 'SHOP-104' && x.live).id; renderStudio(); document.activeElement?.blur?.(); })()`); await key('Enter'); await attached(); await wait(250); how.enter = await focusIs();
+        await toList(); await js(`(() => { ss.sel = ssSorted().find((x) => x.key === 'SHOP-104' && x.live)?.id; renderStudio(); document.activeElement?.blur?.(); })()`); await key('Enter'); await attached(); await wait(250); how.enter = await focusIs();
         await js(`openProjectTicket(${JSON.stringify(pid)}, 'SHOP-104')`); await until(`!!document.querySelector('#studio .s-req [data-s=open-session]')`, 8000, 'the ticket\'s link'); await wait(300);
         await click('#studio .s-req [data-s=open-session]'); await attached(); await wait(250); how.ticket = await focusIs();
         await js(`openProjectTicket(${JSON.stringify(pid)}, null)`); await wait(400);
@@ -240,6 +242,7 @@ module.exports = (win, app) => {
         await js('sterm.term.focus()'); await key('c', ['control']);
         await until(`!!document.getElementById('ss-closed')`, 8000, 'the closed terminal said'); await wait(300);
         check(await js(`document.activeElement?.dataset?.s === 'session-reattach'`), `after the terminal closed the keyboard is not on "Open terminal again": ${await focusIs()}`);
+        check(!(await js(`document.querySelector('.ss-page').innerText`)).includes('What you type goes to this session'), 'it says that typing goes to the session, with no terminal to type in');
         const closed = await js(`document.getElementById('ss-closed').innerText.replace(/\\s+/g, ' ')`); await wait(4500); // past the list's own refresh: it does not open again by itself
         const still = await js(`!!document.getElementById('ss-closed') && !sterm.attached`); await shot('sessions-terminal-closed');
         await click('[data-s=session-reattach]'); await attached(10000, 'opened again'); await wait(250); const foc = await focusIs();
@@ -247,6 +250,7 @@ module.exports = (win, app) => {
         check(/The terminal closed\. The session itself goes on\./.test(closed) && /Open terminal again/.test(closed) && still && foc === 'session terminal' && (await ticket('SHOP-104')).state === 'running', `a closed terminal is not said and reopened: ${closed}`);
         // the same in the coordinator's terminal beside it: a button leads back, with the keyboard
         await until('chat.open && con.attached', 10000, "the coordinator's terminal"); await js('con.term.focus()'); await key('c', ['control']); await until('!con.attached', 8000, 'the coordinator\'s terminal left'); await wait(500);
+        await js('refreshCo().then(renderChat)'); await wait(700); // (news of a file draws the panel anew: the terminal stays closed until it is asked for)
         const left = await js(`document.querySelector('#chat-console .bar')?.innerText.replace(/\\s+/g, ' ') ?? ''`); const way = await js(`!!document.querySelector('#chat-console [data-chat=attach]')`); await shot('sessions-coordinator-left'); check(way, `after Ctrl-C in the coordinator's terminal nothing leads back: ${left}`);
         if (way) { await click('#chat-console [data-chat=attach]'); await until('con.attached', 8000, 'the coordinator attached again'); await wait(300); const kb = await js(`!!document.activeElement?.closest('#chat-console')`); log("d Ctrl-C in the coordinator's terminal →", left, '| opened again, keyboard in it:', kb); check(kb && !(await js(`!!document.querySelector('#chat-console [data-chat=attach]')`)), 'the keyboard is not in the terminal opened again, or the button stays'); }
         // the session of a ticket is not one to make the coordinator
@@ -259,9 +263,14 @@ module.exports = (win, app) => {
         const gone = await js(`!document.getElementById('ss-closed')`);
         log('d attach fails →', failed, '| after "Open terminal again":', gone ? 'the terminal, no stale line' : 'STALE');
         check(/could not attach to [a-f0-9]+: its socket is not answering/.test(failed) && gone, `a failed attach does not show Claude Code's line: ${failed}`);
-        // stopped: nothing about a terminal is left beside "not running"
+        // Claude Code gives no list of its sessions: that is said, not that the session is gone, and not as Claude Code's own words
+        { const list = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'fail-list'); await js(`sessionsClick({ dataset: { s: 'sessions-back' } })`); await wait(300); fs.writeFileSync(list, ''); await click('.ss-row[data-state="working"]'); await until(`!!document.getElementById('ss-closed')`, 8000, 'the missing list said'); const none = await js(`document.getElementById('ss-closed').innerText.replace(/\\s+/g, ' ')`);
+          fs.rmSync(list, { force: true }); await click('[data-s=session-reattach]'); await attached(10000, 'after the list came again'); await wait(200); log('d no list →', none); check(/did not give its list of sessions/.test(none) && !/no longer lists|last line|itself goes on/.test(none), `a list that could not be read is told as: ${none}`); }
+        // stopped: nothing about a terminal is left beside "not running"; a "Stop?" left open meanwhile gives no error
         await js('sterm.term.focus()'); await key('c', ['control']); await until(`!!document.getElementById('ss-closed')`, 8000, 'closed again');
-        await stopAll(); await until(`!ssOf(ss.open)?.live`, 8000, 'the session shown as stopped'); await wait(400);
+        await js(`void sessionsClick({ dataset: { s: 'session-stop', key: ss.open } })`); await until(`!!document.querySelector('#overlay [data-dlg=yes]')`, 5000, 'the question');
+        await stopAll(); await until(`!ssOf(ss.open)?.live`, 8000, 'the session shown as stopped'); await click('#overlay [data-dlg=yes]'); await until(`!document.querySelector('#overlay .dialog') && !ss.busy`, 5000, 'the question gone'); await wait(400);
+        const late = await js(`ss.note`); log('d "Stop" pressed after it had ended →', late); check(!late, `a stop with nothing left to stop is told as: ${late}`);
         const off = await js(`document.querySelector('.ss-page.open').innerText.replace(/\\s+/g, ' ')`);
         log('d stopped while "terminal closed" was shown →', off.slice(0, 160));
         check(/This session is not running/.test(off) && !/terminal closed|Open terminal again/i.test(off), 'a stale "terminal closed" is shown beside "not running"');
@@ -288,6 +297,9 @@ module.exports = (win, app) => {
         await until(async () => { const t = await ticket('SHOP-104'); const j = jobOf('SHOP-104'); if (t.state === 'needs-you' && j && !fs.existsSync(path.join(jobsDir, j, 'answer'))) fs.writeFileSync(path.join(jobsDir, j, 'answer'), '1'); return t.state === 'awaiting-approval'; }, 40000, 'a draft');
         const t1 = await ticket('SHOP-104'); const job = jobOf('SHOP-104');
         await js(`openSessionOf(${JSON.stringify(pid)}, 'SHOP-104')`); await until(`!!document.querySelector('[data-s=session-continue]')`, 8000, 'the finished session');
+        { const leave = (sel) => js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); e.focus?.(); e.dispatchEvent(new KeyboardEvent('keydown', { key: ']', code: 'BracketRight', ctrlKey: true, bubbles: true, cancelable: true })); })()`); // the key that leaves a live session leaves a finished one too
+          for (const from of ['body', '[data-s=session-continue]']) { await leave(from); await until(`!ss.open && !!document.querySelector('.ss-row')`, 5000, `Ctrl+] on a finished session (from ${from}) to go back to the list`); await js(`openSessionOf(${JSON.stringify(pid)}, 'SHOP-104')`); await until(`!!document.querySelector('[data-s=session-continue]')`, 8000, 'the finished session again'); } log('f Ctrl+] leaves a finished session'); }
+        const costNow = async () => Number(/\$(\d+\.\d+)/.exec(await js(`document.querySelector('.ss-meta')?.innerText ?? ''`))?.[1] ?? 0); const cost0 = await costNow(); check(cost0 > 0, 'the finished session shows no cost');
         const mark = await js(`document.querySelector('.ss-meta .g').textContent + ' ' + document.querySelector('.ss-meta b').textContent`); const id0 = await js('ss.open');
         // (the list is read again while Claude Code is still reopening the session, as a status event can make it: the
         // page must wait for the session, not show a terminal that "closed")
@@ -300,6 +312,7 @@ module.exports = (win, app) => {
           await wait(60); await js('document.activeElement?.blur()'); await wait(900);
           const focus = await js(`document.activeElement?.closest('#session-console') ? 'terminal' : (document.activeElement?.tagName + '.' + (document.activeElement?.className ?? ''))`);
           log('f double click on "Continue to talk to it" → focus:', focus, '| continued', resumes() - n0, 'time(s)'); check(focus === 'terminal' && resumes() - n0 === 1, `after a double click on "Continue to talk to it" the keyboard is on ${focus}, or it was continued ${resumes() - n0} times`); }
+        { const cost = await costNow(); log('f its cost, before and after it was continued:', cost0, cost); check(cost >= cost0, `a session costs less once it is continued: $${cost0}, then $${cost}`); }
         await toList(); const glyph = await js(`document.querySelector('.ss-row[data-state=open] .g')?.textContent ?? ''`); await click('.ss-row[data-state=open]'); await attached(); await wait(300);
         await key('v'); // the stand-in writes a new verdict when asked with v
         await until(async () => (await ticket('SHOP-104')).draft?.sha !== t1.draft.sha && (await ticket('SHOP-104')).state === 'awaiting-approval', 20000, 'the new verdict'); await wait(900);

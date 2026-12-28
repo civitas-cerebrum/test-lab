@@ -59,7 +59,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   assert.deepEqual(d.proposal, { trigger: ['Ready for QA'], types: ['Story', 'Bug'], onPass: 'Tested', onFail: 'Rework', assignedTo: 'anyone' });
   assert.equal(d.team.find((u) => u.name === 'Tess Tester').role, 'tester'); assert.equal(d.team.find((u) => u.name === 'Dev Devlin').role, 'developer');
   console.log('1 Jira discovery proposes:', JSON.stringify(d.proposal), '| team roles:', d.team.map((u) => `${u.name}=${u.role}`).join(', '));
-  const r = discoverRepo(`${dir}/repo`);
+  const r = await discoverRepo(`${dir}/repo`);
   assert.deepEqual(r.frameworks, ['Playwright']); assert.deepEqual(r.urls, ['https://staging.shop.example.test']); assert(r.accountVars.includes('ADMIN_PASSWORD'));
   assert(!JSON.stringify(r).includes('abc123'), 'env values must not be read out');
   console.log('2 repo discovery:', r.frameworks.join(), r.urls.join(), '| account variables:', r.accountVars.join(','), '| no env values in the result');
@@ -326,10 +326,12 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     pS.close();
   }
   assert(evText.includes('••••••') && draft3.includes('••••••') && evText.includes('FLAGS_HOST=https://flags.example.test'));
+  // the session quoted each of them in base64 too, inside "qa:password" as a sign-in header has it (LAB-D234)
+  const sentAs = ['hunter2-fixture', 'bs-secret-fixture'].map((s) => Buffer.from(`qa:${s}`).toString('base64').slice(4, 20)); assert(/sent as [\w ••/+=]*••••••/.test(draft3), 'the session did not quote them in base64'); for (const s of sentAs) assert(!evText.includes(s) && !draft3.includes(s), 'a password in base64 is kept in the log or the draft');
   // the verdict file the session wrote stays in the run's folder: masked there too, like every text file beside it
   { const rd = path.join(projects.get(pid).repo, '.testlab', 'runs'); const kept = fs.readdirSync(rd, { recursive: true }).map((f) => path.join(rd, String(f))).filter((f) => /\.(json|md|txt)$/.test(f) && fs.statSync(f).isFile());
     const vf = kept.filter((f) => f.endsWith('verdict.json')); assert(vf.length > 0, 'no verdict file kept'); assert(vf.some((f) => fs.readFileSync(f, 'utf8').includes('••••••')), 'the leaked verdict is not masked on disk');
-    for (const f of kept) for (const s of ['hunter2-fixture', 'bs-secret-fixture']) assert(!fs.readFileSync(f, 'utf8').includes(s), `${s} readable in ${path.basename(f)} of the run folder`); }
+    for (const f of kept) for (const s of ['hunter2-fixture', 'bs-secret-fixture', ...sentAs]) assert(!fs.readFileSync(f, 'utf8').includes(s), `${s} readable in ${path.basename(f)} of the run folder`); }
   console.log('8b leaked secrets masked in the event log, the draft and what reached Jira; plain values kept');
   // 8c what a waiting session asks quotes a secret (a command line with a password): masked where Claude Code's state
   // enters Test Lab, so the status, the Sessions list, the activity, the notification and the stored state never carry it
@@ -450,7 +452,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     pA.close();
     assert((await kit.driver.list()).some((x) => x.id === first.job), 'closing Test Lab stops no session');
     const told7 = []; const pA2 = mk({ dir: `${dir}/state7`, notify: (n) => told7.push(n) });
-    assert.equal(tk7(pA2).state, 'running', 'found again, not marked as cut off');
+    assert.equal(tk7(pA2).state, 'needs-you', 'found again, not marked as cut off, and still waiting for its answer');
     const done7 = await until(answered(pA2, 'SHOP-104'), 8000);
     assert.equal(done7.runs.at(-1).id, first.id, 'the same run finished; no second one'); assert(!told7.some((n) => n.kind === 'unfinished'));
     { const ev = pA2.events(pid, first.id); assert.equal(ev.filter((e) => e.kind === 'you' && e.system).length, 1, 'its events are read again once, not twice'); assert(ev.some((e) => e.kind === 'turn' && /VERDICT/.test(e.text))); }
@@ -486,6 +488,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     await until(answered(pB, 'SHOP-104'), 8000);
     assert.equal(tk7(pB).runs.at(-1).job, cut.job, 'the same session, not a copy');
     { const ev = pB.events(pid, tk7(pB).runs.at(-1).id); assert(ev.length && !ev.some((e) => e.kind === 'tool' && /delegate_qa/.test(e.tool)), 'the continued run shows its own part of the session, not the earlier run again'); }
+    { const last = tk7(pB).runs.at(-1).id; const all = pB.wholeEvents(pid, last); assert.deepEqual(all, [...pB.events(pid, cut.id), ...pB.events(pid, last)], 'the whole run: what it did before it was cut off, then the rest'); assert(all.some((e) => e.kind === 'tool' && /delegate_qa/.test(e.tool))); assert.deepEqual(pB.wholeEvents(pid, '../../x'), []); const { plainSteps: steps7, stageBlocks: blocks7 } = require(`${APP}/renderer/activity.js`); const setup = blocks7(steps7(all, { state: 'running' })).find((b) => /^Setup/.test(b.label)); assert.equal(setup.label, 'Setup: started the run, resumed it'); }
     const runs7 = pB.status(pid).tickets.find((t) => t.key === 'SHOP-104').runs;
     assert.equal(runs7.at(-1).resumedFrom, cut.id);
     assert.equal((await pB.resume(pid, 'SHOP-102')).ok, false, 'nothing to resume');
@@ -893,6 +896,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       const pS = mk({ dir: `${dir}/stateS`, timing: { ...kit.timing, stallMs: 1500 } });
       pS.requeue(pid, 'SHOP-104'); await pS.poll(pid); assert((await pS.run(pid, 'SHOP-104')).ok); const t0 = Date.now();
       const tS = await until(() => { kit.answer(pS, pid); const x = pS.status(pid).tickets.find((y) => y.key === 'SHOP-104'); return x.state === 'needs-you' && /turn ended/.test(x.waiting?.text ?? '') ? x : null; }, 12000);
+      assert.equal(tS.waiting.stall, true, 'the page can tell it from a question');
       assert.equal(tS.waiting.text, 'Its turn ended without a result: open its session to see why and tell it what to do, or stop it.'); assert(Date.now() - t0 >= 1500, 'flagged before it had sat idle');
       await pS.stop(pid); pS.close(); assert(projects.save({ ...wasS, notes: wasS.notes ?? '' }).ok);
       console.log('17c a turn that ended without a result is flagged after the stall time (a minute by default):', tS.waiting.text);
@@ -1079,6 +1083,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     // Jira refuses one of two: the filed one leaves the queue, the refused one stays for another try, nothing is lost
     assert(!(await tool.handler({ ...bug, summary: 'Filed fine', evidence: [path.join(ev, 'main-repro.png')] })).isError); assert(!(await tool.handler({ ...bug, summary: 'Refused [stub:refuse]', evidence: [] })).isError);
     assert(pB.dropDefectAttachment(P, 'SHOP-104', 0, 0).ok && t20().draft.defects[0].attachments.length === 0, 'one evidence file can be left off');
+    { const x = () => t20().draft.defects[0]; const off = x().unattached; assert.equal(off.length, 1, 'and stays listed on the bug'); assert(pB.attachToDefect(P, 'SHOP-104', x().uid, off[0].path).ok); assert.deepEqual([x().attachments.map((a) => a.path), x().unattached], [[off[0].path], []], 'put back on that bug'); assert(!pB.attachToDefect(P, 'SHOP-104', x().uid, off[0].path).ok, 'twice'); assert(!pB.attachToDefect(P, 'SHOP-104', 'no such bug', off[0].path).ok); assert(pB.dropDefectAttachment(P, 'SHOP-104', x().uid, off[0].path).ok); }
     const part = await pB.post(P, 'SHOP-104', t20().draft.sha); assert(part.ok);
     tk = t20(); assert.equal(tk.state, 'awaiting-approval', 'the refused bug still waits'); assert.deepEqual(tk.draft.defects.map((y) => y.summary), ['Refused [stub:refuse]']); assert(/Not filed/.test(tk.error) && /Component/.test(tk.error), tk.error);
     assert(tk.posted.writes.some((y) => y.kind === 'defect' && y.ok && y.title === 'Filed fine' && y.by === 'assistant'));
@@ -1347,7 +1352,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     line({ detail: 'one by one please', text: '' });
     assert.equal(q({ tempo: 'active' }).status, 'ready', 'an answered question still counts as waiting while the session works on'); assert.equal(q({ tempo: 'active' }).label, 'ready · working');
     assert.equal(q({ tempo: 'active', needs: 'answer: Which one?' }).status, 'needs-you', 'a question of an active session is lost');
-    assert.deepEqual([q({ tempo: 'blocked', needs: 'answer: Which one?' }).status, q({ tempo: 'blocked', needs: 'answer: Which one?' }).reason], ['needs-you', 'answer: Which one?']);
+    assert.deepEqual([q({ tempo: 'blocked', needs: 'answer: Which one?' }).status, q({ tempo: 'blocked', needs: 'answer: Which one?' }).reason], ['needs-you', 'Which one?'], 'the word Claude Code puts before a question is said after "The coordinator asks:"');
     for (const w of [null, 'input needed', 'permission prompt', 'something new']) { const r = q({ tempo: 'blocked' }, w); assert.equal(r.status, 'needs-you'); assert(!/one by one/.test(r.reason) && /terminal below/.test(r.reason), `the person's own message is shown as the question: ${r.reason}`); }
     line({ detail: 'awaiting your yes to file it', text: 'May I file it?' }); assert.equal(q({}).reason, 'awaiting your yes to file it', 'the session\'s own line is lost');
     // an old timeline line is no silence while the conversation goes on, and a long step is no warning
@@ -1421,6 +1426,8 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert.equal(coord.chooseFolder({ workspace: repoA, folders: [repoB], home: H }), GH, 'two projects: the folder that holds them');
     mem(repoA); mem(GH);
     assert.equal(coord.chooseFolder({ workspace: repoA, home: H }), GH, 'the highest folder with the owner\'s Claude Code memory, so it applies');
+    fs.rmSync(path.join(H, '.claude'), { recursive: true }); for (const x of [repoA, GH]) mem(fs.realpathSync.native(x));
+    assert.equal(coord.chooseFolder({ workspace: repoA, home: H }), GH, 'also when it is kept under the real path, as Claude Code names it');
     assert.equal(coord.chooseFolder({ workspace: repoA, home: H, override: repoA }), repoA, 'a chosen folder that holds the projects wins');
     assert.equal(coord.chooseFolder({ workspace: repoA, folders: [repoB], home: H, override: repoA }), GH, 'a chosen folder that leaves a project out is not used');
     const far = path.join(H, 'elsewhere', 'repo'); fs.mkdirSync(far, { recursive: true });
@@ -1434,6 +1441,9 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert.deepEqual(proposed, [['SHOP-101', 'Total drops the fee', undefined]], 'one proposal per ticket file, the ticket key passed apart');
     assert.equal(JSON.parse(fs.readFileSync(path.join(PD, 'SHOP-101-a.result.json'), 'utf8')).ok, true); assert.equal(JSON.parse(fs.readFileSync(path.join(PD, 'bad.result.json'), 'utf8')).ok, false);
     assert(fs.existsSync(path.join(PD, 'done', 'SHOP-101-a.json')) && !fs.existsSync(path.join(PD, 'SHOP-101-a.json')), 'a proposal is taken once');
+    { const D = path.join(home, 'refused'); fs.mkdirSync(D); const said = (n) => { const r = JSON.parse(fs.readFileSync(path.join(D, `${n}.result.json`), 'utf8')); return [r.ok, r.message]; };
+      fs.writeFileSync(path.join(D, 'half.json'), '{"ticket":'); fs.writeFileSync(path.join(D, 'key.json'), '{"ticket":"x"}'); await coord.takeProposals(D, () => { throw new Error('taken'); }, 20, (x) => x, { settleMs: 0 });
+      assert.deepEqual([said('half'), said('key')], [[false, 'Not proposed: The proposal is not valid JSON.'], [false, 'Not proposed: "ticket" must be a ticket key such as SHOP-101.']], 'a refused proposal says so in plain words'); }
     // 20h the QA loop as the coordinator sees and drives it: sessions.json says where every ticket stands (no session
     // ids, no secrets), each event is a numbered file the waiting script prints once, and a run request is answered in words
     {
@@ -1518,7 +1528,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       const RD = path.join(cd2, 'run-requests'); fs.mkdirSync(RD, { recursive: true });
       fs.writeFileSync(path.join(RD, 'SHOP-101-a.json'), JSON.stringify({ ticket: 'SHOP-101', action: 'run' })); fs.writeFileSync(path.join(RD, 'SHOP-102-b.json'), JSON.stringify({ ticket: 'SHOP-102', action: 'rerun' }));
       fs.writeFileSync(path.join(RD, 'bad-key.json'), JSON.stringify({ ticket: '../etc', action: 'run' })); fs.writeFileSync(path.join(RD, 'bad-action.json'), JSON.stringify({ ticket: 'SHOP-104', action: 'post' })); fs.writeFileSync(path.join(RD, 'not-json.json'), '{'); fs.mkdirSync(path.join(RD, 'a-folder.json'));
-      const asked = []; assert.equal(await coord.takeRunRequests(RD, async (key, input) => { asked.push([key, input.action]); return key === 'SHOP-101' ? { ok: true, started: true, message: 'SHOP-101 is being tested.' } : { ok: false, error: 'It is running already.' }; }), 6);
+      const asked = []; assert.equal(await coord.takeRunRequests(RD, async (key, input) => { asked.push([key, input.action]); return key === 'SHOP-101' ? { ok: true, started: true, message: 'SHOP-101 is being tested.' } : { ok: false, error: 'It is running already.' }; }, 20, (x) => x, { settleMs: 0 }), 6);
       assert.deepEqual(asked.sort(), [['SHOP-101', 'run'], ['SHOP-102', 'rerun']], 'only a ticket key with run or rerun reaches Test Lab');
       const res = (n) => JSON.parse(fs.readFileSync(path.join(RD, `${n}.result.json`), 'utf8'));
       assert.deepEqual([res('SHOP-101-a').ok, res('SHOP-101-a').message], [true, 'SHOP-101 is being tested.']); assert.equal(res('SHOP-102-b').message, 'Not started: It is running already.');
@@ -1527,7 +1537,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       assert(fs.existsSync(path.join(RD, 'done', 'SHOP-101-a.json')) && !fs.existsSync(path.join(RD, 'SHOP-101-a.json')) && (await coord.takeRunRequests(RD, () => { throw new Error('taken twice'); })) === 0, 'a request is taken once');
       // what is kept of a request (done/) and its answer have the projects' secrets masked: the request is the coordinator's own text
       { const mask = (x) => String(x).split('hunter2').join('••••••'); fs.writeFileSync(path.join(RD, 'SHOP-104-c.json'), JSON.stringify({ ticket: 'SHOP-104', action: 'run', note: 'log in with hunter2 first' })); fs.writeFileSync(path.join(RD, 'odd.json'), 'hunter2 {');
-        await coord.takeRunRequests(RD, async () => ({ ok: false, error: 'The note says hunter2.' }), 20, mask);
+        await coord.takeRunRequests(RD, async () => ({ ok: false, error: 'The note says hunter2.' }), 20, mask, { settleMs: 0 });
         const kept = fs.readFileSync(path.join(RD, 'done', 'SHOP-104-c.json'), 'utf8'); const all = ['done/SHOP-104-c.json', 'done/odd.json', 'SHOP-104-c.result.json', 'odd.result.json'].map((f) => fs.readFileSync(path.join(RD, f), 'utf8')).join('\n');
         assert(!all.includes('hunter2') && JSON.parse(kept).note === 'log in with •••••• first' && JSON.parse(kept).ticket === 'SHOP-104' && !fs.existsSync(path.join(RD, 'SHOP-104-c.json')), `a handled request is kept with a secret in it: ${all}`); }
       console.log('20h the QA loop for the coordinator: sessions.json (states, no session ids), numbered events printed once by wait-events.js (newest 200 kept), run requests answered in words and taken once');
@@ -1574,14 +1584,23 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
         assert(c.trusted(cf, plain), 'a plain folder below a trusted one starts');
         assert(!c.trusted(cf, gitWs) && !c.trusted(cf, path.join(gitWs, 'sub')) && !c.trusted(cf, wt), 'a checkout below a trusted folder is not trusted (Claude Code refuses it)');
         assert(!c.trusted(cf, os.homedir()), 'the home folder is never trusted for a background session');
-        assert.deepEqual(c.trustRecord(path.join(gitWs, 'sub')), fs.realpathSync(gitWs), 'a checkout\'s trust is recorded at its root');
-        assert.equal(c.trustRecord(plain), fs.realpathSync(plain));
+        assert.deepEqual(c.trustRecord(path.join(gitWs, 'sub')), fs.realpathSync.native(gitWs), 'a checkout\'s trust is recorded at its root');
+        assert.equal(c.trustRecord(plain), fs.realpathSync.native(plain));
         const r = c.allowTrust({ configFile: cf, folder: path.join(gitWs, 'sub'), backupDir: path.join(top, 'b') });
-        assert(r.ok && r.folder === fs.realpathSync(gitWs) && c.trusted(cf, path.join(gitWs, 'sub')) && c.trusted(cf, gitWs), 'Allow records it where Claude Code reads it'); }
+        assert(r.ok && r.folder === fs.realpathSync.native(gitWs) && c.trusted(cf, path.join(gitWs, 'sub')) && c.trusted(cf, gitWs), 'Allow records it where Claude Code reads it');
+        // Windows gives one folder two names (RUNNER~1, a letter made with subst): Claude Code takes the OK under either, so an
+        // earlier one under the short name counts; nothing above or beside it does. A link stands for the short name here.
+        const short = path.join(top, 'GIT~1'); fs.symlinkSync(gitWs, short, 'junction'); const win = { platform: 'win32', plain: () => short }; const only = (d) => { const f = path.join(top, 'one.json'); fs.writeFileSync(f, JSON.stringify({ projects: { [K(d)]: { hasTrustDialogAccepted: true } } })); return f; };
+        assert.deepEqual(c.claudeNames(gitWs, win), [fs.realpathSync.native(gitWs), short]); assert.deepEqual(c.claudeNames(gitWs, { ...win, plain: () => fs.realpathSync.native(gitWs).toUpperCase() }), [fs.realpathSync.native(gitWs)], 'other capitals are no second name: Claude Code refuses them');
+        assert(c.trusted(only(short), gitWs, win) && c.trusted(only(fs.realpathSync.native(gitWs)), gitWs, win), 'an OK kept under the other name of the folder is not seen'); assert(!c.trusted(only(top), gitWs, win) && !c.trusted(only(plain), gitWs, win) && !c.trusted(only(path.join(short, 'sub')), gitWs, win), 'another folder counts');
+        if (process.platform !== 'win32') assert(!c.trusted(only(short), short), 'a linked name counts, and Claude Code refuses it');
+        assert.equal(c.askedAt(gitWs), gitWs); assert.equal(c.askedAt(path.join(gitWs, 'sub')), fs.realpathSync.native(gitWs)); assert.equal(c.askedAt(short), short, 'the same folder under two names is said to be inside another one');
+        const near = path.join(top, 'git-ws-2'); fs.mkdirSync(near); const said = (d) => `Error: Workspace not trusted. Run \`claude\` in ${fs.realpathSync.native(d)} once and accept the trust prompt, then retry.`;
+        assert.equal(c.namedIn(said(near), [gitWs, near]), near, 'the refusal is taken for another folder'); assert.equal(c.namedIn(said(gitWs), [near, short]), short, 'a refusal in the long name is not known'); assert.equal(c.namedIn('Error: x', [gitWs]), null); }
       // plan B: the owner allowed it; Test Lab records the trust for that folder only, with a backup, nothing else changed
       const cfg2 = path.join(dir, 'claude2.json'); const orig = { numStartups: 7, theme: 'dark', projects: { '/elsewhere': { allowedTools: ['Read'], hasTrustDialogAccepted: false } }, oauthAccount: { emailAddress: 'someone@example.com' } };
       fs.writeFileSync(cfg2, JSON.stringify(orig)); fs.chmodSync(cfg2, 0o600);
-      const realWs = fs.realpathSync(ws);
+      const realWs = fs.realpathSync.native(ws); // (the long name, where Windows gives a short one too)
       const ok = c.allowTrust({ configFile: cfg2, folder: ws, backupDir: path.join(dir, 'backups'), now: new Date('2026-12-18T10:00:00Z') });
       assert(ok.ok, ok.error); assert.equal(fs.readFileSync(ok.backup, 'utf8'), JSON.stringify(orig), 'a backup of the file as it was');
       const after = JSON.parse(fs.readFileSync(cfg2, 'utf8'));

@@ -7,13 +7,13 @@ const tkey = () => state.ticket;
 // the model's words are text only: no buttons or forms, and no class, id, style or data attribute, so what an agent
 // wrote can neither act nor dress up as one of Test Lab's own cards, chips or buttons
 const MD_SAFE = { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false };
-const MD = (t) => window.DOMPurify.sanitize(window.marked.parse(t ?? ''), MD_SAFE);
+const MD = (t) => window.DOMPurify.sanitize(window.mdHtml(t ?? ''), MD_SAFE);
 // which project has the ticket (or whether the coordinator does): read once per ticket
 async function loadCtx(key) { const r = await window.lab.ticketContext(key); if (r?.ok) tk.ctx.set(key, r); }
 
 // ── activity ──
 
-const ACT_LINE = { say: ['say', (e) => e.agent ?? 'agent'], note: ['peer', () => 'hand-back'], you: ['you', (e) => (e.system ? 'test lab' : 'you')], tool: ['tool', (e) => (e.tool === 'mcp__achilles__delegate_qa' ? 'delegated' : String(e.tool ?? 'ran').replace(/^mcp__.*__/, ''))], task: ['task', (e) => `${e.agent ?? 'expert'} ${e.state ?? ''}`.trim()], permission: ['peer', () => 'needs you'], question: ['peer', () => 'needs you'], error: ['bad', () => 'error'], peer: ['peer', (e) => e.from ?? 'session'], plugin: ['peer', () => 'achilles'] };
+const ACT_LINE = { say: ['say', (e) => e.agent ?? 'agent'], note: ['peer', () => 'hand-back'], you: ['you', (e) => (e.system || ownAsk(e) ? 'test lab' : 'you')], tool: ['tool', (e) => (e.tool === 'mcp__achilles__delegate_qa' ? 'delegated' : String(e.tool ?? 'ran').replace(/^mcp__.*__/, ''))], task: ['task', (e) => `${e.agent ?? 'expert'} ${e.state ?? ''}`.trim()], permission: ['peer', () => 'needs you'], question: ['peer', () => 'needs you'], error: ['bad', () => 'error'], peer: ['peer', (e) => e.from ?? 'session'], plugin: ['peer', () => 'achilles'] };
 function actEventHtml(e) {
   const f = ACT_LINE[e.kind]; if (!f) return '';
   if (e.kind === 'tool' && !tk.showTools && e.tool !== 'mcp__achilles__delegate_qa' && e.tool !== 'AskUserQuestion') return '';

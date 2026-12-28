@@ -60,7 +60,7 @@ const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 function read(dir) { // { leases } or { error }
   const file = path.join(dir, FILE); let text;
   try { text = fs.readFileSync(file, 'utf8'); } catch (err) { return err.code === 'ENOENT' ? { leases: {} } : { error: `${file} cannot be read (${err.code ?? err.message})` }; }
-  try { const j = JSON.parse(text); if (j && typeof j === 'object' && !Array.isArray(j)) return { leases: j }; } catch { /* below */ }
+  try { const j = JSON.parse(text.replace(/^\uFEFF/, '')); /* (this file is copied out alone) */ if (j && typeof j === 'object' && !Array.isArray(j)) return { leases: j }; } catch { /* below */ }
   return { error: `${file} is not valid JSON` };
 }
 // A heartbeat from the future: this computer's clock was set back since. Whoever lives writes a new one within a minute, so

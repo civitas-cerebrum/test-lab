@@ -1,6 +1,14 @@
 // Pull-request comments, for teams whose pre-merge results go on the pull request. Posts only after the approval,
 // with a token the person gave (kept in the vault), to the pull request Jira linked to the ticket.
 const { lostAnswer, unsureError, unreadable } = require('./jira');
+// A 403 is also how GitHub says "too many requests": that is no word about the token, and nothing of what was asked for. From
+// when it answers again ("after 10:05", or "later" when it does not say), or null: it is not that.
+const LIMIT = 'GitHub takes no more requests for now (its rate limit)';
+async function limited(res) {
+  if (res.status !== 403 && res.status !== 429) return null; const h = (n) => res.headers.get(n); const said = await res.json().then((j) => String(j?.message ?? ''), () => '');
+  if (res.status !== 429 && h('x-ratelimit-remaining') !== '0' && !h('retry-after') && !/rate limit|abuse/i.test(said)) return null;
+  const s = Number(h('retry-after')); const at = s > 0 ? Date.now() + s * 1000 : Number(h('x-ratelimit-reset')) * 1000; return at > Date.now() ? `after ${new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'later';
+}
 function createGithub({ token, base = process.env.TEST_LAB_GITHUB_BASE || 'https://api.github.com' }) {
   const parse = (url) => { const m = String(url ?? '').match(/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/); return m ? { owner: m[1], repo: m[2], number: Number(m[3]) } : null; };
   return {
@@ -10,6 +18,7 @@ function createGithub({ token, base = process.env.TEST_LAB_GITHUB_BASE || 'https
       let res;
       try { res = await fetch(`${base}/repos/${pr.owner}/${pr.repo}/issues/${pr.number}/comments`, { method: 'POST', headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'content-type': 'application/json', 'user-agent': 'test-lab' }, body: JSON.stringify({ body: markdown }), signal: AbortSignal.timeout(20000) }); }
       catch (err) { throw unsureError('GitHub could not be reached', lostAnswer(err)); }
+      { const again = await limited(res); if (again) throw new Error(`${LIMIT}, so the comment was not sent. Send it again ${again}`); }
       if (res.status === 401 || res.status === 403) throw new Error('GitHub refused the token for that repository');
       if (!res.ok) throw unsureError(`GitHub answered ${res.status}`, res.status >= 500);
       const j = await res.json().catch(() => null); if (!j?.html_url) throw unreadable('GitHub');
@@ -37,12 +46,12 @@ function createPullState({ token = () => null, base = process.env.TEST_LAB_GITHU
     const inTime = (x) => Promise.race([x, new Promise((_, no) => { const late = () => no(new Error('no answer in time')); if (signal.aborted) late(); else signal.addEventListener('abort', late, { once: true }); })]);
     const get = (what) => inTime((async () => {
       const at = `/repos/${owner}/${repo}/${what}`;
-      if (!own) return JSON.parse(await gh(['api', '--method', 'GET', '--hostname', host, at.slice(1)], { env: ghEnv(), signal }));
+      if (!own) return JSON.parse(await gh(['api', '--method', 'GET', '--hostname', host, at.slice(1)], { env: ghEnv(), signal }).catch((err) => { throw /rate limit/i.test(`${err?.stderr ?? ''} ${err?.message ?? ''}`) ? Object.assign(err, { again: 'later' }) : err; }));
       const res = await fetch(`${base}${at}`, { headers: { authorization: `Bearer ${own}`, accept: 'application/vnd.github+json', 'user-agent': 'test-lab' }, signal });
-      if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
+      if (!res.ok) throw Object.assign(new Error(`GitHub answered ${res.status}`), { again: await limited(res) });
       return res.json();
     })());
-    let pr; try { pr = await get(`pulls/${n}`); } catch { return not(signal.aborted ? 'GitHub gave no answer in time' : `GitHub could not give PR #${n}`); }
+    let pr; try { pr = await get(`pulls/${n}`); } catch (err) { return not(err.again ? `${LIMIT}. It answers again ${err.again}` : signal.aborted ? 'GitHub gave no answer in time' : `GitHub could not give PR #${n}`); }
     const head = String(pr?.head?.sha ?? '').toLowerCase(); if (!HEX.test(head)) return not(`GitHub could not give PR #${n}`);
     const tested = HEX.test(sha ?? '') ? sha.toLowerCase() : null; const is = (x) => !!x && !!tested && (x.startsWith(tested) || tested.startsWith(x));
     const name = `PR #${n}`; const short = (x) => x.slice(0, 7); const day = (x) => (x ? ` on ${String(x).slice(0, 10)}` : ''); const wait = (why) => ({ said: why, hold: why });
@@ -60,7 +69,7 @@ function createPullState({ token = () => null, base = process.env.TEST_LAB_GITHU
       const but = was.tests === is_.tests ? '' : ', apart from its own tests';
       if (was.product === is_.product) return { said: pr.merged ? `${name} was merged${mergedOn} with the tested change${but} (tested at ${short(tested)}, merged at ${short(head)}).` : `${name} moved from ${short(tested)} to ${short(head)}; what it changes is the same as tested${but}.` };
       return wait(`What ${name} changes is no longer what was tested${pr.merged ? `; it was merged${mergedOn}` : ''}: ${both}.`);
-    } catch { return wait(`${name} moved after the tested build${pr.merged ? ` and was merged${mergedOn}` : ''}, and the two could not be compared: ${both}.`); }
+    } catch (err) { return wait(`${name} moved after the tested build${pr.merged ? ` and was merged${mergedOn}` : ''}, and the two could not be compared: ${both}.${err.again ? ` ${LIMIT}. It answers again ${err.again}.` : ''}`); }
   };
 }
 // What a comparison changes: per file the lines taken out and put in, without where they stand and what is around them.

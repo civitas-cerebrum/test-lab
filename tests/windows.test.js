@@ -115,6 +115,21 @@ part('quotes', 'the commands the coordinator is told run as they are printed, in
   }
 });
 
+// (how soon a number comes back is up to Windows: when none does within the time, the part says so and shows nothing)
+part('numbers', 'the number of a program that ended is given to another one, and is not taken for the first', async () => {
+  const { spawn } = require('node:child_process'); const { watch, nameOf, lives } = require('./still-there'); const sys = (f) => path.join(SYS, 'System32', f); const opts = { stdio: 'ignore', windowsHide: true };
+  const w = watch(); const t0 = Date.now(); let n = 0; let hit = null;
+  while (!hit && Date.now() - t0 < 60000) {
+    await Promise.all(Array.from({ length: 8 }, () => new Promise((done) => { const k = spawn(sys('hostname.exe'), opts); k.on('error', done); k.on('exit', done); if (k.pid) { w.add(k.pid); n += 1; } })));
+    await new Promise((r) => setTimeout(r, 60)); const ended = w.all.filter((p) => p.ended);
+    const others = Array.from({ length: 4 }, () => spawn(sys('ping.exe'), ['-n', '30', '127.0.0.1'], opts)); const same = others.find((k) => ended.some((p) => p.pid === k.pid));
+    if (same) { const p = ended.findLast((x) => x.pid === same.pid); hit = { pid: same.pid, after: Date.now() - p.ended, old: lives(same.pid), now: w.left().includes(same.pid), name: nameOf(same.pid) }; }
+    await Promise.all(others.map((k) => new Promise((done) => { k.on('error', done); k.on('exit', done); k.kill(); })));
+  }
+  w.stop(); if (!hit) { console.log(`     no number came back within a minute, ${n} programs`); return; }
+  console.log(`     after ${n} programs, ${hit.after} ms after its end, the number ${hit.pid} was ${hit.name}`); assert.equal(hit.old, true, 'by its number alone the ended program is still there'); assert.equal(hit.now, false, 'the ended program is counted as there');
+});
+
 (async () => {
   let failed = 0;
   for (const { id, name, fn } of parts) { try { await fn(); console.log(`ok   ${id}: ${name}`); } catch (err) { failed += 1; console.log(`FAIL ${id}: ${name}\n${err.stack}`); } }

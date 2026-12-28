@@ -16,7 +16,7 @@ module.exports = function startJira() {
   // refusals on demand: the next n attachment uploads or moves fail (product checks set them; window checks GET /__fail)
   // (429: not done, for sure). lost.<what>: the write is done but its answer never arrives (the connection is cut)
   // odd.<what>: the write is done and the answer is this, once: a status (500), 'cut' (it breaks off), 'page' (a proxy's), '{}'
-  const fails = { attach: 0, transition: 0, comment: 0, issue: 0, search: 0, link: 0, myself: 0, statuses: 0 }; const lost = { issue: 0, comment: 0, transition: 0, attach: 0, pr: 0, link: 0 }; const odd = {}; let refusal = 429;
+  const fails = { attach: 0, transition: 0, comment: 0, issue: 0, search: 0, link: 0, myself: 0, statuses: 0, pulls: 0 }; const lost = { issue: 0, comment: 0, transition: 0, attach: 0, pr: 0, link: 0 }; const odd = {}; let refusal = 429;
   const dead = { on: false }; // nobody gets an answer any more, and nothing more is written
   const clock = { off: 0, dated: true }; const jiraNow = () => new Date(Date.now() + clock.off).toISOString(); // clock.off: how far Jira's clock is from this computer's; dated: its answers say the time
   const waiting = {}; const ops = [['Backlog', 'new'], ['Building', 'indeterminate'], ['Ready to test', 'indeterminate'], ['Shipped', 'done']].map(([name, key]) => ({ name, statusCategory: { key } }));
@@ -35,6 +35,7 @@ module.exports = function startJira() {
       if (p === '/__tester') { extraFields.splice(0, 9, { id: 'customfield_10060', name: 'Tester', custom: true, schema: { type: 'user' } }); issues[u.searchParams.get('key')].fields.customfield_10060 = users.find((x) => x.accountId === u.searchParams.get('id')) ?? null; return send(200, {}); }
       if (p === '/__hold') { const go = held; held = u.searchParams.get('fields') ? [] : null; for (const f of go ?? []) f(); return send(200, {}); } // the answer about the fields is kept back until this is asked without ?fields
       if (p === '/__wait') { waiting[u.searchParams.get('project')] = [Number(u.searchParams.get('ms')) || 0, u.searchParams.has('fail')]; return send(200, {}); } // ?project=OPS&ms=900: the next answer about its statuses takes so long (&fail: and is a refusal)
+      if (p === '/__status') { issues[u.searchParams.get('key')].fields.status.name = u.searchParams.get('name'); return send(200, {}); } // somebody moved it in Jira
       if (p === '/__slow') { slow.comment = Number(u.searchParams.get('comment')) || 0; return send(200, slow); }
       if (p === '/__fail') { for (const k of Object.keys(fails)) if (u.searchParams.has(k)) fails[k] = Number(u.searchParams.get(k)); if (u.searchParams.has('lost')) lost[u.searchParams.get('lost')] = 1; refusal = Number(u.searchParams.get('code')) || 429; return send(200, fails); } // ?lost=comment: written, but no answer; ?code=400: a refusal that is not "busy"
       // a stand-in GitHub for pull-request comments (TEST_LAB_GITHUB_BASE points here)
@@ -72,7 +73,8 @@ module.exports = function startJira() {
       if (p === '/rest/api/3/project/OPS/statuses') return send(200, [{ name: 'Task', subtask: false, statuses: ops }, { name: 'Defect', subtask: false, statuses: ops }]); // another team, other words
       if (p === '/rest/api/3/issueLinkType') return send(200, { issueLinkTypes: [{ name: 'Blocks', outward: 'blocks', inward: 'is blocked by' }, { name: 'Relates', outward: 'relates to', inward: 'relates to' }] });
       if (p === '/rest/api/3/field') { const go = () => send(200, [{ id: 'customfield_10050', name: 'Story points', custom: true, schema: { type: 'number' } }, ...extraFields]); if (held) held.push(go); else go(); return; }
-      if (p === '/rest/dev-status/latest/issue/detail') return send(200, u.searchParams.get('applicationType') === 'GitHub' ? { detail: [{ pullRequests: [{ url: 'https://github.com/example-shop/web/pull/42', name: 'Discount codes', status: 'OPEN', source: { branch: 'feature/discounts' }, repositoryName: 'example-shop/web' }] }] } : { detail: [] });
+      if (p === '/rest/dev-status/latest/issue/detail' && fails.pulls > 0 && u.searchParams.get('applicationType') === 'GitHub') { fails.pulls -= 1; return send(503, { errorMessages: ['Jira is busy. Try again later.'] }); }
+      if (p === '/rest/dev-status/latest/issue/detail') return send(200, u.searchParams.get('applicationType') === 'GitHub' && !odd.noPulls ? { detail: [{ pullRequests: [{ url: 'https://github.com/example-shop/web/pull/42', name: 'Discount codes', status: 'OPEN', source: { branch: 'feature/discounts' }, repositoryName: 'example-shop/web' }] }] } : { detail: [] });
       if (p === '/rest/api/3/issue' && req.method === 'POST') {
         const f = JSON.parse(body).fields;
         if (String(f.summary).includes('[stub:refuse]')) return send(400, { errors: { components: 'Component/s is required.' } });

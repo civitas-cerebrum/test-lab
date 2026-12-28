@@ -8,7 +8,7 @@
   :root {
     --bg: #f6f4ef; --panel: #fbfaf7; --raise: #ffffff; --line: #d9d4c8; --line-soft: #e8e4da;
     --text: #23272e; --dim: #5a616c; --faint: var(--dim);
-    --accent: #c2622d; --green: #1f8a55; --red: #c93a32; --yellow: #8a6310; --blue: #2468b8; --purple: #7446c4; --cyan: #1b7f8f;
+    --accent: #ad5828; --green: #1b7649; --red: #bd372f; --yellow: #7d5a0e; --blue: #2468b8; --purple: #7446c4; --cyan: #187281; /* small text: 4.5:1 or more on the page, on a draft's tint and, for yellow, on its own */
   }
 }
 * { box-sizing: border-box; }
@@ -92,6 +92,7 @@ kbd { font: inherit; border: 1px solid var(--line); border-bottom-width: 2px; bo
 .g.active { color: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
 .g.upcoming { color: var(--blue); } .g.pass { color: var(--green); } .g.fail { color: var(--red); }
 .g.warn { color: var(--yellow); } .g.idle { color: var(--faint); }
+.g.s-msg, .g.s-why, .g.ss-hint, .g.said { text-align: left; } /* a sentence, not a glyph */
 @keyframes pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .g.active { animation: none; } }
 .chip { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; padding: 0 6px; border-radius: 3px; border: 1px solid var(--line); color: var(--dim); font-size: 11px; line-height: 17px; white-space: nowrap; }
@@ -227,7 +228,7 @@ code, .path { color: var(--cyan); overflow-wrap: anywhere; }
 .v-body img, .v-body video { max-width: 100%; max-height: 100%; border: 1px solid var(--line); background: #000; }
 .v-body.text { align-items: flex-start; justify-content: flex-start; }
 .v-body pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; width: 100%; }
-.md { max-width: 980px; margin: 0 auto; width: 100%; font: 13.5px/1.6 -apple-system, "Segoe UI", system-ui, sans-serif; }
+.md { max-width: 980px; margin: 0 auto; width: 100%; overflow-wrap: break-word; font: 13.5px/1.6 -apple-system, "Segoe UI", system-ui, sans-serif; }
 .md h1, .md h2, .md h3, .md h4 { font-family: var(--mono); line-height: 1.3; margin: 1.4em 0 .5em; }
 .md h1 { font-size: 18px; } .md h2 { font-size: 15px; color: var(--accent); } .md h3 { font-size: 13.5px; }
 .md pre, .md code { font: 12px/1.5 var(--mono); }
@@ -419,7 +420,7 @@ body.docked #chat { box-shadow: none; }
 .s-cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(300px, 34%) minmax(0, 1fr); }
 .s-list { overflow: auto; border-right: 1px solid var(--line); padding: 6px 0; }
 .s-group { padding: 10px 16px 4px; color: var(--dim); font-size: 11px; letter-spacing: .1em; }
-.s-ticket { display: grid; grid-template-columns: 16px auto minmax(0, 1fr) auto auto; gap: 0 8px; width: 100%; text-align: left; padding: 5px 16px; align-items: baseline; }
+.s-ticket { display: grid; grid-template-columns: 16px auto minmax(90px, 1fr) minmax(0, auto) auto; /* in a narrow list the state gives way to the title */ gap: 0 8px; width: 100%; text-align: left; padding: 5px 16px; align-items: baseline; }
 .s-ticket .age { color: var(--faint); font-size: 11px; min-width: 24px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .s-ticket .why { grid-column: 2 / -1; color: var(--text); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .s-ticket:hover { background: var(--panel); } .s-ticket.on { background: var(--raise); box-shadow: inset 2px 0 var(--accent); }
@@ -427,7 +428,7 @@ body.docked #chat { box-shadow: none; }
 /* the ticket pane scrolls as a whole: a long approval draft, the posted block and the log or chat below can be taller
    than the window, and "hidden" let only focus (the chat box after an answer) move it, never the wheel */
 .s-pane { min-height: 0; display: flex; flex-direction: column; padding: 12px 18px; gap: 10px; overflow-y: auto; }
-.s-pane > * { flex-shrink: 0; } .s-pane > .s-log { flex: 1 0 320px; max-height: 70vh; }
+.s-foreign { padding: 12px 18px; } .s-pane > * { flex-shrink: 0; } .s-pane > .s-log { flex: 1 0 320px; max-height: 70vh; }
 .s-thead { overflow-wrap: anywhere; } .s-empty { padding: 30px; max-width: 560px; }
 .s-req, .s-draft { border: 1px solid var(--accent); border-radius: 6px; padding: 10px 14px; background: color-mix(in srgb, var(--accent) 8%, transparent); overflow-wrap: anywhere; }
 .s-req .q { margin-top: 6px; } .s-req .tx { margin: 4px 0; }
@@ -441,6 +442,7 @@ body.docked #chat { box-shadow: none; }
 .s-say { display: flex; gap: 8px; } .s-say input { flex: 1; }
 .s-old .md { border-left: 2px solid var(--line); padding-left: 10px; }
 #studio .g { width: auto; display: inline; }
+#studio :is(div, p).g { display: block; text-align: left; } /* a sentence of its own: inline it ran on from the words before it */
 .s-jql { display: block; width: 100%; margin: 6px 0; padding: 8px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .s-step code { font-family: var(--mono); font-size: 12px; }
 div.s-ticket { cursor: default; }
@@ -499,7 +501,7 @@ body.resizing-x #chat-console, body.resizing-y #chat-console { pointer-events: n
 .s-stage { border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; margin: 8px 0; }
 .s-stage .s-row { gap: 12px; flex-wrap: wrap; }
 .s-warn { margin: 6px 0; padding: 5px 9px; border-left: 3px solid var(--yellow); background: color-mix(in srgb, var(--yellow) 12%, transparent); color: var(--yellow); }
-.s-gate { margin: 6px 0; padding: 6px 9px; border-left: 3px solid var(--line, var(--yellow)); } .s-gate.bad { border-left-color: var(--red); } .s-gate ul { margin: 4px 0 4px 18px; }
+.s-gate { margin: 6px 0; padding: 6px 9px; overflow-wrap: anywhere; border-left: 3px solid var(--line, var(--yellow)); } .s-gate.bad { border-left-color: var(--red); } .s-gate ul { margin: 4px 0 4px 18px; }
 .s-part { margin-top: 12px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
 .s-item { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; padding: 5px 0; border-bottom: 1px solid var(--line); }
 .s-item pre, .s-draft .s-pre { white-space: pre-wrap; margin: 4px 0; padding: 6px 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; max-height: 200px; overflow: auto; }
@@ -554,7 +556,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .runrow .will { color: var(--dim); }
 .runrow .will b { color: var(--text); font-weight: 500; }
 .runrow .will .sp { color: var(--faint); }
-.s-ticket .side { font-size: 11px; white-space: nowrap; }
+.s-ticket > b { white-space: nowrap; } .s-ticket .side { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .s-count { color: var(--yellow); }
 
 /* a confirmation over the window */
@@ -564,7 +566,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .dialog:has(.ap-post) { width: 720px; } .dialog:has(.ap-post) .row { position: sticky; bottom: -18px; margin: 0 -20px -18px; padding: 12px 20px 18px; background: var(--panel); } /* long: its buttons stay in view in a small window */
 .dialog h3 { margin: 0 0 8px; font-size: 14px; }
 .dialog ul { padding-left: 18px; margin: 8px 0; }
-.dialog .row { display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px; }
+.dialog .row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; margin-top: 16px; } .dialog .row .btn { max-width: 100%; white-space: normal; padding-block: 4px; } /* a long label takes a line of its own; pushed out to the left, a button could not be reached */
 .btn.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
 
 /* Settings → App */
@@ -634,13 +636,14 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .s-dacts { display: flex; gap: 8px; align-items: center; }
 .s-dropped { display: flex; gap: 6px; align-items: center; }
 .t-card-sum { margin-bottom: 4px; }
-#coord-ask, #runs-ask, #jira-ask, #held-ask, #silent-ask { margin: 10px 16px 0; flex: none; border-color: color-mix(in srgb, var(--yellow) 60%, var(--line)); }
+#coord-ask, #coord-ask-handbook, #runs-ask, #jira-ask, #held-ask, #silent-ask, #damage-ask, #more-ask { margin: 10px 16px 0; flex: none; }
+#coord-ask, #runs-ask, #jira-ask, #held-ask, #silent-ask, #damage-ask { border-color: color-mix(in srgb, var(--yellow) 60%, var(--line)); }
 #coord-ask .frow2 { display: flex; gap: 8px; margin-top: 8px; }
 .dialog .cd-path { display: block; overflow-wrap: anywhere; padding: 6px 0; }
 .s-gnote { letter-spacing: 0; color: var(--faint); margin-left: 6px; }
 
 /* the preview in place, over the ticket's panel */
-.preview { position: fixed; z-index: 26; display: flex; flex-direction: column; background: #05070a; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.preview { position: fixed; z-index: 26; display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .preview[hidden] { display: none; }
 .preview .p-head { display: flex; gap: 4px 8px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--panel); flex: none; min-width: 0; }
 .preview .p-head .pth { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 80px; color: var(--faint); }
@@ -724,6 +727,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .s-loop-full { overflow: auto; flex: 1; padding: 16px 0 0 84px; }
 #boardbar[hidden], #body[hidden] { display: none !important; } /* the retired board */
 .s-loop .link-btn { color: var(--blue); }
+.loop-done { padding: 3px 0; overflow-wrap: anywhere; }
+.s-looprec { margin-top: 18px; }
 /* Settings is a page under the header (the prototype's), not a modal over the window */
 #sheet.page { background: var(--bg); backdrop-filter: none; display: block; overflow-y: auto; }
 #sheet.page .s-card { width: auto; max-width: 980px; max-height: none; margin: 0 auto; background: none; border: 0; border-radius: 0; box-shadow: none; padding: 8px 32px 40px; }
@@ -731,6 +736,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 #sheet.page .s-head h2 { margin: 0; font-size: 15px; }
 #sheet.page .s-body { overflow: visible; padding: 0; }
 #sheet.page .kvrow { align-items: flex-start; padding: 6px 0; }
+#sheet.page .kvrow .link-btn { color: var(--blue); }
 #sheet.page .kvrow > .dim:first-child { width: 190px; white-space: nowrap; padding-top: 6px; }
 #sheet.page .kvrow > .kv { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 #sheet.page .kvrow > .kv > .frow2 { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -769,6 +775,9 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 #notify-settings .n-status.bad { color: var(--red, #e66); }
 /* the setup's step pills: a clear gap under the header (the activity list's .s-steps rule sets no padding) */
 #studio .s-build > .s-steps { padding: 20px 0 8px; margin: 0; }
+/* whose setup it is, above the steps; and the line above the tickets while one waits (a long name wraps) */
+.s-setupof { margin: 16px 0 0; font-size: 14px; font-weight: 600; color: var(--dim); overflow-wrap: anywhere; } #studio .s-setupof + .s-steps { padding-top: 10px; }
+[data-setup-aside] { margin: 10px 16px 0; flex: none; } [data-setup-aside] .ca-text b { white-space: normal; overflow-wrap: anywhere; }
 #studio .s-ticket .g.ready { color: var(--accent); } /* ready to post: the accent dot (the prototype); ⚠ is only "needs you" */
 #studio .qbox input:focus { outline: none; } /* its box has the ring */
 

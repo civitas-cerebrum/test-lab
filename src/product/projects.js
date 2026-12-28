@@ -83,7 +83,7 @@ function asTickets(p, types) {
 const fits = (id) => typeof id === 'string' && /^[a-z0-9]{2,12}$/.test(id) && id !== 'main';
 const worked = (id) => /^s[0-9a-f]{11}$/.test(String(id)); // such an id (one made in the setup is shorter)
 function steadyIds(rows) {
-  const used = new Set(); const out = rows.map((x) => (x && typeof x === 'object' ? x : {})); const left = out.filter((x) => !(fits(x.id) && !used.has(x.id) && used.add(x.id))); if (!left.length) return out;
+  const used = new Set(); const out = rows.map((x) => (x && typeof x === 'object' ? x : {})); const twice = (id) => out.filter((y) => y.id === id).length > 1; const left = out.filter((x) => !(fits(x.id) && !twice(x.id) && used.add(x.id))); if (!left.length) return out;
   const said = (x) => (x.id == null || String(x.id) === '' ? null : String(x.id)); const name = (x) => String(x.name ?? '').trim();
   const keys = [(x) => (said(x) === null ? null : [said(x)]), (x) => [said(x), name(x)], (x) => [said(x), name(x), x.statuses ?? null, x.jql ?? null]].map((f) => (x) => { const k = f(x); return k && JSON.stringify(k); });
   const own = new Map(); for (const x of left) { const k = keys.map((f) => f(x) && left.filter((y) => f(y) === f(x)).length === 1 && f(x)).find(Boolean) || keys[2](x); let id; let n = 0; do id = `s${crypto.createHash('sha256').update(n ? `${k} ${n}` : k).digest('hex').slice(0, 11)}`; while (used.has(id) && (n += 1)); used.add(id); own.set(x, id); }
@@ -295,7 +295,7 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
     if (changed) try { write(all); } catch (err) { console.error('projects', err.message); }
   }());
   return {
-    askAgain, heard: store.heard,
+    askAgain, heard: store.heard, gap: store.gap,
     all: () => read(),
     get: (id) => read().projects.find((p) => p.id === id) ?? null,
     active() { const a = read(); return a.projects.find((p) => p.id === a.active) ?? a.projects[0] ?? null; },

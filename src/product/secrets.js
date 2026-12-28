@@ -238,6 +238,32 @@ function covered(text, known, time) {
   return secretsIn(t, known, time).length ? '•••••• (not shown: it has a secret)' : t;
 }
 
+// A value in the ways a program writes it down: in JSON (and in JSON inside JSON), in an address, in a form that was sent, in
+// a page, and in base64, on its own or inside "user:password". Longest first, so that no part of one is left standing.
+// Base64 shifts with what stands before the value, so its core is taken for each of the three places it can begin at: the
+// characters that the value alone decides. A short core could be an ordinary word or stand in any long line, so it needs
+// six characters that are no plain word; a value of four characters is found in the other ways only. Where the value ends the
+// text, its last character is known too: it goes with the core, and so do the = after it, which some programs leave out.
+const spelled = new Map(); const PLAIN_WORD = /^(?:[A-Za-z]?[a-z]+|[A-Z]+|\d+)$/;
+function spellings(value) {
+  let l = spelled.get(value); if (l) return l;
+  const json = (v) => JSON.stringify(v).slice(1, -1); const ascii = (v) => json(v).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  const url = (v) => { try { return encodeURIComponent(v); } catch { return v; } }; const all = (v) => url(v).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`); const every = (v) => all(v).replace(/[-_.~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  const low = (v) => v.replace(/%[0-9A-F]{2}/g, (x) => x.toLowerCase()); const plus = (v) => v.replace(/%20/g, '+');
+  const page = (v, quot, apos) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, quot).replace(/'/g, apos);
+  const out = new Set([value]); const add = (...v) => { for (const x of v) out.add(x); };
+  for (const j of [json(value), ascii(value)]) for (const x of [j, j.replace(/\//g, '\\/')]) add(x, json(x));
+  add(json(value).replace(/[<>&']/g, (c) => `\\u00${c.charCodeAt(0).toString(16)}`)); // (as a page's own data is written)
+  // (which signs are written with a % differs: a browser does it one way in a sign-in, another in the path, the query and a form)
+  const inUrl = []; try { const u = new URL('https://a.test/'); u.password = value; inUrl.push(u.password); u.pathname = `/-${value}`; inUrl.push(u.pathname.slice(2)); u.search = `?-${value}`; inUrl.push(u.search.slice(2)); u.hash = `#-${value}`; inUrl.push(u.hash.slice(2)); inUrl.push(new URLSearchParams([['a', value]]).toString().slice(2), encodeURI(value)); } catch { /* half a character: as it is */ }
+  for (const u of [...inUrl.filter((x) => x.length >= value.length), url(value), all(value), every(value)]) for (const x of [u, plus(u)]) add(x, low(x), url(x), low(url(low(x))));
+  for (const q of ['&quot;', '&#34;', '&#x22;', '"']) for (const a of ['&#39;', '&#x27;', '&apos;', '&#039;', "'"]) add(page(value, q, a));
+  for (const o of [0, 1, 2]) { const b = Buffer.concat([Buffer.alloc(o), Buffer.from(value)]); const whole = b.toString('base64').slice([0, 2, 3][o]); const c = whole.slice(0, Math.floor((b.length * 8) / 6) - [0, 2, 3][o]); if (c.length < 6 || PLAIN_WORD.test(c)) continue;
+    for (const x of [c, whole, whole.replace(/=+$/, '')]) for (const y of [x, x.replace(/\+/g, '-').replace(/\//g, '_')]) add(y, url(y), low(url(y))); }
+  l = [...out].filter(Boolean).sort((a, b) => b.length - a.length); if (spelled.size > 500) spelled.clear(); spelled.set(value, l); return l;
+}
+const everySpelling = (values) => [...new Set(values.flatMap(spellings))].sort((a, b) => b.length - a.length);
+
 const HTML = { quot: '"', '#34': '"', '#x22': '"', '#39': "'", '#x27': "'", apos: "'", lt: '<', gt: '>', nbsp: ' ', amp: '&' };
 const IN_TIME = 2000; // ms for a file, or for all of a draft's
 function secretsInFile(file, known = [], { now = Date.now, until = now() + IN_TIME, bytes = null } = {}) { // bytes: what the file held when it was read, whatever a read gives now
@@ -303,4 +329,4 @@ function envSecrets(repo, unread = []) {
   return [...out].map(([value, name]) => ({ name, value }));
 }
 
-module.exports = { secretsIn, secretsInFile, envSecrets, hideSecrets, IN_TIME, TEXT_FILE };
+module.exports = { secretsIn, secretsInFile, envSecrets, hideSecrets, everySpelling, IN_TIME, TEXT_FILE };

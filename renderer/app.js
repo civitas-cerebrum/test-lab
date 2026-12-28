@@ -190,8 +190,8 @@ function renderBoard() {
 function loopOwners(key) { const k = String(key ?? '').split('-')[0]; return (studio.data?.projects ?? []).filter((p) => p.jira?.projectKey === k).sort((a, b) => Number(b.id === studio.pid) - Number(a.id === studio.pid)); }
 // The loop tests tickets that no pickup query found: only a project that has the ticket in its list has a page for it.
 // Any other opens read-only, and the chosen project stays.
-async function openLoopTicket(itemId) {
-  const it = state.model.items.find((i) => i.id === itemId); if (!it) return;
+async function openLoopTicket(item) { // an item of the model, or its id
+  const it = typeof item === 'string' ? state.model.items.find((i) => i.id === item) : item; if (!it) return;
   const owners = loopOwners(it.ticket); const ask = studio.opening = {};
   for (const p of owners) { const r = await S().status(p.id).catch(() => null); if (studio.opening !== ask) return; if (r?.ok && r.tickets.some((t) => t.key === it.ticket)) return openProjectTicket(p.id, it.ticket); }
   openForeignTicket(it, owners[0] ?? null);
@@ -233,9 +233,13 @@ function tile(listKey, i, f) {
 // a picture that cannot be read (empty, cut short, not an image) becomes a file tile: the file glyph and its name,
 // never the browser's broken-image icon; it still opens in the viewer
 document.addEventListener('error', (e) => {
-  const img = e.target; if (img?.tagName !== 'IMG') return; const t = img.closest('.tile'); if (!t || t.classList.contains('broken')) return;
-  t.classList.add('broken'); t.title = `${t.title} (cannot be shown as a picture)`;
-  const ph = document.createElement('div'); ph.className = 'ph'; ph.setAttribute('aria-hidden', 'true'); ph.textContent = KIND_ICON.file; img.replaceWith(ph);
+  const img = e.target; if (img?.tagName !== 'IMG') return; if (img.closest('.v-body')) { const no = document.createElement('div'); no.className = 'dim'; no.setAttribute('role', 'status'); no.style.padding = '16px'; no.textContent = 'This file cannot be shown as a picture: it is empty, damaged or not a picture. "open externally" opens it in another program.'; img.replaceWith(no); return; }
+  const t = img.closest('.tile'); if (!t || t.classList.contains('broken')) return;
+  // (not while the button is down on it: with the pressed picture gone the browser sends no click, and the preview stays shut)
+  const swap = () => { if (redrawLater(img, swap)) return; if (!img.isConnected) return;
+    t.classList.add('broken'); t.title = `${t.title} (cannot be shown as a picture)`;
+    const ph = document.createElement('div'); ph.className = 'ph'; ph.setAttribute('aria-hidden', 'true'); ph.textContent = KIND_ICON.file; img.replaceWith(ph); };
+  swap();
 }, true);
 const KIND_ICON = { video: '▶', image: '▣', doc: '¶', text: '≡', file: '◫', missing: '∅' };
 function fileRow(listKey, i, f) {
@@ -702,7 +706,7 @@ function runVerdictHtml(c) {
   if (waiting) {
     const proposed = (d.defects ?? []).filter((x) => x.by === 'assistant').length;
     const parts = [d.text != null ? 'a comment' : null, (() => { const n = d.defects?.length ? d.defects.length : (d.bugs ?? []).length; return n ? `${n} ${n === 1 ? 'bug' : 'bugs'}${proposed ? ` (${proposed} proposed by the coordinator)` : ''}` : null; })(), d.attachments?.length ? `${d.attachments.length} attachments` : null, d.move ? `a move to ${d.move.to ?? d.move}` : null].filter(Boolean);
-    const comment = d.text ? `<details class="v-comment"><summary class="dim">the comment it would post</summary><div class="md">${window.DOMPurify.sanitize(window.marked.parse(d.text), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></details>` : '';
+    const comment = d.text ? `<details class="v-comment"><summary class="dim">the comment it would post</summary><div class="md">${window.DOMPurify.sanitize(window.mdHtml(d.text), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></details>` : '';
     return `<div class="s-draft verdict"><b>VERDICT</b> ${glyph(d.verdict)} <span>${esc(d.summary ?? '')}</span>
       <div class="dim" style="margin-top:6px">${soFar}${parts.length ? ` On approval Test Lab posts ${parts.join(', ')}.` : ''}</div>${comment}<div class="frow2">${open}</div></div>`;
   }
@@ -767,7 +771,8 @@ function closeDetail() { state.ticket = null; state.hit = null; state.detail = n
 function placePreview() {
   const p = $('#preview'); if (!p) return; const panel = $('#studio #s-panel'); if (panel) panel.inert = !p.hidden; if (p.hidden) return; // (what the preview covers takes neither Tab nor Enter)
   if (!panel || !studio.open) { state.viewer = null; opener = null; p.hidden = true; p.innerHTML = ''; return; }
-  const r = panel.getBoundingClientRect(); const top = Math.max(r.top, 0); const bottom = Math.min(r.bottom, innerHeight);
+  // (as much of the panel as shows: what is scrolled away lies under the header)
+  const r = panel.getBoundingClientRect(); const pane = panel.closest('.s-pane')?.getBoundingClientRect() ?? { top: 0, bottom: innerHeight }; const top = Math.max(r.top, pane.top, 0); const bottom = Math.min(r.bottom, pane.bottom, innerHeight);
   Object.assign(p.style, { left: `${r.left}px`, top: `${top}px`, width: `${r.width}px`, height: `${Math.max(120, bottom - top)}px` });
 }
 addEventListener('resize', () => placePreview());
@@ -805,14 +810,22 @@ async function showViewer() {
     if (r.error) { body.innerHTML = `<span class="dim">${esc(r.error)}</span>`; return; }
     const cut = r.truncated ? `<p class="dim">Showing the first 600 kB of ${bytes(r.size)}.</p>` : '';
     if (f.kind === 'doc') {
-      body.innerHTML = `<div class="md">${window.DOMPurify.sanitize(window.marked.parse(r.text), { FORBID_TAGS: ['style', 'form', 'input', 'iframe'], FORBID_ATTR: ['style'] })}${cut}</div>`;
+      body.innerHTML = `<div class="md">${window.DOMPurify.sanitize(window.mdHtml(r.text), { FORBID_TAGS: ['style', 'form', 'input', 'iframe'], FORBID_ATTR: ['style'] })}${cut}</div>`;
       for (const img of body.querySelectorAll('img')) if (!/^data:/.test(img.getAttribute('src') ?? '')) img.remove();
     } else {
       let text = r.text;
       if (/\.json$/i.test(f.name) && !r.truncated) { try { text = JSON.stringify(JSON.parse(text), null, 2); } catch { /* shown as written */ } }
       body.innerHTML = `<pre>${esc(text)}</pre>${cut}`;
     }
-  } else body.innerHTML = `<div class="dim" style="text-align:center">Test Lab does not render this file type (${bytes(f.size ?? 0)}).<br><br><button class="btn" data-openpath="${esc(f.path)}">open externally</button> <button class="btn" data-reveal="${esc(f.path)}">reveal in folder</button></div>`;
+  } else {
+    const no = await window.lab.noFile(f.path); if (state.viewer !== v || v.list[v.i] !== f) return;
+    body.innerHTML = no ? `<div class="dim" id="no-file" style="text-align:center">${esc(no)}</div>` : `<div class="dim" style="text-align:center">Test Lab does not render this file type (${bytes(f.size ?? 0)}).<br><br><button class="btn" data-openpath="${esc(f.path)}">open externally</button> <button class="btn" data-reveal="${esc(f.path)}">reveal in folder</button></div>`;
+  }
+}
+// why a press on "reveal" or "open externally" did nothing: in the preview, or else in the line for notes
+function sayNoFile(why) {
+  if (!why) return; const body = state.viewer ? document.querySelector('#viewer:not([hidden]) .v-body, #preview:not([hidden]) .v-body') : null; if (!body) { say(why); return; }
+  const n = body.querySelector('#no-file') ?? body.insertBefore(Object.assign(document.createElement('div'), { id: 'no-file', className: 'g warn' }), body.firstChild); n.setAttribute('role', 'alert'); n.style.width = 'auto'; n.textContent = why;
 }
 let opener = null; // what had the focus when the preview opened
 // Tab stays in the preview: past its last control comes the first one, and the other way round
@@ -841,8 +854,8 @@ document.addEventListener('click', (e) => {
   if ((el = at('.jira')) && el.parentElement?.closest('[data-view-path], [data-list], [data-reveal], [data-openpath], button, a[data-ext]')) { /* fall through to the outer control */ }
   else if ((el = at('[data-ext]'))) { e.preventDefault(); window.lab.openExternal(el.dataset.ext); return; }
   if ((el = t.closest('a[data-ext], button[data-ext]')) && at('.jira') && at('.jira') !== el) { e.preventDefault(); window.lab.openExternal(el.dataset.ext); return; }
-  if ((el = at('[data-reveal]'))) { e.preventDefault(); e.stopPropagation(); window.lab.reveal(el.dataset.reveal); return; }
-  if ((el = at('[data-openpath]'))) { window.lab.openPath(el.dataset.openpath); return; }
+  if ((el = at('[data-reveal]'))) { e.preventDefault(); e.stopPropagation(); window.lab.reveal(el.dataset.reveal).then(sayNoFile); return; }
+  if ((el = at('[data-openpath]'))) { window.lab.openPath(el.dataset.openpath).then(sayNoFile); return; }
   if ((el = at('[data-act="runctl"]'))) { runCtl(el); return; }
   if ((el = at('[data-view-path]'))) { e.preventDefault(); viewPath(el.dataset.viewPath); return; }
   if ((el = at('.md a, .v-body a'))) { e.preventDefault(); const href = el.getAttribute('href') ?? ''; if (/^https?:\/\//.test(href)) window.lab.openExternal(href); return; }
@@ -865,7 +878,7 @@ document.addEventListener('click', (e) => {
     else if (act === 'needs') openNeeds(el.dataset.what);
     else if (act === 'ready' || act === 'requests') openOldest(act);
     else if (act === 'coord-ok') openCoordinatorAsk();
-    else if (act === 'studio') { panelGivesWay(); studio.view = 'tickets'; studio.foreign = null; openStudio(); }
+    else if (act === 'studio') { panelGivesWay(); studio.view = 'tickets'; studio.foreign = null; openStudio({ tickets: true }); }
     else if (act === 'console' || act === 'health') { if (chat.open && !el.classList.contains('ss-row') && !(act === 'health' && coordWord()?.[0] === 'need')) closeChat(); else openCoordinator(); } // the Sessions list's row only ever opens it; so does the pill while a question waits
     else if (act === 'open-project') { if (typeof openProjectTicket === 'function') openProjectTicket(el.dataset.pid, el.dataset.key); }
     else if (act === 'open-session') openSessionOf(el.dataset.pid, el.dataset.key);
@@ -909,7 +922,7 @@ $('#search')?.addEventListener('input', (e) => { state.query = e.target.value; r
 document.addEventListener('keydown', (e) => {
   const typing = !!$('#search') && document.activeElement === $('#search');
   if (sheet.mode) { if (e.key === 'Escape' && !document.querySelector('#overlay .dialog')) leaveSheet(); return; }
-  if (!typing && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName ?? '')) return;
+  if (!typing && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName ?? '') && !deadTerm(document.activeElement)) return;
   if (e.key === 'Escape') {
     if (state.viewer) { state.viewer = null; showViewer(); } else if (typing) { $('#search').blur(); if (state.query) { state.query = ''; $('#search').value = ''; renderSide(); renderMain(); } } else if (state.ticket) closeDetail();
     return;
@@ -922,7 +935,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'k' || e.key === 'ArrowUp') { e.preventDefault(); moveSel(-1); }
   else if (e.key === 'Enter') { if (state.sel) openLoopTicket(state.sel); }
   else if (e.key === ',') openSettings();
-  else if (e.key === 'p') { panelGivesWay(); openStudio(); }
+  else if (e.key === 'p') { panelGivesWay(); openStudio({ tickets: true }); }
   else if (e.key === 'c') { e.preventDefault(); openCoordinator(); }
   else if (state.ticket && /^[1-7]$/.test(e.key) && (!state.detail?.projectOnly || Number(e.key) === 7)) { state.tab = TABS[Number(e.key) - 1]; renderDetail(); onTicketTab(); }
 });
@@ -934,6 +947,8 @@ async function load() {
   if (state.ticket && !state.model.tickets[state.ticket]) { state.ticket = null; state.detail = null; }
   renderLoop(); renderSide(); renderMain();
   stamp();
+  // its folder is gone (deleted, or another project's): there is no Loop page any more, and the tickets are home
+  if (studio.open && studio.view === 'loop' && !studio.builder && !hasLoop() && !state.model.failed) { closeStudio(); say("This project's folder has no QA pipeline any more, so the Loop page was closed."); renderStudio(); }
   // the Loop page shows this model: an open one is redrawn with it
   if (studio.open && studio.view === 'loop' && !studio.builder) renderStudio();
   // the open ticket page's lane link follows the model (a renamed test env, a ticket changing lane)

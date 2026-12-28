@@ -6,6 +6,7 @@ const fs = require('node:fs'); const path = require('node:path');
 module.exports = (win, app, product) => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
+  const madeUp = require('./made-up')(js);
   const log = (...a) => console.log('[h]', ...a);
   const until = async (fn, ms = 30_000, what = 'condition') => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await wait(150); } let state = ''; try { const h = await js('window.lab.loopStatus()'); state = JSON.stringify({ status: h?.status, problem: h?.problem, why: h?.why ?? h?.reason, starts: bgs().length, last: bgs().at(-1)?.argv?.slice(0, -1) }).slice(0, 900); } catch { /* window gone */ } throw new Error(`timed out: ${what} | state: ${state}`); };
   const calls = () => { try { return fs.readFileSync(process.env.TEST_LAB_CLAUDE_LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
@@ -33,7 +34,8 @@ module.exports = (win, app, product) => {
   const pill = () => js("document.querySelector('#health')?.textContent ?? ''");
   const head = () => js("document.querySelector('#chat .c-head')?.innerText.replace(/\\s+/g, ' ') ?? ''");
   const check = (ok, msg) => { if (!ok) throw new Error(msg); };
-  const trusts = (dir) => { try { const p = JSON.parse(fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8')).projects ?? {}; const fwd = (x) => x.replace(/\\/g, '/'); return !!(p[dir]?.hasTrustDialogAccepted || p[fs.realpathSync(dir)]?.hasTrustDialogAccepted || p[fwd(fs.realpathSync(dir))]?.hasTrustDialogAccepted); } catch { return false; } };
+  const okKey = (dir) => { const real = fs.realpathSync.native(dir); return process.platform === 'win32' ? real.replace(/\\/g, '/') : real; }; // where Allow records it: the long name, which Claude Code reads however the folder was given to it
+  const trusts = (dir) => { try { const p = JSON.parse(fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8')).projects ?? {}; const fwd = (x) => x.replace(/\\/g, '/'); return !!(p[dir]?.hasTrustDialogAccepted || p[fs.realpathSync(dir)]?.hasTrustDialogAccepted || p[fwd(fs.realpathSync(dir))]?.hasTrustDialogAccepted || p[okKey(dir)]?.hasTrustDialogAccepted); } catch { return false; } };
   const shot = async (name) => { try { const img = await require('./capture')(win); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `${name}.png`), img.toPNG()); } catch { /* no screenshot */ } };
   win.webContents.on('console-message', (e) => { if (e.level === 'error') log('console', e.message); });
   win.webContents.once('did-finish-load', async () => {
@@ -172,8 +174,12 @@ module.exports = (win, app, product) => {
           await js(`window.lab.studio.stop(${JSON.stringify(pidQ)})`); await until(async () => !(await js(`window.lab.studio.status(${JSON.stringify(pidQ)}).then((s) => !!s.active)`)), 10000, 'the run stopped');
         }
         // c7 stopped by the person: stays stopped
+        // (first a trouble that passes: Claude Code leaves the coordinator out of its list, so it "could not start"; that reason
+        // must not come back when the person stops it later)
+        { const gone = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'empty-list'); fs.writeFileSync(gone, ''); const bad = await until(async () => (await health()).problem, 40_000, 'the trouble before the stop').finally(() => fs.rmSync(gone, { force: true })); await until(async () => { const h = await health(); return h.coordinator && h.own.status !== 'down' && !h.problem; }, 20_000, 'the coordinator runs again'); log('c7 a trouble that passed:', bad.kind, bad.why); }
         // the header's Stop coordinator icon, behind Test Lab's confirm
-        await js('(async () => { typeof closeSheet === "function" && closeSheet(); if (!chat.open) await openChat(); await refreshHealth(); renderChat(); document.querySelector("#chat [aria-label=\'Stop coordinator\']").click(); })()');
+        const screen = () => js(`(() => { const b = con.term.buffer.active; let s = ''; for (let i = 0; i < b.length; i += 1) s += b.getLine(i)?.translateToString(true) ?? ''; return s.trim(); })()`); const lineAbove = () => js(`(() => { const b = document.querySelector('#chat-console .bar'); return !b || b.hidden ? '' : b.innerText; })()`);
+        process.env.TEST_LAB_TUI_COORD = '1'; await js('(async () => { typeof closeSheet === "function" && closeSheet(); if (!chat.open) await openChat(); await refreshHealth(); renderChat(); if (!con.attached) { con.tries = 0; await attachConsole(); } })()'); await until(async () => /coordinator session/.test(await screen()), 8000, 'its terminal'); await js('document.querySelector("#chat [aria-label=\'Stop coordinator\']").click()');
         await until(() => js("!!document.querySelector('#overlay .dialog [data-dlg=yes]')"), 4000, 'the stop confirmation');
         const stopAsk = await js("document.querySelector('#overlay .dialog')?.innerText.replace(/\\s+/g, ' ') ?? ''");
         await js("document.querySelector('#overlay .dialog [data-dlg=yes]').click()");
@@ -184,6 +190,9 @@ module.exports = (win, app, product) => {
         log('c7 stopped by you (asked:', stopAsk.slice(0, 40), '): starts in 3 s of polls:', bgs().length - n, '| saved:', prefs().stoppedByUser, '| pill:', await pill(), '| Start bar:', startBar.slice(0, 140));
         check(/^Stop .*\?/.test(stopAsk) && bgs().length === n && prefs().stoppedByUser === true && (await pill()) === '○ coordinator stopped', 'Test Lab started the coordinator the person stopped');
         check(/is stopped/.test(startBar) && /you stopped it/.test(startBar) && /claude .*--resume/.test(startBar) && await js("!!document.querySelector('#chat .c-start [aria-label=\"Start: continue its conversation\"]') && !document.querySelector('#chat [aria-label=\"Stop coordinator\"]')"), 'the stopped console has no Start bar naming the command');
+        // c7b what it said last stays, with nothing above it that is not true any more
+        const last = await screen(); const above = await lineAbove(); const old = JSON.parse(await js(`(async () => { con.note = 'Detached. The session keeps running.'; consoleBar(); const b = document.querySelector('#chat-console .bar'); const a = b.hidden ? '' : b.innerText; con.note = null; const was = chat.health; chat.health = { ...was, status: 'ok', own: null }; chat.togNote = 'QA Loop is running. Stop it first.'; chat.noteNew = false; await refreshHealth(); renderChat(); return JSON.stringify([a, chat.togNote]); })()`)); log('c7b', JSON.stringify([last.slice(0, 60), above, old]));
+        check(/coordinator session/.test(last) && !above && !old[0] && !old[1], `after its stop the panel says: ${JSON.stringify([last.slice(0, 60), above, old])}`);
         await shot('coordinator-stopped-by-you');
       } else if (which === 'continue') {
         // a stopped coordinator is remembered: it is continued with its conversation, not doubled
@@ -254,10 +263,19 @@ module.exports = (win, app, product) => {
         log('b1 attached:', JSON.stringify({ job: note().job, owned: note().owned }), '| done to sessions:', acted().join(', ') || 'nothing');
         check(note().owned === false && !acted().length, 'attaching touched a session, or took it for Test Lab\'s own');
         await js('closeSheet()');
+        // b1a Settings, left open with its list of sessions, says what the header says when the session stops and runs again
+        { const set = () => js("document.querySelector('#sheet [data-group=coordinator] .kvrow')?.innerText.replace(/\\s+/g, ' ') ?? ''"); const row = (x) => x.match(/My loop [^·]*· (running|stopped)/)?.[1]; const said = [];
+          await js('openSettings()'); await until(() => js("!!document.querySelector('#sheet [data-chat=sessions]')"), 8000, 'Settings again'); await js("document.querySelector('#sheet [data-chat=sessions]').click()"); await until(async () => row(await set()) === 'running', 8000, 'the list again');
+          for (const [state, word] of [['stopped', 'stopped'], ['idle', 'running']]) { setJob({ state }); await until(async () => new RegExp(word).test(await js("document.querySelector('#health').innerText")), 30000, `the header to say ${word}`); await wait(1500); const x = await set(); said.push([word, x.match(/session \w+ · (\w+)/)?.[1], row(x)]); }
+          log('b1a the header, Settings and its list:', JSON.stringify(said)); check(said.every(([a, b, c]) => a === b && a === c), `Settings shows an old state of the coordinator: ${JSON.stringify(said)}`); await js('closeSheet()'); }
         // b1b Stop and Restart of a session the person started outside Test Lab stay the person's own, explicit actions:
         // the question names it, the keyboard starts on the safe answer, and without a yes nothing is done to it
         {
           await js('openChat()'); await until(() => js("!!document.querySelector('#chat [data-chat=stop]')"), 8000, 'the panel of the attached session');
+          { // a button of the panel, held down while news comes: the press still counts
+            await wait(400); const [x, y] = JSON.parse(await js("(() => { const r = document.querySelector('#chat [data-chat=stop]').getBoundingClientRect(); return JSON.stringify([Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]); })()")); const mouse = (type) => win.webContents.sendInputEvent({ type, x, y, button: 'left', clickCount: 1 });
+            mouse('mouseMove'); await wait(50); mouse('mouseDown'); await wait(80); await js('renderChat()'); await wait(80); mouse('mouseUp'); await wait(600); const came = await js("document.querySelector('#overlay .dialog h3')?.textContent ?? ''"); log('b1b the panel drawn during the press on Stop:', came || 'nothing'); check(came, 'a press on Stop is lost when the panel is drawn during it'); await js("document.querySelector('#overlay [data-dlg=no]').click()"); await wait(500);
+          }
           const asked = [];
           for (const act of ['stop', 'restart']) {
             await js(`document.querySelector('#chat [data-chat=${act}]').click()`); await until(() => js("!!document.querySelector('#overlay .dialog h3')"), 8000, `the ${act} question`);
@@ -292,7 +310,7 @@ module.exports = (win, app, product) => {
         log('b3 its watcher runs → header:', await line(), '| Test Lab\'s own runs:', st.active ? st.active.key : 'none', '| queued SHOP-160:', q?.state);
         check(!st.active && (!q || !q.runs.length) && !st.tickets.some((t) => t.state === 'running'), 'Test Lab ran a ticket beside the coordinator');
         // b3b the switch still shows off while the session has begun to watch: pressing it on asks for nothing, least of all to stop
-        { const n = asks().length; await js("(() => { const s = studio.status; studio.status = { ...s, on: false, auto: { ...s.auto, on: false } }; renderStatus(); })()"); const was = await pressed(); await flip(); await wait(900); log('b3b pressed while it showed off:', was, '→', await pressed(), '| messages:', asks().length - n); check(was === 'false' && await pressed() === 'true' && asks().length === n && !(await js("!!document.querySelector('#overlay .dialog')")), 'pressing the switch on sent the session the opposite'); }
+        { const n = asks().length; await js("(() => { const s = studio.status; studio.status = { ...s, on: false, auto: { ...s.auto, on: false } }; renderStatus(); const b = document.querySelector('#autorun'); window.__was = b.getAttribute('aria-pressed'); b.click(); })()"); const was = await js('window.__was'); await wait(900); /* (pressed in the same breath: the next look puts it right) */ log('b3b pressed while it showed off:', was, '→', await pressed(), '| messages:', asks().length - n); check(was === 'false' && await pressed() === 'true' && asks().length === n && !(await js("!!document.querySelector('#overlay .dialog')")), 'pressing the switch on sent the session the opposite'); }
         // b4 an open Loop page follows the loop: its ticket in progress appears, though this project posted on it before
         await js('showLoop()'); await wait(400);
         const row = () => js("document.querySelector('#studio .s-loop .loop-row[data-lane=\"2\"]')?.innerText.replace(/\\s+/g, ' ') ?? ''");
@@ -365,7 +383,7 @@ module.exports = (win, app, product) => {
           log('t0 the status line opens the dialog | console opened:', await js('chat.open'));
           check(!(await js('chat.open')), 'the status line opened the console instead of the dialog');
           await js("document.querySelector('#coord-dialog [data-chat=not-now]').click()"); await wait(400);
-          check(!JSON.parse(fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8')).projects[fs.realpathSync(dataDir)], 'trusted without a yes');
+          check(!trusts(dataDir), 'trusted without a yes');
           await js("document.querySelector('#studio #coord-ask [data-chat=allow-ask]').click()");
           await until(() => js("!!document.querySelector('#coord-dialog [data-chat=allow]')"), 8000, 'the dialog from Projects');
           await js("document.querySelector('#coord-dialog [data-chat=not-now]').click()"); await wait(400);
@@ -384,8 +402,8 @@ module.exports = (win, app, product) => {
         await js('closeChat()'); await js('openStudio()'); await wait(800);
         await js('(() => { studio.builder ??= newBuilder(); studio.builder.step = BUILD_STEPS.indexOf("review"); renderStudio(); })()'); await wait(300);
         const setup = await js("document.querySelector('#studio #coord-setup')?.innerText.replace(/\\s+/g, ' ') ?? document.querySelector('#coord-setup')?.innerText.replace(/\\s+/g, ' ') ?? ''");
-        log('t2 setup Review step:', setup.slice(0, 150), '| on the Review screen:', await js("/Review/.test(document.querySelector('.s-build h2')?.innerText ?? '')"));
-        check(setup.includes(dataDir) && /has not been told you trust/.test(setup) && await js("/Review/.test(document.querySelector('.s-build h2')?.innerText ?? '')"), 'the setup step does not ask for the folder');
+        log('t2 setup Review step:', setup.slice(0, 150), '| on the Review screen:', await js("/Review/.test(document.querySelector('.s-build h2:not(.s-setupof)')?.innerText ?? '')"));
+        check(setup.includes(dataDir) && /has not been told you trust/.test(setup) && await js("/Review/.test(document.querySelector('.s-build h2:not(.s-setupof)')?.innerText ?? '')"), 'the setup step does not ask for the folder');
         // its button opens Test Lab's own question: the folder, what trusting means, Allow and Not now; no terminal
         await js("document.querySelector('#coord-setup [data-chat=allow-ask]').click()"); await wait(300);
         const dlg = await js("document.querySelector('#coord-dialog')?.innerText.replace(/\\s+/g, ' ') ?? ''");
@@ -403,10 +421,10 @@ module.exports = (win, app, product) => {
         const decided = JSON.parse(fs.readFileSync(path.join(data, 'coordinator-settings.json'), 'utf8')).trustAllowed;
         const was = JSON.parse(cfgBefore); const now = JSON.parse(fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8'));
         const backups = fs.readdirSync(path.join(data, 'claude-config-backups'));
-        log('t2d Allow → trusted:', trusts(dataDir), '| only that key:', JSON.stringify(now) === JSON.stringify({ ...was, projects: { ...was.projects, [process.platform === 'win32' ? dataDir.replace(/\\/g, '/') : dataDir]: { hasTrustDialogAccepted: true } } }), '| backup:', backups.length, '| decision kept:', JSON.stringify(decided).slice(0, 140));
-        check(trusts(dataDir) && JSON.stringify(now) === JSON.stringify({ ...was, projects: { ...was.projects, [process.platform === 'win32' ? dataDir.replace(/\\/g, '/') : dataDir]: { hasTrustDialogAccepted: true } } }), 'more than that folder\'s trust changed');
+        log('t2d Allow → trusted:', trusts(dataDir), '| only that key:', JSON.stringify(now) === JSON.stringify({ ...was, projects: { ...was.projects, [okKey(dataDir)]: { hasTrustDialogAccepted: true } } }), '| backup:', backups.length, '| decision kept:', JSON.stringify(decided).slice(0, 140));
+        check(trusts(dataDir) && JSON.stringify(now) === JSON.stringify({ ...was, projects: { ...was.projects, [okKey(dataDir)]: { hasTrustDialogAccepted: true } } }), 'more than that folder\'s trust changed');
         check(backups.length === 1 && fs.readFileSync(path.join(data, 'claude-config-backups', backups[0]), 'utf8') === cfgBefore, 'no backup of Claude Code\'s settings as they were');
-        check(decided?.folder === dataDir && !Number.isNaN(Date.parse(decided.at)), 'the decision was not recorded');
+        check(decided?.folder === fs.realpathSync.native(dataDir) && !Number.isNaN(Date.parse(decided.at)), 'the decision was not recorded');
         await until(async () => (await health()).problem?.kind === 'failed', 6000, 'the failure shown');
         const h2 = await health(); await js('(async () => { await refreshHealth(); renderChat(); })()');
         log('t3 allowed → terminal never shown:', !(await js('con.attached')), '| start tried at once:', bgs().length, '| it failed:', h2.label, '·', h2.problem.why.slice(0, 110));
@@ -510,9 +528,10 @@ module.exports = (win, app, product) => {
         // the owner's screen: a session that cannot start shows its ask in the status line AND the pill, side by side
         // (the queue went on after the OK: its run is stopped first, or "1 needs you" takes the ask's place in the narrow line)
         await js(`(async () => { await S().on(studio.pid, false); await S().stop(studio.pid); })()`); await until(() => js(`(async () => { await loadStatus(); return !studio.status.active && !studio.status.tickets.some((t) => ['running', 'needs-you'].includes(t.state)); })()`), 10000, 'the run stopped');
-        await js(`(() => { window.__rh = refreshHealth; refreshHealth = async () => {}; window.__h = chat.health; chat.health = { ...chat.health, problem: { kind: 'start', why: 'Claude Code refused to start it: a long reason that would push things around if it were shown in full.', next: 'Press try again.' }, coordinatorLabel: 'could not start', own: { ...(chat.health.own ?? {}), status: 'down' } }; renderStatus(); renderPill(); })()`); await wait(300);
+        await madeUp(async () => {
+        await js(`(() => { chat.health = { ...chat.health, problem: { kind: 'start', why: 'Claude Code refused to start it: a long reason that would push things around if it were shown in full.', next: 'Press try again.' }, coordinatorLabel: 'could not start', own: { ...(chat.health.own ?? {}), status: 'down' } }; renderStatus(); renderPill(); })()`); await wait(300);
         await noOverlap('p6 ask + pill', true);
-        await js(`(async () => { refreshHealth = window.__rh; chat.health = window.__h; await refreshHealth(); })()`);
+        })();
         check(bgs().length === 1, `one answer started it ${bgs().length} times`);
       } else if (which === 'allow') {
         // plan B when Claude Code's settings cannot be read safely: nothing is written, the reason shows with try again;
@@ -533,6 +552,23 @@ module.exports = (win, app, product) => {
         await until(async () => (await health()).status === 'ready', 15000, 'ready after Allow');
         log('a2 readable again → Allow → trusted:', trusts(ws), '| starts:', bgs().length, '| dialog closed:', !(await js("!!document.querySelector('#coord-dialog')")));
         check(trusts(ws) && bgs().length === 1 && !(await js("!!document.querySelector('#coord-dialog')")), 'not one start after Allow');
+      } else if (which === 'moved') {
+        // the coordinator's folder follows the projects: the question about it changes with it, and an OK is for the folder that was read
+        const shop = fs.realpathSync(process.env.TEST_LAB_WORKSPACE); const both = path.dirname(shop); const api = path.join(both, 'api');
+        const dlg = () => js("(() => { const e = document.querySelector('#coord-dialog'); return JSON.stringify(e && { path: e.querySelector('.cd-path').textContent, says: e.innerText.replace(/\\s+/g, ' '), focus: document.activeElement?.dataset?.chat ?? null }); })()").then(JSON.parse);
+        const add = () => js(`window.lab.studio.saveProject({ project: ${JSON.stringify({ name: 'API', repo: api, jira: { site: 'shop.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: { trigger: ['Ready for QA'], types: ['Story'], pollMinutes: 15 }, environments: [{ name: 'test', url: 'https://test.example.invalid' }] })} })`);
+        const asks = async (dir, what) => { await until(async () => (await health()).problem?.folder === dir, 5000, `${what}: the question about ${path.basename(dir)}`); return until(async () => { const d = await dlg(); return d?.path === dir ? d : null; }, 5000, `${what}: the open question to say so`); };
+        await until(async () => (await health()).problem?.kind === 'trust', 10000, 'the ask'); await until(() => js("refreshHealth().then(() => !!document.querySelector('#coord-ask [data-chat=allow-ask]'))"), 8000, 'the ask on the page'); await js("document.querySelector('#coord-ask [data-chat=allow-ask]').click()");
+        const one = await asks(shop, 'at first'); check(!/folder changed/.test(one.says), one.says);
+        await js("document.querySelector('#coord-dialog [data-chat=allow]').focus()"); const made = await add(); check(made.ok, JSON.stringify(made));
+        const two = await asks(both, 'a project beside it'); await shot('coordinator-moved'); log('m1 a project was added while it was open:', path.basename(one.path), '→', path.basename(two.path), '| keyboard on', two.focus, '|', two.says.slice(-190)); check(/folder changed while this was open/.test(two.says) && two.focus === 'not-now', `the new question: ${JSON.stringify(two)}`);
+        const old = await js(`window.lab.coordinatorAllow(${JSON.stringify(shop)})`); const none = await js('window.lab.coordinatorAllow()'); log('m2 an OK for the folder read before:', old.error); check(!old.ok && old.changed && !none.ok && ![shop, both, api].some(trusts) && !bgs().length, `an OK for another folder than the one asked about was taken: ${JSON.stringify([old, none])}`);
+        const gone = await js(`window.lab.studio.projectRemove(${JSON.stringify(made.project.id)})`); check(gone.ok, JSON.stringify(gone)); await asks(shop, 'that project removed'); log('m3 removed again: it asks about', path.basename(shop));
+        // the page has not heard of the change yet when Allow is pressed: nothing is recorded, and it asks about the new folder
+        await madeUp(async () => { check((await add()).ok, 'not added again'); await wait(300); check((await dlg()).path === shop, 'the page knew already'); await madeUp.free(); await js("document.querySelector('#coord-dialog [data-chat=allow]').click()"); })();
+        await asks(both, 'Allow for the old folder'); check(![shop, both, api].some(trusts) && !bgs().length, 'recorded for a folder that was not read'); log('m4 Allow for the old folder: nothing recorded, the new one is asked about');
+        await js("document.querySelector('#coord-dialog [data-chat=allow]').click()"); await until(() => bgs().length, 15000, 'a start after Allow'); await until(async () => !(await dlg()), 8000, 'the question gone');
+        log('m5 Allow → trusted:', path.basename(both), trusts(both), '| started in', path.basename(bgs()[0].cwd)); check(trusts(both) && !trusts(shop) && fs.realpathSync(bgs()[0].cwd) === both && bgs().length === 1, 'the OK or the start is for another folder');
       } else if (which === 'folder') {
         // something was put in the place of the handbook before the start: a program that would run with the session
         const ws = fs.realpathSync(process.env.TEST_LAB_WORKSPACE); const book = require('../../src/handbook.js'); const at = book.handbookAt(ws); fs.mkdirSync(path.join(at.dir, 'hooks'), { recursive: true }); fs.writeFileSync(path.join(at.dir, 'hooks', 'hooks.json'), '{}');
@@ -585,7 +621,7 @@ module.exports = (win, app, product) => {
         await js("document.querySelector('#coord-dialog [data-chat=allow]').click()");
         await until(async () => (await health()).status === 'ready', 15000, 'ready after Allow');
         const was = JSON.parse(before); const now = JSON.parse(fs.readFileSync(cfg, 'utf8'));
-        const wsKey = process.platform === 'win32' ? ws.replace(/\\/g, '/') : ws; // Claude Code's key: C:/... on Windows
+        const wsKey = okKey(ws);
         log('g2 Allow → recorded at the checkout root:', now.projects[wsKey]?.hasTrustDialogAccepted === true, '| starts:', bgs().length);
         check(JSON.stringify(now) === JSON.stringify({ ...was, projects: { ...was.projects, [wsKey]: { hasTrustDialogAccepted: true } } }) && bgs().length === 1, 'not recorded at the checkout root, or not one start');
       } else throw new Error(`unknown case ${which}`);

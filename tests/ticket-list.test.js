@@ -17,12 +17,23 @@ const T = [
 ];
 const g = groupsOf(T);
 assert.deepEqual(g.map((x) => [x.title, x.tickets.map((t) => t.key).join()]), [['NEEDS YOU', 'SHOP-2,SHOP-1'], ['READY TO POST', 'SHOP-4,SHOP-3'], ['QUEUED', 'SHOP-6,SHOP-5,SHOP-7'], ["DIDN'T FINISH", 'SHOP-9,SHOP-8'], ['POSTED', 'SHOP-11,SHOP-10']]);
+assert.deepEqual(groupsOf([{ key: 'A', state: 'posting' }, { key: 'B', state: 'running' }]).map((x) => [x.title, x.tickets[0].key]), [['RUNNING', 'B'], ['POSTING', 'A']], 'one whose results go out is not a run that goes on');
 assert(GROUPS.every((x) => x.states.length)); assert.equal(new Set(GROUPS.flatMap((x) => x.states)).size, GROUPS.flatMap((x) => x.states).length, 'every state in one group');
 assert.equal(shortAge(sinceOf(T[1])), '3h'); assert.equal(sinceOf({ state: 'running' }), null);
 assert.equal(shortAge(sinceOf({ state: 'queued', queuedAt: ago(5000), deferred: { resume: true, since: ago(4) } })), '4m', 'one that was cut off: since then'); assert.equal(shortAge(sinceOf({ state: 'queued', queuedAt: ago(50), deferred: { cause: 'device', since: ago(4) } })), '50m');
 assert.equal(shortAge(sinceOf({ state: 'queued', queuedAt: ago(500), decide: 'x', yourTurn: { main: { at: ago(7) } } })), '7m', 'one to decide about: since it came back');
 // the groups a state alone does not tell: a ticket to decide about, a post that failed, the team's check
 assert.deepEqual(groupsOf([{ key: 'A', state: 'queued', decide: 'It came back again.' }, { key: 'B', state: 'posted', posted: { at: ago(1), writes: [{ kind: 'move', ok: false, retry: true, error: 'busy' }] } }, { key: 'C', state: 'awaiting-approval', draft: { gate: { blocked: { what: 'the comment', why: 'no build' } } } }, { key: 'D', state: 'awaiting-approval', draft: { gate: { hold: 'a price' } } }]).map((x) => [x.title, x.tickets.length]), [['NEEDS YOU', 1], ['POSTING FAILED', 1], ["STOPPED BY THE TEAM'S CHECK", 1], ['LOOK FIRST', 1]]);
+
+// a post of which nothing arrived is no post, whether it can be tried again or not; a move the team's rules keep back is no failure
+{ const { groupOf } = require('../renderer/ticket-list.js'); const pr = (o) => ({ kind: 'pr-comment', ok: false, url: 'u', error: 'No GitHub token is saved', retry: false, ...o }); const t = (...writes) => ({ key: 'P', state: 'posted', posted: { at: ago(1), writes } });
+  assert.equal(groupOf(t(pr())), 'posting failed'); assert.match(reasonOf(t(pr())), /^Not sent: No GitHub token is saved/); assert.equal(groupOf(t()), 'posted'); assert.equal(groupOf(t(pr(), { kind: 'comment', ok: true })), 'posted'); assert.equal(groupOf(t({ kind: 'move', ok: false, to: 'Done', rule: true, error: 'not a move this stage may make' })), 'posted'); }
+
+// all of what is not done may be there: that is asked, it is no failure; one part that was refused, and it is
+{ const { groupOf, postFailed } = require('../renderer/ticket-list.js'); const lost = { kind: 'pr-comment', ok: false, url: 'u', unsure: true, retry: false, error: 'GitHub could not be reached.' }; const t = (...writes) => ({ key: 'P', state: 'posted', draft: { verdict: 'fail' }, posted: { at: ago(1), writes } });
+  assert.equal(groupOf(t({ kind: 'comment', ok: true }, lost)), 'may have arrived'); assert.equal(dotOf(t(lost)), 'warn'); assert(waitsForMe(t(lost)) && postFailed(t(lost))); assert.match(reasonOf(t(lost)), /^It may be there: GitHub/);
+  assert.equal(groupOf(t(lost, { kind: 'move', ok: false, to: 'Rework', retry: true, error: 'busy' })), 'posting failed'); assert.equal(groupsOf([t(lost)]).map((g) => g.title).join(), 'MAY HAVE ARRIVED');
+  const { title } = require('../renderer/post-record.js'); assert.equal(title('P', [lost]), 'P: part of the post may have arrived'); assert.equal(title('P', [lost, { kind: 'move', ok: false, error: 'busy' }]), 'P: posting failed'); }
 
 // the setup and Settings both changed a project (renderer/merge.js): each side's change is kept, also inside a list
 { const { merge3 } = require('../renderer/merge.js'); const acc = (env, label, password = '') => ({ label, username: 'x', env, password }); const was = { notes: 'a', limit: 20, never: ['Done'], accounts: [acc('A', 'One'), acc('B', 'Two')], stages: [{ id: 's1', name: 'Merge' }] };
@@ -48,6 +59,9 @@ assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 22, 103, 111].map(nth), ['1st', '2
 // 7 what the coordinator asks for in Jira waits for the person too: on the row beside the ticket's own reason, oldest ticket first
 { const r = (state, min, o = {}) => ({ id: `r${min}`, state, takenAt: ago(min), action: 'comment', text: 'x', ...o });
   assert.equal(reasonOf({ state: 'posted', requests: [r('waiting', 5)] }), 'The coordinator asks to comment'); assert.equal(reasonOf({ state: 'posted', requests: [r('waiting', 5, { action: 'both', to: 'Tested' })] }), 'The coordinator asks to comment and move it to Tested');
+  { const both = (writes, o = {}) => reasonOf({ state: 'posted', requests: [r('waiting', 5, { action: 'both', to: 'Tested', writes, ...o })] }); const sent = { kind: 'comment', ok: true }; const file = { attachments: [{ path: '/a.png' }] };
+    assert.equal(both([sent]), 'The coordinator asks to move it to Tested', 'the comment is there already'); assert.equal(both([{ kind: 'comment', ok: false }]), 'The coordinator asks to comment and move it to Tested');
+    assert.equal(both([sent], file), 'The coordinator asks to attach files and move it to Tested'); assert.equal(both([sent, { kind: 'attachment', path: '/a.png', ok: true }], file), 'The coordinator asks to move it to Tested'); }
   assert.equal(reasonOf({ state: 'skipped', requests: [r('waiting', 5, { action: 'move', to: 'Rework' }), r('waiting', 4)] }), 'The coordinator asks to move it to Rework (+1 more)'); assert.equal(reasonOf({ state: 'posted', requests: [r('done', 5), r('declined', 4), r('refused', 3)] }), '', 'what is over waits for nobody');
   assert.equal(reasonOf({ state: 'awaiting-approval', draft: { warnings: ['Too long.'] }, requests: [r('waiting', 5)] }), 'Too long. (+1 more)'); assert.equal(reasonOf({ state: 'awaiting-approval', draft: {}, requests: [r('waiting', 5)] }), 'The coordinator asks to comment');
   assert(waitsForMe({ state: 'posted', requests: [r('waiting', 5)] }) && !waitsForMe({ state: 'posted', requests: [r('done', 5)] })); assert.equal(requestsWaiting({ requests: [r('waiting', 1), r('sending', 1), r('done', 1)] }).length, 2); assert.deepEqual(askingFirst([{ key: 'A', requests: [r('done', 90), r('waiting', 5)] }, { key: 'B' }, { key: 'C', requests: [r('waiting', 9)] }]).map((t) => t.key), ['C', 'A']); }

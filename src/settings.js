@@ -37,12 +37,13 @@ const GROUPS = [
 ];
 
 const home = (p) => (typeof p === 'string' ? p.replace(/^~(?=\/|\\|$)/, os.homedir()) : p);
-const readText = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } };
+const readText = (p) => { try { return require('./text-file').readTextFile(p); } catch { return null; } };
 // The text of a file that is about to be changed. null only when there is none: one that is there and cannot be read, or
 // that this would not write back as it was (another encoding), is refused, so nothing takes its place.
 function textToChange(file) {
-  let raw; const no = (why) => new Error(`${file} ${why}, so nothing was saved and the file was left as it is.`);
+  let raw; const no = (why) => Object.assign(new Error(`${file} ${why}, so nothing was saved and the file was left as it is.`), { why });
   try { raw = require('./product/safe-file').patient(() => fs.readFileSync(file)); } catch (err) {
+    if (err.code === 'EISDIR' || isDir(file)) throw no('is a folder, not a file'); // (Windows calls it EPERM)
     if (err.code !== 'ENOENT') throw no(`could not be read (${err.code ?? err.message})`);
     let link = false; try { link = fs.lstatSync(file).isSymbolicLink(); } catch { /* nothing there */ }
     if (link) throw no('is a link to a file that is not there now');
@@ -51,8 +52,8 @@ function textToChange(file) {
   const text = raw.toString('utf8'); if (text.includes('\0') || !Buffer.from(text, 'utf8').equals(raw)) throw no('is not written as UTF-8 text');
   return text;
 }
-// why a file that is there cannot be shown, or null
-const unreadable = (p) => { if (!p) return null; try { fs.readFileSync(p); return null; } catch (err) { return err.code === 'ENOENT' ? null : err.code ?? 'error'; } };
+// why nothing can be saved in a file, or null: the same reasons as for saving, told before anything is typed
+const unreadable = (p) => { if (!p) return null; try { textToChange(p); return null; } catch (err) { return err.why ?? `could not be read (${err.code ?? err.message})`; } };
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
 const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
@@ -101,6 +102,7 @@ function editEnv(text, changes) {
 }
 
 function writePrivate(file, text) {
+  if (isDir(file)) throw new Error(`${file} is a folder, and Test Lab saves a file there. Nothing was saved in it: move the folder away, then save again.`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const target = fs.existsSync(file) ? fs.realpathSync(file) : file; // a linked .env keeps pointing where it did
   const tmp = `${target}.test-lab.tmp`;
@@ -129,9 +131,9 @@ function jiraCredentials(env = process.env) {
 // Files the window must never be served, wherever they sit.
 function isSecretFile(file, env = process.env) {
   const base = path.basename(file);
-  if (/^\.env($|\.)/.test(base) || /\.(pem|key|p12)$/i.test(base) || base === 'jira-token') return true;
+  if (/^\.env($|\.)/i.test(base) || /\.(pem|key|p12)$/i.test(base) || /^jira-token$/i.test(base)) return true; // (capitals or not: on most computers it is the same file)
   const p = paths(env);
-  return [p.qa, p.tokenFile].some((s) => s && path.resolve(s) === path.resolve(file));
+  return [p.qa, p.tokenFile].some((s) => s && path.resolve(s).toLowerCase() === path.resolve(file).toLowerCase());
 }
 
 // Checkouts that could hold the test env files: the workspace first.
@@ -175,7 +177,7 @@ function describe({ workspace, roots = [], target, env = process.env } = {}) {
     { id: 'jira', ok: !!creds.email && !!creds.token, label: 'Atlassian email and token', detail: p.inline ? p.qa : p.tokenFile },
   ];
   return {
-    groups, checks, pipelineName: legacy.NAME, legacy: legacy.present, target: dir, targets: checkouts(workspace, roots), tokenFile: p.inline ? null : p.tokenFile,
+    groups, checks, pipelineName: legacy.NAME, legacy: legacy.present, tokenFolder: !p.inline && isDir(p.tokenFile), target: dir, targets: checkouts(workspace, roots), tokenFile: p.inline ? null : p.tokenFile,
     needsOnboarding: !checks[0].ok || !checks[1].ok,
   };
 }
@@ -216,6 +218,7 @@ function save({ values = {}, workspace, roots = [], target, env = process.env })
     const file = path.join(dir, name);
     todo.push([file, editEnv(textToChange(file), byFile[kind])]);
   }
+  { const dir = todo.find(([f]) => isDir(f)); if (dir) writePrivate(...dir); } // (it says why, before the others are written)
   const written = [];
   for (const [file, text] of todo) written.push(writePrivate(file, text));
   return { written };

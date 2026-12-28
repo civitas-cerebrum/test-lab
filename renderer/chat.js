@@ -5,7 +5,7 @@
 const chat = { mode: 'console', health: null, act: null, acting: false, startInfo: null, open: false, co: null };
 
 // The loop's own terminal. Everything typed here goes to the coordinator as you; nothing is sent on open or close.
-const con = { term: null, fit: null, attached: false, note: null, sizeTimer: null, sent: null, moved: false, repaint: false, shown: false, drew: null, backTimer: null, nudges: [] };
+const con = { term: null, fit: null, attached: false, note: null, sizeTimer: null, sent: null, moved: false, repaint: false, shown: false, drew: null, backTimer: null, nudges: [], left: null /* the job whose terminal ended by itself or with Ctrl-C: not opened again before it is asked for */ };
 // Tell the session the terminal's size once the size has settled (a drag would otherwise send dozens), then nudge
 // it by a column and back: Claude Code repaints the whole screen on a size change, which clears anything drawn at
 // another width. Nothing is typed into the session.
@@ -47,16 +47,18 @@ function placeConsole() {
     con.fit = new window.FitAddon.FitAddon();
     con.term.loadAddon(con.fit);
     con.term.open($('#chat-console .term-in'));
+    // Ctrl+] leaves it, as it leaves a session's terminal: for the panel's own buttons
+    con.term.attachCustomKeyEventHandler((e) => { if (!con.attached) return false; if (e.type === 'keydown' && e.ctrlKey && !e.altKey && !e.metaKey && (e.key === ']' || e.code === 'BracketRight')) { e.preventDefault(); $('#chat [data-chat=close]')?.focus(); return false; } return true; });
     con.term.onData((d) => { if (con.attached) window.lab.consoleInput(d); });
     con.term.onResize(() => { con.moved = true; sendSize({ why: 'resized' }); });
-    window.lab.onConsoleData((d) => { con.term.write(d); con.drew?.(); });
+    window.lab.onConsoleData((d) => { if (con.fresh) { con.fresh = false; con.term.reset(); } con.term.write(d); con.drew?.(); });
     window.lab.onConsoleNote((text) => { if (!text) { con.paste = null; clearTimeout(con.pasteTimer); consoleBar(); return; } con.paste = text; consoleBar(); clearTimeout(con.pasteTimer); con.pasteTimer = setTimeout(() => { con.paste = null; consoleBar(); }, 30e3); });
-    window.lab.onConsoleExit(() => { con.attached = false; con.note = 'Detached. The session keeps running.'; consoleBar(); });
+    window.lab.onConsoleExit(() => { con.attached = false; con.left = chat.acting ? null : jobNow(); /* (what a restart ends comes back with it) */ con.note = 'This terminal was closed.'; consoleBar(); refreshHealth(); }); // (whether the session runs is said by its state)
     new ResizeObserver(() => { if (!host.hidden) { try { con.fit.fit(); } catch { /* not laid out yet */ } } }).observe(host);
   }
   try { con.fit.fit(); } catch { /* not laid out yet */ }
   consoleBar();
-  if (con.attached && back) { if (!chat.quiet) con.term.focus(); sendSize({ repaint: true, wait: 150, why: 'shown' }); }
+  if (con.attached && back) { if (!chat.quiet) termFocus(con.term); sendSize({ repaint: true, wait: 150, why: 'shown' }); }
 }
 // Back to the window after at least a second away, or to the console after it was hidden: have the session repaint
 // what it shows. A quick click elsewhere and back repaints nothing.
@@ -74,7 +76,7 @@ document.addEventListener('visibilitychange', repaintShown);
 function consoleBar() {
   const bar = $('#chat-console .bar');
   if (!bar) return;
-  const say = !con.attached && con.note && con.note !== 'opening…' ? con.note : '';
+  const say = !con.attached && con.note && con.note !== 'opening…' && !coordStopped() ? con.note : ''; // (a stopped one has the Start bar below, and nothing to open)
   // while attached: the one-line warning a tester's terminal has too, and what became of a paste
   const warn = con.attached && con.secrets ? 'Terminal output is live; secrets a command prints may show here.' : '';
   const lines = [say ? `<span class="dim" role="status">${esc(say)}</span><button type="button" class="btn" data-chat="attach">Open terminal again</button>` : '', warn ? `<span class="dim" id="con-secrets">${esc(warn)}</span>` : '', con.paste ? `<span class="g fail" id="con-paste" role="status">${esc(con.paste)}</span>` : ''].filter(Boolean);
@@ -82,16 +84,16 @@ function consoleBar() {
   if (was !== bar.hidden) requestAnimationFrame(() => { try { con.fit.fit(); } catch { /* not laid out */ } });
 }
 async function attachConsole() {
-  if (con.opening) return; con.opening = true;
+  if (con.opening) return; con.opening = true; con.left = null;
   con.note = 'opening…'; consoleBar();
-  con.term.reset();
+  con.fresh = true; // (emptied when the session draws: what it said last stays when it cannot be opened)
   let r; try { r = await window.lab.consoleOpen({ cols: con.term.cols, rows: con.term.rows }); } catch (err) { r = { ok: false, error: `The panel could not be opened: ${String(err?.message ?? err).slice(0, 200)}` }; }
   con.attached = !!r.ok; con.note = r.ok ? null : r.error; con.opening = false; con.secrets = !!r.secrets;
   if (!chat.open) { detachConsole(); return; } // closed while it was opening: let go of again
   consoleBar();
   // Claude Code's list of sessions can fail to answer once (a busy machine): tried again a few times while the panel is open
   if (r.ok) con.tries = 0; else if ((con.tries = (con.tries ?? 0) + 1) <= 3) setTimeout(() => { if (chat.open && !con.attached && !$('#chat .c-start')) attachConsole(); }, 2000);
-  if (r.ok) { con.sent = null; try { con.fit.fit(); } catch { /* not laid out */ } setTimeout(() => sendSize({ repaint: true }), 400); if (!chat.quiet) con.term.focus(); }
+  if (r.ok) { con.sent = null; try { con.fit.fit(); } catch { /* not laid out */ } setTimeout(() => sendSize({ repaint: true }), 400); if (!chat.quiet) termFocus(con.term); }
 }
 async function detachConsole() { if (con.attached) { con.attached = false; await window.lab.consoleClose(); con.note = 'Detached. The session keeps running.'; consoleBar(); } }
 
@@ -109,9 +111,10 @@ async function coordControl(action) {
   chat.acting = true; chat.togNote = null; drawCoordinator();
   const r = await window.lab.loopControl(action).catch((err) => ({ ok: false, error: err.message }));
   chat.acting = false;
-  chat.togNote = r.ok ? null : `Not done: ${r.error}`;
+  chat.ending = r.ok && action === 'stop'; // (until its state is read again: its terminal is not opened once more)
+  noteCoord(r.ok ? null : `Not done: ${r.error}`);
   if (r.ok) { con.attached = false; con.note = null; chat.startInfo = null; }
-  setTimeout(async () => { await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat(); drawCoordinator(); }, r.ok ? 1500 : 0);
+  setTimeout(async () => { chat.ending = false; if (r.ok) con.left = null; await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat(); drawCoordinator(); }, r.ok ? 1500 : 0);
   if (chat.open) renderChat();
 }
 
@@ -131,26 +134,42 @@ function waitingRows(h) {
 // (Test Lab decides which: a folder this start needs, found by the check or named by Claude Code when it refused)
 const canAllow = (h) => h?.problem?.kind === 'trust' && !!h.problem.allow;
 // Test Lab's own question; Allow has Test Lab record the person's OK in Claude Code's settings, for that folder only
+// The folder the question is about, as it is known now
+const allowFolder = () => { const pb = chat.health?.problem; return (pb?.allow ? pb.folder : chat.health?.workspace) ?? null; };
+let allowAsked = null; // the open question (icons.js): Esc is Not now, but not while the OK is being recorded
 function renderAllow() {
   let el = $('#coord-dialog');
-  if (!chat.allow) { el?.remove(); return; }
-  if (!el) { el = document.createElement('div'); el.id = 'coord-dialog'; document.body.appendChild(el); }
+  if (!chat.allow) { el?.remove(); allowAsked?.close(); allowAsked = null; return; }
+  const fresh = !el; if (!el) { el = document.createElement('div'); el.id = 'coord-dialog'; document.body.appendChild(el); }
   const a = chat.allow; const pb = chat.health?.problem;
-  const dir = (pb?.allow ? pb.recordAt ?? pb.folder : null) ?? chat.health?.workspaceRecord ?? chat.health?.workspace ?? '';
-  const asked = pb?.allow ? pb.folder : chat.health?.workspace;
+  const dir = (pb?.allow ? pb.shownAt ?? pb.folder : null) ?? chat.health?.workspaceShown ?? chat.health?.workspace ?? '';
+  const asked = allowFolder(); a.of = asked;
   el.innerHTML = `<div class="cd-box" role="dialog" aria-modal="true"><h3>Let the coordinator work in this folder?</h3>
     <code class="cd-path">${esc(dir)}</code>${asked && dir !== asked ? `<p class="dim">The coordinator works in ${esc(asked)}, inside that git checkout; Claude Code keeps its trust at the checkout's root.</p>` : ''}
     <p class="dim">The coordinator runs here, and Claude Code has not been told yet that you trust this folder. Trusting it lets Claude Code sessions read and act on files in it. On Allow, Test Lab records your OK in Claude Code's settings for this folder only, after keeping a copy of those settings.</p>
+    ${a.moved ? `<div class="g warn cd-err" role="alert">The coordinator's folder changed while this was open, and nothing was recorded. It would work in the folder above now.</div>` : ''}
     ${a.error ? `<div class="g fail cd-err">${esc(a.error)} Press try again, or Not now.</div>` : ''}
     <div class="frow2"><span class="grow"></span><button class="btn" data-chat="not-now" ${a.busy ? 'disabled' : ''}>Not now</button><button class="btn primary" data-chat="allow" ${a.busy ? 'disabled' : ''}>${a.busy ? 'recording…' : a.error ? 'try again' : 'Allow'}</button></div></div>`;
+  if (fresh) allowAsked = openQuestion({ root: el, box: () => el.querySelector('.cd-box'), leave: () => { if (!chat.allow?.busy) el.querySelector('[data-chat=not-now]').click(); }, safe: '[data-chat=not-now]' }); else allowAsked?.back();
+}
+// The coordinator's folder changed under the open question (a project added, removed or moved): it asks about the new one,
+// with the keyboard on the safe answer again; when there is nothing left to ask, it goes.
+function allowFits() {
+  if (redrawLater('allow', allowFits)) return; if (!chat.allow || chat.allow.busy || !chat.health || allowFolder() === chat.allow.of) return;
+  if (!allowFolder() || (!canAllow(chat.health) && chat.health.workspaceTrusted)) { chat.allow = null; renderAllow(); return; }
+  chat.allow = { busy: false, error: null, moved: true }; renderAllow(); document.querySelector('#coord-dialog [data-chat=not-now]')?.focus();
 }
 const panelSays = () => { const h = ownOf(chat.health); return JSON.stringify([coordWord(), needsLine(h), h?.mode ?? null]); };
+// What an action came to. It is about the coordinator as it was then: gone when it starts or stops later
+const noteCoord = (text) => { chat.togNote = text ?? null; chat.noteNew = !!text; };
 async function refreshHealth() {
   const before = `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}`; const book = chat.health?.handbook ?? null; const said = panelSays();
-  chat.health = await window.lab.loopStatus();
+  const down = coordStopped(); chat.health = await window.lab.loopStatus(); if (down !== coordStopped() && chat.togNote && !chat.noteNew) chat.togNote = null; chat.noteNew = false;
   // the open panel says what the pill says: a question that came or went is drawn at once
   if (chat.open && (book !== (chat.health?.handbook ?? null) || said !== panelSays())) renderChat();
-  if (typeof onCoordHealth === 'function') onCoordHealth();
+  // an open Settings page too, with the list of sessions there: read again while it is on the screen
+  const list = chat.sessions; if (list && typeof sheet !== 'undefined' && sheet.mode === 'settings') { const now = await window.lab.coordinatorSessions().catch(() => null); if (now && chat.sessions === list) chat.sessions = now; }
+  allowFits(); drawCoordinator(); if (typeof onCoordHealth === 'function') onCoordHealth();
   if (before !== `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}` && state.model && typeof renderLoop === 'function') renderLoop();
   const waiting = waitingRows(chat.health);
   if (waiting.join() !== (state.waiting ?? []).join()) { state.waiting = waiting; if (typeof renderList === 'function') renderList(); }
@@ -169,7 +188,7 @@ function renderPill() {
 
 // The console drawer: the coordinator session's own terminal (Claude Code's TUI) and nothing else, under an
 // icon-only header. Stopped: the kept scrollback and a Start bar naming the command Test Lab would run.
-const hasJob = () => !!(chat.health?.coordinator?.job ?? chat.co?.coordinator?.job);
+const jobNow = () => chat.health?.coordinator?.job ?? chat.co?.coordinator?.job ?? null; const hasJob = () => !!jobNow();
 const ownOf = (h) => (h?.own ? { ...h, ...h.own, product: null } : h); // the coordinator's own status, not a project's
 const coordStopped = () => ownOf(chat.health)?.status === 'down';
 function coordWord(hh = chat.health) {
@@ -188,6 +207,7 @@ function renderChat() {
   document.body.classList.toggle('has-chat', chat.open);
   if (chat.open && !hasJob()) chat.open = false; // no coordinator session: no console
   if (!chat.open) { el.hidden = true; layoutDock(); placeConsole(); return; }
+  if (redrawLater('chat', renderChat)) return; // (news of the session or a file while a button here is held down: drawn anew, it lost the press)
   el.hidden = false;
   const h = ownOf(chat.health); const co = chat.health?.coordinator ?? chat.co?.coordinator;
   const stopped = coordStopped(); const w = coordWord();
@@ -203,11 +223,13 @@ function renderChat() {
       ${stopped ? '' : ibtn('popout', 'Open in its own window', 'data-chat="popout"')}${stopped ? '' : ibtn('restart', 'Restart coordinator', 'data-chat="restart"')}${stopped ? '' : ibtn('stop', 'Stop coordinator', 'data-chat="stop"', 'danger')}${ibtn('close', 'Close the panel (the session keeps running)', 'data-chat="close"')}</div>
       <span class="dim c-sub" title="${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}">${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}${modeText}</span></div>
     <div class="c-edge" data-resize="width" title="Drag to resize the panel · double-click to reset"></div>
-    ${needsLine(h) ? `<div class="c-needs" title="${esc(needsLine(h))}"><b class="k">The coordinator asks:</b> ${esc(needsLine(h))}</div>` : ''}${chat.health?.handbook ? `<div class="c-note dim" id="coord-handbook">${esc(chat.health.handbook)}</div>` : ''}${chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : ''}<div class="c-log con"></div>${start || `<div class="c-hint dim" id="c-ask">Ask me how the testing is going, or why something waits.</div><div class="c-hint dim">Every key goes to the session, as in a terminal: Esc or Ctrl+C interrupts it, / opens its commands. Closing leaves it running.</div>`}`;
+    ${needsLine(h) ? `<div class="c-needs" title="${esc(needsLine(h))}"><b class="k">The coordinator asks:</b> ${esc(needsLine(h))}</div>` : ''}${chat.health?.handbook ? `<div class="c-note dim" id="coord-handbook">${esc(chat.health.handbook)}</div>` : ''}${chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : ''}<div class="c-log con"></div>${start || `<div class="c-hint dim" id="c-ask">Ask me how the testing is going, or why something waits.</div><div class="c-hint dim">Every key goes to the session, as in a terminal: Esc or Ctrl+C interrupts it, / opens its commands. Ctrl+] leaves the terminal. Closing leaves it running.</div>`}`;
   });
   placeConsole();
   if (stopped && !chat.startInfo) window.lab.loopStartInfo().then((i) => { chat.startInfo = i; if (chat.open) renderChat(); });
-  if (!stopped && !con.attached && !con.opening && con.term) attachConsole();
+  // (every redraw comes by here, also one for a file that changed: a terminal the person left stays closed, or what they type goes to the session again)
+  if (stopped) con.left = null;
+  if (!stopped && !chat.ending && !con.attached && !con.opening && con.term && !(con.left && con.left === jobNow())) attachConsole();
 }
 
 /* Resizing: the panel's width (dragging its left edge) and the banner's height (dragging the line under it). The
@@ -263,8 +285,8 @@ const rememberPanel = (open) => { try { localStorage.setItem(PANEL_KEY, open ? '
 // quiet: opened by Test Lab itself (at start), so it does not take the keyboard from where the person is
 async function openChat({ quiet = false } = {}) {
   // already open (it is by default): asked for again, the keyboard goes to the coordinator's console
-  if (chat.open && !quiet) { chat.quiet = false; rememberPanel(true); if (con.attached) con.term?.focus(); else renderChat(); return true; }
-  await Promise.all([refreshCo(), refreshHealth()]); if (!hasJob()) return false; chat.quiet = quiet; chat.open = true; if (!quiet) rememberPanel(true); renderChat(); return true;
+  if (chat.open && !quiet) { chat.quiet = false; rememberPanel(true); if (con.attached) termFocus(con.term); else { con.left = null; renderChat(); } return true; }
+  await Promise.all([refreshCo(), refreshHealth()]); if (!hasJob()) return false; chat.quiet = quiet; chat.open = true; con.left = null; if (!quiet) rememberPanel(true); renderChat(); return true;
 }
 // The coordinator is where the owner checks how the testing goes: once there is one, its panel is open unless the
 // owner closed it (remembered).
@@ -279,13 +301,13 @@ async function panelByDefault() {
 }
 // an overlaid panel makes room when the person goes to a ticket or a session (it is not remembered as closed)
 function panelGivesWay() { if (chat.open && !docks()) closeChat({ remember: false }); }
-function closeChat({ remember = true } = {}) { if (remember) rememberPanel(false); chat.open = false; chat.act = null; chat.startInfo = null; con.tries = 0; if (con.attached) detachConsole(); renderChat(); }
+function closeChat({ remember = true } = {}) { const had = !!document.activeElement?.closest?.('#chat, #chat-console'); if (remember) rememberPanel(false); chat.open = false; chat.act = null; chat.startInfo = null; con.tries = 0; if (con.attached) detachConsole(); renderChat(); if (had) $('#health')?.focus({ preventScroll: true }); } // (what opens it again)
 
 document.addEventListener('keydown', (e) => {
-  if (e.target.closest?.('#chat-console, #session-console')) return; // a terminal gets every key: Esc there belongs to its session
+  if (inTerm(e.target)) return; // a terminal gets every key: Esc there belongs to its session
   // Esc closes a panel that lies over the page; one docked beside it is part of the page, and Esc there is the page's
   // own (the search box, a dialog, back from a session). Inside the panel Esc closes it either way.
-  if (e.key === 'Escape' && chat.open && !sheet.mode && !state.viewer && !document.querySelector('#overlay .dialog') && (!docks() || e.target.closest?.('#chat'))) { e.preventDefault(); e.stopPropagation(); closeChat(); }
+  if (e.key === 'Escape' && chat.open && !sheet.mode && !state.viewer && !document.querySelector('#overlay .dialog') && (!docks() || e.target.closest?.('#chat, #chat-console'))) { e.preventDefault(); e.stopPropagation(); closeChat(); }
 }, true);
 document.addEventListener('click', async (e) => {
   const b = e.target.closest?.('[data-chat]');
@@ -297,8 +319,9 @@ document.addEventListener('click', async (e) => {
   else if (act === 'allow-ask') { chat.allow = { busy: false, error: null }; renderAllow(); }
   else if (act === 'not-now') { chat.allow = null; renderAllow(); await window.lab.coordinatorNotNow(); }
   else if (act === 'allow') {
-    chat.allow = { busy: true, error: null }; renderAllow();
-    const r = await window.lab.coordinatorAllow();
+    const of = chat.allow?.of; chat.allow = { busy: true, error: null }; renderAllow();
+    const r = await window.lab.coordinatorAllow(of);
+    if (r.changed) { chat.allow = { busy: false, error: null, of }; await refreshHealth(); if (chat.allow && !chat.allow.moved) renderAllow(); return; }
     chat.allow = r.ok ? null : { busy: false, error: r.error }; renderAllow();
     await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat();
   }
@@ -313,7 +336,7 @@ document.addEventListener('click', async (e) => {
     // one attach per session: the panel lets go before the terminal window attaches
     if (con.attached) await detachConsole();
     const r = await window.lab.consolePopout();
-    chat.togNote = r.ok ? 'Opened in its own window. This panel stays detached; close it or attach again by reopening it.' : `Not opened: ${r.error}`;
+    noteCoord(r.ok ? null : `Not opened: ${r.error}`); // (the panel closes, and is attached again when it is opened: nothing to say)
     if (r.ok) chat.open = false; renderChat();
   }
   else if (act === 'keep') {
@@ -321,14 +344,14 @@ document.addEventListener('click', async (e) => {
     chat.acting = true; chat.togNote = null; renderChat();
     const r = await window.lab.coordinatorKeep(on);
     chat.acting = false;
-    chat.togNote = r.ok ? (r.note ?? null) : `Not switched: ${r.error}`;
+    noteCoord(r.ok ? r.note : `Not switched: ${r.error}`);
     await Promise.all([refreshCo(), refreshHealth()]); renderChat(); if (typeof sheet !== 'undefined' && sheet.mode === 'settings') renderSheet();
   }
   else if (act === 'sessions') { chat.sessions = chat.sessions ? null : await window.lab.coordinatorSessions(); renderSheet(); }
   else if (act === 'attach-session' || act === 'own-session') {
     b.disabled = true;
     const r = act === 'own-session' ? await window.lab.coordinatorOwn() : await window.lab.coordinatorAttach(b.dataset.job);
-    chat.togNote = r.ok ? (r.note ?? null) : `Not changed: ${r.error}`; if (r.ok) { chat.sessions = null; chat.startInfo = null; con.attached = false; }
+    noteCoord(r.ok ? r.note : `Not changed: ${r.error}`); if (r.ok) { chat.sessions = null; chat.startInfo = null; con.attached = false; con.left = null; }
     await Promise.all([refreshCo(), refreshHealth(), loadStatus()]); if (studio.open) renderStudio(); else renderStatus(); // (the switch in the header may stand for that session now)
     if (chat.open) renderChat(); if (sheet.mode === 'settings') renderSheet();
   }

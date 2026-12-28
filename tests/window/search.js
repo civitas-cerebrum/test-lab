@@ -58,10 +58,12 @@ module.exports = (win, app) => {
       log('6i row actions:', JSON.stringify(acts));
       check(JSON.stringify(acts.buttons.map((b) => [b.s, b.label, b.title])) === JSON.stringify([['test-this', 'Test this', 'Test this'], ['enqueue', 'Add to queue', 'Add to queue']]) && acts.buttons.every((b) => b.icon && !b.text && b.w >= 28 && b.h >= 28 && b.tab) && acts.acts <= 72 && acts.text >= acts.row - 110, `the row's actions are not named icon buttons: ${JSON.stringify(acts)}`);
       await click('#studio .jrow[data-key="SHOP-110"] [data-s=test-this]'); await until(`studio.status.tickets.some((t) => t.key === 'SHOP-110')`);
+      if (!running) await until(`studio.status.active?.key === 'SHOP-110'`).catch(() => {}); // (it is put in the queue first and started from there: the list can come in between; that it never starts is said below)
       const after = await js(`JSON.stringify({ state: studio.status.tickets.find((t) => t.key === 'SHOP-110').state, active: studio.status.active?.key ?? null })`);
       log('  Test this:', after); check(running ? after === JSON.stringify({ state: 'queued', active: running }) : /"active":"SHOP-110"/.test(after), `Test this did not queue it behind the running one, or start it when nothing runs: ${after}`);
       const activeNow = await js(`studio.status.active?.key ?? null`);
       await type('106'); await key('Enter', "document.querySelector('#s-find')"); await until(`!!document.querySelector('#studio .jrow[data-key="SHOP-106"]')`);
+      { const no = await js(`(() => { const r = document.querySelector('#studio .jrow[data-key="SHOP-106"]'); return r.querySelector('[data-never]')?.innerText + '|' + r.querySelectorAll('[data-s=enqueue], [data-s=test-this]').length; })()`); log('6n a ticket in Done:', no); check(/never touches "Done"/.test(no) && no.endsWith('|0'), `a status Test Lab never touches is offered a run: ${no}`); await js(`S().savePart({ pid: studio.pid, part: { neverTouch: { name: 'Done', on: false } } }).then(() => loadStudio()).then(() => renderStudio())`); await until(`!!document.querySelector('#studio .jrow[data-key="SHOP-106"] [data-s=enqueue]')`); }
       await click('#studio .jrow[data-key="SHOP-106"] [data-s=enqueue]'); await until(`studio.status.tickets.some((t) => t.key === 'SHOP-106')`);
       const q = await js(`JSON.stringify({ state: studio.status.tickets.find((t) => t.key === 'SHOP-106').state, active: studio.status.active?.key ?? null })`);
       log('  Queue:', q); check(q === JSON.stringify({ state: 'queued', active: activeNow }), `Queue did more than queue: ${q}`);
@@ -76,7 +78,7 @@ module.exports = (win, app) => {
       // 6r a ticket that ran, taken out of the queue by you while it still matches the pickup query, is "Removed from
       // queue" (not "Out of scope"), the tooltip saying you removed it and how it comes back; a Jira check keeps it
       // there; its Jira row offers ▶ Test this and the clock, and the clock brings it back
-      { const RTIP = "You removed it from the queue; Test Lab won't run it, even while it matches the pickup query. ▶ Test this or the clock (Add to queue) brings it back.";
+      { const RTIP = "You removed it from the queue; Test Lab won't run it, even while it matches the pickup query. ▶ or Add to queue brings it back.";
         await js(`(async () => { await loadStatus(); })()`);
         const K = await js(`studio.status.tickets.find((t) => t.runs?.length && ['posted', 'rejected', 'failed', 'stopped', 'interrupted'].includes(t.state) && !t.away && t.key !== studio.status.active?.key)?.key ?? null`);
         check(K, 'no ticket that ran to take out of the queue');
@@ -92,6 +94,10 @@ module.exports = (win, app) => {
         log('6r removed by you:', K, JSON.stringify(rm), JSON.stringify(grp));
         check(rm.state === 'removed' && rm.side === 'in Removed from queue ›' && rm.sideTip === RTIP && JSON.stringify(rm.acts.map((x) => x.slice(0, 2))) === JSON.stringify([['test-this', 'Test this'], ['enqueue', 'Add to queue']]) && rm.acts.every((x) => x[2] >= 28)
           && /^REMOVED FROM QUEUE \d+$/.test(grp.group) && grp.tip === RTIP && grp.under === K && !grp.out, `a ticket removed by hand is not "Removed from queue": ${JSON.stringify({ rm, grp })}`);
+        // its own page offers both ways back too, while nothing runs and while another ticket does
+        const own = JSON.parse(await js(`(() => { const real = studio.status; const sel = studio.sel; studio.sel = '${K}'; const see = (active) => { studio.status = { ...real, active }; renderStudio(); return [...document.querySelectorAll('#studio [data-runrow] button')].map((b) => b.dataset.s).join(); }; const out = [see(null), see({ key: 'SHOP-999', runId: 'x' })]; studio.status = real; studio.sel = sel; renderStudio(); return JSON.stringify(out); })()`)); log('6r its own buttons:', JSON.stringify(own)); check(own.every((x) => /\brun/.test(x) && x.split(',').includes('enqueue')), `a removed ticket cannot be put back from its page: ${JSON.stringify(own)}`);
+        // in a status the team said Test Lab never touches, no row offers a run
+        const never = JSON.parse(await js(`(() => { const p = project(); const was = p.practices.moves.never; const real = studio.jira; const q = studio.q; studio.q = 'x'; const see = (known) => { studio.jira = { ok: true, tickets: [{ key: 'SHOP-998', summary: 'x', status: 'Blocked', known, target: {} }] }; renderStudio(); const r = document.querySelector('#studio .s-list [data-key="SHOP-998"]'); return [r?.querySelector('[data-never]')?.innerText ?? '', [...(r?.querySelectorAll('[data-s=test-this], [data-s=enqueue]') ?? [])].length]; }; p.practices.moves.never = ['Blocked']; const a = see(null); const b = see('removed'); p.practices.moves.never = []; const c = see(null); p.practices.moves.never = was; studio.jira = real; studio.q = q; renderStudio(); return JSON.stringify([a, b, c]); })()`)); log('6n never touched:', JSON.stringify(never)); check(/never touches "Blocked"/.test(never[0][0]) && never[0][1] === 0 && never[1][1] === 0 && never[2][1] === 2, `a ticket in a never status is offered a run: ${JSON.stringify(never)}`);
         await type(num); await key('Enter', "document.querySelector('#s-find')"); await until(`!!document.querySelector('#studio .s-list .jkrow[data-key="${K}"] [data-s=enqueue]')`);
         await click(`#studio .s-list .jkrow[data-key="${K}"] [data-s=enqueue]`); await until(`studio.status.tickets.find((t) => t.key === '${K}')?.state !== 'removed'`);
         log('  the clock brings it back:', await js(`studio.status.tickets.find((t) => t.key === '${K}').state`));
@@ -158,6 +164,8 @@ module.exports = (win, app) => {
         await js(`(() => { document.querySelector('#studio .s-list [data-s=test-this]').click(); studio.pid = ${JSON.stringify(B)}; })()`); await wait(900); const wrong = slow.calls.filter((c) => /enqueue|studio-run/.test(c[0]) && c[1] !== A); log('9e "Test this" and a switch:', JSON.stringify(slow.calls.filter((c) => c[0] !== 'studio-status'))); say(!wrong.length, `"Test this" ran in the wrong project: ${JSON.stringify(wrong)}`);
         for (const ch of Object.keys(real)) { ipcMain.removeHandler(ch); ipcMain.handle(ch, real[ch]); }
         await go(A); await wait(300); await js(`S().projectRemove(${JSON.stringify(B)})`); await js(`(async () => { await S().setActive(${JSON.stringify(A)}); await loadStudio(); renderStudio(); })()`); check(!bad.length, bad.join(' | ')); }
+      // (Done is put back among the statuses never touched: the steps after this one share the project)
+      await js(`S().savePart({ pid: studio.pid, part: { neverTouch: { name: 'Done', on: true } } }).then(() => loadStudio()).then(() => renderStudio())`); check(await js(`project().practices.moves.never.includes('Done')`), 'Done was not put back');
     } catch (err) { log('FAILED', err.stack ?? err); }
     app.quit();
   });

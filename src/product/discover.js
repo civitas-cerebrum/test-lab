@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFile } = require('node:child_process');
 
 const exists = (p) => { try { fs.accessSync(p); return true; } catch { return false; } };
 const text = (p, max = 200_000) => { try { return require('../text-file').readTextFile(p).slice(0, max); } catch { return null; } };
@@ -103,13 +103,14 @@ async function discoverJira(client, project) {
   };
 }
 
-function git(dir, args) { try { return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } }
+// (never waited for by the whole app: on a slow disk each answer takes seconds, and every click made meanwhile would be kept for what comes after)
+const git = (dir, args) => new Promise((done) => { execFile('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 5000, windowsHide: true }, (err, out) => done(err ? null : out.trim())); });
 
 // A folder as people type it: spaces around it do not count, and ~ is the home folder on every system (~\ on Windows)
 function folderOf(typed, home = os.homedir()) {
   const p = String(typed ?? '').trim(); return p === '~' ? home : /^~[\\/]/.test(p) ? path.join(home, ...p.slice(2).split(/[\\/]+/)) : p;
 }
-function discoverRepo(typed, home) {
+async function discoverRepo(typed, home) {
   const dir = folderOf(typed, home);
   if (!dir || !exists(dir)) return { ok: false, error: 'That folder does not exist' };
   let st; try { st = fs.statSync(dir); } catch { st = null; }
@@ -143,15 +144,17 @@ function discoverRepo(typed, home) {
       const v = m[2].trim().replace(/^['"]|['"]$/g, '');
       if (/^https?:\/\/[^\s@]+$/.test(v)) { url = v; break; }
     }
-    envEnvironments.push({ name: n.slice(5), file: n, url, tracked: !!git(dir, ['ls-files', '--', n]) });
+    envEnvironments.push({ name: n.slice(5), file: n, url, tracked: false });
   }
+  const [tracked, origin, inside, branch] = await Promise.all([Promise.all(envEnvironments.map((e) => git(dir, ['ls-files', '--', e.file]))), git(dir, ['remote', 'get-url', 'origin']), git(dir, ['rev-parse', '--is-inside-work-tree']), git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])]);
+  envEnvironments.forEach((e, i) => { e.tracked = !!tracked[i]; });
   const seedScripts = Object.entries(pkg?.scripts ?? {}).filter(([k]) => /seed|fixture|reset|db:/i.test(k)).map(([k]) => `npm run ${k}`).slice(0, 6);
   const testDirs = ['tests', 'test', 'e2e', 'cypress', 'spec', '__tests__'].filter((d) => exists(path.join(dir, d)));
-  const remote = (git(dir, ['remote', 'get-url', 'origin']) ?? '').replace(/\/\/[^@/]*@/, '//').replace(/\.git$/, '') || null;
+  const remote = (origin ?? '').replace(/\/\/[^@/]*@/, '//').replace(/\.git$/, '') || null;
   const ci = [exists(path.join(dir, '.github', 'workflows')) && 'GitHub Actions', exists(path.join(dir, '.gitlab-ci.yml')) && 'GitLab CI', exists(path.join(dir, 'Jenkinsfile')) && 'Jenkins', exists(path.join(dir, '.circleci')) && 'CircleCI', exists(path.join(dir, 'azure-pipelines.yml')) && 'Azure Pipelines'].filter(Boolean);
   const accountVars = [...envNames].filter((n) => /(USER|USERNAME|EMAIL|LOGIN|PASSWORD|PASS)(_|$)/.test(n)).slice(0, 40);
   return {
-    ok: true, dir, name: pkg?.name ?? path.basename(dir), isGit: git(dir, ['rev-parse', '--is-inside-work-tree']) === 'true', branch: git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']), remote,
+    ok: true, dir, name: pkg?.name ?? path.basename(dir), isGit: inside === 'true', branch, remote,
     frameworks, playwrightConfig: pwConfig, testDirs, ci, scripts: Object.keys(pkg?.scripts ?? {}).filter((s) => /test|e2e|spec|lint/.test(s)).slice(0, 12),
     envEnvironments, seedScripts, envFiles, envNames: [...envNames].slice(0, 80), accountVars, urls: [...urls].slice(0, 8), urlFiles: Object.fromEntries([...from].slice(0, 8)),
     achilles: { runs: require('../checkout').recordRoots(dir).some((d) => exists(path.join(d, '.achilles', 'runs'))), journeyMap: exists(path.join(dir, 'tests', 'e2e', 'docs', 'journey-map.md')) },

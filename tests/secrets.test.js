@@ -102,5 +102,26 @@ put('out/p.png', `DB_PASSWORD=${S}`); assert.deepEqual(secretsInFile(path.join(r
 // a value where the text is divided for the search is found all the same, and no half word is taken for a key
 { const pad = 'word '.repeat(40000); for (let i = 31700; i < 32060; i += 3) { const t = `${pad.slice(0, i)} DB_PASSWORD=${S} ${pad}`; if (!secretsIn(t).length) bad.push(`missed at ${i}`); const u = `${pad.slice(0, i)} monkey=abcd1234efgh ${pad}`; if (secretsIn(u).length) bad.push(`half a word at ${i}`); }
   for (let i = 31780; i < 31830; i += 1) { const v = `${pad.slice(0, i)} turnkey=abcd1234efgh ${pad}`; if (secretsIn(v).length) bad.push(`half a key at ${i}`); } }
+// the mask: a value in every way a program writes it down (LAB-D234)
+{ const { everySpelling } = require('../src/product/secrets'); const mask = (values, t) => everySpelling(values).reduce((x, s) => x.split(s).join('••••••'), t);
+  const uni = (t) => JSON.stringify(t).slice(1, -1).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`); const j = (t) => JSON.stringify(t).slice(1, -1); const low = (t) => t.replace(/%[0-9A-F]{2}/g, (x) => x.toLowerCase());
+  const page = (t, q, a) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, q).replace(/'/g, a); const at = (v) => { const u = new URL('https://a.example.test/'); u.password = v; u.username = 'qa'; return /qa:(.*)@/.exec(u.href)[1]; };
+  for (const v of [`Tr1"c<k'y/&Ho+r\\se é%`, 'spring rain/7', 'Pa$$w0rd!', 'a&b"', 'tulip4Ridge!', '~x-_.y(1)*']) {
+    const ways = { typed: v, json: j(v), 'json in json': j(j(v)), 'json, ascii': uni(v), 'json, slashes': j(v).replace(/\//g, '\\/'), component: encodeURIComponent(v), 'component, small': low(encodeURIComponent(v)), uri: encodeURI(v), form: new URLSearchParams({ a: v }).toString().slice(2), 'form in form': encodeURIComponent(new URLSearchParams({ a: v }).toString().slice(2)), 'twice in an address': encodeURIComponent(encodeURIComponent(v)), page: page(v, '&quot;', '&#39;'), 'page, hex': page(v, '&quot;', '&#x27;'), 'page, text only': page(v, '"', "'") };
+    for (const [name, x] of Object.entries(ways)) { const got = mask([v], `<${x}>`); if (got !== '<••••••>') bad.push(`${name} of ${v}: ${got}`); }
+    if (/[/"' ]/.test(v) || v.startsWith('t')) { const x = at(v); const got = mask([v], `<${x}>`); if (got !== '<••••••>') bad.push(`the browser's address of ${v}: ${x} -> ${got}`); }
+    if (Buffer.byteLength(v) >= 5) for (const user of ['', 'a:', 'qa:', 'tess:', 'tester@example.test:']) for (const [name, f] of [['base64', (t) => t], ['base64 for an address', (t) => t.replace(/\+/g, '-').replace(/\//g, '_')], ['base64 in an address', encodeURIComponent]]) {
+      const x = f(Buffer.from(user + v + (user.length % 2 ? '\n' : '')).toString('base64')); const got = mask([v], `Basic ${x}`); const [l, r] = got.slice(6).split('••••••'); if (r === undefined || r.replace(/%3D|=/g, '').length > 4 || l.length > Math.ceil((user.length * 4) / 3) + 1) bad.push(`${name} of ${user}${v}: ${got}`); }
+  }
+  // at the end of a text nothing of the value is left in base64, whatever its length: with the = and without, as it is and for an address
+  for (const v of ['Rust-Egret-9054-lo', 'Rust-Egret-9054-loa', 'Rust-Egret-9054-loam', '>>?~Wren??>', '>>?~Wren??>>', '>>?~Wren??>>?', 'Shop1', 'Shop12', 'Shop1-3']) for (const user of ['', 'a:', 'qa:']) {
+    const b = Buffer.from(user + v); const ways = [b.toString('base64'), b.toString('base64url')]; ways.push(ways[0].replace(/=+$/, ''), ways[0].replace(/\+/g, '-').replace(/\//g, '_'), encodeURIComponent(ways[0]), low(encodeURIComponent(ways[0])));
+    for (const x of ways) { const got = mask([v], `<${x}>`); if (!(user ? /^<[\w+/%-]{1,6}••••••>$/ : /^<••••••>$/).test(got)) bad.push(`base64 to its end, ${user}${v}: ${x} -> ${got}`); }
+  }
+  const words = 'The tester opened the shop, passed the demo step and tested it. Words like this, admin, latest, Contest, dGVz, YWRt, VERDICT: pass, 12:45, order 123456, aGVsbG8 and MTIz stand as they are.';
+  for (const v of ['q9z!', 'a1&b', 'zz<1', 'p"w1', 'hey1', '9 81']) if (mask([v], words) !== words) bad.push(`a short value covers ordinary words: ${v}: ${mask([v], words)}`);
+  // nothing that a short value's base64 leaves is a plain word or a number, and none of four characters is looked for
+  for (const v of ['i\xb7\x1ey', 'q9z!', 'Shop1', '12345']) for (const s of everySpelling([v])) if (s !== v && !/[^A-Za-z0-9]/.test(s) && (s.length < 6 || /^(?:[A-Za-z]?[a-z]+|[A-Z]+|\d+)$/.test(s))) bad.push(`too short to look for: ${s} (${v})`);
+}
 if (bad.length) { console.log(bad.slice(0, 60).map((x) => `  ${x}`).join('\n')); console.log(`FAILED: ${bad.length} secrets checks`); process.exit(1); }
 console.log('all secrets checks passed');

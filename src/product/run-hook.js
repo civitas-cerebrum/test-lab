@@ -148,7 +148,8 @@ function veiled(command, tool) {
 // A program nobody can read here ($X push, $(which git) push, & $x pr create), and words after it that publish with git, gh or npm
 const BEFORE = /^(sudo|env|command|time|nohup|exec|then|do|else|if|while|until|!|\.|\{|\w+=.*)$/;
 function hidden(words) {
-  let i = 0; while (i < words.length - 1 && BEFORE.test(words[i])) i += 1; if (!/\$[\w{]/.test(programOf(words[i] ?? ''))) return false;
+  let i = 0; while (i < words.length - 1 && (BEFORE.test(words[i]) || words[i] === 'xargs')) i = words[i] === 'xargs' ? past(words, i + 1, /^-[InLPEdsa]$/) : i + 1; if (!/\$[\w{]/.test(programOf(words[i] ?? ''))) return false;
+  if (words.some((w, j) => j > i && /^-(\w*c|command)$/i.test(w) && /\s/.test(words[j + 1] ?? '') && publishes(words[j + 1]))) return true; // $BASH -c "…": a shell, and what it is given to run
   const k = past(words, i + 1, /^(-C|-c|--git-dir|--work-tree|-R|--repo|--prefix)$/); const [sub, act] = [words[k] ?? '', words[k + 1] ?? ''];
   return GIT_SENDS.test(sub) || PACKAGE_SENDS.test(sub) || (sub === 'pr' && /^(create|comment|merge|review|edit|close|reopen|ready)$/.test(act)) || (sub === 'issue' && /^(create|comment|edit|close|reopen|delete|transfer)$/.test(act)) || (sub === 'release' && /^(create|edit|upload|delete)$/.test(act));
 }
@@ -426,14 +427,25 @@ function sayWho(dir) { const id = JSON.parse(readStdin()).session_id; if (/^[a-f
 
 function readStdin() { try { return fs.readFileSync(0, 'utf8'); } catch { return ''; } }
 
+// The run's rules (hook.json), or null when they cannot be read. A moment's patience: Windows refuses a file that is just
+// being put in its place, and an earlier Test Lab wrote it where it stands.
+function rulesOf(dir) {
+  for (let i = 0; i < 5; i += 1) {
+    try { const j = JSON.parse(fs.readFileSync(path.join(dir, 'hook.json'), 'utf8')); if (j && typeof j === 'object' && !Array.isArray(j) && Array.isArray(j.roots)) return j; } catch { /* once more */ }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40);
+  }
+  return null;
+}
 if (require.main === module) {
   const [mode, dir] = process.argv.slice(2);
   if (mode === 'env') { try { handEnv(String(dir ?? ''), process.env.CLAUDE_ENV_FILE); } catch { /* the run goes on without them and says so */ } try { sayWho(String(dir ?? '')); } catch { /* known already, or found by its job */ } process.exit(0); }
   if (mode === 'pre') {
     let input = null; try { input = JSON.parse(readStdin()); } catch { input = null; }
-    let held = {}; try { held = JSON.parse(fs.readFileSync(path.join(String(dir ?? ''), 'hook.json'), 'utf8')) ?? {}; } catch { held = {}; }
+    const held = rulesOf(String(dir ?? ''));
     // a call the guard cannot read is not let through unseen: Bash is refused, anything else is left to Claude Code
     if (!input) { process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'Test Lab could not read this tool call' } })); process.exit(0); }
+    // without its rules it cannot tell what the run may touch: nothing goes, whatever tool it is
+    if (!held) { process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: "Test Lab's rules for this run could not be read, so this call is refused. Try it once more; if it is refused again, stop and report the run blocked with this reason." } })); process.exit(0); }
     process.stdout.write(JSON.stringify(decide(input, { roots: held.roots ?? null, protect: held.protect ?? null, made: held.made ?? null })));
     process.exit(0);
   }

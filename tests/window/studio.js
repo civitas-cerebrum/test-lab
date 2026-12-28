@@ -4,6 +4,7 @@ module.exports = (win, app, getProduct = () => null) => {
   const T = process.env.T;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code, true);
+  const madeUp = require('./made-up')(js);
   const log = (...a) => console.log('[h]', ...a);
   const shot = async (name) => { await require('./capture')(win); await wait(300); fs.writeFileSync(path.join(process.env.TEST_LAB_SHOTS, `studio-${name}.png`), (await require('./capture')(win)).toPNG()); };
   const click = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return false; b.click(); return true; })()`);
@@ -467,6 +468,11 @@ module.exports = (win, app, getProduct = () => null) => {
         await until(`document.querySelector('#studio [data-ss-state]')?.dataset.ssState === 'finished' && document.querySelector('#session-console').hidden`, 15000);
         { await wait(200); const kb = JSON.parse(await js(`JSON.stringify({ on: document.activeElement?.dataset?.s ?? document.activeElement?.tagName, said: document.getElementById('ss-stopped')?.innerText ?? '', off: document.querySelector('#studio .ss-off')?.innerText ?? '' })`)); log('8k after Stop:', JSON.stringify(kb));
           if (kb.on !== 'session-continue' || !/You stopped it\./.test(kb.said) || /its verdict was read/.test(kb.off)) throw new Error(`after Stop the keyboard is on ${kb.on}, or the page gives another reason: ${JSON.stringify(kb)}`); }
+        // stopped right after it was continued: the terminal, which takes a keyboard that is nowhere half a second later, leaves it to the page
+        { await click('#studio [data-s=session-continue]'); // (the question is answered just before that half second is over, so the stop is under way when it is)
+          await js(`new Promise((done, no) => { const t0 = Date.now(); const q = (x) => document.querySelector(x); const look = () => { if (Date.now() - t0 > 15000) return no(new Error('it did not open')); if (!sterm.shown || !q('#studio [data-s=session-stop]:not([disabled])')) return setTimeout(look, 5); const at = Date.now(); q('#studio [data-s=session-stop]').focus(); q('#studio [data-s=session-stop]').click(); const ask = () => { const b = [...document.querySelectorAll('#overlay .dialog button')].find((x) => x.textContent.trim() === 'Stop'); if (!b || Date.now() - at < 470) return setTimeout(ask, 5); b.click(); done(); }; ask(); }; look(); })`);
+          await until(`document.querySelector('#studio [data-ss-state]')?.dataset.ssState === 'finished' && document.querySelector('#session-console').hidden`, 15000); await wait(200);
+          const on = await js(`document.activeElement?.dataset?.s ?? document.activeElement?.tagName`); log('8k stopped right after Continue, the keyboard is on:', on); if (on !== 'session-continue') throw new Error(`stopped right after Continue, the keyboard is on ${on}`); }
         const jw1 = (await (await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__writes`)).json()).length;
         log('8k a finished session reopened to talk:', JSON.stringify({ row, talk, screen: screen.replace(/\s+/g, ' ').trim().slice(0, 160), dlg, jira: [jw0, jw1] }));
         if (!/finished.*verdict: /.test(row) || !/open to talk to/.test(talk.meta) || talk.buttons.join('|') !== '← sessions|Stop|Open ticket' || talk.ticket !== 'posted' || talk.active || !/ask about this ticket/.test(screen)) throw new Error(`a finished session is not reopened to talk, or the ticket changed: ${JSON.stringify({ row, talk, screen })}`);
@@ -765,7 +771,8 @@ module.exports = (win, app, getProduct = () => null) => {
         // the header from 1480 down to 900px with a busy status line (needs you, ready, running, paused) and the coordinator pill:
         // nothing clipped, nothing under the auto pick-up switch, the switcher names the project once and stays compact
         { const fit = {};
-          await js(`(() => { window.__st = studio.status; window.__hh = chat.health; window.__rh = refreshHealth; refreshHealth = async () => {}; const states = ['needs-you', 'awaiting-approval', 'running', 'paused']; studio.status = { ...studio.status, lastPoll: new Date().toISOString(), tickets: studio.status.tickets.map((t, i) => ({ ...t, state: states[i % 4] })) }; chat.health = { ...(chat.health ?? {}), coordinator: { name: 'QA Loop', job: 'abc12345' }, status: 'ready', own: { status: 'ready', mode: 'ready', label: 'ready' }, problem: null }; renderStatus(); renderPill(); })()`);
+          await madeUp(async () => {
+          await js(`(() => { window.__st = studio.status; window.__hh = chat.health; const states = ['needs-you', 'awaiting-approval', 'running', 'paused']; studio.status = { ...studio.status, lastPoll: new Date().toISOString(), tickets: studio.status.tickets.map((t, i) => ({ ...t, state: states[i % 4] })) }; chat.health = { ...(chat.health ?? {}), coordinator: { name: 'QA Loop', job: 'abc12345' }, status: 'ready', own: { status: 'ready', mode: 'ready', label: 'ready' }, problem: null }; renderStatus(); renderPill(); })()`);
           const [w0, h0] = win.getContentSize();
           for (const w of [1480, 1280, 1100, 900]) {
             for (const pill of ['+pill', '', '+question', '+problem']) { // (+problem: the longest the header gets, a coordinator that needs an OK, in its pill and on the line)
@@ -783,7 +790,7 @@ module.exports = (win, app, getProduct = () => null) => {
             refit[s] = await js(`(() => { const st = document.querySelector('#status'); return { pill: document.querySelector('#health').textContent, over: st.scrollWidth > st.clientWidth + 1 }; })()`); }
           log('4c after the pill changed its words:', JSON.stringify(refit)); if (refit['needs-you'].over || !/1 question/.test(refit['needs-you'].pill)) throw new Error(`the status line is cut after the pill's words changed: ${JSON.stringify(refit)}`);
           win.setContentSize(w0, h0); await wait(300);
-          await js(`(() => { refreshHealth = window.__rh; studio.status = window.__st; chat.health = window.__hh; renderStatus(); renderPill(); })()`);
+          })();
           log('4c header fit:', JSON.stringify(fit));
           // the header keeps its height at every width (a second row moved the page under the pointer); below 1100 the line may end in "…", with what needs you still on it
           const bad = Object.entries(fit).filter(([w, f]) => f.h !== 44 || !f.needSeen || (/ready|running|paused/.test(f.text) ? false : !/ready to post.*running.*paused/.test(f.tip)) || !f.seen || f.over || f.clipped.length || f.under || f.sw > 200 || /·/.test(f.label) || (w === '1480' && !/Auto pick-up/.test(f.text)) || (parseInt(w, 10) >= 1280 && !/problem|question/.test(w) && !/paused/.test(f.text)) || (/problem/.test(w) && !(parseInt(w, 10) >= 1280 ? /Coordinator needs your OK/ : parseInt(w, 10) >= 1100 ? /Coordinator/ : /needs you/).test(f.text)) || (f.pillCut && !/question/.test(w)) || !/need/.test(f.text) || f.gear > parseInt(w, 10));
@@ -892,20 +899,22 @@ module.exports = (win, app, getProduct = () => null) => {
         if (JSON.stringify(d2.radios.map((x) => x[2])) !== '[true,false]' || JSON.stringify(afterYes) !== JSON.stringify({ posting: 'none', asked: '1' })) throw new Error(`a choice from a cancelled dialog was kept, or "Switch on" changed a setting that was not chosen: ${JSON.stringify({ d2, afterYes })}`);
       }
       log('13 loop on picks up by itself:', await js(`studio.status.active.key + ' | ' + document.querySelector('#status').innerText.replace(/\\n/g, ' ').slice(0, 70)`));
-      await click('[data-s=toggle]'); await wait(300);
+      // a press counts for what the switch shows: the next one waits until the switch shows the last one
+      const switched = (on) => until(`studio.status.on === ${on} && document.querySelector('[data-s=toggle]').getAttribute('aria-pressed') === '${on}'`);
+      await click('[data-s=toggle]'); await switched(false);
       {
         // the second time nothing is asked; and a choice made in the dialog is saved by "Switch on" (asked again here by
         // forgetting that it was asked), then put back
-        await click('[data-s=toggle]'); await wait(400);
+        await click('[data-s=toggle]'); await until(`studio.status.on || !!document.querySelector('#overlay .dialog')`); await wait(400);
         const second = await js(`JSON.stringify({ dialog: !!document.querySelector('#overlay .dialog'), on: studio.status.on })`);
-        await click('[data-s=toggle]'); await wait(300);
+        await click('[data-s=toggle]'); await switched(false);
         await js(`localStorage.removeItem('autoPickupAsked:' + studio.pid)`);
         await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
-        for (const x of ['defects', 'comment', 'pr']) await click(`#overlay [data-ap=${x}]`); await click('#overlay [data-dlg=yes]'); await until(`studio.status.on`);
+        for (const x of ['defects', 'comment', 'pr']) await click(`#overlay [data-ap=${x}]`); await click('#overlay [data-dlg=yes]'); await switched(true);
         const perms = () => js(`window.lab.studio.state().then((d) => d.projects.find((x) => x.id === studio.pid)).then((p) => Object.entries(p.workflow.permissions).filter(([, v]) => v === true).map(([a]) => a).join('+') || 'none')`); const saved = await perms();
         // asked again with a switch on: it starts from that, and "hold" turns it off for the project
-        await click('[data-s=toggle]'); await wait(300); await js(`localStorage.removeItem('autoPickupAsked:' + studio.pid)`); await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
-        const again = await js(`document.querySelector('#overlay input[value=auto]').checked + ' ' + document.querySelector('#overlay [data-ap=move]').getAttribute('aria-pressed')`); await click('#overlay input[value=hold]'); await click('#overlay [data-dlg=yes]'); await until(`studio.status.on`); const held = await perms();
+        await click('[data-s=toggle]'); await switched(false); await js(`localStorage.removeItem('autoPickupAsked:' + studio.pid)`); await click('[data-s=toggle]'); await until(`!!document.querySelector('#overlay .dialog')`);
+        const again = await js(`document.querySelector('#overlay input[value=auto]').checked + ' ' + document.querySelector('#overlay [data-ap=move]').getAttribute('aria-pressed')`); await click('#overlay input[value=hold]'); await click('#overlay [data-dlg=yes]'); await switched(true); const held = await perms();
         await js(`(async () => { await window.lab.studio.on(studio.pid, false); await loadStudio(); await loadStatus(); renderStudio(); })()`); await wait(300);
         log('13a second time:', second, '| "move" switched on in it → permissions:', saved, '| asked again:', again, '| held →', held);
         if (second !== JSON.stringify({ dialog: false, on: true }) || saved !== 'move' || again !== 'true true' || held !== 'none') throw new Error(`the second switch-on asks again, or the switches were not saved with "Switch on" as shown: ${second} ${saved} ${again} ${held}`);
@@ -968,6 +977,10 @@ module.exports = (win, app, getProduct = () => null) => {
         await js(`document.querySelector('#studio .s-loop [data-open-key="OPS-7"]').click()`); await wait(600);
         const foreign = JSON.parse(await js(`JSON.stringify({ studio: studio.open, head: document.querySelector('#studio .s-thead')?.innerText.replace(/\\s+/g, ' ') ?? '', tabs: [...document.querySelectorAll('#studio [role=tab]')].map((b) => b.dataset.tab), side: !document.querySelector('#detail').hidden, run: !!document.querySelector('#studio .runctl') })`));
         await shot('13-foreign-ticket');
+        // the page stands in from the edge, and the arrows and the numbers know its five tabs
+        { const left = await js(`Math.round(document.querySelector('#studio [data-s=foreign-back]').getBoundingClientRect().left)`); await js(`document.querySelector('#studio [data-tab=overview]').click()`); await wait(150); await js(`document.querySelector('#studio [data-tab=overview]').focus()`); const on = () => js(`document.querySelector('#studio [role=tab][aria-selected=true]')?.dataset.tab`); const seen = [];
+          for (const k of ['ArrowRight', 'ArrowLeft', 'ArrowLeft', 'ArrowRight', '2', '5', '6', '1']) { await key(k); await wait(120); seen.push(await on()); } log('4b left edge:', left, '| → ← ← → 2 5 6 1:', seen.join(' '));
+          if (left < 12 || seen.join() !== 'scenarios,overview,docs,overview,scenarios,docs,docs,overview') throw new Error(`the page of a ticket no project owns: ${left} px, ${seen}`); }
         log('4 a ticket no project owns:', JSON.stringify(foreign));
         if (!foreign.studio || !/OPS-7/.test(foreign.head) || !/No project runs this ticket/.test(foreign.head) || foreign.side || foreign.run || JSON.stringify(foreign.tabs) !== JSON.stringify(['overview', 'scenarios', 'evidence', 'bugs', 'docs'])) throw new Error(`a ticket no project owns does not open in the ticket page: ${JSON.stringify(foreign)}`);
         await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`); await wait(300);

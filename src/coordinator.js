@@ -8,7 +8,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path'); const os = require('node:os');
 const { rules: phoneRules, shellWord } = require('./coordination-files'); const { ticketParts, notDone, unknown } = require('../renderer/post-record.js');
-const { claudeDir, jobDir } = require('./claude-home'); const { textOf, readTextFile, readJsonFile } = require('./text-file'); const { called } = require('./loop'); const { patient } = require('./product/safe-file');
+const { claudeDir, jobDir, projectDir, realFolder, inside, sameFolder } = require('./claude-home'); const { excludeLocally } = require('./git-exclude'); const { textOf, readTextFile, readJsonFile } = require('./text-file'); const { called } = require('./loop'); const { patient } = require('./product/safe-file');
 
 const READY = 'ready';
 const WATCHING = 'watching';
@@ -18,6 +18,8 @@ const SESSION_ID = /^[a-f0-9-]{36}$/;
 // The person's choices, in coordinator-settings.json in Test Lab's data folder.
 //   keepRunning    Test Lab starts or continues the coordinator whenever none runs (on by default)
 //   stoppedByUser  the person stopped it from Test Lab: it is not started again until they start it
+//   unread         why it is not known whether the person had stopped it: the file was damaged, or cannot be read now. It
+//                  counts as stopped then, and the person is told; starting it settles that
 const DEFAULTS = { keepRunning: true, stoppedByUser: false };
 // The person's Stop of the coordinator, until Claude Code says that it has ended: written down (stopping) before it is asked,
 // so that it is asked again after Test Lab was closed or killed in between, and dropped when they start it again.
@@ -39,21 +41,21 @@ function createPrefs(file) {
   // (an older build's `watcher` choice no longer exists: it is not read, and a file that still holds it is written
   // again without it, so the file says nothing the app does not do)
   // One that is there and cannot be read now is not taken for none: the choices stay as last known, and nothing is written over it.
-  let last = {}; const held = () => { try { fs.readFileSync(file); return false; } catch (err) { return err.code !== 'ENOENT'; } };
+  // A damaged one is put aside, and its last good copy takes its place (src/product/safe-file.js).
+  let last = null; const held = () => { try { fs.readFileSync(file); return null; } catch (err) { return err.code === 'ENOENT' ? null : err.code ?? 'error'; } };
+  const safe = require('./product/safe-file').createSafeFile({ file, what: "the coordinator's settings", space: 2 }); let lost = null; safe.heard((e) => { if (!e.restored) lost = e; });
+  const unsure = (unread) => ({ ...DEFAULTS, stoppedByUser: true, unread }); const save = (x) => { try { fs.mkdirSync(path.dirname(file), { recursive: true }); safe.write(x); } catch { /* next time */ } };
   const read = () => {
-    if (held()) return { ...DEFAULTS, ...last };
-    try {
-      const all = JSON.parse(fs.readFileSync(file, 'utf8')); const { watcher, ...kept } = all; last = kept;
-      if ('watcher' in all) { try { fs.writeFileSync(file, JSON.stringify(kept, null, 2)); } catch { /* next time */ } }
-      return { ...DEFAULTS, ...kept };
-    } catch { return { ...DEFAULTS }; }
+    const no = held(); if (no) return last ? { ...DEFAULTS, ...last } : unsure(`${file} cannot be read (${no})`);
+    let all = null; try { all = safe.read(); } catch { /* as if it could not be read */ }
+    if (!all && lost) { all = unsure(lost.aside ? `its settings were damaged and are kept as ${lost.aside}` : `${file} is damaged`); lost = null; save(all); }
+    if (!all) return last?.unread ? { ...DEFAULTS, ...last } : { ...DEFAULTS };
+    const { watcher, ...kept } = all; if ('watcher' in all) save(kept); last = kept; return { ...DEFAULTS, ...kept };
   };
   return {
     read,
     set(patch) {
-      const next = { ...read(), ...patch, at: new Date().toISOString() }; last = next; if (held()) return next;
-      try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(next, null, 2)); } catch { /* next time */ }
-      return next;
+      const next = { ...read(), ...patch, at: new Date().toISOString() }; if ('stoppedByUser' in patch) delete next.unread; last = next; if (!held()) save(next); return next;
     },
   };
 }
@@ -122,10 +124,6 @@ function coordinatorPrompt({ resume = false, cwd, checkout = null, folders = [],
   ].join('\n');
 }
 
-// A folder and another compared as the file system does: by real path where it exists (on Windows / and \\ are one
-// form, and a short name like RUNNER~1 is expanded), and on Windows without regard to case.
-const folderKey = (p) => { let r; try { r = fs.realpathSync(String(p)); } catch { r = path.resolve(String(p)); } return process.platform === 'win32' ? r.toLowerCase() : r; };
-const inside = (f, d) => { const a = folderKey(f); const b = folderKey(d); return a === b || a.startsWith(b + path.sep); };
 // The command line. A stopped coordinator is continued under its own session id, with its conversation; only a
 // machine without one starts a new session. --permission-mode auto is what Test Lab's start has always used; a
 // continued session keeps the options it was started with. --add-dir takes several folders, so it comes before
@@ -156,7 +154,7 @@ function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = f
   const none = (why) => ({ action: 'none', why });
   const twice = (d) => { const key = `${d.action}:${coordinator?.job ?? ''}`; return previous === key ? { ...d, key } : { action: 'none', why: 'checking again before acting', key }; };
   if (!prefs?.keepRunning) return none('off');
-  if (prefs.stoppedByUser) return none('stopped by you');
+  if (prefs.unread) return none(prefs.unread); if (prefs.stoppedByUser) return none('stopped by you');
   if (busy) return none('starting');
   if (!live) return none('no session list');
   if (coordinator && live.some((s) => s.id === coordinator.job)) return none('running');
@@ -216,37 +214,44 @@ const IN_HAND = ['running', 'needs-you', 'posting', 'awaiting-approval'];
 function projectHolds(projects) { // [{ name, status: pipeline.glance(pid) }]
   return projects.flatMap((p) => (p.status?.tickets ?? []).filter((t) => IN_HAND.includes(t.state) || (t.state === 'queued' && (t.deferred?.resume || t.asked))).map((t) => ({ key: t.key, project: p.name, state: t.state }))); // (one that was cut off and continues by itself has its ticket still, and one the person asked for is Test Lab's from that moment)
 }
+// Written whole: beside its place first, then put there. Whoever reads the file meanwhile finds the old or the new one.
+function writeWhole(file, text) { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.tmp`; try { fs.writeFileSync(tmp, text); patient(() => fs.renameSync(tmp, file)); } catch (err) { try { fs.rmSync(tmp, { force: true }); } catch { /* written over next time */ } throw err; } }
+const writeIfChanged = (file, text) => { try { if (fs.readFileSync(file, 'utf8') === text) return false; } catch { /* not there */ } writeWhole(file, text); return true; };
 function writeHolds(file, holds) {
   const body = JSON.stringify({ note: 'Tickets a Test Lab project run holds. The coordinator does not claim or test these. Before you use a phone, read phone-rules.txt in this folder.', tickets: holds }, null, 2);
   // (compared with the file itself: the coordinator may run in another folder than before, with an older list there)
   let was = null; try { was = fs.readFileSync(file, 'utf8'); } catch { /* not yet */ } if (was === body) return false;
-  try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, body); return true; } catch { return false; }
+  try { writeWhole(file, body); return true; } catch { return false; }
 }
 
 // The coordinator's claim on a ticket: the QA pipeline's current claim (.achilles/pipeline/current.json). Achilles
 // run folders are not claims: a project's own runs leave them too.
+// co.runs: false when no coordinator runs that could be asked; the claim is then the team's own loop's, or one left over.
+const claimed = (v) => { const d = new Date(v); return !/^\d{4}-/.test(String(v)) || Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }); };
+const holdRule = (runs, file) => (runs ? 'Test Lab does not start a project run on a ticket the coordinator holds: both would test it and draft for it. Wait until the coordinator finishes it, or ask it in its panel to release it.'
+  : `Test Lab does not start a project run on such a ticket: both would test it and draft for it. Wait until the loop has finished it. If no loop works on it any more, the claim was left over: take the ticket out of ${file}.`);
 function coordinatorHold(co, key) {
   const t = (co?.tickets ?? []).find((x) => x.item === 'current' && (x.ticket === key || x.subtask === key));
   if (!t) return null;
-  const who = called(co.coordinator?.name, 'the coordinator');
-  return `${key} is held by ${who}${t.claimedAt ? `, which claimed it at ${t.claimedAt}` : ''}. Test Lab does not start a project run on a ticket the coordinator holds: both would test it and draft for it. Wait until the coordinator finishes it, or ask it in its panel to release it.`;
+  const runs = co.runs !== false; const who = runs ? called(co.coordinator?.name, 'the coordinator') : "the team's loop";
+  return `${key} is held by ${who}${t.claimedAt ? `, which claimed it on ${claimed(t.claimedAt)}` : ''}. ${holdRule(runs, '.achilles/pipeline/current.json')}`;
 }
 
 // The folder the coordinator runs in. Claude Code applies the owner's project memory and CLAUDE.md by the session's
 // folder, so the coordinator runs in the folder that holds the projects: from the folder all of them share, the
 // highest folder below the home folder that has Claude Code memory or a CLAUDE.md, else the shared folder itself.
 // override (coordinator-settings.json "folder") wins when it contains the projects.
-function chooseFolder({ workspace, folders = [], home, claudeHome = claudeDir(home), override = null, exists = fs.existsSync }) {
+function chooseFolder({ workspace, folders = [], home, override = null, exists = fs.existsSync }) {
   const all = [workspace, ...folders].filter(Boolean).map((f) => path.resolve(f));
   if (!all.length) return null;
   if (override && all.every((f) => inside(f, path.resolve(override)))) return path.resolve(override);
   let common = all[0];
   while (!all.every((f) => inside(f, common)) && path.dirname(common) !== common) common = path.dirname(common);
   // projects in unrelated places would share only the home folder or the disk's root: too wide, so the checkout itself
-  if (common === home || inside(home, common) || path.dirname(common) === common) return path.resolve(workspace ?? all[0]);
-  const marked = (d) => exists(path.join(claudeHome, 'projects', d.replace(/[^A-Za-z0-9]/g, '-'), 'memory', 'MEMORY.md')) || exists(path.join(d, 'CLAUDE.md'));
+  if (inside(home, common) || path.dirname(common) === common) return path.resolve(workspace ?? all[0]);
+  const marked = (d) => exists(path.join(projectDir(d, home), 'memory', 'MEMORY.md')) || exists(path.join(d, 'CLAUDE.md'));
   let best = null;
-  for (let d = common; d !== home && d.startsWith(home + path.sep); d = path.dirname(d)) if (marked(d)) best = d;
+  for (let d = common; !sameFolder(d, home) && inside(d, home); d = path.dirname(d)) if (marked(d)) best = d;
   return best ?? common;
 }
 
@@ -276,7 +281,7 @@ function proposalAnswer(key, r) {
 // request) is remembered here and in Test Lab's own data (handled: { has(id), add(id) }). Returns null when it is not
 // to be handled now. refused(name, why): the person is told. closing(): Test Lab is ending, so nothing more is begun, and what
 // could not be done because of it stays under way for the next start.
-const handledHere = new Set(); const answeredHere = new Set(); const UNDER_WAY = 'under-way'; const answerFile = (dir, n) => path.join(dir, n.replace(/\.json$/, '.result.json'));
+const handledHere = new Set(); const answeredHere = new Set(); const toldHere = new Set(); const UNDER_WAY = 'under-way'; const answerFile = (dir, n) => path.join(dir, n.replace(/\.json$/, '.result.json'));
 const jsonIn = (dir) => { try { return fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.endsWith('.result.json')); } catch { return []; } };
 // the requests to look at: first what was cut off, then what is new
 function toTake(dir, max) {
@@ -285,7 +290,8 @@ function toTake(dir, max) {
 }
 function claim(dir, n, { mask, handled = null, refused = () => {}, resumed = false }) {
   const file = path.join(dir, n); const at = path.join(dir, UNDER_WAY, n); const textAt = (f, st) => (st.isFile() && st.size <= 64_000 ? readTextFile(f) : null);
-  if (resumed) { try { const st = fs.lstatSync(at); return { st, text: textAt(at, st), resumed, id: `${n}:${st.mtimeMs}` }; } catch { return null; } } // (not readable now: the next look)
+  if (resumed) { try { const st = fs.lstatSync(at); return { st, text: textAt(at, st), resumed, id: `${n}:${st.mtimeMs}`, cutOff: !!handled?.has(`${path.basename(dir)}/${n}:${st.mtimeMs}:${st.size}`) }; /* cutOff: Test Lab took this one up itself; a file put there by somebody else is not known */ } catch (err) { // not readable now: the next look, and the person is told once
+    if (err.code !== 'ENOENT' && !toldHere.has(at)) { toldHere.add(at); refused(n, `The request ${n} cannot be read (${err.code ?? err.message}), so it is not carried out yet. Test Lab keeps trying. It lies in ${path.dirname(at)}.`); } return null; } }
   let st; try { st = fs.lstatSync(file); } catch { return null; }
   const id = `${path.basename(dir)}/${n}:${st.mtimeMs}:${st.size}`; if (handledHere.has(`${dir}|${id}`) || handled?.has(id)) return null;
   const keep = () => { handledHere.add(`${dir}|${id}`); try { handled?.add(id); } catch { /* it is remembered here until the close */ } };
@@ -295,7 +301,7 @@ function claim(dir, n, { mask, handled = null, refused = () => {}, resumed = fal
     if (st.isFile() && fs.existsSync(to) && !fs.statSync(to).isFile()) throw new Error(`there is a folder with its name in ${path.join('done', String(mask(n)))}`);
     const text = textAt(file, st); fs.rmSync(answer, { force: true }); /* an earlier request's, with this name */ fs.renameSync(file, at); keep();
     return { st, text, resumed, id: `${n}:${st.mtimeMs}` };
-  } catch (err) { keep(); const why = `The request ${n} could not be put away (${err.code ?? err.message}), so it was not carried out.`; try { fs.writeFileSync(answerFile(dir, n), String(mask(JSON.stringify({ at: new Date().toISOString(), ok: false, error: why, message: `Not started: ${why}` }, null, 2)))); } catch { /* the person is told */ } refused(n, why); return null; }
+  } catch (err) { keep(); const why = `The request ${n} could not be put away (${err.code ?? err.message}), so it was not carried out.`; try { writeWhole(answerFile(dir, n), String(mask(JSON.stringify({ at: new Date().toISOString(), ok: false, error: why, message: `Not started: ${why}` }, null, 2)))); } catch { /* the person is told */ } refused(n, why); return null; }
 }
 // Answered: kept in done/, written anew with the secrets masked, or not kept.
 function putAway(dir, n, { st }, mask) {
@@ -305,6 +311,11 @@ function putAway(dir, n, { st }, mask) {
 }
 // One request, from its taking to its answer. work(got) → what is answered. again: also one that has an answer already is asked
 // about (the answer may be an earlier request's; whoever is asked knows it by its id).
+// A file may be looked at while it is being written: one without whole JSON is left until nobody has written to it for settleMs.
+const whole = (dir, settleMs) => ({ name, resumed }) => {
+  if (resumed) return true; const f = path.join(dir, name);
+  try { const st = fs.lstatSync(f); if (!st.isFile() || st.size > 64_000 || Math.abs(Date.now() - Math.max(st.mtimeMs, st.ctimeMs)) >= settleMs) return true; JSON.parse(readTextFile(f)); return true; } catch (err) { return !(err instanceof SyntaxError); }
+};
 async function carryOut(dir, { name: n, resumed }, { mask, handled, refused, closing = () => false, again = false }, work) {
   const file = path.join(dir, n); taking.add(file);
   try {
@@ -315,21 +326,21 @@ async function carryOut(dir, { name: n, resumed }, { mask, handled, refused, clo
   } finally { taking.delete(file); }
 }
 function readStart(file) { const fd = fs.openSync(file, 'r'); try { const b = Buffer.alloc(64_000); return textOf(b.subarray(0, fs.readSync(fd, b, 0, b.length, 0))); } finally { fs.closeSync(fd); } }
-function answerTo(dir, n, body, mask, refused = () => {}) { try { fs.writeFileSync(answerFile(dir, n), String(mask(JSON.stringify({ at: new Date().toISOString(), ...body }, null, 2)))); } catch (err) { refused(n, `The request ${n} was handled, but its answer could not be written (${err.code ?? err.message}): ${body.message ?? body.error ?? ''}`); } }
+function answerTo(dir, n, body, mask, refused = () => {}) { try { writeWhole(answerFile(dir, n), String(mask(JSON.stringify({ at: new Date().toISOString(), ...body }, null, 2)))); } catch (err) { refused(n, `The request ${n} was handled, but its answer could not be written (${err.code ?? err.message}): ${body.message ?? body.error ?? ''}`); } }
 const taking = new Set(); // files being taken now: filing can outlast a check, and the next check leaves them alone
-async function takeProposals(dir, propose, max = 20, mask = (x) => x, more = {}) {
-  const list = toTake(dir, max); for (const x of list) taking.add(path.join(dir, x.name));
+async function takeProposals(dir, propose, max = 20, mask = (x) => x, { settleMs = 5000, ...more } = {}) {
+  const list = toTake(dir, 1000).filter(whole(dir, settleMs)).slice(0, max); for (const x of list) taking.add(path.join(dir, x.name));
   try {
     for (const x of list) await carryOut(dir, x, { ...more, mask }, async ({ st, text, resumed }) => {
       try {
         if (!st.isFile()) throw new Error('A proposal is one file with JSON in it; this is a folder.');
         if (st.size > 64_000) throw new Error('The proposal is over 64 kB.');
-        const input = JSON.parse(text);
+        let input; try { input = JSON.parse(text); } catch { throw new Error('The proposal is not valid JSON.'); }
         const key = String(input?.ticket ?? '');
         if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
         const { ticket, ...bug } = input;
         const out = (await propose(key, bug, { madeAt: st.mtime.toISOString(), ...(resumed ? { resumed } : {}) })) ?? { ok: false, error: 'Not proposed' }; return { ...out, message: proposalAnswer(key, out) };
-      } catch (err) { return { ok: false, error: String(err.message ?? err).slice(0, 300) }; }
+      } catch (err) { const out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; return { ...out, message: proposalAnswer('', out) }; }
     });
   } finally { for (const x of list) taking.delete(path.join(dir, x.name)); }
   return list.length;
@@ -352,12 +363,12 @@ async function takeJiraRequests(dir, ask, { settleMs = 5000, calledMs = 10_000, 
   const order = [...ready.filter((x) => !x.alone), ...ready.filter((x) => x.alone)].slice(0, max); const bare = (x) => mask(String(x).replace(PROOFS, 'taken out')); // the proof is kept nowhere
   for (const x of order) taking.add(path.join(dir, x.name));
   try {
-    for (const x of order) { const n = x.name; await carryOut(dir, x, { ...more, mask: bare, again: true }, async ({ st, text }) => {
+    for (const x of order) { const n = x.name; await carryOut(dir, x, { ...more, mask: bare, again: true }, async ({ st, text, cutOff = false }) => {
       try {
         if (!st.isFile()) throw new Error('Not a file.'); if (st.size > 64_000) throw new Error('The request is over 64 kB.');
         let input; try { input = JSON.parse(text); } catch { throw new Error('It is not valid JSON.'); } const key = String(input?.ticket ?? ''); if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
-        const { ticket, proof, ...rest } = input; return (await ask(key, rest, { madeAt: new Date(Math.min(st.mtimeMs, st.ctimeMs)).toISOString(), file: n, proven: proven(proof), called: called(path.join(dir, n), input) })) ?? { ok: false, error: 'Not taken' }; // (a file's own date can be set to anything, the time it was put there cannot)
-      } catch (err) { const out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; try { unread(n, out.error); } catch { /* only said */ } return out; }
+        const { ticket, proof, ...rest } = input; return (await ask(key, rest, { madeAt: new Date(Math.min(st.mtimeMs, st.ctimeMs)).toISOString(), file: n, proven: proven(proof), called: called(path.join(dir, n), input), cutOff })) ?? { ok: false, error: 'Not taken' }; // (a file's own date can be set to anything, the time it was put there cannot)
+      } catch (err) { const out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; try { unread(n, out.error); } catch { /* only said */ } return { ...out, message: `Not asked for: ${out.error}` }; }
     }); }
   } finally { for (const x of order) taking.delete(path.join(dir, x.name)); }
   return order.length;
@@ -407,14 +418,14 @@ function writePermissions(dir, projects) { // [{ name, projectKey, text, may: { 
   const body = JSON.stringify({ note: 'What Test Lab may do in Jira and GitHub without the owner\'s approval, per project, as set by the owner in Settings → Permissions. For information only: Test Lab writes this file and never reads it.', jiraRequests: jiraRequestText(path.join(dir, 'jira-requests')), projects }, null, 2);
   let was = null; try { was = fs.readFileSync(file, 'utf8'); } catch { /* not yet */ }
   if (was === body) return false;
-  try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(file, body); return true; } catch { return false; }
+  try { writeWhole(file, body); return true; } catch { return false; }
 }
 
 // A ticket the coordinator lists as its own in held-by-coordinator.json (the claim of a coordinator without the QA pipeline).
-const heldList = (file) => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return Array.isArray(j?.tickets) ? j.tickets : []; } catch { return []; } };
-function listedHold(list, key, who = 'the coordinator') { // list: heldList(file), or the file
+const heldList = (file) => { try { const j = readJsonFile(file); return Array.isArray(j?.tickets) ? j.tickets : []; } catch { return []; } };
+function listedHold(list, key, who = 'the coordinator', runs = true) { // list: heldList(file), or the file
   const t = (typeof list === 'string' ? heldList(list) : list).find((x) => x && (x.key === key || x === key));
-  return t ? `${key} is held by ${called(who, 'the coordinator')}, which is working on it${t.since ? ` since ${t.since}` : ''}. Test Lab does not start a project run on a ticket the coordinator holds: both would test it and draft for it. Wait until the coordinator finishes it, or ask it in its panel to release it.` : null;
+  return t ? `${key} is held by ${runs ? `${called(who, 'the coordinator')}, which is working on it` : 'a coordinator that does not run now'}${t.since ? ` since ${claimed(t.since)}` : ''}. ${holdRule(runs, 'held-by-coordinator.json in the coordination folder')}` : null;
 }
 
 // Whether Claude Code trusts a folder: read (never written) from its own config, where the owner's answer to its trust
@@ -423,45 +434,45 @@ function listedHold(list, key, who = 'the coordinator') { // list: heldList(file
 // Claude Code 2.1 reads it: a folder inside a git checkout counts only by the checkout root's own entry (a trusted
 // folder above the checkout does not count: Claude Code refuses such a start); a plain folder counts by its own entry
 // or one above it; the home folder's trust is never recorded (one session at a time), so it never counts.
-const realOf = (folder) => { try { return fs.realpathSync(folder); } catch { return path.resolve(folder); } };
 function gitRoot(real) { for (let d = real; ; d = path.dirname(d)) { if (fs.existsSync(path.join(d, '.git'))) return d; if (path.dirname(d) === d) return null; } }
 // where Claude Code keeps this folder's trust
-// the same folder however it is written: real path (on Windows a short name like RUNNER~1 is expanded), and case-blind there
-const sameFolder = (a, b) => !!a && !!b && folderKey(realOf(a)) === folderKey(realOf(b));
-const trustRecord = (folder) => { const real = realOf(folder); return gitRoot(real) ?? real; };
+const trustRecord = (folder) => { const real = realFolder(folder); return gitRoot(real) ?? real; };
 // Claude Code keys its project records by path with forward slashes, on Windows too (C:/Users/...)
 const trustKey = (d) => (process.platform === 'win32' ? String(d).replace(/\\/g, '/') : String(d));
-function trusted(configFile, folder) {
+// The names under which Claude Code looks a folder up: the real path as the disk spells it, and on Windows also the one its
+// start folder has when links are followed but a short name (RUNNER~1) or a letter made with subst stays (asked of Claude
+// Code 2.1.358: either is accepted; a linked name or other capitals are not). Allow writes the first, which every start reads.
+function claudeNames(folder, { platform = process.platform, native = fs.realpathSync.native, plain = fs.realpathSync } = {}) {
+  let real = null; try { real = native(String(folder)); } catch { return [path.resolve(String(folder))]; }
+  if (platform !== 'win32') return [real];
+  let own = real; try { own = plain(String(folder)); } catch { /* the one name */ }
+  return own.toLowerCase() === real.toLowerCase() ? [real] : [real, own];
+}
+function trusted(configFile, folder, how) {
   let j = null; try { j = readJsonFile(configFile); } catch { return false; }
   const projects = j?.projects ?? {};
   const yes = (d) => projects[trustKey(d)]?.hasTrustDialogAccepted === true || projects[d]?.hasTrustDialogAccepted === true;
-  const home = realOf(os.homedir());
-  const real = realOf(folder);
-  if (real === home) return false;
-  const root = gitRoot(real);
-  if (root) return root !== home && yes(root);
-  for (const start of new Set([path.resolve(folder), real])) {
-    for (let d = start; ; d = path.dirname(d)) { if (d !== home && yes(d)) return true; if (path.dirname(d) === d) break; }
-  }
-  return false;
+  const homes = claudeNames(os.homedir()); const atHome = (d) => homes.includes(d);
+  return claudeNames(folder, how).some((name) => {
+    if (atHome(name)) return false;
+    const root = gitRoot(name); if (root) return !atHome(root) && yes(root);
+    for (let d = name; ; d = path.dirname(d)) { if (!atHome(d) && yes(d)) return true; if (path.dirname(d) === d) return false; }
+  });
 }
+// the folder whose OK is asked for, as it is shown: another name than the person's only when it is another folder
+const askedAt = (folder) => { const at = trustRecord(folder); return sameFolder(at, folder) ? folder : at; };
+// the folder a refusal of Claude Code names, which writes it in its own spelling (the longest: "web" is in "web-shop" too)
+const namedIn = (error, folders) => folders.map((f) => [f, Math.max(...[f, ...claudeNames(f)].map((n) => (String(error).includes(n) ? n.length : 0)))]).filter(([, n]) => n).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 // Where Test Lab and the coordinator exchange files: a dot-folder inside the folder the coordinator runs in, which
-// Claude Code already lets it use. Created on demand; in a git checkout it is excluded locally (.git/info/exclude,
-// never a tracked .gitignore). Files of the old place (Test Lab's data folder) are moved once.
+// Claude Code already lets it use. Created on demand; in a git checkout it is excluded locally (git-exclude.js),
+// never in a tracked .gitignore. Files of the old place (Test Lab's data folder) are moved once.
 const isFolder = (d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } };
 const coordDirFor = (cwd) => path.join(cwd, '.testlab', 'coordination');
 function prepareCoordDir(cwd, { legacy = null } = {}) {
   if (!isFolder(cwd)) throw new Error(`The folder ${cwd} does not exist.`); // it was moved or renamed: never made again, empty, in its place
   const dir = coordDirFor(cwd);
   fs.mkdirSync(dir, { recursive: true });
-  const git = path.join(cwd, '.git');
-  try {
-    if (fs.statSync(git).isDirectory()) {
-      const ex = path.join(git, 'info', 'exclude'); fs.mkdirSync(path.dirname(ex), { recursive: true });
-      const had = fs.existsSync(ex) ? fs.readFileSync(ex, 'utf8') : '';
-      if (!had.split('\n').some((l) => ['/.testlab/', '.testlab/', '/.testlab', '.testlab'].includes(l.trim()))) fs.appendFileSync(ex, `${had && !had.endsWith('\n') ? '\n' : ''}# Test Lab's exchange with the QA coordinator\n/.testlab/\n`);
-    }
-  } catch { /* not a git checkout */ }
+  excludeLocally(cwd, "Test Lab's exchange with the QA coordinator");
   if (legacy && legacy !== dir && fs.existsSync(legacy) && !fs.existsSync(path.join(legacy, 'MOVED.txt'))) {
     const move = (from, to) => {
       for (const n of fs.readdirSync(from)) {
@@ -473,7 +484,7 @@ function prepareCoordDir(cwd, { legacy = null } = {}) {
     try { move(legacy, dir); fs.writeFileSync(path.join(legacy, 'MOVED.txt'), `Moved to ${dir} on ${new Date().toISOString()}.\n`); } catch { /* next time */ }
   }
   // the script the coordinator waits with (rewritten when Test Lab's copy changed)
-  try { const f = path.join(dir, 'wait-events.js'); if (!fs.existsSync(f) || fs.readFileSync(f, 'utf8') !== WAIT_EVENTS) fs.writeFileSync(f, WAIT_EVENTS); } catch { /* next time */ }
+  try { const f = path.join(dir, 'wait-events.js'); writeIfChanged(f, WAIT_EVENTS); } catch { /* next time */ }
   return dir;
 }
 
@@ -497,7 +508,6 @@ const read = () => { let names = []; try { names = fs.readdirSync(dir); } catch 
   setTimeout(look, 2000);
 })();
 `;
-const writeIfChanged = (file, text) => { try { if (fs.readFileSync(file, 'utf8') === text) return false; } catch { /* not there */ } fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.tmp`; fs.writeFileSync(tmp, text); patient(() => fs.renameSync(tmp, file)); return true; };
 // projects: [{ name, permissions (in words), status (pipeline.status), sessions (pipeline.sessions) }]. No secrets, no session ids:
 // the coordinator reads states, it does not reach into a session. writtenAt: written anew at every look (20 s), changed or
 // not, so an old time says that Test Lab is closed. needsOwner: the ticket does not start by itself, the owner decides. waitsBecause: why a draft is not sent by itself. notDone: what of a post is not known to be in Jira, or was not sent, one sentence each. jiraError: the last
@@ -545,8 +555,8 @@ function addEvent(dir, { kind, ticket = null, project = null, title = '', text =
 const phoneFree = (dir, { udid, ticket = null, project = null, reason = '' }) => addEvent(dir, { kind: 'device-released', ticket, project, udid, title: `The phone ${udid} is free`, text: `${ticket ? `${ticket}: ` : ''}${reason}` });
 // A run the coordinator asks for: {"ticket":"SHOP-101","action":"run"} (or "rerun" for a ticket already tested).
 // run(key, action) answers { ok, ... }; the answer is written next to the request, with a line in plain words.
-async function takeRunRequests(dir, run, max = 20, mask = (x) => x, more = {}) {
-  const list = toTake(dir, max);
+async function takeRunRequests(dir, run, max = 20, mask = (x) => x, { settleMs = 5000, ...more } = {}) {
+  const list = toTake(dir, 1000).filter(whole(dir, settleMs)).slice(0, max);
   for (const x of list) await carryOut(dir, x, { ...more, mask }, async ({ st, text, id }) => {
     let out;
     try {
@@ -568,7 +578,7 @@ async function takeRunRequests(dir, run, max = 20, mask = (x) => x, more = {}) {
 function allowTrust({ configFile, folder, backupDir, now = new Date(), beforeWrite = () => {} }) {
   try { fs.realpathSync(folder); } catch { return { ok: false, error: `The folder ${folder} does not exist.` }; }
   const real = trustRecord(folder); // a checkout's trust is kept at its root
-  if (real === realOf(os.homedir())) return { ok: false, error: 'Claude Code never keeps trust for the home folder. Choose a project folder inside it.' };
+  if (real === realFolder(os.homedir())) return { ok: false, error: 'Claude Code never keeps trust for the home folder. Choose a project folder inside it.' };
   let backup = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let raw = null; try { raw = fs.readFileSync(configFile, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') return { ok: false, error: `Claude Code's settings (${configFile}) could not be read: ${err.message}` }; }
@@ -607,7 +617,7 @@ function foldersOf(args, cwd) {
 function explainStart({ folder = null, workspace = null, error = '', own = false, next = null }) {
   if (own) return { kind: 'failed', why: `Test Lab did not start one: ${error}`, next: next ?? 'Then press try again.' };
   if (folder) {
-    const own = workspace && path.resolve(folder) === path.resolve(workspace);
+    const own = sameFolder(folder, workspace);
     return { kind: 'trust', folder, why: own ? `The coordinator works in ${folder}, and Claude Code has not been told yet that you trust that folder.` : `Claude Code does not trust ${folder} yet.`,
       next: own ? 'Press "let it use the folder…" and Allow: Test Lab records your OK in Claude Code\'s settings for that folder only and starts the coordinator.' : `Open Terminal, run "claude" in ${folder} once and accept its trust prompt, then press try again.` };
   }
@@ -617,4 +627,4 @@ function explainStart({ folder = null, workspace = null, error = '', own = false
   return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
 }
 
-module.exports = { createStop, isFolder, autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, heldList, listedHold, takeProposals, takeJiraRequests, writeResult, createProofs, calledBy, jiraRequestText, proposalAnswer, privateOf, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, phoneFree, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+module.exports = { createStop, isFolder, autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, askedAt, claudeNames, namedIn, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, heldList, listedHold, takeProposals, takeJiraRequests, writeResult, createProofs, calledBy, jiraRequestText, proposalAnswer, privateOf, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, phoneFree, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };

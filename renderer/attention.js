@@ -9,14 +9,15 @@ function coordWaitsToo() { const pr = typeof coordProblem === 'function' ? coord
 const folderWords = (fs) => `${fs.length === 1 ? 'the folder' : `${fs.length} folders`}`;
 const folderCodes = (fs) => fs.map((f) => `<code>${esc(f.dir)}</code>`).join(' and ');
 const HOME_WORDS = 'Claude Code never keeps this OK for your home folder. Choose a project folder inside it: "Edit this project\'s setup…" in the project menu.';
+const homeOnly = (fs) => fs.some((f) => f.home); // no OK can be given for one of these: another folder is needed
 // Test Lab's own question. Only Allow records anything: the person's OK, in Claude Code's settings, for the folders shown.
 async function allowRuns(pid, key = null, folders = runsNeed()) {
   if (!folders.length) return true;
   if (folders.some((f) => f.home)) { await confirmDialog(`<h3>Runs cannot work in your home folder</h3><div>${esc(HOME_WORDS)}</div>`, [['no', 'Close']]); return false; }
-  const inside = folders.filter((f) => f.record !== f.dir); const code = folders.filter((f) => !f.own); let error = null;
+  const inside = folders.filter((f) => f.shown !== f.dir); const code = folders.filter((f) => !f.own); let error = null;
   for (;;) {
     const yes = await confirmDialog(`<div id="runs-allow"><h3>Let runs work in ${folders.length === 1 ? 'this folder' : 'these folders'}?</h3>
-      ${[...new Set(folders.map((f) => f.record))].map((d) => `<code class="cd-path">${esc(d)}</code>`).join('')}
+      ${[...new Map(folders.map((f) => [f.record, f.shown])).values()].map((d) => `<code class="cd-path">${esc(d)}</code>`).join('')}
       ${inside.length ? `<p class="dim">${folderCodes(inside)} ${inside.length === 1 ? 'is' : 'are'} inside that git checkout; Claude Code keeps its OK for the whole checkout.</p>` : ''}
       <p>Every test is a Claude Code session ${code.length === folders.length ? 'that reads this code folder' : 'in the project\'s folder'}, and Claude Code has not been told yet that you trust ${folders.length === 1 ? 'it' : 'them'}. Trusting a folder lets Claude Code sessions read and act on files in it.</p>
       <p class="dim">On Allow, Test Lab records your OK in Claude Code's settings for ${folders.length === 1 ? 'this folder' : 'these folders'} only, after keeping a copy of those settings.${coordWaitsToo() ? ' The coordinator works here too: the same OK counts for it.' : ''} Tickets that wait in the queue then go on by themselves if auto pick-up is on.</p>
@@ -42,30 +43,33 @@ function runsAskHtml() {
   const fs = runsNeed(); if (!fs.length || studio.builder || studio.view === 'sessions') return '';
   const both = coordWaitsToo(); const n = (studio.status.tickets ?? []).filter((t) => t.needsOk).length;
   const home = fs.some((f) => f.home);
-  return `<div class="s-note need coord-ask" id="runs-ask" role="status"><div class="ca-text"><b>${both ? 'Runs and the coordinator need your OK.' : 'Runs need your OK.'}</b> ${home ? esc(HOME_WORDS) : `Claude Code asks before it works in a folder. ${fs.some((f) => f.own) ? 'Every test runs' : 'These tests read code'} in ${folderCodes(fs)}.`} ${fs.some((f) => f.own) ? 'Until then no test starts' : 'Until then they do not start; other tests do'}${n ? `; ${n === 1 ? '1 ticket waits' : `${n} tickets wait`} in the queue` : ''}.</div>${home ? '' : `<span class="frow2"><button type="button" class="btn primary" data-s="allow-runs">let runs use ${folderWords(fs)}…</button></span>`}</div>`;
+  return `<div class="s-note need coord-ask" id="runs-ask" role="status"><div class="ca-text"><b>${home ? 'Runs need another project folder.' : both ? 'Runs and the coordinator need your OK.' : 'Runs need your OK.'}</b> ${home ? esc(HOME_WORDS) : `Claude Code asks before it works in a folder. ${fs.some((f) => f.own) ? 'Every test runs' : 'These tests read code'} in ${folderCodes(fs)}.`} ${fs.some((f) => f.own) ? 'Until then no test starts' : 'Until then they do not start; other tests do'}${n ? `; ${n === 1 ? '1 ticket waits' : `${n} tickets wait`} in the queue` : ''}.</div>${home ? '' : `<span class="frow2"><button type="button" class="btn primary" data-s="allow-runs">let runs use ${folderWords(fs)}…</button></span>`}</div>`;
 }
 // on the ticket that waits
 function needsOkHtml(t) {
   const fs = runsNeed().filter((f) => t.needsOk.includes(f.dir)); const own = fs.some((f) => f.own); const home = fs.some((f) => f.home);
-  return `<section class="pin q" id="pin" tabindex="-1" data-pin="ok"><div class="pin-h"><span class="what warn">Waits for your OK</span><span class="aside">nothing was started; it stays in the queue</span></div>
+  return `<section class="pin q" id="pin" tabindex="-1" data-pin="ok"><div class="pin-h"><span class="what warn">${home ? 'Needs another folder' : 'Waits for your OK'}</span><span class="aside">nothing was started; it stays in the queue</span></div>
     <div>${home ? esc(HOME_WORDS) : `Claude Code has not been told that it may work in ${folderCodes(fs)}${own ? '' : ', a code folder this project\'s runs read'}.`}</div>
     <div class="frow2">${home ? '' : `<button type="button" class="btn primary" data-s="allow-runs">let runs use ${folderWords(fs)}…</button>`}${own ? '' : `<button type="button" class="btn" data-s="run-without" title="Starts the run without ${esc(t.needsOk.join(', '))}. The session cannot read that folder; nothing about Claude Code's trust is changed.">Run without that folder</button>`}</div></section>`;
 }
 
 /* ---------- Jira cannot be read ---------- */
 // What the header says, and where its click leads: the token's field, the address's field, or another try.
+// (Jira's own message may end with a full stop, or not)
+const jiraSaid = (st) => { const s = String(st.lastError).trim(); return /[.!?…]$/.test(s) ? s : `${s}.`; };
 function jiraTrouble(st) {
   if (!st?.lastError) return null; const why = st.lastError;
   if (st.lastErrorKind === 'signin') return /^No Jira token/.test(why) ? { s: 'jira-signin', words: 'No Jira token: enter it…', short: 'Jira token…', b: 'No Jira token is saved for this project.', next: 'Enter it in Settings → Jira.' } : { s: 'jira-signin', words: 'Jira refused the sign-in…', short: 'Jira sign-in…', b: 'Jira refused the sign-in.', next: 'The API token has expired, was withdrawn, or belongs to another e-mail. Enter a new one in Settings → Jira.' };
   if (st.lastErrorKind === 'keychain') return { s: 'poll', words: 'Jira token cannot be read', short: 'Jira token…', b: 'The saved Jira token cannot be read now.', next: 'This computer\'s keychain is locked, or refused Test Lab. Unlock it, then try again. If that does not help, enter the token again in Settings → Jira.', retry: true };
   if (st.lastErrorKind === 'site') return { s: 'jira-site', words: 'No Jira at this address…', short: 'Jira address…', b: 'There is no Jira at this project\'s address.', next: 'Check the site in the project\'s setup.' };
   if (st.lastErrorKind === 'unreachable') return { s: 'poll', words: 'Jira not reachable', short: 'Jira not reachable', b: 'Jira could not be reached.', next: 'Check the network or VPN. The sign-in is not the problem; Test Lab tries again by itself while auto pick-up is on.', retry: true };
+  if (st.lastErrorKind === 'server') return { s: 'poll', words: 'Jira answered with an error', short: 'Jira error', b: jiraSaid(st), next: 'Jira itself, or something in front of it, has trouble; your network and the sign-in are not the problem. Test Lab tries again by itself while auto pick-up is on.', retry: true };
   return { s: 'poll', words: 'Jira answered with an error', short: 'Jira error', b: 'Jira answered with an error.', next: '', retry: true };
 }
-const jiraTroubleTitle = (st, x) => `Jira: ${st.lastError}. ${x.retry ? 'Click to try again.' : x.s === 'jira-site' ? 'Click to open the setup.' : 'Click to open Settings → Jira.'}`;
+const jiraTroubleTitle = (st, x) => `Jira: ${jiraSaid(st)} ${x.retry ? 'Click to try again.' : x.s === 'jira-site' ? 'Click to open the setup.' : 'Click to open Settings → Jira.'}`;
 function jiraAskHtml() {
   const st = studio.status; const x = jiraTrouble(st); if (!x || studio.builder || studio.view === 'sessions') return '';
-  return `<div class="s-note need coord-ask" id="jira-ask" role="status"><div class="ca-text"><b>${esc(x.b)}</b> ${x.next ? esc(x.next) : ''}${x.s === 'poll' && !x.next ? ` ${esc(st.lastError)}.` : ''} ${st.lastPoll ? `The list is from the last check that worked, ${esc(ago(st.lastPoll))}; no` : 'No'} new ticket comes in until this is fixed.</div><span class="frow2"><button type="button" class="btn ${x.retry ? '' : 'primary'}" data-s="${x.s}">${x.retry ? 'try again' : x.s === 'jira-site' ? 'check the site…' : 'open Settings → Jira'}</button></span></div>`;
+  return `<div class="s-note need coord-ask" id="jira-ask" role="status"><div class="ca-text"><b>${esc(x.b)}</b> ${x.next ? esc(x.next) : ''}${x.s === 'poll' && !x.next ? ` ${esc(jiraSaid(st))}` : ''} ${st.lastPoll ? `The list is from the last check that worked, ${esc(ago(st.lastPoll))}; no` : 'No'} new ticket comes in until this is fixed.</div><span class="frow2"><button type="button" class="btn ${x.retry ? '' : 'primary'}" data-s="${x.s}">${x.retry ? 'try again' : x.s === 'jira-site' ? 'check the site…' : 'open Settings → Jira'}</button></span></div>`;
 }
 // a stage that could not be asked for its tickets: named, with what mends it
 function stagesAskHtml() {
@@ -79,7 +83,11 @@ function moreAskHtml() {
 }
 // a data file was damaged: what happened, and the person's word that the project may go on
 function damageAskHtml() {
-  const st = studio.status; if (!st || studio.builder || studio.view === 'sessions') return '';
+  const st = studio.status; if (!st || studio.builder || studio.view === 'sessions') return ''; return engineAskHtml(st) + damageHtml(st);
+}
+// nobody knows any more whether runs use the person's own Claude Code or an API key
+const engineAskHtml = (st) => (st.noEngine ? `<div class="s-note need coord-ask" id="engine-ask" role="alert"><div class="ca-text"><b>No run starts until you choose what runs use.</b> ${esc(st.noEngine.replace(/ No run starts until .*$/, ''))}</div><span class="frow2"><button type="button" class="btn primary" data-s="choose-engine">Choose in Settings</button></span></div>` : '');
+function damageHtml(st) {
   if (st.unreadable) return `<div class="s-note need coord-ask" id="damage-ask" role="alert"><div class="ca-text"><b>This project's list of tickets cannot be read.</b> Nothing is started, posted or saved until it can: close the program that holds <code>${esc(st.unreadable)}</code>, or make the file readable.</div></div>`;
   return st.doubtful ? `<div class="s-note need coord-ask" id="damage-ask" role="alert"><div class="ca-text"><b>Nothing starts or is posted by itself until you confirm.</b> ${esc(st.doubtful)} Look through the tickets and Settings first.</div><span class="frow2"><button type="button" class="btn primary" data-s="confirm-damage">Go on with what is here</button></span></div>` : '';
 }
@@ -89,12 +97,16 @@ function projectAsks() {
   const st = studio.status; if (!st) return []; const out = []; const add = (who, says, go, at, count = false) => out.push({ who, says, go, at, count });
   if (st.unreadable) add('Test Lab', "This project's list of tickets cannot be read", 'see what to do', 'data-act="needs" data-what="damage"', true);
   else if (st.doubtful) add('Test Lab', 'A data file was damaged: nothing goes on by itself until you confirm', 'read and confirm', 'data-act="needs" data-what="damage"', true);
+  if (st.noEngine) add('Test Lab', 'No run starts until you choose what runs use', 'choose', 'data-s="choose-engine"');
   if (st.notConfirmed) add('Test Lab', `No run starts and nothing is posted: ${st.notConfirmed}`, 'open Settings', 'data-act="needs" data-what="rules"', true);
-  const fs = runsNeed(); if (fs.length) add('Runs', `Claude Code needs your OK for ${folderWords(fs)}`, 'give the OK', 'data-s="allow-runs"');
+  if (st.noAchilles) add('Test Lab', `No test starts: ${st.noAchilles.replace(', which this project always uses,', '')}`, 'choose another version', 'data-act="needs" data-what="achilles"', true);
+  const fs = runsNeed(); if (homeOnly(fs)) add('Runs', 'They cannot work in your home folder: another project folder is needed', 'choose it', 'data-s="other-folder"');
+  else if (fs.length) add('Runs', `Claude Code needs your OK for ${folderWords(fs)}`, 'give the OK', 'data-s="allow-runs"');
   const x = jiraTrouble(st); if (x) add('Jira', x.b, x.retry ? 'try again' : 'put it right', `data-s="${x.s}"`);
   const pr = typeof coordProblem === 'function' ? coordProblem() : null; const asked = typeof coordWord === 'function' && coordWord()?.[0] === 'need';
   if (pr && !coordWaitsToo()) add('Coordinator', pr.kind === 'trust' ? 'It needs your OK for the folder it works in' : 'It could not start', 'see why', 'data-act="coord-ok"');
-  else if (asked) add('Coordinator', chat.health.questions?.[0]?.question ?? 'It asks you something', 'answer', 'data-act="coord-ok"');
+  else if (asked) add('Coordinator', needsLine(ownOf(chat.health)) || 'It asks you something', // (its own words, as in its panel: what a run asks stands with its ticket)
+     'answer', 'data-act="coord-ok"');
   return out;
 }
 async function openJiraToken() {
@@ -103,9 +115,16 @@ async function openJiraToken() {
 }
 async function attentionClick(a) {
   if (a === 'allow-runs') { const t = ticket(); await allowRuns(studio.pid, t?.needsOk ? t.key : null); return true; }
+  if (a === 'other-folder') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit({ anew: true }); const box = document.querySelector('#studio [data-b="repo"]'); box?.focus(); box?.scrollIntoView({ block: 'center' }); return true; }
   if (a === 'confirm-damage') { const r = await S().confirmDamage(studio.pid); if (!r?.ok) studio.note = r?.error ?? 'That did not work.'; await loadStatus(); renderStudio(); return true; }
+  if (a === 'choose-engine') { await openSettings(); const s = document.querySelector('#sheet [data-engine-mode]'); s?.scrollIntoView({ block: 'center' }); s?.focus({ preventScroll: true }); return true; }
+  if (a === 'achilles-newest') {
+    const pid = studio.pid; const key = studio.sel; const done = begin('achilles'); renderStudio(); let r; try { r = await S().saveCustom(pid, 'achilles', { follow: 'latest', version: '' }); } catch (err) { r = broke(err); } finally { done(); }
+    if (sheet.custom) delete sheet.custom[pid]; // (Settings reads it again)
+    if (!r?.ok) say(`The Achilles version was not changed: ${r?.error ?? 'no answer'}`, key, pid); await loadStudio(); renderStudio(); return true;
+  }
   if (a === 'jira-signin') { await openJiraToken(); return true; }
-  if (a === 'jira-site') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit(); document.querySelector('#studio [data-b="jira.site"]')?.focus(); return true; }
+  if (a === 'jira-site') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit({ anew: true }); document.querySelector('#studio [data-b="jira.site"]')?.focus(); return true; }
   return false;
 }
 
@@ -121,11 +140,11 @@ async function jiraSignedIn(pid) {
 }
 
 /* ---------- Settings → Project: remove it from Test Lab ---------- */
-const removeHtml = (p) => `<h4>Remove</h4>${kv('This project', `<span class="frow2"><button type="button" class="btn danger" data-sheet="project-remove" data-pid="${esc(p.id)}">remove from Test Lab…</button></span>${sheet.removeNote ? `<div class="g fail" id="remove-note" style="width:auto;text-align:left" role="alert">It cannot be removed yet:<ul>${sheet.removeNote.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}<div class="faint">Takes the project out of Test Lab. The code folder and Jira are not touched.</div>`)}`;
+const removeHtml = (p) => `<h4>Remove</h4>${kv('This project', `<span class="frow2"><button type="button" class="btn danger" data-sheet="project-remove" data-pid="${esc(p.id)}">remove from Test Lab…</button></span>${sheet.removeNote?.pid === p.id ? `<div class="g fail" id="remove-note" style="width:auto;text-align:left" role="alert">It cannot be removed yet:<ul>${sheet.removeNote.list.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}<div class="faint">Takes the project out of Test Lab. The code folder and Jira are not touched.</div>`)}`;
 async function removeProject(p) {
   if (!p) return; sheet.removeNote = null;
   // what is in the way is said before anything is asked, all of it at once
-  const stop = (r) => { sheet.removeNote = r?.inUse ?? [r?.error ?? 'It was not removed.']; renderSheet(); document.getElementById('remove-note')?.scrollIntoView({ block: 'center' }); };
+  const stop = (r) => { sheet.removeNote = { pid: p.id, list: r?.inUse ?? [r?.error ?? 'It was not removed.'] }; renderSheet(); document.getElementById('remove-note')?.scrollIntoView({ block: 'center' }); };
   const can = await S().projectInUse(p.id); if (!can?.ok || can.inUse.length) return stop(can);
   const st = await S().status(p.id); const ts = st?.tickets ?? [];
   const drafts = ts.filter((t) => t.state === 'awaiting-approval').length; const name = esc(p.name || p.jira.projectKey);
@@ -144,6 +163,6 @@ async function removeProject(p) {
   const r = await S().projectRemove(p.id);
   if (!r?.ok) return stop(r);
   localStorage.removeItem(`autoPickupAsked:${p.id}`);
-  closeSheet(); Object.assign(studio, { pid: null, sel: null, filter: null, q: '', jira: null, builder: null, foreign: null, view: 'tickets', status: null });
+  setupsAside.delete(p.id); closeSheet(); Object.assign(studio, { pid: null, sel: null, filter: null, q: '', jira: null, builder: null, foreign: null, view: 'tickets', status: null });
   await openStudio(); if (r.left) { studio.note = `${p.name} was removed. ${r.left}`; renderStudio(); }
 }

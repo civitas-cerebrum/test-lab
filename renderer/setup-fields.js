@@ -85,14 +85,17 @@ async function checkReady(again = false) {
   studio.prereqs = { busy: true };
   if (again) { renderStudio(); await S().engine({ recheck: true }); await loadStudio(); }
   studio.prereqs = await S().prereqs().catch(() => ({})); renderStudio();
+  // git may be there now: what the folder was said to be without it is read again (its addresses and accounts stay as they are)
+  const b = studio.builder; const had = b?.repoInfo; if (again && had?.ok) { const r = await S().repoDiscover(b.repo).catch(() => null); if (r?.ok && b.repoInfo === had) { b.repoInfo = r; renderStudio(); } }
 }
 const outLink = (url, label) => `<a class="jira" data-href="${esc(url)}">${esc(label)}</a>`;
 function readyHtml() {
   const d = studio.data; if (!studio.prereqs && d) checkReady();
   const r = studio.prereqs ?? { busy: true }; const e = d?.engine ?? {}; const c = e.claude ?? {}; const key = e.mode === 'api-key';
   const line = (cls, body, again = false) => `<div class="s-ready ${cls}" id="s-ready" role="status"><span class="g ${cls === 'ok' ? 'pass' : cls === 'bad' ? 'fail' : 'idle'}" aria-hidden="true">${cls === 'ok' ? '✓' : cls === 'bad' ? '✗' : '…'}</span><span>${body}</span>${again ? '<button type="button" class="btn" data-s="ready-check">check again</button>' : ''}</div>`;
-  if (r.busy || (!d?.demo && !key && !c.checked)) return line('', 'Looking for Claude Code, Node.js and git on this computer…');
+  if (r.busy || (!d?.demo && !key && !e.unsure && !c.checked)) return line('', 'Looking for Claude Code, Node.js and git on this computer…');
   const orKey = ' Or use an API key: <button type="button" class="link-btn" data-s="open-app-settings">Settings → App</button>.';
+  if (e.unsure) return line('bad', `<b>It is not known any more what runs use.</b> ${esc(e.unsure)} <button type="button" class="link-btn" data-s="open-app-settings">Settings → App</button>`, true);
   if (!d.demo && key && !e.keySet) return line('bad', '<b>No Claude API key is saved.</b> Runs are set to use one. Add it in <button type="button" class="link-btn" data-s="open-app-settings">Settings → App</button>, or switch to Claude Code there.', true);
   if (!d.demo && key && e.own?.checked && !e.own.version) return line('bad', `<b>The Claude Code that comes inside Test Lab does not start here.</b> With an API key every test runs through it, so no test could start. Install Test Lab again, or install Claude Code from ${outLink('https://claude.com/code', 'claude.com/code')}, sign in and choose it in <button type="button" class="link-btn" data-s="open-app-settings">Settings → App</button>.`, true);
   if (!d.demo && !key && !c.installed) return line('bad', `<b>Claude Code was not found.</b> Test Lab runs every test through it. Install it from ${outLink('https://claude.com/code', 'claude.com/code')} and sign in, then check again.${orKey}`, true);
@@ -112,7 +115,7 @@ function projectOptions(b) {
   const opt = (p) => `<option value="${esc(p.key)}" ${p.key === b.projectKey ? 'selected' : ''}>${esc(`${p.key} · ${p.name}`)}</option>`;
   const recent = words.length ? [] : (b.jira.recent ?? []).map((k) => all.find((p) => p.key === k)).filter(Boolean);
   const chosen = all.find((p) => p.key === b.projectKey); const rest = hit.filter((p) => !recent.includes(p));
-  const empty = `<option value="">${words.length ? (hit.length ? `${hit.length} match${hit.length === 1 ? '' : 'es'}: choose…` : 'no project matches') : 'choose a project…'}</option>`;
+  const empty = `<option value="">${words.length ? (hit.length ? `${hit.length} match${hit.length === 1 ? '' : 'es'}: choose…` : 'no project matches') : all.length ? 'choose a project…' : 'no project to choose'}</option>`;
   return { hit, html: `${empty}${chosen && !hit.includes(chosen) ? opt(chosen) : ''}${recent.length ? `<optgroup label="Worked in lately">${recent.map(opt).join('')}</optgroup><optgroup label="All projects">${rest.map(opt).join('')}</optgroup>` : rest.map(opt).join('')}` };
 }
 function quickJiraHtml(b) {
@@ -124,36 +127,44 @@ function quickJiraHtml(b) {
     ${field('API token', text('jira.token', j.me ? 'saved · leave empty to keep it' : 'paste the token', 'password'), `${outLink('https://id.atlassian.com/manage-profile/security/api-tokens', 'Create a token at Atlassian ↗')} Test Lab signs in to Jira as you. The token stays in this computer's keychain.`)}
     ${j.error ? `<div class="g fail s-msg s-jiraerr" role="alert">${esc(j.error)}</div>` : ''}
     ${j.me ? `<div class="g pass s-msg">Signed in as ${esc(j.me.name)}.${j.fromPipeline ? ' <span class="dim">Using the Jira token the QA pipeline already has on this computer; nothing was copied.</span>' : ''}</div>
-      ${field('Project to test', `${long ? `<input type="text" class="s-pfind" data-project-find value="${esc(j.find ?? '')}" placeholder="find: name or key" aria-label="Narrow the project list" autocomplete="off" spellcheck="false">` : ''}<span class="sel"><select data-b="projectKey" data-rerender="1" aria-label="Project to test">${projectOptions(b).html}</select>${icon('chevron')}</span>`)}` : ''}`;
+      ${field('Project to test', `${long ? `<input type="text" class="s-pfind" data-project-find value="${esc(j.find ?? '')}" placeholder="find: name or key" aria-label="Narrow the project list" autocomplete="off" spellcheck="false">` : ''}<span class="sel"><select data-b="projectKey" data-rerender="1" aria-label="Project to test">${projectOptions(b).html}</select>${icon('chevron')}</span>`)}${noProjects(b) && !j.error ? `<div class="g warn s-msg" id="s-noprojects" role="status">${esc(noProjects(b))}</div>` : ''}` : ''}`;
 }
 // "connect": the first empty box is named and gets the cursor; an empty token uses the one saved for this site and e-mail
 async function connectJira(b) {
-  const j = b.jira; const miss = (path, why) => { j.error = why; renderStudio(); document.querySelector(`#studio [data-b="${path}"]`)?.focus(); };
+  const j = b.jira; const miss = (path, why) => { j.error = why; if (studio.builder !== b) return; renderStudio(); document.querySelector(`#studio [data-b="${path}"]`)?.focus(); };
   if (!j.site.trim()) return miss('jira.site', 'Enter your Jira site, for example yourteam.atlassian.net.');
   if (!j.email.trim()) return miss('jira.email', 'Enter the e-mail you sign in to Jira with.');
   Object.assign(j, { busy: true, error: null }); renderStudio();
-  const r = await S().jiraConnect({ site: j.site, email: j.email, token: j.token }); if (studio.builder !== b) { if (!studio.builder) S().setupLeft().catch(() => {}); return; }
+  const r = await S().jiraConnect({ site: j.site, email: j.email, token: j.token }); if (studio.builder !== b && ![...setupsAside.values()].includes(b)) { if (!studio.builder) tokensLeft(); return; } // (given up; one that only waits takes its answer)
   j.busy = false;
   if (!r.ok) { j.me = null; return miss('jira.token', r.error === 'Enter the API token.' ? 'Paste your API token. The link below the box makes one.' : r.error); }
   Object.assign(j, { site: r.site ?? j.site, email: r.email ?? j.email, me: r.me, projects: r.projects, recent: r.recent ?? [], fromPipeline: !!r.fromPipeline, token: '' });
   if (!r.projects.some((p) => p.key === b.projectKey)) b.projectKey = r.projects.length === 1 ? r.projects[0].key : '';
-  renderStudio(); (document.querySelector('#studio [data-project-find]') ?? document.querySelector('#studio [data-b="projectKey"]'))?.focus();
+  if (studio.builder !== b) return; renderStudio(); (document.querySelector('#studio [data-project-find]') ?? document.querySelector('#studio [data-b="projectKey"]'))?.focus();
 }
 // What was found in the folder, by name and with the file it was read in; and what a folder without git cannot give
-const folderOffers = (b) => (b.repoInfo?.ok ? b.repoInfo.urls ?? [] : []).filter((u) => !b.environments.some((e) => e.url === u));
+// Every address a folder names, once: the ones of .env.<name> carry that name and file. A live one is only offered, never taken by itself.
+const folderUrls = (R) => {
+  const env = new Map(); for (const e of R?.envEnvironments ?? []) if (e.url && !env.has(e.url)) env.set(e.url, { name: e.name, url: e.url, envFile: e.file, file: e.file, live: /^(prod|production|live)\b/i.test(e.name) });
+  const urls = (R?.urls ?? []).map((url) => env.get(url) ?? { url, file: R.urlFiles?.[url] }); return [...urls, ...[...env.values()].filter((e) => !urls.includes(e))];
+};
+const folderOffers = (b) => (b.repoInfo?.ok ? folderUrls(b.repoInfo) : []).filter((x) => !b.environments.some((e) => e.url === x.url));
 function folderHtml(b) {
   const R = b.repoInfo; if (!R) return b.repo.trim() ? '<div class="dim s-msg">Looking in the folder…</div>' : '';
   if (R.ok === false) return `<div class="g fail s-msg" role="alert">${esc(R.error)}. Choose the folder with your application or its tests.</div>`;
   // what this folder gave, apart from what the project already had or a person typed: only the first is "named there"
   const from = (list, x) => (b.found?.[list] ?? []).some((f) => f.of === x); const all = b.environments.filter((e) => e.name && e.url); const own = all.filter((e) => !from('env', e)); const ownAcc = b.accounts.filter((a) => a.label && !from('acc', a));
   const env = all.filter((e) => from('env', e)); const acc = b.accounts.filter((a) => a.label && from('acc', a));
-  const where = 'Settings → Project'; const more = own.length ? folderOffers(b) : [];
+  const where = 'Settings → Project'; const more = folderOffers(b).map((x, i) => ({ ...x, i })).filter((x) => own.length || x.live);
   const kept = own.length || ownAcc.length ? `This project's ${[own.length ? `environment${own.length === 1 ? '' : 's'}: ${own.map((e) => `<b>${esc(e.name)}</b> · ${esc(e.url)}`).join(', ')}` : '', ownAcc.length ? `account${ownAcc.length === 1 ? '' : 's'}: ${ownAcc.map((a) => `<b>${esc(a.label)}</b>`).join(', ')}` : ''].filter(Boolean).join('; ')}. They stay as they are in ${where}.` : '';
-  const offers = more.map((u, i) => `<div class="frow2 s-offer"><span>This folder names another address: <b>${esc(u)}</b>${R.urlFiles?.[u] ? ` <span class="faint">(from ${esc(R.urlFiles[u])})</span>` : ''}</span><button type="button" class="btn" data-s="env-offer" data-i="${i}">add it</button></div>`).join('');
-  return `<div class="dim s-msg" id="s-found">${kept}${kept && (env.length || acc.length) ? ' ' : ''}${env.length ? `Test environment${env.length === 1 ? '' : 's'}: ${env.map((e) => `<b>${esc(e.name)}</b> · ${esc(e.url)}${R.urlFiles?.[e.url] ? ` <span class="faint">(from ${esc(R.urlFiles[e.url])})</span>` : ''}`).join(', ')}.` : own.length ? '' : `No test environment address was found in the folder; a run asks you which to use, or add one in ${where} after this.`}
+  const offers = more.map((x) => `<div class="frow2 s-offer"><span>${x.live ? 'This folder names the address of the live system' : 'This folder names another address'}: <b>${esc(x.url)}</b>${x.file ? ` <span class="faint">(from ${esc(x.file)})</span>` : ''}${x.live ? '. Add it only if tests may run there.' : ''}</span><button type="button" class="btn" data-s="env-offer" data-i="${x.i}">add it</button></div>`).join('');
+  return `<div class="dim s-msg" id="s-found">${kept}${kept && (env.length || acc.length) ? ' ' : ''}${env.length ? `Test environment${env.length === 1 ? '' : 's'}: ${env.map((e) => `<b>${esc(e.name)}</b> · ${esc(e.url)}${R.urlFiles?.[e.url] ?? e.envFile ? ` <span class="faint">(from ${esc(R.urlFiles?.[e.url] ?? e.envFile)})</span>` : ''}`).join(', ')}.` : own.length ? '' : `No test environment address was found in the folder; a run asks you which to use, or add one in ${where} after this.`}
       ${acc.length ? `Test accounts named there: ${acc.map((a) => `<b>${esc(a.label)}</b>`).join(', ')}; ${b.id ? `their sign-ins are in ${where}.` : `give their user names and passwords in ${where} after this.`}` : ''}</div>${offers}
-    ${R.isGit ? '' : `<div class="s-warn">${studio.prereqs && !studio.prereqs.busy && !studio.prereqs.git ? 'git was not found on this computer' : 'This folder is not a git repository'}. Test Lab can still test the running application and keep its tests here, but a run cannot read what a ticket changed in the code, compare with the version before the change, or commit the tests it writes.</div>`}`;
+    ${R.home ? `<div class="s-warn" id="s-home">${esc(homeSaid(R, b.repo))}</div>` : R.isGit ? '' : `<div class="s-warn">${studio.prereqs && !studio.prereqs.busy && !studio.prereqs.git ? 'git was not found on this computer' : 'This folder is not a git repository'}. Test Lab can still test the running application and keep its tests here, but a run cannot read what a ticket changed in the code, compare with the version before the change, or commit the tests it writes.</div>`}`;
 }
+
+// the home folder can never be a project's folder: said where it is chosen, not at the first run
+const homeSaid = (R, repo) => `Runs cannot work in ${R.isGit && R.dir !== R.homeDir ? `${repo}: its git repository is your home folder` : 'your home folder'}. Claude Code never keeps your OK for it. Choose the folder of your application or its tests${R.isGit && R.dir !== R.homeDir ? ', with a git repository of its own' : ' inside it'}.`;
 
 /* ---------- Settings → Project ---------- */
 const sheetDisc = (p) => sheet.disc?.[p.id] ?? null;
@@ -317,11 +328,13 @@ async function saveRows(p, x, kind, removed) {
 /* ---------- Settings → App: how runs reach Claude ---------- */
 function engineHtml() {
   const d = sheet.studio ?? {}; const e = d.engine ?? {}; const c = e.claude ?? {}; const key = e.mode === 'api-key';
+  const refused = sheet.engineNo ? `<div class="g fail" style="width:auto" role="status">Not changed: ${esc(sheet.engineNo)}</div>` : '';
+  if (e.unsure) return kv('Runs use', `<span class="sel"><select data-engine-mode aria-label="Runs use"><option value="" selected disabled>choose…</option><option value="claude-code">Claude Code on this computer</option><option value="api-key">A Claude API key</option></select>${icon('chevron')}</span>${refused}<div class="g warn" style="width:auto;text-align:left" data-engine-unsure role="alert">${esc(e.unsure)}</div>`);
   if (d.demo) return kv('Runs use', '<span>the demo engine</span>');
   const now = key ? (e.own?.checked && !e.own.version ? '<span class="g fail" style="width:auto">the Claude Code inside Test Lab does not start here: no run can start with a key</span>' : e.keySet ? '<span class="g pass" style="width:auto">✓ key saved</span>' : '<span class="g warn" style="width:auto">no key saved yet</span>')
     : !c.checked ? '<span class="dim">looking for it…</span>' : !c.installed ? '<span class="g fail" style="width:auto">not found: install it from claude.com/code and sign in</span>' : c.problem ? `<span class="g fail" style="width:auto">${c.problem === 'start' ? 'found, but it did not start: run "claude --version" in a terminal to see why' : 'it did not say whether it is signed in: run "claude auth status" in a terminal'}</span>` : c.old ? `<span class="g fail" style="width:auto">${esc(c.version ?? '')} is too old: run "claude update" in a terminal</span>` : !c.signedIn ? '<span class="g warn" style="width:auto">not signed in: run "claude auth login" in a terminal</span>' : `<span class="g pass" style="width:auto">✓ ${esc(c.version ?? '')}, signed in${c.plan ? ` · ${esc(c.plan)} plan` : ''}</span>`;
   return kv('Runs use', `<span class="frow2"><span class="sel"><select data-engine-mode aria-label="Runs use"><option value="claude-code" ${key ? '' : 'selected'}>Claude Code on this computer</option><option value="api-key" ${key ? 'selected' : ''}>A Claude API key</option></select>${icon('chevron')}</span>${now}${key ? '' : '<button type="button" class="btn" data-sheet="engine-check">check again</button>'}</span>
-    ${key ? `<span class="frow2"><input type="password" data-sheet-claude-key aria-label="Claude API key" placeholder="${e.keySet ? 'new key' : 'sk-ant-…'}" autocomplete="off" style="width:260px"><button type="button" class="btn" data-sheet="claude-key">check and save</button>${said('key')}</span>` : ''}
+    ${refused}${key ? `<span class="frow2"><input type="password" data-sheet-claude-key aria-label="Claude API key" placeholder="${e.keySet ? 'new key' : 'sk-ant-…'}" autocomplete="off" style="width:260px"><button type="button" class="btn" data-sheet="claude-key">check and save</button>${said('key')}</span>` : ''}
     <div class="faint">${key ? `Billed to the organization the key belongs to. Runs use the Claude Code inside Test Lab.${c.checked && !c.installed ? ' The coordinator needs Claude Code installed on this computer; without it there is none.' : ''}` : 'Runs count toward your Claude plan, shared with your other Claude Code sessions.'}</div>`);
 }
 
@@ -341,7 +354,11 @@ document.addEventListener('change', async (e) => {
   const t = e.target;
   if (t.matches?.('[data-part]')) return saving(partChanged(t));
   if (t.matches?.('[data-access]')) { const [kind, i] = t.dataset.access.split(':'); const rows = accessRows(sheetProject())[kind]; const row = rows[Number(i)]; if (row && !(kind === 'env' ? envProblem(row, rows) : accProblem(row, rows))) return saving(saveAccess(kind)); return; }
-  if (t.matches?.('[data-engine-mode]')) { await S().engine({ mode: t.value }); await loadAppInfo(); if (studio.builder) await loadStudio(); renderSheet(); if (studio.builder) renderStudio(); }
+  if (t.matches?.('[data-engine-mode]')) {
+    // a key that is typed and not saved goes with its box: asked first
+    if (t.value !== 'api-key' && document.querySelector('#sheet [data-sheet-claude-key]')?.value.trim() && await confirmDialog('<h3>Go on without the key?</h3><div>The key you typed is not saved. It is saved with "check and save".</div>', [['stay', 'Keep editing', 'primary'], ['go', 'Drop the key', 'danger']]) !== 'go') { t.value = 'api-key'; return; }
+    { const r = await S().engine({ mode: t.value }); sheet.engineNo = r?.ok === false ? r.error : null; } await loadAppInfo(); await loadStatus(); if (studio.builder) await loadStudio(); renderSheet(); if (studio.builder) renderStudio();
+  }
 });
 // typed text that could not be saved is tried again when its box is left once more: the folder may be back
 document.addEventListener('focusout', (e) => {

@@ -14,7 +14,7 @@ const { createAchilles } = require('./achilles');
 const { widenPath, claudeStatus, versionOf } = require('./claude');
 const { createApprovals } = require('./approvals');
 const { setupCustom } = require('./custom-ipc');
-const { createTeam, pluginOf } = require('./team');
+const { createTeam, pluginOf } = require('./team'); const { customOf } = require('./custom');
 const { createPublisher } = require('./publish');
 const { createReports } = require('./report');
 const { rulesFile, cachedRules, isUrl, RULES_MAX } = require('./team-rules');
@@ -35,6 +35,7 @@ async function checkClaudeKey(key) {
 }
 
 // notifyEvent: Test Lab's notifier (src/notify.js); without one, a plain notification as before
+const ENGINES = ['claude-code', 'api-key'];
 function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsHome = () => require('node:os').homedir(), onProjectsChanged = () => {}, onTrusted = () => {}, heldElsewhere = () => null, notifyEvent = null, autoRunner = () => null, setAutoRunner = null, workspace = () => null, reveal = () => {}, leaseDir = () => null, online = async () => true, onRequest = () => true, onPhoneFree = () => {}, coordPrivate = () => [] }) {
   const data = app.getPath('userData');
   const dev = !app.isPackaged;
@@ -50,8 +51,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const pluginPath = pkgDir('@civitas-cerebrum/achilles');
   // New runs use the newest verified Achilles; a run in flight keeps the copy it started with.
   const achilles = createAchilles({ bundledDir: pluginPath, dataDir: path.join(data, 'achilles'), inUse: () => pipeline.achillesInUse(), ...(dev && process.env.TEST_LAB_NPM_REGISTRY ? { registry: process.env.TEST_LAB_NPM_REGISTRY } : {}) });
-  const autoUpdate = () => { try { return JSON.parse(require('node:fs').readFileSync(path.join(data, 'achilles', 'settings.json'), 'utf8')).auto !== false; } catch { return true; } };
-  if (autoUpdate()) achilles.update().then((r) => { send('studio-changed', { achilles: true }); if (r.updated) notify({ kind: 'update', id: `achilles:${r.version ?? r.note ?? Date.now()}`, target: { screen: 'studio' }, title: 'Achilles was updated', body: r.note }); }).catch(() => {});
+  if (achilles.auto()) achilles.update().then((r) => { send('studio-changed', { achilles: true }); if (r.updated) notify({ kind: 'update', id: `achilles:${r.version ?? r.note ?? Date.now()}`, target: { screen: 'studio' }, title: 'Achilles was updated', body: r.note }); }).catch(() => {});
   const claudeOverride = dev ? process.env.TEST_LAB_CLAUDE_BIN ?? null : null;
   const jiraBase = dev ? process.env.TEST_LAB_JIRA_BASE ?? null : null;
   const jiraWith = ({ site, email, token }) => createJiraClient({ site: siteOf(site), email: emailOf(email), token, baseUrl: jiraBase });
@@ -92,7 +92,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const rulesFetch = dev && process.env.TEST_LAB_HARNESS ? async (url) => { let all = {}; try { all = JSON.parse(require('node:fs').readFileSync(process.env.TEST_LAB_RULES_STUB, 'utf8')); } catch { /* none */ } const a = all[url]; if (!a) throw new Error('no network in a check'); return new Response(a.body ?? null, { status: a.status ?? 200, headers: { 'content-type': a.type ?? 'text/plain', ...(a.location ? { location: a.location } : {}) } }); } : fetch;
   // and nothing is ever pushed or opened: git and gh are the stand-ins a check names, or there are none
   const publisher = createPublisher({ home: path.join(data, 'publishing'), ...(process.env.TEST_LAB_HARNESS ? { bins: dev && process.env.TEST_LAB_GIT_BIN && process.env.TEST_LAB_GH_BIN ? { git: ['node', process.env.TEST_LAB_GIT_BIN], gh: ['node', process.env.TEST_LAB_GH_BIN] } : null } : {}) }); publisher.tidy().catch(() => {});
-  const team = createTeam({ dir: data, approvals, publisher, achilles: (c) => achilles.choose(c), workspace, fetchImpl: rulesFetch });
+  const team = createTeam({ dir: data, approvals, publisher, achilles: (c) => achilles.choose(c), achillesCannot: (v) => achilles.cannot(v), workspace, fetchImpl: rulesFetch });
   // with a stand-in Jira (checks) nothing outside is asked
   const pullState = jiraBase && !process.env.TEST_LAB_GITHUB_BASE ? null : createPullState({ token: () => vault.get('github:token') ?? null, gh: jiraBase ? null : runGh });
   // automatic posting from an earlier Test Lab is off now: said once, by name, also to someone who turned approval
@@ -101,23 +101,41 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // The phones runs share with each other and with the QA coordinator (phones.js). Window checks name a stand-in adb or have
   // none. A run's own adb, and the marks on what it starts, are in a folder of this Test Lab in the temp folder (run-place.js).
   const adbBin = findAdb; const phones = createPhones({ onRelease: (e) => { try { onPhoneFree(e); } catch { /* the lease is gone all the same; the coordinator's own look shows it */ } }, dir: leaseDir, adb: createAdb(adbBin), adbBin, ...(envMs('TEST_LAB_PHONE_GRACE_MS') ? { graceMs: envMs('TEST_LAB_PHONE_GRACE_MS') } : {}), places: createPlaces({ root: placesOf(data), adb: adbBin }) });
-  const pipeline = createPipeline({ phones, online, onRequest, coordPrivate, team, trustedDir, trustedRepo: (d) => (demo && !process.env.TEST_LAB_CLAUDE_CONFIG) || trustedNow(d), dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, pluginVersion: () => achilles.current().version, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  const pipeline = createPipeline({ phones, online, onRequest, coordPrivate, team, trustedDir, trustedRepo: (d) => (demo && !process.env.TEST_LAB_CLAUDE_CONFIG) || trustedNow(d), dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, pluginVersion: () => achilles.current().version, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, noEngine: () => noEngine(), onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // the daily report of each project that has one: looked at a moment after the start (what was missed) and every half minute
   const reports = createReports({ dir: data, projects, journal: team.journal, ticketsOf: (pid) => pipeline.glance(pid).tickets, mask: (pid, x) => pipeline.mask(pid, x), notify });
   approvals.heard((e) => pipeline.damaged(e)); reports.heard((e) => pipeline.damaged({ ...e, hold: false })); // (only which day was reported last: nothing has to wait for it)
   const reportCheck = () => { try { reports.check(); } catch (err) { console.error('daily report:', err.message); } }; setTimeout(reportCheck, 3000).unref?.(); setInterval(reportCheck, 30_000).unref?.();
   // How runs reach Claude. 'claude-code' (the default): the person's installed Claude Code and its sign-in, normally
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
-  const engineFile = path.join(data, 'engine.json');
-  const readEngine = () => { try { const j = JSON.parse(require('node:fs').readFileSync(engineFile, 'utf8')); return j.mode === 'api-key' ? 'api-key' : 'claude-code'; } catch { return 'claude-code'; } };
+  // A damaged choice comes back from its last good copy. Without one nobody knows whose sign-in runs may use, so none starts
+  // until the person has chosen again (noEngine: why, in words).
+  const engineChoice = require('../choices').createChoices({ file: path.join(data, 'engine.json'), what: 'The settings of how runs use Claude', ok: (j) => ENGINES.includes(j.mode) || typeof j.lost === 'string' });
+  const noEngine = () => { const why = engineChoice.note(); return why ? `${why}. No run starts until you choose in Settings → App what runs use: Claude Code or an API key.` : null; };
+  const readEngine = () => (noEngine() ? null : engineChoice.read().mode ?? 'claude-code');
+  { const why = noEngine(); if (why) notify({ kind: 'needs-you', always: true, id: `engine:${why}`, target: { screen: 'settings' }, title: 'No run starts: choose what runs use', body: why }); }
   let claude = { installed: false, checked: false };
   let own = { checked: false, version: null }; // Test Lab's own copy, which runs use with an API key: looked at before the first run, not by it
   const pathReady = widenPath().catch(() => {});
   const recheckClaude = async () => { await pathReady; claude = { ...(await claudeStatus(claudeOverride).catch(() => ({ installed: true, path: null, problem: 'start' }))), checked: true }; if (readEngine() === 'api-key') own = { checked: true, version: await versionOf(claudeOverride ?? bundledClaude(), 20000).catch(() => null) }; return claude; };
   recheckClaude().then(() => send('studio-changed', { engine: true })).catch(() => {});
-  const engineInfo = () => ({ mode: readEngine(), claude: { installed: claude.installed, checked: claude.checked, version: claude.version ?? null, old: !!claude.old, signedIn: !!claude.signedIn, problem: claude.problem ?? null, method: claude.method ?? null, plan: claude.plan ?? null }, own, keySet: vault.has('claude:api-key') });
+  const engineInfo = () => ({ mode: readEngine(), unsure: noEngine(), claude: { installed: claude.installed, checked: claude.checked, version: claude.version ?? null, old: !!claude.old, signedIn: !!claude.signedIn, problem: claude.problem ?? null, method: claude.method ?? null, plan: claude.plan ?? null }, own, keySet: vault.has('claude:api-key') });
   const OWN_BROKEN = 'The Claude Code that comes inside Test Lab does not start on this computer, so no run can start with an API key. Install Test Lab again, or install Claude Code, sign in and choose it in Settings → App.';
+  // A project that always uses one Achilles: whether that one can run in this Test Lab is found out now, and said, not only
+  // at the first run it refuses (an update of Test Lab may have brought other libraries)
+  // with auto-update off nothing is asked of the registry at the start: then only a copy that is here already is looked at
+  async function checkPins({ tell = false, again = false } = {}) {
+    let any = false;
+    for (const p of projects.all().projects) {
+      const a = customOf(p)?.achilles; if (a?.follow !== 'pin') continue; any = true; const r = await achilles.check(a.version, { again, ask: again || autoUpdate() }).catch(() => null);
+      if (r?.never && tell) notify({ kind: 'unfinished', id: `achilles-pin:${p.id}:${a.version}:${Date.now()}`, target: { screen: 'studio', pid: p.id }, title: `${p.name}: no test starts`, body: `${r.error}. Choose another version in Settings → Project.` });
+    }
+    if (any) send('studio-changed', { achilles: true });
+  }
+  checkPins({ tell: true }).catch(() => {});
+
   const whyNot = () => {
+    { const no = noEngine(); if (no) return no; }
     if (demo) return null;
     if (readEngine() === 'api-key') return !vault.has('claude:api-key') ? 'No Claude API key is saved. Add it in Settings → App, or switch to Claude Code there.' : own.checked && !own.version ? OWN_BROKEN : null;
     if (!claude.installed) return 'Claude Code is not installed on this computer. Install it, or use an API key: Settings → App.';
@@ -128,7 +146,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     return null;
   };
   const canRun = () => !whyNot();
-  const authFor = () => (readEngine() === 'api-key' ? { apiKey: vault.get('claude:api-key'), claudePath: null } : { apiKey: null, claudePath: claude.path });
+  const authFor = () => { const no = noEngine(); if (no) throw new Error(no); return authOf(); }; // (no session is ever started on a guess)
+  const authOf = () => (readEngine() === 'api-key' ? { apiKey: vault.get('claude:api-key'), claudePath: null } : { apiKey: null, claudePath: claude.path });
 
   const safe = (fn) => async (_e, ...args) => { try { return await fn(...args); } catch (err) { return { ok: false, error: String(err?.message ?? err).slice(0, 400) }; } };
   const pub = (p) => ({ ...p, jiraTokenSet: vault.has(tokenName(p.jira.site, p.jira.email)) || !!pipelineToken(p.jira.email), accounts: p.accounts.map((a) => ({ ...a, passwordSet: vault.has(`account:${p.id}:${a.env}`) })), properties: (p.properties ?? []).map((x) => ({ ...x, valueSet: x.secret ? vault.has(`prop:${p.id}:${x.name}`) : !!x.value })), githubSet: vault.has('github:token') });
@@ -136,8 +155,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // The list of projects was damaged, its copy too: a first start again, unless it is said. The file that was put aside, until
   // a project is saved (a list from which every project was removed is there, and empty).
   const lostList = () => { const fs = require('node:fs'); try { if (fs.existsSync(path.join(data, 'projects.json'))) return null; const kept = fs.readdirSync(data).filter((n) => /^projects\.json(?:\.bak)?\.broken-/.test(n)); const of = (own) => kept.filter((n) => n.startsWith('projects.json.broken-') === own).sort().at(-1); const name = of(true) ?? of(false); return name ? { name, folder: data } : null; } catch { return null; } };
-  ipcMain.handle('studio-state', safe(() => { const all = projects.all(); const active = projects.active(); return { ok: true, ...(all.projects.length ? {} : { lost: lostList() }), projects: all.projects.map((p) => ({ ...pub(p), pickupJql: triggerJql(p), builtJql: generatedJql(p) })), active: active?.id ?? null, legacySetup: !app.isPackaged && process.env.TEST_LAB_LEGACY_SETUP === '1', claudeKeySet: vault.has('claude:api-key'), keychain: vault.ready(), dev, demo, canRun: canRun(), engine: engineInfo(), achilles: { ...achilles.status(), dir: undefined, auto: autoUpdate() } }; }));
-  ipcMain.handle('studio-achilles-auto', safe((on) => { require('node:fs').writeFileSync(path.join(data, 'achilles', 'settings.json'), JSON.stringify({ auto: !!on })); return { ok: true }; }));
+  ipcMain.handle('studio-state', safe(() => { const all = projects.all(); const active = projects.active(); return { ok: true, ...(all.projects.length ? {} : { lost: lostList() }), projects: all.projects.map((p) => ({ ...pub(p), pickupJql: triggerJql(p), builtJql: generatedJql(p) })), active: active?.id ?? null, legacySetup: !app.isPackaged && process.env.TEST_LAB_LEGACY_SETUP === '1', claudeKeySet: vault.has('claude:api-key'), keychain: vault.ready(), dev, demo, canRun: canRun(), engine: engineInfo(), achilles: { ...achilles.status(), dir: undefined } }; }));
+  ipcMain.handle('studio-achilles-auto', safe((on) => { achilles.setAuto(on); return { ok: true }; }));
   ipcMain.handle('studio-achilles-check', safe(async () => ({ ok: true, ...(await achilles.update()), dir: undefined })));
   ipcMain.handle('studio-claude-key', safe(async (key) => {
     const k = String(key ?? '').trim();
@@ -147,7 +166,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     return r;
   }));
   ipcMain.handle('studio-engine', safe(async ({ mode, recheck } = {}) => {
-    if (mode === 'claude-code' || mode === 'api-key') require('node:fs').writeFileSync(engineFile, JSON.stringify({ mode }));
+    if (ENGINES.includes(mode)) { engineChoice.write({ mode }); send('studio-changed', { engine: true }); pipeline.trustGiven(); } // (what waited for the choice goes on)
     if (recheck || (mode === 'api-key' && !own.checked)) await recheckClaude();
     return { ok: true, ...engineInfo() };
   }));
@@ -155,8 +174,15 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // A sign-in no project uses any more takes its token with it: the one a project had before, and one a setup brought that
   // was not saved. Only those are looked at here: with a damaged list of projects every token would look unused.
   const setupTokens = new Set();
-  const dropTokens = (names) => { const gone = unusedTokens(vault.names(), projects.all().projects).filter((n) => names.has(n)); for (const n of gone) vault.delete(n); };
-  const setupOver = () => { dropTokens(setupTokens); setupTokens.clear(); };
+  // No token goes while the list cannot be read or was lost: every one would look unused, also one a project needs.
+  const listGap = () => projects.gap() ?? (lostList() ? 'lost' : null);
+  const onceLost = () => { try { return require('node:fs').readdirSync(data).some((n) => /^projects\.json(?:\.bak)?\.broken-/.test(n)); } catch { return true; } }; // (a list made anew since does not know what the old one used)
+  const dropTokens = (names) => { if (listGap()) return; const gone = unusedTokens(vault.names(), projects.all().projects).filter((n) => names.has(n)); for (const n of gone) vault.delete(n); };
+  // What a setup brought is also noted in the vault (by a digest, never the value), until it is saved or given up: when Test Lab
+  // is quit in the middle of one, the next start finds it, and no setup is open then. After a loss of the list the notes are dropped, and the tokens stay.
+  const noteOf = (name) => `setup:${require('node:crypto').createHash('sha256').update(name).digest('hex').slice(0, 32)}`;
+  const setupOver = () => { const gap = listGap(); if (gap === 'held') return; if (!gap) dropTokens(setupTokens); for (const n of setupTokens) vault.delete(noteOf(n)); setupTokens.clear(); };
+  try { const names = vault.names(); for (const n of names) if (n.startsWith('jira:') && names.includes(noteOf(n))) setupTokens.add(n); if (setupTokens.size) setupOver(); } catch (err) { console.error('a sign-in of a setup that was not finished could not be removed:', err.code ?? err.message); }
   ipcMain.handle('studio-setup-left', safe(() => { setupOver(); return { ok: true }; }));
   ipcMain.handle('studio-jira-connect', safe(async ({ site: typedSite, email: typedEmail, token }) => {
     const site = siteOf(typedSite); const email = emailOf(typedEmail); const name = tokenName(site, email); // cleaned once, here: the window goes on with what this answers
@@ -166,7 +192,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     const client = jiraWith({ site, email, token: t });
     const me = await client.myself();
     const list = await client.projects();
-    if (String(token ?? '').trim()) { vault.set(name, t); setupTokens.add(name); }
+    if (String(token ?? '').trim()) { vault.set(noteOf(name), 'setup'); vault.set(name, t); setupTokens.add(name); }
     return { ok: true, site, email, me: { name: me.name }, projects: list, recent: await client.recentProjects(), fromPipeline };
   }));
   ipcMain.handle('studio-jira-discover', safe(async ({ site, email, projectKey }) => {
@@ -190,7 +216,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     const [node, npm, git] = await Promise.all([ask('node'), ask('npm'), ask('git')]);
     return { ok: true, node, npm, git };
   }));
-  ipcMain.handle('studio-repo-discover', safe((dir) => discoverRepo(String(dir ?? ''))));
+  ipcMain.handle('studio-repo-discover', safe(async (dir) => { const r = await discoverRepo(String(dir ?? '')); return r.ok ? { ...r, home: atHome(r.dir), homeDir: homeDir() } : r; }));
   // the password of an account that is gone goes with it: a later account of the same name must not inherit it
   // "undo" beside it brings the account back with its password: for that short while the password is kept here, in memory
   const removedPw = new Map(); const UNDO_KEEPS = 60_000; const heldKey = (pid, id) => `${pid}:${String(id).slice(0, 40)}`;
@@ -202,7 +228,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
       vault.delete(k);
     }
   };
-  ipcMain.handle('studio-save-project', safe(({ project, passwords = {}, secrets = {}, githubToken = '', permissions = null }) => {
+  ipcMain.handle('studio-save-project', safe(({ project, passwords = {}, secrets = {}, githubToken = '', permissions = null, more = false }) => {
     if (String(githubToken ?? '').trim().length > 300) return { ok: false, problems: ['The GitHub token has more than 300 characters, so it is not one: paste the token only'] };
     const before = project.id ? projects.get(String(project.id)) : null;
     // the setup knows nothing of the team's rules and tools: they stay as stored, whatever it sends
@@ -212,7 +238,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     const keep = new Set(r.project.properties.filter((x) => x.secret).map((x) => x.name));
     for (const x of before?.properties ?? []) if (x.secret && !keep.has(x.name)) vault.delete(`prop:${r.project.id}:${x.name}`);
     for (const x of r.project.properties) { const v = secrets[x.name]; if (x.secret && typeof v === 'string' && v) vault.set(`prop:${r.project.id}:${x.name}`, v); }
-    dropPasswords(before, r.project); if (before) setupTokens.add(tokenName(before.jira.site, before.jira.email)); setupOver();
+    dropPasswords(before, r.project); { const had = before && tokenName(before.jira.site, before.jira.email); if (more) { if (had) dropTokens(new Set([had])); } else { if (had) setupTokens.add(had); setupOver(); } } // (more: another setup waits to be gone on with, and may use what it stored)
     for (const a of r.project.accounts) { const pw = passwords[a.env]; if (typeof pw === 'string' && pw) vault.set(`account:${r.project.id}:${a.env}`, pw); }
     if (typeof githubToken === 'string' && githubToken.trim()) vault.set('github:token', githubToken.trim());
     onProjectsChanged();
@@ -291,7 +317,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     try { return { chars: require('node:fs').readFileSync(f.file, 'utf8').trim().length, max: RULES_MAX }; } catch { return { error: 'It could not be read' }; }
   };
   const P = (fn) => safe((pid, ...rest) => { if (!projects.get(String(pid))) return { ok: false, error: 'No such project' }; return fn(String(pid), ...rest); });
-  setupCustom({ ipcMain, P, projects, pub, approvals, audit: team.audit, reveal, onSaved: (pid, part) => { onProjectsChanged(); if (part === 'report') reportCheck(); pipeline.retryWaiting(pid); },
+  setupCustom({ ipcMain, P, projects, pub, approvals, audit: team.audit, reveal, onSaved: (pid, part) => { onProjectsChanged(); if (part === 'report') reportCheck(); if (part === 'achilles') checkPins({ again: true }).catch(() => {}); pipeline.retryWaiting(pid); },
     checks: {
       report: (_p, c) => { if (!c.report.dir) return null; try { return require('node:fs').statSync(c.report.dir).isDirectory() ? null : `${c.report.dir} is not a folder`; } catch { return `The folder ${c.report.dir} does not exist`; } },
       plugins: (_p, c) => c.plugins.dirs.map((d) => pluginOf(d).error).find(Boolean) ?? null,
@@ -313,13 +339,14 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     for (const name of vault.names()) if (name.startsWith(`account:${id}:`) || name.startsWith(`prop:${id}:`) || ['permissions', 'rules', 'commands'].some((k) => name === `${k}:${id}`)) vault.delete(name);
     const token = tokenName(p.jira.site, p.jira.email); const shared = projects.all().projects.some((x) => tokenName(x.jira.site, x.jira.email) === token);
     // with it every token no project uses, such as one it had before; not the one a setup that is open has just brought
-    dropTokens(new Set(vault.names().filter((n) => n === token || !setupTokens.has(n))));
+    dropTokens(new Set(onceLost() ? [token] : vault.names().filter((n) => n === token || !setupTokens.has(n))));
     onProjectsChanged(); send('studio-changed', { pid: id }); return { ok: true, tokenKept: shared, ...(gone.ok ? {} : { left: gone.error }) };
   }));
   ipcMain.handle('studio-set-active', safe((id) => { projects.setActive(String(id)); onProjectsChanged(); return { ok: true }; }));
   // the folders runs need the person's OK for, with where Claude Code keeps it (a checkout's root) and whether it can be kept at all
   const homeDir = () => { try { return require('node:fs').realpathSync(require('node:os').homedir()); } catch { return require('node:os').homedir(); } };
-  const folderInfo = (pid, dirs) => dirs.map((dir) => ({ dir, record: coord.trustRecord(dir), home: coord.trustRecord(dir) === homeDir(), own: dir === projects.get(pid)?.repo }));
+  const atHome = (dir) => coord.sameFolder(coord.trustRecord(dir), homeDir()); // Claude Code keeps no OK for the home folder, nor for one whose git repository is the home folder
+  const folderInfo = (pid, dirs) => dirs.map((dir) => ({ dir, record: coord.trustRecord(dir), shown: coord.askedAt(dir), home: atHome(dir), own: coord.sameFolder(dir, projects.get(pid)?.repo) }));
   // a token that is not there is known without asking Jira, also when nothing asks (auto pick-up off)
   const noToken = (pid) => { const p = projects.get(pid); if (!p || tokenFor(p.jira.site, p.jira.email)) return {}; const no = noTokenOf(p.jira.site, p.jira.email); return { lastError: no.error, lastErrorKind: no.kind }; };
   const statusOf = (pid, how) => ({ ...pipeline.status(pid, how), ...noToken(pid) }); // for the window and for the coordinator's file: both are told the same
@@ -348,11 +375,13 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-restore-draft', P((pid, key, i) => pipeline.restoreDraft(pid, String(key), refOf(i ?? 0))));
   ipcMain.handle('studio-stop', P((pid, key) => pipeline.stop(pid, key == null ? null : String(key))));
   ipcMain.handle('studio-pause', P((pid) => pipeline.pause(pid)));
-  ipcMain.handle('studio-events', P((pid, runId) => ({ ok: true, events: pipeline.events(pid, runId) })));
+  ipcMain.handle('studio-events', P((pid, runId) => ({ ok: true, events: pipeline.wholeEvents(pid, runId) })));
   // what names a bug, a file or an earlier draft (its uid, its path, when it was set aside); a number is its place
   const refOf = (v) => (typeof v === 'string' ? v : Number(v));
   ipcMain.handle('studio-draft-edit', P((pid, key, text) => pipeline.editDraft(pid, String(key), text)));
   ipcMain.handle('studio-draft-edit-pr', P((pid, key, text) => pipeline.editPr(pid, String(key), text)));
+  ipcMain.handle('studio-draft-look-pr', P((pid, key) => pipeline.lookPr(pid, String(key))));
+  ipcMain.handle('studio-draft-hide', P((pid, key) => pipeline.hideTyped(pid, String(key))));
   ipcMain.handle('studio-draft-drop-pr', P((pid, key) => pipeline.dropPr(pid, String(key))));
   ipcMain.handle('studio-draft-restore-pr', P((pid, key) => pipeline.restorePr(pid, String(key))));
   ipcMain.handle('studio-draft-drop-defect', P((pid, key, i) => pipeline.dropDefect(pid, String(key), refOf(i))));
@@ -360,6 +389,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-draft-restore-defect', P((pid, key, j) => pipeline.restoreDefect(pid, String(key), refOf(j))));
   ipcMain.handle('studio-draft-drop-defect-attachment', P((pid, key, i, j) => pipeline.dropDefectAttachment(pid, String(key), refOf(i), refOf(j))));
   ipcMain.handle('studio-draft-edit-defect', P((pid, key, i, change) => pipeline.editDefect(pid, String(key), refOf(i), { summary: change?.summary, body: change?.body })));
+  ipcMain.handle('studio-draft-attach-to-defect', P((pid, key, i, file) => pipeline.attachToDefect(pid, String(key), refOf(i), String(file ?? ''))));
   ipcMain.handle('studio-draft-attach-file', P((pid, key, file) => pipeline.attachFile(pid, String(key), String(file ?? ''))));
   ipcMain.handle('studio-draft-drop-attachment', P((pid, key, i) => pipeline.dropAttachment(pid, String(key), refOf(i))));
   ipcMain.handle('studio-approve', P((pid, key, fingerprint, again) => pipeline.post(pid, String(key), String(fingerprint), { again: Array.isArray(again) ? again.map(String) : [] })));
@@ -373,7 +403,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-draft-stage', P((pid, key, id) => pipeline.setDraftStage(pid, String(key), String(id))));
   ipcMain.handle('studio-draft-move', P((pid, key, on) => pipeline.setMove(pid, String(key), !!on)));
   // the ticket's own description, read from Jira when the ticket is opened (read-only, kept nowhere)
-  ipcMain.handle('studio-ticket-text', P(async (pid, key) => { if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; const i = await jiraFor(projects.get(pid)).issue(String(key)); return { ok: true, text: i.description ?? '' }; }));
+  ipcMain.handle('studio-ticket-text', P(async (pid, key) => { if (!/^[A-Z][A-Z0-9]+-\d+$/.test(String(key))) return { ok: false, error: 'That is not a ticket key' }; const i = await jiraFor(projects.get(pid)).issue(String(key)); pipeline.issueRead(pid, String(key), i); return { ok: true, text: i.description ?? '' }; }));
   // the list's search box, the open sprint and saved filters: read-only searches, each result marked known or not
   const search = createSearch({ projects, pipeline, jiraFor });
   ipcMain.handle('studio-filter', P((pid, index) => search.filter(pid, Number(index))));

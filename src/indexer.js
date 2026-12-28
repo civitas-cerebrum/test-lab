@@ -136,7 +136,7 @@ function pluginConfig() {
 function parseMoves(text) {
   return (text ?? '').split('\n').filter((l) => l.startsWith('|')).slice(2).map((l) => {
     const [ticket, from, to, run, receipt, at] = l.split('|').slice(1, -1).map((c) => c.trim());
-    return { ticket, from, to, run, receipt, at };
+    return { ticket, from, to, run, receipt, at: when(at) };
   }).filter((m) => isKey(m.ticket));
 }
 
@@ -262,7 +262,8 @@ function severityLevel(sev) {
   return { blocker: 'blocker', critical: 'blocker', high: 'high', major: 'high', medium: 'medium', minor: 'low', low: 'low', info: 'info', none: 'none' }[word];
 }
 
-function readDefects(roots, { odd = QUIET } = {}) {
+// read: another way to read one record (doubts.js: with patience, and it wants to know which could not be read)
+function readDefects(roots, { odd = QUIET, read = (file) => readJson(file, odd) } = {}) {
   const defects = new Map();
   for (const root of roots) {
     const base = path.join(root, '.achilles', 'defect-confirmations');
@@ -270,7 +271,7 @@ function readDefects(roots, { odd = QUIET } = {}) {
       for (const f of list(path.join(base, key))) {
         if (!f.endsWith('.json')) continue;
         const file = path.join(base, key, f);
-        const j = readJson(file, odd);
+        const j = read(file, key);
         if (!j) continue;
         // a record kept under a provisional id says what it became: it is that defect, recorded there
         if (typeof j.renumberedTo === 'string' && j.renumberedTo.trim()) continue;
@@ -346,8 +347,8 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
   const onTestEnv = (e) => !!e && (e === 'trunk' || String(e).toLowerCase() === env.toLowerCase());
   const jiraBase = site ? `https://${site}/browse/` : null;
   const holds = ws ? recordRoots(ws).filter((r) => exists(path.join(r, '.achilles'))) : []; const pipe = ws ? path.join(holds.find((r) => exists(path.join(r, '.achilles', 'pipeline'))) ?? ws, '.achilles', 'pipeline') : null;
-  // pipeline: a team's own QA pipeline works in one of these folders (without one there is no loop to show)
-  const base = { lanes: lanesFor(env), testEnv: env, roots, pipeline: [...roots, ...holds].some((r) => exists(path.join(r, '.achilles', 'pipeline'))), workspace: ws, jiraSite: site, settings: { configPath: settings.configPath }, generatedAt: new Date().toISOString() };
+  // pipeline: this folder (or the checkout its records are in) has a QA pipeline of its own; one in a folder beside it is not this project's
+  const base = { lanes: lanesFor(env), testEnv: env, roots, pipeline: !!pipe && exists(pipe), workspace: ws, jiraSite: site, settings: { configPath: settings.configPath }, generatedAt: new Date().toISOString() };
   if (!ws || !holds.length) {
     return { ...base, error: ws ? `No .achilles directory under ${ws}` : 'No workspace configured', items: [], tickets: {}, loop: {}, activity: [] };
   }
@@ -610,6 +611,7 @@ function buildModel(settings = loadSettings(), jiraIssues = {}) {
       queued: waiting.length,
       lastPoll: watch.polledAt ?? null,
       watched: Object.keys(watch.statuses ?? {}).length,
+      filed: [...reworks.values()].map((r) => ({ key: r.key, parent: r.parent, at: r.at ?? null })), // what the loop itself reported in Jira
     },
     activity,
     // files that are damaged or hold something else than they should: named on the Loop page, as the folder shows them
@@ -635,7 +637,7 @@ function walk(dir, out, seen, limit, depth = 0) {
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
   for (const e of entries) {
     if (out.length >= limit) return;
-    if (e.name === 'node_modules' || e.name === '.git' || e.name.endsWith('.tmp') || /^\.env($|\.)/.test(e.name)) continue;
+    if (e.name === 'node_modules' || e.name === '.git' || e.name.endsWith('.tmp') || /^\.env($|\.)/i.test(e.name)) continue;
     const p = path.join(dir, e.name);
     if (e.isDirectory()) walk(p, out, seen, limit, depth + 1);
     else if (e.isFile()) {

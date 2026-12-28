@@ -2,14 +2,24 @@
 // that is not there, an issue Jira may already have. Reads only. A person's approval is never held by any of it.
 const fs = require('node:fs');
 const path = require('node:path');
-const { readDefects } = require('../indexer'); const { readJsonFile } = require('../text-file'); const { checkoutRoot, recordRoots, otherCheckouts } = require('../checkout');
+const { readDefects } = require('../indexer'); const { readJsonFile } = require('../text-file'); const { checkoutRoot, recordRoots, otherCheckouts } = require('../checkout'); const { plain, patient } = require('./safe-file');
 
 const base = (p) => String(p ?? '').split(/[\\/]/).pop();
-const readJson = (f) => { try { return readJsonFile(f); } catch { return null; } };
+// A record was written a moment ago, and a virus scanner or a backup can hold it: tried again for a quarter of a second, like
+// Test Lab's own files. One that is there and still cannot be read is not taken for none: it is named in lost. What was
+// read once is not read again for the same question.
+const reader = () => { const had = new Map(); const lost = []; return { lost, json(f) {
+  if (had.has(f)) return had.get(f); let j = null;
+  try { j = patient(() => readJsonFile(f)); } catch (err) { if (err.code && !['ENOENT', 'ENOTDIR', 'EISDIR'].includes(err.code)) lost.push({ name: path.basename(f), code: err.code }); }
+  had.set(f, j); return j;
+} }; };
+const UNREAD = 'Its confirmation cannot be read now'; const unreadSaid = (why) => String(why ?? '').startsWith(UNREAD); // pipeline.js looks at such a bug again
+const unreadOf = (lost) => `${UNREAD} (${[...new Set(lost.map((x) => `${x.name}: ${x.code}`))].slice(0, 3).join(', ')}). Test Lab looks again by itself.`;
 
 // A defect's number however it is written: "D3", "d3" and "SHOP-1-D3" are one on SHOP-1. null: not a defect id.
 const defectNo = (id) => /(?:^|-)(D\d+)$/i.exec(String(id ?? '').trim())?.[1]?.toUpperCase() ?? null;
-const LOCAL_PATH = /(^|[\s(`'"])(\/Users\/|\/home\/|~\/|[A-Za-z]:\\|file:\/\/)/;
+// (the folders for temporary files too: a run's own notes stand there)
+const LOCAL_PATH = /(^|[\s(`'"=:<>|*,;[])(\/Users\/|\/home\/|\/root\/|\/private\/(?:tmp|var|etc)\/|\/tmp\/|\/var\/(?:folders|tmp)\/|\/Volumes\/|~\/|[A-Za-z]:\\|[A-Za-z]:\/(?:Users|Temp|Windows)\/|file:\/\/)/;
 const TOOL = /(generated (with|by)|co-authored-by|\bclaude\b|chatgpt|\bas an ai\b|🤖)/i;
 
 // A ticket's records, from the project's folder and from the checkout it belongs to (src/checkout.js). That one is shared
@@ -19,14 +29,15 @@ const TOOL = /(generated (with|by)|co-authored-by|\bclaude\b|chatgpt|\bas an ai\
 // it is (OTHERS_MS: a run there may have begun earlier). The others are named apart, to say why they do not count.
 const OTHERS_MS = 3 * 3600e3;
 const evidenceOf = (j) => [...(Array.isArray(j?.evidence) ? j.evidence : [j?.evidence]), ...(noFilm(j ?? {}) ? [] : Array.isArray(j?.video) ? j.video : [j?.video])].map((e) => (typeof e === 'string' ? e : e?.path)).filter((e) => typeof e === 'string' && e);
-function recordsOf({ repo, key }, since = null) {
+function recordsOf({ repo, key }, since = null, from = reader()) {
+  const read = (f, dir) => { if (dir !== key) try { const j = readJsonFile(f); return plain(j) ? j : null; } catch { return null; } const j = from.json(f); return plain(j) ? j : null; };
   const own = []; const foreign = []; const at = (() => { try { return fs.realpathSync.native(repo); } catch { return path.resolve(repo); } })();
   const ours = (f) => { try { const r = fs.realpathSync.native(path.resolve(repo, f)); return r.startsWith(at + path.sep) && (since == null || Number.isNaN(Date.parse(since)) || fs.statSync(r).mtimeMs >= Date.parse(since) - 2000); } catch { return false; } };
   const roots = recordRoots(repo); const others = since == null ? [] : otherCheckouts(repo);
   const twin = (f) => !path.isAbsolute(f) && others.some((o) => { try { const m = fs.statSync(path.resolve(o, f)).mtimeMs; return !(m < Date.parse(since) - OTHERS_MS); } catch { return false; } });
-  const mine = (r, i) => { const files = evidenceOf(readJson(r.file)).filter(ours); return i > 0 ? files.some((f) => !twin(f)) : !files.length || !shared || files.some((f) => !twin(f)); };
+  const mine = (r, i) => { const files = evidenceOf(from.json(r.file)).filter(ours); return i > 0 ? files.some((f) => !twin(f)) : !files.length || !shared || files.some((f) => !twin(f)); };
   const shared = others.length > 0 && roots.length === 1 && checkoutRoot(repo) === at; // the main checkout itself: its worktrees write their records here
-  roots.forEach((root, i) => { for (const r of readDefects([root]).values()) if (r.ticketKey === key && !r.audit) (mine(r, i) ? own : foreign).push(r); });
+  roots.forEach((root, i) => { for (const r of readDefects([root], { read }).values()) if (r.ticketKey === key && !r.audit) (mine(r, i) ? own : foreign).push(r); });
   const newest = new Map(); for (const r of own) { const was = newest.get(r.id); if (!was || (r.recordedAt ?? '') > (was.recordedAt ?? '')) newest.set(r.id, r); }
   return { own: [...newest.values()], foreign };
 }
@@ -37,14 +48,16 @@ function recordsOf({ repo, key }, since = null) {
 // ended) says nothing about its bug. null: the ticket has no run. refused: the evidence that could not be attached,
 // [{ name, why }]. attached: the files that go along. disclose: the team says in its comments that a tool was used.
 function bugDoubts({ repo, key, run, refused = [], attached = [], disclose = '' }) {
-  let records = null; let foreign = [];
+  let records = null; let foreign = []; const from = reader(); const readJson = from.json;
   const unconfirmed = (bug) => {
     const nothing = 'No independent confirmation is recorded for this bug'; const n = defectNo(bug.id);
     if (!run) return `${nothing}: this ticket has no run of its own in Test Lab.`;
     if (!n) return `${nothing}: it has no defect id.`;
     const other = /^([A-Z][A-Z0-9]+-\d+)-D\d+$/i.exec(String(bug.id).trim())?.[1]?.toUpperCase(); if (other && other !== key) return `Its defect id ${String(bug.id).trim()} belongs to ${other}, not to this ticket.`;
-    if (!records) { const x = recordsOf({ repo, key }, run.since); records = x.own; foreign = x.foreign; }
-    const r = records.find((x) => defectNo(x.id) === n); const missing = undecided({ repo, key, n, run, r });
+    if (!records) { const x = recordsOf({ repo, key }, run.since, from); records = x.own; foreign = x.foreign; }
+    const r = records.find((x) => defectNo(x.id) === n); const missing = undecided({ repo, key, n, run, r, readJson });
+    // (by its name it is this bug's; one whose name has no number may be, when no other record is)
+    const held = from.lost.filter((x) => { const m = defectNo(x.name.replace(/\.json$/i, '')); return m ? m === n : !r; }); if (held.length) return unreadOf(held);
     if (missing) return `${n} is unconfirmed: it needs ${missing}.`;
     if (!r) return foreign.some((x) => defectNo(x.id) === n) ? `The confirmation of ${n} beside the repository has no evidence of this run in the project's folder, so it may be another folder's.` : `${nothing}.`;
     if (r.verdict !== 'bug') return `The independent check of ${n} ended with "${r.verdict}", not "bug".`;
@@ -118,7 +131,7 @@ function byFields(j) {
 }
 // What a check that reached no verdict still needs, or null: from the record it handed back, else from the attempts
 // Achilles keeps beside the records (.achilles/defect-attempts), when the last of them is this run's and newer.
-function undecided({ repo, key, n, run, r }) {
+function undecided({ repo, key, n, run, r, readJson }) {
   const j = r && r.verdict !== 'bug' ? readJson(r.file) : null;
   if (j && !j.verdict && (j.handover?.status === 'blocked' || j['blocked-reason'])) return needsOf(j).join('; ') || word(j['blocked-reason']).slice(0, 300) || 'more than the check could try';
   // (one that another folder of the repository left there can only make the bug wait)
@@ -153,7 +166,7 @@ function unsettled(j) {
 }
 // What a defect's record says, to recognise the defect under another title; '' when there is none.
 function recordOf({ repo, key }, n) {
-  const r = n ? recordsOf({ repo, key }).own.find((x) => defectNo(x.id) === n) : null; const j = r ? readJson(r.file) : null; if (!j) return '';
+  const from = reader(); const r = n ? recordsOf({ repo, key }, null, from).own.find((x) => defectNo(x.id) === n) : null; const j = r ? from.json(r.file) : null; if (!j) return '';
   const causes = Array.isArray(j['root-cause']) ? j['root-cause'] : []; const steps = Array.isArray(j.steps) ? j.steps : [j.steps];
   return [j.summary, j.claim, j.question, j.actual, j.expected, ...steps, ...causes.flatMap((c) => [c?.location, c?.explanation])].filter((x) => typeof x === 'string').join(' ');
 }
@@ -300,4 +313,4 @@ async function duplicateDoubt(jira, { project, key, title, record = '', not = []
   } catch (err) { return `Jira could not be searched for a bug like this one: ${err?.message ?? err}.`; }
 }
 
-module.exports = { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, saysOtherwise, contradicts, duplicateDoubt, nearQuery, recordOf, tellsOf };
+module.exports = { unreadSaid, defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, saysOtherwise, contradicts, duplicateDoubt, nearQuery, recordOf, tellsOf };

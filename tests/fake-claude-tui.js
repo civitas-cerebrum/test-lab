@@ -40,10 +40,16 @@ const readConfig = () => { try { return JSON.parse(fs.readFileSync(config, 'utf8
 // entry or one above it
 // Claude Code keys a folder with forward slashes on Windows (C:/Users/...); the fixtures may write either form
 const key = (d) => (process.platform === 'win32' ? d.replace(/\\/g, '/') : d);
+// (asked of Claude Code 2.1.358 on Windows: the folder's entry counts under its long name, and under the name the folder
+// was started with, a short one or a letter made with subst; a refusal gives the long one)
+const longName = (d) => { try { return fs.realpathSync.native(d); } catch { return path.resolve(d); } };
 const isTrusted = (dir) => {
-  const raw = readConfig().projects ?? {}; const p = new Proxy(raw, { get: (o, d) => o[key(String(d))] ?? o[d] }); const real = (() => { try { return fs.realpathSync(dir); } catch { return path.resolve(dir); } })();
-  for (let d = real; ; d = path.dirname(d)) { if (fs.existsSync(path.join(d, '.git'))) return !!p[d]?.hasTrustDialogAccepted; if (path.dirname(d) === d) break; }
-  for (let d = real; ; d = path.dirname(d)) { if (p[d]?.hasTrustDialogAccepted) return true; if (path.dirname(d) === d) return false; }
+  const raw = readConfig().projects ?? {}; const yes = (d) => (raw[key(d)] ?? raw[d])?.hasTrustDialogAccepted === true;
+  const own = (() => { try { return fs.realpathSync(dir); } catch { return path.resolve(dir); } })();
+  return [...new Set([longName(dir), own])].some((real) => {
+    for (let d = real; ; d = path.dirname(d)) { if (fs.existsSync(path.join(d, '.git'))) return yes(d); if (path.dirname(d) === d) break; }
+    for (let d = real; ; d = path.dirname(d)) { if (yes(d)) return true; if (path.dirname(d) === d) return false; }
+  });
 };
 
 // ── a tester session, played as a script ──
@@ -126,7 +132,7 @@ function writeVerdict(st, note = '') {
   const shot = path.join(path.dirname(t.out), 'step-1.png'); fs.writeFileSync(shot, Buffer.from('89504e470d0a1a0a', 'hex'));
   if (leak) say(st, 'user', [{ type: 'tool_result', tool_use_id: 'leak', content: Object.entries(env).map(([k, v]) => `${k}=${v}`).join('\n') }]);
   const body = { build: 'build 4242424 (abc1234)', verdict: fail ? 'fail' : 'pass', summary: fail ? 'Discount is applied twice at checkout.' : `Works as described.${note}`,
-    comment: (leak ? `Logged in with ${Object.values(env).join(' / ')}. ` : '') + (/\[fake:path\]/.test(p) ? 'Evidence in /Users/someone/run/step-1.png. ' : '') + (fail ? '**Fails on staging.**\n\n- Applying a code twice doubles the discount.\n- Expected one application per order.' : '**Works on staging.**\n\n- Checked the happy path and two refusals.\n- No regressions in the cart.'),
+    comment: (leak ? `Logged in with ${Object.values(env).join(' / ')}, sent as ${Object.values(env).map((v) => Buffer.from(`qa:${v}`).toString('base64')).join(' / ')}. ` : '') + (/\[fake:path\]/.test(p) ? 'Evidence in /Users/someone/run/step-1.png. ' : '') + (fail ? '**Fails on staging.**\n\n- Applying a code twice doubles the discount.\n- Expected one application per order.' : '**Works on staging.**\n\n- Checked the happy path and two refusals.\n- No regressions in the cart.'),
     bugs: fail ? [{ title: 'Discount code applies twice', severity: 'high', body: 'Steps: apply SAVE10, then apply it again.\nExpected: one discount.\nActual: two.' }, { title: 'Total not rounded', severity: 'low', body: 'Steps: add three items at 0.333.\nExpected: 1.00.\nActual: 0.999.' }] : [],
     attachments: [shot, '/etc/hosts'], notTested: [], /* as every run is asked to say */ prComment: `Checked on the branch: ${fail ? 'fails' : 'works'}.` };
   { const said = /\[fake:say ([^\]]+)\]/.exec(p); if (said) { body.comment = said[1]; body.summary = 'Checked on staging.'; } } // the comment, word for word
@@ -222,6 +228,7 @@ if (cmd !== 'agents' && process.env.TEST_LAB_CLAUDE_LOG) fs.appendFileSync(proce
 
 if (cmd === 'agents') {
   if (fs.existsSync(path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'fail-list'))) process.exit(1); // the list does not answer for now
+  if (fs.existsSync(path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'empty-list'))) { process.stdout.write('[]'); process.exit(0); } // it answers, and leaves every session out
   if (forced) { process.stdout.write(JSON.stringify([{ id: forced, pid: process.pid, name: 'fake loop', state: 'working' }])); process.exit(0); }
   process.stdout.write(JSON.stringify(all().map((x) => ({ id: x.id, st: x.st.tester ? advance(x.id) : x.st })).filter((x) => x.st.state !== 'stopped').map((x) => ({ id: x.id, pid: process.pid, kind: 'background', name: x.st.name, state: x.st.state, ...(x.st.status ? { status: x.st.status, waitingFor: x.st.waitingFor ?? null } : {}), cwd: x.st.cwd, sessionId: x.st.sessionId, ...(x.st.startedAt ? { startedAt: x.st.startedAt } : {}) }))));
   process.exit(0);
@@ -237,7 +244,7 @@ if (argv.includes('--bg')) {
   if (config) {
     const a = argv.indexOf('--add-dir'); const dirs = [];
     if (a >= 0) for (let k = a + 1; k < argv.length && !argv[k].startsWith('--'); k += 1) dirs.push(argv[k]);
-    if (!isTrusted(process.cwd())) { process.stderr.write(`Error: Workspace not trusted. Run \`claude\` in ${process.cwd()} once and accept the trust prompt, then retry.\n`); process.exit(1); }
+    if (!isTrusted(process.cwd())) { process.stderr.write(`Error: Workspace not trusted. Run \`claude\` in ${longName(process.cwd())} once and accept the trust prompt, then retry.\n`); process.exit(1); }
     const no = dirs.find((d) => !isTrusted(d));
     if (no) { process.stderr.write(`Added folder not trusted: ${no}. Leave out its --add-dir or, if you trust it and everything in its repository or folder, start claude there once and accept the trust prompt.\n`); process.exit(1); }
     // Claude Code refusing although its record says trusted (a record kept under another key, say)

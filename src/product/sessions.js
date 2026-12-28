@@ -3,12 +3,12 @@
 // guards into the session, the session's transcript read as the run's events, and the estimate of what it has spent.
 // Test Lab acts only on sessions it started: the job ids it recorded on its own run records.
 const fs = require('node:fs');
-const { obj, objs } = require('../shape');
+const { obj, objs } = require('../shape'); const { wholeLetters } = require('../text-file');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { launchWith, onPath } = require('../winbin');
-const { claudeDir, jobDir, projectDir, realFolder } = require('../claude-home'); const { NEVER } = require('./run-hook'); const { patient } = require('./safe-file');
+const { launchWith, onPath } = require('../winbin'); const { excludeLocally } = require('../git-exclude');
+const { claudeDir, jobDir, projectDir, realFolder, sameFolder } = require('../claude-home'); const { NEVER } = require('./run-hook'); const { patient } = require('./safe-file');
 
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
 
@@ -244,25 +244,13 @@ function tail(file, st, upTo = Infinity) {
   if (size === st.pos) return [];
   const fd = fs.openSync(file, 'r');
   try {
-    const buf = Buffer.alloc(Math.min(size - st.pos, 8_000_000)); fs.readSync(fd, buf, 0, buf.length, st.pos); st.pos += buf.length;
-    const text = st.rest + buf.toString('utf8'); const cut = text.lastIndexOf('\n');
+    const buf = Buffer.alloc(Math.min(size - st.pos, 8_000_000)); fs.readSync(fd, buf, 0, buf.length, st.pos); const whole = wholeLetters(buf); st.pos += whole;
+    const text = st.rest + buf.toString('utf8', 0, whole); const cut = text.lastIndexOf('\n');
     st.rest = text.slice(cut + 1);
     return cut < 0 ? [] : text.slice(0, cut).split('\n');
   } finally { fs.closeSync(fd); }
 }
 
-// Test Lab's folder inside a project (.testlab: the runs' verdicts and evidence, the coordinator's exchange files) is
-// kept out of git locally (.git/info/exclude), never through a tracked .gitignore.
-function excludeLocally(repo) {
-  try {
-    const git = path.join(repo, '.git'); if (!fs.statSync(git).isDirectory()) return;
-    const ex = path.join(git, 'info', 'exclude'); fs.mkdirSync(path.dirname(ex), { recursive: true });
-    const had = fs.existsSync(ex) ? fs.readFileSync(ex, 'utf8') : '';
-    if (!had.split('\n').some((l) => ['/.testlab/', '.testlab/', '/.testlab', '.testlab'].includes(l.trim()))) fs.appendFileSync(ex, `${had && !had.endsWith('\n') ? '\n' : ''}# Test Lab's own files\n/.testlab/\n`);
-  } catch { /* not a git checkout */ }
-}
-
-const sameFolder = (a, b) => { const k = (p) => (process.platform === 'win32' ? realFolder(p).toLowerCase() : realFolder(p)); return !!a && !!b && k(a) === k(b); };
 
 function exec(bin, args, { cwd, env, timeoutMs = 30000 } = {}) {
   return new Promise((resolve) => {
@@ -291,7 +279,7 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   // the guard is copied out of the app (a packaged app's files are inside an archive Node cannot run from)
   const putFile = (from) => { const file = path.join(dataDir, 'guard', path.basename(from)); const src = fs.readFileSync(path.join(__dirname, from)); fs.mkdirSync(path.dirname(file), { recursive: true }); let had = null; try { had = fs.readFileSync(file); } catch { /* first time */ } if (!had || !had.equals(src)) fs.writeFileSync(file, src); return file; };
   const putGuard = () => putFile('run-hook.js'); const putTeamGuard = () => { putFile('run-hook.js'); return putFile('run-custom.js'); }; // (it asks the first one which tools run commands)
-  const putPhoneGuard = () => { for (const f of ['../device-leases.js', 'device.js', 'phones.js']) putFile(f); return putFile('run-phone.js'); }; // (the rule itself first, the guard that asks it last)
+  const putPhoneGuard = () => { for (const f of ['../device-leases.js', 'run-hook.js', 'device.js', 'phones.js']) putFile(f); return putFile('run-phone.js'); }; // (the rule itself first, the guard that asks it last)
   const heldRoutine = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'routine.json'), 'utf8')).hook === true; } catch { return false; } }; const putRoutine = () => { putFile('routine.js'); return putFile('run-routine.js'); };
   const secretsFile = (dir) => path.join(dir, 'secrets.json');
   // true when the file was still there (the session's start hook had not taken it)
@@ -310,9 +298,11 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   // protect: Test Lab's own files, which no session edits (run-hook.js, own)
   // made: what else it reads without a question, unless it is supervised (run-hook.js, its); decided at a start, kept after it
   const heldOf = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'hook.json'), 'utf8')) ?? {}; } catch { return {}; } };
-  const setRoots = (dir, roots, protect = [], made = heldOf(dir).made) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'hook.json'), JSON.stringify({ roots: [...new Set(roots.filter(Boolean))], protect: [...protect, { tree: path.join(dataDir, 'guard') }], ...(made ? { made } : {}) }, null, 1)); };
+  // (written beside it and put in its place: a call the guard decides meanwhile reads the old rules or the new ones, never none)
+  const putRules = (dir, rules) => { const file = path.join(dir, 'hook.json'); fs.writeFileSync(`${file}.tmp`, JSON.stringify(rules, null, 1)); patient(() => fs.renameSync(`${file}.tmp`, file)); };
+  const setRoots = (dir, roots, protect = [], made = heldOf(dir).made) => { fs.mkdirSync(dir, { recursive: true }); putRules(dir, { roots: [...new Set(roots.filter(Boolean))], protect: [...protect, { tree: path.join(dataDir, 'guard') }], ...(made ? { made } : {}) }); };
   // what no run touches (run-hook.js, touches) can change while it goes on: the coordinator may be started anew
-  const setShut = (dir, list) => { const file = path.join(dir, 'hook.json'); const h = heldOf(dir); if (!h.roots) return false; fs.writeFileSync(`${file}.tmp`, JSON.stringify({ ...h, protect: [...(h.protect ?? []).filter((x) => !x?.shut), ...list] }, null, 1)); patient(() => fs.renameSync(`${file}.tmp`, file)); return true; };
+  const setShut = (dir, list) => { const h = heldOf(dir); if (!h.roots) return false; putRules(dir, { ...h, protect: [...(h.protect ?? []).filter((x) => !x?.shut), ...list] }); return true; };
   // where Claude Code keeps a session's own files (large tool results it spills to disk and reads back)
   const ownFiles = ({ cwd, sessionId }) => path.join(projectDir(cwd, home()), sessionId);
   // Written once per session and kept at the same path: a continued session reads the path it was started with.
@@ -451,9 +441,15 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
 // held first, so the start of a secret may show, and its rest is masked. The limit, said in the line above the
 // terminal: a secret drawn out of order, or over several lines, still shows.
 const HOLD_MS = 150; const HOLD_LONG_MS = 1000;
-const CODE = /(\x1b\[[0-9;?]*[ -/]*[@-~])/; const QUIET_CODE = /^\x1b\[(?:0?[KJ]|\?25[hl])$/; const CUT_CODE = /\x1b(?:\[[0-9;?]*)?$/;
+// Every kind of code counts, as the terminal reads them: a string (a title, a link; its own text is masked by itself), a
+// sequence of any form, the short ones (a character set, as in the reset of "tput sgr0"), and single control characters.
+const STRING = '(?:\\x1b[\\]PX^_]|[\\x90\\x98\\x9d-\\x9f])[^\\x07\\x18\\x1a\\x1b\\x9c]*'; const SEQUENCE = '(?:\\x1b\\[|\\x9b)[\\x00-\\x17\\x19\\x1c-\\x3f\\x7f]*'; const SHORT = '\\x1b[ -/]*';
+const CODE = new RegExp(`(${STRING}(?:\\x1b\\\\|[\\x07\\x18\\x1a\\x9c]|(?=\\x1b[^\\\\]))|${SEQUENCE}[@-~\\x18\\x1a]|\\x1b[ -/]+[0-~]|\\x1b[0-OQ-WYZ\\\\\`-~]|[\\x00-\\x07\\x0e-\\x1a\\x1c-\\x1f\\x7f-\\x8f\\x91-\\x97\\x99\\x9a\\x9c])`);
+const CUT_CODE = new RegExp(`(?:${STRING}\\x1b?|${SEQUENCE}|${SHORT})$`); const IS_STRING = new RegExp(`^${STRING}`); const STRING_END = /\x1b\\?|[\x07\x18\x1a\x9c]/; const STRING_MAX = 64_000;
+const QUIET_CODE = /^(?:(?:\x1b\[|\x9b)(?:0?[KJ]|\?25[hl])|[\x00-\x07\x7f])$/;
 function streamMask(mask, tailOf, out, holdMs = HOLD_MS, longMs = HOLD_LONG_MS) {
   let shown = ''; let held = ''; let cut = ''; let timer = null; // shown: let go of, still the start of a possible secret; cut: a code whose end has not come
+  let sent = 0; let inside = false; // sent: how much of that code is out already; inside: a string too long to be kept is going out
   // (what was shown and what is let go of may together be a shorter secret that starts a longer one)
   const letGo = () => { if (!held) return ''; const all = shown + held; const m = mask(all); const now = m.startsWith(shown) ? m.slice(shown.length) : m; shown = all; held = ''; return now; };
   const text = (d) => {
@@ -465,10 +461,17 @@ function streamMask(mask, tailOf, out, holdMs = HOLD_MS, longMs = HOLD_LONG_MS) 
   };
   return (d) => {
     clearTimeout(timer); timer = null;
-    let all = cut + d; cut = ''; const c = CUT_CODE.exec(all); if (c) { cut = c[0]; all = all.slice(0, c.index); }
-    let now = ''; all.split(CODE).forEach((x, i) => { if (x) now += i % 2 ? (QUIET_CODE.test(x) ? x : letGo() + x) : text(x); });
+    let now = '';
+    if (inside) { const e = STRING_END.exec(d); const n = e ? e.index + e[0].length : d.length; now = mask(d.slice(0, n)); d = d.slice(n); inside = !e; }
+    let all = cut + d; let gone = sent; const c = CUT_CODE.exec(all); cut = c ? c[0] : ''; if (c) all = all.slice(0, c.index); if (all) sent = 0;
+    if (all) all.split(CODE).forEach((x, i) => {
+      if (!x) return; const skip = gone; const rest = x.slice(skip); gone = 0; // (the first piece is the code that was cut)
+      now += i % 2 ? (QUIET_CODE.test(x) ? rest : letGo() + (IS_STRING.test(x) ? mask(x).slice(skip) : rest)) : text(rest);
+    });
+    if (cut.length > STRING_MAX && IS_STRING.test(cut)) { now += letGo() + mask(cut); cut = ''; inside = true; }
     if (now) out(now);
-    if (held || cut) timer = setTimeout(() => { timer = null; const last = letGo() + cut; cut = ''; if (last) out(last); }, held && shown.length + held.length >= 4 ? longMs : holdMs);
+    const part = () => (IS_STRING.test(cut) ? '' : cut.slice(sent)); // (a terminal shows nothing of a string before its end: it may wait)
+    if (held || part()) timer = setTimeout(() => { timer = null; const more = part(); const last = letGo() + more; sent += more.length; if (last) out(last); }, held && shown.length + held.length >= 4 ? longMs : holdMs);
   };
 }
 

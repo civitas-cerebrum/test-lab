@@ -5,7 +5,7 @@
 document.getElementById('help').innerHTML = icon('help');
 document.getElementById('gear').innerHTML = icon('gear');
 
-const SHORTCUTS = [['/', 'find a ticket'], ['j k  ↓ ↑', 'next / previous ticket'], ['1–6', 'ticket tabs'], ['s', 'sessions'], ['Ctrl+]', 'leave a session\'s terminal for the list'], ['← →  Home End', 'move in the tab row'], ['r', 'go to the run button; Enter presses it'], ['c', 'Coordinator'], [',', 'Settings'], ['Esc', 'close or clear'], ['?', 'these shortcuts']];
+const SHORTCUTS = [['/', 'find a ticket'], ['j k  ↓ ↑', 'next / previous ticket'], ['1–6', 'ticket tabs'], ['s', 'sessions'], ['Ctrl+]', 'leave a terminal'], ['← →  Home End', 'move in the tab row'], ['r', 'go to the run button; Enter presses it'], ['c', 'Coordinator'], [',', 'Settings'], ['Esc', 'close or clear'], ['?', 'these shortcuts']];
 function toggleHelp(open = document.getElementById('help-pop').hidden) {
   const pop = document.getElementById('help-pop');
   if (open) pop.innerHTML = `<b>Shortcuts</b>${SHORTCUTS.map(([k, what]) => `<div class="kr"><span>${esc(what)}</span><span>${k.split('  ').map((x) => `<kbd>${esc(x)}</kbd>`).join(' ')}</span></div>`).join('')}`;
@@ -14,7 +14,7 @@ function toggleHelp(open = document.getElementById('help-pop').hidden) {
 }
 // first in line for the keyboard (registered before the views' own handlers): ? and Esc for the popover
 document.addEventListener('keydown', (e) => {
-  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '') || e.target?.closest?.('#chat-console, #session-console');
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '') && !deadTerm(e.target);
   if (e.key === '?' && !typing && !e.metaKey && !e.ctrlKey) { e.preventDefault(); e.stopImmediatePropagation(); toggleHelp(); return; }
   if (e.key === 'Escape' && !document.getElementById('help-pop').hidden) { e.preventDefault(); e.stopImmediatePropagation(); toggleHelp(false); }
 }, true);
@@ -51,6 +51,7 @@ function postsWord(p) {
 }
 function renderStatus() {
   const el = document.getElementById('status'); if (!el || typeof studio === 'undefined') return;
+  if (redrawLater('status', renderStatus)) return; // (drawn again under a press, the line has another "needs you" when the button comes up, and the click was lost)
   const st = studio.status; const p = typeof project === 'function' ? project() : null;
   const sw = document.getElementById('autorun');
   // one ask when the coordinator and the runs wait for the same folder
@@ -59,7 +60,7 @@ function renderStatus() {
   if (!p || !st) { const html = [co, studio.data && !studio.data.projects?.length ? '<span class="dim">No project yet</span>' : ''].filter(Boolean).join('<span class="sep" aria-hidden="true"> · </span>'); sw.hidden = true; fitStatus(el, html, html.replace(/>[^<]*<\/button>/, coordProblem() ? '>Coordinator needs your OK…</button>' : '>No coordinator: why…</button>')); renderSwitcher(); return; }
   sw.hidden = false; sw.setAttribute('aria-pressed', String(!!st.on)); sw.classList.toggle('on', !!st.on); sw.title = `Auto pick-up: ${autoLine(st)}${st.on && !st.auto ? ` Results: ${postsWord(p)}.` : ''}`;
   const n = (...s) => st.tickets.filter((t) => s.includes(t.state)).length;
-  const need = st.tickets.filter(needsMe).length + projectAsks().filter((x) => x.count).length; const held = st.tickets.filter((t) => ['stopped by the check', 'look first'].includes(groupOf(t))).length; const failed = st.tickets.filter(leftOver).length; const ready = st.tickets.filter((t) => groupOf(t) === 'awaiting-approval').length; const running = st.tickets.filter((t) => ['running', 'posting'].includes(t.state) && !needsMe(t)).length; const paused = n('paused'); const wants = st.tickets.reduce((k, t) => k + requestsWaiting(t).length, 0);
+  const need = st.tickets.filter(needsMe).length + projectAsks().filter((x) => x.count).length; const held = st.tickets.filter((t) => ['stopped by the check', 'look first'].includes(groupOf(t))).length; const failed = st.tickets.filter(leftOver).length; const maybe = st.tickets.filter((t) => groupOf(t) === 'may have arrived').length; const ready = st.tickets.filter((t) => groupOf(t) === 'awaiting-approval').length; const running = st.tickets.filter((t) => t.state === 'running' && !needsMe(t)).length; const posting = st.tickets.filter((t) => t.state === 'posting' && !needsMe(t)).length; const paused = n('paused'); const wants = st.tickets.reduce((k, t) => k + requestsWaiting(t).length, 0);
   // level 0: in full · 1: short words · 2: without the Jira check · 3: without "Auto pick-up on" (the switch
   // beside the line shows it) · 4: what needs you and the coordinator's problem, then "…" · 5: without the "…" ·
   // 6: the problem as one word (its tooltip says what it is) · 7: without it, when the pill beside the line says it
@@ -68,18 +69,21 @@ function renderStatus() {
     const short = level > 0;
     const parts = level >= 3 ? [] : [`<span class="dot ${st.on ? 'on' : ''}" aria-hidden="true">●</span> <b>Auto pick-up ${st.on ? 'on' : 'off'}</b>${!short && st.auto ? `<span class="dim" id="auto-by" title="${esc(autoLine(st))}">${esc(st.auto.pending ? `asking ${st.auto.name}…` : `(${st.auto.name})`)}</span>` : ''}${st.on && !st.auto && level < 2 ? `<span class="dim" id="auto-posts">&nbsp;· ${esc(postsWord(p))}</span>` : ''}`];
     if (co && !(!coordProblem() && level >= 4) && !(level >= 7 && !document.getElementById('health')?.hidden)) parts.push(short ? co.replace(/>[^<]*<\/button>$/, `>${level >= 6 ? 'Coordinator…' : !coordProblem() ? 'No coordinator: why…' : coordProblem().kind === 'trust' ? 'Coordinator needs your OK…' : 'Coordinator could not start…'}</button>`) : co);
-    if (asks.length) parts.push(`<button type="button" class="link-btn need" data-s="allow-runs" title="${esc(`Claude Code has not been told that runs may work in ${asks.map((f) => f.dir).join(' and ')}. ${asks.some((f) => f.own) ? 'No test starts' : 'The tests that read it do not start'} until you give the OK.`)}">${level >= 6 ? 'Runs: OK…' : `${both && !short ? 'Runs and coordinator need your OK…' : short ? 'Runs need your OK…' : `Runs need your OK — let them use ${folderWords(asks)}…`}`}</button>`);
+    if (homeOnly(asks)) parts.push(`<button type="button" class="link-btn need" data-s="other-folder" title="Runs cannot work in your home folder, and no test starts there. Click to choose another project folder.">${level >= 6 ? 'Runs: folder…' : short ? 'Runs need another folder…' : 'Runs need another project folder…'}</button>`);
+    else if (asks.length) parts.push(`<button type="button" class="link-btn need" data-s="allow-runs" title="${esc(`Claude Code has not been told that runs may work in ${asks.map((f) => f.dir).join(' and ')}. ${asks.some((f) => f.own) ? 'No test starts' : 'The tests that read it do not start'} until you give the OK.`)}">${level >= 6 ? 'Runs: OK…' : `${both && !short ? 'Runs and coordinator need your OK…' : short ? 'Runs need your OK…' : `Runs need your OK — let them use ${folderWords(asks)}…`}`}</button>`);
     // a Jira that cannot be read is said at every width: without it the line would look healthy
     if (trouble) parts.push(isBusy('poll') ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn warn" data-s="${trouble.s}" title="${esc(jiraTroubleTitle(st, trouble))}">${esc(level >= 6 ? 'Jira !' : short ? trouble.short : trouble.words)}</button>`);
     // a post that failed is counted beside the questions; where the line is short, with them
-    const all = level >= 4 ? need + failed : need;
+    const all = level >= 4 ? need + failed + maybe : need;
     if (all) parts.push(`<a data-act="needs" class="need" title="The one that waits longest; again for the next">${all === 1 ? '1 needs you' : `${all} need you`}</a>`);
     if (failed && level < 4) parts.push(`<a data-act="needs" data-what="failed" class="need" title="Something of a post did not reach Jira: click to see what, and to try again">${failed} posting failed</a>`);
-    if (level >= 4) { if (level === 4 && (ready || wants || held || running || paused)) parts.push('<span class="faint">…</span>'); return parts.join('<span class="sep" aria-hidden="true"> · </span>'); }
+    if (maybe && level < 4) parts.push(`<a data-act="needs" data-what="maybe" class="need" title="No answer came when something was sent: click to look, and say whether it is there">${maybe} may have arrived</a>`);
+    if (level >= 4) { if (level === 4 && (ready || wants || held || running || posting || paused)) parts.push('<span class="faint">…</span>'); return parts.join('<span class="sep" aria-hidden="true"> · </span>'); }
     if (ready) parts.push(`<button type="button" class="link-btn need" data-act="ready" title="The oldest draft to post; again for the next">${ready} ${short ? 'ready' : 'ready to post'}</button>`);
     if (wants) parts.push(`<button type="button" class="link-btn need" data-act="requests" title="What the coordinator asks for in Jira, the oldest first; again for the next">${wants} ${wants === 1 ? 'request' : 'requests'}</button>`);
     if (held) parts.push(`<span${short ? ' title="held by the team\'s check"' : ''}>${held} ${short ? 'held' : "held by the team's check"}</span>`);
     if (running) parts.push(`<span>${running} running</span>`);
+    if (posting) parts.push(`<span>${posting} posting</span>`);
     if (paused) parts.push(`<span class="paused">${paused} paused</span>`);
     if (level < 2 && !trouble) parts.push(short ? (isBusy('poll') ? '<span class="faint">Jira…</span>' : '<button type="button" class="link-btn" data-s="poll" title="Jira: click to check now">Jira</button>') : isBusy('poll') ? '<span class="faint">checking Jira…</span>' : `<button type="button" class="link-btn" data-s="poll" title="${esc(`${st.lastPoll ? `Jira checked ${ago(st.lastPoll)}. ` : ''}Click to check Jira now`)}">${st.lastPoll ? `Jira ${esc(ago(st.lastPoll))}` : 'Jira not checked yet'}</button>`);
     return parts.join('<span class="sep" aria-hidden="true"> · </span>');
@@ -122,17 +126,18 @@ function renderSwitcher() {
 // from wherever the person is (Loop, Sessions, another tab of the ticket, the setup)
 async function openNeeds(what = null) {
   const all = studio.status?.tickets ?? []; const st = studio.status; if (state.viewer) { state.viewer = null; showViewer(); }
-  if (what === 'damage' || (!what && (st?.doubtful || st?.unreadable))) { panelGivesWay(); studio.open = true; studio.view = 'tickets'; studio.foreign = null; leaveSetup(); renderStudio(); renderSwitcher(); const b = document.querySelector('#damage-ask'); b?.scrollIntoView({ block: 'nearest' }); b?.querySelector('button')?.focus({ preventScroll: true }); return; }
+  if (what === 'damage' || (!what && (st?.doubtful || st?.unreadable))) { panelGivesWay(); studio.open = true; studio.view = 'tickets'; studio.foreign = null; putAside(); renderStudio(); renderSwitcher(); const b = document.querySelector('#damage-ask'); b?.scrollIntoView({ block: 'nearest' }); b?.querySelector('button')?.focus({ preventScroll: true }); return; }
   // the one that has waited longest; pressed again on its page, the next one
-  const list = what === 'failed' || what === 'rules' ? [] : groupsOf(all).find((g) => g.states[0] === 'needs-you')?.tickets ?? []; const t = nextOf(list, hereOn());
-  if (!t && what !== 'failed' && st?.notConfirmed) { await openSettings(); document.querySelector('#sheet-custom')?.scrollIntoView({ block: 'start' }); return; }
-  return openTicketAsk(t ?? nextOf(all.filter(leftOver), hereOn()));
+  const list = ['failed', 'maybe', 'rules', 'achilles'].includes(what) ? [] : groupsOf(all).find((g) => g.states[0] === 'needs-you')?.tickets ?? []; const t = nextOf(list, hereOn());
+  if (!t && !['failed', 'maybe'].includes(what) && st?.notConfirmed) { await openSettings(); document.querySelector('#sheet-custom')?.scrollIntoView({ block: 'start' }); return; }
+  if (what === 'achilles' || (!t && !['failed', 'maybe'].includes(what) && st?.noAchilles)) return openAchillesChoice();
+  return openTicketAsk(t ?? nextOf(all.filter(what === 'maybe' ? maybeArrived : what === 'failed' ? leftOver : (x) => leftOver(x) || maybeArrived(x)), hereOn()));
 }
 // the ticket whose card is on the screen now
 const hereOn = () => (studio.open && studio.view === 'tickets' && !studio.foreign && !studio.builder && studio.pane === 'overview' && !(typeof sheet !== 'undefined' && sheet.mode) ? studio.sel : null);
 // "ready to post" and the coordinator's requests in the status line: the same, for those
 async function openOldest(what) {
-  const all = studio.status?.tickets ?? []; if (studio.builder) return;
+  const all = studio.status?.tickets ?? []; // (from the setup too, which it leaves like "needs you")
   const t = nextOf(what === 'requests' ? askingFirst(all) : readyList(), hereOn()); if (t) return openTicketCard(t.key, what === 'requests' ? '[data-request]' : '#pin');
 }
 // a ticket's page on its state card, with the keyboard on the card

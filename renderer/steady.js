@@ -58,7 +58,7 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => { heldKeys.delete(e.key); }, true);
 window.addEventListener('blur', () => heldKeys.clear());
 // Space (and Enter) held on a button is a press too: its click comes when the key goes up, on the button that had it down
-const PRESSED_BY_KEY = 'button, summary, a, [role=button], input[type=checkbox], input[type=radio]';
+const PRESSED_BY_KEY = 'button, summary, a, [role=button], [role=link], input[type=checkbox], input[type=radio]';
 window.addEventListener('keyup', (e) => { if (steady.by === 'key' && (e.key === ' ' || e.key === 'Enter')) setTimeout(letGo, 0); }, true);
 window.addEventListener('keydown', (e) => { if (e.key === 'Tab' && !e.isComposing) { hold('tab'); setTimeout(letGo, 0); } else if ((e.key === ' ' || e.key === 'Enter') && e.target?.matches?.(PRESSED_BY_KEY)) hold('key'); else if (steady.by === 'press') { steady.by = null; setTimeout(letGo, 0); } }, true);
 
@@ -68,6 +68,25 @@ window.addEventListener('keydown', (e) => {
   if (e.target?.tagName !== 'SELECT') return; const letter = e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey;
   if (letter && (!steady.by || steady.by === 'word')) { hold('word'); clearTimeout(steady.timer); steady.timer = setTimeout(letGo, 1000); } else if (!letter && steady.by === 'word') { steady.by = null; setTimeout(letGo, 0); }
 }, true);
+
+// Every key in a terminal is its session's. One that is attached to nothing (a stopped coordinator's, kept to be read) is a
+// part of the page like any other: Tab and Esc leave it, and the page's shortcuts work.
+const deadTerm = (e) => !!e?.closest?.('#chat-console') && !con.attached;
+const inTerm = (e) => !!e?.closest?.('#chat-console, #session-console') && !deadTerm(e);
+// A terminal takes the keyboard by itself only when the person has it nowhere else: not under Settings, a question or a
+// preview, and not out of a box they are writing in (a session can come up long after it was asked for).
+function termFocus(term) {
+  if (document.querySelector('#overlay .dialog, #coord-dialog, #sheet:not([hidden])') || state.viewer) return;
+  const a = document.activeElement; if (a?.matches?.('input, textarea, select') && !a.closest('#chat-console, #session-console')) return;
+  term?.focus();
+}
+
+// Tab reaches what a click opens: a link without an address (Test Lab opens it itself) is no stop for the browser, so it is
+// made one, wherever it is drawn, and Enter presses it.
+const LINKS = 'a:not([href]), span.jira[data-ext]';
+function reach(root) { for (const e of [...(root.matches?.(LINKS) ? [root] : []), ...root.querySelectorAll(LINKS)]) if (!e.hasAttribute('tabindex') && !e.parentElement?.closest('a, button')) { e.tabIndex = 0; e.setAttribute('role', 'link'); } }
+new MutationObserver((l) => { for (const m of l) for (const n of m.addedNodes) if (n.nodeType === 1 && n.isConnected) reach(n); }).observe(document.documentElement, { childList: true, subtree: true });
+document.addEventListener('keydown', (e) => { if (e.key !== 'Enter' || e.repeat || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || !e.target.matches?.(LINKS)) return; e.preventDefault(); e.stopImmediatePropagation(); e.target.click(); }, true);
 
 // The focused control of a part of the page, as something that can be found again after a redraw: its id, or its data
 // attributes and which of those it is; the caret of a box goes with it. When the last redraw had to let the focus go
@@ -83,13 +102,26 @@ function focusMark(root) {
   const box = /^(INPUT|TEXTAREA)$/.test(e.tagName) && typeof e.selectionStart === 'number';
   // a number box tells nobody where its caret is: only whether all of it was selected, as after Tab, can be seen
   const blind = e.tagName === 'INPUT' && !box && ['number', 'email'].includes(e.type); const all = blind && !!e.value && String(document.getSelection()) === e.value;
-  return { sel, blind: blind ? (all ? 'all' : 'end') : null, i: [...root.querySelectorAll(sel)].indexOf(e), text: data || e.id ? null : e.textContent, part: e.closest('.runctl') ? 'run' : e.closest('#pin') ? 'pin' : null, caret: box ? [e.selectionStart, e.selectionEnd, e.selectionDirection] : null, top: e.scrollTop, choice: byKeys.choice?.el === e ? { of: byKeys.choice, value: e.value } : null };
+  return { sel, blind: blind ? (all ? 'all' : 'end') : null, i: [...root.querySelectorAll(sel)].indexOf(e), text: data || e.id ? null : e.textContent, row: e.closest('.jkrow')?.dataset.key ?? null, key: e.closest('[data-key]')?.dataset.key ?? null, group: e.closest('[data-group]')?.dataset.group ?? null, writes: writesText(e) || box || blind, part: e.closest('.runctl') ? 'run' : e.closest('#pin') ? 'pin' : null, caret: box ? [e.selectionStart, e.selectionEnd, e.selectionDirection] : null, top: e.scrollTop, choice: byKeys.choice?.el === e ? { of: byKeys.choice, value: e.value } : null };
 }
-// give the focus back: to the same control, else to what `instead` answers for it. Only when the redraw took it away.
-function refocus(root, m, instead = null) {
+// Where the keyboard goes when an action took its control away, so that it is never nowhere: to what came in its place,
+// which is something to read or to choose (after a run control: the run control now in its place). Not out of a box that
+// was written in: the next letters are not meant for anything else.
+const land = (e) => { if (e && e.tabIndex < 0 && !e.hasAttribute('tabindex')) e.tabIndex = -1; return e; };
+const seenOne = (root, ...sels) => { for (const s of sels) { const e = s && [...root.querySelectorAll(s)].find((x) => !x.disabled && x.checkVisibility()); if (e) return land(e); } return null; };
+function nextPlace(root, m) {
+  if (m.writes) return null;
+  if (root.id === 'sheet') return seenOne(root, m.group && `[data-group="${CSS.escape(m.group)}"]`, '.s-body');
+  if (m.sel.includes('[data-s="session-stop"]')) { const e = seenOne(root, '.ss-bar [data-s=session-continue]'); if (e) return e; } // (what is now in the place of Stop)
+  // (a row of Jira's: the button that stands in the pressed one's place, else the row itself)
+  if (m.row) { const row = CSS.escape(m.row); const e = [...root.querySelectorAll(`.jkrow[data-key="${row}"] .acts button`)].at(-1) ?? seenOne(root, `.jknown[data-key="${row}"]`); if (e) return e; }
+  return (m.part === 'run' ? seenOne(root, '.runctl button') : null) ?? seenOne(root, m.part && '#pin', '[data-s=session-reattach]', '[data-s=sessions-back]', m.key && `.s-ticket[data-key="${CSS.escape(m.key)}"]`, '#pin', '.s-ticket.on', '.ss-row.sel', '.s-ticket', '.ss-row', '#s-find');
+}
+// give the focus back: to the same control, else to its next place. Only when the redraw took it away.
+function refocus(root, m) {
   if (!m || (document.activeElement && document.activeElement !== document.body && !root.contains(document.activeElement))) return;
-  const all = [...root.querySelectorAll(m.sel)]; let e = all[m.i] ?? all[0]; let same = true;
-  if (!e || (m.text != null && e.textContent !== m.text)) { e = instead?.(m); same = false; }
+  reach(root); const all = [...root.querySelectorAll(m.sel)]; let e = all[m.i] ?? all[0]; let same = true;
+  if (!e || (m.text != null && e.textContent !== m.text)) { e = nextPlace(root, m); same = false; }
   if (m.choice && byKeys.choice === m.choice.of && m.choice.of.el !== e) { // chosen with keys and not taken yet: shown again, unless it is not on offer any more
     const on = same && [...e.options].some((o) => o.value === m.choice.value && !o.disabled); byKeys.choice = on ? { el: e, was: m.choice.of.was } : null; if (on) e.value = m.choice.value; m.choice = null;
   }

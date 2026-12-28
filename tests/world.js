@@ -21,7 +21,7 @@ module.exports = (T, jira) => {
     const r = projects.save({ ...BASE, repo, ...over, workflow: { ...BASE.workflow, ...over.workflow }, agent: { ...over.agent } }); if (!r.ok) throw new Error(r.problems.join('; '));
     const told = []; const J = opts.jira ?? jira();
     const approvals = createApprovals({ file: path.join(kit.data, 'command-approvals.json'), seal: sealFor(vault, 'commands') });
-    const team = createTeam({ dir: kit.data, approvals, ...opts.team });
+    const newTeam = () => createTeam({ dir: kit.data, approvals, ...opts.team }); let team = newTeam();
     const make = () => PL.createPipeline({ team, dir: path.join(kit.data, 'projects'), projects, vault, sessions: kit.driver, timing: { ...kit.timing, ...opts.timing }, pluginDir: () => '/plugins/achilles', pluginVersion: () => '0.3.1', authFor: () => ({ claudePath: 'x' }), jiraFor: (p) => createJiraClient({ ...p.jira, token: 'stub-token', baseUrl: J.url }), onChange: () => {}, notify: (e) => told.push(e), ...opts.pipeline });
     const w = { approvals, team, kit, repo, vault, projects, told, pid: r.project.id, pipe: make(), jira: J,
       ticket: (key) => w.pipe.status(w.pid).tickets.find((t) => t.key === key) ?? null,
@@ -30,7 +30,7 @@ module.exports = (T, jira) => {
       // answers what the stand-in asks until the ticket is neither running nor asking
       settled: (key, ms = 20000) => until(() => { const t = w.ticket(key); if (t && !['running', 'needs-you', 'queued', 'posting'].includes(t.state)) return t; w.kit.answer(w.pipe, w.pid); return null; }, ms),
       // Test Lab closed and started again: on the tickets' records alone, or with every data file read anew
-      reopen() { w.pipe.close(); w.pipe = make(); }, restart() { w.pipe.close(); w.vault = vault = createVault({ file: path.join(kit.data, 'vault.json'), safeStorage }); w.projects = projects = open(); w.pipe = make(); },
+      reopen() { w.pipe.close(); w.team = team = newTeam(); w.pipe = make(); }, restart() { w.pipe.close(); w.team = team = newTeam(); w.vault = vault = createVault({ file: path.join(kit.data, 'vault.json'), safeStorage }); w.projects = projects = open(); w.pipe = make(); },
       async close() { try { await w.pipe.stop(w.pid); } catch { /* none */ } w.pipe.close(); } };
     return w;
   }

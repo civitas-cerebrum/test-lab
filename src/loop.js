@@ -2,7 +2,7 @@
 // whether it is up, stuck or waiting for a person, and the commands that start, stop and restart it.
 // Reads only the session's transcript and job files. It never touches the daemon's sockets or keys.
 const fs = require('node:fs');
-const { launchWith } = require('./winbin');
+const { launchWith } = require('./winbin'); const { wholeLetters } = require('./text-file');
 const { SHELL_TOOLS } = require('./product/run-hook');
 const { copyOf, endSession } = require('./product/sessions');
 const os = require('node:os');
@@ -12,7 +12,7 @@ const { spawn } = require('node:child_process');
 
 const json = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
-const { jobDir, projectDir } = require('./claude-home');
+const { jobDir, projectDir, inside, sameFolder } = require('./claude-home');
 
 // The last part of a file, whole lines only. Transcripts run to tens of megabytes; they are never read whole.
 function tailLines(file, bytes) {
@@ -96,11 +96,11 @@ function readTranscript(file) {
   const had = cache.get(file);
   if (had && size === had.size) return had;
   if (had && size > had.size) {
-    const text = had.rest + readRange(file, had.size, size).toString('utf8');
+    const buf = readRange(file, had.size, size); const whole = wholeLetters(buf); const text = had.rest + buf.toString('utf8', 0, whole);
     const cut = text.lastIndexOf('\n');
     had.events.push(...parseTranscript(text.slice(0, cut + 1).split('\n'), had.open));
     if (had.events.length > 4000) had.events.splice(0, had.events.length - 3000);
-    had.rest = text.slice(cut + 1); had.size = size;
+    had.rest = text.slice(cut + 1); had.size += whole; // (what is not a whole letter yet is read with the next piece)
     return had;
   }
   let from = size;
@@ -178,7 +178,7 @@ function health({ model, coordinator, events = [], running = null, now = Date.no
   const ask = pendingQuestion(events);
   if (/^(stopped|failed|exited|dead)$/.test(state ?? '')) return { status: 'down', label: state, reason: `The coordinator session is ${state}.`, detail, at };
   if (ask) return { status: 'needs-you', label: 'needs your answer', reason: 'The coordinator asked a question and is waiting for the answer.', questions: ask.questions, detail, at: ask.at ?? at };
-  if (state === 'blocked' || coordinator.needs) return { status: 'needs-you', label: 'needs your answer', reason: clip(coordinator.needs || (last?.state === 'blocked' && detail) || WAITS[live?.waitingFor] || 'It waits for you: what it asks is in its terminal below.', 600), text: last?.state === 'blocked' ? clip(last?.text, 1500) : '', detail, at };
+  if (state === 'blocked' || coordinator.needs) return { status: 'needs-you', label: 'needs your answer', reason: clip(String(coordinator.needs ?? '').replace(/^\s*answer:\s*/i, '') || (last?.state === 'blocked' && detail) || WAITS[live?.waitingFor] || 'It waits for you: what it asks is in its terminal below.', 600), text: last?.state === 'blocked' ? clip(last?.text, 1500) : '', detail, at };
   const pollMin = model.loop?.lastPoll ? Math.round((now - Date.parse(model.loop.lastPoll)) / 60e3) : null;
   // ready: up and waiting for the person; no watcher is expected, so its absence is not a warning
   if (!coordinator.watching && mode !== 'watching') return { status: 'ready', mode: 'ready', label: state === 'working' ? 'ready · working' : 'ready', reason: 'The coordinator is up and waiting for you in its panel. It picks up no Jira ticket by itself: auto pick-up, in the header of a project, has its tickets tested.', detail, at };
@@ -209,7 +209,7 @@ async function listSessions(claudeBin) {
 
 // Sessions in or above the checkout: a loop that exists, running or not, must be reopened, never doubled.
 function sessionsNear(sessions, workspace) {
-  return sessions.filter((s) => s.cwd && workspace && (workspace === s.cwd || workspace.startsWith(s.cwd + path.sep)));
+  return sessions.filter((s) => inside(workspace, s.cwd));
 }
 
 // The short id `claude --bg` prints for the session it started (eight hex digits, not part of a session uuid).
@@ -228,7 +228,7 @@ function startDecision({ live, coordinator = null, workspace, cwd = workspace, r
   if (!live) return { do: 'refuse', error: 'Claude Code did not give its list of sessions, so Test Lab cannot tell whether a loop is already running. Nothing was started.' };
   if (coordinator && live.some((s) => s.id === coordinator.job)) return { do: 'refuse', error: `${called(coordinator.name)} is already running` };
   if (coordinator?.sessionId && /^[a-f0-9-]{36}$/.test(coordinator.sessionId)) return { do: 'continue' };
-  const near = [...new Set([...sessionsNear(live, workspace), ...sessionsNear(live, cwd), ...live.filter((s) => cwd && s.cwd && s.cwd.startsWith(cwd + path.sep))])].filter((s) => /qa|loop|pipeline/i.test(s.name ?? '') && !runs.includes(s.id));
+  const near = [...new Set([...sessionsNear(live, workspace), ...sessionsNear(live, cwd), ...live.filter((s) => inside(s.cwd, cwd))])].filter((s) => /qa|loop|pipeline/i.test(s.name ?? '') && !runs.includes(s.id));
   if (near.length) return { do: 'refuse', error: `A loop session already exists here (${near.map((s) => `${s.name} · ${s.state}`).join(', ')}), and two loops would claim and post twice.`, next: 'Attach it with "use another session…" in Settings → Coordinator, or stop it and press try again.' };
   return { do: 'start' };
 }
@@ -269,10 +269,10 @@ async function continueSession({ claudeBin, coordinator: c, args, waits = COPY_W
 // A start that was not answered in time may have started its session all the same: the one session of that name in that
 // folder that was not there before. Watched as the coordinator, or the next start would find a loop nobody knows.
 async function startedLate(claudeBin, before, line, cwd) {
-  const name = line[line.indexOf('--name') + 1]; const real = (p) => { try { return fs.realpathSync.native(p); } catch { return p; } };
+  const name = line[line.indexOf('--name') + 1];
   for (let i = 0; i < 3; i += 1) {
     if (i) await new Promise((res) => setTimeout(res, 1000));
-    const fresh = ((await listSessions(claudeBin)) ?? []).filter((s) => s.name === name && s.cwd && real(s.cwd) === real(cwd) && !before.some((x) => x.id === s.id));
+    const fresh = ((await listSessions(claudeBin)) ?? []).filter((s) => s.name === name && sameFolder(s.cwd, cwd) && !before.some((x) => x.id === s.id));
     if (fresh.length) return fresh.length === 1 ? fresh[0].id : null;
   }
   return null;
@@ -305,7 +305,8 @@ async function sendToCoordinator({ bin = 'lets-code', claudeBin = 'claude', sess
   const body = String(text ?? '').trim();
   if (!body) return { ok: false, error: 'The message is empty' };
   if (body.length > 4000) return { ok: false, error: 'The message is too long (4,000 characters at most)' };
-  const pid = ((await listSessions(claudeBin)) ?? []).find((a) => a.sessionId === sessionId)?.pid ?? null;
+  const list = await listSessions(claudeBin); if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so the message was not sent' };
+  const pid = list.find((a) => a.sessionId === sessionId)?.pid ?? null;
   if (!Number.isInteger(pid)) return { ok: false, error: 'The coordinator session is not running right now' };
   const missing = await new Promise((res) => { try { const l = launchWith(bin, ['--version']); const c = spawn(l.file, [...l.pre, '--version'], { stdio: 'ignore' }); c.on('error', (e) => res(e.code === 'ENOENT')); c.on('close', () => res(false)); } catch { res(true); } });
   if (missing) return { ok: false, error: 'The session channel (lets-code) is not installed on this machine' };

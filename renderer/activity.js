@@ -5,11 +5,15 @@
 (function (root) {
   const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
   const KNOWN = new Set(['you', 'status', 'say', 'note', 'task', 'tool', 'tool-result', 'turn', 'error', 'question', 'permission', 'request-closed']);
+  // What Test Lab itself writes into a session that is at work: it asks once for what the verdict file left out (askIds in
+  // src/product/pipeline.js). The transcript has it as a message like the person's.
+  const ownAsk = (e) => e.kind === 'you' && !e.system && /^The verdict file (?:lists (?:a bug|bugs) without the defect id:|does not say what was not tested\.)/.test(e.text ?? '');
   // which plain step an event starts, or null when it belongs to the step already open
   function stepOf(e) {
     if (!KNOWN.has(e.kind)) return 'Working on the ticket';
+    if (ownAsk(e)) return 'Asking for what the verdict left out';
     if (e.kind === 'you') return e.system ? 'Started the run' : `You: ${clip(e.text, 80)}`;
-    if (e.kind === 'status') return /started|resumed/i.test(e.text ?? '') && !e.live ? 'Started the run' : null;
+    if (e.kind === 'status') return e.live ? null : /resumed/i.test(e.text ?? '') ? 'Resumed the run' : /started/i.test(e.text ?? '') ? 'Started the run' : null;
     if (e.kind === 'error') return 'Something went wrong';
     const text = `${e.text ?? ''}`; const agent = String(e.agent ?? '');
     if (e.kind === 'task' || e.kind === 'tool') {
@@ -33,7 +37,7 @@
     const phase = (label) => String(label ?? '').replace(/, \d+ of \d+$/, '');
     for (const e of events ?? []) {
       if (e.kind === 'turn') { turn.push(e); continue; }
-      const label = stepOf(e); const last = steps.at(-1); const why = whyOf(e);
+      const last = steps.at(-1); const why = whyOf(e); let label = stepOf(e); if (label === 'Started the run' && last?.label === 'Resumed the run') label = null; // (the message a continued session is given)
       // a phase that starts again right after itself stays one row, counted (count is a field: the label stays plain)
       if (label && last && phase(last.label) === label && (last.why ?? null) === why) { if (label !== 'Started the run') last.count += 1; last.raw.push(...turn, e); } // (a session's start and its status line are one start)
       else if (label) steps.push({ label, ...(why ? { why } : {}), at: e.at ?? null, raw: [...turn, e], count: 1 });
@@ -54,9 +58,9 @@
   // report), and a stage is one row however often the run went back to it, in the order the stages first appear; the
   // row names its phases with their counts ("Testing: run ×12, review ×9"). Your messages and problems are blocks too;
   // finished / didn't finish stays the last row. Each block keeps its phases (steps) and every event (raw).
-  const STAGES = [['Started the run', 'Setup', 'started the run'], ['Reading the change', 'Scenarios', 'reading the change'], ['Planning the tests', 'Scenarios', 'planning the tests'],
+  const STAGES = [['Started the run', 'Setup', 'started the run'], ['Resumed the run', 'Setup', 'resumed it'], ['Reading the change', 'Scenarios', 'reading the change'], ['Planning the tests', 'Scenarios', 'planning the tests'],
     ['Getting the build ready', 'Build', 'getting the build ready'], ['Running the tests', 'Testing', 'run'], ['Reviewing the results', 'Testing', 'review'],
-    ['Checking suspected bugs', 'Bug checks', 'checking suspected bugs'], ['Writing the report', 'Report', 'writing the report'], ['Something went wrong', 'Problems', 'something went wrong']];
+    ['Checking suspected bugs', 'Bug checks', 'checking suspected bugs'], ['Writing the report', 'Report', 'writing the report'], ['Asking for what the verdict left out', 'Report', 'asking for what the verdict left out'], ['Something went wrong', 'Problems', 'something went wrong']];
   function stageBlocks(steps) {
     const blocks = []; const by = new Map();
     for (const x of steps ?? []) {
@@ -82,6 +86,6 @@
     }
     return blocks;
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = { plainSteps, stageBlocks };
-  else { root.plainSteps = plainSteps; root.stageBlocks = stageBlocks; }
+  if (typeof module !== 'undefined' && module.exports) module.exports = { plainSteps, stageBlocks, ownAsk };
+  else { root.plainSteps = plainSteps; root.stageBlocks = stageBlocks; root.ownAsk = ownAsk; }
 })(this);

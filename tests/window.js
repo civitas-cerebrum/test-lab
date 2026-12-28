@@ -5,7 +5,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs'); const path = require('node:path');
 const root = path.join(__dirname, '..');
 const only = process.argv.slice(2); // e.g. node tests/window.js console
-const STEPS = ['studio', 'search', 'jql', 'setup', 'setup-projects', 'loop-page', 'usability', 'onboarding', 'clicks', 'daily', 'stages', 'two-projects', 'settings', 'permissions', 'custom', 'custom-run', 'holds', 'inbox', 'drafts', 'slips', 'auto-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
+const STEPS = ['studio', 'search', 'jql', 'setup', 'setup-projects', 'loop-page', 'keyboard', 'focus', 'usability', 'onboarding', 'clicks', 'daily', 'stages', 'two-projects', 'settings', 'permissions', 'custom', 'custom-run', 'holds', 'inbox', 'drafts', 'slips', 'auto-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-moved', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
 // a misspelt step would run nothing and still say that all checks passed
 { const unknown = only.filter((x) => !STEPS.includes(x)); if (unknown.length) { console.error(`Unknown step: ${unknown.join(', ')}. Steps: ${STEPS.join(', ')}`); process.exit(2); } }
 // a run that passed leaves nothing, its screenshots (shots/) included: TEST_LAB_KEEP=1 keeps them. The steps that make the
@@ -130,6 +130,7 @@ function electronBin() {
   // trust checks, where the coordinator's own folder is not yet (plan B)
   const trustFile = (name, dirs) => { const f = path.join(T, `claude-${name}.json`); fs.writeFileSync(f, JSON.stringify({ projects: Object.fromEntries(dirs.map((d) => [d, { hasTrustDialogAccepted: true }])) })); return f; };
   const allTrusted = trustFile('all', [T]);
+  { const w = extra['loop-page'].TEST_LAB_WORKSPACE; extra['loop-page'].TEST_LAB_CLAUDE_CONFIG = trustFile('loop-page', [w, fs.realpathSync(w)]); } // (a repository of its own) its runs are let in, so that a hold is what stops one
   const coEnv = (name, o) => ({ TEST_LAB_CLAUDE_CONFIG: allTrusted, TEST_LAB_CLAUDE_BIN: tuiBin, TEST_LAB_LETS_CODE_BIN: standIn('fake-lets-code.js'), TEST_LAB_LETS_CODE_LOG: path.join(T, `lets-code-${name}.log`), TEST_LAB_WORKSPACE: repo, TEST_LAB_HEALTH_MS: '700', TEST_LAB_CLAUDE_LOG: path.join(T, `claude-${name}.log`), TEST_LAB_COORD_CASE: name, ...o });
   Object.assign(extra, {
     // a newcomer's whole path, with the stand-in claude and no coordinator kept running (that has its own steps)
@@ -138,9 +139,11 @@ function electronBin() {
     // a new project whose folder Claude Code was not told about, and a coordinator that works in the same folder
     onboarding: coEnv('onboarding', { TEST_LAB_CLAUDE_CONFIG: trustFile('onboarding', [path.join(T, 'elsewhere')]), TEST_LAB_WORKSPACE: (() => { const w = path.join(T, 'onboarding', 'web-shop'); fs.mkdirSync(path.join(w, '.git'), { recursive: true }); fs.writeFileSync(path.join(w, 'package.json'), '{"name":"web-shop"}'); return w; })(), TEST_LAB_AUTO_COORDINATOR: '1', TEST_LAB_SESSIONS_HOME: coHome('onboarding'), TEST_LAB_USERDATA: coData('onboarding', { 'coordinator-settings.json': { keepRunning: true } }) }),
     custom: coEnv('custom', { TEST_LAB_SESSIONS_HOME: coHome('custom'), TEST_LAB_USERDATA: coData('custom', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
-    'custom-run': coEnv('custom-run', { TEST_LAB_GIT_BIN: path.join(__dirname, 'fake-git.js'), TEST_LAB_GH_BIN: path.join(__dirname, 'fake-gh.js'), TEST_LAB_FAKE_GIT: path.join(T, 'fake-git.json'), TEST_LAB_SESSIONS_HOME: coHome('custom-run'), TEST_LAB_USERDATA: coData('custom-run', { 'coordinator-settings.json': { keepRunning: false, folder: repo }, 'publishing/testlab-push-cutoff/left.json': {} }) }),
+    'custom-run': coEnv('custom-run', { TEST_LAB_GIT_BIN: path.join(__dirname, 'fake-git.js'), TEST_LAB_GH_BIN: path.join(__dirname, 'fake-gh.js'), TEST_LAB_FAKE_GIT: path.join(T, 'fake-git.json'), TEST_LAB_SESSIONS_HOME: coHome('custom-run'), TEST_LAB_USERDATA: coData('custom-run', { 'coordinator-settings.json': { keepRunning: false, folder: repo }, 'publishing/testlab-push-cutoff/left.json': {}, ...Object.fromEntries([['package.json', { name: '@civitas-cerebrum/achilles', version: '0.2.7', dependencies: { gone: '1' } }], ['.claude-plugin/plugin.json', { name: 'achilles' }]].map(([f, v]) => [`achilles/pinned/0.2.7/${f}`, v])) }) }), // (a copy an earlier Test Lab fetched, made for the libraries that one had)
     // the coordinator already runs when Test Lab starts, and the next look at it is a minute away
     holds: coEnv('holds', { TEST_LAB_HEALTH_MS: '60000', TEST_LAB_SESSIONS_HOME: (() => { const h = coHome('holds', 'c0c0c0c0'); const f = path.join(h, '.claude', 'jobs', 'c0c0c0c0', 'state.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), state: 'idle' })); return h; })(), TEST_LAB_USERDATA: coData('holds', { 'coordinator.json': { job: 'c0c0c0c0', name: 'QA Loop', owned: true } }) }),
+    keyboard: coEnv('keyboard', { TEST_LAB_SESSIONS_HOME: coHome('keyboard'), TEST_LAB_USERDATA: coData('keyboard', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
+    focus: coEnv('focus', { TEST_LAB_AUTO_COORDINATOR: '1', TEST_LAB_TUI_COORD: '1', TEST_LAB_TUI_KEYS: path.join(T, 'tui-keys-focus.log'), TEST_LAB_SESSIONS_HOME: coHome('focus'), TEST_LAB_USERDATA: coData('focus', { 'coordinator-settings.json': { keepRunning: true, folder: repo } }) }),
     clicks: coEnv('clicks', { TEST_LAB_SESSIONS_HOME: coHome('clicks'), TEST_LAB_USERDATA: coData('clicks', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
     stages: coEnv('stages', { TEST_LAB_SESSIONS_HOME: coHome('stages'), TEST_LAB_USERDATA: coData('stages', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
     'two-projects': coEnv('two-projects', { TEST_LAB_SESSIONS_HOME: coHome('two-projects'), TEST_LAB_USERDATA: coData('two-projects', { 'coordinator-settings.json': { keepRunning: false, folder: repo } }) }),
@@ -152,6 +155,8 @@ function electronBin() {
     // a configured project (the studio step's data, copied when the step starts) and the data folder not trusted yet
     'coordinator-project': coEnv('project', { TEST_LAB_CLAUDE_CONFIG: trustFile('project', []), TEST_LAB_SESSIONS_HOME: coHome('project'), TEST_LAB_USERDATA: path.join(T, 'userdata-project') }),
     'coordinator-allow': coEnv('allow', { TEST_LAB_CLAUDE_CONFIG: trustFile('allow', []), TEST_LAB_SESSIONS_HOME: coHome('allow'), TEST_LAB_USERDATA: coData('allow', {}) }),
+    // the projects change while the question about the coordinator's folder is open
+    'coordinator-moved': coEnv('moved', { TEST_LAB_WORKSPACE: (() => { const w = path.join(T, 'moved', 'shop'); for (const d of [w, path.join(T, 'moved', 'api')]) fs.mkdirSync(d, { recursive: true }); return w; })(), TEST_LAB_CLAUDE_CONFIG: trustFile('moved', []), TEST_LAB_SESSIONS_HOME: coHome('moved'), TEST_LAB_USERDATA: coData('moved', {}) }),
     // a git checkout inside the (trusted) test folder, as on the live machine
     'coordinator-git': coEnv('git', { TEST_LAB_WORKSPACE: (() => { const w = path.join(T, 'ws-b', 'git-ws'); fs.mkdirSync(path.join(w, '.git'), { recursive: true }); return w; })(), TEST_LAB_SESSIONS_HOME: coHome('git'), TEST_LAB_USERDATA: coData('git', {}) }),
     // a stopped loop of the person's own is remembered, in another folder than the one Test Lab's own would run in
@@ -174,8 +179,8 @@ function electronBin() {
   for (const step of STEPS.filter((x) => (only.length ? only.includes(x) : !x.startsWith('pictures')))) {
     const harness = step.startsWith('coordinator') ? 'coordinator' : step.startsWith('sessions') || step === 'pictures' ? 'sessions' : step;
     // on Windows a window never shown gets no wheel input: the studio step (wheel checks 8r, 8t) shows it, without focus
-    // so do the real mouse events of the clicks step
-    if (process.platform === 'win32' && ['studio', 'clicks', 'daily', 'stages', 'two-projects', 'custom', 'custom-run', 'inbox', 'drafts', 'slips', 'auto-run'].includes(step)) extra[step] = { ...(extra[step] ?? {}), TEST_LAB_SHOW_WINDOW: '1' };
+    // so do the real mouse events of the clicks step, and of every other one that sends them through the debugger
+    if (process.platform === 'win32' && ['studio', 'keyboard', 'focus', 'clicks', 'daily', 'stages', 'two-projects', 'custom', 'custom-run', 'inbox', 'drafts', 'slips', 'auto-run'].includes(step)) extra[step] = { ...(extra[step] ?? {}), TEST_LAB_SHOW_WINDOW: '1' };
     // a ticket posted by an earlier build (tests/window/posted-fixture.js), in a copy of the studio step's data, with a
     // stand-in coordinator that is waiting for an answer
     if (step === 'posted') {
@@ -215,8 +220,8 @@ function electronBin() {
       const to = path.join(T, 'userdata-attached'); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
       if (!fs.existsSync(path.join(to, 'projects'))) { console.log('— coordinator-attached\n[h] FAILED the studio step left no project to copy (see the studio step above)'); failed = true; continue; }
       fs.mkdirSync(path.join(repo, '.achilles', 'pipeline'), { recursive: true });
-      // a ticket this project already posted, and one waiting in its queue
-      for (const pid of fs.readdirSync(path.join(to, 'projects'))) { const f = path.join(to, 'projects', pid, 'state.json'); try { const st = JSON.parse(fs.readFileSync(f, 'utf8')); const base = { summary: 'fixture', status: 'In test', stage: 'main', runs: [], history: [], queuedAt: '2026-12-17T10:00:00Z' }; fs.writeFileSync(f, JSON.stringify({ ...st, on: true, tickets: { ...st.tickets, 'SHOP-150': { ...base, key: 'SHOP-150', state: 'posted' }, 'SHOP-160': { ...base, key: 'SHOP-160', state: 'queued' } } })); } catch { /* no state */ } }
+      // a ticket this project already posted, and one waiting in its queue; nothing of the step before that would run on, or run next, before the session is attached
+      for (const pid of fs.readdirSync(path.join(to, 'projects'))) { const f = path.join(to, 'projects', pid, 'state.json'); try { const st = JSON.parse(fs.readFileSync(f, 'utf8')); const base = { summary: 'fixture', status: 'In test', stage: 'main', runs: [], history: [], queuedAt: '2026-12-17T10:00:00Z' }; fs.writeFileSync(f, JSON.stringify({ ...st, on: true, tickets: { ...Object.fromEntries(Object.entries(st.tickets).filter(([, t]) => !['queued', 'running', 'needs-you', 'paused'].includes(t.state))), 'SHOP-150': { ...base, key: 'SHOP-150', state: 'posted' }, 'SHOP-160': { ...base, key: 'SHOP-160', state: 'queued' } } })); } catch { /* no state */ } }
     }
     // this project watches Jira itself: no QA pipeline in its checkout (an earlier step may have left the folder)
     // the Sessions page with a coordinator beside it, driven with real mouse and key events: a copy of the studio step's
@@ -234,7 +239,9 @@ function electronBin() {
       for (const pid of fs.readdirSync(path.join(to, 'projects'))) { const f = path.join(to, 'projects', pid, 'state.json'); try { fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), on: true })); } catch { /* no state */ } } }
     // these build a project of their own and expect the tickets as they are at first: a step before them may have posted
     // SHOP-101 and moved it out of the pickup, so each gets a Jira of its own
-    const own = ['setup', 'setup-projects', 'loop-page', 'usability', 'onboarding', 'clicks', 'daily', 'stages', 'two-projects', 'custom', 'custom-run', 'auto-run', 'pictures-setup'].includes(step) ? await require('./jira-stub.js')() : null; if (step === 'stages') own.issues['SHOP-102'].fields.status.name = 'Planned'; if (step === 'auto-run') own.issues['SHOP-101'].fields.summary = '[Android] Checkout with a saved card';
+    const own = ['setup', 'setup-projects', 'loop-page', 'keyboard', 'focus', 'usability', 'onboarding', 'clicks', 'daily', 'stages', 'two-projects', 'custom', 'custom-run', 'auto-run', 'pictures-setup'].includes(step) ? await require('./jira-stub.js')() : null; if (step === 'stages') own.issues['SHOP-102'].fields.status.name = 'Planned'; if (step === 'auto-run') own.issues['SHOP-101'].fields.summary = '[Android] Checkout with a saved card';
+    // a stand-in registry whose newest Achilles needs a newer Test Lab
+    const npm = step === 'custom-run' ? require('node:http').createServer((q, s) => s.end(JSON.stringify({ name: '@civitas-cerebrum/achilles', version: '9.9.9', dependencies: { other: '1' }, dist: {} }))) : null; if (npm) { await new Promise((ok) => npm.listen(0, '127.0.0.1', ok)); extra[step].TEST_LAB_NPM_REGISTRY = `http://127.0.0.1:${npm.address().port}`; }
     let launches = 0;
     const launch = (more = {}) => new Promise((resolve) => {
       const beat = path.join(T, `beat-${step}-${launches += 1}.json`); const t0 = Date.now();
@@ -252,15 +259,18 @@ function electronBin() {
       // an app that does not end cleanly (an abort while quitting, a crash) fails its step, whatever its checks said
       child.on('exit', (code, signal) => { clearTimeout(dog); running.delete(child); if (!temp.stopping()) resolve(code === 0 ? out : `${out}\n[h] FAILED the app ended with ${signal ?? `code ${code}`}, not cleanly\n`); });
     });
+    // a second start reads what the first one left: after one that stopped halfway it would only name a fault that is none
+    const twice = async (again) => { const one = await launch(); return /FAILED/.test(one) ? one : `${one}\n${await launch(again)}`; };
     // sessions-quit: the same quit several times at once (the machine under load is when a terminal's last output
     // used to arrive after the window was gone), each launch with its own data and sessions folder
     const r = step === 'sessions-quit'
       ? (await Promise.all([1, 2, 3, 4].map((i) => { const to = path.join(T, `userdata-quit-${i}`); fs.cpSync(extra[step].TEST_LAB_USERDATA, to, { recursive: true }); return launch({ TEST_LAB_USERDATA: to, TEST_LAB_SESSIONS_HOME: coHome(`quit-${i}`), TEST_LAB_CLAUDE_LOG: path.join(T, `claude-quit-${i}.log`), TEST_LAB_QUIT_N: String(i), TEST_LAB_QUIT_TRACE: path.join(T, `quit-${i}.txt`) }); }))).join('\n')
-      : step === 'stages' ? `${await launch()}\n${await launch({ TEST_LAB_STAGES_AGAIN: '1' })}` // closed while a refused file waits
+      : step === 'stages' ? await twice({ TEST_LAB_STAGES_AGAIN: '1' }) // closed while a refused file waits
       : step === 'two-projects' ? await (async () => { const one = await launch({ TEST_LAB_TWO: 'make' }); if (/FAILED/.test(one)) return one; require('./window/two-projects.js').seed(extra[step].TEST_LAB_USERDATA); return `${one}\n${await launch()}\n${await launch({ TEST_LAB_TWO: 'again' })}`; })()
-      : step === 'drafts' ? `${await launch()}\n${await launch({ TEST_LAB_DRAFTS_AGAIN: '1' })}` // the second start reads what the first one left
+      : step === 'settings' ? await (async () => { const one = await launch(); if (/FAILED/.test(one)) return one; require('./window/settings.js').spoil(path.join(T, 'userdata')); return `${one}\n${await launch({ TEST_LAB_SETTINGS_LOST: '1' })}`; })() // its choices damaged while it was closed
+      : step === 'drafts' ? await twice({ TEST_LAB_DRAFTS_AGAIN: '1' }) // the second start reads what the first one left
         : await launch();
-    own?.close();
+    own?.close(); npm?.close(); npm?.closeAllConnections?.();
     const lines = r.split('\n').filter((l) => l.startsWith('[h]'));
     console.log(`— ${step}\n${lines.join('\n')}`);
     if (!lines.length || lines.some((l) => /FAILED|console Uncaught/.test(l))) failed = true;

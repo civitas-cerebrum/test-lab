@@ -27,6 +27,9 @@ module.exports = (win, app) => {
       const own = 'project = "SHOP" AND status in ("Ready for QA") AND issuetype in ("Bug")';
       await fill(`[data-q="${pid}:jql"]`, own); await click('#sheet [data-sheet=q-test][data-k=jql]'); await until(`!sheet.qedit[studio.pid].tests.jql.busy`);
       log('2 own query test:', (await js(`JSON.stringify(sheet.qedit[studio.pid].tests.jql)`)).slice(0, 160));
+      // the answer was about the query as it stood: another word in the box, and it is gone; so is "saved"
+      { const line = () => js(`document.querySelector('#sheet [data-sheet=q-save]').parentElement.innerText.replace(/\\s+/g, ' ')`); const before = await line(); await fill(`[data-q="${pid}:jql"]`, ''); await wait(100); const typed = await line(); await click('#sheet [data-sheet=q-save]'); await until(`sheet.qnote === 'saved'`); const saved_ = await line(); await fill(`[data-q="${pid}:jql"]`, own); await wait(100); const after = await line();
+        log('2b the line of the query, tested / emptied / saved / typed again:', [before, typed, saved_, after].join(' | ')); check(/match/.test(before) && !/match/.test(typed + saved_ + after) && /saved/.test(saved_) && !/saved/.test(after), 'the answer to the old query stands beside the new one'); }
       await click('#sheet [data-sheet=q-add]'); await wait(150); await fill(`[data-q="${pid}:f0:name"]`, 'Epics'); await fill(`[data-q="${pid}:f0:jql"]`, 'project = "SHOP" AND issuetype in ("Epic")'); await js(`document.querySelector('[data-q="${pid}:f0:jql"]').dispatchEvent(new Event('change', { bubbles: true }))`); await until(`sheet.projects.find((p) => p.id === studio.pid).filters?.length === 1`); // saved once it is complete
       await click('#sheet [data-sheet=q-test][data-k="0"]'); await until(`sheet.qedit[studio.pid].tests[0] && !sheet.qedit[studio.pid].tests[0].busy`);
       log('3 saved filter test:', await js(`JSON.stringify(sheet.qedit[studio.pid].tests[0])`)); await shot('11-query');
@@ -45,7 +48,8 @@ module.exports = (win, app) => {
       check(q.queued.length && q.left.length, `the own query did not change the queue: ${JSON.stringify(q)}`);
       // 5o a ticket the query no longer finds is "Out of scope" (the list's group, its status line, the Loop page), with
       // the tooltip saying what that means; "left the status" is gone everywhere
-      { const TIP = "Not in the pickup query (any more); Test Lab won't run it by itself. It is queued once Jira moves it there.";
+      { check(q.out.length, `no queued ticket left the query, so there is none to look at (the studio step before leaves one, when it ends well): ${JSON.stringify(q)}`);
+        const TIP = "Not in the pickup query (any more); Test Lab won't run it by itself. It is queued once Jira moves it there.";
         await js(`(async () => { studio.view = 'tickets'; studio.sel = ${JSON.stringify(q.out[0])}; studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`); await wait(200);
         const out = JSON.parse(await js(`JSON.stringify((() => { const g = [...document.querySelectorAll('#studio .s-list .s-group')].find((x) => /OUT OF SCOPE/.test(x.innerText)); const st = document.querySelector('#studio .s-thead .dim [data-state]'); return { group: g?.innerText.trim() ?? null, groupTip: g?.title ?? null, state: st?.innerText.trim() ?? null, stateTip: st?.title ?? null, old: /left the status/i.test(document.body.innerText) }; })())`));
         await js(`(async () => { await showLoop(); })()`).catch(() => {}); await wait(300);

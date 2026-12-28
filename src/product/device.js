@@ -7,9 +7,9 @@
 // name a phone are sure too.
 'use strict';
 const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
-const { execFile } = require('node:child_process');
+const { execFile } = require('node:child_process'); const { textOf } = require('./run-hook'); // (both are copied out for a run's guard, without ../text-file)
 
-const text = (f, max = 5_000_000) => { try { return fs.statSync(f).size <= max ? fs.readFileSync(f, 'utf8') : null; } catch { return null; } };
+const text = (f, max = 5_000_000) => { try { return fs.statSync(f).size <= max ? textOf(fs.readFileSync(f)).replace(/^\uFEFF/, '') : null; } catch { return null; } };
 const json = (f) => { try { return JSON.parse(text(f)); } catch { return null; } };
 const uniq = (l) => [...new Set(l)];
 

@@ -18,7 +18,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   const base = { name: 'Web shop', repo, jira: { site: 'x.atlassian.net', email: 'qa@example.test', projectKey: 'SHOP' }, workflow: { trigger: ['Ready for QA'], types: ['Story', 'Bug'], onPass: 'Tested', onFail: 'Rework' }, practices: { defects: { mode: 'subtask', issueType: 'Rework' }, moves: { never: ['Done'] } }, environments: [{ name: 'staging', url: 'https://staging.shop.example.test' }] };
 
   // 1 the folder says where each address was read
-  assert.deepEqual(discoverRepo(repo).urlFiles, { 'https://staging.shop.example.test': 'playwright.config.ts', 'https://qa.shop.example.test': '.env.example' });
+  assert.deepEqual((await discoverRepo(repo)).urlFiles, { 'https://staging.shop.example.test': 'playwright.config.ts', 'https://qa.shop.example.test': '.env.example' });
   console.log('u1 a found address names its file');
 
   // a stand-in Claude Code: a script here, an npm-style .cmd shim on Windows, which cannot start a script
@@ -158,26 +158,28 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
   // 8 a folder as people type it, on every system
   { const home = path.join(T, 'home'); fs.mkdirSync(path.join(home, 'work', 'shop'), { recursive: true });
     assert.equal(folderOf(' ~/work/shop ', home), path.join(home, 'work', 'shop')); assert.equal(folderOf('~\\work\\shop', home), path.join(home, 'work', 'shop')); assert.equal(folderOf('~', home), home); assert.equal(folderOf('~other/x', home), '~other/x'); assert.equal(folderOf('  /a b/c ', home), '/a b/c');
-    const r = discoverRepo(' ~/work/shop ', home); assert.equal(r.ok, true); assert.equal(r.dir, path.join(home, 'work', 'shop'), 'the project keeps the real folder'); assert.equal(discoverRepo('   ').ok, false);
+    const r = await discoverRepo(' ~/work/shop ', home); assert.equal(r.ok, true); assert.equal(r.dir, path.join(home, 'work', 'shop'), 'the project keeps the real folder'); assert.equal((await discoverRepo('   ')).ok, false);
+    // the home folder is told apart from a project's folder, and so is one whose git repository is the home folder
+    { const os = require('node:os'); const real = os.homedir; const at = fs.realpathSync(home); os.homedir = () => at; try { const say = async (d) => (await calls['studio-repo-discover'](d)).home; assert.equal(await say(at), true); assert.equal(await say(path.join(at, 'work', 'shop')), false); fs.mkdirSync(path.join(at, '.git')); assert.equal(await say(path.join(at, 'work', 'shop')), true, 'its git repository is the home folder'); fs.rmSync(path.join(at, '.git'), { recursive: true }); } finally { os.homedir = real; } }
     console.log('u8 the project folder may be typed with ~ and with spaces around it'); }
   // 9 opening a ticket when there is no loop workspace is no error
   { const { ticketDetail } = require(`${APP}/src/indexer.js`); assert.equal(ticketDetail({ error: 'No workspace configured', roots: [], items: [], tickets: {} }, 'SHOP-101'), null); console.log('u9 a ticket of a new project opens without an error in the log'); }
-  // u10 the README and the website name what the app shows: the ticket states, the lanes, how often Jira is checked
+  // u10 the guide and the website name what the app shows: the ticket states, the lanes, how often Jira is checked
   {
-    const root = path.join(__dirname, '..'); const read = (f) => fs.readFileSync(path.join(root, f), 'utf8'); const readme = read('README.md'); const site = read('site/index.html'); const app = read('renderer/studio.js');
+    const root = path.join(__dirname, '..'); const read = (f) => fs.readFileSync(path.join(root, f), 'utf8'); const guide = read('docs/guide.md'); const site = read('site/index.html'); const app = read('renderer/studio.js');
     const states = [...new Set([...app.match(/const GROUP_NAME = \{([^}]*)\}/)[1].matchAll(/: (?:'([^']+)'|"([^"]+)")/g)].map((m) => (m[1] ?? m[2]).toLowerCase()))]; assert(states.length >= 10);
-    for (const [name, line] of [['README', readme.match(/The board lists tickets by state:[^\n]*/)[0]], ['site', site.match(/Tickets are grouped by where they stand:[^<]*/)[0]]]) for (const x of states) assert(line.includes(x), `the ${name} does not list the state "${x}"`);
-    const lanes = readme.match(/Lanes are the pipeline's stages[^\n]*/)[0]; for (const l of require('../src/indexer').LANES) assert(lanes.includes(l.name.replace(/ on test env$/, '')), `the README does not name the lane "${l.name}"`);
-    assert.deepEqual([...read('renderer/setup-fields.js').match(/const POLL_EVERY = \[(.*)\];/)[1].matchAll(/\[(\d+),/g)].map((m) => Number(m[1])), [5, 10, 30, 60]); for (const t of [readme, site]) assert(/every 5, 10 or 30 minutes or every hour/.test(t) && !/2 to 120/.test(t), 'how often Jira is checked');
-    assert(!/coordination\/[^\n]{0,40}in Test Lab's data folder[^\n]{0,20}(and|,)/.test(readme.replace(/Files from the old place[^\n]*/, '')) && !/coordinator ready/.test(readme)); console.log('u10 the README and the website name the states, lanes and intervals the app shows');
+    for (const [name, line] of [['guide', guide.match(/The board lists tickets by state:[^\n]*/)[0]], ['site', site.match(/Tickets are grouped by where they stand:[^<]*/)[0]]]) for (const x of states) assert(new RegExp(`(: |, |and )${x}(,|\\.| \\()`).test(line), `the ${name} does not list the state "${x}"`);
+    const lanes = guide.match(/Lanes are the pipeline's stages[^\n]*/)[0]; for (const l of require('../src/indexer').LANES) assert(lanes.includes(l.name.replace(/ on test env$/, '')), `the guide does not name the lane "${l.name}"`);
+    assert.deepEqual([...read('renderer/setup-fields.js').match(/const POLL_EVERY = \[(.*)\];/)[1].matchAll(/\[(\d+),/g)].map((m) => Number(m[1])), [5, 10, 30, 60]); for (const t of [guide, site]) assert(/every 5, 10 or 30 minutes or every hour/.test(t) && !/2 to 120/.test(t), 'how often Jira is checked');
+    assert(!/coordination\/[^\n]{0,40}in Test Lab's data folder[^\n]{0,20}(and|,)/.test(guide.replace(/Files from the old place[^\n]*/, '')) && !/coordinator ready/.test(guide)); console.log('u10 the guide and the website name the states, lanes and intervals the app shows');
   }
   // u11 texts send people only where something is, and the website promises only what the app does today
   {
     const root = path.join(__dirname, '..'); const read = (f) => fs.readFileSync(path.join(root, f), 'utf8'); const list = (d) => fs.readdirSync(path.join(root, d)).filter((f) => f.endsWith('.js')).map((f) => `${d}/${f}`);
-    const code = [...list('renderer'), ...list('src'), ...list('src/product')].map(read).join('\n'); const site = read('site/index.html'); const readme = read('README.md');
+    const code = [...list('renderer'), ...list('src'), ...list('src/product')].map(read).join('\n'); const site = read('site/index.html'); const readme = read('README.md'); const guide = read('docs/guide.md');
     for (const x of [/API key in the project setup/, /project's setup \(Before merge\)/, /"Jira checked"/, /until the loop runs again/]) assert.doesNotMatch(code, x);
     const chips = site.match(/<div class="chips reveal"[\s\S]*?<\/div>/)[0]; assert.doesNotMatch(chips, /custom properties|pre-merge|message the agent/i, 'the short list promises what the setup cannot add');
-    for (const [name, t] of [['site', site], ['README', readme]]) assert.doesNotMatch(t, /results (were|are) posted/, `the ${name}: the coordinator is told only of what Test Lab posts by itself`);
+    for (const [name, t] of [['site', site], ['README', readme], ['guide', guide]]) assert.doesNotMatch(t, /results (were|are) posted/, `the ${name}: the coordinator is told only of what Test Lab posts by itself`);
     console.log('u11 texts lead to screens that exist; the website\'s short list holds what the app does today');
   }
   // u12 a new project runs on Claude Opus 5.6; one that is there keeps its model, also one from before a model was stored
@@ -221,6 +223,12 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
     assert.equal(circlesOf([{ ...main, onFail: 'in review' }, { ...pre, jql: 'project = SHOP AND status IN ("In Review", Blocked)' }]).length, 1, 'by a query of its own'); assert.equal(circlesOf([{ ...main, onFail: 'In Review', posts: { move: false } }, pre]).length, 0, 'a stage that moves nothing');
     const third = { id: 'c', name: 'Third', statuses: ['Tested'], onPass: 'In Review', onFail: '' }; assert.equal(circlesOf([main, pre, third]).length, 1, 'over three stages'); assert.deepEqual(pickedIn({ jql: 'status = Tested AND status not in ("Done") AND status != "Closed"' }), ['Tested']); assert.deepEqual(circlesOf([{ ...main, onPass: 'Ready for QA' }]), [], 'one that feeds itself is said beside the choice');
     assert(/circlesOf\(c\.stages\)/.test(src) && /circlesOf\(stages\)/.test(read('renderer/studio.js')), 'shown nowhere'); console.log('u15 stages that feed each other are warned about, where the moves are chosen');
+  }
+  if (process.platform !== 'win32') { // u16 a slow git never holds the app up while a folder is read (the stand-in git is a shell script)
+    const bin = path.join(temp('slowgit'), 'bin'); fs.mkdirSync(bin); fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\nsleep 0.4\necho true\n', { mode: 0o755 }); const was = process.env.PATH; process.env.PATH = `${bin}${path.delimiter}${was}`;
+    let last = Date.now(); let gap = 0; const beat = setInterval(() => { gap = Math.max(gap, Date.now() - last); last = Date.now(); }, 20);
+    try { const r = await discoverRepo(path.dirname(bin)); gap = Math.max(gap, Date.now() - last); assert.equal(r.isGit, true); assert(gap < 300, `the app stood still for ${gap} ms`); } finally { clearInterval(beat); process.env.PATH = was; fs.rmSync(path.dirname(bin), { recursive: true, force: true }); }
+    console.log('u16 a slow git does not hold the app up');
   }
   jira.close(); console.log('all usability checks passed');
 })().catch((e) => { console.error('FAILED', e.stack ?? e); process.exit(1); });

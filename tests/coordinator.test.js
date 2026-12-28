@@ -86,6 +86,13 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
     await L.pipe.poll(L.pid); await L.draft('SHOP-104'); down = 1;
     const r = await L.ask('SHOP-104', { action: 'rerun', discardDraft: true }); assert(!r.ok && /could not be reached/.test(r.error), JSON.stringify(r)); assert.equal(L.t('SHOP-104').state, 'awaiting-approval'); L.pipe.close();
   });
+  await check('the page counts a rerun that goes first', async () => {
+    const L = lab(); await L.pipe.poll(L.pid); await L.draft('SHOP-101'); assert((await L.pipe.run(L.pid, 'SHOP-102')).ok);
+    assert((await L.ask('SHOP-101', { action: 'rerun', discardDraft: true })).queued); await new Promise((r) => { setTimeout(r, 5); }); assert((await L.ask('SHOP-104')).queued);
+    const place = () => Object.fromEntries(L.pipe.status(L.pid).tickets.filter((t) => t.place).map((t) => [t.key, t.place])); assert.deepEqual(place(), { 'SHOP-101': 1, 'SHOP-104': 2 }, 'the rerun was asked for first');
+    await L.pipe.stop(L.pid); assert.equal(L.t('SHOP-101').state, 'awaiting-approval'); L.pipe.setOn?.(L.pid, true); if (L.pipe.status(L.pid).on) { const p = place(); assert.equal(p['SHOP-101'], Math.max(...Object.values(p)), `with auto pick-up on it goes last: ${JSON.stringify(p)}`); } else throw new Error('auto pick-up is off');
+    L.pipe.close();
+  });
   await check('the answer says when a requested ticket really starts', async () => {
     const L = lab(); await L.pipe.poll(L.pid); assert((await L.pipe.run(L.pid, 'SHOP-101')).ok);
     // auto pick-up off: only what was asked for is in line; the others that are queued do not start by themselves
@@ -137,6 +144,19 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
     assert.equal(loop.startDecision({ ...o, live: [run, own], runs: [run.id] }).do, 'refuse', 'a loop beside the run'); assert.equal(auto([run, own], [run.id]), 'none');
     const L = lab(); await L.pipe.poll(L.pid); assert((await L.pipe.run(L.pid, 'SHOP-101')).ok); const { job } = L.t('SHOP-101').runs[0]; assert(job && L.pipe.runJobs().includes(job), 'the pipeline does not say which sessions are its own'); await L.pipe.stop(L.pid); assert(L.pipe.runJobs().includes(job)); L.pipe.close();
   });
+  await check('a folder typed in other capitals is the same folder: the person\'s own loop in it is found, and no second one starts', async () => {
+    const loop = require(`${APP}/src/loop.js`); const { coordination } = require(`${APP}/src/coordination.js`); const real = path.join(T, 'web-shop'); fs.mkdirSync(real, { recursive: true }); const typed = path.join(T, 'WEB-Shop'); if (!fs.existsSync(typed)) return; // (this disk tells capitals apart: two folders)
+    const mine = { id: 'a77ac4ed', name: 'My QA loop', state: 'idle', cwd: real }; const home = path.join(T, 'caps'); const job = path.join(home, '.claude', 'jobs', mine.id); fs.mkdirSync(job, { recursive: true }); fs.writeFileSync(path.join(job, 'state.json'), JSON.stringify({ sessionId: '00000000-0000-4000-8000-0000000000a7', cwd: real, name: mine.name, state: 'working', updatedAt: new Date().toISOString() }));
+    for (const w of [real, typed]) { assert.equal(coordination({ roots: [w], workspace: w }, { home })?.coordinator?.job, mine.id, `not shown for ${w}`); assert.equal(loop.startDecision({ live: [mine], workspace: w }).do, 'refuse', `a second one starts by hand for ${w}`); const d = { prefs: { keepRunning: true }, live: [mine], coordinator: null, workspace: w }; const first = coord.decide(d); assert.deepEqual(first.beside, [mine.name], `a second one starts by itself for ${w}`); }
+    assert(!coord.inside(path.join(T, 'web-shop-2'), real) && coord.inside(real, path.parse(real).root) && !coord.sameFolder(null, null));
+  });
+  await check('what the coordinator reads is put in its place whole, never written there', async () => {
+    const D = path.join(T, 'whole'); fs.mkdirSync(path.join(D, 'run-requests'), { recursive: true }); fs.writeFileSync(path.join(D, 'run-requests', 'SHOP-101-a.json'), '{"ticket":"SHOP-101"}'); const real = fs.writeFileSync; const at = [];
+    fs.writeFileSync = (f, ...a) => { at.push(path.basename(String(f))); return real(f, ...a); };
+    try { assert(coord.writeHolds(path.join(D, 'held-by-projects.json'), [])); assert(coord.writePermissions(D, [])); await coord.takeRunRequests(path.join(D, 'run-requests'), async () => ({ ok: true }), 20, (x) => x, { settleMs: 0 }); } finally { fs.writeFileSync = real; }
+    const files = ['held-by-projects.json', 'permissions.json', 'run-requests/SHOP-101-a.result.json']; for (const f of files) assert(JSON.parse(fs.readFileSync(path.join(D, f), 'utf8')), f);
+    assert.deepEqual(files.map((f) => path.basename(f)).filter((f) => at.includes(f)), [], 'written in place: it is empty for a moment'); assert.deepEqual([D, path.join(D, 'run-requests')].flatMap((d) => fs.readdirSync(d)).filter((n) => n.endsWith('.tmp')), []);
+  });
   await check('a start that is not answered in time ends with an error, also while a program of it lives; a session it did start is the coordinator', async () => {
     const loop = require(`${APP}/src/loop.js`); const bin = require('./stand-in.js')('fake-claude-tui.js', path.join(T, 'bin-late')); const home = path.join(T, 'late'); fs.mkdirSync(path.join(home, '.claude', 'jobs'), { recursive: true }); Object.assign(process.env, { TEST_LAB_SESSIONS_HOME: home });
     const ids = () => fs.readdirSync(path.join(home, '.claude', 'jobs')); const go = () => Promise.race([loop.control({ action: 'start', claudeBin: bin, workspace: T, cwd: T, args: () => coord.startArgs({ cwd: T, heldFile: path.join(T, 'h.json') }), timeoutMs: 2500 }), wait(9000).then(() => 'no answer at all')]); const late = (o) => fs.writeFileSync(path.join(home, 'late-start'), JSON.stringify({ ms: 12_000, child: true, ...o }));
@@ -147,6 +167,18 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
   await check('where an attached session picks up the tickets, the answer does not promise a start', async () => {
     const L = lab({ auto: { by: 'coordinator', name: 'My loop', on: true } }); await L.pipe.poll(L.pid); assert((await L.pipe.run(L.pid, 'SHOP-101')).ok);
     const r = await L.ask('SHOP-103'); assert(r.queued && /My loop/.test(r.message) && !/it starts (when|after)/.test(r.message), JSON.stringify(r)); await L.pipe.stop(L.pid); await wait(700); assert.equal(L.pipe.status(L.pid).active, null, 'nothing starts it'); L.pipe.close();
+  });
+
+  await check('beside an attached session what the person asked for here still starts, and nothing else does', async () => {
+    const L = lab({ auto: { by: 'coordinator', name: 'My loop', on: true } }); await L.pipe.poll(L.pid); assert((await L.pipe.run(L.pid, 'SHOP-101')).ok);
+    assert((await L.ask('SHOP-103')).queued); assert(L.pipe.runAfter(L.pid, 'SHOP-104').ok); await L.pipe.stop(L.pid); await until(() => L.pipe.status(L.pid).active, 'the one the person pressed'); assert.equal(L.pipe.status(L.pid).active.key, 'SHOP-104');
+    await L.pipe.stop(L.pid); await wait(700); assert.equal(L.pipe.status(L.pid).active, null); L.pipe.close();
+  });
+  await check('a hold says who holds the ticket and what helps, and is over when the claim is', async () => {
+    const co = { coordinator: null, tickets: [{ item: 'current', ticket: 'SHOP-101', claimedAt: '2026-12-20T10:00:00.000Z' }] }; const none = coord.coordinatorHold({ ...co, runs: false }, 'SHOP-101');
+    assert(/held by the team's loop, which claimed it on /.test(none) && !/coordinator|panel|T10:00/.test(none) && /current\.json/.test(none), none); assert.match(coord.coordinatorHold({ ...co, coordinator: { name: 'QA Loop' }, runs: true }, 'SHOP-101'), /held by the coordinator, .*ask it in its panel/);
+    assert(!/panel/.test(coord.listedHold([{ key: 'SHOP-101' }], 'SHOP-101', 'QA Loop', false)));
+    const L = lab(); await L.pipe.poll(L.pid); const K = L.pipe.status(L.pid).tickets.find((t) => t.state === 'queued').key; L.held.add(K); const r = await L.pipe.run(L.pid, K); assert(r.held); assert.deepEqual([L.t(K).held, L.t(K).error], [true, r.error]); assert(L.pipe.runAfter(L.pid, K).held); L.held.clear(); assert.deepEqual([L.t(K).held, L.t(K).error], [false, null]); L.pipe.close();
   });
 
   await check('the held tickets are right in every folder a coordinator runs in, also one with an older list', async () => {

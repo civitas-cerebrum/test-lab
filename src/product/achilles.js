@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const crypto = require('node:crypto');
+const { createChoices } = require('../choices');
 
 const PACKAGE = '@civitas-cerebrum/achilles';
 const REGISTRY = 'https://registry.npmjs.org';
@@ -39,10 +40,15 @@ function untar(buffer, dest) {
   return count;
 }
 
-function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = fetch, inUse = () => [] }) {
+function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = (...a) => fetch(...a), inUse = () => [] }) {
   const bundled = json(path.join(bundledDir, 'package.json')) ?? { version: '0.0.0', dependencies: {} };
   const stateFile = path.join(dataDir, 'current.json');
   let last = { checkedAt: null, note: null };
+  // Whether the registry is asked at the start. A choice that is lost or cannot be read now is not taken for a yes.
+  const choices = createChoices({ file: path.join(dataDir, 'settings.json'), what: 'The Achilles settings' });
+  const auto = () => { const j = choices.read(); return !choices.note() && j.auto !== false; };
+  // Versions this Test Lab cannot run, with the reason, as found since it was started: asked for once, not at every try
+  const cannot = new Map(); const libs = (x) => JSON.stringify(Object.entries(x ?? {}).sort());
 
   function current() {
     const st = json(stateFile);
@@ -61,9 +67,11 @@ function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = 
     let names = []; try { names = fs.readdirSync(dataDir); } catch { return; }
     for (const n of names) if (/^\d+\.\d+\.\d+$/.test(n) && n !== c.version && !used.includes(n)) try { fs.rmSync(path.join(dataDir, n), { recursive: true, force: true }); } catch { /* another program holds it */ }
   }
-  async function update() {
+  // One look at a time: who asks while one is under way gets its answer.
+  let looking = null; const update = () => looking ??= look().finally(() => { looking = null; });
+  async function look() {
     const now = current();
-    const done = (note, extra = {}) => { last = { checkedAt: new Date().toISOString(), note }; return { ...current(), ...last, ...extra }; };
+    const done = (note, extra = {}) => { last = { checkedAt: new Date().toISOString(), note, latest: extra.latest ?? null, needsApp: !!extra.needsApp }; return { ...current(), ...last, ...extra }; }; // (needsApp stays: Settings is opened long after the check)
     let meta;
     try {
       const res = await fetchImpl(`${registry}/${PACKAGE.replace('/', '%2f')}/latest`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10000) });
@@ -73,8 +81,7 @@ function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = 
     if (meta?.name !== PACKAGE || !/^\d+\.\d+\.\d+$/.test(meta.version ?? '')) return done(`The registry's answer was not understood; using Achilles ${now.version}.`);
     if (cmp(meta.version, now.version) <= 0) { tidy(); return done(null, { latest: meta.version }); }
     // the app carries the libraries Achilles runs on; a release that changes them needs a new app
-    const want = JSON.stringify(Object.entries(meta.dependencies ?? {}).sort()); const have = JSON.stringify(Object.entries(bundled.dependencies ?? {}).sort());
-    if (want !== have) return done(`Achilles ${meta.version} is out, but it needs a newer Test Lab. Using ${now.version}.`, { latest: meta.version, needsApp: true });
+    if (libs(meta.dependencies) !== libs(bundled.dependencies)) return done(`Achilles ${meta.version} is out, but it needs a newer Test Lab. Using ${now.version}.`, { latest: meta.version, needsApp: true });
     const url = String(meta.dist?.tarball ?? ''); const integrity = String(meta.dist?.integrity ?? '');
     if (!url.startsWith(`${registry}/`) || !/^sha512-[A-Za-z0-9+/=]+$/.test(integrity)) return done(`Achilles ${meta.version} could not be verified; using ${now.version}.`, { latest: meta.version });
     const dir = path.join(dataDir, meta.version);
@@ -107,32 +114,52 @@ function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = 
   // the copy uses the libraries that came with the app
   const withLibs = (dir) => { try { fs.symlinkSync(path.resolve(bundledDir, '..', '..'), path.join(dir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir'); } catch { /* it still loads; scripts needing a library fall back to the project's own */ } };
 
-  // The copy a project asked for: { version, dir } or { error }. A pinned version has a folder of its own, which an update
+  // The copy a project asked for: { version, dir } or { error }, with `never` when no later try can change that. A pinned version has a folder of its own, which an update
   // never clears away; it is fetched once, the way an update is, and only when neither copy on this computer is it.
   const fetching = new Map();
   function choose({ follow = 'latest', version = '' } = {}) {
     if (follow === 'bundled') return Promise.resolve({ version: bundled.version, dir: bundledDir });
     if (follow !== 'pin') { const c = current(); return Promise.resolve({ version: c.version, dir: c.dir }); }
     if (version === bundled.version) return Promise.resolve({ version, dir: bundledDir });
-    const dir = path.join(dataDir, 'pinned', version); if (whole(dir, version)) return Promise.resolve({ version, dir });
+    if (cannot.has(version)) return Promise.resolve({ error: cannot.get(version), never: true });
+    const dir = path.join(dataDir, 'pinned', version); if (whole(dir, version)) return Promise.resolve(fits(dir) ? { version, dir } : never(version, OTHER_LIBS));
     if (!fetching.has(version)) fetching.set(version, pin(version, dir).finally(() => fetching.delete(version)));
     return fetching.get(version);
   }
+  // (a copy fetched by an earlier Test Lab may be made for the libraries that one carried)
+  const fits = (dir) => libs(json(path.join(dir, 'package.json'))?.dependencies) === libs(bundled.dependencies);
+  const says = (version, why) => `Achilles ${version}, which this project always uses, ${why}`; const OTHER_LIBS = 'cannot run in this Test Lab: it was made for other libraries than this one carries';
+  const never = (version, why) => { cannot.set(version, says(version, why)); return { error: cannot.get(version), never: true }; };
+  // Whether a pinned version can run here, asked before a run needs it; nothing is downloaded. Answers as choose does; an
+  // error without `never` only says that it is not known now (the registry could not be reached).
+  async function check(version, { again = false, ask = true } = {}) {
+    if (again) cannot.delete(version); if (cannot.has(version)) return { error: cannot.get(version), never: true }; if (version === bundled.version) return { version };
+    const dir = path.join(dataDir, 'pinned', version); if (whole(dir, version)) return fits(dir) ? { version } : never(version, OTHER_LIBS);
+    const c = current(); if (c.version === version && fits(c.dir)) return { version };
+    if (!ask) return { error: says(version, 'was not looked up') }; const r = await lookUp(version); return r.error ? r : { version };
+  }
   async function pin(version, dir) {
-    const not = (why) => ({ error: `Achilles ${version}, which this project always uses, ${why}` });
     fs.mkdirSync(path.dirname(dir), { recursive: true });
-    const c = current(); if (c.version === version) { const tmp = `${dir}.${process.pid}.tmp`; try { fs.rmSync(tmp, { recursive: true, force: true }); fs.cpSync(c.dir, tmp, { recursive: true, filter: (f) => path.basename(f) !== 'node_modules' }); withLibs(tmp); fs.rmSync(dir, { recursive: true, force: true }); fs.renameSync(tmp, dir); return { version, dir }; } catch { fs.rmSync(tmp, { recursive: true, force: true }); } }
+    const c = current(); if (c.version === version && fits(c.dir)) { const tmp = `${dir}.${process.pid}.tmp`; try { fs.rmSync(tmp, { recursive: true, force: true }); fs.cpSync(c.dir, tmp, { recursive: true, filter: (f) => path.basename(f) !== 'node_modules' }); withLibs(tmp); fs.rmSync(dir, { recursive: true, force: true }); fs.renameSync(tmp, dir); return { version, dir }; } catch { fs.rmSync(tmp, { recursive: true, force: true }); } }
+    const r = await lookUp(version); if (r.error) return r;
+    try { await install(r.meta, dir); return { version, dir }; } catch (err) { return { error: says(version, `could not be installed (${err.message})`) }; }
+  }
+  // what the registry says of one release: { meta } or { error }
+  async function lookUp(version) {
+    const not = (why) => ({ error: says(version, why) });
     let meta; try {
       const res = await fetchImpl(`${registry}/${PACKAGE.replace('/', '%2f')}/${version}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10000) });
-      if (res.status === 404) return not('does not exist'); if (!res.ok) return not(`could not be fetched (the registry answered ${res.status})`); meta = await res.json();
+      if (res.status === 404) return never(version, 'does not exist'); if (!res.ok) return not(`could not be fetched (the registry answered ${res.status})`); meta = await res.json();
     } catch { return not('is not on this computer and could not be fetched (the registry could not be reached)'); }
     if (meta?.name !== PACKAGE || meta.version !== version || !String(meta.dist?.tarball ?? '').startsWith(`${registry}/`) || !/^sha512-[A-Za-z0-9+/=]+$/.test(String(meta.dist?.integrity ?? ''))) return not('could not be verified');
-    const libs = (x) => JSON.stringify(Object.entries(x ?? {}).sort()); if (libs(meta.dependencies) !== libs(bundled.dependencies)) return not('was made for other libraries than this Test Lab carries, so it cannot be used');
-    try { await install(meta, dir); return { version, dir }; } catch (err) { return not(`could not be installed (${err.message})`); }
+    return libs(meta.dependencies) === libs(bundled.dependencies) ? { meta } : never(version, OTHER_LIBS);
   }
 
   fs.mkdirSync(dataDir, { recursive: true });
-  return { current, update, choose, status: () => ({ ...current(), ...last, bundled: bundled.version }) };
+  return { current, update, choose, check, cannot: (version) => cannot.get(version) ?? null, auto, setAuto: (on) => { choices.write({ auto: !!on }); }, status: () => ({ ...current(), ...last, bundled: bundled.version, auto: auto(), unsure: choices.note(), cannot: Object.fromEntries(cannot) }) };
 }
+// The version a folder holds now, or null. The copy that came with Test Lab lies where the one before it lay, so after an
+// update of Test Lab a run that goes on finds another version there than the one it started with
+function versionIn(dir) { const pkg = dir ? json(path.join(dir, 'package.json')) : null; return pkg?.name === PACKAGE && pkg.version ? String(pkg.version) : null; }
 
-module.exports = { createAchilles, untar, PACKAGE };
+module.exports = { createAchilles, versionIn, untar, PACKAGE };

@@ -5,7 +5,7 @@
 const sheet = { mode: null, data: null, step: 0, values: {}, target: null, note: null, busy: false, jiraTest: null };
 let ONBOARD_STEPS = ['welcome', 'machine', 'atlassian', 'accounts', 'services', 'finish'];
 
-async function openSettings() { if (sheet.mode === 'settings') return; if (typeof panelGivesWay === 'function') panelGivesWay(); for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, envFail: false, jira: null, qnote: null, permNote: null, leaves: false, access: null, held: null, said: null, undos: [], statuses: null, statusFail: null, disc: null, custom: null, projects: null, qedit: null }); /* nothing of the last opening is drawn, or its rows would be kept and saved over what came since */ loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); loadStatuses(); loadFound(); loadCustom(); }
+async function openSettings() { if (sheet.mode === 'settings') return; if (typeof panelGivesWay === 'function') panelGivesWay(); for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, envFail: false, jira: null, qnote: null, permNote: null, leaves: false, access: null, removeNote: null, engineNo: null, autoFail: null, held: null, said: null, undos: [], statuses: null, statusFail: null, disc: null, custom: null, projects: null, qedit: null }); /* nothing of the last opening is drawn, or its rows would be kept and saved over what came since */ chat.sessions = null; /* the list of sessions is read when it is asked for */ loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); refreshHealth(); loadStatuses(); loadFound(); loadCustom(); }
 // Settings is about the active project (the switcher picks it)
 const sheetProject = () => (sheet.projects ?? []).find((x) => x.id === (typeof studio !== 'undefined' ? studio.pid : null) ?? sheet.studio?.active) ?? (sheet.projects ?? []).find((x) => x.id === sheet.studio?.active) ?? sheet.projects?.[0] ?? null;
 const filterRow = (f) => ({ ...f, stored: { name: f.name, jql: f.jql } });
@@ -79,7 +79,7 @@ function appHtml() {
   return `<section class="sgroup" data-group="app"><h3>App</h3>
     <div class="kvrow"><span class="dim">Version</span><span>${esc(v)}</span></div>
     ${engineHtml()}
-    ${a ? `<div class="kvrow"><span class="dim">Achilles</span><span>${esc(a.version)}${a.needsApp ? ' <span class="g warn">a newer one needs a Test Lab update</span>' : ''}</span><button type="button" class="toggle ${a.auto ? 'on' : ''}" data-sheet="achilles-auto" aria-pressed="${a.auto ? 'true' : 'false'}" title="Achilles is checked for a newer release each time Test Lab starts"><span class="sw" aria-hidden="true"></span>auto-update</button></div>` : ''}${privacyHtml()}</section>`;
+    ${a ? `<div class="kvrow"><span class="dim">Achilles</span><span>${esc(a.version)}</span><button type="button" class="toggle ${a.auto ? 'on' : ''}" data-sheet="achilles-auto" aria-pressed="${a.auto ? 'true' : 'false'}" title="Achilles is checked for a newer release each time Test Lab starts"><span class="sw" aria-hidden="true"></span>auto-update</button>${sheet.checking ? '<span class="dim" role="status" data-achilles-note>checking for a newer one…</span>' : ''}</div>${!sheet.checking && a.note ? `<div class="${a.needsApp ? 'warnline' : 'faint'}" data-achilles-note${a.needsApp ? ' data-needs-app' : ''}>${esc(a.note)}</div>` : ''}${a.unsure ? `<div class="warnline" role="alert" data-achilles-unsure>${esc(a.unsure)}. The npm registry is not asked for a newer Achilles until you switch auto-update on.</div>` : ''}${sheet.autoFail ? `<div class="g fail" style="width:auto;text-align:left" role="alert" data-achilles-failed>${esc(sheet.autoFail)}</div>` : ''}` : ''}${privacyHtml()}</section>`;
 }
 async function reloadSheet() { sheet.data = await window.lab.settings(sheet.target); sheet.target = sheet.data.target; ONBOARD_STEPS = ['welcome', ...sheet.data.groups.map((g) => g.id), 'finish']; renderSheet(); }
 
@@ -95,6 +95,7 @@ function fieldHtml(f) {
   } else {
     input = `<input type="text" data-field="${esc(f.id)}" value="${esc(typed ?? f.value)}" placeholder="${f.optional ? 'optional' : 'not set'}" autocomplete="off" spellcheck="false">${f.folder ? `<button class="btn" data-sheet="browse" data-for="${esc(f.id)}">browse…</button>` : ''}`;
   }
+  const names = ` aria-label="${esc(f.label)}"${f.hint ? ` aria-description="${plainWords(f.hint)}"` : ''}`; input = input.replace(/<(input|select|textarea)\b/, (t) => `${t}${names}`);
   return `<label class="field"><span class="fl">${dot}${esc(f.label)}${f.optional ? ' <span class="faint">optional</span>' : ''}</span><span class="fi">${input}</span>${f.hint ? `<span class="fh">${esc(f.hint)}</span>` : ''}</label>`;
 }
 
@@ -105,7 +106,7 @@ function groupHtml(g, { withAsk = false } = {}) {
     <h3>${esc(g.title)}</h3>
     <p class="dim">${esc(g.intro)}</p>
     ${withAsk && g.ask ? `<div class="ask"><b>Where to get this.</b> ${esc(g.ask)}${g.link ? ` <a data-ext="${esc(g.link)}">open the page ↗</a>` : ''}</div>` : ''}
-    ${g.unreadable ? `<p data-unreadable>This file is there but cannot be read (${esc(g.unreadable)}), so what it holds is not shown and nothing can be saved in it: ${esc(g.file)}</p>` : ''}
+    ${g.unreadable ? `<p data-unreadable>${esc(g.file)} ${esc(g.unreadable)}, so nothing can be saved in it and its values may not show here.</p>` : ''}${jira && sheet.data.tokenFolder ? `<p data-unreadable>${esc(sheet.data.tokenFile)} is a folder, not a file, so the token cannot be read or saved.</p>` : ''}
     ${g.fields.map(fieldHtml).join('')}
     ${jira ? `<div class="frow2"><button class="btn" data-sheet="test-jira">test sign-in</button>${t ? `<span class="${t.ok ? 'g pass' : 'g fail'}" style="width:auto">${t.ok ? `✓ signed in as ${esc(t.name)}` : `✗ ${esc(t.error)}`}</span>` : ''}</div>` : ''}
     <p class="faint saved-in">Saved in ${esc(g.file ?? 'the checkout you choose under “This machine”')}${jira && sheet.data.tokenFile ? `; the token in ${esc(sheet.data.tokenFile)}` : ''}</p>
@@ -125,6 +126,7 @@ function notificationsHtml() {
   const off = t && t.state !== 'shown';
   return `<section class="sgroup" id="notify-settings" data-group="notifications"><h3>Notifications</h3>
     <p class="dim">Test Lab tells you when something needs you, once per event; clicking one opens it.</p>
+    ${n.unsure ? `<p class="n-status bad" role="alert" data-notify-unsure>${esc(n.unsure)}: every kind counts as on. Choose again what you want to be told.</p>` : ''}
     ${n.kinds.map((k) => `<label class="n-kind"><input type="checkbox" data-notify-kind="${esc(k.id)}" ${k.on ? 'checked' : ''}><span>${esc(k.label)}${k.hint ? ` <span class="faint">· ${esc(k.hint)}</span>` : ''}</span></label>`).join('')}
     ${n.failed ? `<p class="n-status bad" role="alert" data-notify-failed>${esc(n.failed)}</p>` : ''}
     <div class="frow2"><button class="btn" data-sheet="notify-test" ${n.busy ? 'disabled' : ''}>${n.busy ? 'sending…' : 'send a test notification'}</button>${n.mac || n.win ? `<button class="btn ${off ? 'primary' : ''}" data-sheet="notify-system">${n.mac ? 'open System Settings → Notifications → Test Lab' : 'open Windows Settings → Notifications'}</button>` : ''}</div>
@@ -156,7 +158,7 @@ function coordinatorHtml() {
 }
 // The coordinator's section alone, when its state changed while Settings is open: what is typed elsewhere stays untouched
 function drawCoordinator() {
-  if (sheet.mode !== 'settings') return; const el = document.querySelector('#sheet [data-group=coordinator]'); const html = coordinatorHtml(); if (!el || !html) return;
+  if (typeof sheet === 'undefined' || sheet.mode !== 'settings' || redrawLater('coordinator-set', drawCoordinator)) return; const el = document.querySelector('#sheet [data-group=coordinator]'); const html = coordinatorHtml(); if (!el || !html) return;
   const t = document.createElement('template'); t.innerHTML = html; const now = t.content.firstElementChild; if (now.isEqualNode(el)) return;
   const at = el.contains(document.activeElement) ? document.activeElement.dataset.chat : null; el.replaceWith(now); if (at) (now.querySelector(`[data-chat="${at}"]`) ?? now.querySelector('button'))?.focus({ preventScroll: true });
 }
@@ -171,14 +173,14 @@ const kv = (label, body) => `<div class="kvrow"><span class="dim">${label}</span
 function jiraHtml() {
   const p = sheetProject(); if (!p) return '';
   const j = sheet.jira; const e = sheet.qedit?.[p.id] ?? { jql: '', filters: [], tests: {} };
-  const test = (k) => { const t = e.tests?.[k]; return !t ? '' : t.busy ? '<span class="dim">asking Jira…</span>' : t.ok ? `<span class="g pass" style="width:auto">${t.count}${t.capped ? '+' : ''} ticket${t.count === 1 ? ' matches' : 's match'}</span> <span class="dim">${t.sample.map((i) => esc(i.key)).join(', ')}</span>` : `<span class="g fail" style="width:auto">${esc(t.error)}</span>`; };
+  const test = (k) => { const t = e.tests?.[k]; return !t ? '' : `<span data-tested="${esc(p.id)}:${k}">${t.busy ? '<span class="dim">asking Jira…</span>' : t.ok ? `<span class="g pass" style="width:auto">${t.count}${t.capped ? '+' : ''} ticket${t.count === 1 ? ' matches' : 's match'}</span> <span class="dim">${t.sample.map((i) => esc(i.key)).join(', ')}</span>` : `<span class="g fail" style="width:auto">${esc(t.error)}</span>`}</span>`; };
   return `<section class="sgroup" data-group="jira"><h3>Jira</h3>
     ${kv('Site', `<span>${esc(p.jira.site)} · ${esc(p.jira.email)}${j?.me ? ` <span class="g pass" style="width:auto">· signed in as ${esc(j.me.name)}</span>` : ''}</span>
       <span class="frow2"><input type="password" data-sheet-jira-token aria-label="Jira API token" placeholder="${p.jiraTokenSet ? 'new API token' : 'paste the API token'}" autocomplete="off" style="width:200px"><button class="btn" data-sheet="jira-connect" data-pid="${esc(p.id)}" ${j?.busy ? 'disabled' : ''}>${j?.busy ? 'connecting…' : 'sign in again'}</button>${j?.error ? `<span class="g fail" style="width:auto">${esc(j.error)}</span>` : ''}</span>${jiraTokenLine(p, j)}`)}
     <div class="s-q">${kv('Pickup query', `<textarea class="qjql" data-q="${esc(p.id)}:jql" rows="3" spellcheck="false" aria-label="Pickup query" placeholder="${esc(p.builtJql ?? 'empty: built from the setup')}">${esc(e.jql)}</textarea>
       ${e.jql.trim() && !/\bproject\s*(=|in\b)/i.test(e.jql) ? '<div class="g warn" style="width:auto">This query does not name a project. Every ticket it matches can be tested, commented on and moved.</div>' : ''}
       <div class="faint">Empty: the one built from the setup.</div>
-      <span class="frow2"><button class="btn" data-sheet="q-test" data-pid="${esc(p.id)}" data-k="jql">test the query</button><button class="btn ${e.jql.trim() !== (p.workflow.jql ?? '').trim() ? 'primary' : ''}" data-sheet="q-save" data-pid="${esc(p.id)}" title="Saving checks Jira at once and changes which tickets are queued, so it waits for this button">save the query</button>${e.error ? `<span class="g fail" style="width:auto">${esc(e.error)}</span>` : sheet.qnote ? `<span class="dim" role="status">${esc(sheet.qnote)}</span>` : ''}${test('jql')}</span>`)}
+      <span class="frow2"><button class="btn" data-sheet="q-test" data-pid="${esc(p.id)}" data-k="jql">test the query</button><button class="btn ${e.jql.trim() !== (p.workflow.jql ?? '').trim() ? 'primary' : ''}" data-sheet="q-save" data-pid="${esc(p.id)}" title="Saving checks Jira at once and changes which tickets are queued, so it waits for this button">save the query</button>${e.error ? `<span class="g fail" style="width:auto">${esc(e.error)}</span>` : sheet.qnote ? `<span class="dim" role="status" id="q-saved">${esc(sheet.qnote)}</span>` : ''}${test('jql')}</span>`)}
     ${kv('Saved filters', `${e.filters.map((f, i) => `<span class="frow2"><input type="text" data-q="${esc(p.id)}:f${i}:name" value="${esc(f.name)}" placeholder="name" aria-label="Filter name" style="width:160px"><input type="text" data-q="${esc(p.id)}:f${i}:jql" value="${esc(f.jql)}" placeholder="JQL" aria-label="Filter query" spellcheck="false" style="flex:1"><button class="btn" data-sheet="q-test" data-pid="${esc(p.id)}" data-k="${i}">test</button><button class="btn" data-sheet="q-del" data-pid="${esc(p.id)}" data-i="${i}">remove</button>${test(i)}</span>${f.touched && filterProblem(f) ? `<div class="g warn s-why" style="width:auto">Not saved yet: ${esc(filterProblem(f))}</div>` : ''}`).join('')}
       <div class="faint">Shown as chips beside "queue" and "sprint" above the ticket list. A filter is saved once it has a name and a query.</div>
       <span class="frow2"><button class="btn" data-sheet="q-add" data-pid="${esc(p.id)}">+ filter</button>${said('filters')}</span>`)}</div></section>`;
@@ -374,7 +376,7 @@ document.addEventListener('click', async (e) => {
     await openSetup(p);
   }
   else if (act === 'leaves') { sheet.leaves = !sheet.leaves; renderSheet(); }
-  else if (act === 'achilles-auto') { const on = !sheet.studio?.achilles?.auto; await window.lab.studio.achillesAuto(on); if (on) await window.lab.studio.achillesCheck(); await loadAppInfo(); renderSheet(); }
+  else if (act === 'achilles-auto') { const on = !sheet.studio?.achilles?.auto; const r = await window.lab.studio.achillesAuto(on); sheet.autoFail = r?.ok ? null : `Not saved: ${r?.error ?? 'Test Lab gave no answer'}`; if (on && r?.ok) { sheet.checking = true; window.lab.studio.achillesCheck().catch(() => {}).finally(async () => { sheet.checking = false; await loadAppInfo(); renderSheet(); }); /* (a download can take a minute: the switch is drawn as it is kept meanwhile) */ } await loadAppInfo(); renderSheet(); }
   else if (act === 'onboarding') openOnboarding();
   else if (act === 'notify-test') { sheet.notify.busy = true; renderSheet(); const r = await window.lab.notifyTest(); sheet.notify.busy = false; sheet.notify.test = r; renderSheet(); }
   else if (act === 'notify-system') await window.lab.notifyOpenSystem();
@@ -456,6 +458,8 @@ document.addEventListener('input', (ev) => {
   const k = ev.target.dataset?.q; if (!k || !sheet.qedit) return;
   const [pid, a, b] = k.split(':'); const e = sheet.qedit[pid]; if (!e) return;
   if (a === 'jql') e.jql = ev.target.value; else e.filters[Number(a.slice(1))][b] = ev.target.value;
+  // what Jira answered was about the query as it stood: the answer goes with it, and so does "saved" (the box is not drawn anew: the cursor is in it)
+  if (a === 'jql' || b === 'jql') { const n = a === 'jql' ? 'jql' : a.slice(1); delete e.tests?.[n]; const q = document.querySelector(`#sheet [data-tested="${CSS.escape(pid)}:${n}"]`); q?.remove(); if (a === 'jql') { sheet.qnote = null; document.getElementById('q-saved')?.remove(); } }
 });
 
 document.addEventListener('change', async (e) => {
