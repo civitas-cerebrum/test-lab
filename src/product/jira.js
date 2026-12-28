@@ -191,15 +191,17 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
     },
     // What a ticket has attached, to look before an upload whose answer was lost is sent again.
     attachments: async (key) => (sure(await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'attachment' })}`), (r) => r?.fields).fields.attachment ?? []).map((a) => ({ name: a.filename, size: a.size ?? null, created: a.created ?? null })),
-    // The pull requests Jira's development panel shows for a ticket (read-only; empty where nothing is connected).
+    // The pull requests Jira's development panel shows for a ticket (read-only; empty where nothing is connected). unread: the
+    // places it could not be asked about now. That is not the same as none; a clear no (not connected, not allowed) is.
     pullRequests: async (issueId) => {
       if (!issueId) return [];
-      const out = [];
+      const out = []; const unread = [];
       for (const app of ['GitHub', 'githube', 'bitbucket', 'gitlab']) {
-        let r; try { r = await call('GET', `/rest/dev-status/latest/issue/detail?${q({ issueId, applicationType: app, dataType: 'pullrequest' })}`); } catch { continue; }
+        let r; try { r = await call('GET', `/rest/dev-status/latest/issue/detail?${q({ issueId, applicationType: app, dataType: 'pullrequest' })}`); } catch (err) { if (![403, 404].includes(err.status) && !/^Jira answered 4(?!08|29)/.test(err.message)) unread.push(app); continue; }
+        if (!r) { unread.push(app); continue; }
         for (const d of r?.detail ?? []) for (const pr of d.pullRequests ?? []) out.push({ url: pr.url, name: clip(pr.name, 200), status: pr.status, branch: pr.source?.branch ?? null, repo: pr.repositoryName ?? null });
       }
-      return out.slice(0, 10);
+      return Object.assign(out.slice(0, 10), { unread });
     },
     comment: async (key, markdown) => { const c = await call('POST', `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, { body: markdownToAdf(markdown) }); if (!c?.id) throw unreadable(); return { id: c.id, url: `${base}/browse/${key}?focusedCommentId=${c.id}` }; },
   };

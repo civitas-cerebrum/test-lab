@@ -16,7 +16,7 @@ module.exports = function startJira() {
   // refusals on demand: the next n attachment uploads or moves fail (product checks set them; window checks GET /__fail)
   // (429: not done, for sure). lost.<what>: the write is done but its answer never arrives (the connection is cut)
   // odd.<what>: the write is done and the answer is this, once: a status (500), 'cut' (it breaks off), 'page' (a proxy's), '{}'
-  const fails = { attach: 0, transition: 0, comment: 0, issue: 0, search: 0, link: 0, myself: 0, statuses: 0 }; const lost = { issue: 0, comment: 0, transition: 0, attach: 0, pr: 0, link: 0 }; const odd = {}; let refusal = 429;
+  const fails = { attach: 0, transition: 0, comment: 0, issue: 0, search: 0, link: 0, myself: 0, statuses: 0, pulls: 0 }; const lost = { issue: 0, comment: 0, transition: 0, attach: 0, pr: 0, link: 0 }; const odd = {}; let refusal = 429;
   const dead = { on: false }; // nobody gets an answer any more, and nothing more is written
   const clock = { off: 0, dated: true }; const jiraNow = () => new Date(Date.now() + clock.off).toISOString(); // clock.off: how far Jira's clock is from this computer's; dated: its answers say the time
   const waiting = {}; const ops = [['Backlog', 'new'], ['Building', 'indeterminate'], ['Ready to test', 'indeterminate'], ['Shipped', 'done']].map(([name, key]) => ({ name, statusCategory: { key } }));
@@ -72,7 +72,8 @@ module.exports = function startJira() {
       if (p === '/rest/api/3/project/OPS/statuses') return send(200, [{ name: 'Task', subtask: false, statuses: ops }, { name: 'Defect', subtask: false, statuses: ops }]); // another team, other words
       if (p === '/rest/api/3/issueLinkType') return send(200, { issueLinkTypes: [{ name: 'Blocks', outward: 'blocks', inward: 'is blocked by' }, { name: 'Relates', outward: 'relates to', inward: 'relates to' }] });
       if (p === '/rest/api/3/field') { const go = () => send(200, [{ id: 'customfield_10050', name: 'Story points', custom: true, schema: { type: 'number' } }, ...extraFields]); if (held) held.push(go); else go(); return; }
-      if (p === '/rest/dev-status/latest/issue/detail') return send(200, u.searchParams.get('applicationType') === 'GitHub' ? { detail: [{ pullRequests: [{ url: 'https://github.com/example-shop/web/pull/42', name: 'Discount codes', status: 'OPEN', source: { branch: 'feature/discounts' }, repositoryName: 'example-shop/web' }] }] } : { detail: [] });
+      if (p === '/rest/dev-status/latest/issue/detail' && fails.pulls > 0 && u.searchParams.get('applicationType') === 'GitHub') { fails.pulls -= 1; return send(503, { errorMessages: ['Jira is busy. Try again later.'] }); }
+      if (p === '/rest/dev-status/latest/issue/detail') return send(200, u.searchParams.get('applicationType') === 'GitHub' && !odd.noPulls ? { detail: [{ pullRequests: [{ url: 'https://github.com/example-shop/web/pull/42', name: 'Discount codes', status: 'OPEN', source: { branch: 'feature/discounts' }, repositoryName: 'example-shop/web' }] }] } : { detail: [] });
       if (p === '/rest/api/3/issue' && req.method === 'POST') {
         const f = JSON.parse(body).fields;
         if (String(f.summary).includes('[stub:refuse]')) return send(400, { errors: { components: 'Component/s is required.' } });
