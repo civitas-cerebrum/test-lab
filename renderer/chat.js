@@ -134,6 +134,8 @@ function waitingRows(h) {
 // (Test Lab decides which: a folder this start needs, found by the check or named by Claude Code when it refused)
 const canAllow = (h) => h?.problem?.kind === 'trust' && !!h.problem.allow;
 // Test Lab's own question; Allow has Test Lab record the person's OK in Claude Code's settings, for that folder only
+// The folder the question is about, as it is known now
+const allowFolder = () => { const pb = chat.health?.problem; return (pb?.allow ? pb.folder : chat.health?.workspace) ?? null; };
 let allowAsked = null; // the open question (icons.js): Esc is Not now, but not while the OK is being recorded
 function renderAllow() {
   let el = $('#coord-dialog');
@@ -141,13 +143,21 @@ function renderAllow() {
   const fresh = !el; if (!el) { el = document.createElement('div'); el.id = 'coord-dialog'; document.body.appendChild(el); }
   const a = chat.allow; const pb = chat.health?.problem;
   const dir = (pb?.allow ? pb.shownAt ?? pb.folder : null) ?? chat.health?.workspaceShown ?? chat.health?.workspace ?? '';
-  const asked = pb?.allow ? pb.folder : chat.health?.workspace;
+  const asked = allowFolder(); a.of = asked;
   el.innerHTML = `<div class="cd-box" role="dialog" aria-modal="true"><h3>Let the coordinator work in this folder?</h3>
     <code class="cd-path">${esc(dir)}</code>${asked && dir !== asked ? `<p class="dim">The coordinator works in ${esc(asked)}, inside that git checkout; Claude Code keeps its trust at the checkout's root.</p>` : ''}
     <p class="dim">The coordinator runs here, and Claude Code has not been told yet that you trust this folder. Trusting it lets Claude Code sessions read and act on files in it. On Allow, Test Lab records your OK in Claude Code's settings for this folder only, after keeping a copy of those settings.</p>
+    ${a.moved ? `<div class="g warn cd-err" role="alert">The coordinator's folder changed while this was open, and nothing was recorded. It would work in the folder above now.</div>` : ''}
     ${a.error ? `<div class="g fail cd-err">${esc(a.error)} Press try again, or Not now.</div>` : ''}
     <div class="frow2"><span class="grow"></span><button class="btn" data-chat="not-now" ${a.busy ? 'disabled' : ''}>Not now</button><button class="btn primary" data-chat="allow" ${a.busy ? 'disabled' : ''}>${a.busy ? 'recording…' : a.error ? 'try again' : 'Allow'}</button></div></div>`;
   if (fresh) allowAsked = openQuestion({ root: el, box: () => el.querySelector('.cd-box'), leave: () => { if (!chat.allow?.busy) el.querySelector('[data-chat=not-now]').click(); }, safe: '[data-chat=not-now]' }); else allowAsked?.back();
+}
+// The coordinator's folder changed under the open question (a project added, removed or moved): it asks about the new one,
+// with the keyboard on the safe answer again; when there is nothing left to ask, it goes.
+function allowFits() {
+  if (redrawLater('allow', allowFits)) return; if (!chat.allow || chat.allow.busy || !chat.health || allowFolder() === chat.allow.of) return;
+  if (!allowFolder() || (!canAllow(chat.health) && chat.health.workspaceTrusted)) { chat.allow = null; renderAllow(); return; }
+  chat.allow = { busy: false, error: null, moved: true }; renderAllow(); document.querySelector('#coord-dialog [data-chat=not-now]')?.focus();
 }
 const panelSays = () => { const h = ownOf(chat.health); return JSON.stringify([coordWord(), needsLine(h), h?.mode ?? null]); };
 // What an action came to. It is about the coordinator as it was then: gone when it starts or stops later
@@ -159,7 +169,7 @@ async function refreshHealth() {
   if (chat.open && (book !== (chat.health?.handbook ?? null) || said !== panelSays())) renderChat();
   // an open Settings page too, with the list of sessions there: read again while it is on the screen
   const list = chat.sessions; if (list && typeof sheet !== 'undefined' && sheet.mode === 'settings') { const now = await window.lab.coordinatorSessions().catch(() => null); if (now && chat.sessions === list) chat.sessions = now; }
-  drawCoordinator(); if (typeof onCoordHealth === 'function') onCoordHealth();
+  allowFits(); drawCoordinator(); if (typeof onCoordHealth === 'function') onCoordHealth();
   if (before !== `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}` && state.model && typeof renderLoop === 'function') renderLoop();
   const waiting = waitingRows(chat.health);
   if (waiting.join() !== (state.waiting ?? []).join()) { state.waiting = waiting; if (typeof renderList === 'function') renderList(); }
@@ -307,8 +317,9 @@ document.addEventListener('click', async (e) => {
   else if (act === 'allow-ask') { chat.allow = { busy: false, error: null }; renderAllow(); }
   else if (act === 'not-now') { chat.allow = null; renderAllow(); await window.lab.coordinatorNotNow(); }
   else if (act === 'allow') {
-    chat.allow = { busy: true, error: null }; renderAllow();
-    const r = await window.lab.coordinatorAllow();
+    const of = chat.allow?.of; chat.allow = { busy: true, error: null }; renderAllow();
+    const r = await window.lab.coordinatorAllow(of);
+    if (r.changed) { chat.allow = { busy: false, error: null, of }; await refreshHealth(); if (chat.allow && !chat.allow.moved) renderAllow(); return; }
     chat.allow = r.ok ? null : { busy: false, error: r.error }; renderAllow();
     await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat();
   }

@@ -28,7 +28,7 @@ contextBridge.exposeInMainWorld('lab', {
   coordinatorOwn: () => ipcRenderer.invoke('coordinator-own'),
   coordinatorKeep: (on) => ipcRenderer.invoke('coordinator-keep', on),
   coordinatorRetry: () => ipcRenderer.invoke('coordinator-retry'),
-  coordinatorAllow: () => ipcRenderer.invoke('coordinator-allow'),
+  coordinatorAllow: (folder) => ipcRenderer.invoke('coordinator-allow', folder),
   coordinatorAskText: (on) => ipcRenderer.invoke('coordinator-ask-text', on),
   coordinatorNotNow: () => ipcRenderer.invoke('coordinator-not-now'),
   consoleOpen: (size) => ipcRenderer.invoke('console-open', size),

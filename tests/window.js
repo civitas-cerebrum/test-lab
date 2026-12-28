@@ -5,7 +5,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs'); const path = require('node:path');
 const root = path.join(__dirname, '..');
 const only = process.argv.slice(2); // e.g. node tests/window.js console
-const STEPS = ['studio', 'search', 'jql', 'setup', 'setup-projects', 'loop-page', 'keyboard', 'focus', 'usability', 'onboarding', 'clicks', 'daily', 'stages', 'two-projects', 'settings', 'permissions', 'custom', 'custom-run', 'holds', 'inbox', 'drafts', 'slips', 'auto-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
+const STEPS = ['studio', 'search', 'jql', 'setup', 'setup-projects', 'loop-page', 'keyboard', 'focus', 'usability', 'onboarding', 'clicks', 'daily', 'stages', 'two-projects', 'settings', 'permissions', 'custom', 'custom-run', 'holds', 'inbox', 'drafts', 'slips', 'auto-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-moved', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
 // a misspelt step would run nothing and still say that all checks passed
 { const unknown = only.filter((x) => !STEPS.includes(x)); if (unknown.length) { console.error(`Unknown step: ${unknown.join(', ')}. Steps: ${STEPS.join(', ')}`); process.exit(2); } }
 // a run that passed leaves nothing, its screenshots (shots/) included: TEST_LAB_KEEP=1 keeps them. The steps that make the
@@ -155,6 +155,8 @@ function electronBin() {
     // a configured project (the studio step's data, copied when the step starts) and the data folder not trusted yet
     'coordinator-project': coEnv('project', { TEST_LAB_CLAUDE_CONFIG: trustFile('project', []), TEST_LAB_SESSIONS_HOME: coHome('project'), TEST_LAB_USERDATA: path.join(T, 'userdata-project') }),
     'coordinator-allow': coEnv('allow', { TEST_LAB_CLAUDE_CONFIG: trustFile('allow', []), TEST_LAB_SESSIONS_HOME: coHome('allow'), TEST_LAB_USERDATA: coData('allow', {}) }),
+    // the projects change while the question about the coordinator's folder is open
+    'coordinator-moved': coEnv('moved', { TEST_LAB_WORKSPACE: (() => { const w = path.join(T, 'moved', 'shop'); for (const d of [w, path.join(T, 'moved', 'api')]) fs.mkdirSync(d, { recursive: true }); return w; })(), TEST_LAB_CLAUDE_CONFIG: trustFile('moved', []), TEST_LAB_SESSIONS_HOME: coHome('moved'), TEST_LAB_USERDATA: coData('moved', {}) }),
     // a git checkout inside the (trusted) test folder, as on the live machine
     'coordinator-git': coEnv('git', { TEST_LAB_WORKSPACE: (() => { const w = path.join(T, 'ws-b', 'git-ws'); fs.mkdirSync(path.join(w, '.git'), { recursive: true }); return w; })(), TEST_LAB_SESSIONS_HOME: coHome('git'), TEST_LAB_USERDATA: coData('git', {}) }),
     // a stopped loop of the person's own is remembered, in another folder than the one Test Lab's own would run in
