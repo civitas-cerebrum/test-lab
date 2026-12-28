@@ -17,7 +17,9 @@ window.addEventListener('pointerup', () => { if (steady.by === 'press') setTimeo
 window.addEventListener('click', () => { if (steady.by) { steady.by = null; setTimeout(letGo, 0); } }, true); // what the click does draws at once
 window.addEventListener('pointercancel', () => setTimeout(letGo, 0), true);
 window.addEventListener('pointermove', (e) => { if (steady.by === 'press' && !e.buttons) letGo(); }, true);
-window.addEventListener('blur', () => { if (steady.by) setTimeout(letGo, 0); });
+// (another window that comes to the front during a press does not end it: the release still comes here, and a redraw before it
+// took the button away under it. When it does not come, the page waits a second, no longer)
+window.addEventListener('blur', () => { if (steady.by === 'press') { clearTimeout(steady.timer); steady.timer = setTimeout(letGo, 1000); } else if (steady.by) setTimeout(letGo, 0); });
 // a dropdown keeps the release for itself: choosing in it, or any key, ends the press
 window.addEventListener('change', (e) => { if (steady.by === 'press' && e.target?.tagName === 'SELECT') { steady.by = null; setTimeout(letGo, 0); } }, true);
 // A closed dropdown changes with every letter typed at it, and on Windows with every arrow: on the way to "live2" it was
