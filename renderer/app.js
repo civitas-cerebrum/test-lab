@@ -833,6 +833,9 @@ let opener = null; // what had the focus when the preview opened
 document.addEventListener('focusin', (e) => {
   const to = e.target.dataset?.edge; if (!to) return; const all = [...e.target.parentElement.querySelectorAll('button, a[href], video, [tabindex="0"]:not([data-edge])')]; (to === 'first' ? all[0] : all.at(-1))?.focus();
 });
+// (from the preview itself, where the keyboard is when it opens, the first Tab goes to its first control and Shift+Tab to its last;
+// caught on its way down, as the projects view keeps its keys to itself)
+window.addEventListener('keydown', (e) => { if (e.key !== 'Tab' || !['preview', 'viewer'].includes(e.target.id)) return; e.preventDefault(); const all = [...e.target.querySelectorAll('button, a[href], video, [tabindex="0"]:not([data-edge])')]; (e.shiftKey ? all.at(-1) : all[0])?.focus(); }, true);
 function openViewer(list, i) { state.viewer = { list, i }; showViewer(); }
 function stepViewer(n) { const v = state.viewer; if (!v) return; v.i = (v.i + n + v.list.length) % v.list.length; showViewer(); }
 function viewPath(p) { const name = p.split(/[\\/]/).pop(); const ext = name.split('.').pop().toLowerCase(); openViewer([{ path: p, name, kind: ext === 'md' ? 'doc' : ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) ? 'image' : ['mp4', 'webm', 'mov'].includes(ext) ? 'video' : 'text' }], 0); }
