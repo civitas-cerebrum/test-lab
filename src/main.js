@@ -400,6 +400,7 @@ function questionNow() {
   startProblem = doubt ? trustQuestion(doubt, ws, c) : null; ensureFailedAt = 0; ensureKey = null; return true; // (none needed: the next look starts it)
 }
 async function startCoordinator(c, request = null, { check = true } = {}) {
+  await coStop.idle(); // (a stop that is still on its way would end the one started now)
   if (ensuring) return { ok: false, error: 'Test Lab is already starting the coordinator' };
   // a start in a folder Claude Code does not trust fails: say so, and let the owner answer Claude Code's prompt first
   const resumeIt = !!c?.sessionId;
@@ -452,7 +453,7 @@ async function restartCoordinator(c) {
   try {
     ensuring = true; // (no start of its own in between)
     try {
-      const s = await loop.control({ action: 'stop', claudeBin: claudeBin(), job: c.job }); if (!s.ok) return s;
+      const s = await coStop.once(c.job, c); if (!s.ok) return s;
       for (let i = 0; i < 20 && ((await loop.listSessions(claudeBin()))?.some((x) => x.id === c.job) || loop.says(c.job) === 'works'); i += 1) await new Promise((r) => setTimeout(r, 500)); // (it is listed until it has ended)
     } finally { ensuring = false; }
     const r = await startCoordinator(c); return r.ok ? { ...r, note: 'Restarted.' } : { ...r, error: `The coordinator was stopped, and could not be started again: ${r.error}` };
@@ -901,15 +902,16 @@ app.whenReady().then(() => {
       // the person starts it: their earlier stop no longer holds
       coStop.drop(); r = await startCoordinator(co);
       if (r.ok) prefs.set({ stoppedByUser: false });
-    } else {
+    } else if (restarting) r = { ok: false, error: 'Test Lab is restarting the coordinator. Try again when it runs' };
+    else {
+      if (action !== 'stop') coStop.drop(); // (first: a look must not ask for the old stop again while the session is started)
       // a restart loads what the session was started with, so the handbook is put right first
       const book = action === 'restart' && co?.cwd ? prepareHandbook(co.cwd, { owned: co.owned !== false }) : null;
       if (book && !book.ok && book.left) r = { ok: false, error: `${loop.called(co.name)} was not restarted: something in ${book.dir} could not be removed (${book.error}), and it may load it.` };
       else if (action === 'restart' && co?.sessionId && co.owned === true) r = await restartCoordinator(co);
       else if (action === 'stop' && co?.job) r = await coStop.ask(co.job, co); // stopped from Test Lab: it stays stopped until the person starts it again
-      else r = await loop.control({ action: String(action), claudeBin: claudeBin(), workspace: loopWorkspace(), job: co?.job ?? null, coordinator: co });
+      else { await coStop.idle(); r = await loop.control({ action: String(action), claudeBin: claudeBin(), workspace: loopWorkspace(), job: co?.job ?? null, coordinator: co }); }
       if (r.ok && action === 'stop') startProblem = null; // (why an earlier start failed is over with it)
-      if (action !== 'stop') coStop.drop();
       if (r.ok || action !== 'stop') closeConsole(); // (not stopped: it works on, and so does its terminal)
     }
     await watchHealth();

@@ -23,22 +23,28 @@ const SESSION_ID = /^[a-f0-9-]{36}$/;
 const DEFAULTS = { keepRunning: true, stoppedByUser: false };
 // The person's Stop of the coordinator, until Claude Code says that it has ended: written down (stopping) before it is asked,
 // so that it is asked again after Test Lab was closed or killed in between, and dropped when they start it again.
-// One stop at a time: while Claude Code is at it, a second press waits for its answer, and a look asks for nothing.
+// At most one stop is under way, and it belongs to one session: who asks for that one's stop meanwhile gets its answer, one of
+// another session waits for it, and a look asks for nothing. Nothing is started before it is over (idle): a stop that is late
+// would end the session that was started since.
 // control(job, coordinator): asks for the stop, as src/loop.js does. ended(): it has, or is not in the list any more
 function createStop({ prefs, control, ended = () => {} }) {
-  let known; let under = null; const save = (x, more = {}) => { known = x; prefs().set({ stopping: x ? { job: x.job, name: x.coordinator?.name ?? null } : null, ...more }); }; const OVER = { stoppedByUser: true }; // (it stays stopped until the person starts it again)
+  let known; let lane = null; const save = (x, more = {}) => { known = x; prefs().set({ stopping: x ? { job: x.job, name: x.coordinator?.name ?? null } : null, ...more }); }; const OVER = { stoppedByUser: true }; // (it stays stopped until the person starts it again)
   const wanted = () => { if (known === undefined) { const x = prefs()?.read().stopping; if (!prefs()) return null; known = typeof x?.job === 'string' && x.job ? { job: x.job, coordinator: { name: typeof x.name === 'string' ? x.name : null }, error: 'Test Lab tries again by itself.' } : null; } return known; };
+  const once = (job, coordinator, wants = () => true) => {
+    if (lane?.job === job) return lane.asked; const before = lane?.asked; const mine = { job }; lane = mine;
+    mine.asked = (async () => { try { await (before ? before.catch(() => {}) : null); if (before && !wants()) return { ok: false, error: 'It was started again meanwhile' }; return await control(job, coordinator); } finally { if (lane === mine) lane = null; } })();
+    return mine.asked;
+  };
   // (then: what its answer comes to, unless the person started it again, or stopped another one, in between)
-  const go = (x, then) => { const mine = { x, asked: (async () => { try { const r = await Promise.resolve().then(() => control(x.job, x.coordinator)); if (known === x) then(r); return r; } finally { if (under === mine) under = null; } })() }; under = mine; return mine.asked; };
+  const go = async (x, then) => { const r = await once(x.job, x.coordinator, () => known === x); if (known === x) then(r); return r; };
   return {
-    wanted, drop() { if (wanted()) save(null); },
+    wanted, once, drop() { if (wanted()) save(null); }, async idle() { while (lane) await lane.asked.catch(() => {}); },
     ask(job, coordinator) {
-      if (under && under.x === known && known?.job === job) return under.asked;
-      const x = { job, coordinator, error: 'Test Lab tries again by itself.' }; save(x);
+      const x = lane?.job === job && known?.job === job ? known : { job, coordinator, error: 'Test Lab tries again by itself.' }; if (x !== known) save(x);
       return go(x, (r) => { if (r.still) x.error = r.error; else save(null, r.ok ? OVER : {}); });
     },
     async again() {
-      const x = wanted(); if (!x || under?.x === x) return;
+      const x = wanted(); if (!x || lane) return;
       try { await go(x, (r) => { if (r.still) { x.error = r.error; return; } save(null, OVER); ended(); }); } catch { /* the next look */ }
     },
   };
