@@ -361,7 +361,7 @@ body.docked #chat { box-shadow: none; }
 .c-head { flex-direction: column; align-items: stretch; gap: 4px; }
 .c-head .c-row { display: flex; gap: 10px; align-items: center; min-width: 0; }
 .c-head .icon-btn, .c-head .c-row > b { flex-shrink: 0; white-space: nowrap; }
-.c-head .pill { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-head .pill { letter-spacing: normal; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .c-head .c-row > .grow { flex: 1 1 0; }
 /* the session's name has a line of its own under the title: neither is cut for the other in a narrow panel */
 .c-head .c-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: 0; }
