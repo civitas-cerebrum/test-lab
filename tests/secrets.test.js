@@ -120,6 +120,14 @@ put('out/p.png', `DB_PASSWORD=${S}`); assert.deepEqual(secretsInFile(path.join(r
   }
   const words = 'The tester opened the shop, passed the demo step and tested it. Words like this, admin, latest, Contest, dGVz, YWRt, VERDICT: pass, 12:45, order 123456, aGVsbG8 and MTIz stand as they are.';
   for (const v of ['q9z!', 'a1&b', 'zz<1', 'p"w1', 'hey1', '9 81']) if (mask([v], words) !== words) bad.push(`a short value covers ordinary words: ${v}: ${mask([v], words)}`);
+  // LAB-D423 an env file in JSON, nested or not, and what .envrc exports, by the same rules as KEY=value
+{ const J = 'json'; const names = (d, un) => envSecrets(path.join(repo, d), un).map((x) => x.name).sort(); const j = (f, o) => put(`${J}/${f}`, typeof o === 'string' ? o : JSON.stringify(o, null, 2));
+  j('.env.json', { STAGING_LOGIN: `${S}1`, BASE_URL: 'https://staging.example.test', COUNTRY: 'Netherlands', EMAIL: 'qa@example.test', RETRIES: 3, API_TOKEN: 'staging', DB_PASSWORD: 'wobbly.fish.ten', PIN_CODE: 4821 });
+  j('web/cypress.env.json', { shop: { users: [{ name: 'Tess', password: 'greenapples2!' }], api: { clientSecret: `${S}2` } }, passwords: { admin: 'tulip4Ridge!', locale: 'nl-NL' }, tokens: [`${S}3`] }); j('.env.example.json', { DB_PASSWORD: `${S}n` });
+  j('a/.envrc', `use node\nexport A_TOKEN=${S}4 B_SECRET="blue \\"horse\\" 9"\nif true; then export C_PASSWORD='wobbly.fish.six'; fi; export D_TOKEN=${S}5\ndotenv\n`); j('b/.env', `GOOGLE_KEY='{"type":"service_account","client_secret":"${S}6"}'\n`);
+  const un = []; const e = envSecrets(path.join(repo, J), un); assert.deepEqual(un, []); assert.deepEqual([...new Set(e.map((x) => x.name))].sort(), ['A_TOKEN', 'B_SECRET', 'C_PASSWORD', 'DB_PASSWORD', 'D_TOKEN', 'STAGING_LOGIN', 'clientSecret', 'password', 'passwords_admin', 'client_secret', 'GOOGLE_KEY', 'tokens'].sort(), 'which values count');
+  holds([[`GET /login ${S}1 200`, 'STAGING_LOGIN'], ['typed greenapples2!', 'password'], [`saw ${S}2`, 'clientSecret'], ['blue "horse" 9', 'B_SECRET']], e); passes(['Netherlands, nl-NL, https://staging.example.test, qa@example.test, staging, Tess, 4821'], e);
+  put(`${J}2/.env.json`, `{ "A_PASSWORD": "${S}", // not JSON\n`); const u2 = []; names(`${J}2`, u2); assert.deepEqual(u2, ['.env.json'], 'one that cannot be made out is said'); }
   // nothing that a short value's base64 leaves is a plain word or a number, and none of four characters is looked for
   for (const v of ['i\xb7\x1ey', 'q9z!', 'Shop1', '12345']) for (const s of everySpelling([v])) if (s !== v && !/[^A-Za-z0-9]/.test(s) && (s.length < 6 || /^(?:[A-Za-z]?[a-z]+|[A-Z]+|\d+)$/.test(s))) bad.push(`too short to look for: ${s} (${v})`);
 }

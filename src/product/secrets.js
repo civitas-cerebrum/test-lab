@@ -308,6 +308,29 @@ function envPairs(t) {
   }
   return out;
 }
+// what .envrc exports, as a shell reads it: several on one line, after a ; or a condition, over more lines inside quotes
+function exported(t) {
+  const out = []; const rest = t.replace(/(^|[;&|{(]|\bthen\b|\belse\b)([ \t]*)(?:export|declare[ \t]+-x|typeset[ \t]+-x)[ \t]+((?:[A-Za-z_]\w*=(?:"(?:[^"\\]|\\[^])*"|'[^']*'|[^\s;&|]*)[ \t]*)+)/gm, (_, a, b, all) => {
+    for (const m of all.matchAll(/([A-Za-z_]\w*)=(?:"((?:[^"\\]|\\[^])*)"|'([^']*)'|([^\s;&|]*))/g)) out.push([m[1], m[2]?.replace(/\\(["\\$`])/g, '$1').replace(/\\\n/g, '') ?? m[3] ?? m[4]]); return `${a}${b}`; });
+  return [...out, ...envPairs(rest)];
+}
+// The strings of a JSON env file, however deep: by their own key, or in a list or a group by the key that names it
+// ("passwords": { "admin": … }), where only what looks like a sign-in counts. null: it is no JSON
+function jsonPairs(t) {
+  let j; try { j = JSON.parse(t.replace(/^\uFEFF/, '')); } catch { return null; } if (!j || typeof j !== 'object') return null; const out = []; const todo = [[j, '', null]];
+  for (let n = 0; todo.length && n < 200_000; n += 1) {
+    const [v, key, group] = todo.pop(); if (typeof v === 'string') { const own = kindOf(key); const of = !own && group && typed(v, true) && !/^[a-z]{2}(?:-[a-z]+)+-?\d[a-z]?$/.test(v) ? group : null; out.push([of ? `${of}_${key}` : key, v]); continue; }
+    if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) todo.push(Array.isArray(v) ? [x, key, group] : [x, k, ['pass', 'open'].includes(kindOf(key)) ? key : group]);
+  }
+  return out;
+}
+const yamlPairs = (t) => [...t.matchAll(/^[ \t]*(?:-[ \t]+)?["']?([A-Za-z_][\w.-]{0,80})["']?[ \t]*:[ \t]+(?:"([^"\n]*)"|'([^'\n]*)'|([^\n#]+))/gm)].map((m) => [m[1], (m[2] ?? m[3] ?? m[4]).trim()]);
+// null: it is one that cannot be made out
+function pairsOf(name, t) {
+  if (/^\s*[[{]/.test(t.replace(/^\uFEFF/, ''))) return jsonPairs(t) ?? (/\.json$/i.test(name) || !envPairs(t).length ? null : envPairs(t));
+  if (/\.json$/i.test(name) && t.trim() && !envPairs(t).length) return null;
+  return /\.ya?ml$/i.test(name) ? [...yamlPairs(t), ...envPairs(t)] : /^\.envrc/i.test(name) ? exported(t) : envPairs(t);
+}
 function envSecrets(repo, unread = []) {
   const files = []; let level = repo ? [repo] : []; let seen = 0;
   for (let depth = 0; depth <= 6 && level.length; depth += 1) {
@@ -323,7 +346,8 @@ function envSecrets(repo, unread = []) {
   const take = (name, value, kind) => { if (value.length < 6 || hollow(value) || ordinary(value) || /^[\d.,:]+$/.test(value) || /^[^\s@]+@[^\s@]+$/.test(value) && kind !== 'pass') return; if (kind === 'pass' || kind === 'open' ? true : randomish(value) && !/_ID$/i.test(name)) if (!out.has(value)) out.set(value, name); };
   for (const f of files) {
     let t = ''; try { const st = fs.statSync(f); if (!st.isFile()) continue; if (st.size > 2e6) throw new Error('too big'); t = fs.readFileSync(f, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') unread.push(path.relative(repo, f).split(path.sep).join('/')); continue; }
-    for (const [name, whole] of envPairs(t)) {
+    const all = pairsOf(path.basename(f), t); if (!all) { unread.push(path.relative(repo, f).split(path.sep).join('/')); continue; }
+    for (const [name, whole] of all.flatMap(([k, v]) => (/^\s*\{/.test(v) ? [[k, v], ...(jsonPairs(v) ?? [])] : [[k, v]]))) { // (a value can be JSON itself: a service account's key)
       let value = whole; const inUrl = /^[a-z][\w+.-]*:\/\/[^\s/:@]+:([^\s/@]+)@/i.exec(value); if (inUrl) value = inUrl[1]; else if (/^[a-z]+:\/\//i.test(value)) continue;
       const kind = inUrl ? 'pass' : kindOf(name); take(name, value, kind);
       const parts = value.split(/\n|\\n/); if (parts.length > 1) for (const x of parts) if (randomish(x.trim()) && x.trim().length >= 12) take(name, x.trim(), kind); // a key's lines
