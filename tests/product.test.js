@@ -121,7 +121,9 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   const counting = (fn) => ({ ...kit.driver, start: (o) => { fn(); return kit.driver.start(o); } });
   const answered = (pp, key, states = ['awaiting-approval', 'posted'], id = pid) => () => { kit.answer(pp, id); const x = pp.status(id).tickets.find((y) => y.key === key); return x && states.includes(x.state) ? x : null; };
   const pipe = mk({ dir: `${dir}/state`, notify: (n) => { notes.push(n.title); noteEvents.push(n); } });
-  assert((await pipe.poll(pid)).ok);
+  // (on a slow computer the clock moves on between two tickets of one check: they stand in Jira's order all the same)
+  { const iso = Date.prototype.toISOString; let n = 0; Date.prototype.toISOString = function () { return iso.call(new Date(this.getTime() + (n += 1))); }; try { assert((await pipe.poll(pid)).ok); } finally { Date.prototype.toISOString = iso; } }
+  assert.deepEqual(pipe.status(pid).tickets.filter((x) => x.state === 'queued').map((x) => x.key), ['SHOP-101', 'SHOP-102', 'SHOP-104'], 'the order of what one check brought');
   let st = pipe.status(pid);
   assert.deepEqual(st.tickets.map((t) => t.key).sort(), ['SHOP-101', 'SHOP-102', 'SHOP-104']);
   console.log('3 poll queued:', st.tickets.map((t) => t.key).sort().join(', '), '| JQL:', triggerJql(saved.project));

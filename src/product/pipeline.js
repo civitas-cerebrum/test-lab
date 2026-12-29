@@ -1454,10 +1454,11 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     const current = projects.get(pid); if (!current) return { ok: false, error: 'No such project' };
     if (pollQueries(current) !== asked) return again > 0 ? poll(pid, again - 1) : { ok: false, error: 'The pickup query kept changing; not polled.' };
     update(pid, (st) => {
+      const at = now(); // one time for all that this check brings: each its own, and their order hung on whether the clock moved on between two of them
       notBefore.delete(pid); woken.jira = Date.now(); st.lastPoll = now(); st.lastError = null; st.lastErrorKind = null; if (more) st.more = true; else delete st.more; if (aside.length) st.stagesAside = aside; else delete st.stagesAside;
       for (const { i, stage } of found.values()) {
         const t = st.tickets[i.key];
-        if (!t) { st.tickets[i.key] = { key: i.key, summary: i.summary, status: i.status, type: i.type, assignee: i.assignee, stage: stage.id, stageName: stage.name, state: 'queued', queuedAt: now(), runs: [], history: [], outside: false }; continue; }
+        if (!t) { st.tickets[i.key] = { key: i.key, summary: i.summary, status: i.status, type: i.type, assignee: i.assignee, stage: stage.id, stageName: stage.name, state: 'queued', queuedAt: at, runs: [], history: [], outside: false }; continue; }
         const said = told.get(i.key); const holds = said && said.run === t.runs?.at(-1)?.id && said.at === t.posted?.at; // (nothing of it changed while Jira answered)
         if (holds && said.stale) continue; // the ticket is somewhere else than the search says, or could not be asked: looked at again at the next check
         Object.assign(t, { summary: i.summary, type: i.type, assignee: i.assignee }); seenIn(t, i.status);
@@ -1468,7 +1469,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
           // the ticket moved on to another stage: what the last stage found travels with it
           if (IN_HAND.includes(t.state) || beingSent(pid, t.key)) continue;
           const waited = t.state === 'queued'; moveOn(t, stage);
-          Object.assign(t, { state: 'queued', queuedAt: now(), error: null, away: false }); if (!waited) { delete t.asked; delete t.pressed; }
+          Object.assign(t, { state: 'queued', queuedAt: at, error: null, away: false }); if (!waited) { delete t.asked; delete t.pressed; }
           if (tooOften(t, ahead)) turns.push(t);
           continue;
         }
@@ -1479,7 +1480,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
         const moved = t.state !== 'posted' || !t.posted?.status || t.posted.status !== i.status;
         if (beingSent(pid, t.key)) continue; // looked at again when that is done
         if ((t.away && moved && t.ownMove !== i.status && ['posted', 'skipped'].includes(t.state)) || (holds && said.back && ['posted', 'skipped'].includes(t.state))) {
-          const old = fromBefore(t); const move = turnOf(t)?.move ?? movedOut(t); t.movedOut = null; t.state = 'queued'; t.queuedAt = now(); if (t.draft) keepDraft(t, 'the ticket was handed back'); t.draft = null; t.error = null; delete t.asked; delete t.pressed; delete t.ownMove;
+          const old = fromBefore(t); const move = turnOf(t)?.move ?? movedOut(t); t.movedOut = null; t.state = 'queued'; t.queuedAt = at; if (t.draft) keepDraft(t, 'the ticket was handed back'); t.draft = null; t.error = null; delete t.asked; delete t.pressed; delete t.ownMove;
           if (turnOf(t)?.why !== 'again') { setTurn(t, null); if (holds && said.app) { setTurn(t, 'app', `An automation in Jira moved ${t.key} back to "${i.status}" right after Test Lab had moved it. ${RUN_OR_REMOVE}`); turnOf(t).move = move; turns.push(t); } else if (old) { setTurn(t, 'before', `${t.key} was tested by an earlier version of Test Lab and is back in "${i.status}". ${RUN_OR_REMOVE}`); turns.push(t); } else if (tooOften(t, ahead)) turns.push(t); }
         } else if (t.state === 'posted' || (holds && said.unsure && t.state === 'skipped')) {
           const was = turnOf(t)?.why; setTurn(t, null);
