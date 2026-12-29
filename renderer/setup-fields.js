@@ -293,7 +293,7 @@ function accessHtml(p) {
 }
 // "remove" acts at once; for a while a line in its place takes it back, with the password it had
 const UNDO_SHOWN = 15_000;
-const undoLine = (p, kind) => (sheet.undos ?? []).filter((u) => u.pid === p.id && u.kind === kind).map((u) => `<div class="frow2 s-undo" role="status"><span>${esc(u.name || (kind === 'env' ? 'The environment' : 'The account'))} removed${u.hadPassword ? ', with its password' : ''}</span><button type="button" class="btn" data-sheet="access-undo" data-id="${u.id}">undo</button></div>`).join('');
+const undoLine = (p, kind) => (sheet.undos ?? []).filter((u) => u.pid === p.id && u.kind === kind).map((u) => `<div class="frow2 s-undo" role="status"><span>${esc(u.name || (kind === 'env' ? 'The environment' : 'The account'))} removed${u.hadPassword ? ', with its password' : ''}</span><button type="button" class="btn" data-sheet="access-undo" data-id="${esc(u.id)}">undo</button></div>`).join('');
 function offerUndo(u) {
   (sheet.undos ??= []).push(u);
   u.timer = setTimeout(() => {

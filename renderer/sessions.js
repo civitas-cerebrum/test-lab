@@ -242,7 +242,7 @@ function ssDetailHtml(s) {
       ${s.talkStop ? `<p class="${s.talkStop.limit ? 'g warn' : 'dim'}" id="ss-stopped">You had reopened it to talk to it. ${esc(s.talkStop.why)}</p>` : ''}
       ${s.why ? `<p class="${s.limit_ ? 'g warn' : 'dim'}" id="ss-why">${esc(s.why)}</p>` : ''}
       <p class="dim">${esc(cont[1])} While it works it uses your Claude plan or API key.</p>
-      <h4>What it did last</h4>${steps == null ? '<div class="dim">Loading…</div>' : steps.length ? `<ol class="ss-steps">${steps.map((x) => `<li>${esc(x.label)}${x.count > 1 ? ` <span class="faint">×${x.count}</span>` : ''}</li>`).join('')}</ol>` : '<div class="dim">Nothing was recorded for this run.</div>'}
+      <h4>What it did last</h4>${steps == null ? '<div class="dim">Loading…</div>' : steps.length ? `<ol class="ss-steps">${steps.map((x) => `<li>${esc(x.label)}${x.count > 1 ? ` <span class="faint">×${esc(x.count)}</span>` : ''}</li>`).join('')}</ol>` : '<div class="dim">Nothing was recorded for this run.</div>'}
       <div class="dim">The full record is on the ticket: <a data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">open ${esc(s.key)}</a>, Activity tab.</div></div></div>`;
 }
 function sessionsPageHtml() {
