@@ -17,6 +17,8 @@ module.exports = function startJira() {
   // (429: not done, for sure). lost.<what>: the write is done but its answer never arrives (the connection is cut)
   // odd.<what>: the write is done and the answer is this, once: a status (500), 'cut' (it breaks off), 'page' (a proxy's), '{}'
   const fails = { attach: 0, transition: 0, comment: 0, issue: 0, search: 0, link: 0, myself: 0, statuses: 0, pulls: 0 }; const lost = { issue: 0, comment: 0, transition: 0, attach: 0, pr: 0, link: 0 }; const odd = {}; let refusal = 429;
+  // something other than Jira answers in its place, with status 200: instead.of(method, path, query) gives the body, or a status (undefined: Jira answers)
+  const instead = { of: null }; const PAGE = '<!doctype html><title>Sign in</title><p>Sign in to this network</p>';
   const dead = { on: false }; // nobody gets an answer any more, and nothing more is written
   const clock = { off: 0, dated: true }; const jiraNow = () => new Date(Date.now() + clock.off).toISOString(); // clock.off: how far Jira's clock is from this computer's; dated: its answers say the time
   const waiting = {}; const ops = [['Backlog', 'new'], ['Building', 'indeterminate'], ['Ready to test', 'indeterminate'], ['Shipped', 'done']].map(([name, key]) => ({ name, statusCategory: { key } }));
@@ -38,6 +40,9 @@ module.exports = function startJira() {
       if (p === '/__status') { issues[u.searchParams.get('key')].fields.status.name = u.searchParams.get('name'); return send(200, {}); } // somebody moved it in Jira
       if (p === '/__slow') { slow.comment = Number(u.searchParams.get('comment')) || 0; return send(200, slow); }
       if (p === '/__fail') { for (const k of Object.keys(fails)) if (u.searchParams.has(k)) fails[k] = Number(u.searchParams.get(k)); if (u.searchParams.has('lost')) lost[u.searchParams.get('lost')] = 1; refusal = Number(u.searchParams.get('code')) || 429; return send(200, fails); } // ?lost=comment: written, but no answer; ?code=400: a refusal that is not "busy"
+      if (p === '/__instead') { instead.of = u.searchParams.has('page') ? () => PAGE : null; return send(200, {}); } // ?page: a web page for every answer, until it is asked without
+      if (p === '/__signin') { res.setHeader('content-type', 'text/html'); return res.end(PAGE); }
+      { const x = p.startsWith('/rest/') ? await instead.of?.(req.method, p, u.searchParams) : undefined; if (x !== undefined) { if (typeof x === 'number') { res.writeHead(x); return res.end(); } if (x === 'redirect') { res.writeHead(302, { location: '/__signin' }); return res.end(); } if (x === 'cut') { res.writeHead(200, { 'content-type': 'application/json', 'content-length': '900' }); res.write('{"issues":['); return setTimeout(() => res.destroy(), 10); } res.writeHead(200, { 'content-type': x.startsWith('<') ? 'text/html' : 'application/json' }); return res.end(x); } }
       // a stand-in GitHub for pull-request comments (TEST_LAB_GITHUB_BASE points here)
       const gh = p.match(/^\/repos\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)\/comments$/);
       if (gh && req.method === 'POST') { if (req.headers.authorization !== 'Bearer gh-stub-token') return send(401, {}); writes.push({ kind: 'pr-comment', pr: `${gh[1]}/${gh[2]}#${gh[3]}`, body: JSON.parse(body).body }); if (await wrote('pr')) return; return send(201, { html_url: `https://github.com/${gh[1]}/${gh[2]}/pull/${gh[3]}#c1` }); }
@@ -129,7 +134,7 @@ module.exports = function startJira() {
       send(404, { errorMessages: ['not found'] });
     });
   });
-  return new Promise((resolve) => srv.listen(Number(process.env.STUB_PORT) || 0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}`, writes, seen, denied, nobody, jqls, extraFields, issues, fails, slow, lost, odd, clock, dead, attached, pulls, histories, actor, during: (fn) => { onWrite = fn; }, beforeLink: (fn) => { onLink = fn; }, close: () => srv.close() })));
+  return new Promise((resolve) => srv.listen(Number(process.env.STUB_PORT) || 0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}`, writes, seen, denied, nobody, jqls, extraFields, issues, fails, slow, lost, odd, instead, PAGE, clock, dead, attached, pulls, histories, actor, during: (fn) => { onWrite = fn; }, beforeLink: (fn) => { onLink = fn; }, close: () => srv.close() })));
 };
 
 if (require.main === module) module.exports().then((j) => console.log('stub jira on', j.url));

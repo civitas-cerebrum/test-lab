@@ -143,6 +143,15 @@ function phaseOf(s) {
 // Ends a session: asks Claude Code to stop it, then looks whether it still lists it. { ok: true } only when it has ended;
 // blind: Claude Code said so, and gave no list to see it in. { ok: false, error, unread }: still there, or, with unread, nobody
 // can tell. (Right after a stop a session may be listed as working a moment longer.) Used for every session Test Lab ends.
+// The entries of Claude Code's list of sessions, or null when it is no list, or has entries and none that names a session: read
+// as an empty list, that would say that none of Test Lab's sessions runs. A single entry of a kind not known here (another
+// version's) is passed over, and said once: the others are still what they are.
+let passedOver = false; const names = (y) => (typeof y === 'string' && y !== '') || Number.isFinite(y);
+function sessionEntries(x) {
+  if (!Array.isArray(x)) return null; const l = x.filter((a) => !!a && typeof a === 'object' && (names(a.id) || names(a.sessionId)));
+  if (l.length < x.length && !passedOver) { passedOver = true; console.error(`${x.length - l.length} of ${x.length} entries in Claude Code's list of sessions name no session: passed over`); }
+  return x.length && !l.length ? null : l;
+}
 async function endSession({ stop, list, job, tries = 4, everyMs = 500 }) {
   const out = await stop(job); let l = await list(); const at = () => phaseOf(l.find((x) => x.id === job));
   // (refused, and not in the list: it had ended before, or this one list left it out. Taken for ended at once, a session that
@@ -353,7 +362,7 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
 
   async function list() {
     const r = await exec(bin(), ['agents', '--json'], { timeoutMs: 15000 });
-    try { const all = JSON.parse(r.out); if (r.code !== 0 || !Array.isArray(all)) return null; return all.map((a) => ({ id: String(a.id ?? ''), pid: a.pid ?? null, name: a.name ?? null, state: a.state ?? null, status: a.status ?? null, waitingFor: a.waitingFor ?? null, cwd: a.cwd ?? null, sessionId: a.sessionId ?? null, startedAt: a.startedAt ?? null })); } catch { return null; }
+    try { const all = r.code === 0 ? sessionEntries(JSON.parse(r.out)) : null; if (!all) return null; return all.map((a) => ({ id: String(a.id ?? ''), pid: a.pid ?? null, name: a.name ?? null, state: a.state ?? null, status: a.status ?? null, waitingFor: a.waitingFor ?? null, cwd: a.cwd ?? null, sessionId: a.sessionId ?? null, startedAt: a.startedAt ?? null })); } catch { return null; }
   }
   const fail = (r) => { const e = clip(r.out, 400) || `claude stopped with code ${r.code}`; return { ok: false, error: e, trust: /not trusted|trust prompt/i.test(e) }; };
   // The session a start of this run began, by the id its own start hook left in the run's folder (run-hook.js, sayWho), so
@@ -500,4 +509,4 @@ function streamMask(mask, tailOf, out, holdMs = HOLD_MS, longMs = HOLD_LONG_MS) 
   };
 }
 
-module.exports = { exec, endSession, streamMask, createSessionDriver, testerArgs, fitBrief, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally, madeBy };
+module.exports = { exec, endSession, sessionEntries, streamMask, createSessionDriver, testerArgs, fitBrief, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally, madeBy };
