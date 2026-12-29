@@ -1905,7 +1905,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     if (!closed && looksFirst(project)) sha = await lookFirst(pid, key, sha).catch(() => null) ?? sha;
     if (!closed) await checkPull(pid, key);
     const x = load(pid).tickets[key]; const same = x?.state === 'awaiting-approval' && x.draft?.sha === sha; // not edited, posted or started again meanwhile
-    const go = same && !x.draft.warnings.length && aloneNow(pid, closed ? unanswered(x.draft) : x.draft, { outside: x.outside !== false }).length > 0;
+    const go = same && !x.draft.inHand && !x.draft.warnings.length && aloneNow(pid, closed ? unanswered(x.draft) : x.draft, { outside: x.outside !== false }).length > 0;
     if (closed && (go || (same && looksFirst(project)))) return; // it stays due, and the next start says why it waits (or that it does: the check was cut off with Test Lab)
     if (go) await sendAlone(pid, key); else if (same && tell) tellWaiting(pid, key);
     if (!closed || !go) update(pid, (st) => { const d = st.tickets[key]?.draft; if (d?.runId === runId) delete d.due; });
@@ -1929,7 +1929,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
         const title = x.summary ?? x.title; if (!now_.has(title)) continue; const why = now_.get(title); const line = x.hold && !x.summary ? hideSecrets(reportsBug(x), known) : null; const { old } = x.unread; delete x.unread;
         const w = why && hideSecrets(clip(why, 900), known); if (x.secret) { if (w) x.secret.was = w; else delete x.secret.was; } else if (w) x.hold = w; else delete x.hold;
         if (line) for (const k of ['comment', 'pr']) if (e.doubts?.[k]) e.doubts[k] = e.doubts[k].flatMap((l) => (l !== line ? [l] : w ? [hideSecrets(reportsBug(x), known)] : []));
-        if (e.byHand) continue; if (x.by !== 'assistant') runs = true; else if (!old && fresh(x.at ?? e.at)) { x.due = true; own.push(title); } else if (y.outside === false && bugMayGo(project, e, x, title)) x.hold = LATE_BUG;
+        if (e.byHand || e.inHand) continue; if (x.by !== 'assistant') runs = true; else if (!old && fresh(x.at ?? e.at)) { x.due = true; own.push(title); } else if (y.outside === false && bugMayGo(project, e, x, title)) x.hold = LATE_BUG;
       }
       if (runs) e.due = true; if (runs && !fresh(e.at)) { settleLate(pid, y); runs = false; }
     });
@@ -2009,9 +2009,11 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // when it leaves the queue without a run: its draft waits for approval, its post is its record, its run can be continued.
   const intoQueue = (t) => { if (t.state !== 'queued') { t.stood = t.state; t.stoodWas = { error: t.error ?? null, manual: !!t.manual }; } t.state = 'queued'; t.queuedAt = now(); t.error = null; };
   const leavesQueue = (t) => { delete t.stood; delete t.stoodWas; };
+  // (a draft that comes back that way was in the person's hands: it goes when they post it, never by itself)
+  const toHand = (t) => { if (t.state !== 'awaiting-approval' || !t.draft) return; t.draft.inHand = true; delete t.draft.due; };
   function backAsItWas(t) {
     const state = stood(t) ?? (['failed', 'interrupted', 'stopped', 'paused'].includes(t.stood) ? t.stood : null); const was = t.stoodWas ?? {}; leavesQueue(t); if (!state) return false;
-    Object.assign(t, { state, error: was.error ?? null }); if (!was.manual) t.manual = false; for (const k of ['asked', 'askedAgain', 'pressed', 'deferred', 'withoutUntrusted']) delete t[k]; return true;
+    Object.assign(t, { state, error: was.error ?? null }); toHand(t); if (!was.manual) t.manual = false; for (const k of ['asked', 'askedAgain', 'pressed', 'deferred', 'withoutUntrusted']) delete t[k]; return true;
   }
   function notStarted(pid, key, why, continuing, { byQueue = false, withoutUntrusted = false } = {}) {
     const t0 = load(pid).tickets[key]; const target = { screen: 'ticket', pid, key }; const waits = t0?.state === 'queued' || (t0?.state === 'awaiting-approval' && t0.rerunAsked);
@@ -2030,7 +2032,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       }
       return { ok: false, deferred: waits || !!joins, ...(cause ? { cause } : {}), error: joins ? `${why.error} ${key} waits in the queue and ${continuing ? 'continues where it stopped' : 'starts'} then.` : why.error };
     }
-    if (t0?.state === 'queued') update(pid, (st) => { const t = st.tickets[key]; const back = why.back || (t.draft && t.stood !== 'posted') ? stood(t) : null; /* (a draft is never left behind a run that did not start) */ t.state = back ?? 'failed'; t.error = back ? `Not run again: ${why.error}` : why.error; if (!back) t.notStarted = continuing ? 'continued' : 'started'; delete t.asked; delete t.deferred; leavesQueue(t); });
+    if (t0?.state === 'queued') update(pid, (st) => { const t = st.tickets[key]; const back = why.back || (t.draft && t.stood !== 'posted') ? stood(t) : null; /* (a draft is never left behind a run that did not start) */ t.state = back ?? 'failed'; toHand(t); t.error = back ? `Not run again: ${why.error}` : why.error; if (!back) t.notStarted = continuing ? 'continued' : 'started'; delete t.asked; delete t.deferred; leavesQueue(t); });
     else if (waits) update(pid, (st) => { delete st.tickets[key].rerunAsked; delete st.tickets[key].deferred; });
     if (waits) { notify({ kind: 'unfinished', id: `${pid}:${key}:not-started:${Date.now()}`, target, title: `${key}: the run did not start`, body: why.error }); journal(pid, { what: 'refused', key, why: why.error }); setTimeout(() => tick(), 500); }
     return { ok: false, error: why.error };

@@ -124,6 +124,11 @@ const idle = (w) => until(() => !w.pipe.status(w.pid).active);
     const c = await decided('v4c', (w) => { no(w); assert(w.pipe.reopen(w.pid, K).ok); }); assert(/decided something about the draft/.test(c.t.draft.changed.join()), JSON.stringify(c.t.draft.changed)); await c.w.close();
     const d = await decided('v4d', no, { between: (w) => edit(w, (j) => { j.tickets[K].state = 'removed'; }) }); assert(/does not wait any more/.test(d.t.draft.changed.join()), JSON.stringify(d.t.draft.changed)); await d.w.close();
     const e = await decided('v4e', (w) => edit(w, (j) => { j.tickets[K].runs[0].broke = 'was taken for ended while its session worked on,'; })); assert(/was taken for ended/.test(e.t.draft.changed.join()), JSON.stringify(e.t.draft.changed)); await e.w.close(); // (a run that was found again)
+    const f = await decided('v4f', (w) => { assert(w.pipe.requeue(w.pid, K).ok); assert.equal(w.ticket(K).state, 'queued'); assert(w.pipe.dequeue(w.pid, K).ok); assert.equal(w.ticket(K).state, 'awaiting-approval'); }); assert(/decided something about the draft/.test(f.t.draft.changed.join()), JSON.stringify(f.t.draft.changed)); await f.w.close(); // (put in the queue, and taken off it again)
+  });
+  await check('v5 a draft that comes back off the queue does not go out by itself, also when it was about to', async () => {
+    jira.issues[K].fields.status.name = 'Ready for QA'; let done = false; let w = null; const onChange = () => { if (done || !w?.pipe) return; const t = w.ticket(K); if (t?.state !== 'awaiting-approval') return; done = true; assert(w.pipe.requeue(w.pid, K).ok); assert(w.pipe.dequeue(w.pid, K).ok); };
+    w = world('v5', { ...auto, workflow: STAYS }, { pipeline: { onChange } }); await w.pipe.poll(w.pid); w.may({ comment: true, evidence: true }); assert((await w.run(K)).ok); await until(() => done, 20000); await idle(w); await wait(700); assert.equal(w.ticket(K).state, 'awaiting-approval'); assert.equal(jira.writes.length, 0, JSON.stringify(jira.writes)); assert((await w.pipe.post(w.pid, K, w.ticket(K).draft.sha)).ok); assert(jira.writes.length > 0); await w.close();
   });
   // ---- a session Claude Code does not stop, though it has to stop ----
   const notes = (w) => w.told.filter((e) => /could not be stopped/.test(e.title)); const stops = (w) => w.kit.calls().filter((c) => c.argv[0] === 'stop').length;
