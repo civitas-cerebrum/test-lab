@@ -111,7 +111,8 @@ async function detachConsole() { if (con.attached) { con.attached = false; await
 
 // Start, stop and restart, each behind Test Lab's confirm, which says what will happen.
 async function coordControl(action) {
-    if (action === 'start') chat.startInfo = await window.lab.loopStartInfo();
+  if (chat.acting) return;
+  if (action === 'start') chat.startInfo = await window.lab.loopStartInfo();
   const info = chat.startInfo;
   const foreign = !!chat.health?.attached && !chat.health.starting && action !== 'start'; const name = foreign ? esc(chat.health?.coordinator?.name ?? 'The coordinator') : 'the coordinator'; // (one Test Lab is starting right now is listed a moment before it is noted as its own)
   // foreign: a session the person started outside Test Lab: said before it is touched
@@ -119,16 +120,18 @@ async function coordControl(action) {
     : action === 'stop' ? [`<h3>Stop ${name}?</h3><div class="dim">The session stops where it is and its conversation is kept, so it can be continued later. ${studio.status?.auto ? 'It is what picks up tickets here, so none is picked up until it runs again. A ticket stage in flight stays claimed.' : 'Runs and auto pick-up go on: they are Test Lab\'s own and do not need it.'}</div>`, [['no', 'Keep it running'], ['yes', 'Stop', 'danger']]]
     : action === 'restart' ? [`<h3>Restart ${name}?</h3><div class="dim">Test Lab stops the session and continues it with its conversation, on the installed version of Claude Code. What it is doing right now is cut off.</div>`, [['no', 'Back'], ['yes', 'Restart', 'primary']]]
       : [`<h3>${info?.resume ? 'Continue the coordinator?' : 'Start the coordinator?'}</h3><div class="dim">${info?.resume ? 'Its Claude Code session goes on, with its conversation.' : 'Test Lab starts a Claude Code session for it.'} It uses your Claude plan or API key while it works. No second one is started while one runs.</div><details class="dim"><summary>details</summary>Runs <code>${esc(info?.command ?? 'claude')}</code>${info?.workspace ? ` in ${esc(info.workspace)}` : ''}</details>`, [['no', 'Back'], ['yes', info?.resume ? 'Continue' : 'Start', 'primary']]];
-  if (await confirmDialog(ask[0], ask[1]) !== 'yes') return;
-  chat.acting = true; chat.togNote = null; drawCoordinator();
+  if (await confirmDialog(ask[0], ask[1]) !== 'yes' || chat.acting) return;
+  chat.acting = action; chat.togNote = null; drawActing();
   const r = await window.lab.loopControl(action).catch((err) => ({ ok: false, error: err.message }));
-  chat.acting = false;
+  if (!r.ok) chat.acting = false; // (done: until its state is read again)
   chat.ending = r.ok && action === 'stop'; // (until its state is read again: its terminal is not opened once more)
   noteCoord(r.ok ? null : `Not done: ${r.error}`);
   if (r.ok) { con.attached = false; con.note = null; chat.startInfo = null; }
-  setTimeout(async () => { chat.ending = false; if (r.ok) con.left = null; await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat(); drawCoordinator(); }, r.ok ? 1500 : 0);
-  if (chat.open) renderChat();
+  setTimeout(async () => { chat.ending = false; if (r.ok) con.left = null; try { await Promise.all([refreshCo(), refreshHealth()]); } finally { if (r.ok) chat.acting = false; drawActing(); } }, r.ok ? 1500 : 0);
+  drawActing();
 }
+// everywhere the coordinator and its buttons are shown: its panel, the pill, Settings and the ask on Projects
+function drawActing() { if (chat.open) renderChat(); renderPill(); drawCoordinator(); if (typeof onCoordHealth === 'function') onCoordHealth(); }
 
 // Which in-progress rows a waiting loop is waiting on: those whose ticket its question or reason names, or every
 // in-progress row when it names none (the loop works one ticket at a time, so that is almost always one row).
@@ -203,9 +206,12 @@ function renderPill() {
 const jobNow = () => chat.health?.coordinator?.job ?? chat.co?.coordinator?.job ?? null; const hasJob = () => !!jobNow();
 const ownOf = (h) => (h?.own ? { ...h, ...h.own, product: null } : h); // the coordinator's own status, not a project's
 const coordStopped = () => ownOf(chat.health)?.status === 'down';
+// what the person asked of it and Claude Code is still at (chat.acting): said by the pill, and its buttons wait
+const DOING = { stop: 'stopping…', restart: 'restarting…', start: 'starting…' };
 function coordWord(hh = chat.health) {
   const h = ownOf(hh);
   if (!h || !hasJob()) return null;
+  if (hh === chat.health && DOING[chat.acting]) return ['down', `○ coordinator ${DOING[chat.acting]}`];
   if (h.status === 'needs-you' && !h.product) { const n = h.questions?.length || 1; return ['need', `● coordinator: ${n} question${n === 1 ? '' : 's'}`]; }
   if (h.problem && h.status === 'down') return ['stale', `△ coordinator ${h.coordinatorLabel ?? h.label}`];
   if (h.status === 'down') return ['down', h.starting ? '○ coordinator starting' : '○ coordinator stopped'];
@@ -227,12 +233,13 @@ function renderChat() {
   const modeText = !h || stopped || h.status === 'needs-you' ? '' : h.mode === 'watching' ? ' · watching Jira' : ' · ready';
   el.classList.add('wide');
   applyPanelWidth(el); layoutDock();
-  const start = !stopped ? '' : `<div class="c-start">${ibtn('play', h.problem ? 'Try starting it again' : 'Start: continue its conversation', `data-chat="${h.problem ? 'retry' : 'start'}"`, 'primary big')}<div class="c-start-t"><div><b>${esc(co?.name ?? 'QA Loop')} is ${h.problem ? 'not running' : 'stopped'}</b> <span class="dim">· ${esc(h.problem ? h.problem.why : h.stoppedByUser ? 'you stopped it · its conversation is kept' : (h.reason ?? 'its conversation is kept'))}</span></div>${chat.startInfo?.command ? `<code>${esc(chat.startInfo.command)}</code>` : ''}</div></div>`;
+  const wait = chat.acting ? ' disabled' : ''; // Claude Code can take a while: what was pressed is not to be pressed again
+  const start = !stopped ? '' : `<div class="c-start">${ibtn('play', h.problem ? 'Try starting it again' : 'Start: continue its conversation', `data-chat="${h.problem ? 'retry' : 'start'}"${wait}`, 'primary big')}<div class="c-start-t"><div><b>${esc(co?.name ?? 'QA Loop')} is ${h.problem ? 'not running' : 'stopped'}</b> <span class="dim">· ${esc(h.problem ? h.problem.why : h.stoppedByUser ? 'you stopped it · its conversation is kept' : (h.reason ?? 'its conversation is kept'))}</span></div>${chat.startInfo?.command ? `<code>${esc(chat.startInfo.command)}</code>` : ''}</div></div>`;
   holdScroll(el, () => {
   // the head's first row never wraps (a button on a row of its own made the head taller and moved the console): the
   // state gives way first, cut with "…" and whole in its tooltip; the session's name has the second row
   el.innerHTML = `<div class="c-head"><div class="c-row"><b>Coordinator</b>${w ? `<span class="pill ${w[0]}" title="${esc(w[1])}">${esc(w[1])}</span>` : ''}<span class="grow"></span>
-      ${stopped ? '' : ibtn('popout', 'Open in its own window', 'data-chat="popout"')}${stopped ? '' : ibtn('restart', 'Restart coordinator', 'data-chat="restart"')}${stopped ? '' : ibtn('stop', 'Stop coordinator', 'data-chat="stop"', 'danger')}${ibtn('close', 'Close the panel (the session keeps running)', 'data-chat="close"')}</div>
+      ${stopped ? '' : ibtn('popout', 'Open in its own window', 'data-chat="popout"')}${stopped ? '' : ibtn('restart', 'Restart coordinator', `data-chat="restart"${wait}`)}${stopped ? '' : ibtn('stop', 'Stop coordinator', `data-chat="stop"${wait}`, 'danger')}${ibtn('close', 'Close the panel (the session keeps running)', 'data-chat="close"')}</div>
       <span class="dim c-sub" title="${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}">${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}${modeText}</span></div>
     <div class="c-edge" data-resize="width" title="Drag to resize the panel · double-click to reset"></div>
     ${needsLine(h) ? `<div class="c-needs" title="${esc(needsLine(h))}"><b class="k">The coordinator asks:</b> ${esc(needsLine(h))}</div>` : ''}${chat.health?.handbook ? `<div class="c-note dim" id="coord-handbook">${esc(chat.health.handbook)}</div>` : ''}${chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : ''}<div class="c-log con"></div>${start || `<div class="c-hint dim" id="c-ask">Ask me how the testing is going, or why something waits.</div><div class="c-hint dim" id="c-keys">${keysSay()}</div>`}`;
@@ -345,8 +352,9 @@ document.addEventListener('click', async (e) => {
     chat.allow = r.ok ? null : { busy: false, error: r.error }; renderAllow();
     await Promise.all([refreshCo(), refreshHealth()]); if (chat.open) renderChat();
   }
-  else if (act === 'retry') { // (the same failure again draws nothing new, so the button is given back here)
-    b.disabled = true; try { chat.togNote = null; await window.lab.coordinatorRetry(); await Promise.all([refreshCo(), refreshHealth()]); renderChat(); } finally { b.disabled = false; }
+  else if (act === 'retry') {
+    if (chat.acting) return; chat.acting = 'start'; chat.togNote = null; drawActing();
+    try { await window.lab.coordinatorRetry(); await Promise.all([refreshCo(), refreshHealth()]); } finally { chat.acting = false; drawActing(); }
   }
   else if (act === 'detach') detachConsole();
   else if (act === 'redraw') redrawConsole();
@@ -361,18 +369,18 @@ document.addEventListener('click', async (e) => {
   }
   else if (act === 'keep') {
     const on = b.dataset.on === '1';
-    chat.acting = true; chat.togNote = null; renderChat();
+    const was = chat.acting; chat.acting ||= true; chat.togNote = null; renderChat();
     const r = await window.lab.coordinatorKeep(on);
-    chat.acting = false;
+    if (!was) chat.acting = false; // (a stop that Claude Code is still at goes on)
     noteCoord(r.ok ? r.note : `Not switched: ${r.error}`);
     await Promise.all([refreshCo(), refreshHealth()]); renderChat(); if (typeof sheet !== 'undefined' && sheet.mode === 'settings') renderSheet();
   }
   else if (act === 'sessions') { chat.sessions = chat.sessions ? null : await window.lab.coordinatorSessions(); renderSheet(); }
   else if (act === 'attach-session' || act === 'own-session') {
-    b.disabled = true;
-    const r = act === 'own-session' ? await window.lab.coordinatorOwn() : await window.lab.coordinatorAttach(b.dataset.job);
+    if (chat.acting) return; chat.acting = act; drawActing();
+    const r = act === 'own-session' ? await window.lab.coordinatorOwn().catch(broke) : await window.lab.coordinatorAttach(b.dataset.job).catch(broke);
     noteCoord(r.ok ? r.note : `Not changed: ${r.error}`); if (r.ok) { chat.sessions = null; chat.startInfo = null; con.attached = false; con.left = null; }
-    await Promise.all([refreshCo(), refreshHealth(), loadStatus()]); if (studio.open) renderStudio(); else renderStatus(); // (the switch in the header may stand for that session now)
+    try { await Promise.all([refreshCo(), refreshHealth(), loadStatus()]); } finally { chat.acting = false; drawActing(); } if (studio.open) renderStudio(); else renderStatus(); // (the switch in the header may stand for that session now)
     if (chat.open) renderChat(); if (sheet.mode === 'settings') renderSheet();
   }
   else if (act === 'open-console') { if (sheet.mode && !await leaveSheet()) return; openCoordinator(); }

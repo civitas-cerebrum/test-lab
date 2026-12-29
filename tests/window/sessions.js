@@ -165,6 +165,8 @@ module.exports = (win, app) => {
           await js('document.activeElement?.blur?.()'); await key('Escape'); await wait(400); esc.session = await state();
           await click('.ss-row[data-state="needs-you"]'); await attached(); await click('[data-s=session-stop]'); await until(`!!document.querySelector('#overlay .dialog')`, 5000, 'the stop question');
           const dlgFocus = await js(`document.activeElement?.dataset?.dlg ?? null`); await key('Escape'); await wait(400); esc.dialog = { ...(await state()), dialog: await js(`!!document.querySelector('#overlay .dialog')`), live: await js('!!ssOf(ss.open)?.live') };
+          // while Claude Code is still stopping it, its button says so and cannot be pressed again
+          { const b = JSON.parse(await js(`(async () => { const btn = () => { const x = document.querySelector('#studio [data-s=session-stop]'); return [x?.textContent, !!x?.disabled]; }; const was = btn(); if (ss.busy instanceof Set) ss.busy.add(ss.open); else ss.busy = ss.open; renderStudio(); const now = btn(); if (ss.busy instanceof Set) ss.busy.delete(ss.open); else ss.busy = null; renderStudio(); return JSON.stringify([was, now, btn()]); })()`)); log('c a slow stop of a session:', JSON.stringify(b)); if (JSON.stringify(b) !== JSON.stringify([['Stop', false], ['stopping…', true], ['Stop', false]])) throw new Error(`a session that is being stopped does not say so: ${JSON.stringify(b)}`); }
           await js(`openProjectTicket(${JSON.stringify(pid)}, null)`); await wait(400); await click('#s-find'); await key('Escape'); await wait(300); esc.search = await state();
           const stored = await js(`localStorage.getItem('testlab.coordPanel')`);
           log('c Esc beside the docked panel →', JSON.stringify({ session: [esc.session.open, esc.session.chat], dialog: [esc.dialog.dialog, esc.dialog.live, esc.dialog.chat, dlgFocus], search: esc.search.chat, stored }));
@@ -287,7 +289,7 @@ module.exports = (win, app) => {
         // stopped: nothing about a terminal is left beside "not running"; a "Stop?" left open meanwhile gives no error
         await js('sterm.term.focus()'); await key('c', ['control']); await until(`!!document.getElementById('ss-closed')`, 8000, 'closed again');
         await js(`void sessionsClick({ dataset: { s: 'session-stop', key: ss.open } })`); await until(`!!document.querySelector('#overlay [data-dlg=yes]')`, 5000, 'the question');
-        await stopAll(); await until(`!ssOf(ss.open)?.live`, 8000, 'the session shown as stopped'); await click('#overlay [data-dlg=yes]'); await until(`!document.querySelector('#overlay .dialog') && !ss.busy`, 5000, 'the question gone'); await wait(400);
+        await stopAll(); await until(`!ssOf(ss.open)?.live`, 8000, 'the session shown as stopped'); await click('#overlay [data-dlg=yes]'); await until(`!document.querySelector('#overlay .dialog') && !ss.busy.size`, 5000, 'the question gone'); await wait(400);
         const late = await js(`ss.note`); log('d "Stop" pressed after it had ended →', late); check(!late, `a stop with nothing left to stop is told as: ${late}`);
         const off = await js(`document.querySelector('.ss-page.open').innerText.replace(/\\s+/g, ' ')`);
         log('d stopped while "terminal closed" was shown →', off.slice(0, 160));

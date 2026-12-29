@@ -297,7 +297,7 @@ pre.err { margin: 4px 0 8px; padding: 8px 10px; border: 1px solid color-mix(in s
 .runbtn.pause:hover { color: var(--text); }
 .runbtn.stop { color: var(--red); }
 .runbtn.replay { color: var(--yellow); }
-.btn[disabled] { opacity: .5; cursor: default; }
+.btn[disabled], .icon-btn[disabled] { opacity: .5; cursor: default; }
 pre.req { background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 10px 12px; white-space: pre-wrap; margin: 0 0 6px; user-select: text; }
 .g.fail { color: var(--red); }
 

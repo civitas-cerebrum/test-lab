@@ -137,9 +137,9 @@ async function loadNotify() { sheet.notify = { ...(await window.lab.notifyPrefs(
 
 // The sessions to choose from: attach to one that exists, or have Test Lab start its own
 function sessionsHtml(h) {
-  const row = (x) => `<div class="frow2"><b>${esc(x.name)}</b> <span class="dim">${esc(x.job)} · ${x.up ? (x.watching ? 'running, watches Jira' : 'running') : 'stopped'} · ${esc(x.cwd)}</span> ${x.current ? '<span class="g pass" style="width:auto">in use</span>' : `<button type="button" class="btn" data-chat="attach-session" data-job="${esc(x.job)}">attach</button>`}</div>`;
+  const row = (x) => `<div class="frow2"><b>${esc(x.name)}</b> <span class="dim">${esc(x.job)} · ${x.up ? (x.watching ? 'running, watches Jira' : 'running') : 'stopped'} · ${esc(x.cwd)}</span> ${x.current ? '<span class="g pass" style="width:auto">in use</span>' : `<button type="button" class="btn" data-chat="attach-session" data-job="${esc(x.job)}" ${chat.acting ? 'disabled' : ''}>attach</button>`}</div>`;
   return `<div id="coord-sessions">${chat.sessions.length ? chat.sessions.map(row).join('') : '<div class="dim">No Claude Code background session works in your projects\' folders.</div>'}
-    ${h.attached ? '<div class="frow2"><button type="button" class="btn" data-chat="own-session">let Test Lab start its own session</button></div>' : ''}</div>`;
+    ${h.attached ? `<div class="frow2"><button type="button" class="btn" data-chat="own-session" ${chat.acting ? 'disabled' : ''}>let Test Lab start its own session</button></div>` : ''}</div>`;
 }
 // Settings → Coordinator: the QA Loop session and whether Test Lab keeps one running
 function coordinatorHtml() {
@@ -147,7 +147,7 @@ function coordinatorHtml() {
   const co = h.coordinator; const w = typeof coordWord === 'function' ? coordWord(h) : null;
   const tog = (act, on, label, tip) => `<button type="button" class="toggle ${on ? 'on' : ''}" data-chat="${act}" data-on="${on ? '0' : '1'}" aria-pressed="${on ? 'true' : 'false'}" aria-label="${esc(label)}" title="${esc(tip)}"><span class="sw"></span>${on ? 'on' : 'off'}</button>`;
   return `<section class="sgroup" data-group="coordinator"><h3>Coordinator</h3>
-    <div class="kvrow"><span class="dim">Session</span><span>${co ? `${esc(co.name ?? 'QA Loop')} · Claude Code session ${esc(co.job ?? '')} · ${esc(w?.[1].replace(/^\S+ coordinator /, '') ?? '')} <button type="button" class="link-btn" data-chat="open-console">open its panel</button>` : chat.acting || h.own?.label === 'starting' ? '<span role="status">Starting…</span>' : 'None yet <button type="button" class="btn" data-chat="start">start the coordinator</button>'}
+    <div class="kvrow"><span class="dim">Session</span><span>${co ? `${esc(co.name ?? 'QA Loop')} · Claude Code session ${esc(co.job ?? '')} · ${esc(w?.[1].replace(/^\S+ coordinator /, '') ?? '')} <button type="button" class="link-btn" data-chat="open-console">open its panel</button>` : (chat.acting && chat.acting !== 'attach-session') || h.own?.label === 'starting' ? '<span role="status">Starting…</span>' : 'None yet <button type="button" class="btn" data-chat="start">start the coordinator</button>'}
       ${co ? `<div class="faint" id="coord-kind">${h.attached ? 'Attached: started outside Test Lab. It keeps its own instructions; Test Lab never restarts it or changes them.' : 'Started by Test Lab, with Test Lab\'s instructions.'}</div>` : ''}
       <button type="button" class="link-btn" data-chat="sessions" aria-expanded="${!!chat.sessions}">${chat.sessions ? 'close the list' : 'use another session…'}</button>${chat.sessions ? sessionsHtml(h) : ''}</span></div>
     <div class="kvrow"><span class="dim">Keep running</span>${tog('keep', h.keepRunning !== false, 'Keep a coordinator running', 'Test Lab starts the coordinator when it opens and keeps it running')}</div>

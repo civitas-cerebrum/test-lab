@@ -5,7 +5,7 @@
 'use strict';
 
 // (sel: the chosen row, by its session's id, as the list is sorted again whenever a session changes; 'co': the coordinator's)
-const ss = { list: [], unfolded: new Set(), open: null, sel: null, note: null, busy: null, last: null, lastFor: null, loaded: false, timer: null, placed: false };
+const ss = { list: [], unfolded: new Set(), open: null, sel: null, note: null, busy: new Set(), last: null, lastFor: null, loaded: false, timer: null, placed: false };
 const SS_STATE = {
   working: ['●', 'run', 'working'],
   'needs-you': ['◐', 'warn', 'needs you'],
@@ -110,7 +110,7 @@ window.addEventListener('keydown', (e) => {
   const s = studio.view === 'sessions' && ss.open && !e.target?.closest?.('#chat, #chat-console') ? ssOf(ss.open) : null; const there = !!s?.live && sterm.attached && sterm.key === s.id;
   if (!ssOpening(s) && !there && !(chat.open && con.asked && con.opening)) return;
   if ((e.key === ' ' || e.key === 'Enter') && Date.now() - typedAt > 3000 && (e.key === 'Enter' || e.target?.matches?.(PRESSED_BY_KEY))) return; // a button is pressed with these
-  e.preventDefault(); e.stopImmediatePropagation(); typedAt = Date.now(); if (!there || ss.busy) return;
+  e.preventDefault(); e.stopImmediatePropagation(); typedAt = Date.now(); if (!there || ss.busy.has(s.id)) return;
   window.lab.sessions.input(sterm.key, e.key === 'Enter' ? '\r' : e.key); sterm.term.focus();
 }, true);
 function placeSessionTerm() {
@@ -126,7 +126,7 @@ function placeSessionTerm() {
     sterm.shown = true; termFocus(sterm.term);
     // after "Continue": the second half of a double click lands on the button's place when the terminal is already
     // up, and takes the keyboard to the page. Half a second on, a keyboard that is nowhere is the session's again (not while it is being stopped: Stop is off then, and the keyboard goes to what takes its place).
-    if (Date.now() - (ss.continuedAt ?? 0) < 20e3) { ss.continuedAt = 0; setTimeout(() => { if (sterm.shown && !ss.busy && document.activeElement === document.body) termFocus(sterm.term); }, 500); }
+    if (Date.now() - (ss.continuedAt ?? 0) < 20e3) { ss.continuedAt = 0; setTimeout(() => { if (sterm.shown && !ss.busy.size && document.activeElement === document.body) termFocus(sterm.term); }, 500); }
   }
 }
 window.addEventListener('resize', () => placeSessionTerm());
@@ -213,13 +213,13 @@ const ssDraft = (s) => s.state === 'finished' && s.latest !== false && s.ticketS
 const unusedHtml = (x) => (x ? `<div class="ss-hint g warn" id="ss-unused" role="status">Its new verdict (${esc(x.verdict)}${x.summary ? `: ${esc(x.summary)}` : ''}) was not made a draft. ${esc(x.why)}${x.comment ? `<details data-keep="unused:${esc(x.at)}"${studio.kept[`unused:${x.at}`] ? ' open' : ''}><summary>What it wrote</summary><div class="tx" style="white-space:pre-wrap">${esc(x.comment)}</div></details>` : ''}</div>` : '');
 function ssDetailHtml(s) {
   const [g, cls, word] = ssMark(s);
-  const busy = ss.busy === s.id; const draft = ssDraft(s) && !s.live; // what it was for waits on the ticket: that comes first
+  const busy = ss.busy.has(s.id); const draft = ssDraft(s) && !s.live; // what it was for waits on the ticket: that comes first
   const cont = s.continues === 'run'
     ? ['Continue the run', 'Starts this session again in Claude Code. It goes on where it stopped and writes its verdict for the ticket.']
     : ['Continue to talk to it', 'Starts this session again in Claude Code, with its whole conversation. It waits for your message; the ticket\'s draft stays as it is unless you ask it for a new verdict, and that always waits for your approval.'];
   const head = `<div class="ss-bar"><button class="btn" data-s="sessions-back" title="Back to all sessions">← sessions</button>
       <span class="who"><b>${esc(s.key)}</b> ${esc(s.summary)}</span><span class="grow"></span>
-      ${draft ? `<button class="btn primary" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Review the draft</button>` : ''}${s.live ? `<button class="btn danger" data-s="session-stop" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''}>Stop</button>` : s.barred ? '' : `<button class="btn ${draft ? '' : 'primary'}" data-s="session-continue" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''} title="${esc(cont[1])}">${busy ? 'starting…' : cont[0]}</button>`}
+      ${draft ? `<button class="btn primary" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Review the draft</button>` : ''}${s.live ? `<button class="btn danger" data-s="session-stop" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''}>${busy ? 'stopping…' : 'Stop'}</button>` : s.barred ? '' : `<button class="btn ${draft ? '' : 'primary'}" data-s="session-continue" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''} title="${esc(cont[1])}">${busy ? 'starting…' : cont[0]}</button>`}
       ${draft || s.gone ? '' : `<button class="btn ${s.barred ? 'primary' : ''}" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Open ticket</button>`}</div>
     <div class="ss-meta"><span class="g ${cls}" aria-hidden="true">${g}</span> <b data-ss-state="${esc(s.state)}">${esc(word)}</b>${s.state === 'needs-you' && s.waiting && !s.unstopped ? ` · ${esc(s.waiting)}` : ''} · ${esc(s.stage)} · started ${esc(agoShort(s.startedAt))}${s.verdict ? ` · verdict: ${esc(s.verdict)}` : ''}${ssCost(s)}${s.project ? ` · ${esc(s.project)}` : ''}</div>`;
   if (s.live) {
@@ -291,14 +291,14 @@ async function sessionsClick(btn) {
     const what = s.gone ? 'The session stops where it is. Its conversation is kept in Claude Code.' : s.talk ? 'The session stops where it is. Its conversation is kept, and the ticket\'s draft stays as it is.' : 'The session stops where it is and its conversation is kept. The ticket\'s run ends; if it has not written its verdict, the ticket shows "stopped" and can be run again.';
     if (await confirmDialog(`<h3>Stop the session of ${esc(s.key)}?</h3>${ofProject(key.split(':')[1])}<div class="dim">${what}</div>`, [['no', 'Keep it running'], ['yes', 'Stop', 'danger']]) !== 'yes') return true;
     // (it may have ended while the question was open: then nothing is left to stop, and nothing went wrong)
-    ss.busy = key; renderStudio(); const r = ssOf(key)?.live ? await window.lab.sessions.stop(key) : { ok: true }; ss.busy = null; ss.note = null; await refreshSessions(); if (!r.ok && ssOf(key)?.live) { ss.note = ss.notStopped = `Not stopped: ${r.error}`; renderStudio(); } return true;
+    ss.busy.add(key); renderStudio(); const r = ssOf(key)?.live ? await window.lab.sessions.stop(key) : { ok: true }; ss.busy.delete(key); ss.note = null; await refreshSessions(); if (!r.ok && ssOf(key)?.live) { ss.note = ss.notStopped = `Not stopped: ${r.error}`; renderStudio(); } return true;
   }
   if (a === 'session-go-on') return goOnAsk(key);
   if (a === 'session-closed') return closedAsk(key);
   if (a === 'session-continue') {
-    ss.busy = key; ss.note = null; ss.continuedAt = Date.now(); renderStudio();
+    ss.busy.add(key); ss.note = null; ss.continuedAt = Date.now(); renderStudio();
     const s = ssOf(key); const go = () => window.lab.sessions.continue(key);
-    const r = (s?.pid ? await withOk(s.pid, s.key, { resume: true }, go) : await go()) ?? { ok: false, asked: true }; ss.busy = null; ss.note = r.ok || r.asked ? null : `Not continued: ${r.error}`;
+    const r = (s?.pid ? await withOk(s.pid, s.key, { resume: true }, go) : await go()) ?? { ok: false, asked: true }; ss.busy.delete(key); ss.note = r.ok || r.asked ? null : `Not continued: ${r.error}`;
     // a continued run is a new run of the ticket: the same session, listed under its new run
     await refreshSessions();
     if (r.ok && s && ss.open && !ssOf(ss.open)?.live) { const now = ss.list.find((x) => x.pid === s.pid && x.key === s.key && x.live); if (now) { ss.open = now.id; await refreshSessions(); } }
