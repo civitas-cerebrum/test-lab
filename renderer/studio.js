@@ -427,6 +427,7 @@ function builderStep() {
     <div class="s-note"><b>What leaves this computer</b><ul>
       <li>To Claude (through Claude Code, on your Claude plan or an API key): ticket text, the files and pages the agent reads while testing, and its own notes.</li>
       <li>To your Jira site: reads of tickets, and, after your approval or where you allow it, comments, bugs and status moves.</li>
+      <li>To GitHub: nothing, unless you have it comment on pull requests, or your team's Publishing rules let runs push branches and open pull requests.</li>
       <li>Passwords, tokens and secret properties stay in this computer's keychain and reach a run as environment variables. The agent is told never to print them; if a command it runs prints one anyway, that output goes to Claude like any other, and Test Lab masks it in everything it keeps, shows and posts.</li></ul></div>`;
   if (step === 'claude') {
     const e = d.engine ?? { mode: 'claude-code', claude: {} }; const c = e.claude ?? {};
@@ -526,7 +527,7 @@ function builderStep() {
   const env = b.environments.filter((e) => e.name && e.url);
   return `<h2>Review</h2>
     ${quickSetup() && claudeNotReady() ? `<div class="g fail s-msg">${esc(claudeNotReady())}</div>${readyHtml()}` : ''}
-    ${quickSetup() ? `<div class="s-note"><b>What leaves this computer</b><ul><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(b.perms, b.practices))}.</li><li><b>Stays here:</b> passwords, tokens and secret properties (in the keychain), run folders, and files you don't attach.</li></ul></div>` : ''}
+    ${quickSetup() ? `<div class="s-note"><b>What leaves this computer</b><ul><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(b.perms, b.practices))}.</li>${leavesCode(b.perms, permSends({ workflow: b.wf, stages: b.stages, practices: b.practices }), (studio.data?.projects ?? []).find((x) => x.id === b.id))}<li><b>Stays here:</b> passwords, tokens and secret properties (in the keychain), run folders, and files you don't attach.</li></ul></div>` : ''}
     ${field('Project name', text('name', b.projectKey))}
     ${quickSetup() ? quickReviewHtml(b, env) : `<div class="s-note"><ul>
       <li>Watch <b>${esc(b.projectKey || '—')}</b> on ${esc(b.jira.site || '—')} every ${esc(b.wf.pollMinutes)} minutes for ${esc(b.wf.types.join(', ') || 'tickets')} in ${b.wf.trigger.map((s) => `<b>${esc(s)}</b>`).join(' or ') || (b.customJql ? 'your query' : '<span class="g fail">no status chosen</span>')}${b.wf.assignedTo === 'me' ? ' assigned to you' : ''}${b.customJql && b.wf.jql ? `, picked up with your own query: <code>${esc(b.wf.jql)}</code>` : ''}.</li>

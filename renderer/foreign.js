@@ -11,15 +11,17 @@
 ((root) => {
   const TAGS = ['a', 'b', 'blockquote', 'br', 'code', 'dd', 'del', 'details', 'div', 'dl', 'dt', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'i', 'img', 'ins', 'kbd', 'li', 'mark', 'ol', 'p', 'pre', 's', 'span', 'strong', 'sub', 'summary', 'sup', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'u', 'ul', 'wbr'];
   const ATTRS = ['align', 'alt', 'colspan', 'href', 'rowspan', 'src', 'start'];
-  const web = (x) => /^https?:\/\/[^\s/?#]/i.test(String(x ?? '').trim()) && URL.canParse(String(x).trim());
+  // where a link leads, said by us: the computer first, as an address can begin with the name of another one
+  const leads = (u) => { const all = u.href; return `${u.host}: ${all.length > 300 ? `${all.slice(0, 300)}…` : all}`; };
   const PICTURE = /^data:image\/(?:png|jpe?g|gif|webp|bmp|avif);base64,/i;
   let own = null; // an instance of its own: nobody else's settings or hooks count here
   function clean(html, pictures) {
     own ??= root.DOMPurify(root);
     const box = document.createElement('template'); // (inert: a picture that goes is not even asked for)
-    box.innerHTML = own.sanitize(html, { ALLOWED_TAGS: TAGS, ALLOWED_ATTR: ATTRS, ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false });
+    box.innerHTML = html; for (const i of box.content.querySelectorAll('input[type=checkbox]')) i.replaceWith(i.hasAttribute('checked') ? '\u2611' : '\u2610'); // (a list of tasks: done or not is part of what it says)
+    box.innerHTML = own.sanitize(box.innerHTML, { ALLOWED_TAGS: TAGS, ALLOWED_ATTR: ATTRS, ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false });
     for (const img of box.content.querySelectorAll('img')) if (!pictures || !PICTURE.test(img.getAttribute('src') ?? '')) img.remove();
-    for (const a of box.content.querySelectorAll('a')) if (!web(a.getAttribute('href'))) a.replaceWith(...a.childNodes); // (its words stay)
+    for (const a of box.content.querySelectorAll('a')) { const u = root.webAddress(a.getAttribute('href')); if (u) a.title = leads(u); else a.replaceWith(...a.childNodes); } // (its words stay)
     return box.innerHTML;
   }
   // jira: as Jira will show it (jira-text.js), else as Markdown. pictures: those in the document itself may stay. cls, attrs:
@@ -36,7 +38,7 @@
     const a = t.closest('a[href]'); const link = a && box.contains(a) ? a.getAttribute('href') : null;
     // a fold may be opened; anything else a press could do of itself (a form, a label's box, a link) is not done
     if (link || !t.closest('summary') || t.closest('button, input, select, textarea, label, option')) e.preventDefault();
-    if (web(link) && (e.type === 'click' || e.button === 1)) root.lab.openExternal(link.trim());
+    const u = root.webAddress(link); if (u && (e.type === 'click' || e.button === 1)) root.lab.openExternal(u.href);
     as(e, box);
   };
   const seen = (e) => { const t = e.target; const box = boxOf(t); if (!box) return; if (e.type.startsWith('key') && t.matches('input, select, textarea, [contenteditable]')) { e.stopImmediatePropagation(); return; } as(e, box); };

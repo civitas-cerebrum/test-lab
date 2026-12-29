@@ -15,7 +15,7 @@ assert.deepEqual(list('ATTRS'), ['align', 'alt', 'colspan', 'href', 'rowspan', '
 // 2 the places that write HTML into the page. One more, or one less: look whether each value in it goes through esc() or
 // safeHtml(), then change the number
 const WRITES = /\.(?:innerHTML|outerHTML|srcdoc)\s*\+?=(?!=)|insertAdjacentHTML\(|document\.write|createContextualFragment|setHTMLUnsafe|parseFromString/g;
-const KNOWN = { 'app.js': 27, 'chat.js': 3, 'custom.js': 2, 'foreign.js': 2, 'header.js': 7, 'icons.js': 2, 'settings.js': 3, 'setup-fields.js': 1, 'studio.js': 6, 'ticket.js': 2 };
+const KNOWN = { 'app.js': 27, 'attention.js': 1, 'chat.js': 3, 'custom.js': 2, 'foreign.js': 3, 'header.js': 7, 'icons.js': 2, 'settings.js': 3, 'setup-fields.js': 1, 'studio.js': 6, 'ticket.js': 2 };
 assert.deepEqual(Object.fromEntries(files.map((f) => [f, (bare(read(f)).match(WRITES) ?? []).length]).filter(([, n]) => n)), KNOWN, 'a place that writes HTML came or went');
 
 // 3 a field put into HTML as it is, without esc(): each of these is Test Lab's own word or number, or stands inside esc()
@@ -26,12 +26,20 @@ for (const f of files) for (const [i, l] of read(f).split('\n').entries()) if (/
 // 4 what is opened, by the name a file really has; every other kind is shown in its folder
 const { mayOpen } = require('../src/open-file.js'); const dir = temp('open');
 {
-  const put = (n, mode = 0o644) => { const f = path.join(dir, n); fs.writeFileSync(f, 'x'); fs.chmodSync(f, mode); return f; };
+  const HEAD = { png: '\x89PNG\r\n', jpg: '\xff\xd8\xff\xe0', webm: '\x1a\x45\xdf\xa3', mp4: '\0\0\0\x18ftypmp42', pdf: '%PDF-1.7' };
+  const put = (n, mode = 0o644, what = HEAD[/\.(\w+)$/.exec(n)?.[1].toLowerCase()] ?? 'x') => { const f = path.join(dir, n); fs.writeFileSync(f, what, 'latin1'); fs.chmodSync(f, mode); return f; };
   for (const n of ['a.png', 'b.JPG', 'c.webm', 'd.mp4', 'e.pdf', 'f.txt', 'g.log', 'h.md', 'i.json']) for (const p of ['darwin', 'win32', 'linux']) assert.equal(mayOpen(put(n), p), true, `${n} on ${p}`);
   for (const n of ['a.command', 'a.tool', 'a.sh', 'a.scpt', 'a.workflow', 'a.exe', 'a.bat', 'a.cmd', 'a.ps1', 'a.lnk', 'a.url', 'a.js', 'a.vbs', 'a.hta', 'a.jar', 'a.desktop', 'a.pkg', 'a.dmg', 'a.msi', 'a.webloc', 'a.html', 'a.svg', 'a.xml', 'a.csv', 'a.docm', 'a.zip', 'a.terminal', 'a.fileloc', 'a.png.command', 'a.command ', 'noend', '.png', 'a.']) for (const p of ['darwin', 'win32', 'linux']) assert.equal(mayOpen(put(n), p), false, `${JSON.stringify(n)} on ${p}`);
   if (process.platform !== 'win32') { assert.equal(mayOpen(put('run.txt', 0o755)), false, 'a text marked as a program'); assert.equal(mayOpen(put('stick.png', 0o755)), true, 'a picture from a disk that marks everything'); assert.equal(mayOpen(path.join(dir, 'a.png:x.txt'), 'win32'), false); }
+  // by what is in it: a Finder alias, a program, or nothing, under a good name
+  for (const n of ['p.png', 'p.mp4', 'p.pdf', 'p.txt', 'p.md', 'p.json']) for (const what of ['book\0\0\0\0mark\0\0\0\0', '\xcf\xfa\xed\xfe\0\0', 'MZ\x90\0', '']) assert.equal(mayOpen(put(n, 0o644, what)), false, `${n} with ${JSON.stringify(what)} in it`);
+  assert.equal(mayOpen(put('p.png', 0o644, '\xff\xd8\xff\xe0')), true, 'a JPEG saved as .png'); assert.equal(mayOpen(put('p.txt', 0o644, '\xff\xfea\0')), true, 'a text of Windows (UTF-16)');
   fs.mkdirSync(path.join(dir, 'app.png')); assert.equal(mayOpen(path.join(dir, 'app.png')), false, 'a folder'); assert.equal(mayOpen(path.join(dir, 'gone.png')), false, 'a file that is gone');
 }
 // the app asks for it, and the system opens nothing else
 { const main = fs.readFileSync(path.join(ROOT, 'src', 'main.js'), 'utf8'); assert.equal((main.match(/desk\.openPath\(/g) ?? []).length, 1); assert.match(main, /if \(mayOpen\(file\)\) return desk\.openPath\(file\);/); const asks = fs.readdirSync(path.join(ROOT, 'src'), { recursive: true }).map(String).filter((x) => x.endsWith('.js')).flatMap((f) => (fs.readFileSync(path.join(ROOT, 'src', f), 'utf8').match(/shell\.openPath/g) ?? []).map(() => f)); assert.deepEqual(asks, ['main.js'], 'the system is asked to open a file in one place only'); }
+// 5 one rule for a web address, for the page and the app
+{ const { webAddress } = require('../renderer/web-address.js'); assert.equal(webAddress('HTTPS://Shop.example.test/A').href, 'https://shop.example.test/A'); assert.equal(webAddress(' http://shop.example.test ').host, 'shop.example.test'); assert.equal(webAddress('https://qa.example.test@away.example.test/x').host, 'away.example.test');
+  for (const x of [null, '', 'https://', 'https:///x', 'https:shop.example.test', 'shop.example.test', 'file:///x', 'mailto:a@example.test', 'lab://app/', '//shop.example.test', 'https:// x']) assert.equal(webAddress(x), null, String(x));
+  for (const f of ['src/main.js', 'renderer/foreign.js']) assert.doesNotMatch(fs.readFileSync(path.join(ROOT, f), 'utf8'), /\^https\?:/, `${f} has a rule of its own for a web address`); }
 console.log('all foreign-text checks passed');

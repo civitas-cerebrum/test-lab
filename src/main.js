@@ -12,7 +12,7 @@ const { launchWith, cmdSplits } = require('./winbin');
 const { Readable } = require('node:stream');
 const { recordRoots } = require('./checkout');
 const { buildModel, emptyModel, ticketDetail, publicModel, loadSettings } = require('./indexer');
-const { mayOpen, NOT_OPENED } = require('./open-file');
+const { mayOpen, NOT_OPENED } = require('./open-file'); const { webAddress } = require('../renderer/web-address.js');
 const settings = require('./settings');
 const { createJira } = require('./jira');
 const { readSteps } = require('./trace');
@@ -770,6 +770,7 @@ const HARNESS = !app.isPackaged && !!process.env.TEST_LAB_HARNESS;
 // recorded, so a check that clicks a link can never put a browser tab or a Finder window on the person's screen.
 const noted = (r) => (what) => { (global.testLabOpened ??= []).push(what); return r; };
 const desk = HARNESS ? { openExternal: noted(Promise.resolve()), openPath: noted(Promise.resolve('')), showItemInFolder: (p) => { (global.testLabShown ??= []).push(p); noted()(p); } } : { openExternal: (u) => shell.openExternal(u), openPath: (p) => shell.openPath(p), showItemInFolder: (p) => shell.showItemInFolder(p) };
+const openWeb = (x) => { const u = webAddress(x); if (u) desk.openExternal(u.href); }; // web addresses only, by the page's own rule
 const SHOW_HARNESS = HARNESS && process.env.TEST_LAB_SHOW_WINDOW === '1';
 if (HARNESS && process.platform === 'darwin') { try { app.setActivationPolicy('accessory'); } catch { /* older Electron */ } }
 
@@ -781,8 +782,8 @@ function createWindow() {
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, ...(HARNESS ? { backgroundThrottling: false } : {}) },
   });
-  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) desk.openExternal(url); return { action: 'deny' }; });
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('lab://app/')) { e.preventDefault(); if (/^https?:\/\//.test(url)) desk.openExternal(url); } });
+  win.webContents.setWindowOpenHandler(({ url }) => { openWeb(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('lab://app/')) { e.preventDefault(); openWeb(url); } });
   askBeforeClose(win); win.on('closed', () => { win = null; });
   if (SHOW_HARNESS) win.showInactive();
   win.loadURL('lab://app/index.html');
@@ -867,7 +868,7 @@ app.whenReady().then(() => {
   ipcMain.handle('reveal', (_e, p) => { const why = noFile(p); if (!why) desk.showItemInFolder(allowed(p)); return why; });
   // only what is looked at is opened; anything else is shown in its folder (open-file.js), whoever asks
   ipcMain.handle('open-path', async (_e, p) => { const why = noFile(p); if (why) return why; const file = allowed(p); if (mayOpen(file)) return desk.openPath(file); desk.showItemInFolder(file); return NOT_OPENED; });
-  ipcMain.handle('open-external', (_e, url) => { if (/^https?:\/\//.test(String(url))) desk.openExternal(String(url)); });
+  ipcMain.handle('open-external', (_e, url) => { openWeb(url); });
 
   ipcMain.handle('settings-get', (_e, target) => describeSettings(target));
   ipcMain.handle('app-info', () => ({ version: app.getVersion(), name: app.getName() }));
