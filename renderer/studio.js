@@ -868,8 +868,9 @@ function playHtml(t, active, canRun, attrs = (act) => `data-s="${act}"`) {
   const barred = noAchilles(t); const first = () => `<button type="button" class="btn ${barred ? '' : 'primary '}run-first" ${attrs('run')} ${barred ? 'disabled aria-describedby="no-achilles" ' : ''}title="${esc(barred ?? `Test Lab tests the ticket and drafts what to post. ${thenSays()}`)}">${icon('play')}Run test</button>`;
   // another ticket runs: ▶ puts this one next, and the queue keeps that promise with auto pick-up on or off
   const after = busyKey(); const resume = t.state === 'paused' ? !!t.runs?.some((r) => r.sessionId) && !t.envMoved : DIDNT.includes(t.state) ? !!t.resumable : !!t.deferred?.resume;
-  const take = () => (t.state === 'queued' ? b('queued', resume ? 'Do not continue it' : 'Remove from queue', 'dequeue') : '');
-  const later = () => (attrs('x') !== 'data-s="x"' || !after || after === t.key || (t.decide && t.decideWhy) || !['queued', 'removed', 'skipped', ...DIDNT, ...(resume || t.envMoved ? ['paused'] : [])].includes(t.state) ? '' : (t.asked && !t.decide ? '' : `<button type="button" class="btn primary run-after" ${attrs('run-after')} title="${esc(`It ${resume ? 'continues where it stopped' : 'is tested'} by itself when ${after} is done, with auto pick-up on or off`)}">${icon('play')}${esc(askedText(after, resume, t.state === 'paused'))}</button>`) + (t.asked && !t.decide ? take() : '')); // (one that is asked about has "Remove from queue" on its card)
+  // off the queue, whatever it waits for: on the ticket's page, in words, as the page tells the person to do it (one that is asked about has it on its card)
+  const page = attrs('x') === 'data-s="x"'; const take = () => (page && t.state === 'queued' && !t.decide ? `<button type="button" class="btn" ${attrs('dequeue')}>${resume ? 'Do not continue it' : 'Remove from queue'}</button>` : '');
+  const later = () => (!page || !after || after === t.key || (t.decide && t.decideWhy) || !['queued', 'removed', 'skipped', ...DIDNT, ...(resume || t.envMoved ? ['paused'] : [])].includes(t.state) ? '' : (t.asked && !t.decide ? '' : `<button type="button" class="btn primary run-after" ${attrs('run-after')} title="${esc(`It ${resume ? 'continues where it stopped' : 'is tested'} by itself when ${after} is done, with auto pick-up on or off`)}">${icon('play')}${esc(askedText(after, resume, t.state === 'paused'))}</button>`) + take());
   let out = '';
   if (t.stopping) out = ''; // it is on its way: a second press would change nothing
   else if (active) out = b('pause', 'Pause', 'pause') + b('stop', 'Stop', 'stop', 'danger');
@@ -877,7 +878,7 @@ function playHtml(t, active, canRun, attrs = (act) => `data-s="${act}"`) {
   else if (!canRun) out = later() + (t.state === 'removed' ? b('queue', 'Add to queue', 'enqueue') : '');
   else if (FINISHED.includes(t.state)) out = attrs('x') === 'data-s="x"' ? `<button type="button" class="btn run-first" ${attrs('again')} aria-label="Run again" title="The same scenarios, on the latest build">${icon('play')}Run again</button>` : b('play', 'Run again', 'again');
   else if (DIDNT.includes(t.state)) out = (t.runs?.some((r) => r.sessionId) && !t.envMoved ? b('play', 'Continue', 'resume', 'primary') : '') + b('replay', 'Start over', 'run');
-  else out = first() + (t.state === 'removed' ? b('queue', 'Add to queue', 'enqueue') : '');
+  else out = first() + take() + (t.state === 'removed' ? b('queue', 'Add to queue', 'enqueue') : '');
   return out ? `<span class="runctl" role="group" aria-label="Run controls">${out}</span>` : '';
 }
 // the ticket's lane in the loop, by its name (the project's test env), linking to the lane
@@ -1948,7 +1949,7 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   // r goes to the run control and stops there: a run starts with Enter on it, never with one slip of a key
-  if (free && e.key === 'r') { const b = document.querySelector('#studio .s-pane .runctl button:not([data-s=stop]):not(:disabled)') ?? document.querySelector('#no-achilles .btn.primary:not(:disabled)'); if (b) { e.preventDefault(); b.focus({ focusVisible: true }); } return; }
+  if (free && e.key === 'r') { const b = document.querySelector('#studio .s-pane .runctl button:not([data-s=stop]):not([data-s=dequeue]):not(:disabled)') ?? document.querySelector('#no-achilles .btn.primary:not(:disabled)'); if (b) { e.preventDefault(); b.focus({ focusVisible: true }); } return; }
   if (free && e.key === 'c') { e.preventDefault(); return openCoordinator(); }
   if (free && e.key === 's') { e.preventDefault(); return showSessions(); }
   if (free && e.key === ',') { e.preventDefault(); return openSettings(); }
