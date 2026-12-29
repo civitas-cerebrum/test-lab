@@ -323,11 +323,15 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   // that was started without such rules has no second guard in its settings, which Claude Code read at its start; the first
   // one asks it then. What the session may do without a question stays as it was started (its settings again), and so does
   // the list its log goes by. Answers 'now', or 'commands' when its page fetches are not seen: an earlier Test Lab started it.
-  function renewTeam(dir, team) {
+  // open: another program changed the rules and nobody has confirmed that (nor can the confirmed ones always be read, with
+  // the keychain locked): nothing this session is held to is taken off until then, new rules are only added.
+  function renewTeam(dir, team, { open = false } = {}) {
     const held = heldOf(dir); const file = path.join(dir, 'team.json'); if (!held.roots || (!team && !fs.existsSync(file))) return 'now'; // (being prepared, or nothing to hold it to)
     let was = null; try { was = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none yet, or damaged */ }
     const pre = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8')).hooks.PreToolUse; const second = pre.some((x) => x.hooks.some((h) => h.command.includes('run-custom.js')));
-    const { allow: _, ...rules } = team ?? { never: { accounts: [], ids: [], hosts: [] }, budgets: [] }; const want = JSON.stringify({ ...rules, ...(was?.allow ? { allow: was.allow } : {}) }, null, 1);
+    const none = { never: { accounts: [], ids: [], hosts: [] }, budgets: [] }; const { allow: _, ...rules } = team ?? { ...none, ...(open && was?.calls ? { calls: was.calls } : {}) };
+    if (open && was) { const both = (a, b) => [...new Map([...(a ?? []), ...(b ?? [])].map((v) => [JSON.stringify(v), v])).values()]; rules.never = Object.fromEntries(Object.keys(none.never).map((k) => [k, both(was.never?.[k], rules.never[k])])); rules.budgets = both(was.budgets, rules.budgets); }
+    const want = JSON.stringify({ ...rules, ...(was?.allow ? { allow: was.allow } : {}) }, null, 1);
     if (JSON.stringify(was, null, 1) !== want) { fs.writeFileSync(`${file}.tmp`, want); patient(() => fs.renameSync(`${file}.tmp`, file)); }
     if (!second && !held.team) { putTeamGuard(); putRules(dir, { ...held, team: true }); }
     return second || pre.some((x) => /\bWebFetch\b/.test(x.matcher)) ? 'now' : 'commands';
