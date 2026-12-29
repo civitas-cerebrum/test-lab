@@ -19,7 +19,29 @@ document.addEventListener('scroll', (e) => {
   if (l.scrollTop < was - 0.25 && fromEnd(l) >= 4) l.dataset.away = '1';
   else if (l.scrollTop > was && fromEnd(l) < 4) delete l.dataset.away;
 }, { capture: true, passive: true });
+// The list of tickets is sorted by what each is doing: one that starts running goes to the top, and every row below it moved
+// down between the aim and the press, which then opened another ticket. So the row under the pointer stays under it over a
+// redraw (steady.js knows it), with room added at an end where the list has nothing to scroll. When the pointer has left the
+// list, that goes, and the list stands where it stood, unless the person scrolled it meanwhile.
+let rowKept = null; // { base: where the list stood before, set: where it was put }
+function letRow() {
+  const l = document.querySelector('#studio .s-list'); const k = rowKept; rowKept = null; if (!l || !k) return;
+  const above = (parseFloat(l.style.paddingTop) || 0) - (l.style.paddingTop ? LIST_PAD : 0); const mine = Math.abs(l.scrollTop - k.set) < 1; const at = l.scrollTop;
+  l.style.paddingTop = l.style.paddingBottom = ''; l.scrollTop = mine ? k.base : at - above;
+}
+const LIST_PAD = 6; // .s-list's own, in style.css
+function keepRow(root, m, was) {
+  const l = root?.querySelector('.s-list'); if (!l || !m) return letRow(); const e = l.querySelectorAll(m.sel)[m.i]; if (!e) return letRow();
+  const box = l.getBoundingClientRect(); const r = e.getBoundingClientRect(); const by = r.top - m.top;
+  if (Math.abs(by) < 1 || m.top < box.top - 1 || m.top + r.height > box.bottom + 1) return; // (no longer a place in the list: a banner came above it)
+  rowKept ??= { base: was }; const to = l.scrollTop + by; const room = l.scrollHeight - l.clientHeight;
+  if (to < 0) l.style.paddingTop = `${LIST_PAD - to}px`; else if (to > room) { const empty = Math.max(0, box.bottom - LIST_PAD - l.lastElementChild.getBoundingClientRect().bottom); l.style.paddingBottom = `${LIST_PAD + Math.ceil(empty + to - room)}px`; } // (empty: a short list does not fill its place)
+  l.scrollTop = Math.max(0, to); rowKept.set = l.scrollTop;
+}
+window.addEventListener('pointermove', (e) => { if (rowKept && !e.target?.closest?.('.s-list')) letRow(); }, { capture: true, passive: true });
+document.documentElement.addEventListener('pointerleave', () => letRow());
 function holdScroll(root, draw) {
+  const list = root?.querySelector('.s-list'); const under = list ? pointerMark(list) : null; const stood = list?.scrollTop ?? 0;
   const key = (x, i) => x.id || `${x.className}#${i}`;
   const before = new Map();
   // a scroll up whose scroll event has not been delivered yet (the redraw came first) counts as one
@@ -33,5 +55,6 @@ function holdScroll(root, draw) {
       x.scrollTop = !was || was.end ? x.scrollHeight : was.top; lastTop.set(x, x.scrollTop);
     });
   }
+  if (list) keepRow(root, under, stood);
   return r;
 }
