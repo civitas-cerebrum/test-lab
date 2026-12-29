@@ -59,10 +59,12 @@ function needsOkHtml(t) {
 const jiraSaid = (st) => { const s = String(st.lastError).trim(); return /[.!?…]$/.test(s) ? s : `${s}.`; };
 function jiraTrouble(st) {
   if (!st?.lastError) return null; const why = st.lastError;
+  if (st.lastErrorKind === 'signin' && /^This computer's QA pipeline has a Jira token/.test(why)) return { s: 'jira-signin', words: 'Jira needs a token: enter it…', short: 'Jira token…', b: `${why.replace(/\. Enter the API token in Settings → Jira$/, '')}.`, next: 'Enter the API token in Settings → Jira.' };
   if (st.lastErrorKind === 'signin') return /^No Jira token/.test(why) ? { s: 'jira-signin', words: 'No Jira token: enter it…', short: 'Jira token…', b: 'No Jira token is saved for this project.', next: 'Enter it in Settings → Jira.' } : { s: 'jira-signin', words: 'Jira refused the sign-in…', short: 'Jira sign-in…', b: 'Jira refused the sign-in.', next: 'The API token has expired, was withdrawn, or belongs to another e-mail. Enter a new one in Settings → Jira.' };
   if (st.lastErrorKind === 'keychain') return { s: 'poll', words: 'Jira token cannot be read', short: 'Jira token…', b: 'The saved Jira token cannot be read now.', next: 'This computer\'s keychain is locked, or refused Test Lab. Unlock it, then try again. If that does not help, enter the token again in Settings → Jira.', retry: true };
   if (st.lastErrorKind === 'site') return { s: 'jira-site', words: 'No Jira at this address…', short: 'Jira address…', b: 'There is no Jira at this project\'s address.', next: 'Check the site in the project\'s setup.' };
   if (st.lastErrorKind === 'unreachable') return { s: 'poll', words: 'Jira not reachable', short: 'Jira not reachable', b: 'Jira could not be reached.', next: 'Check the network or VPN. The sign-in is not the problem; Test Lab tries again by itself while auto pick-up is on.', retry: true };
+  if (st.lastErrorKind === 'other') return { s: 'poll', words: 'Something other than Jira answered', short: 'Not Jira\'s answer', b: 'Something other than Jira answered.', next: 'A network that wants you to sign in, a proxy or a maintenance page can do that: open Jira in your browser to see. Nothing in the list was changed; Test Lab tries again by itself while auto pick-up is on.', retry: true };
   if (st.lastErrorKind === 'server') return { s: 'poll', words: 'Jira answered with an error', short: 'Jira error', b: jiraSaid(st), next: 'Jira itself, or something in front of it, has trouble; your network and the sign-in are not the problem. Test Lab tries again by itself while auto pick-up is on.', retry: true };
   return { s: 'poll', words: 'Jira answered with an error', short: 'Jira error', b: 'Jira answered with an error.', next: '', retry: true };
 }
@@ -132,7 +134,9 @@ async function attentionClick(a) {
 // Settings → Jira: why the token is asked for, beside its box; and once Jira took it, the header and the list follow at once
 function jiraTokenLine(p, j) {
   if (j?.me || j?.busy) return ''; const x = studio.pid === p.id ? jiraTrouble(studio.status) : null;
-  const why = !p.jiraTokenSet ? 'No API token is saved for this project, so nothing can be read from Jira.' : x?.s === 'jira-signin' ? 'Jira refused the saved token: it has expired, was withdrawn, or belongs to another e-mail.' : '';
+  if (p.jiraTokenSet && p.jiraTokenFromPipeline && !x) return '<div class="faint" id="jira-token-from">Signed in with the Jira token the QA pipeline has on this computer; nothing was copied.</div>';
+  if (!p.jiraTokenSet && p.jiraTokenLocked) return '<div class="warnline" id="jira-token-why">The saved Jira token cannot be read now: this computer\'s keychain is locked, or refused Test Lab. So nothing can be read from Jira. Unlock it, or paste a token and press "sign in again".</div>';
+  const why = !p.jiraTokenSet && p.jiraTokenWhy ? `${esc(p.jiraTokenWhy)} So nothing can be read from Jira.` : !p.jiraTokenSet ? 'No API token is saved for this project, so nothing can be read from Jira.' : x?.s === 'jira-signin' ? 'Jira refused the saved token: it has expired, was withdrawn, or belongs to another e-mail.' : '';
   return why ? `<div class="warnline" id="jira-token-why">${why} Paste a token and press "sign in again".</div>` : '';
 }
 async function jiraSignedIn(pid) {

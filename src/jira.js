@@ -30,7 +30,8 @@ function createJira({ cacheFile, site, credentials, baseUrl = null }) {
     const q = new URLSearchParams({ jql: `key in (${keys.join(',')})`, fields: 'summary,status,issuetype,parent', maxResults: '100' });
     try {
       const page = await call(`${base()}/rest/api/3/search/jql?${q}`, creds);
-      for (const i of page.issues ?? []) {
+      if (!Array.isArray(page?.issues) || !page.issues.every((i) => typeof i?.key === 'string')) throw new Error('that is not Jira\'s answer'); // (a page of a proxy or a network: nothing is taken from it)
+      for (const i of page.issues) {
         out[i.key] = { summary: i.fields?.summary ?? null, status: i.fields?.status?.name ?? null, type: i.fields?.issuetype?.name ?? null, parent: i.fields?.parent?.key ?? null, at: new Date().toISOString() };
       }
     } catch (err) {
@@ -73,7 +74,7 @@ function createJira({ cacheFile, site, credentials, baseUrl = null }) {
     const creds = { ...credentials(), ...(email ? { email } : {}), ...(token ? { token } : {}) };
     if (!base()) return { ok: false, error: `The Jira site is not known: the ${legacy.NAME} plugin is not installed` };
     if (!creds.email || !creds.token) return { ok: false, error: 'Enter the email and the token first' };
-    try { const me = await call(`${base()}/rest/api/3/myself`, creds); return { ok: true, name: me.displayName ?? me.emailAddress ?? 'signed in' }; }
+    try { const me = await call(`${base()}/rest/api/3/myself`, creds); if (typeof me?.accountId !== 'string') throw new Error('that is not Jira\'s answer'); return { ok: true, name: me.displayName ?? me.emailAddress ?? 'signed in' }; }
     catch (err) { return { ok: false, error: err.status === 401 || err.status === 403 ? 'Jira refused this email and token' : err.name === 'TimeoutError' ? 'Jira did not answer in time' : 'Jira could not be reached' }; }
   }
 
