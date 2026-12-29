@@ -1,7 +1,7 @@
 // Text that is not Test Lab's own is made safe in one place, and only files that are looked at are opened. The window's side
 // of both is tests/window/foreign.js; this looks at the source, so that a new place is seen before it is used.
 const fs = require('node:fs'); const path = require('node:path'); const assert = require('node:assert/strict');
-const temp = require('./temp.js'); const ROOT = path.join(__dirname, '..'); const RENDERER = path.join(ROOT, 'renderer'); const files = fs.readdirSync(RENDERER).filter((f) => f.endsWith('.js')); const read = (f) => fs.readFileSync(path.join(RENDERER, f), 'utf8');
+const temp = require('./temp.js'); const ROOT = path.join(__dirname, '..'); const RENDERER = path.join(ROOT, 'renderer'); const files = fs.readdirSync(RENDERER).filter((f) => f.endsWith('.js')); const read = (f) => fs.readFileSync(path.join(RENDERER, f), 'utf8').replace(/\r\n/g, '\n'); // (Windows checks out with CRLF)
 const bare = (s) => s.split('\n').map((l) => l.replace(/^\s*(?:\/\/|\*|\/\*).*$/, '').replace(/ \/\/ .*$/, '')).join('\n'); // (without the notes)
 
 // 1 one file cleans and one reads Markdown; every other calls safeHtml or safeInto
