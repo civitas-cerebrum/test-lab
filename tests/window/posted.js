@@ -133,7 +133,7 @@ module.exports = (win, app) => {
       const d1 = await filesOf('D1'); log('7f D1 (not filed) keeps the run\'s evidence:', JSON.stringify(d1.files));
       check(JSON.stringify(d1.files) === JSON.stringify(['apk-manifest.txt']), `an unfiled bug does not keep the run's evidence: ${JSON.stringify(d1)}`);
       await js(`renderStudio()`); const still = await js(`[...document.querySelectorAll('#s-panel .s-bugs > .s-bug')].find((x) => /D3/.test(x.querySelector('summary .did')?.innerText ?? '')).open`); log('7c an opened bug stays open through a redraw:', still); check(still, 'the opened bug closed on a redraw');
-      const fin = await js(`(() => { const s = plainSteps(studio.events, { state: 'posted', bugs: bugsOf(ticket(), studio.det?.d).filter((b) => b.state !== 'not a bug').length }); return s.at(-1).label; })()`);
+      await click('#s-tab-activity'); await wait(300); const fin = await js(`[...document.querySelectorAll('#s-panel .s-timeline li')].map((x) => x.innerText.replace(/\\s+/g, ' ')).find((x) => /Finished/.test(x))?.match(/Finished[^\\d]*\\d* bugs? found|Finished.*/)?.[0] ?? ''`); await click('#s-tab-bugs'); await wait(300);
       log('7d the timeline\'s last line counts the bugs (not the one that is not a bug):', fin); check(fin === 'Finished: 6 bugs found', `the finished line counts other bugs: ${fin}`);
       await shot('bugs');
       // 8 the coordinator pill says what for, and the console says it on one line at the top

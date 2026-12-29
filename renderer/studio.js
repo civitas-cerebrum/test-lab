@@ -826,7 +826,7 @@ const EV = { you: ['you', 'you'], say: ['say', 'agent'], note: ['peer', 'hand-ba
 // The run as plain steps (renderer/activity.js); "show details" switches to the raw lines
 // the run as plain steps; with details on, each step keeps its label and shows its own lines under it
 function stepsHtml2(t, active, details) {
-  const steps = plainSteps(studio.events, { state: active ? 'running' : t.state, bugs: bugsOf(t).filter((b) => b.state !== 'not a bug').length });
+  const steps = plainSteps(studio.events, { state: active ? 'running' : t.state, bugs: bugsFound(t, ddOf(t), studio.eventsRun) });
   if (!steps.length) return '<div class="s-timeline dim">No run yet.</div>';
   const g = { done: ['pass', '✓'], now: ['run', '●'], failed: ['fail', '✗'] };
   // a vertical timeline, one row per stage of the run (however often the run went back to it), in the order the stages
@@ -925,7 +925,7 @@ function overviewMark(t, active) {
   return null;
 }
 // The ticket's bugs, each once (renderer/bug-rows.js says how they are joined)
-function bugsOf(t, dd = ddOf(t)) { return bugRows(t, dd); }
+function bugsOf(t, dd = ddOf(t)) { return bugRows(t, dd).map((b) => (b.key && !b.url && project() ? { ...b, url: browse(b.key) } : b)); }
 // one row per bug: severity, title and state; opened, its description, its evidence and where it came from
 function bugStateHtml(b) {
   if (b.state === 'filed') return b.url ? `<a class="jira" data-href="${esc(b.url)}" title="Open ${esc(b.key ?? '')} in Jira">filed ${esc(b.key ?? '')}</a>` : `<span>filed ${esc(b.key ?? '')}</span>`;

@@ -37,6 +37,8 @@ const F = {
   httpA: ['repro-crash-video', `${pr('pr-a3-immediate-http')}.txt`], vsMain: ['repro-crash-video', `attempts-pr${PR}-${BUILD}-vs-main${MAIN.slice(0, 8)}.txt`],
   summary: ['repro-crash-video', `${pr('attempts-summary')}.json`],
 };
+// the records are of the last run, whose times count back from now (ticketRecord): so do theirs, as far apart as they were
+const during = (at) => new Date(Date.now() - 22 * 3600e3 - (Date.parse('2026-12-17T09:00:00Z') - Date.parse(at))).toISOString();
 const GONE = 'http'; // attached to SHOP-4868, no longer on disk
 const rel = (k) => path.posix.join('tests/platform/evidence', BUNDLE, ...F[k][0] ? [F[k][0]] : [], F[k][1]);
 // the comment's bugs, as the run listed them: title, severity, body; [D-id it is (only the prose says), title, severity, body]
@@ -115,7 +117,7 @@ function records(root) {
     evidence: [rel('back3'), rel('x1'), rel('back1main'), rel('http'), rel('vsMain')], video: rel('pend'),
     cleanup: { created: ['staging order 31200059 (auto-cancels)'], deleted: ['basket emptied'] }, 'budget-spent': 'About 40 min of device time; 12 attempts (10 valid).',
     summary: "Bug against AC2, pre-existing (main shows it too). Leaving WalletPay by Android back or the tab's X shows 'Payment Pending ... might have been processed'.",
-    report: path.join(runDir, QA, 'reports', 'repro-pending.md'), recordedBy: by('a0000000000000d2'), recordedAt: '2026-12-16T18:52:31.216Z',
+    report: path.join(runDir, QA, 'reports', 'repro-pending.md'), recordedBy: by('a0000000000000d2'), recordedAt: during('2026-12-16T18:52:31.216Z'),
   };
   return {
     D1: { handover: hand('record D1 as a confirmed low bug against AC1; the fix is deleting the intent-filter'), ticket: KEY, 'defect-id': `${KEY}-D1`, verdict: 'bug', surface: 'data',
@@ -126,7 +128,7 @@ function records(root) {
       expected: 'With the legacy OldPay flow removed (AC1), no component registers customer-details-shop.oldpay.', actual: 'The head build still ships the exported BROWSABLE filter; the scheme opens CustomerDetailsActivity.',
       evidence: [path.join(runDir, QA_OLD, 'evidence', 'repro-f1', 'apk-manifest.txt')], cleanup: { created: [], deleted: [] }, 'budget-spent': '1 of 1 permitted start; read-only queries',
       summary: 'AC1 residue confirmed: the OldPay return-URL scheme customer-details-shop.oldpay stays exported and BROWSABLE on CustomerDetailsActivity at PR head.',
-      report: path.join(runDir, QA_OLD, 'reports', 'repro-f1.md'), recordedBy: by('a0000000000000d1', QA_OLD), recordedAt: '2026-12-15T18:18:26.160Z' },
+      report: path.join(runDir, QA_OLD, 'reports', 'repro-f1.md'), recordedBy: by('a0000000000000d1', QA_OLD), recordedAt: during('2026-12-15T18:18:26.160Z') },
     D2: { ...pending, renumberedTo: `${KEY}-D3`, renumberingNote: `This record (Payment Pending, bug) was recorded under a provisional id. It is ${KEY}-D3; ${KEY}-D2 in the defect audit is the 2026-12-15 not-a-bug metadata-id entry.` },
     D3: { ...pending, 'defect-id': `${KEY}-D3`, renumbering: { from: `${KEY}-D2`, reason: `D2 is the 2026-12-15 not-a-bug metadata-id entry in docs/evidence/${KEY}/defect-audit.md; the reproducer used D2 provisionally.` } },
     D4: { handover: hand('Pre-existing on main, not caused by the PR: file to the payments backend team.'), ticket: KEY, 'defect-id': `${KEY}-D4`, verdict: 'bug', surface: 'ui',
@@ -137,7 +139,7 @@ function records(root) {
       steps: [`Install the PR #${PR} build.`, 'Sign in, add an item, open Checkout.', "Choose a new WalletPay with 'Remember me' ticked and tap 'Agree and Pay'."],
       expected: "WalletPay accepts 'Agree and Pay', the order is placed and order tracking opens (AC2).", actual: "WalletPay shows 'Something went wrong. Please go back to Shop and choose another way to pay.' No order is placed.",
       evidence: [rel('d4png'), rel('main23'), rel('order')], video: rel('d4vid'), cleanup: { created: ['staging order 31200071 (auto-cancels)', 'basket items'], deleted: ['basket emptied'] },
-      'budget-spent': '4 of 4 Agree-and-Pay attempts (3 refused, 1 order: 31200071)', report: path.join(runDir, QA, 'reports', 'repro-newwallet.md'), recordedBy: by('a0000000000000d4'), recordedAt: '2026-12-16T19:15:40.960Z' },
+      'budget-spent': '4 of 4 Agree-and-Pay attempts (3 refused, 1 order: 31200071)', report: path.join(runDir, QA, 'reports', 'repro-newwallet.md'), recordedBy: by('a0000000000000d4'), recordedAt: during('2026-12-16T19:15:40.960Z') },
     D5: { handover: hand('No app change for the PR; pass the misleading cancel copy to the backend team.'), ticket: KEY, 'defect-id': `${KEY}-D5`, verdict: 'not-a-bug', surface: 'ui',
       summary: "The app says 'You cancelled your payment' because WalletPay's error page 'Return to Merchant' returns via the cancel URL.",
       reproduction: { attempts: 3, observed: 3, varied: 'None: every return came back with action=cancel' },
@@ -146,7 +148,7 @@ function records(root) {
       steps: [`Follow ${KEY}-D4 steps 1 to 3 (new WalletPay, 'Remember me' ticked, 'Agree and Pay').`, "On WalletPay's 'Something went wrong' page, tap 'Return to Merchant'."],
       expected: 'No written criterion; ideally a failure message, not a cancel message.', actual: "'Payment cancelled - You cancelled your payment.' on Checkout.",
       evidence: [rel('chooser')], video: rel('d4vid'), cleanup: { created: [], deleted: [] }, 'budget-spent': `shared with ${KEY}-D4 (no extra attempts)`,
-      report: path.join(runDir, QA, 'reports', 'repro-newwallet.md'), recordedBy: by('a0000000000000d4'), recordedAt: '2026-12-16T19:15:40.964Z' },
+      report: path.join(runDir, QA, 'reports', 'repro-newwallet.md'), recordedBy: by('a0000000000000d4'), recordedAt: during('2026-12-16T19:15:40.964Z') },
     D6: { handover: hand('Record D6 as a confirmed pre-existing accessibility bug.'), ticket: KEY, 'defect-id': `${KEY}-D6`, verdict: 'bug', surface: 'ui',
       reproduction: { attempts: 4, observed: 4, varied: `Build only: 3 of 3 on PR vc${BUILD} and 1 of 1 on main @${MAIN} vc${MAIN_BUILD}` },
       'root-cause': [{ layer: 'frontend (payments-ui)', location: 'payments-ui/src/main/kotlin/SavedMethodRow.kt', explanation: 'The trash IconButton has no contentDescription.' }],
@@ -155,7 +157,7 @@ function records(root) {
       expected: 'Each trash (remove) button has an accessible name, for example Remove WalletPay.', actual: 'All three trash buttons are clickable, focusable Views with an empty content description.',
       evidence: [rel('select')], video: rel('d6vid'), cleanup: { created: ['basket item'], deleted: ['basket emptied'] }, 'budget-spent': '0 orders, 0 payments, 2 installs',
       summary: 'Confirmed live on both builds: the saved-method remove buttons on Select payment method have no accessible name.',
-      report: path.join(runDir, QA, 'reports', 'repro-trash.md'), recordedBy: by('a0000000000000d6'), recordedAt: '2026-12-16T19:26:09.182Z' },
+      report: path.join(runDir, QA, 'reports', 'repro-trash.md'), recordedBy: by('a0000000000000d6'), recordedAt: during('2026-12-16T19:26:09.182Z') },
     D7: { handover: hand(`Record D7 as real-in-source (0 of 12 live crashes on PR build ${BUILD}).`), ticket: KEY, 'defect-id': `${KEY}-D7`, verdict: 'real-in-source', surface: 'ui',
       reproduction: { attempts: 12, observed: 0, varied: 'X tap time after Pay with WalletPay: 3.1-4.1 s (8 attempts) and 7.2-8.7 s (4 attempts)' },
       'root-cause': [{ layer: 'frontend (payments-ui)', location: 'payments-ui/src/main/kotlin/WalletTabActivity.kt:88', explanation: 'IllegalStateException: ViewTreeLifecycleOwner not found from DecorView[WalletTabActivity] when the tab is closed early.' }],
@@ -164,7 +166,7 @@ function records(root) {
       expected: 'AC2: the app returns to Checkout cleanly, keeps running, and the payment cancel call is sent.', actual: 'In 12 of 12 attempts the app returned to Checkout with a "Payment Pending" dialog; no crash this time.',
       evidence: [rel('summary')], cleanup: { created: ['basket item', '12 payment attempts (each cancelled by the app)'], deleted: ['basket emptied'] }, 'budget-spent': '12 of 12 PR-build attempts',
       summary: `Fresh reproduction on video did not trigger the D7 crash in 12 X closes on PR build ${BUILD}; the code path is real.`,
-      report: path.join(runDir, QA, 'reports', 'repro-crash-video.md'), recordedBy: by('a0000000000000d7'), recordedAt: '2026-12-17T00:27:20.598Z' },
+      report: path.join(runDir, QA, 'reports', 'repro-crash-video.md'), recordedBy: by('a0000000000000d7'), recordedAt: during('2026-12-17T00:27:20.598Z') },
     D8: { handover: hand('Record D8 as real-in-source (low). Raise it as a non-blocking clean-up.'), ticket: KEY, 'defect-id': `${KEY}-D8`, verdict: 'real-in-source',
       reproduction: { attempts: 1, observed: 0, varied: `Static only. The leftovers were confirmed in source at head ${HEAD}.` },
       'root-cause': [{ layer: 'frontend (checkout-ui)', location: 'checkout-ui/src/main/kotlin/CustomerDetailsViewModel.kt', explanation: 'Dead OldPay plumbing: the unreachable wallet branch in authorizePayment and unused request models.' }],
@@ -173,7 +175,7 @@ function records(root) {
       expected: "Per the ticket ('cleaning up all related code in Checkout, Payments'), no legacy OldPay code paths remain.", actual: 'Dead OldPay wallet plumbing remains at head in Checkout and Payments.',
       evidence: [path.join(runDir, QA, 'repro-deadcode', 'head-source-excerpts.txt')], cleanup: { created: ['sparse read-only clone'], deleted: ['clone removed'] }, 'budget-spent': 'No metered services.',
       summary: "Items 1-6 are dead legacy OldPay code still at head and fall under 'all related code' (real-in-source, low).",
-      report: path.join(runDir, QA, 'reports', 'repro-deadcode.md'), recordedBy: by('a0000000000000d8'), recordedAt: '2026-12-17T00:48:04.278Z' },
+      report: path.join(runDir, QA, 'reports', 'repro-deadcode.md'), recordedBy: by('a0000000000000d8'), recordedAt: during('2026-12-17T00:48:04.278Z') },
   };
 }
 const AUDIT = `# ${KEY} defect audit

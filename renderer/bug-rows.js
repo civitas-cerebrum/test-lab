@@ -7,6 +7,8 @@
 // shares with it: the files it carries that are the defect's evidence, then the words of its title against the
 // defect's own words (and, for the comment's bugs, the prose the comment tags with that id, "… opens Checkout (D1,
 // low)"). One bug per defect, the best pairs first, and only a clear winner: two rows beat a wrong merge.
+// A run numbers its defects from D1, so a number names a bug only within its run: of two runs, D1 and D1 are two bugs unless
+// key or title says otherwise. Bugs filed from earlier drafts stay on the list (t.filedBugs), whatever was posted since.
 // state: filed, not filed, to file, proposed, in the comment, confirmed (a run's record only) or not a bug.
 (function (root) {
   const normTitle = (x) => String(x ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -68,27 +70,41 @@
   }
 
   function bugRows(t, dd) {
-    const d = t.draft ?? {}; const rows = [];
+    const d = t.draft ?? {}; const rows = []; const began = (id) => { let r = t.runs?.find((x) => x.id === id); for (let i = 0; r?.resumedFrom && i < 50; i += 1) r = t.runs.find((x) => x.id === r.resumedFrom); return Date.parse(r?.startedAt) || null; };
+    const since = d.runId ? began(d.runId) : null;
     const lineOf = (title) => String(d.text ?? '').split('\n').find((l) => normTitle(l).includes(normTitle(title)) && normTitle(title)) ?? '';
+    // of: the draft (its time) a bug came with, which stands for its run; null: a run's record, or a version that did not say
+    const apart = (x, r) => (r.key && x.key && r.key !== x.key) || (r.id && x.ids.some((y) => y.of === (r.of ?? null) && y.id !== r.id) && !x.ids.some((y) => y.of === (r.of ?? null) && y.id === r.id)); // two keys are two bugs, two numbers of one run too
     const add = (r, { loose = false } = {}) => {
-      let hit = rows.find((x) => r.key && x.key === r.key) ?? rows.find((x) => r.id && x.id === r.id) ?? rows.find((x) => normTitle(r.title) && normTitle(x.title) === normTitle(r.title) && !(r.id && x.id && r.id !== x.id));
-      if (!hit && loose) { const c = rows.filter((x) => x.loose && !(r.id && x.id && r.id !== x.id) && holds(x.title, r.title)); if (c.length === 1) [hit] = c; }
-      if (!hit) { rows.push({ ...r, loose }); return; }
+      const of = r.of ?? null; const at = r.id ? { of, id: r.id } : null; const free = rows.filter((x) => !apart(x, r)); const title = normTitle(r.title);
+      let hit = rows.find((x) => r.key && x.key === r.key) ?? (at ? free.find((x) => x.ids.some((y) => y.of === of && y.id === r.id)) : null) ?? free.find((x) => title && normTitle(x.title) === title);
+      if (!hit && loose) { const c = free.filter((x) => x.loose && x.of === of && holds(x.title, r.title)); if (c.length === 1) [hit] = c; }
+      if (!hit) { hit = { ...r, of, ids: at ? [at] : [], loose }; rows.push(hit); return hit; }
       for (const [k, v] of Object.entries(r)) if (v != null && v !== '' && (hit[k] == null || hit[k] === '')) hit[k] = v;
-      if (r.key && !hit.key) hit.key = r.key;
+      if (at && !hit.ids.some((y) => y.of === of && y.id === r.id)) hit.ids.push(at);
+      if (at && of && of === d.at) hit.id = r.id; // (the number the page shows is the latest run's)
+      return hit;
     };
+    // what the latest run found: `seen` (bugsFound); a bug the coordinator proposed is not the run's
+    const mine = (r, how) => { const row = add({ ...r, of: d.at ?? null }, how); if (r.by !== 'assistant') row.seen = true; };
+    const filings = t.filedBugs ?? []; const waits = ['awaiting-approval', 'posting'].includes(t.state);
+    const ofWrite = (w) => w.of ?? filings.find((y) => w.key && y.key === w.key)?.of ?? (waits ? null : d.at ?? null);
     const writes = t.posted?.writes ?? [];
+    // what the draft a filed bug came from says of it, as long as that draft is kept
+    const saidOf = (x, of) => { const from = (t.earlier ?? []).find((y) => of && y.at === of) ?? {}; const like = [x.title, x.runTitle].filter(Boolean).map(normTitle); const l = [...(from.filed ?? []), ...(from.defects ?? []), ...(from.bugs ?? [])].filter((y) => like.includes(normTitle(y.summary ?? y.title))); return Object.fromEntries(['url', 'severity', 'body'].map((k) => [k, x[k] ?? l.find((y) => y[k])?.[k] ?? null])); };
+    // the ones filed before the last post, first
+    for (const x of filings) if ((x.key || x.said) && !writes.some((w) => w.kind === 'defect' && w.ok && (x.key ? w.key === x.key : normTitle(w.title) === normTitle(x.title)))) add({ title: x.title, key: x.key ?? null, state: 'filed', ...saidOf(x, x.of), id: dOf(x.defect), of: x.of ?? null });
     const filesOf = (key) => writes.filter((w) => w.kind === 'attachment' && w.ok && key && w.key === key).map((w) => w.name);
     // (a bug an earlier post could not file, which this draft holds again, is the draft's: that refusal is over)
-    const again = new Set(['awaiting-approval', 'posting'].includes(t.state) ? (d.defects ?? []).map((x) => normTitle(x.summary)) : []);
-    for (const w of writes) if (w.kind === 'defect' && (w.ok || !again.has(normTitle(w.title)))) add({ title: w.title, key: w.key ?? null, url: w.url ?? null, state: w.ok ? 'filed' : w.unsure ? 'may be in Jira' : 'not filed', error: w.ok ? null : w.error, id: dOf(w.defect) ?? dIn(w.title), severity: w.severity ?? null, by: w.by ?? null, files: filesOf(w.key) }, { loose: true });
-    for (const x of d.filed ?? []) add({ title: x.summary, key: x.key ?? null, url: x.url ?? null, state: 'filed', severity: x.severity ?? null, body: x.body ?? null, by: x.by ?? null, id: dOf(x.defect) ?? dIn(x.summary), files: (x.attachments ?? []).map((a) => a.name) }, { loose: true });
-    for (const x of (d.dropped ?? []).filter((y) => y.unsure)) add({ title: x.summary, state: 'may be in Jira', severity: x.severity ?? null, body: x.body ?? null, id: dOf(x.defect) ?? dIn(x.summary) }, { loose: true }); // (no answer came when it was filed)
+    const again = new Set(waits ? (d.defects ?? []).map((x) => normTitle(x.summary)) : []);
+    for (const w of writes) if (w.kind === 'defect' && (w.ok || !again.has(normTitle(w.title)))) { const of = ofWrite(w); const row = add({ of, title: w.title, key: w.key ?? null, ...saidOf(w, of), state: w.ok ? 'filed' : w.unsure ? 'may be in Jira' : 'not filed', error: w.ok ? null : w.error, id: dOf(w.defect) ?? dIn(w.title), by: w.by ?? null, files: filesOf(w.key) }, { loose: true }); if (of && of === d.at && w.by !== 'assistant') row.seen = true; }
+    for (const x of d.filed ?? []) mine({ title: x.summary, key: x.key ?? null, url: x.url ?? null, state: 'filed', severity: x.severity ?? null, body: x.body ?? null, by: x.by ?? null, id: dOf(x.defect) ?? dIn(x.summary), files: (x.attachments ?? []).map((a) => a.name) }, { loose: true });
+    for (const x of (d.dropped ?? []).filter((y) => y.unsure)) mine({ title: x.summary, state: 'may be in Jira', severity: x.severity ?? null, body: x.body ?? null, id: dOf(x.defect) ?? dIn(x.summary) }, { loose: true }); // (no answer came when it was filed)
     // a bug that is there under a changed title is still that bug when a later run gives it its own title again
     const there = (title) => (t.filedBugs ?? []).find((y) => y.runTitle && normTitle(y.runTitle) === normTitle(title))?.title ?? title;
-    for (const x of d.defects ?? []) add({ title: there(x.summary), state: x.by === 'assistant' ? 'proposed' : 'to file', severity: x.severity ?? null, body: x.body ?? null, by: x.by ?? null, hold: x.hold ?? null, attachments: x.attachments ?? null, id: dOf(x.defect) ?? dIn(x.summary), files: (x.attachments ?? []).map((a) => a.name) }, { loose: true });
+    for (const x of d.defects ?? []) mine({ title: there(x.summary), state: x.by === 'assistant' ? 'proposed' : 'to file', severity: x.severity ?? null, body: x.body ?? null, by: x.by ?? null, hold: x.hold ?? null, attachments: x.attachments ?? null, id: dOf(x.defect) ?? dIn(x.summary), files: (x.attachments ?? []).map((a) => a.name) }, { loose: true });
     const now = (title) => (d.renamed ?? []).find((y) => y.from === title)?.to ?? there(title); // (a bug whose title was reworded in the draft is still that bug)
-    for (const x of d.bugs ?? []) add({ title: now(x.title), state: 'in the comment', hold: x.hold ?? null, severity: x.severity ?? null, body: x.body ?? null, id: dOf(x.id) ?? dIn(x.title) ?? dIn(lineOf(x.title)) ?? dIn(x.body) }, { loose: true });
+    for (const x of d.bugs ?? []) mine({ title: now(x.title), state: 'in the comment', hold: x.hold ?? null, severity: x.severity ?? null, body: x.body ?? null, id: dOf(x.id) ?? dIn(x.title) ?? dIn(lineOf(x.title)) ?? dIn(x.body) }, { loose: true });
     const recs = dd?.bugs ?? [];
     // the rows that no id names yet: matched to the run's confirmed defects by the files and the words they share
     const tags = tagsIn(d.text);
@@ -97,7 +113,7 @@
       const text = [b.title, b.actual, b.expected, b.auditLine, ...(b.rootCause ?? []).flatMap((c) => [c.location, c.explanation]), tags.get(id)?.prose].join(' ');
       return { id, words: words(text), files: new Set((b.evidence ?? []).map((e) => e.name ?? base(e.path ?? e.ref))) };
     });
-    for (const [i, id] of matchIds(rows, real, tags)) rows[i].id = id;
+    for (const [i, id] of matchIds(rows, real, tags)) { rows[i].id = id; rows[i].ids.push({ of: rows[i].of, id }); }
     for (const b of recs) {
       const isReal = REAL.includes(b.verdict);
       const id = dOf(b.id);
@@ -105,14 +121,20 @@
       const text = [b.title, b.actual, b.question, b.nextAction].join(' ');
       const named = b.filed?.key ?? rows.find((x) => x.key && new RegExp(`\\b${x.key}\\b`).test(text))?.key ?? null;
       const sev = b.severity && b.severity !== 'none' ? b.severity : null;
-      add({ title: b.title, key: named, url: b.filed?.url ?? null, state: b.filed ? 'filed' : isReal ? 'confirmed' : 'not a bug', severity: sev, id, run: b, body: [b.steps?.length ? `Steps:\n${b.steps.map((x, k) => `${k + 1}. ${x}`).join('\n')}` : null, b.actual && `What happened: ${b.actual}`, b.expected && `Expected: ${b.expected}`].filter(Boolean).join('\n') || null });
+      // the row of that number: of two runs that both have one, the one it is about by its title, else the latest run's
+      const same = rows.filter((x) => id && !x.run && x.ids.some((y) => y.id === id)); const at = same.find((x) => normTitle(x.title) === normTitle(b.title)) ?? same.find((x) => holds(x.title, b.title)) ?? same.find((x) => x.ids.some((y) => y.id === id && y.of === d.at)) ?? same.at(-1);
+      const to = at ? at.ids.findLast((y) => y.id === id).of : null; const row = add({ of: to, title: b.title, key: named, url: b.filed?.url ?? null, state: b.filed ? 'filed' : isReal ? 'confirmed' : 'not a bug', severity: sev, id, run: b, body: [b.steps?.length ? `Steps:\n${b.steps.map((x, k) => `${k + 1}. ${x}`).join('\n')}` : null, b.actual && `What happened: ${b.actual}`, b.expected && `Expected: ${b.expected}`].filter(Boolean).join('\n') || null });
       // the severity is the run's, where the run rated it
-      const row = rows.find((x) => x.run === b); if (row && sev) row.severity = sev;
+      if (row.run === b && sev) row.severity = sev;
+      if (isReal && since && Date.parse(b.recordedAt) >= since) row.seen = true; // (one its run confirmed, whoever filed it)
     }
     // a run's record joined to a row keeps the row's title (the filed or reported one), the record's notes go in the body
     return rows;
   }
-  const api = { bugRows, normTitle, titleWords, dOf, dIn, holds, tagsIn };
+  // How many bugs this run found, for its last line; null when the ticket's draft is another run's, or there is none
+  // (a bug the coordinator proposed after it stands in front of the run's own draft)
+  const bugsFound = (t, dd, runId) => { const own = t?.draft?.runId ? t.draft : t?.draft?.prior?.draft; return runId && own?.runId === runId ? bugRows({ ...t, draft: own }, dd).filter((b) => b.seen && b.state !== 'not a bug').length : null; };
+  const api = { bugRows, bugsFound, normTitle, titleWords, dOf, dIn, holds, tagsIn };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else Object.assign(root, api);
 })(this);
