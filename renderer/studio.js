@@ -317,9 +317,11 @@ async function openSetup(p = (studio.data?.projects ?? []).find((x) => x.id === 
 // the Loop is a team's own pipeline: without one there is no such page, and the tickets are home
 function closeStudio() { if (hasLoop()) return showLoop(); studio.open = true; studio.view = 'tickets'; studio.foreign = null; renderStudio(); renderSwitcher(); }
 function showLoop(lane = null) {
+  const from = studio.foreign?.from; // (the key that opened the page of a loop's ticket: the keyboard goes back to it, wherever it was on that page)
   if (typeof panelGivesWay === 'function') panelGivesWay();
   if (state.viewer) { state.viewer = null; showViewer(); }
   studio.open = true; studio.view = 'loop'; studio.loopLane = lane; studio.foreign = null; renderStudio(); renderSwitcher();
+  if (from && !lane) refocus($('#studio'), from);
   if (!studio.data) loadStudio().then(() => { renderStudio(); renderSwitcher(); });
   if (lane) $(`#studio .s-loop .loop-row[data-lane="${CSS.escape(lane)}"]`)?.scrollIntoView({ block: 'nearest' });
 }
@@ -1203,7 +1205,7 @@ function overviewHtml(t, active, canRun) {
 // here; those belong to a project). Esc or "back" returns to where it was opened from.
 const FOREIGN_TABS = [['overview', 'Overview'], ['scenarios', 'Scenarios'], ['evidence', 'Evidence'], ['bugs', 'Bugs'], ['docs', 'Docs']];
 // owner: the project its Jira project belongs to, when there is one (and the ticket is not in its list)
-function openForeignTicket(it, owner = null) { studio.foreign = { key: it.ticket, title: it.ticketTitle ?? (it.subtask ? '' : it.title) ?? '', status: it.event?.status ?? null, lane: it.lane, owner: owner?.id ?? null }; studio.pane = 'overview'; studio.open = true; renderStudio(); readShown(); if (typeof renderSwitcher === 'function') renderSwitcher(); }
+function openForeignTicket(it, owner = null) { const from = studio.foreign ? studio.foreign.from : studio.view === 'loop' ? focusMark($('#studio')) : null; studio.foreign = { from, key: it.ticket, title: it.ticketTitle ?? (it.subtask ? '' : it.title) ?? '', status: it.event?.status ?? null, lane: it.lane, owner: owner?.id ?? null }; studio.pane = 'overview'; studio.open = true; renderStudio(); readShown(); if (typeof renderSwitcher === 'function') renderSwitcher(); }
 function foreignHtml() {
   const f = studio.foreign; const t = { key: f.key, summary: f.title }; const owner = studio.data?.projects.find((p) => p.id === f.owner) ?? null; const site = owner?.jira.site ?? state.model?.jiraSite ?? null;
   const tab = FOREIGN_TABS.some(([id]) => id === studio.pane) ? studio.pane : 'overview';
@@ -1863,7 +1865,7 @@ document.addEventListener('click', async (e) => {
     }
     { const job = told(); return act('toggle', () => S().on(pid, want, job)); }
   }
-  if (a === 'foreign-back') { studio.foreign = null; studio.pane = 'overview'; return showLoop(); }
+  if (a === 'foreign-back') { studio.pane = 'overview'; return showLoop(); }
   if (a === 'tools') { studio.showTools = !studio.showTools; return renderStudio(); }
   // the lane link: the Loop, on that lane
   if (a === 'lane') return showLoop(btn.dataset.lane);
