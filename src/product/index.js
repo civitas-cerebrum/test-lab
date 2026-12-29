@@ -44,7 +44,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // and so are the team's rules and the commands the person said yes to: a program that can write files (the coordinator
   // reads Jira text) can neither loosen the first nor confirm the second
   const sealFor = (kind) => ({ has: (id) => vault.has(`${kind}:${id}`), get: (id) => vault.get(`${kind}:${id}`), set: (id, text) => vault.set(`${kind}:${id}`, text), delete: (id) => vault.delete(`${kind}:${id}`), turn: vault.turn, works: vault.works });
-  const projects = createProjects({ file: path.join(data, 'projects.json'), seal: sealFor('permissions'), rulesSeal: sealFor('rules') });
+  const projects = createProjects({ file: path.join(data, 'projects.json'), seal: sealFor('permissions'), rulesSeal: sealFor('rules'), placesSeal: sealFor('places') });
   const approvals = createApprovals({ file: path.join(data, 'command-approvals.json'), seal: sealFor('commands') });
   const protect = ownFiles(data);
   const demo = dev && process.env.TEST_LAB_ENGINE === 'fake';
@@ -369,7 +369,9 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const noToken = (pid) => { const p = projects.get(pid); if (!p || tokenFor(p.jira.site, p.jira.email)) return {}; const no = noTokenOf(p.jira.site, p.jira.email); return { lastError: no.error, lastErrorKind: no.kind }; };
   const statusOf = (pid, how) => ({ ...pipeline.status(pid, how), ...noToken(pid) }); // for the window and for the coordinator's file: both are told the same
   ipcMain.handle('studio-status', P((pid) => { const st = statusOf(pid); return { ok: true, ...st, trust: st.trust ? { ...st.trust, folders: folderInfo(pid, st.trust.dirs) } : null }; }));
-  ipcMain.handle('studio-needs-ok', P((pid, key, opts) => ({ ok: true, folders: folderInfo(pid, pipeline.needsOk(pid, String(key), { resume: opts?.resume === true, withoutUntrusted: opts?.withoutUntrusted === true })) })));
+  ipcMain.handle('studio-needs-ok', P((pid, key, opts) => ({ ok: true, folders: folderInfo(pid, pipeline.needsOk(pid, String(key), { resume: opts?.resume === true, withoutUntrusted: opts?.withoutUntrusted === true })), places: pipeline.needsPlaces(pid, String(key)) })));
+  // "These are ours": the person saw these addresses (hash)
+  ipcMain.handle('studio-settle-places', P((pid, hash) => { const r = projects.settlePlaces(pid, String(hash)); if (r.ok) { onProjectsChanged(); pipeline.retryWaiting(pid); } return { ...r, project: pub(projects.get(pid)) }; }));
   // The person's Allow, and nothing else: their OK for the folders this project's runs wait for is recorded in Claude
   // Code's own settings, after a copy of those. shown: the folders the question named; one that no run of this project
   // waits for is never recorded, whatever the window says, nor one that was not shown.

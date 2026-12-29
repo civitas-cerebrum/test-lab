@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { createSafeFile, plain } = require('./safe-file'); const { createSealed, REFUSED } = require('./seal');
+const { createSafeFile, plain } = require('./safe-file'); const { hasSecrets, hostsOf, openPlaces } = require('./places'); const { createSealed, REFUSED } = require('./seal');
 const { cleanCustom, customProblems } = require('./custom'); const { isFull, notFull, folderOf } = require('../full-path');
 
 // Nothing over its limit is cut: a query that lost its end picks up the tickets it excluded, and a row left out is gone
@@ -226,7 +226,8 @@ function filled(p, i, permissions, open = null, unread = null) {
 // rulesSeal: the same for the team's rules and tools ("custom"), which can start programs and loosen what a run may do:
 // what the person saved in Settings is kept there as it was. Rules that are not the same any more, in any direction (one
 // taken away loosens too), are "open": nothing starts and nothing is posted by them until the person has looked.
-function createProjects({ file, seal = null, rulesSeal = null }) {
+// placesSeal: the addresses runs sign in at, as the person confirmed them (places.js): { project, hosts }.
+function createProjects({ file, seal = null, rulesSeal = null, placesSeal = null }) {
   const store = createSafeFile({ file, what: 'the list of projects', ok: (j) => plain(j) && Array.isArray(j.projects), space: 2 });
   // the file's own rows, as they stand there: what is not changed is written back like that, with whatever a read of it does
   // not take or puts something else for. Never the cleaned ones (read(), below) of a project nobody changed.
@@ -239,7 +240,7 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
   // was: its row in the file. An entry in it that no read takes (an environment without an address, say) and a field this
   // Test Lab does not know stay there.
   const LISTS = ['environments', 'accounts', 'filters', 'properties'];
-  const asRow = ({ defaulted, customOpen, permissionsUnread: said, ...p }, was = {}) => {
+  const asRow = ({ defaulted, customOpen, placesOpen, permissionsUnread: said, ...p }, was = {}) => {
     const out = said ? { ...p, workflow: { ...p.workflow, permissions: said } } : { ...p }; for (const k of Object.keys(was)) if (!(k in p) && k !== 'custom') out[k] = was[k];
     for (const k of LISTS) if (Array.isArray(was[k])) { const not = was[k].filter((x) => !clean({ [k]: [x] }, { id: 'x', createdAt: '' })[k].length); if (not.length) out[k] = [...p[k], ...not]; }
     return out;
@@ -279,10 +280,23 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
     if (c) rulesSeal.set(id, JSON.stringify({ project: id, custom: c })); else if (rulesOf(id)) rulesSeal.delete(id);
     confirmed.put(id, c ? { text: rulesText(c), custom: c } : null);
   }
+  const agreed = placesSeal && createSealed(placesSeal, (j, id) => (j?.project === id && Array.isArray(j.hosts) ? j.hosts.map(String) : null));
+  // (a project without accounts and secret properties has nothing to hand over: it is asked nothing, and the keychain neither)
+  const placesNow = (p, id) => (agreed && hasSecrets(p) ? openPlaces(p, agreed.read(id)) : null);
+  const withPlaces = (p) => { const open = placesNow(p, p.id); if (open) p.placesOpen = open; else delete p.placesOpen; return p; };
+  const sealPlaces = (id, hosts) => { placesSeal.set(id, JSON.stringify({ project: id, hosts })); agreed.put(id, hosts); };
+  // A save by the person: an address they changed is theirs. One that already stood in the file without their yes, and that
+  // this save leaves as it was, goes on waiting. With the first account or secret property they see them all: all are theirs.
+  // What cannot be kept (no keychain) only leaves the question open.
+  function savedPlaces(p, old) {
+    if (!agreed || !hasSecrets(p)) return; const all = hostsOf(p); const was = agreed.fresh(p.id); const stood = old ? hostsOf(old) : [];
+    const hosts = !old || !hasSecrets(old) ? all : all.filter((h) => was.value?.includes(h) || !stood.includes(h)); if (was.refused && !agreed.replaceable(p.id)) return;
+    if (JSON.stringify(hosts) !== JSON.stringify(was.value ?? [])) try { sealPlaces(p.id, hosts); } catch (err) { console.error('addresses', err.message); }
+  }
   // The never-touch statuses and the skip label as they were when Test Lab started, or as the person saved them since: an
   // edit of the file while Test Lab runs changes neither.
   const moves = new Map(); const movesOf = (p) => { if (!moves.has(p.id)) moves.set(p.id, structuredClone(p.practices?.moves ?? null)); const m = moves.get(p.id); return m ? { ...p, practices: { ...p.practices, moves: structuredClone(m) } } : p; };
-  const read = () => { const all = raw(); return { ...all, projects: all.projects.map((p, i) => movesOf(filled(p, i, permissionsOf(p, idOf(p, i)), openOf(p, idOf(p, i)), unreadOf(p, idOf(p, i))))) }; };
+  const read = () => { const all = raw(); return { ...all, projects: all.projects.map((p, i) => withPlaces(movesOf(filled(p, i, permissionsOf(p, idOf(p, i)), openOf(p, idOf(p, i)), unreadOf(p, idOf(p, i)))))) }; };
   const askAgain = []; // projects that posted automatically before there were permissions: the person is told once
   // Projects saved before there were permissions, once, when Test Lab starts: all off. A file made to look like one gains
   // nothing by it, with or without its seal.
@@ -327,7 +341,7 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
       if (unread) p.permissionsUnread = unread;
       if (rules && !old?.customOpen) { try { sealRules(p.id, p.custom); } catch (err) { return { ok: false, problems: [`The team's rules could not be kept safely, so nothing was saved: ${err.message}`] }; } }
       if (old) { const n = rowOf(all, old.id); all.projects[n] = asRow(p, all.projects[n]); } else all.projects.push(asRow(p));
-      all.active = p.id; moves.set(p.id, structuredClone(p.practices.moves)); write(all); const open = openOf(p, p.id); if (open) p.customOpen = open;
+      all.active = p.id; moves.set(p.id, structuredClone(p.practices.moves)); write(all); const open = openOf(p, p.id); if (open) p.customOpen = open; savedPlaces(p, old); withPlaces(p);
       const same = known.filter((q) => q.id !== p.id && q.jira?.projectKey === p.jira.projectKey && siteOf(q.jira?.site) === siteOf(p.jira.site));
       return { ok: true, project: p, ...(same.length ? { warnings: [`${same.map((q) => `"${q.name}"`).join(' and ')} here ${same.length === 1 ? 'uses' : 'use'} the Jira project ${p.jira.projectKey} too. A ticket that both filters find is tested and posted by one project only; the other waits and says so. Give each its own filter to avoid that.`] } : {}) };
     },
@@ -350,8 +364,16 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
       if (keep) { try { sealRules(id, p.custom); } catch (err) { return { ok: false, error: `Your yes could not be kept safely, so nothing changed: ${err.message}` }; } } else { const all = raw(); all.projects[rowOf(all, id)].custom = o.was; write(all); }
       return { ok: true };
     },
+    // The person looked at the addresses that wait. hash: of what they were shown
+    settlePlaces(id, hash) {
+      if (agreed) agreed.fresh(id); const p = read().projects.find((x) => x.id === id); const o = p?.placesOpen; if (!o) return { ok: true };
+      if (o.unread && !agreed.replaceable(id)) return { ok: false, error: `Your yes cannot be kept now: ${REFUSED}.` };
+      if (o.hash !== hash) return { ok: false, error: 'The addresses changed since they were shown. Look at them again.' };
+      try { sealPlaces(id, hostsOf(p)); } catch (err) { return { ok: false, error: `Your yes could not be kept safely, so nothing changed: ${err.message}` }; }
+      return { ok: true };
+    },
     setActive(id) { const all = raw(); if (rowOf(all, id) >= 0) { all.active = id; write(all); } },
-    remove(id) { const all = raw(); all.projects.forEach((p, i) => { p.id = idOf(p, i); }); /* (one without an id is known by its place, which changes now) */ all.projects = all.projects.filter((p) => p.id !== id); if (all.active === id) all.active = all.projects[0]?.id ?? null; write(all); for (const s of [seal, rulesSeal]) { try { s?.delete(id); } catch { /* no keychain */ } } sealed?.drop(id); confirmed?.drop(id); moves.delete(id); },
+    remove(id) { const all = raw(); all.projects.forEach((p, i) => { p.id = idOf(p, i); }); /* (one without an id is known by its place, which changes now) */ all.projects = all.projects.filter((p) => p.id !== id); if (all.active === id) all.active = all.projects[0]?.id ?? null; write(all); agreed?.drop(id); for (const s of [seal, rulesSeal, placesSeal]) { try { s?.delete(id); } catch { /* no keychain */ } } sealed?.drop(id); confirmed?.drop(id); moves.delete(id); },
   };
 }
 
