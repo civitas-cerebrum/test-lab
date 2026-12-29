@@ -35,7 +35,7 @@ const STATE_TIP = { rejected: 'You chose not to post this draft. It is kept: ope
   removed: "You removed it from the queue; Test Lab won't run it, even while it matches the pickup query. ▶ or Add to queue brings it back." };
 const stateTip = (s) => { const busy = busyKey(); return busy && s === 'queued' ? STATE_TIP[s].replace('Run test', `"${askedText(busy)}"`) : STATE_TIP[s]; }; // (while one runs, the others have that button)
 // The hint on one ticket's state names the buttons this ticket has: one that came back waits for a choice, one that was asked for has none
-const ticketTip = (t) => (t.state !== 'queued' || t.needsOk ? stateTip(t.state) : t.decide && t.decideWhy ? choiceOf(t, canRunNow(t) ? null : busyKey()) : t.decide ? `${t.decide}. It does not start here by itself.` : t.asked ? queuedSays(t) : stateTip('queued'));
+const ticketTip = (t) => (t.state !== 'queued' || t.needsOk ? stateTip(t.state) : t.decide && t.decideWhy ? choiceOf(t, canRunNow(t) ? null : busyKey()) : t.decide ? `${t.decide}. It does not start here by itself.` : t.asked ? queuedSays(t) : t.deferred?.resume ? `In the queue. With auto pick-up on it goes on where it stopped by itself; with it off it does when you press ${busyKey() ? `"${askedText(busyKey(), true)}"` : pressWord(t)}.` : stateTip('queued'));
 
 // which group a ticket is in, what waits for the person, ages and reasons: renderer/ticket-list.js
 const DECIDE_LABEL = { again: 'came back again', app: 'moved back by an automation', before: 'back since an earlier version', unsure: 'handed back?' };
@@ -866,7 +866,7 @@ const noAchilles = (t) => (t.state === 'queued' && !t.deferred?.resume && studio
 function playHtml(t, active, canRun, attrs = (act) => `data-s="${act}"`) {
   const b = (name, label, act, cls = '') => ibtn(name, label, attrs(act), cls);
   // the first run is the one a newcomer has to find: its button says so; the other controls are icons
-  const barred = noAchilles(t); const first = () => `<button type="button" class="btn ${barred ? '' : 'primary '}run-first" ${attrs('run')} ${barred ? 'disabled aria-describedby="no-achilles" ' : ''}title="${esc(barred ?? `Test Lab tests the ticket and drafts what to post. ${thenSays()}`)}">${icon('play')}Run test</button>`;
+  const barred = noAchilles(t); const first = () => `<button type="button" class="btn ${barred ? '' : 'primary '}run-first" ${attrs('run')} ${barred ? 'disabled aria-describedby="no-achilles" ' : ''}title="${esc(barred ?? (pressWord(t) === 'Continue' ? `The run goes on where it stopped. ${thenSays()}` : `Test Lab tests the ticket and drafts what to post. ${thenSays()}`))}">${icon('play')}${pressWord(t)}</button>`;
   // another ticket runs: ▶ puts this one next, and the queue keeps that promise with auto pick-up on or off
   const after = busyKey(); const resume = t.state === 'paused' ? !!t.runs?.some((r) => r.sessionId) && !t.envMoved : DIDNT.includes(t.state) ? !!t.resumable : !!t.deferred?.resume;
   // off the queue, whatever it waits for: on the ticket's page, in words, as the page tells the person to do it (one that is asked about has it on its card)
@@ -988,7 +988,7 @@ function pinHtml(t, active) {
   if (t.state === 'queued' && t.needsOk) return needsOkHtml(t);
   if (t.notSaved) return `<section class="pin q" id="pin" tabindex="-1" data-pin="not-saved"><div class="pin-h"><span class="what warn">Not saved yet</span></div><div>${esc(t.error)}</div><div class="dim">Make room on the disk, or close the program that holds Test Lab's files.</div></section>`;
   if (t.decide && t.decideWhy) return `<section class="pin q" id="pin" tabindex="-1" data-pin="decide"><div class="pin-h"><span class="what warn">Your choice</span><span class="aside">nothing was started</span></div><div>${esc(choiceOf(t, canRunNow(t) ? null : busyKey()))}</div><div class="frow2">${canRunNow(t) ? '<button type="button" class="btn primary" data-s="run">Run test</button>' : `<button type="button" class="btn" data-s="enqueue" data-key="${esc(t.key)}">Add to queue</button>`}<button type="button" class="btn" data-s="dequeue" data-key="${esc(t.key)}">${t.decideWhy === 'unsure' ? 'Leave it as it is' : 'Remove from queue'}</button></div></section>`;
-  if (t.decide) return `<section class="pin q" id="pin" tabindex="-1" data-pin="decide"><div class="pin-h"><span class="what warn">Your choice</span><span class="aside">nothing was started</span></div><div>${esc(t.decide)}. It does not start here by itself: press ${canRunNow(t) || !busyKey() ? 'Run test' : `"${askedText(busyKey(), !!t.deferred?.resume)}"`} to test it here too, or take it out of the queue.</div><div class="frow2"><button type="button" class="btn" data-s="dequeue" data-key="${esc(t.key)}">Remove from queue</button></div></section>`;
+  if (t.decide) return `<section class="pin q" id="pin" tabindex="-1" data-pin="decide"><div class="pin-h"><span class="what warn">Your choice</span><span class="aside">nothing was started</span></div><div>${esc(t.decide)}. It does not start here by itself: press ${canRunNow(t) || !busyKey() ? pressWord(t) : `"${askedText(busyKey(), !!t.deferred?.resume)}"`} to test it here too, or take it out of the queue.</div><div class="frow2"><button type="button" class="btn" data-s="dequeue" data-key="${esc(t.key)}">Remove from queue</button></div></section>`;
   if (t.state === 'needs-you') return `<section class="pin q" id="pin" tabindex="-1" data-pin="question">${waitingHtml(t, active)}</section>`;
   if (d && t.state === 'awaiting-approval') return `<section class="pin" id="pin" tabindex="-1" data-pin="draft">${draftHtml(t, d)}</section>`;
   // stopped by a limit (spending, or hours of work), not by the person: the reason and the amount, in the run's own words
@@ -1110,19 +1110,36 @@ function outcomeText(d) {
 }
 // with auto pick-up off nothing goes on by itself but what somebody asked for: what a queued ticket waits for is the person
 const waitsForPress = (t) => !studio.status?.on && !t.asked;
-const pressSays = (t) => { const busy = studio.status?.active?.key; const goesOn = !!t.deferred?.resume; return `Auto pick-up is off, so it does not ${goesOn ? 'continue' : 'start'} by itself: press ${busy ? `"${askedText(busy, goesOn)}"` : 'Run test'}${goesOn ? ' to continue where it stopped' : ''}, or switch auto pick-up on.`; };
+// the button of a queued ticket when nothing else runs: one that was cut off goes on where it stopped, whoever starts it
+const pressWord = (t) => (t.state === 'queued' && t.deferred?.resume ? 'Continue' : 'Run test');
+const pressSays = (t) => { const busy = studio.status?.active?.key; const goesOn = !!t.deferred?.resume; return `Auto pick-up is off, so it does not ${goesOn ? 'continue' : 'start'} by itself: press ${busy ? `"${askedText(busy, goesOn)}"` : pressWord(t)}${goesOn ? ' and it goes on where it stopped' : ''}, or switch auto pick-up on.`; };
 // In quiet hours nothing starts, and a press is kept until they are over: said before it, and on what waits
 const quietKeeps = () => (studio.status?.quiet ? `<div class="dim" data-quiet-keeps>No run starts now: ${esc(studio.status.quiet.text)}. What you start or continue now waits in the queue and does so by itself then.</div>` : '');
-const quietThen = (t) => { const goesOn = !!t.deferred?.resume; if (t.state !== 'queued' || t.decide || t.needsOk) return ''; const does = goesOn ? 'continues where it stopped' : 'starts by itself'; return waitsForPress(t) ? ` Auto pick-up is off: press ${busyKey() ? `"${askedText(busyKey(), goesOn)}"` : 'Run test'} and it ${does} then.` : (studio.status.auto?.on ? t.asked && t.pressed : true) ? ` It ${does} then.` : ''; };
+const quietThen = (t, when = 'then') => { const goesOn = !!t.deferred?.resume; if (t.state !== 'queued' || t.decide || t.needsOk) return ''; const does = goesOn ? 'continues where it stopped' : 'starts by itself'; return waitsForPress(t) ? ` Auto pick-up is off: press ${busyKey() ? `"${askedText(busyKey(), goesOn)}"` : pressWord(t)} and it ${does} ${when}.` : (studio.status.auto?.on ? t.asked && t.pressed : true) ? ` It ${does} ${when}.` : ''; };
+// the limit's own words, without what they say of the queue: where it does not go on by itself, or waits for more than this
+const limitWords = (text) => String(text).replace('The queue goes on when it resets, at ', 'It resets at ').replace('The queue tries again at ', 'It can be tried again at ').replace(' The queue tries again by itself, later each time.', '');
+// More than one wait holds a queued ticket: each is named, and it starts with the last of them. '' when there is one or none
+function waitsAll(t) {
+  const st = studio.status; const by = t.deferred?.cause; const quiet = st?.quiet; if (t.state !== 'queued' || t.needsOk || t.decide) return '';
+  const limit = !!st?.limit && by !== 'limit' && (waitsForPress(t) ? !!quiet : !st.auto?.on || (t.asked && t.pressed)); const dot = (x) => `${x}${/[.!?]$/.test(x) ? '' : '.'}`;
+  const l = [by ? dot(by === 'limit' ? limitWords(t.deferred.reason) : t.deferred.reason) : '', limit ? limitWords(st.limit.text) : '', quiet ? dot(quiet.text) : ''].filter(Boolean); if (l.length < 2) return '';
+  const held = t.deferred?.held || (limit && st.limit.held); // (that one is over when the person says so)
+  return `<div class="g warn s-msg" data-deferred data-cause="${esc(by ?? 'limit')}" style="width:auto;text-align:left">Waits: ${esc(l.join(' Also: ').replace('press Run test on a ticket', `press ${pressWord(t)}`))}${held ? '' : esc(quietThen(t, l.length > 2 ? 'when all of that is over' : 'when both are over'))}${t.place > 1 ? ` It is ${nth(t.place)} in the queue.` : ''}</div>`;
+}
+// With auto pick-up off nothing holds "Run test" when Claude's usage limit is reached: what a press comes to is said before it
+function limitStops(t) {
+  const st = studio.status; if (!st?.limit || t.state !== 'queued' || !waitsForPress(t) || t.deferred?.cause === 'limit' || busyKey() || st.quiet || t.needsOk || t.decide || noAchilles(t)) return '';
+  return `<div class="g warn s-msg" data-limit-stops style="width:auto;text-align:left">${esc(limitWords(st.limit.text))} A run started now would stop at it and wait.</div>`;
+}
 // what "queued" means right now: only auto pick-up (or a run somebody asked for) starts a queued ticket by itself
 function queuedSays(t) {
-  const st = studio.status; const busy = busyKey();
+  const st = studio.status; const busy = busyKey(); const on = !!t.deferred?.resume; const does = on ? 'continues where it stopped' : 'starts'; const start = on ? 'continue' : 'start';
   // an attached session picks the tickets: Test Lab starts none by itself but what the person asked for here
-  if (st?.auto && st.on && !(t.asked && t.pressed)) return `${st.auto.name} picks up this project's tickets, in its own session, so Test Lab does not start this one by itself. To test it here, press ${busy ? `"${askedText(busy, false)}"` : 'Run test'}.`;
+  if (st?.auto && st.on && !(t.asked && t.pressed)) return `${st.auto.name} picks up this project's tickets, in its own session, so Test Lab does not start this one by itself. To test it here, press ${busy ? `"${askedText(busy, on)}"` : pressWord(t)}.`;
   const at = (t.place > 1 ? ` It is ${nth(t.place)} in the queue.` : '') + (t.behind?.length ? ` ${t.behind.join(', ')} was cut off and goes first if it can go on by then.` : '');
-  if (t.held) return t.asked || st?.on ? 'It is in the queue and starts by itself once it is free.' : `It is in the queue. Auto pick-up is off, so it does not start by itself: press ${busy ? `"${askedText(busy, false)}"` : 'Run test once it is free'}.`;
-  if (t.asked) return `${busy ? `It was asked for and starts by itself after ${busy}.` : 'It was asked for and starts by itself.'}${at}`;
-  return st?.on ? 'It is in the queue and starts by itself when its turn comes.' + at : `It is in the queue, but auto pick-up is off, so it does not start by itself: press ${busy ? `"${askedText(busy, false)}"` : 'Run test'}, or switch auto pick-up on.`;
+  if (t.held) return t.asked || st?.on ? `It is in the queue and ${does} by itself once it is free.` : `It is in the queue. Auto pick-up is off, so it does not ${start} by itself: press ${busy ? `"${askedText(busy, on)}"` : `${pressWord(t)} once it is free`}.`;
+  if (t.asked) return `${busy ? `It was asked for and ${does} by itself after ${busy}.` : `It was asked for and ${does} by itself.`}${at}`;
+  return st?.on ? `It is in the queue and ${does} by itself when its turn comes.${at}` : `It is in the queue, but auto pick-up is off, so it does not ${start} by itself: press ${busy ? `"${askedText(busy, on)}"` : pressWord(t)}, or switch auto pick-up on.`;
 }
 // why a run stopped that the person did not pause: a limit of its own, or something it needs was gone; null for a pause
 const CUT_SAYS = { true: 'Reached its limit', cost: 'Its limit could not be kept', phone: 'Its phone was lost', claude: 'Claude could not be reached' };
@@ -1158,12 +1175,13 @@ function overviewHtml(t, active, canRun) {
   const d = t.draft;
   const never = t.state === 'queued' && !t.deferred?.resume && (noAchilles(t) || (t.deferred?.never === 'achilles' && t.deferred.reason)); // (one that goes on keeps the Achilles it has)
   const waits = studio.status?.asking === t.key ? `<div class="dim" data-asking role="status">Your team's check is asked whether this run may start. It starts as soon as the check says yes.</div>` : never ? `<div class="g warn s-msg" id="no-achilles" data-deferred style="width:auto;text-align:left" role="status">Not tested: ${esc(never)}${/[.!?]$/.test(never) ? '' : '. No run of this project starts until another version is chosen.'}<div class="frow2"><button type="button" class="btn primary" data-s="achilles-newest" title="This project then uses the newest Achilles for new runs, and the runs that were asked for start" ${isBusy('achilles') ? 'disabled' : ''}>Use the newest Achilles</button><button type="button" class="btn" data-act="needs" data-what="achilles">Choose a version…</button></div></div>`
-    : t.state === 'queued' && t.deferred?.cause ? `<div class="g warn s-msg" data-deferred data-cause="${esc(t.deferred.cause)}" style="width:auto;text-align:left">Waits: ${esc(t.deferred.reason)}${waitsForPress(t) ? ` ${pressSays(t)}` : t.deferred.held ? '' : ` It ${t.deferred.resume ? 'continues where it stopped' : 'starts by itself'} when that is over.`}${t.place > 1 ? ` It is ${nth(t.place)} in the queue.` : ''}</div>`
+    : waitsAll(t) ? waitsAll(t)
+    : t.state === 'queued' && t.deferred?.cause ? `<div class="g warn s-msg" data-deferred data-cause="${esc(t.deferred.cause)}" style="width:auto;text-align:left">Waits: ${esc(t.deferred.reason.replace('press Run test on a ticket', `press ${pressWord(t)}`))}${waitsForPress(t) ? ` ${pressSays(t)}` : t.deferred.held ? '' : ` It ${t.deferred.resume ? 'continues where it stopped' : 'starts by itself'} when that is over.`}${t.place > 1 ? ` It is ${nth(t.place)} in the queue.` : ''}</div>`
     : t.deferred && !studio.status?.quiet && Date.parse(t.deferred.until) > Date.now() ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: ${esc(t.deferred.reason)}${/[.!?]$/.test(t.deferred.reason) ? '' : '.'} ${t.state === 'queued' && waitsForPress(t) ? pressSays(t) : studio.status.auto?.on ? 'Press ▶ to ask now.' : `Tried again ${esc(new Date(t.deferred.until).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}, or press ▶ to ask now.`}</div>`
     : t.state === 'queued' && studio.status?.noEngine && !t.decide ? '<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: no run starts until you choose in Settings → App what runs use.</div>'
     : t.state === 'queued' && studio.status?.notConfirmed ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: no run starts in this project, because ${esc(studio.status.notConfirmed)}.</div>`
     : t.state === 'queued' && studio.status?.limit && (!studio.status.auto?.on || (t.asked && t.pressed)) && !waitsForPress(t) && !t.needsOk && !t.decide ? `<div class="g warn s-msg" data-deferred data-cause="limit" style="width:auto;text-align:left">Waits: ${esc(studio.status.limit.text)}</div>`
-    : (t.state === 'queued' || t.deferred) && studio.status?.quiet ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: ${esc(studio.status.quiet.text)}. No run starts before that.${esc(quietThen(t))}</div>` : '';
+    : (t.state === 'queued' || t.deferred) && studio.status?.quiet ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: ${esc(studio.status.quiet.text)}. No run starts before that.${esc(quietThen(t))}${t.deferred && !t.deferred.quiet && t.deferred.reason && !/^quiet hours until /.test(t.deferred.reason) ? ` It is tried again then; the last try said: ${esc(t.deferred.reason)}` : ''}</div>` : '';
   const extra = waits && (t.state === 'queued' || t.rerunAsked || studio.status?.asking === t.key) ? waits : t.state === 'queued' && !t.needsOk && !t.decide ? `<div class="dim" id="queued-says">${t.runs?.length ? '' : 'Not run yet. '}${esc(queuedSays(t))}</div>`
     : t.stopping ? `<div data-stopping role="status"><span class="g run">●</span> ${t.stopping === 'pause' ? 'Pausing' : 'Stopping'}: ${t.runs?.at(-1)?.job ? 'Claude Code is ending its session.' : `Claude Code is still starting its session. It is ended as soon as it is there${t.stopping === 'pause' ? '' : ', and nothing is tested'}.`}</div>`
     : active && t.state !== 'needs-you' && studio.status?.silent ? `<div id="run-silent"><span class="g warn">●</span> Not known how it is doing: Claude Code does not answer. <a data-s="pane" data-pane="activity">activity ›</a> <a data-s="open-session" data-key="${esc(t.key)}">open its session ›</a></div>`
@@ -1176,7 +1194,7 @@ function overviewHtml(t, active, canRun) {
   // after a post: the next draft, with the keyboard on it; the page itself stays, so the person sees that it went out
   const next = studio.next === t.key && t.state === 'posted' ? nextOf(readyList(), null) : null;
   const line = next ? `<button type="button" class="s-nextd" data-s="next-draft" data-key="${esc(next.key)}">${esc(t.key)} posted · next: <b>${esc(next.key)}</b> ›</button>` : '';
-  return `${line}${runRowHtml(t, active, canRun)}${requestsHtml(t)}${unknownHtml(t)}${keptHtml(t)}${staysHtml(t)}${pin}${published}${shelvedHtml(t)}${lost}${extra}${outcome ? '' : ticketTextHtml(t)}
+  return `${line}${runRowHtml(t, active, canRun)}${requestsHtml(t)}${unknownHtml(t)}${keptHtml(t)}${staysHtml(t)}${pin}${published}${shelvedHtml(t)}${lost}${extra}${limitStops(t)}${outcome ? '' : ticketTextHtml(t)}
     ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${answersHtml(t)}${assumedHtml(t)}
     ${outcome}${unsentHtml(t)}${outcome ? ticketTextHtml(t) : ''}${loopRecordHtml(ddOf(t))}`; // what came of it first, then the ticket's own text
 }
