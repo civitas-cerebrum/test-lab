@@ -90,7 +90,12 @@ const check = async (id, name, fn) => { if (only && only !== id) return; try { a
   });
   await check('writes-stray', 'a start that was given up and whose session writes: nothing starts beside it, and it is stopped when it is listed', async () => {
     const w = await open({ timing: { ...T1, strayMs: 300 } }); await begin(w); const s = writing(w); s.quiet(); cutOff(w, 0, { named: true }); w.restart(); await until(() => w.ticket(K).state === 'interrupted'); s.write();
-    try { await wait(1200); const r = await w.run(NEXT); assert(!r.ok && /may have left a session at work/.test(r.error), JSON.stringify(r)); } finally { s.stop(); } await until(() => !up(w, s.job)); await w.close();
+    try { await wait(1200); const r = await w.run(NEXT); assert(!r.ok && /still works, although Claude Code does not list it/.test(r.error), JSON.stringify(r)); { const h = w.pipe.status(w.pid).heldBy; assert.deepEqual([h?.key, h?.stray], [K, true], 'the page does not say why'); } } finally { s.stop(); } await until(() => !up(w, s.job)); await w.close();
+  });
+  await check('writes-queue', 'tickets in the queue wait for such a one: none is used up, nobody is called, and once it is silent the next one starts, however short Test Lab is open each time', async () => {
+    const w = await open({ timing: { seekMs: 900, goneMs: 1500, strayMs: 300 } }); await begin(w); const s = writing(w); s.quiet(); cutOff(w, 0, { named: true }); w.restart(); await until(() => w.ticket(K).state === 'interrupted'); s.write();
+    try { await until(() => w.pipe.status(w.pid).heldBy); assert(w.pipe.runAfter(w.pid, NEXT).ok); assert(w.pipe.runAfter(w.pid, THIRD).ok); const told = w.told?.length ?? 0; await wait(1500); assert.deepEqual([w.ticket(NEXT).state, w.ticket(THIRD).state, w.ticket(NEXT).runs?.length ?? 0, w.ticket(THIRD).runs?.length ?? 0, w.kit.starts().length, w.told?.length ?? 0], ['queued', 'queued', 0, 0, 1, told]); } finally { s.quiet(); }
+    let n = 0; for (; n < 12 && w.kit.starts().length < 2; n += 1) { w.restart(); await wait(500); } assert(n > 1 && n < 9, `${n} openings`); await until(() => active(w) === NEXT); assert.equal(w.ticket(THIRD).state, 'queued'); s.stop(); await w.close();
   });
   await check('others', 'left out while the others are listed: found again as well', async () => {
     const w = await open(); const job = await begin(w); w.kit.driver.list = async () => [...(await w.real.list()).filter((x) => x.id !== job), { id: 'abcdef01', state: 'working', sessionId: 'x' }]; await until(() => w.ticket(K).state === 'failed'); back(w); await until(() => w.ticket(K).state === 'running'); await drafted(w, job); await w.close();
@@ -154,6 +159,9 @@ const check = async (id, name, fn) => { if (only && only !== id) return; try { a
     const loop = require('../src/loop.js'); const home = path.join(T, 'co2'); const { projectDir } = require('../src/claude-home.js'); const was = process.env.CLAUDE_CONFIG_DIR; delete process.env.CLAUDE_CONFIG_DIR; try {
       const f = path.join(projectDir(T, home), 'co2.jsonl'); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, 'x'); loop.filesIn(home); loop.looksEvery(400); const other = { id: 'abcdef01', state: 'working' }; const see = async (n, write) => { let is; for (let i = 0; i < n; i += 1) { await wait(450); if (write) fs.appendFileSync(f, 'x'); is = loop.seen([other], 'c0c0c0c1'); if (is === 'gone') return is; } return is; };
       assert.equal(loop.seen([other, { id: 'c0c0c0c1', sessionId: 'co2', cwd: T, state: 'working' }], 'c0c0c0c1'), 'here'); assert.equal(await see(6, true), 'doubt'); assert.equal(await see(6, false), 'gone');
+      // after a restart, when no list has shown it yet: where it writes is on record
+      const me = require.resolve('../src/loop.js'); delete require.cache[me]; const anew = require(me); const j = path.join(home, '.claude', 'jobs', 'c0c0c0c1'); fs.mkdirSync(j, { recursive: true }); fs.writeFileSync(path.join(j, 'state.json'), JSON.stringify({ state: 'working' })); anew.filesIn(home); anew.looksEvery(400);
+      for (let i = 0; i < 6; i += 1) { assert.equal(anew.seen([{ ...other }], 'c0c0c0c1', { sessionId: 'co2', cwd: T }), 'doubt', `look ${i + 1} after a restart`); fs.appendFileSync(f, 'x'); await wait(450); }
     } finally { loop.filesIn(null); if (was !== undefined) process.env.CLAUDE_CONFIG_DIR = was; }
   });
   console.log(failed.length ? `lost-session: ${failed.length} failed: ${failed.join(', ')}` : 'lost-session: all checks passed'); process.exit(failed.length ? 1 : 0);

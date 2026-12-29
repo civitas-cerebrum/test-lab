@@ -277,6 +277,7 @@ function silentHtml() {
 // above the list of tickets, while such a session keeps the next run from starting
 function heldAskHtml() {
   const h = studio.status?.heldBy; if (!h || studio.builder || studio.view === 'sessions') return '';
+  if (h.stray) return `<div class="s-note need coord-ask" id="held-ask" role="status"><div class="ca-text">${esc(h.text)}</div></div>`; // (nothing to open: its run is over, and nobody knows its number)
   return `<div class="s-note need coord-ask" id="held-ask" role="status"><div class="ca-text"><b>${esc(h.key)}: its session could not be stopped.</b> It may go on using your Claude plan or API key. Test Lab tries again by itself, and no other run of this project starts until it has ended.</div><span class="frow2"><button type="button" class="btn primary" data-s="session-held" data-key="${esc(h.key)}" data-run="${esc(h.runId)}">Open its session</button>${goOnBtn(studio.pid, h.runId)}</span></div>`;
 }
 async function sessionsClick(btn) {

@@ -286,8 +286,8 @@ let boxes = null; const watchBoxes = () => { boxes ??= setInterval(() => { takeP
 // The coordinator the person stopped, and Claude Code did not: tried again at each look, until it has ended or is started again
 const coStop = coord.createStop({ prefs: () => prefs, control: (job, coordinator) => loop.control({ action: 'stop', claudeBin: claudeBin(), job, coordinator }), ended: () => closeConsole() });
 // what runs, by a list of Claude Code. The coordinator stays in it while a list that leaves it out is no proof (loop.js, seen)
-const coordinatorMissed = (list) => { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } return !!c && loop.seen(list, c.job) === 'doubt'; };
-function nowRunning(list) { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } const was = c && running?.get(c.job); running = new Map(list.map((x) => [x.id, x])); if (was && loop.seen(list, c.job) === 'doubt') running.set(c.job, was); }
+const coordinatorMissed = (list) => { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } return !!c && loop.seen(list, c.job, c) === 'doubt'; };
+function nowRunning(list) { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } const was = c && running?.get(c.job); running = new Map(list.map((x) => [x.id, x])); if (was && loop.seen(list, c.job, c) === 'doubt') running.set(c.job, was); }
 async function watchHealth() {
   watchBoxes(); await coStop.again();
   let list = null; const stoppedBefore = !!prefs?.read().stoppedByUser; // (a stop while the list is asked for is newer than the list)
@@ -543,7 +543,7 @@ async function attachSession(job) {
   const list = await loop.listSessions(claudeBin());
   if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so nothing was changed.' };
   if (cur && cur.owned !== false && list.some((x) => x.id === cur.job)) return { ok: false, error: `${loop.called(cur.name)}, which Test Lab started, is still running. Stop it in its panel first: two loops would claim the same tickets.` };
-  if (cur && cur.owned !== false && loop.seen(list, cur.job) === 'doubt') return { ok: false, error: loop.NOT_SURE(loop.called(cur.name, 'the coordinator')) };
+  if (cur && cur.owned !== false && loop.seen(list, cur.job, cur) === 'doubt') return { ok: false, error: loop.NOT_SURE(loop.called(cur.name, 'the coordinator')) };
   remember({ job: pick.job, name: pick.name }, { owned: false }); prefs.set({ stoppedByUser: false }); // the person stopped the other one, not this
   afterSwitch();
   // what the header switch now does is said only where it is true: a project this session tests with its own watcher
@@ -556,7 +556,7 @@ async function startOwn() {
   const list = await loop.listSessions(claudeBin());
   if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so nothing was started.' };
   if (cur && list.some((x) => x.id === cur.job)) return { ok: false, error: `${loop.called(cur.name)} is running. Stop it first: two loops would claim the same tickets.` };
-  if (cur && loop.seen(list, cur.job) === 'doubt') return { ok: false, error: loop.NOT_SURE(loop.called(cur.name, 'the coordinator')) };
+  if (cur && loop.seen(list, cur.job, cur) === 'doubt') return { ok: false, error: loop.NOT_SURE(loop.called(cur.name, 'the coordinator')) };
   const r = await startCoordinator(null);
   if (!r.ok) return r;
   prefs.set({ stoppedByUser: false, keepRunning: true }); afterSwitch();
