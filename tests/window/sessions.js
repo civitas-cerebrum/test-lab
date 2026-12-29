@@ -41,6 +41,8 @@ module.exports = (win, app) => {
       if (which === 'quit') {
         // z quitting with a session's terminal and the coordinator's console both attached ends cleanly (the runner
         // fails this step when the app ends with anything but 0)
+        // (the studio step left a run whose session is not here: it has its place until two lists do not show it)
+        await until(async () => !(await js(`window.lab.studio.status(${JSON.stringify(pid)}).then((s) => !!s.active)`)), 20000, 'the run of the step before to be over');
         await setProject(`p.notes = 'Team note. [fake:slow]'`); await start('SHOP-104');
         await until(async () => (await ticket('SHOP-104')).state === 'running' && jobOf('SHOP-104'), 15000, 'the run');
         // the third and the fourth: a session that prints without a break and is slow to end. The fourth leaves it first,
