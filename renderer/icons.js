@@ -26,8 +26,9 @@ const ibtn = (name, label, attrs = '', cls = '') => `<button type="button" class
 // appeared there. The same button may be pressed twice, but for one that takes a row out of a list: the next row has moved
 // into its place, and its button looks the same. data-where says which page or step a part of the window shows: "continue" of
 // the next step is another button than the "continue" that led there, though it looks the same and stands in its place.
+// The words of a line with a box are that box: the browser passes a click on them on to it, at the same place, and that is no second one.
 (() => {
-  const what = (e) => { const c = e.target?.closest?.('button, a, input, select, textarea, summary, [role=button], [data-s]'); return c ? `${c.closest('[data-where]')?.dataset.where ?? ''} ${c.tagName}#${c.id}${[...c.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `[${a.name}=${a.value}]`).join('')}` : null; };
+  const what = (e) => { const t = e.target; const c = t?.closest?.('button, a, input, select, textarea, summary, [role=button], [data-s]') ?? t?.closest?.('label')?.control; return c ? `${c.closest('[data-where]')?.dataset.where ?? ''} ${c.tagName}#${c.id}${[...c.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `[${a.name}=${a.value}]`).join('')}` : null; };
   const takesOut = (w) => /\[data-(?:s|sheet)=(?:[a-z]+-)?del(?:-[a-z]+)?\]/.test(w); let last = null;
   // (something typed or chosen in between: the second click is a wish of its own)
   for (const kind of ['keydown', 'input', 'change']) document.addEventListener(kind, () => { last = null; }, true);
