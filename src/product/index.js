@@ -190,8 +190,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     const t = typed || tokenFor(site, email);
     if (!t) return { ok: false, error: vault.locked(name) ? `${LOCKED}.` : 'Enter the API token.' };
     const client = jiraWith({ site, email, token: t });
-    const me = await client.myself();
-    const list = await client.projects();
+    let me; let list; try { me = await client.myself(); list = await client.projects(); } catch (err) { return { ok: false, error: String(err?.message ?? err).slice(0, 400), kind: err?.kind ?? null }; } // (kind: the setup leads to the sign-in only when that can help)
     if (String(token ?? '').trim()) { vault.set(noteOf(name), 'setup'); vault.set(name, t); setupTokens.add(name); }
     return { ok: true, site, email, me: { name: me.name }, projects: list, recent: await client.recentProjects(), fromPipeline };
   }));
@@ -327,13 +326,13 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     try { return { chars: require('node:fs').readFileSync(f.file, 'utf8').trim().length, max: RULES_MAX }; } catch { return { error: 'It could not be read' }; }
   };
   const P = (fn) => safe((pid, ...rest) => { if (!projects.get(String(pid))) return { ok: false, error: 'No such project' }; return fn(String(pid), ...rest); });
-  setupCustom({ ipcMain, P, projects, pub, approvals, audit: team.audit, reveal, onSaved: (pid, part) => { onProjectsChanged(); if (part === 'report') reportCheck(); if (part === 'achilles') checkPins({ again: true }).catch(() => {}); pipeline.retryWaiting(pid); },
+  setupCustom({ ipcMain, P, projects, pub, approvals, audit: team.audit, reveal, before: (p) => team.beforeBudgets(p), onSaved: (pid, part) => { onProjectsChanged(); if (part === 'report') reportCheck(); if (part === 'achilles') checkPins({ again: true }).catch(() => {}); pipeline.retryWaiting(pid); },
     checks: {
       report: (_p, c) => { if (!c.report.dir) return null; try { return require('node:fs').statSync(c.report.dir).isDirectory() ? null : `${c.report.dir} is not a folder`; } catch { return `The folder ${c.report.dir} does not exist`; } },
       plugins: (_p, c) => c.plugins.dirs.map((d) => pluginOf(d).error).find(Boolean) ?? null,
       rules: (p, c) => (c.rules.source && !isUrl(c.rules.source) ? rulesFile(c.rules.source, p, workspace()).error ?? null : null),
     },
-    more: (p, c) => ({ plugins: c.plugins.dirs.map((d) => pluginOf(d)), rules: rulesInfo(p, c.rules.source), report: reports.status(p.id) }) });
+    more: (p, c) => ({ late: pipeline.keepRules(p.id), plugins: c.plugins.dirs.map((d) => pluginOf(d)), rules: rulesInfo(p, c.rules.source), report: reports.status(p.id) }) });
   ipcMain.handle('studio-user-fields', P(async (pid) => ({ ok: true, fields: await jiraFor(projects.get(pid)).userFields() })));
   // Settings → Project → "remove this project": Test Lab's own things for it go (its settings, its secrets, its list,
   // drafts and run records, its team's rules with every yes given for them), nothing else. Refused while one of its
