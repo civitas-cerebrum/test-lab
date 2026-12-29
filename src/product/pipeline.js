@@ -17,7 +17,7 @@ const { versionIn } = require('./achilles'); const { tokenName, siteOf, allStage
 const { adfText, markdownToAdf } = require('./jira');
 const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, saysOtherwise, contradicts, duplicateDoubt, recordOf, tellsOf, unreadSaid } = require('./doubts');
 const { shownText } = require('../../renderer/jira-text.js');
-const { secretsIn, secretsInFile, envSecrets, hideSecrets, everySpelling, IN_TIME } = require('./secrets');
+const { signInFile, secretName, secretsIn, secretsInFile, envSecrets, hideSecrets, everySpelling, IN_TIME } = require('./secrets');
 const { WAIT, netTurn, limitTurn, limitText } = require('./waits'); const { needOf: phoneNeedOf, askedForPhone } = require('./device'); const { createRequests } = require('./requests'); const { CONF: PHONES } = require('./phones'); const { routineBrief, gapsOf, saysGaps } = require('./routine'); const { lines: routineLines, CONF: ROUTINE, LOG: ANSWERED } = require('./run-routine');
 const { plainSteps } = require('../../renderer/activity.js');
 const { buildOf } = require('../../renderer/build-text.js'); const postRecord = require('../../renderer/post-record.js');
@@ -1502,6 +1502,9 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // The evidence a run named, kept only when it is a real file of a sane size and kind inside the repository or the run's folder.
   // What is left out is named, also what is one too many: the draft lists it, and a text that says it is there waits.
   const FILES_MAX = 10; const LOOKED_AT = 60;
+  // A file that is there to hold passwords or keys is never evidence, whatever a run says and whatever may go by itself: by the
+  // name it was given, by the one it really has (a link), and by what is in it
+  const heldBack = (given, file) => { const what = secretName(path.basename(given)) ?? signInFile(file); return what === 'an env file' ? 'an env file, which can hold passwords and keys: such a file is never sent' : what ? `it is or looks like ${what}: such a file is never sent` : null; };
   function vetAttachments(list, project, outDir, extraRoots = []) {
     const roots = [real(project.repo), real(outDir), ...extraRoots.map(real)].filter(Boolean);
     const out = []; const refused = [];
@@ -1518,7 +1521,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       const name = clip(at(where) ?? path.basename(p), 200);
       const ext = path.extname(r ?? p).toLowerCase();
       const why = !path.isAbsolute(p) ? 'not a full path' : !roots.some((root) => inside(where, root)) ? 'outside the project' : !r && p.includes('••••••') ? 'its name has a saved password, so it was not looked for: give it another name' : !r || !st ? 'not found' : !st.isFile() ? 'not a file'
-        : !ATTACH_EXT.test(r) ? `not evidence: ${ext || 'no extension'}` : st.size > 25 * 1024 * 1024 ? `too large: ${Math.round(st.size / 1048576)} MB, the limit is 25 MB` : null;
+        : !ATTACH_EXT.test(r) ? `not evidence: ${ext || 'no extension'}` : st.size > 25 * 1024 * 1024 ? `too large: ${Math.round(st.size / 1048576)} MB, the limit is 25 MB` : heldBack(p, r);
       if (why) { refused.push({ name, why }); continue; }
       // (named twice; or two names that became one when the saved password in them was hidden: the other file is beside it, with a number. Which one was meant is not known)
       if (out.some((a) => a.path === r)) { const { dir: at2, name: base, ext: e2 } = path.parse(r); if (p.includes('••••••') && fs.existsSync(path.join(at2, `${base} (2)${e2}`)) && !refused.some((x) => x.name === name)) refused.push({ name, why: 'another file has the same name now that the saved password in it is hidden: give it another name' }); continue; }

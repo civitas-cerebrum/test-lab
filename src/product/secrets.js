@@ -1,9 +1,11 @@
 // The one check for secrets in anything Test Lab sends: comments, bugs, pull-request comments and the text files that go
-// along. It returns what to say about each find, naming the key and never the value; [] when there is nothing. Images,
-// videos, PDFs and archives (a zipped trace, say) are not read. It works in the app's own process, so a long text is taken
+// along. It returns what to say about each find, naming the key and never the value; [] when there is nothing. A zip (a
+// trace, say) is looked into for the project's own secrets and for keys that are known by their form; images, videos and PDFs
+// are not read. It works in the app's own process, so a long text is taken
 // in pieces and given up when its time is over, which is said as a find: what was not looked through waits.
 const fs = require('node:fs');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { shownText } = require('../../renderer/jira-text.js');
 
 const TEXT_FILE = /\.(?:log|json|har|txt|md|csv|tsv|xml|html?|ya?ml)$/i;
@@ -266,12 +268,66 @@ const everySpelling = (values) => [...new Set(values.flatMap(spellings))].sort((
 
 const HTML = { quot: '"', '#34': '"', '#x22': '"', '#39': "'", '#x27': "'", apos: "'", lt: '<', gt: '>', nbsp: ' ', amp: '&' };
 const IN_TIME = 2000; // ms for a file, or for all of a draft's
+// a file's bytes as text: UTF-16 as some programs on Windows write it, else UTF-8
+function textOf(b) {
+  if (b[0] === 0xfe && b[1] === 0xff) b = Buffer.from(b.subarray(0, b.length & ~1)).swap16();
+  const t = b[0] === 0xff && b[1] === 0xfe ? b.toString('utf16le') : b.toString('utf8'); return t.includes('\0') ? t.replace(/\0/g, '') : t;
+}
+// What a zip has in it: the files it is made of, unpacked one at a time. A trace has the cookies and tokens of the session it
+// shows as a matter of course, so those hold nothing back here; the project's own secrets, a key known by its form and a file
+// that is itself a sign-in do. What cannot be unpacked is said.
+const PASSING = new Set(['a signed link', 'a signed token (JWT)', 'a sign-in inside a URL', 'a sign-in for curl']); const NO_TEXT = /\.(?:png|jpe?g|gif|webp|bmp|ico|avif|webm|mp4|mov|mp3|woff2?|ttf|otf|eot|pdf|wasm)$/i;
+const SHUT = 'it could not be looked into whole for secrets'; const ZIP_FILES = 5000; const ZIP_SIZE = 200e6;
+// a trace has the page's own scripts in it: the words "BEGIN PRIVATE KEY" of a library, a map key every visitor gets and a name like
+// sk-loading-dots-large are no secrets there
+const real = (what, text, re) => [...text.matchAll(new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`))].some((m) => (what === 'a private key' ? /^(?:\\+[rn]|\s){1,9}[A-Za-z0-9+/=]{40}/.test(text.slice(m.index + m[0].length, m.index + m[0].length + 80)) : what === 'a Google key' ? !m[0].startsWith('AIza') : what === 'an API key' ? randomish(m[0].slice(3)) : true));
+function zipSecrets(b, known, tick, deep = 0) {
+  const out = new Set(); let end = -1; for (let i = b.length - 22; i >= 0 && i > b.length - 66000; i -= 1) if (b.readUInt32LE(i) === 0x06054b50) { end = i; break; }
+  if (end < 0) return [SHUT]; const count = b.readUInt16LE(end + 10); let at = b.readUInt32LE(end + 16); let room = ZIP_SIZE; if (count > ZIP_FILES || at === 0xffffffff) return [SHUT]; // (more than 4 GB, or damaged)
+  try {
+    for (let n = 0; n < count; n += 1) {
+      tick(); if (b.readUInt32LE(at) !== 0x02014b50) { out.add(SHUT); break; }
+      const flags = b.readUInt16LE(at + 8); const how = b.readUInt16LE(at + 10); const packed = b.readUInt32LE(at + 20); const size = b.readUInt32LE(at + 24); const len = b.readUInt16LE(at + 28); const head = b.readUInt32LE(at + 42); const name = b.toString('utf8', at + 46, at + 46 + len);
+      at += 46 + len + b.readUInt16LE(at + 30) + b.readUInt16LE(at + 32); if (name.endsWith('/')) continue; const base = name.split(/[\\/]/).at(-1);
+      const why = secretName(base); if (why) { out.add(`${why} in it (${hideSecrets(base.slice(0, 80), known)})`); continue; } if (NO_TEXT.test(base)) continue;
+      if (flags & 1 || ![0, 8].includes(how) || size > room || (/\.zip$/i.test(base) && deep > 1)) { out.add(SHUT); continue; } room -= size;
+      const from = head + 30 + b.readUInt16LE(head + 26) + b.readUInt16LE(head + 28); const raw = b.subarray(from, from + packed); let one; try { one = how ? zlib.inflateRawSync(raw, { maxOutputLength: Math.max(1, size) }) : raw; } catch { out.add(SHUT); continue; }
+      if (one.length > 3 && one.readUInt32LE(0) === 0x04034b50) { for (const x of zipSecrets(one, known, tick, deep + 1)) out.add(x); continue; }
+      if (one.subarray(0, 2000).includes(0) && !(one[0] === 0xff || one[0] === 0xfe)) continue; // (no text)
+      const t = textOf(one).normalize('NFC'); const like = credentialsIn(t); if (like) out.add(`${like} in it (${hideSecrets(base.slice(0, 80), known)})`);
+      for (let i = 0; i < t.length && out.size < 10; i += PIECE) { const x = t.slice(Math.max(0, i - BEFORE), i + PIECE + AFTER); knownFinds(x, known, (what) => out.add(what), tick); for (const [re, what] of SHAPES) if (!PASSING.has(what)) { tick(); if (real(what, x, re)) out.add(what); } }
+    }
+  } catch (err) { if (err === OVER) throw err; out.add(SHUT); } // (it says something else than it is)
+  return [...out];
+}
+// A file that is a sign-in as a whole, by its name: an env file, or what a tool keeps its keys in. In plain words, or null
+const SIGN_IN_FILES = [[/^\.?npmrc(?:\.\w+)?$/i, 'npm\'s sign-in'], [/^[._]?netrc(?:\.\w+)?$/i, 'a netrc file with sign-ins'], [/^\.?(?:pgpass|git-credentials)(?:\.\w+)?$/i, 'a file with sign-ins'], [/^(?:application_default_)?credentials?(?:\.(?:json|txt|csv|ya?ml))?$|^client[-_]secrets?[\w.-]*\.json$/i, 'a file with sign-ins'], [/(?:^|[-_.])service[-_]?account(?:[-_.]?key)?\.json$/i, 'a service account\'s key'], [/^\.?kubeconfig(?:\.\w+)?$|\.kubeconfig$/i, 'a kubeconfig'], [/^id_(?:rsa|dsa|ecdsa|ed25519)(?:\.(?!pub$)\w+)?$|\.(?:pem|key|p12|pfx|jks|keystore)$/i, 'a private key'], [/^jira-token$/i, 'a saved token']];
+const isSample = (name) => ENV_SAMPLE.test(name);
+function secretName(name) { if (isSample(name)) return null; if (isEnvFile(name)) return 'an env file'; return /\.(?:png|jpe?g|gif|webp|webm|mp4|mov|pdf|html?)$/i.test(name) ? null : SIGN_IN_FILES.find(([re]) => re.test(name))?.[1] ?? null; }
+// The same by what is in it: the whole file is one, not a log that quotes a line of one
+function credentialsIn(text) {
+  const t = text.replace(/^\uFEFF/, '').trimStart(); const top = t.slice(0, 20_000);
+  if (/^-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY/.test(top)) return 'a private key';
+  if (top[0] === '{' && t.length < 200_000) { let j = null; try { j = JSON.parse(t); } catch { return null; } const has = (...k) => k.every((x) => typeof j?.[x] === 'string' && j[x]);
+    if (has('private_key', 'client_email') || (j?.type === 'authorized_user' && has('refresh_token'))) return 'a service account\'s key'; if (has('AccessKeyId', 'SecretAccessKey') || has('access_token', 'refresh_token') && Object.keys(j).length < 12 || [j?.installed, j?.web].some((x) => typeof x?.client_secret === 'string')) return 'a file with sign-ins'; if (j?.kind === 'Config' && Array.isArray(j.users)) return 'a kubeconfig'; return null; }
+  const lines = top.split(/\r?\n/).map((x) => x.trim()).filter((x) => x && !/^[#;]/.test(x)); if (!lines.length) return null;
+  if (lines.every((x) => /^[^\s=]{1,200}\s{0,9}=/.test(x)) && lines.some((x) => /(?:^|:)_(?:authToken|auth|password)\s{0,9}=\s{0,9}(?!\$\{)\S/.test(x))) return 'npm\'s sign-in';
+  if (/^(?:machine\s{1,9}\S{1,200}|default)(?:\s{1,99}(?:login|account)\s{1,9}\S{1,200}){0,2}\s{1,99}password\s{1,9}\S/.test(lines.join('\n'))) return 'a netrc file with sign-ins';
+  if (/^\[[\w .-]{1,80}\]$/.test(lines[0]) && lines.some((x) => /^aws_secret_access_key\s{0,9}=\s{0,9}\S/i.test(x))) return 'a file with sign-ins';
+  if (/^kind:\s{0,9}Config$/m.test(lines.slice(0, 400).join('\n')) && lines.some((x) => /^users:/.test(x))) return 'a kubeconfig';
+  return null;
+}
+// file: a real path. Why it is never sent as evidence, or null; whether a text in it is a secret is secretsInFile's
+function signInFile(file) {
+  const named = secretName(path.basename(file)); if (named) return named; if (!TEXT_FILE.test(file) || isSample(path.basename(file))) return null;
+  let fd = null; try { fd = fs.openSync(file, 'r'); const b = Buffer.alloc(200_000); const n = fs.readSync(fd, b, 0, b.length, 0); return credentialsIn(textOf(b.subarray(0, n))); } catch { return null; } finally { if (fd !== null) fs.closeSync(fd); } // (one that cannot be read is said by secretsInFile)
+}
 function secretsInFile(file, known = [], { now = Date.now, until = now() + IN_TIME, bytes = null } = {}) { // bytes: what the file held when it was read, whatever a read gives now
+  if (/\.zip$/i.test(file)) { let z; try { z = bytes ?? fs.readFileSync(file); } catch { return ['it could not be read to look for secrets']; } try { return zipSecrets(z, known, clock(until, now)); } catch (err) { if (err !== OVER) throw err; return [LATE]; } }
   if (!TEXT_FILE.test(file)) return [];
   let b; try { b = bytes ?? fs.readFileSync(file); } catch { return ['it could not be read to look for secrets']; }
   if (now() > until || b.length > 200e6) return [LATE];
-  if (b[0] === 0xfe && b[1] === 0xff) b = Buffer.from(b.subarray(0, b.length & ~1)).swap16();
-  let t = b[0] === 0xff && b[1] === 0xfe ? b.toString('utf16le') : b.toString('utf8'); if (t.includes('\0')) t = t.replace(/\0/g, '');
+  let t = textOf(b);
   if (/\.(?:html?|xml)$/i.test(file)) t = t.replace(/&(quot|#34|#x22|#39|#x27|apos|lt|gt|nbsp|amp);/gi, (x, n) => (/^(?:lt|gt)$/i.test(n) ? x : HTML[n.toLowerCase()])); // < and > stay as they are: the page's own tags are told by them
   const out = secretsIn(t, known, { until, now, as: null });
   if (/\.(?:csv|tsv)$/i.test(file)) { // a column of secrets: the key is the heading
@@ -356,4 +412,4 @@ function envSecrets(repo, unread = []) {
   return [...out].map(([value, name]) => ({ name, value }));
 }
 
-module.exports = { isEnvFile, secretsIn, secretsInFile, envSecrets, hideSecrets, everySpelling, IN_TIME, TEXT_FILE };
+module.exports = { isEnvFile, signInFile, secretName, secretsIn, secretsInFile, envSecrets, hideSecrets, everySpelling, IN_TIME, TEXT_FILE };
