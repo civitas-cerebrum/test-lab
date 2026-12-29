@@ -42,6 +42,7 @@ function unsavedIn(p) {
   x.acc.forEach((r, i) => { const pw = box(`[data-access="acc:${i}:password"]`); row('The account', r.label.trim() || r.stored?.label, accProblem(r, x.acc), r.stored || pw || any(r.label, r.username), saved(r) && !pw); });
   out.push(...customUnsaved(p));
   const h = sheet.held?.[p.id] ?? {}; const no = (k) => sheet.said?.[k]?.text?.replace(/^Not saved: /, '') ?? 'It could not be saved.';
+  for (const k of Object.keys(h)) if (k.startsWith('stageName.')) out.push(['The name of a stage', h[k], no(k)]);
   if ('notes' in h) out.push(['What you tell every run', '', no('notes')]); if ('practices.testData.seed' in h && !('practices.testData.mode' in h)) out.push(['The seed command', '', no('practices.testData.seed')]);
   if (sheet.envFail) out.push(['The test environment name', sheet.envEdit, sheet.envNote]); if ('practices.defects.mode' in h) out.push(['How bugs are reported', '', 'Choose the issue type for bugs.']); if ('practices.testData.mode' in h) out.push(['The test data choice', '', 'Give the seed command.']);
   if ((sheet.data?.groups ?? []).some((g) => g.fields.some((f) => { const v = String(sheet.values?.[f.id] ?? '').trim(); return v && v !== String(f.value ?? '').trim(); }))) out.push(['Something in the QA loop workspace\'s own files', '', 'It is saved with "save" there.']);
@@ -211,11 +212,20 @@ function permissionsHtml() {
     <p class="faint">A switch turned on counts for what is drafted from then on; what waits now keeps waiting. A draft or bug the checks flag always waits for you, and never-touch statuses stay untouched. The comment and move switches also hold for what the coordinator asks for, except a move to a Done status, which always waits for you.</p>
     ${routineRow(on, 'sheet-perm')}${sheet.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(sheet.permNote)}</div>` : ''}</section>`;
 }
-const leavesJira = (on, practices) => { const alone = permWords(on, true, practices); return alone.length ? `reads of tickets; what you approve in a draft, and without asking what you allowed: ${andList(alone)}` : 'reads of tickets; only what you approve in a draft is written (comment, files, bugs, status)'; };
-const leavesHtml = (on, practices) => `<ul class="leaves"><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(on, practices))}.</li><li><b>Stays here:</b> accounts and tokens (in the keychain), run folders, files you do not attach.</li></ul>`;
+const leavesJira = (on, practices) => { const alone = permWords({ ...on, pr: false }, true, practices); return alone.length ? `reads of tickets; what you approve in a draft, and without asking what you allowed: ${andList(alone)}` : 'reads of tickets; only what you approve in a draft is written (comment, files, bugs, status)'; };
+// where the code is kept: Test Lab reads how a ticket's pull request stands (github.js), may comment on it, and sends what the
+// team's Publishing rules let a run ask for (nothing, as long as those rules wait to be confirmed)
+function leavesCode(on, sends, p) {
+  const rules = p?.customOpen ? null : p?.custom?.publish; const push = rules?.push ?? []; const pr = rules?.pr ?? []; const note = sends?.pr || on?.pr;
+  const hosts = [...new Set(['GitHub', ...[...push, ...pr].map((r) => { const at = String(r.repo).split('/'); return at.length < 3 || at[0].toLowerCase() === 'github.com' ? 'GitHub' : at[0]; })])];
+  const own = [...push.map((r) => `branches ${r.branch} of ${r.repo}`), ...(pr.length ? [`pull requests in ${andList([...new Set(pr.map((r) => r.repo))])}`] : [])];
+  const says = ['reads of the pull request a ticket has', ...(note ? [`the run's note on it, ${on?.pr ? 'without asking' : 'after you approve it'}`] : []), ...(own.length ? [`without asking, when a run asks for it: ${andList(own)}`] : [])];
+  return `<li><b>To ${esc(andList(hosts))}:</b> ${esc(says.join('; '))}.</li>`;
+}
+const leavesHtml = (on, practices, sends, p) => `<ul class="leaves"><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(on, practices))}.</li>${leavesCode(on, sends, p)}<li><b>Stays here:</b> accounts and tokens (in the keychain), run folders, files you do not attach.</li></ul>`;
 function privacyHtml() {
   const p = sheetProject();
-  return kv('Privacy', `<span><button type="button" class="link-btn" data-sheet="leaves" aria-expanded="${sheet.leaves ? 'true' : 'false'}">What leaves this computer</button>${p ? ` · <button type="button" class="link-btn" data-sheet="run-setup" data-pid="${esc(p.id)}">run setup again</button>` : ''}</span>${sheet.leaves ? leavesHtml(p?.workflow.permissions, p?.practices) : ''}`);
+  return kv('Privacy', `<span><button type="button" class="link-btn" data-sheet="leaves" aria-expanded="${sheet.leaves ? 'true' : 'false'}">What leaves this computer</button>${p ? ` · <button type="button" class="link-btn" data-sheet="run-setup" data-pid="${esc(p.id)}">run setup again</button>` : ''}</span>${sheet.leaves ? leavesHtml(p?.workflow.permissions, p?.practices, p ? permSends(p) : null, p) : ''}`);
 }
 function titlesHtml() {
   const j = sheet.data.jira;

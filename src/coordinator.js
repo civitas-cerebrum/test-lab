@@ -61,7 +61,9 @@ function createPrefs(file) {
 }
 // Test Lab's own coordinator has one mode: it waits for the owner and drives Test Lab's QA loop. (An older choice
 // for a ticket watcher of its own, kept in the settings file, is ignored: auto pick-up is the one switch.)
-const modeOf = () => READY;
+// An attached session that was asked to watch, was seen to do it and has stopped is still expected to: only then is a
+// watcher that does not run worth a warning. asked: { job, on, met }, as for autoRunner.
+const modeOf = (_prefs, { coordinator = null, asked = null } = {}) => (coordinator?.owned === false && asked?.on && asked.met && asked.job === coordinator.job ? 'watching' : READY);
 
 // What the coordinator is told when Test Lab starts it (resume: false) or continues it (resume: true).
 //   cwd       the folder the session runs in: the test-automation checkout, else the active project's folder
@@ -195,11 +197,12 @@ function autoRunner({ pipeline, serves = pipeline, coordinator, up = false, pref
   if (!own && !seeWatcher) return { by: 'coordinator', name: who, job: coordinator.job, owned: false, up, on: up && !!mine?.on, pending: null, note: up ? `Test Lab cannot see whether ${who} runs its ticket watcher; the switch shows what you last asked of it.` : `${who} is stopped.` };
   // on only while the session is up: a stopped one tests nothing, whatever was chosen for it
   const on = up && (own ? !!prefs?.watcher || watching : watching);
-  const waits = !own && up && asked && asked.job === coordinator.job && asked.on !== on;
+  const waits = !own && up && !!mine && !mine.met && mine.on !== on; // (met: it was seen to do so, and changed again by itself)
   const pending = waits && now - asked.at < ASK_MS ? (asked.on ? 'on' : 'off') : null;
   const note = !up ? `${who} is stopped.${own && prefs?.watcher ? ' It watches Jira once it runs again.' : ''}`
     : pending ? `Asked ${who} to ${asked.on ? 'start' : 'stop'} its ticket watcher; waiting for it to do so.`
-      : waits ? `${who} was asked to ${asked.on ? 'start' : 'stop'} its ticket watcher and has not. Its panel shows what it says.` : null;
+      : waits ? `${who} was asked to ${asked.on ? 'start' : 'stop'} its ticket watcher and has not. Its panel shows what it says.`
+        : !own && mine?.met && mine.on && !on ? `${who} no longer watches: it stopped its ticket watcher itself. Its panel shows what it says.` : null;
   return { by: 'coordinator', name: who, job: coordinator.job, owned: own, up, on, pending, note };
 }
 // What an attached session is told when the owner uses the switch. It keeps its own instructions; Test Lab adds none.

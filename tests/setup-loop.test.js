@@ -121,6 +121,20 @@ const ok = (what) => console.log('ok  ', what);
     { const cfg = path.join(root, 'claude.json'); const conf = '{"key":"typed-token"}'; fs.writeFileSync(cfg, conf); const real = fs.renameSync; fs.renameSync = (a, b) => { if (b === cfg) throw Object.assign(new Error('no'), { code: 'EXDEV' }); return real(a, b); }; const repo = path.join(root, 'repo'); fs.mkdirSync(repo);
       let r; try { r = require('../src/coordinator.js').allowTrust({ configFile: cfg, folder: repo, backupDir: path.join(root, 'backups') }); } finally { fs.renameSync = real; } assert.match(r.error, /could not be written \(EXDEV\)/); assert.equal(fs.readFileSync(cfg, 'utf8'), conf); assert.deepEqual(fs.readdirSync(root).filter((n) => n.startsWith('claude.json')), ['claude.json']); }
     ok('a file with a secret that could not be put in place is not left behind');
+    { // all or none (LAB-D398): the token's file is written first, and the settings file cannot be
+      const mv = fs.renameSync; const both = { ...NEW, 'qa:JIRA_API_TOKEN': 'typed-token' }; const start = () => { fs.writeFileSync(qa, text); fs.writeFileSync(token, 'old-token\n'); if (process.platform !== 'win32') fs.chmodSync(token, 0o640); };
+      const broken = (no) => { fs.renameSync = (a, b) => { if (no(b, fs.readFileSync(a, 'utf8'))) throw Object.assign(new Error('refused'), { code: 'EACCES' }); return mv(a, b); }; try { save(both); return null; } catch (e) { return e.message; } finally { fs.renameSync = mv; } };
+      start(); const m1 = broken((b) => b === qa); assert(m1.startsWith(`${qa} could not be written (EACCES). Nothing was saved`), m1); assert.equal(fs.readFileSync(token, 'utf8'), 'old-token\n', 'the token is the one from before'); assert.equal(fs.readFileSync(qa, 'utf8'), text); if (process.platform !== 'win32') assert.equal(fs.statSync(token).mode & 0o777, 0o640);
+      start(); fs.rmSync(token); broken((b) => b === qa); assert(!fs.existsSync(token), 'one that was not there is gone again');
+      start(); const m2 = broken((b, body) => b === qa || (b === token && body.startsWith('old'))); assert(m2.includes(`${token} was already changed and could not be put back`) && !/Nothing was saved/.test(m2) && !m2.includes('typed-token'), m2); assert.equal(fs.readFileSync(token, 'utf8'), 'typed-token\n');
+      assert(!fs.readdirSync(root).some((n) => /\.tmp$/.test(n)), 'no copy is left beside them'); start(); save(both); assert.deepEqual([fs.readFileSync(token, 'utf8'), fs.readFileSync(qa, 'utf8')], ['typed-token\n', text.replace('old@', 'new@')]);
+      ok('a save that breaks off changes no file, or names the one it could not put back');
+    }
+    { // the line ends of the file stay (LAB-D397): changed, added, and after a last line that had none
+      const crlf = text.replace(/\n/g, '\r\n'); fs.writeFileSync(qa, crlf); save(NEW); assert.equal(fs.readFileSync(qa, 'utf8'), crlf.replace('old@', 'new@'));
+      for (const [had, want] of [['A=1\r\nB=2\r\n\r\n', 'A=1\r\nB=2\r\nJIRA_EMAIL=new@example.test\r\n'], ['A=1\r\nB=2', 'A=1\r\nB=2\r\nJIRA_EMAIL=new@example.test\r\n'], ['A=1\nB=2', 'A=1\nB=2\nJIRA_EMAIL=new@example.test\n'], ['A=1\r\nJIRA_EMAIL=x', 'A=1\r\nJIRA_EMAIL=new@example.test'], ['', 'JIRA_EMAIL=new@example.test\n']]) { fs.writeFileSync(qa, had); save(NEW); assert.equal(fs.readFileSync(qa, 'utf8'), want, JSON.stringify(had)); }
+      fs.writeFileSync(qa, `JIRA_API_TOKEN_FILE=${token}\r\n`); fs.writeFileSync(token, 'old-token\r\n'); save({ 'qa:JIRA_API_TOKEN': 'second' }); assert.equal(fs.readFileSync(token, 'utf8'), 'second\r\n'); fs.writeFileSync(qa, text); ok('a file keeps its line ends');
+    }
     // the same for Test Lab's own small files: a choice made while the file cannot be read costs none of the others
     const f = path.join(root, 'choices.json'); const real = fs.readFileSync; const held = (fn) => { fs.readFileSync = (x, ...a) => { if (x === f) throw Object.assign(new Error('held'), { code: 'EBUSY' }); return real(x, ...a); }; try { return fn(); } finally { fs.readFileSync = real; } };
     const was = JSON.stringify({ kinds: { approval: false }, stoppedByUser: true, keepRunning: false, more: 1 }); fs.writeFileSync(f, was);

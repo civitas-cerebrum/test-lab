@@ -544,6 +544,8 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
       assert(w.told.some((e) => e.title === 'Runs cannot start' && /"staging"/.test(e.body)), 'told');
       // chosen again: what waited goes on
       save({ stageEnvironment: { id: stage().id, environment: 'nowhere' } }); assert.equal(stage().environment, 'staging', 'one the project does not have cannot be chosen'); save({ stageEnvironment: { id: stage().id, environment: 'live' } }); assert.equal(stage().environment, 'live');
+      // another name for the stage: its id, and so its tickets, stay; an empty one changes nothing
+      { const nameOf = () => { const p = w.projects.get(w.pid); return n === 'main' ? p.workflow.name || 'Test' : p.stages[0].name; }; const had = nameOf(); const id = stage().id; save({ stageName: { id, name: '  ' } }); assert.equal(nameOf(), had); save({ stageName: { id, name: 'Before release' } }); assert.equal(nameOf(), 'Before release'); assert.equal(stage().id, id); save({ stageName: { id, name: had } }); assert.equal(nameOf(), had); }
       // a new name takes the stage along; two that swap names keep their own
       save({ environments: [{ ...LIVE, name: 'acceptance', was: 'live' }] }); assert.equal(stage().environment, 'acceptance'); save({ environments: [{ ...LIVE, name: 'acceptance' }, STAG] }); save({ environments: [{ ...LIVE, name: 'staging', was: 'acceptance' }, { ...STAG, name: 'acceptance', was: 'staging' }] }); assert.equal(stage().environment, 'staging'); assert(brief().includes(LIVE.url) && !brief().includes(STAG.url));
       w.pipe.retryWaiting(w.pid); r = await w.run(KEY); assert(r.ok, JSON.stringify(r)); await w.settled(KEY); await w.close();
