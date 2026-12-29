@@ -2502,12 +2502,15 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // sends them again only by ticking them. [{ id, w: the write that did it }]
   // past: a bug that was filed from another draft: it is there, and this post did not file it. Its comment does not name it
   // under "Bugs filed", and nothing counts it as filed with this post
+  // The line of the bugs filed joins a comment on its way (withBugKeys), in a draft that had one of its bugs refused also before
+  // the comment goes: with it or without it, or with other bugs in it, it is the same comment
+  const sameComment = (a, b) => { const bare = (s) => String(s).trim().replace(/\n\nBugs filed: [A-Z][A-Z0-9_]*-\d+(?: \(|, |$)[^\n]*$/, '').trim(); return bare(a) === bare(b); };
   function hasAlready(t, d) {
     if (!d || d.by === 'assistant' && !d.defects?.length) return [];
     const sent = (t.sent ?? (t.posted?.writes ?? []).filter((w) => w.ok && !w.key && w.kind !== 'defect').map((w) => ({ ...w, at: t.posted.at }))).filter((w) => Date.parse(w.at) > Date.parse(d.at));
     const last = (kind, same) => sent.filter((w) => w.kind === kind && same(w)).at(-1); const out = []; const add = (id, w) => { if (w) out.push({ id, w: { ...w, ok: true, before: true } }); };
     for (const x of d.defects ?? []) { const b = filedBefore(t, x.summary); if (b?.key || b?.said) add(`bug:${x.summary}`, { kind: 'defect', ...(b.of === d.at ? {} : { past: true }), ...(b.key ? { key: b.key } : { said: true }), title: x.summary, ...(b.url ? { url: b.url } : {}) }); }
-    if (d.text != null) add('comment', last('comment', (w) => w.text == null || w.text.trim() === d.text.trim()));
+    if (d.text != null) add('comment', last('comment', (w) => w.text == null || sameComment(w.text, d.text)));
     for (const a of d.attachments ?? []) add(`file:${a.path}`, last('attachment', (w) => w.path === a.path));
     if (d.move) add('move', last('move', (w) => w.to === d.move)); if (d.pr) add('pr', last('pr-comment', (w) => w.text == null || w.text === d.pr.text));
     return out;
