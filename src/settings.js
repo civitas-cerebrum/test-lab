@@ -7,7 +7,7 @@ const legacy = require('./legacy');
 // Secret values never leave this module towards the window: the window is told "set" or "not set".
 const fs = require('node:fs');
 const os = require('node:os');
-const path = require('node:path');
+const path = require('node:path'); const { isFull, notFull } = require('./full-path');
 
 
 // Groups that only the local pipeline knows (its accounts and service tokens) live in legacy-groups.js, which built
@@ -195,6 +195,7 @@ function save({ values = {}, workspace, roots = [], target, env = process.env })
     if (/[\r\n]/.test(v)) throw new Error(`${f.label} holds a line break`);
     if (f.options && !f.options.includes(v)) throw new Error(`${f.label} must be one of ${f.options.join(', ')}`);
     if (f.key === 'JIRA_API_TOKEN') token = v;
+    else if (f.folder && !isFull(home(v))) throw new Error(`${f.label}: ${notFull(v)}. Which folder it means is not known`);
     else byFile[f.file][f.key] = f.folder ? path.resolve(home(v)) : v;
   }
   const newWorkspace = byFile.qa[legacy.envKey('WORKSPACE')] ?? null;

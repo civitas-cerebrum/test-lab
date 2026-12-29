@@ -24,10 +24,13 @@ const ibtn = (name, label, attrs = '', cls = '') => `<button type="button" class
 
 // Two clicks at one place are one wish: when the page changed in between, the second does not press what has just
 // appeared there. The same button may be pressed twice, but for one that takes a row out of a list: the next row has moved
-// into its place, and its button looks the same.
+// into its place, and its button looks the same. data-where says which page or step a part of the window shows: "continue" of
+// the next step is another button than the "continue" that led there, though it looks the same and stands in its place.
 (() => {
-  const what = (e) => { const c = e.target?.closest?.('button, a, input, select, textarea, summary, [role=button], [data-s]'); return c ? `${c.tagName}#${c.id}${[...c.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `[${a.name}=${a.value}]`).join('')}` : null; };
+  const what = (e) => { const c = e.target?.closest?.('button, a, input, select, textarea, summary, [role=button], [data-s]'); return c ? `${c.closest('[data-where]')?.dataset.where ?? ''} ${c.tagName}#${c.id}${[...c.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `[${a.name}=${a.value}]`).join('')}` : null; };
   const takesOut = (w) => /\[data-(?:s|sheet)=(?:[a-z]+-)?del(?:-[a-z]+)?\]/.test(w); let last = null;
+  // (something typed or chosen in between: the second click is a wish of its own)
+  for (const kind of ['keydown', 'input', 'change']) document.addEventListener(kind, () => { last = null; }, true);
   document.addEventListener('click', (e) => {
     if (!e.isTrusted || !e.detail) return; // the keyboard's, or a script's
     const at = { x: e.clientX, y: e.clientY, t: e.timeStamp, what: what(e) }; const was = last; last = at;

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { createSafeFile, plain } = require('./safe-file'); const { createSealed, REFUSED } = require('./seal');
-const { cleanCustom, customProblems } = require('./custom');
+const { cleanCustom, customProblems } = require('./custom'); const { isFull, notFull, folderOf } = require('../full-path');
 
 // Nothing over its limit is cut: a query that lost its end picks up the tickets it excluded, and a row left out is gone
 // without a word. It is kept whole here and named in "over", and save() refuses it with that reason.
@@ -115,7 +115,7 @@ function cleanPractices(x = {}) {
     testData: { mode: pick(t.mode, ['existing', 'create-cleanup', 'create-keep', 'seed'], 'create-cleanup'), prefix: str(t.prefix, 30, 'The prefix of test data'), seed: str(t.seed, 300, 'The seed command'), notes: str(t.notes, 2000, 'What is said about test data') },
     credentials: { source: pick(cr.source, ['keychain', 'repo-env', 'other'], 'keychain'), note: str(cr.note, 1000, 'What is said about sign-ins') },
     comments: { maxWords: Math.max(0, Math.min(2000, Number(c.maxWords) || 0)), mention: pick(c.mention, ['none', 'assignee'], 'none'), disclose: str(c.disclose, 200, 'The line at the end of comments'), style: str(c.style, 2000, 'The style of comments') },
-    preMerge: { where: pick(pm.where, ['none', 'preview', 'local'], 'none'), previewUrl: str(pm.previewUrl, 300, 'The preview address'), codeRepos: list(pm.codeRepos, 6, 'Folders with the code').map((r) => str(r, 1000)).filter(Boolean), start: str(pm.start, 300, 'The start command') },
+    preMerge: { where: pick(pm.where, ['none', 'preview', 'local'], 'none'), previewUrl: str(pm.previewUrl, 300, 'The preview address'), codeRepos: list(pm.codeRepos, 6, 'Folders with the code').map((r) => folderOf(str(r, 1000))).filter(Boolean), start: str(pm.start, 300, 'The start command') },
     github: { prComments: !!x.github?.prComments },
   };
 }
@@ -200,6 +200,7 @@ function problems(p) {
   if (p.practices.preMerge.where === 'preview') { const bad = previewUrlProblem(p.practices.preMerge.previewUrl); if (bad) out.push(bad); }
   for (const x of customProblems(p.custom ?? null)) out.push(`Advanced: plugins and checks: ${x.text}`);
   if (!p.repo) out.push('Choose the folder with the application or its tests');
+  else if (!isFull(p.repo)) out.push(`The project folder ${notFull(p.repo)}. Which folder it means is not known: choose it again`);
   else { try { if (!fs.statSync(p.repo).isDirectory()) out.push('The project folder is not a folder'); } catch { out.push('The project folder does not exist'); } }
   return out;
 }
@@ -311,7 +312,9 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
       let p; const had = old ? overIn(() => clean(old, old, perms)) : []; // (what a file written by hand has over a limit stops no other change)
       const long = overIn(() => { p = clean(input, old ?? {}, perms); }).filter((x) => !had.includes(x)); // (a stage of the file without a status: it asks Jira for nothing and is named beside the tickets. It stops no other change)
       const stood = (old?.stages ?? []).filter((s) => !asksJira(s)).map((s) => s.id); const waits = p.stages.filter((s) => stood.includes(s.id) && !asksJira(s)).map(noQuery);
-      const bad = [...long, ...problems(p).filter((x) => !waits.includes(x))];
+      // (one that is stored already is never used, and this setup may have no box for it: it stops no other change)
+      const dirs = p.practices.preMerge.codeRepos.filter((d) => !isFull(d) && !old?.practices?.preMerge?.codeRepos?.includes(d)).map((d) => `Folder with the code: ${notFull(d)}`);
+      const bad = [...long, ...dirs, ...problems(p).filter((x) => !waits.includes(x))];
       if (bad.length) return { ok: false, problems: bad };
       let unread = old?.permissionsUnread ?? null;
       if (!old) { try { setSeal(p.id, perms); } catch (err) { if (SWITCHES.some((a) => perms[a])) return { ok: false, problems: [`The permissions could not be kept safely, so nothing was saved: ${err.message}`] }; } }

@@ -190,7 +190,7 @@ function projectHtml() {
   const first = (p.environments ?? []).find((e) => e?.name)?.name || 'test env';
   const v = sheet.envEdit ?? p.testEnv ?? '';
   return `<section class="sgroup" data-group="project"><h3>Project</h3>
-    ${kv('Project folder', `<code>${esc(p.repo ?? '')}</code>`)}
+    ${kv('Project folder', `<code>${esc(p.repo ?? '')}</code>${p.repoUnsure || p.repoGone ? `<div class="s-warn" id="sheet-folder" role="status">${p.repoUnsure ? 'This folder was saved without its full path, so which one it means is not known, and no test starts.' : 'This folder is not there any more, and no test starts. Put it back, or choose the right one.'} Nothing else of the project is saved until then; what you typed stays here. <button type="button" class="link-btn" data-sheet="other-folder">Choose it again</button></div>` : ''}${said('repo')}`)}
     ${kv('<label for="sheet-env">Test environment name</label>', `<span class="frow2"><input id="sheet-env" type="text" data-sheet-env="${esc(p.id)}" value="${esc(v)}" placeholder="${esc(first)}" spellcheck="false" style="width:220px">${sheet.envNote ? `<span class="${sheet.envFail ? 'g fail' : 'dim'}" style="width:auto">${esc(sheet.envNote)}</span>` : ''}</span>
       <div class="faint">Where merged work is confirmed.${hasLoop() ? ` Names the Loop's lanes ("Rework on ${esc(v.trim() || first)}");` : ''} Empty: the first environment's name.</div>`)}
     ${kv('Check Jira every', `<span class="frow2">${sheetSel('wf.pollMinutes', withStored(POLL_EVERY, p.workflow.pollMinutes, (n) => `${n} minutes`), p.workflow.pollMinutes)}${said('wf.pollMinutes')}</span>`)}
@@ -301,7 +301,7 @@ function renderSheet() {
   kept.push(...[...el.querySelectorAll('[data-access$=":password"], [data-sheet-claude-key]')].map((x) => [keyOf(x), x.value]));
   sheet.drawing = true; // a box taken away by the redraw loses the focus too, but nobody left it
   try {
-  el.innerHTML = `<div class="s-card"><div class="s-head">${head}<button class="x" data-sheet="close" aria-label="Close Settings">esc ✕</button></div>${links}<div class="s-body">${body}</div>${foot ? `<div class="s-foot">${foot}</div>` : ''}</div>`;
+  el.innerHTML = `<div class="s-card" data-where="${sheet.mode === 'settings' ? 'settings' : `start:${ONBOARD_STEPS[sheet.step]}`}"><div class="s-head">${head}<button class="x" data-sheet="close" aria-label="Close Settings">esc ✕</button></div>${links}<div class="s-body">${body}</div>${foot ? `<div class="s-foot">${foot}</div>` : ''}</div>`;
   for (const [k, v] of kept) { const x = k && el.querySelector(k); if (x) x.value = v; }
   } finally { sheet.drawing = false; }
   refocus(el, mark);
@@ -371,6 +371,7 @@ document.addEventListener('click', async (e) => {
   }
   else if (act === 'statuses-again') await loadStatuses(true);
   else if (act === 'project-remove') await removeProject((sheet.projects ?? []).find((x) => x.id === b.dataset.pid));
+  else if (act === 'other-folder') await folderAgain();
   else if (act === 'run-setup') {
     const p = (sheet.projects ?? []).find((x) => x.id === b.dataset.pid); if (!p) return;
     await openSetup(p);
@@ -420,6 +421,18 @@ document.addEventListener('click', async (e) => {
   }
 });
 
+// The project's folder, chosen again where Settings says that it is not there or not known. Settings stays open: what was
+// typed and refused because of the folder is still in its boxes, and is saved now.
+async function folderAgain() {
+  const p = sheetProject(); const repo = p && await window.lab.pickFolder(); if (!repo || sheet.mode !== 'settings') return;
+  const R = await window.lab.studio.repoDiscover(repo); const r = R?.ok && R.home ? { ok: false, error: homeSaid(R, repo) } : await saving(window.lab.studio.saveFolder({ pid: p.id, repo }));
+  if (sheet.mode !== 'settings') return; if (!r?.ok) { sheet.said = { ...sheet.said, repo: { ok: false, text: `Not saved: ${r?.error ?? 'Test Lab gave no answer'}` } }; return renderSheet(); }
+  await loadAppInfo(); await loadStudio(); if (!studio.builder) renderStudio(); if (sheet.mode !== 'settings') return; renderSheet();
+  for (const k of Object.keys(sheet.held?.[p.id] ?? {})) { const el = document.querySelector(`#sheet [data-part="${CSS.escape(k)}"]`); if (el?.matches('textarea, input') && (el.value.trim() || k === 'notes')) await saving(partChanged(el)); }
+  if (sheet.envFail) await saving(saveEnvName($('#sheet-env')));
+  const x = accessRows(sheetProject()); for (const kind of ['env', 'acc']) if (x[kind].some((row) => typedOf(row) !== typedOf(row.stored ?? {}) || document.querySelector(`#sheet [data-access="acc:${x[kind].indexOf(row)}:password"]`)?.value)) await saveAccess(kind);
+  sheet.said = { ...sheet.said, repo: { ok: true, text: 'saved' } }; renderSheet();
+}
 async function saveEnvName(el) {
   const r = await window.lab.studio.saveTestEnv({ pid: el.dataset.sheetEnv, name: el.value });
   sheet.envEdit = r.ok ? null : el.value; sheet.envFail = !r.ok; sheet.envNote = r.ok ? 'saved' : `Not saved: ${r.error}`; // (what was typed stays)

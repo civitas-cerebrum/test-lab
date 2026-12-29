@@ -2,7 +2,7 @@
 // address. Its text goes into every run's brief, so a run without it would test by other rules: whatever goes wrong
 // here is a sentence, and the run does not start. A fetched copy is kept, and may stand in for a day when the address
 // does not answer; the brief then says when it was fetched.
-const fs = require('node:fs'); const path = require('node:path'); const crypto = require('node:crypto');
+const fs = require('node:fs'); const path = require('node:path'); const crypto = require('node:crypto'); const { isFull } = require('../full-path');
 
 const RULES_MAX = 20000; // characters used of it, said in the brief and in Settings
 const BYTES_MAX = 1024 * 1024; const FETCH_MS = 10_000; const HOPS = 4; const DAY = 24 * 3600e3;
@@ -13,6 +13,7 @@ const sha = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 
 
 // The file a path names, or why it is not one this may read. A link that leads out of the folders is outside them.
 function rulesFile(source, project, workspace = null) {
+  if (!isFull(project.repo)) return { error: `The rules file "${source}" cannot be looked for: the project folder "${project.repo}" was saved without its full path` };
   const at = path.resolve(project.repo, source); const f = real(at);
   if (!f) return { error: `The rules file "${source}" was not found in ${project.repo}` };
   const roots = [project.repo, workspace].filter(Boolean).map(real).filter(Boolean);

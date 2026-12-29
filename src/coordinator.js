@@ -6,8 +6,8 @@
 // the Projects runs never work the same ticket.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const path = require('node:path'); const os = require('node:os');
-const { rules: phoneRules, shellWord } = require('./coordination-files'); const { ticketParts, notDone, unknown } = require('../renderer/post-record.js');
+const path = require('node:path'); const { isFull } = require('./full-path'); const os = require('node:os');
+const { rules: phoneRules, shellWord } = require('./coordination-files'); const { ticketParts, notDone, unknown } = require('../renderer/post-record.js'); const { choiceOf } = require('../renderer/ticket-list.js');
 const { claudeDir, jobDir, projectDir, realFolder, inside, sameFolder } = require('./claude-home'); const { excludeLocally } = require('./git-exclude'); const { textOf, readTextFile, readJsonFile } = require('./text-file'); const { called } = require('./loop'); const { patient } = require('./product/safe-file');
 
 const READY = 'ready';
@@ -242,9 +242,10 @@ function coordinatorHold(co, key) {
 // highest folder below the home folder that has Claude Code memory or a CLAUDE.md, else the shared folder itself.
 // override (coordinator-settings.json "folder") wins when it contains the projects.
 function chooseFolder({ workspace, folders = [], home, override = null, exists = fs.existsSync }) {
-  const all = [workspace, ...folders].filter(Boolean).map((f) => path.resolve(f));
+  // (a project's folder saved without its full path, by an older Test Lab, is no folder yet: it would be another one at each start)
+  const all = [workspace, ...folders.filter((f) => isFull(f))].filter(Boolean).map((f) => path.resolve(f));
   if (!all.length) return null;
-  if (override && all.every((f) => inside(f, path.resolve(override)))) return path.resolve(override);
+  if (override && isFull(override) && all.every((f) => inside(f, path.resolve(override)))) return path.resolve(override);
   let common = all[0];
   while (!all.every((f) => inside(f, common)) && path.dirname(common) !== common) common = path.dirname(common);
   // projects in unrelated places would share only the home folder or the disk's root: too wide, so the checkout itself
@@ -516,7 +517,7 @@ const read = () => { let names = []; try { names = fs.readdirSync(dir); } catch 
 function sessionsBody(projects, { lastEvent = 0, at = new Date().toISOString() } = {}) {
   return { note: 'Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.', writtenAt: at, lastEvent, projects: projects.map(({ name, permissions, status, sessions = [], rules = null }) => ({
     project: name, autoPickup: !!status.on, withoutApproval: permissions ?? null, checkedJiraAt: status.lastPoll ?? null, jiraError: status.lastError ?? null, jiraErrorKind: status.lastError ? status.lastErrorKind ?? null : null, ...(status.more ? { moreThanListed: status.more } : {}), ...(status.stagesAside?.length ? { stagesNotAsked: status.stagesAside.map((x) => `${x.name}: ${x.why}`) } : {}), ...(status.doubtful ? { waitsForOwner: status.doubtful } : {}), foldersNeedOk: status.trust?.dirs ?? [], ...(rules ? { rules } : {}),
-    tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null, ...((l) => (l.length ? { notDone: l } : {}))(notDone(ticketParts(t).filter((w) => t.state === 'awaiting-approval' ? unknown(w) || (t.unsettled ?? []).includes(w) : t.state !== 'posting'))), waitsBecause: t.waits ?? [], ...(t.decide ? { needsOwner: t.decide } : {}), ...(t.deferred ? { waits: { until: t.deferred.until, reason: t.deferred.reason } } : {}), ...(t.state === 'awaiting-approval' && t.draft?.gate?.blocked ? { stoppedByCheck: `${t.draft.gate.blocked.what}: ${t.draft.gate.blocked.why}` } : {}),
+    tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null, ...((l) => (l.length ? { notDone: l } : {}))(notDone(ticketParts(t).filter((w) => t.state === 'awaiting-approval' ? unknown(w) || (t.unsettled ?? []).includes(w) : t.state !== 'posting'))), waitsBecause: t.waits ?? [], ...(t.decide ? { needsOwner: choiceOf(t, status.active?.key ?? status.asking ?? null) } : {}), ...(t.deferred ? { waits: { until: t.deferred.until, reason: t.deferred.reason } } : {}), ...(t.state === 'awaiting-approval' && t.draft?.gate?.blocked ? { stoppedByCheck: `${t.draft.gate.blocked.what}: ${t.draft.gate.blocked.why}` } : {}),
       session: s ? { state: s.unsaved ? 'ended' : s.state, needs: s.unsaved ? null : s.waiting ?? null, startedAt: s.startedAt, estimatedCostUsd: s.total ?? null } : null }; }),
   })) };
 }
