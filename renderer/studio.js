@@ -136,7 +136,7 @@ async function askFilter() {
   const r = studio.filter === 'sprint' ? await S().find(pid, 'sprint') : await S().filter(pid, studio.filter); if (studio.filterAsked === ask && studio.pid === pid) { studio.filterResult = r; renderStudio(); }
 }
 // (that somebody holds a ticket, or that what went out is not on record yet, is said for as long as it is so)
-function noteOver(status, pid) { const n = notedOf(); for (const k of ['held', 'notSaved']) if (n?.[k] && n.pid === pid && !status.tickets.some((t) => t.key === n[k] && t[k])) say(null); }
+function noteOver(status, pid) { const n = notedOf(); for (const k of ['held', 'notSaved']) if (n?.[k] && n.pid === pid && !status.tickets.some((t) => t.key === n[k] && t[k])) say(null); if (n?.asking && n.pid === pid && !status.auto?.pending) say(null); /* (the attached session did what it was asked, or the wait is over) */ }
 // Jira takes the sign-in again: what was said while it did not is over, and what could not be read is read now
 function signedInAgain() {
   if (/Jira refused the sign-in|No Jira token/.test(studio.note ?? '')) studio.note = null;
@@ -1519,7 +1519,7 @@ function renderStudio() {
   studio.drawing = true;
   try { holdScroll(el, () => {
   const loopBeside = studio.view === 'loop' && !studio.builder && project();
-  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${(studio.runsAsk = runsAskHtml())}${silentHtml()}${heldAskHtml()}${damageAskHtml()}${jiraAskHtml()}${stagesAskHtml()}${moreAskHtml()}${asideHtml()}${studio.view === 'sessions' && !studio.builder ? sessionsPageHtml() : studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
+  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${(studio.runsAsk = runsAskHtml())}${silentHtml()}${heldAskHtml()}${damageAskHtml()}${jiraAskHtml()}${stagesAskHtml()}${moreAskHtml()}${asideHtml()}${toggleNote()}${studio.view === 'sessions' && !studio.builder ? sessionsPageHtml() : studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
   }); } finally { studio.drawing = false; }
   if (typed != null) { const n = $('#studio [data-draft]'); if (n && n.dataset.for === typedFor) n.value = typed; }
@@ -1691,6 +1691,8 @@ const noLongerEmpty = (key) => { if (notedOf()?.key !== key || !/The comment is 
 const notedOf = () => (studio.note && studio.noted?.note === studio.note ? studio.noted : null);
 const noteOwn = () => (studio.note && (notedOf()?.pid ?? studio.pid) === studio.pid ? studio.note : null);
 const noteHere = () => (noteOwn() && (!notedOf()?.key || (studio.view === 'tickets' && notedOf().key === studio.sel)) ? studio.note : null);
+// the switch is in the header of every page: its answer shows on the two that have no place for notes as well (Sessions, a ticket of the loop)
+const toggleNote = () => (notedOf()?.toggle && noteOwn() && !studio.builder && (studio.view === 'sessions' || studio.foreign) ? `<div class="g fail s-msg" style="padding:0 16px">${esc(studio.note)}</div>` : '');
 // another ticket is opened, or something is done with one: what was said here has been read; what belongs to another ticket, or project, waits for it
 const readNote = (key = studio.sel) => { const n = notedOf(); if (!n || (n.pid === studio.pid && (!n.key || n.key === studio.sel || n.key === key))) say(null); };
 const typing = () => !!document.activeElement?.matches?.('input, textarea, select, [contenteditable=true]'); // the keyboard stays where it is
@@ -1706,7 +1708,7 @@ async function act(name, fn, key = null, pid = studio.pid) {
   if (r?.deferred || r?.held || r?.unsaved) await loadStatus(); // it waits: its page says for what, as long as it is so. A note would stay after it
   const of = studio.pid === pid ? studio.status?.tickets.find((t) => t.key === key) : null;
   // a button of the list, pressed without opening the ticket: said right there, with the ticket's key
-  if (r && r.ok === false && !(r.deferred && of?.deferred) && !(open && r.held && of?.held) && !(open && r.unsaved && of && !of.notSaved) /* (it is on record by now) */) { const why = r.error ?? 'That did not work.'; say(!open && of && !why.startsWith(key) ? `${key}: ${why}` : why, open ? key : null, pid); if (of?.held) studio.noted.held = key; if (r.unsaved && of?.notSaved) studio.noted.notSaved = key; /* (only what the status tells of can be seen to end) */ }
+  if (r && r.ok === false && !(r.deferred && of?.deferred) && !(open && r.held && of?.held) && !(open && r.unsaved && of && !of.notSaved) /* (it is on record by now) */) { const why = r.error ?? 'That did not work.'; say(!open && of && !why.startsWith(key) ? `${key}: ${why}` : why, open ? key : null, pid); if (name === 'toggle') Object.assign(studio.noted, { toggle: true, asking: !!r.asking }); if (of?.held) studio.noted.held = key; if (r.unsaved && of?.notSaved) studio.noted.notSaved = key; /* (only what the status tells of can be seen to end) */ }
   await loadStatus(); renderStudio(); return r;
 }
 

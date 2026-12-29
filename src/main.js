@@ -519,7 +519,8 @@ async function askAttached(c, on, list, told = null) {
   const who = loop.called(c.name);
   if (!list.some((x) => x.id === c.job)) return on ? { ok: false, error: `${who} is stopped. Start it in its panel first, or let Test Lab start its own session in Settings → Coordinator.` } : { ok: true, note: `${who} is stopped, so nothing watches Jira.` };
   if (legacy.present && !!c.watching === on) { setAsked(null); return { ok: true, note: on ? `${who} already watches Jira.` : `${who} is not watching Jira.` }; }
-  if (asked && asked.job === c.job && asked.on === on && Date.now() - asked.at < 60e3) return { ok: true, note: `${who} was asked a moment ago.` };
+  // (only while it has not done so yet: one that did and changed again by itself is asked again at once)
+  if (asked && !asked.met && asked.job === c.job && asked.on === on && Date.now() - asked.at < 60e3) return { ok: false, asking: true, error: `${who} was asked a moment ago to ${on ? 'start' : 'stop'} its ticket watcher and has not done so yet. Nothing more was sent.` };
   if (told !== c.job) return { ok: false, error: `${who} picks up the tickets here now, and you have not seen the message it would get. Nothing was sent: press the switch again.` };
   const r = await loop.sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: c.sessionId, text: coord.askWatcher(on) });
   if (!r.ok) return { ok: false, error: `${who} could not be asked: ${r.error}. Tell it in its panel instead: "${on ? 'start' : 'stop'} the QA pipeline".` };
