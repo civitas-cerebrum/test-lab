@@ -122,6 +122,32 @@ function keepUnder(root, scrolls, m) {
   const e = m ? root.querySelectorAll(m.sel)[m.i] : null; if (!e || (m.text != null && e.textContent !== m.text) || !e.checkVisibility()) return;
   const by = e.getBoundingClientRect().top - m.top; if (Math.abs(by) >= 1) scrolls.scrollTop += by;
 }
+// The list of tickets is sorted by what each is doing: one that starts running goes to the top, and every row below it moves
+// down. Between the aim and the press that opened another ticket. So a press that comes too soon after such a move for a
+// person to have seen it, where the pointer already was, counts for what stood there before; when that is gone, or nothing
+// stood there, for nothing. The list itself stands as it would by itself, wherever the pointer rests.
+const SEEN_MS = 400; const NEAR_PX = 40; let moves = []; let meant = null; // moves: what stood where, until when; meant: { spot } of the press that is under way
+const CONTROLS = 'button, a, input, select, textarea, summary';
+const spotName = (e) => { const d = [...e.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `${a.name}=${a.value}`).join(' '); return `${e.tagName}#${e.id} ${d || e.textContent}`; };
+function spotsOf(list) {
+  const b = list.getBoundingClientRect(); return [...list.querySelectorAll(CONTROLS)].map((e) => { const r = e.getBoundingClientRect(); return { name: spotName(e), left: r.left, right: r.right, top: Math.max(r.top, b.top), end: Math.min(r.bottom, b.bottom) }; }).filter((s) => s.end > s.top && s.right > s.left);
+}
+const spotAt = (spots, x, y) => spots.findLast((s) => x >= s.left && x < s.right && y >= s.top && y < s.end) ?? null; // (the last: a button in a row, not the row)
+function rowsMoved(stood, list) {
+  if (!list) { moves = []; return; } /* another page */ const now = spotsOf(list); const at = Date.now(); moves = moves.filter((m) => at - m.at < SEEN_MS);
+  if (now.length !== stood.length || now.some((s, i) => s.name !== stood[i].name || Math.abs(s.top - stood[i].top) >= 1)) moves.push({ at, spots: stood, x: pointer.x, y: pointer.y });
+}
+window.addEventListener('wheel', () => { moves = []; }, { capture: true, passive: true }); // (scrolled by the person: they look at where it stands now)
+window.addEventListener('pointerdown', (e) => {
+  meant = null; if (e.button !== 0) return; const m = moves.find((x) => Date.now() - x.at < SEEN_MS && Math.hypot(x.x - e.clientX, x.y - e.clientY) <= NEAR_PX); if (!m) return;
+  const spot = spotAt(m.spots, e.clientX, e.clientY); const here = e.target?.closest?.(CONTROLS); if (!spot && !e.target?.closest?.('#studio .s-list')) return;
+  if ((here ? spotName(here) : null) !== (spot?.name ?? null)) meant = { spot };
+}, true);
+window.addEventListener('mousedown', (e) => { if (meant) e.preventDefault(); }, true); // the keyboard does not go to the wrong row
+window.addEventListener('click', (e) => {
+  const m = meant; meant = null; if (!m || !e.isTrusted || !e.detail) return; e.preventDefault(); e.stopImmediatePropagation(); // (a key's click has no detail)
+  const to = m.spot && [...document.querySelectorAll('#studio .s-list :is(button, a, input, select, textarea, summary)')].find((x) => spotName(x) === m.spot.name); if (to && !to.disabled) { to.focus({ preventScroll: true }); to.click(); }
+}, true);
 // Where the keyboard goes when an action took its control away, so that it is never nowhere: to what came in its place,
 // which is something to read or to choose (after a run control: the run control now in its place). Not out of a box that
 // was written in: the next letters are not meant for anything else.

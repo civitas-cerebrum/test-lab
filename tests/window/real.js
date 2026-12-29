@@ -7,6 +7,8 @@
 //                                                   terminal-aware helpers of the sessions steps
 'use strict';
 const { shell } = require('electron');
+// the rows of a list have just moved: a press now would count for what stood there before (renderer/steady.js)
+const MOVED = `typeof moves !== 'undefined' && moves.some((m) => Date.now() - m.at < SEEN_MS)`;
 const viaProtocol = (win) => {
   const sealed = []; for (const k of ['openExternal', 'openPath', 'showItemInFolder']) shell[k] = (what) => { sealed.push([k, what]); return Promise.resolve(''); };
   const wc = win.webContents; const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const js = (c) => wc.executeJavaScript(c, true);
@@ -21,7 +23,7 @@ const viaProtocol = (win) => {
     const look = () => js(`(() => { const e = [...document.querySelectorAll(${JSON.stringify(sel)})].find((x) => x.checkVisibility()); if (!e) return null; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); const x = r.left + r.width / 2; const y = r.top + r.height / 2; const at = document.elementFromPoint(x, y); return { x, y, covered: !(at && (e.contains(at) || at.contains(e))) }; })()`).catch(() => null);
     const t = Date.now(); let was = null;
     for (;;) {
-      const p = await look(); if (p && !p.covered && was && was.x === p.x && was.y === p.y) return p;
+      const p = await look(); if (p && !p.covered && was && was.x === p.x && was.y === p.y && !(await js(MOVED))) return p;
       if (Date.now() - t > ms) throw new Error(`${!p ? 'nothing visible to click' : p.covered ? 'something covers' : 'it never stops moving'} after ${ms / 1000} s: ${sel}`);
       was = p; await wait(40);
     }
@@ -56,7 +58,7 @@ const viaEvents = (win) => {
   const rect = (sel, nth = 0) => js(`(() => { const e = [...document.querySelectorAll(${JSON.stringify(sel)})].filter((x) => x.getClientRects().length)[${nth}]; if (!e) return null; e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); const x = Math.round(r.left + r.width / 2); const y = Math.round(r.top + r.height / 2); const top = document.elementFromPoint(x, y); return { x, y, left: r.left, right: r.right, top: r.top, bottom: r.bottom, hit: !!top && (top === e || e.contains(top)), topIs: top ? (top.id ? '#' + top.id : top.tagName + '.' + String(top.className).slice(0, 30) + (top.closest('[id]') ? ' in #' + top.closest('[id]').id : '')) + ' at ' + x + ',' + y + ' of ' + innerWidth : null }; })()`);
   const mouseAt = async (x, y) => { wc.sendInputEvent({ type: 'mouseMove', x, y }); await wait(20); wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 }); wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 }); await wait(80); };
   // a click where the element is; refuses when something else covers that point (a person could not click it either)
-  const click = async (sel, { nth = 0 } = {}) => { await focusOn(); const r = await rect(sel, nth); if (!r) throw new Error(`nothing to click: ${sel}`); if (!r.hit) throw new Error(`${sel} is covered by ${r.topIs}`); await mouseAt(r.x, r.y); return r; };
+  const click = async (sel, { nth = 0 } = {}) => { await focusOn(); for (let i = 0; i < 40 && await js(MOVED); i += 1) await wait(50); const r = await rect(sel, nth); if (!r) throw new Error(`nothing to click: ${sel}`); if (!r.hit) throw new Error(`${sel} is covered by ${r.topIs}`); await mouseAt(r.x, r.y); return r; };
   const key = async (k, modifiers = []) => { await focusOn(); wc.sendInputEvent({ type: 'keyDown', keyCode: k, modifiers }); if (k.length === 1 && !modifiers.some((m) => ['control', 'meta', 'alt'].includes(m))) wc.sendInputEvent({ type: 'char', keyCode: k, modifiers }); wc.sendInputEvent({ type: 'keyUp', keyCode: k, modifiers }); await wait(60); };
   const type = async (text) => { for (const ch of text) await key(ch); };
   // where the keyboard is
