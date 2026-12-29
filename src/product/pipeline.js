@@ -2997,8 +2997,12 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       }
       if (!(await fileOne(jira, project, key, x, writes, doing, auto, look, commentWent))) unfiled.push(x.summary);
     }
+    // By hand as by itself: a bug Jira refused holds back what comes after it. The comment names the new bugs and is never
+    // changed once it is there, so sent now it would leave this one out for good; and nobody finds the ticket moved without it.
+    // (Not for one without an answer: whether that is in Jira only the person can say, and then without its key.)
+    const refused = auto || !d.text ? [] : writes.filter((w) => w.kind === 'defect' && !w.ok && !w.unsure); const waits = refused.length > 0;
     if (d.text && goes('comment')) { const why = auto && isGated(project) ? looksSecret('The comment', secretsIn(withBugKeys(d.text, writes), known)) : null; if (why) d.secrets = [...(d.secrets ?? []), why]; } // with the bugs' keys and titles in it
-    if (d.text && goes('comment') && await still() && goes('comment')) {
+    if (d.text && !waits && goes('comment') && await still() && goes('comment')) {
       const text = withBugKeys(d.text, writes); const was = d.tried?.comment;
       try { await look(); const c = await once({ kind: 'comment', text: was?.text ?? text }, was?.at, () => { doing({ kind: 'comment', text }); return jira.comment(key, text); }); url = c.url; if (c.found) for (const w of writes) if (w.kind === 'defect' && w.ok && w.key && !String(was.text ?? '').includes(w.key)) w.unnamed = true; writes.unshift({ kind: 'comment', ok: true, url: c.url, ...(c.found && was.text !== text ? { note: 'an earlier try had arrived, with the text from before your last edit' } : {}), ...alone('comment') }); }
       catch (err) {
@@ -3010,7 +3014,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       }
       doing(null);
     }
-    for (const a of d.attachments?.length && goes('evidence') && await still() ? d.attachments : []) {
+    for (const a of d.attachments?.length && !waits && goes('evidence') && await still() ? d.attachments : []) {
       if (!goes('evidence')) break;
       if (auto) { const why = fileSecret(a, known) ?? unreadEnv(known); if (why) { d.secrets = [...(d.secrets ?? []), why]; break; } }
       const w = { kind: 'attachment', name: a.name, path: a.path };
@@ -3020,7 +3024,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     let shut = false; // closed while the proof was asked for: what is left stays here
     const noComment = writes.some((w) => w.kind === 'comment' && !w.ok);
     if (d.move && noComment && !auto) writes.push({ kind: 'move', ok: false, to: d.move, retry: true, waits: true, error: MOVE_WAITS }); // by hand as by itself: nobody finds the ticket moved with nothing on it that says why
-    else if (d.move && goes('move')) {
+    else if (d.move && !waits && goes('move')) {
       if ((![stage.onPass, stage.onFail].includes(d.move) && !(d.asked && !auto)) || pr.moves.never.includes(d.move)) writes.push({ kind: 'move', ok: false, to: d.move, retry: false, rule: true, error: 'not a move this stage may make' });
       else {
         try {
@@ -3034,13 +3038,13 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       doing(null);
     }
     if (d.pr && shut) { if (!auto) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: true, todo: true, error: CLOSING }); }
-    else if (d.pr && goes('pr') && await still() && goes('pr')) {
+    else if (d.pr && !waits && goes('pr') && await still() && goes('pr')) {
       const gh = stopping(githubFor(), stopOf(pid, key, (x) => x?.state === 'posting' && x.sending?.sha === approvedSha));
       if (!gh) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, ...(vault.locked?.('github:token') ? { retry: true, error: "The saved GitHub token cannot be read now: this computer's keychain is locked, or refused Test Lab" } : { retry: false, error: 'No GitHub token is saved' }) });
       else { try { await look(); doing({ kind: 'pr-comment' }); const c = await gh.comment(d.pr.url, d.pr.text); writes.push({ kind: 'pr-comment', ok: true, url: c.url, ...alone('pr') }); } catch (err) { pass(err); writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: !err.unsure, ...(err.unsure ? { unsure: true } : {}), error: saidError(err, PR_MAYBE) }); } }
     }
     if (!auto && !unfiled.length) writes.push(...barredOf(d)); // what the sign-off rule kept back is told with the rest
-    let note = failNote(writes); track.doing = null; // the last write is settled: only its record is left
+    let note = failNote(writes); if (waits) note = `${note.replace(/[.\s]+$/, '')}. The rest waits for ${refused.length === 1 ? 'this bug, as the comment names it. "Don\'t file" leaves the bug out' : 'these bugs, as the comment names them. "Don\'t file" leaves a bug out'}`; track.doing = null; // the last write is settled: only its record is left
     const kept = record(pid, key, () => update(pid, (st) => {
       const x = st.tickets[key]; if (x?.state !== 'posting') return; delete x.sending; movedBy(x, writes); seenAs(x, now_); if (!auto && !moved && now_.status) seenIn(x, now_.status);
       if (left && x.draft) { if (!left.unsure) { x.outside = true; if (left.status) seenIn(x, left.status); } x.draft.left = left.why; }
