@@ -1,8 +1,8 @@
 // The one check for secrets in anything Test Lab sends: comments, bugs, pull-request comments and the text files that go
 // along. It returns what to say about each find, naming the key and never the value; [] when there is nothing. A zip (a
-// trace, say) is looked into for the project's own secrets and for keys that are known by their form; in a real picture, video or
-// PDF only the project's own secrets are looked for, as plain text in its bytes. It works in the app's own process, so a long text is taken
-// in pieces and given up when its time is over, which is said as a find: what was not looked through waits.
+// trace, say) is looked into for the project's own secrets and for keys that are known by their form; so are
+// the bytes of a real picture, video or PDF, but not what it shows or has packed. It works in the app's own process, so a long
+// text is taken in pieces and given up when its time is over, which is said as a find: what was not looked through waits.
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
@@ -291,16 +291,31 @@ const SHUT = 'it could not be looked into whole for secrets'; const ZIP_FILES = 
 // sk-loading-dots-large are no secrets there
 const real = (what, text, re) => [...text.matchAll(new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`))].some((m) => (what === 'a private key' ? /^(?:\\+[rn]|\s){1,9}[A-Za-z0-9+/=]{40}/.test(text.slice(m.index + m[0].length, m.index + m[0].length + 80)) : what === 'a Google key' ? !m[0].startsWith('AIza') : what === 'an API key' ? randomish(m[0].slice(3)) : true));
 // at: what is looked into, all of it together: { known, tick, out, room, files }
-const newLook = (known, tick) => ({ known, tick, out: new Set(), room: ZIP_SIZE, files: 0 });
+// (name: the file in it that is looked at now, null for the whole; shut: those that could not be)
+const newLook = (known, tick) => ({ known, tick, out: new Set(), room: ZIP_SIZE, files: 0, name: null, shut: new Set() });
+function foundBy(at) {
+  const list = [...at.shut].filter(Boolean).map((x) => hideSecrets(x, at.known).replace(/[\x00-\x1f\x7f]/g, ' ').slice(-80)); if (!at.shut.size) return [...at.out];
+  return [...at.out, `${SHUT}${list.length ? ` (${list.slice(0, 3).join(', ')}${list.length > 3 ? ` and ${list.length - 3} more` : ''})` : ''}`];
+}
+// The bytes of a picture, video or PDF as they are: what somebody wrote into its notes or behind its end. All that is looked for
+// at once, as a video is long. (What such a file has packed, and what it shows, is not seen)
+const KEYS = ['PRIVATE KEY-----', 'PRIVATE KEY BLOCK-----', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'ghr_', 'github_pat_', 'glpat-', 'npm_', 'xoxb-', 'xoxp-', 'ATATT', 'AKIA'];
+function inBytes(b, at) {
+  const { known, out, tick } = at; const ways = new Map(KEYS.map((x) => [x, null])); const bytes = (x, as) => Buffer.from(x, as).toString('latin1');
+  for (const k of known) if (k.value.length >= 8) { const wide = Buffer.from(k.value, 'utf16le'); for (const w of [bytes(k.value, 'utf8'), wide.toString('latin1'), Buffer.from(wide).swap16().toString('latin1'), ...formsOf(k).b64]) ways.set(w, [...(ways.get(w) || []), k.name]); } // (two secrets may share a form)
+  const t = b.toString('latin1'); const re = new RegExp([...ways.keys()].sort((x, y) => y.length - x.length).map((x) => x.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')).join('|'), 'g');
+  for (const m of t.matchAll(re)) { tick(); const names = ways.get(m[0]); if (names) { for (const n of names) out.add(`the value of ${n}`); continue; } const x = t.slice(Math.max(0, m.index - 60), m.index + 2100); for (const [shape, what] of SHAPES) if (!PASSING.has(what) && real(what, x, shape)) out.add(what); }
+  tick();
+}
 const isZip = (b) => b.length > 3 && [0x04034b50, 0x06054b50].includes(b.readUInt32LE(0)); const isGz = (b) => b[0] === 0x1f && b[1] === 0x8b;
 // one file, by what it is. name: null for the file itself, whose name is looked at elsewhere
 function lookInto(b, name, at, deep = 0) {
-  const { known, out, tick } = at; tick(); const say = (what) => out.add(name === null ? what : `${what} in it (${hideSecrets(name.slice(0, 80), known)})`);
+  const { known, out, tick } = at; at.name = name; tick(); const say = (what) => out.add(name === null ? what : `${what} in it (${hideSecrets(name.slice(0, 80), known)})`);
   if (name !== null) { knownFinds(name.normalize('NFC'), known, (what) => out.add(what), tick); const why = secretName(name.split(/[\\/]/).at(-1)); if (why) { say(why); return; } }
-  if (isZip(b)) { if (deep >= ZIP_DEEP) out.add(SHUT); else zipIn(b, at, deep + 1); return; }
-  if (isGz(b)) { let one = null; if (deep < ZIP_DEEP) try { one = zlib.gunzipSync(b, { maxOutputLength: Math.max(1, at.room) }); } catch { one = null; } if (!one) { out.add(SHUT); return; } at.room -= one.length; lookInto(one, name === null ? null : name.replace(/\.t?gz$/i, ''), at, deep + 1); return; }
-  if (isMedia(b)) { for (const k of known) { tick(); if (k.value.length >= 8 && b.includes(k.value)) out.add(`the value of ${k.name}`); } return; } // (written into a picture's own notes, or after its end)
-  if (isBinary(b)) out.add(SHUT);
+  if (isZip(b)) { if (deep >= ZIP_DEEP) at.shut.add(at.name); else zipIn(b, at, deep + 1); return; }
+  if (isGz(b)) { let one = null; if (deep < ZIP_DEEP) try { one = zlib.gunzipSync(b, { maxOutputLength: Math.max(1, at.room) }); } catch { one = null; } if (!one) { at.shut.add(at.name); return; } at.room -= one.length; lookInto(one, name === null ? null : name.replace(/\.t?gz$/i, ''), at, deep + 1); return; }
+  if (isMedia(b)) { inBytes(b, at); return; }
+  if (isBinary(b)) at.shut.add(at.name);
   const t = textOf(b).normalize('NFC'); const like = credentialsIn(t); if (like) say(like); lookThrough(t, at, deep);
 }
 function lookThrough(t, at, deep) {
@@ -312,22 +327,22 @@ function lookThrough(t, at, deep) {
 const DATA = 'data:application/zip;base64,';
 function reportData(t, at, deep) {
   for (let i = t.indexOf(DATA); i >= 0; i = t.indexOf(DATA, i + DATA.length)) { at.tick(); const from = i + DATA.length; const to = /[^A-Za-z0-9+/=\s]/g; to.lastIndex = from; const data = t.slice(from, to.exec(t)?.index ?? t.length); if (data.length < 20) continue; // (the words alone, in a script)
-    const b = Buffer.from(data, 'base64'); if (!isZip(b) || deep >= ZIP_DEEP) at.out.add(SHUT); else zipIn(b, at, deep + 1); }
+    const b = Buffer.from(data, 'base64'); if (!isZip(b) || deep >= ZIP_DEEP) at.shut.add(at.name); else zipIn(b, at, deep + 1); }
 }
 function zipIn(b, at, deep) {
-  const { out, tick } = at; let end = -1; for (let i = b.length - 22; i >= 0 && i > b.length - 66000; i -= 1) if (b.readUInt32LE(i) === 0x06054b50) { end = i; break; }
-  if (end < 0) { out.add(SHUT); return; } const count = b.readUInt16LE(end + 10); let pos = b.readUInt32LE(end + 16); if ((at.files += count) > ZIP_FILES || pos === 0xffffffff) { out.add(SHUT); return; } // (more than 4 GB, or damaged)
+  const { out, tick, name: own } = at; let end = -1; for (let i = b.length - 22; i >= 0 && i > b.length - 66000; i -= 1) if (b.readUInt32LE(i) === 0x06054b50) { end = i; break; }
+  if (end < 0) { at.shut.add(own); return; } const count = b.readUInt16LE(end + 10); let pos = b.readUInt32LE(end + 16); if ((at.files += count) > ZIP_FILES || pos === 0xffffffff) { at.shut.add(own); return; } // (more than 4 GB, or damaged)
   { const rest = b.subarray(end + 22); if (rest.length) lookThrough(textOf(rest).normalize('NFC'), at, deep); } // (its note, and what somebody put after it)
   try {
     for (let n = 0; n < count; n += 1) {
-      tick(); if (b.readUInt32LE(pos) !== 0x02014b50) { out.add(SHUT); break; }
+      tick(); if (b.readUInt32LE(pos) !== 0x02014b50) { at.shut.add(own); break; }
       const flags = b.readUInt16LE(pos + 8); const how = b.readUInt16LE(pos + 10); const packed = b.readUInt32LE(pos + 20); const size = b.readUInt32LE(pos + 24); const len = b.readUInt16LE(pos + 28); const head = b.readUInt32LE(pos + 42); const name = b.toString('utf8', pos + 46, pos + 46 + len);
       pos += 46 + len + b.readUInt16LE(pos + 30) + b.readUInt16LE(pos + 32); if (name.endsWith('/') && !size) { knownFinds(name, at.known, (what) => out.add(what), tick); continue; }
-      if (flags & 1 || ![0, 8].includes(how) || size > at.room) { out.add(SHUT); lookInto(Buffer.alloc(0), name, at, deep); continue; } at.room -= size;
-      const from = head + 30 + b.readUInt16LE(head + 26) + b.readUInt16LE(head + 28); const raw = b.subarray(from, from + packed); let one; try { one = how ? zlib.inflateRawSync(raw, { maxOutputLength: Math.max(1, size) }) : raw; } catch { out.add(SHUT); continue; }
+      if (flags & 1 || ![0, 8].includes(how) || size > at.room) { at.shut.add(name); lookInto(Buffer.alloc(0), name, at, deep); continue; } at.room -= size;
+      const from = head + 30 + b.readUInt16LE(head + 26) + b.readUInt16LE(head + 28); const raw = b.subarray(from, from + packed); let one; try { one = how ? zlib.inflateRawSync(raw, { maxOutputLength: Math.max(1, size) }) : raw; } catch { at.shut.add(name); continue; }
       lookInto(one, name, at, deep);
     }
-  } catch (err) { if (err === OVER) throw err; out.add(SHUT); } // (it says something else than it is)
+  } catch (err) { if (err === OVER) throw err; at.shut.add(own); } // (it says something else than it is)
 }
 // A file that is a sign-in as a whole, by its name: an env file, or what a tool keeps its keys in. In plain words, or null
 const SIGN_IN_FILES = [[/^\.?npmrc(?:\.\w+)?$/i, 'npm\'s sign-in'], [/^[._]?netrc(?:\.\w+)?$/i, 'a netrc file with sign-ins'], [/^\.?(?:pgpass|git-credentials)(?:\.\w+)?$/i, 'a file with sign-ins'], [/^(?:application_default_)?credentials?(?:\.(?:json|txt|csv|ya?ml))?$|^client[-_]secrets?[\w.-]*\.json$/i, 'a file with sign-ins'], [/(?:^|[-_.])service[-_]?account(?:[-_.]?key)?\.json$/i, 'a service account\'s key'], [/^\.?kubeconfig(?:\.\w+)?$|\.kubeconfig$/i, 'a kubeconfig'], [/^id_(?:rsa|dsa|ecdsa|ed25519)(?:\.(?!pub$)\w+)?$|\.(?:pem|key|p12|pfx|jks|keystore)$/i, 'a private key'], [/^jira-token$/i, 'a saved token']];
@@ -356,14 +371,14 @@ function secretsInFile(file, known = [], { now = Date.now, until = now() + IN_TI
   if (now() > until || b.length > 200e6) return [LATE];
   const at = newLook(known, clock(until, now)); const packed = isZip(b) || isGz(b) || isMedia(b);
   try {
-    if (/\.zip$/i.test(file) && !isZip(b)) at.out.add(SHUT); if (packed) { lookInto(b, null, at); return [...at.out]; }
-    if (isBinary(b)) at.out.add(SHUT);
+    if (/\.zip$/i.test(file) && !isZip(b)) at.shut.add(at.name); if (packed) { lookInto(b, null, at); return foundBy(at); }
+    if (isBinary(b)) at.shut.add(at.name);
     // Playwright's report: its own scripts are full of names like "credentials", so it is looked at as what is in a zip is
-    if (/\.html?$/i.test(file)) { const page = textOf(b); if (page.includes(DATA) && page.includes('playwrightReportBase64')) { lookThrough(page.normalize('NFC'), at, 0); return [...at.out]; } reportData(page, at, 0); }
-  } catch (err) { if (err !== OVER) throw err; return [...at.out, LATE]; }
+    if (/\.html?$/i.test(file)) { const page = textOf(b); if (page.includes(DATA) && page.includes('playwrightReportBase64')) { lookThrough(page.normalize('NFC'), at, 0); return foundBy(at); } reportData(page, at, 0); }
+  } catch (err) { if (err !== OVER) throw err; return [...foundBy(at), LATE]; }
   let t = textOf(b);
   if (/\.(?:html?|xml)$/i.test(file)) t = t.replace(/&(quot|#34|#x22|#39|#x27|apos|lt|gt|nbsp|amp);/gi, (x, n) => (/^(?:lt|gt)$/i.test(n) ? x : HTML[n.toLowerCase()])); // < and > stay as they are: the page's own tags are told by them
-  const out = [...at.out, ...secretsIn(t, known, { until, now, as: null })];
+  const out = [...foundBy(at), ...secretsIn(t, known, { until, now, as: null })];
   if (/\.(?:csv|tsv)$/i.test(file)) { // a column of secrets: the key is the heading
     const rows = t.split(/\r?\n/).filter(Boolean); const by = ['\t', ';', ','].find((x) => rows[0]?.includes(x)) ?? ','; const cells = (r) => r.split(by).map((x) => x.trim().replace(/^"|"$/g, ''));
     cells(rows[0] ?? '').forEach((h, i) => { const k = kindOf(h); if (k && rows.slice(1).some((r) => counts(k, cells(r)[i] ?? '', { exact: true }))) out.push(`a value for ${h}`); });
