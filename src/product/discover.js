@@ -11,10 +11,12 @@ const names = (p) => { try { return fs.readdirSync(p); } catch { return []; } };
 const first = (list, patterns) => { for (const re of patterns) { const hit = list.find((s) => re.test(s)); if (hit) return hit; } return null; };
 
 async function discoverJira(client, project) {
+  // what cannot be read is left out of the proposal; where something else answers for Jira, nothing is proposed from it
+  const orElse = (none) => (err) => { if (err?.kind === 'other') throw err; return none; };
   const [types, team, recent] = await Promise.all([
     client.statuses(project),
-    client.team(project).catch(() => []),
-    client.search(`project = "${project}" ORDER BY updated DESC`, 100).catch(() => []),
+    client.team(project).catch(orElse([])),
+    client.search(`project = "${project}" ORDER BY updated DESC`, 100).catch(orElse([])),
   ]);
   const order = { new: 0, indeterminate: 1, done: 2 };
   const seen = new Map();
@@ -38,7 +40,7 @@ async function discoverJira(client, project) {
   const standard = types.filter((t) => !t.subtask && !/epic|initiative/i.test(t.type)).map((t) => t.type);
   const typeCounts = {};
   if (trigger) {
-    const inTrigger = await client.search(`project = "${project}" AND status = "${trigger.replace(/"/g, '')}" ORDER BY updated DESC`, 100).catch(() => []);
+    const inTrigger = await client.search(`project = "${project}" AND status = "${trigger.replace(/"/g, '')}" ORDER BY updated DESC`, 100).catch(orElse([]));
     for (const i of inTrigger) if (i.type) typeCounts[i.type] = (typeCounts[i.type] ?? 0) + 1;
   }
   const seenTypes = standard.filter((t) => typeCounts[t] > 0);
@@ -46,21 +48,21 @@ async function discoverJira(client, project) {
   // a person-picker field named for testing, used on tickets in the testing status, instead of the assignee
   let testerField = null;
   if (trigger && client.userFields) {
-    const fields = (await client.userFields().catch(() => [])).filter((f) => /\b(tester|qa|test(ed)? by|verifier)\b/i.test(f.name));
+    const fields = (await client.userFields().catch(orElse([]))).filter((f) => /\b(tester|qa|test(ed)? by|verifier)\b/i.test(f.name));
     for (const f of fields) {
-      const n = await client.search(`project = "${project}" AND status = "${trigger.replace(/"/g, '')}" AND cf[${f.id.replace('customfield_', '')}] is not EMPTY`, 100).catch(() => null);
+      const n = await client.search(`project = "${project}" AND status = "${trigger.replace(/"/g, '')}" AND cf[${f.id.replace('customfield_', '')}] is not EMPTY`, 100).catch(orElse(null));
       if (n && n.length) { testerField = { id: f.id, name: f.name, used: n.length }; break; }
     }
   }
   // how the team reports defects: count what was filed lately as each candidate type
   const q = (x) => `"${String(x).replace(/"/g, '')}"`;
-  const recentOf = async (type) => (await client.search(`project = ${q(project)} AND issuetype = ${q(type)} AND created >= -90d ORDER BY created DESC`, 100).catch(() => [])).length;
+  const recentOf = async (type) => (await client.search(`project = ${q(project)} AND issuetype = ${q(type)} AND created >= -90d ORDER BY created DESC`, 100).catch(orElse([]))).length;
   const subCands = types.filter((t) => t.subtask && /rework|defect|bug|fix|issue found/i.test(t.type)).map((t) => t.type);
   const stdCands = types.filter((t) => !t.subtask && /^(bug|defect)s?$/i.test(t.type)).map((t) => t.type);
   const counts = {};
   const many = (n) => (n >= 100 ? '100 or more' : String(n)); // the search reads at most 100
   for (const ty of [...subCands, ...stdCands]) counts[ty] = await recentOf(ty);
-  const linkTypes = client.linkTypes ? await client.linkTypes().catch(() => []) : [];
+  const linkTypes = client.linkTypes ? await client.linkTypes().catch(orElse([])) : [];
   const linkType = linkTypes.find((l) => /^relates?$/i.test(l.name))?.name ?? linkTypes.find((l) => /block/i.test(l.name))?.name ?? linkTypes[0]?.name ?? 'Relates';
   const bestSub = subCands.sort((a, b) => counts[b] - counts[a])[0] ?? null; const bestStd = stdCands.sort((a, b) => counts[b] - counts[a])[0] ?? null;
   let defects;
