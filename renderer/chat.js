@@ -32,6 +32,9 @@ function sendSize({ repaint = false, wait = null, why = 'size' } = {}) {
     con.backTimer = setTimeout(back, 1000);
   }, wait ?? (repaint ? 0 : 180));
 }
+const WIPES = /\x1b\[[23]?J|\x1bc|\x1b\[\?(?:47|1047|1049)[hl]/;
+// more than control codes and spaces (a code cut off at the end of an output is none either)
+const drawsText = (d) => /\S/.test(d.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g, '').replace(/\x1b\[[0-?]*[ -/]*(?:[@-~]|$)/g, '').replace(/\x1b(?:[ -/]*[0-~]|$)/g, '').replace(/[\x00-\x1f\x7f]/g, ''));
 function redrawConsole() { if (!con.term) return; try { con.fit.fit(); } catch { /* not laid out */ } con.term.clear(); sendSize({ repaint: true }); con.term.focus(); }
 function placeConsole() {
   const host = $('#chat-console');
@@ -51,9 +54,15 @@ function placeConsole() {
     con.term.attachCustomKeyEventHandler((e) => { if (!con.attached) return false; if (e.type === 'keydown' && e.ctrlKey && !e.altKey && !e.metaKey && (e.key === ']' || e.code === 'BracketRight')) { e.preventDefault(); $('#chat [data-chat=close]')?.focus(); return false; } return true; });
     con.term.onData((d) => { if (con.attached) window.lab.consoleInput(d); });
     con.term.onResize(() => { con.moved = true; sendSize({ why: 'resized' }); });
-    window.lab.onConsoleData((d) => { if (con.fresh) { con.fresh = false; con.term.reset(); } con.term.write(d); con.drew?.(); });
+    // An output that wipes the screen waits for the text that belongs on it: on Windows a terminal's first output, and what it
+    // sends when it is resized, can be the wiping alone, and a session that ended right then left an empty panel where what it
+    // said last should stay.
+    window.lab.onConsoleData((d) => {
+      con.drew?.(); con.held = (con.held ?? '') + d; if ((con.fresh || WIPES.test(con.held)) && !drawsText(con.held)) return;
+      if (con.fresh) { con.fresh = false; con.term.reset(); } con.term.write(con.held); con.held = '';
+    });
     window.lab.onConsoleNote((text) => { if (!text) { con.paste = null; clearTimeout(con.pasteTimer); consoleBar(); return; } con.paste = text; consoleBar(); clearTimeout(con.pasteTimer); con.pasteTimer = setTimeout(() => { con.paste = null; consoleBar(); }, 30e3); });
-    window.lab.onConsoleExit(() => { con.attached = false; con.left = chat.acting ? null : jobNow(); /* (what a restart ends comes back with it) */ con.note = 'This terminal was closed.'; consoleBar(); refreshHealth(); }); // (whether the session runs is said by its state)
+    window.lab.onConsoleExit(() => { con.attached = false; con.held = ''; con.left = chat.acting ? null : jobNow(); /* (what a restart ends comes back with it) */ con.note = 'This terminal was closed.'; consoleBar(); refreshHealth(); }); // (whether the session runs is said by its state)
     new ResizeObserver(() => { if (!host.hidden) { try { con.fit.fit(); } catch { /* not laid out yet */ } } }).observe(host);
   }
   try { con.fit.fit(); } catch { /* not laid out yet */ }
@@ -73,7 +82,10 @@ window.addEventListener('blur', away);
 window.addEventListener('focus', repaintShown);
 document.addEventListener('visibilitychange', repaintShown);
 // the terminal's own line: empty while attached (the header holds the controls); a reason when it could not attach
+// (nothing typed reaches the session before its terminal is there: said, as that can take a while)
+const keysSay = () => `${con.attached ? '' : con.opening ? 'The terminal is opening: wait with typing until it is there. ' : ''}In the terminal every key goes to the session: Esc or Ctrl+C interrupts it, / opens its commands. Ctrl+] leaves the terminal. Closing leaves it running.`;
 function consoleBar() {
+  const keys = $('#c-keys'); if (keys && keys.textContent !== keysSay()) { keys.textContent = keysSay(); requestAnimationFrame(placeConsole); } // (a line more or less moves the terminal's place)
   const bar = $('#chat-console .bar');
   if (!bar) return;
   const say = !con.attached && con.note && con.note !== 'opening…' && !coordStopped() ? con.note : ''; // (a stopped one has the Start bar below, and nothing to open)
@@ -86,14 +98,14 @@ function consoleBar() {
 async function attachConsole() {
   if (con.opening) return; con.opening = true; con.left = null;
   con.note = 'opening…'; consoleBar();
-  con.fresh = true; // (emptied when the session draws: what it said last stays when it cannot be opened)
+  con.fresh = true; con.held = ''; // (emptied when the session draws: what it said last stays when it cannot be opened)
   let r; try { r = await window.lab.consoleOpen({ cols: con.term.cols, rows: con.term.rows }); } catch (err) { r = { ok: false, error: `The panel could not be opened: ${String(err?.message ?? err).slice(0, 200)}` }; }
-  con.attached = !!r.ok; con.note = r.ok ? null : r.error; con.opening = false; con.secrets = !!r.secrets;
+  con.attached = !!r.ok; con.note = r.ok ? null : r.error; con.opening = con.asked = false; con.secrets = !!r.secrets;
   if (!chat.open) { detachConsole(); return; } // closed while it was opening: let go of again
   consoleBar();
   // Claude Code's list of sessions can fail to answer once (a busy machine): tried again a few times while the panel is open
   if (r.ok) con.tries = 0; else if ((con.tries = (con.tries ?? 0) + 1) <= 3) setTimeout(() => { if (chat.open && !con.attached && !$('#chat .c-start')) attachConsole(); }, 2000);
-  if (r.ok) { con.sent = null; try { con.fit.fit(); } catch { /* not laid out */ } setTimeout(() => sendSize({ repaint: true }), 400); if (!chat.quiet) termFocus(con.term); }
+  if (r.ok) { con.sent = null; try { con.fit.fit(); } catch { /* not laid out */ } setTimeout(() => sendSize({ repaint: true }), 400); if (!chat.quiet && !con.elsewhere) termFocus(con.term); }
 }
 async function detachConsole() { if (con.attached) { con.attached = false; await window.lab.consoleClose(); con.note = 'Detached. The session keeps running.'; consoleBar(); } }
 
@@ -223,13 +235,13 @@ function renderChat() {
       ${stopped ? '' : ibtn('popout', 'Open in its own window', 'data-chat="popout"')}${stopped ? '' : ibtn('restart', 'Restart coordinator', 'data-chat="restart"')}${stopped ? '' : ibtn('stop', 'Stop coordinator', 'data-chat="stop"', 'danger')}${ibtn('close', 'Close the panel (the session keeps running)', 'data-chat="close"')}</div>
       <span class="dim c-sub" title="${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}">${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}${modeText}</span></div>
     <div class="c-edge" data-resize="width" title="Drag to resize the panel · double-click to reset"></div>
-    ${needsLine(h) ? `<div class="c-needs" title="${esc(needsLine(h))}"><b class="k">The coordinator asks:</b> ${esc(needsLine(h))}</div>` : ''}${chat.health?.handbook ? `<div class="c-note dim" id="coord-handbook">${esc(chat.health.handbook)}</div>` : ''}${chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : ''}<div class="c-log con"></div>${start || `<div class="c-hint dim" id="c-ask">Ask me how the testing is going, or why something waits.</div><div class="c-hint dim">Every key goes to the session, as in a terminal: Esc or Ctrl+C interrupts it, / opens its commands. Ctrl+] leaves the terminal. Closing leaves it running.</div>`}`;
+    ${needsLine(h) ? `<div class="c-needs" title="${esc(needsLine(h))}"><b class="k">The coordinator asks:</b> ${esc(needsLine(h))}</div>` : ''}${chat.health?.handbook ? `<div class="c-note dim" id="coord-handbook">${esc(chat.health.handbook)}</div>` : ''}${chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : ''}<div class="c-log con"></div>${start || `<div class="c-hint dim" id="c-ask">Ask me how the testing is going, or why something waits.</div><div class="c-hint dim" id="c-keys">${keysSay()}</div>`}`;
   });
   placeConsole();
   if (stopped && !chat.startInfo) window.lab.loopStartInfo().then((i) => { chat.startInfo = i; if (chat.open) renderChat(); });
   // (every redraw comes by here, also one for a file that changed: a terminal the person left stays closed, or what they type goes to the session again)
   if (stopped) con.left = null;
-  if (!stopped && !chat.ending && !con.attached && !con.opening && con.term && !(con.left && con.left === jobNow())) attachConsole();
+  if (!stopped && !chat.acting && !chat.ending && !con.attached && !con.opening && con.term && !(con.left && con.left === jobNow())) attachConsole();
 }
 
 /* Resizing: the panel's width (dragging its left edge) and the banner's height (dragging the line under it). The
@@ -285,8 +297,9 @@ const rememberPanel = (open) => { try { localStorage.setItem(PANEL_KEY, open ? '
 // quiet: opened by Test Lab itself (at start), so it does not take the keyboard from where the person is
 async function openChat({ quiet = false } = {}) {
   // already open (it is by default): asked for again, the keyboard goes to the coordinator's console
-  if (chat.open && !quiet) { chat.quiet = false; rememberPanel(true); if (con.attached) termFocus(con.term); else { con.left = null; renderChat(); } return true; }
-  await Promise.all([refreshCo(), refreshHealth()]); if (!hasJob()) return false; chat.quiet = quiet; chat.open = true; con.left = null; if (!quiet) rememberPanel(true); renderChat(); return true;
+  if (chat.open && !quiet) { chat.quiet = false; rememberPanel(true); if (con.attached) termFocus(con.term); else { con.left = null; askFor(); renderChat(); } return true; }
+  if (!quiet) askFor(); // (before the coordinator is looked up: that can take as long)
+  await Promise.all([refreshCo(), refreshHealth()]); if (!hasJob()) { con.asked = false; return false; } chat.quiet = quiet; chat.open = true; con.left = null; if (!quiet) rememberPanel(true); renderChat(); return true;
 }
 // The coordinator is where the owner checks how the testing goes: once there is one, its panel is open unless the
 // owner closed it (remembered).
@@ -299,6 +312,13 @@ async function panelByDefault() {
   let was = null; try { was = localStorage.getItem(PANEL_KEY); } catch { /* storage off */ }
   if (was !== 'closed' && !chat.open && !(await openChat({ quiet: true }))) chat.byDefault = false; // (the coordinator was not listed for a moment: tried again at the next look)
 }
+// asked: the panel was asked for, and the keyboard is meant for its terminal once that is there. Not when the person went on
+// elsewhere meanwhile, by a press or a key that moves on the page (elsewhere): then it does not take the keyboard from there.
+// (a redraw that gives the focus back is not the person)
+const wentOn = (e) => { if (con.asked && !e.target?.closest?.('#chat, #chat-console')) { con.asked = false; con.elsewhere = true; } };
+window.addEventListener('pointerdown', wentOn, true);
+window.addEventListener('keydown', (e) => { if (/^(?:Tab|Escape|Arrow.*|Page.*|Home|End)$/.test(e.key)) wentOn(e); }, true);
+const askFor = () => { con.asked = true; con.elsewhere = false; };
 // an overlaid panel makes room when the person goes to a ticket or a session (it is not remembered as closed)
 function panelGivesWay() { if (chat.open && !docks()) closeChat({ remember: false }); }
 function closeChat({ remember = true } = {}) { const had = !!document.activeElement?.closest?.('#chat, #chat-console'); if (remember) rememberPanel(false); chat.open = false; chat.act = null; chat.startInfo = null; con.tries = 0; if (con.attached) detachConsole(); renderChat(); if (had) $('#health')?.focus({ preventScroll: true }); } // (what opens it again)
@@ -315,7 +335,7 @@ document.addEventListener('click', async (e) => {
   e.preventDefault(); e.stopPropagation();
   const act = b.dataset.chat;
   if (act === 'close') closeChat();
-  else if (act === 'attach') { con.tries = 0; chat.quiet = false; attachConsole(); } // (asked for: the keyboard goes to it)
+  else if (act === 'attach') { con.tries = 0; chat.quiet = false; askFor(); attachConsole(); } // (asked for: the keyboard goes to it)
   else if (act === 'allow-ask') { chat.allow = { busy: false, error: null }; renderAllow(); }
   else if (act === 'not-now') { chat.allow = null; renderAllow(); await window.lab.coordinatorNotNow(); }
   else if (act === 'allow') {

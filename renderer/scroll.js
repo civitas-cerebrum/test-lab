@@ -20,6 +20,7 @@ document.addEventListener('scroll', (e) => {
   else if (l.scrollTop > was && fromEnd(l) < 4) delete l.dataset.away;
 }, { capture: true, passive: true });
 function holdScroll(root, draw) {
+  const list = !!root?.querySelector('.s-list'); const stood = list ? standing('list') : null; // (steady.js: a press right after the rows moved)
   const key = (x, i) => x.id || `${x.className}#${i}`;
   const before = new Map();
   // a scroll up whose scroll event has not been delivered yet (the redraw came first) counts as one
@@ -33,5 +34,6 @@ function holdScroll(root, draw) {
       x.scrollTop = !was || was.end ? x.scrollHeight : was.top; lastTop.set(x, x.scrollTop);
     });
   }
+  if (list) partMoved('list', stood);
   return r;
 }

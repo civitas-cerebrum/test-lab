@@ -97,6 +97,22 @@ async function stermAttach(key) {
   return r;
 }
 // the terminal is one element kept outside the page's own HTML (which is redrawn often): it is laid over its slot
+// the page of a session that runs, before its terminal is there: Claude Code can take many seconds to list its sessions
+const ssOpening = (s) => !!s?.live && !(sterm.attached && sterm.key === s.id) && ss.closed?.id !== s.id;
+// Letters are the page's shortcuts, but not where a person is writing to a session: "yes" went back to the list, as s is
+// the shortcut for Sessions. Before the terminal is there they do nothing (the page says to wait; Space and Enter of the
+// same sentence press nothing either). When it is there and the keyboard is beside it, a letter goes to the session, as
+// the page says, and the keyboard with it. The same for the coordinator's panel while it opens because it was asked for.
+let typedAt = 0;
+window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey || (e.key.length !== 1 && e.key !== 'Enter')) return;
+  if (!studio.open || sheet.mode || state.viewer || inTerm(e.target) || (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '') && !deadTerm(e.target)) || document.querySelector('#overlay .dialog, #coord-dialog')) return;
+  const s = studio.view === 'sessions' && ss.open && !e.target?.closest?.('#chat, #chat-console') ? ssOf(ss.open) : null; const there = !!s?.live && sterm.attached && sterm.key === s.id;
+  if (!ssOpening(s) && !there && !(chat.open && con.asked && con.opening)) return;
+  if ((e.key === ' ' || e.key === 'Enter') && Date.now() - typedAt > 3000 && (e.key === 'Enter' || e.target?.matches?.(PRESSED_BY_KEY))) return; // a button is pressed with these
+  e.preventDefault(); e.stopImmediatePropagation(); typedAt = Date.now(); if (!there || ss.busy) return;
+  window.lab.sessions.input(sterm.key, e.key === 'Enter' ? '\r' : e.key); sterm.term.focus();
+}, true);
 function placeSessionTerm() {
   const host = $('#session-console'); if (!host) return;
   const slot = $('#studio .ss-slot');
@@ -124,6 +140,7 @@ async function refreshSessions() {
   // the open session ended (its verdict was read, or it was stopped): its terminal goes, what it did last is shown
   if (ss.open && sterm.key === ss.open && (!cur || !cur.live)) await stermDetach();
   if (ss.closed && (!cur || !cur.live || ss.closed.id !== cur.id)) ss.closed = null; // what was said about a terminal goes with the state it was about
+  if (ss.note && ss.note === ss.notStopped && !cur?.live) ss.note = null; // "Not stopped … It goes on": it has ended after all (Test Lab tries again by itself)
   // and one that is live gets its terminal, also when it came back to life while it was open here
   // (not while it is still being reopened: there is no terminal to attach to yet, and a failed try would be shown as
   // a terminal that closed; the list is read again when the session is up)
@@ -167,9 +184,9 @@ async function openSessionOf(pid, key, runId = null) {
 
 function ssRowHtml({ s, older = false, earlier = 0, open = false }, i, at) {
   const [g, cls, word] = ssMark(s);
-  const what = s.state === 'needs-you' ? esc(s.waiting ?? 'It needs your answer.') : s.state === 'finished' ? `${s.ticketState === 'posted' ? 'posted · ' : ssDraft(s) ? 'its draft waits for you · ' : ''}verdict: ${esc(s.verdict ?? '?')}` : s.state === 'open' ? 'reopened by you; it waits for your message' : s.state === 'working' ? `for ${esc(ssLong(s.startedAt))}` : s.endedAt ? `${esc(agoShort(s.endedAt))}` : '';
+  const what = s.state === 'needs-you' ? esc(s.waiting ?? 'It needs your answer.') : s.state === 'finished' ? `verdict: ${esc(s.verdict ?? '?')}${s.ticketState === 'posted' ? ' · posted' : ssDraft(s) ? ' · its draft waits for you' : ''}` /* (a narrow row cuts the end off: the verdict comes first) */ : s.state === 'open' ? 'reopened by you; it waits for your message' : s.state === 'working' ? `for ${esc(ssLong(s.startedAt))}` : s.endedAt ? `${esc(agoShort(s.endedAt))}` : '';
   const fold = earlier ? `<button type="button" class="ss-fold link-btn" data-s="session-older" data-key="${esc(ssTicket(s))}" aria-expanded="${open}">${open ? '▾' : '▸'} ${earlier} earlier session${earlier === 1 ? '' : 's'} of ${esc(s.key)}</button>` : '';
-  return `<button class="ss-row${i === at ? ' sel' : ''}${older ? ' older' : ''}" data-s="session-open" data-key="${esc(s.id)}" data-state="${esc(s.state)}"${older ? ' data-older="1"' : ''}><span class="g ${cls}" aria-hidden="true">${g}</span><span class="k">${esc(s.key)}</span><span class="t">${esc(s.summary)}</span><span class="st">${ssManyProjects() && s.project ? `<span class="pr">${esc(s.project)}</span> · ` : ''}${esc(s.stage)}${older ? ' · earlier' : earlier && open ? ' · latest' : ''}</span><span class="w"><b>${esc(word)}</b>${what ? ` · ${what}` : ''}</span></button>${fold}`;
+  return `<button class="ss-row${i === at ? ' sel' : ''}${older ? ' older' : ''}" data-s="session-open" data-key="${esc(s.id)}" data-state="${esc(s.state)}"${older ? ' data-older="1"' : ''}><span class="g ${cls}" aria-hidden="true">${g}</span><span class="k">${esc(s.key)}</span><span class="t" title="${esc(s.summary)}">${esc(s.summary)}</span><span class="st" title="${ssManyProjects() && s.project ? `${esc(s.project)} · ` : ''}${esc(s.stage)}">${ssManyProjects() && s.project ? `<span class="pr">${esc(s.project)}</span> · ` : ''}${esc(s.stage)}${older ? ' · earlier' : earlier && open ? ' · latest' : ''}</span><span class="w" title="${esc(word)}${what ? ` · ${what}` : ''}"><b>${esc(word)}</b>${what ? ` · ${what}` : ''}</span></button>${fold}`;
 }
 // rows of more than one project: each says whose it is
 const ssManyProjects = () => new Set(ss.list.map((x) => x.pid)).size > 1;
@@ -209,7 +226,7 @@ function ssDetailHtml(s) {
     return `<div class="ss-page open">${head}
       ${s.unstopped && s.waiting ? `<div class="ss-hint" id="ss-unstopped" role="status">${esc(s.waiting)}${s.holds ? ` <button type="button" class="link-btn" data-s="session-go-on" data-key="${esc(s.id)}">Go on without waiting…</button>` : ''} ${closedBtn(s.id)}</div>` : ''}
       ${sterm.secrets ? '<div class="ss-hint">Terminal output is live; secrets a command prints may show here.</div>' : ''}
-      ${ss.closed?.id === s.id ? '' : `<div class="ss-hint faint">What you type goes to this session as you, Esc included. <b>${SS_LEAVE}</b> goes back to the list (or ← sessions).</div>`}
+      ${ss.closed?.id === s.id ? '' : ssOpening(s) ? '<div class="ss-hint faint" id="ss-opening" role="status">Its terminal is opening: wait with typing until it is there. <b>Esc</b> goes back to the list (or ← sessions).</div>' : `<div class="ss-hint faint">What you type goes to this session as you, Esc included. <b>${SS_LEAVE}</b> goes back to the list (or ← sessions).</div>`}
       ${ss.paste?.id === s.id ? `<div class="ss-hint g fail" id="ss-paste" role="status">${esc(ss.paste.text)}</div>` : ''}
       ${s.newVerdict ? `<div class="ss-hint" id="ss-replaced">It wrote a new verdict (${esc(s.newVerdict)}): ${s.newer && s.ticketState === 'awaiting-approval' ? `it waits for you on the ticket. ${esc(s.newer)}` : s.ticketState === 'posted' ? 'it was posted to Jira, as you allowed under Settings → Permissions. The ticket shows what was sent.' : s.ticketState === 'posting' ? 'it is being posted to Jira, as you allowed under Settings → Permissions.' : 'the ticket\'s draft was replaced and waits for your approval. The earlier draft is kept on the ticket, where you can bring it back.'}</div>` : ''}
       ${unusedHtml(s.unused)}
@@ -274,7 +291,7 @@ async function sessionsClick(btn) {
     const what = s.gone ? 'The session stops where it is. Its conversation is kept in Claude Code.' : s.talk ? 'The session stops where it is. Its conversation is kept, and the ticket\'s draft stays as it is.' : 'The session stops where it is and its conversation is kept. The ticket\'s run ends; if it has not written its verdict, the ticket shows "stopped" and can be run again.';
     if (await confirmDialog(`<h3>Stop the session of ${esc(s.key)}?</h3>${ofProject(key.split(':')[1])}<div class="dim">${what}</div>`, [['no', 'Keep it running'], ['yes', 'Stop', 'danger']]) !== 'yes') return true;
     // (it may have ended while the question was open: then nothing is left to stop, and nothing went wrong)
-    ss.busy = key; renderStudio(); const r = ssOf(key)?.live ? await window.lab.sessions.stop(key) : { ok: true }; ss.busy = null; ss.note = null; await refreshSessions(); if (!r.ok && ssOf(key)?.live) { ss.note = `Not stopped: ${r.error}`; renderStudio(); } return true;
+    ss.busy = key; renderStudio(); const r = ssOf(key)?.live ? await window.lab.sessions.stop(key) : { ok: true }; ss.busy = null; ss.note = null; await refreshSessions(); if (!r.ok && ssOf(key)?.live) { ss.note = ss.notStopped = `Not stopped: ${r.error}`; renderStudio(); } return true;
   }
   if (a === 'session-go-on') return goOnAsk(key);
   if (a === 'session-closed') return closedAsk(key);
