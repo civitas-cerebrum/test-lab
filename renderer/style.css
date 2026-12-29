@@ -811,7 +811,8 @@ body.resizing-x #session-console, body.resizing-y #session-console { pointer-eve
 .ss-row.ro:hover { border-color: var(--line); }
 .ss-row .k { font-weight: 600; white-space: nowrap; }
 .ss-row .t, .ss-row .w { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ss-row .st { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ss-row:has(.pr) { grid-template-columns: 18px 96px minmax(100px, 2fr) minmax(70px, 200px) minmax(160px, 3fr); } /* the project's name and the stage */
+.ss-row .st { display: block; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ss-row .w { color: var(--dim); }
 .ss-row .w b { color: var(--text); font-weight: 600; }
 .ss-row[data-state="needs-you"] { border-left: 3px solid var(--yellow); }
