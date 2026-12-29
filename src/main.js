@@ -788,6 +788,8 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => { if (url.split('#')[0] !== PAGE) { e.preventDefault(); openWeb(url); } });
   // (an empty page is loaded without that question: the app's own comes back)
   win.webContents.on('did-navigate', (_e, url) => { if (url.split('#')[0] !== PAGE) win.loadURL(PAGE); });
+  // (and after an address that cannot be loaded, whose error page would stay; -3: it was stopped above, and the page is still there)
+  win.webContents.on('did-fail-load', (_e, code, _what, url, main) => { if (main && code !== -3 && url.split('#')[0] !== PAGE) win.loadURL(PAGE); });
   askBeforeClose(win); win.on('closed', () => { win = null; });
   if (SHOW_HARNESS) win.showInactive();
   win.loadURL(PAGE);
