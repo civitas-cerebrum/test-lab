@@ -385,6 +385,9 @@ module.exports = (win, app, product) => {
         log('s1 launch after the person stopped it: starts:', bgs().length, '| status:', h.status, h.label, '| pill:', await pill(), '| console:', (await js("document.querySelector('#chat .c-banner b')?.innerText ?? ''")));
         check(bgs().length === 0, 'Test Lab started a coordinator the person had stopped');
         check(h.status === 'down' && h.stoppedByUser && /is stopped/.test(await js("document.querySelector('#chat .c-start')?.innerText ?? ''")) && await js("!!document.querySelector('#chat .c-start [aria-label=\"Start: continue its conversation\"]')"), 'the console does not say it was stopped by you, with a way to continue it');
+        // s2 the person starts it, and that is refused: every place says that it could not start, not that it stands as they left it
+        fs.writeFileSync(path.join(process.env.TEST_LAB_SESSIONS_HOME, 'fail-start'), 'Error: out of order'); await js("window.lab.loopControl('start')"); await js('refreshHealth().then(renderChat)'); await wait(300); const h2 = await health();
+        log('s2 a start that was refused:', await pill(), '|', h2.own.label, '|', h2.own.reason); await shot('coordinator-start-refused'); check(await pill() === '△ coordinator could not start' && h2.own.label === 'could not start' && /out of order/.test(h2.own.reason), `it says ${await pill()} / ${h2.own.label}`); check(prefs().stoppedByUser === true, 'a refused start undid the stop');
       } else if (which === 'trust') {
         // plan B: Claude Code does not trust the coordinator's own folder: no doomed start, the plain reason and a way to say yes
         const dataDir = fs.realpathSync(process.env.TEST_LAB_WORKSPACE); const cfgBefore = fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8');
