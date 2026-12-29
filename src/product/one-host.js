@@ -12,7 +12,7 @@ async function onlyThere(url, opts = {}) {
     const asked = reads || res.status >= 307; const stays = next?.origin === home.origin && i < 5;
     if (asked && stays) { at = next; continue; }
     const where = !next ? 'an address that is none' : next.origin === home.origin ? 'another of its pages' : next.host === home.host ? `${next.protocol}//${next.host}` : next.host;
-    throw Object.assign(new Error(`${home.host} sends on to ${where}. Test Lab signs in to ${home.host} only, so it did not go there`), { elsewhere: true, unsure: !asked });
+    throw Object.assign(new Error(`${home.host} sends on to ${where}. Test Lab signs in to ${home.host} only, so it did not go there`), { elsewhere: true, to: next, there: where, unsure: !asked });
   }
 }
 module.exports = { onlyThere };

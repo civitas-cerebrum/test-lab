@@ -374,7 +374,7 @@ function tabScenarios(d) {
 }
 
 // The steps a test really executed, from its trace: green checks, or the step it failed at.
-function stepsHtml(steps, r) {
+function stepsHtml(steps, r, dir) {
   const failed = r && r.status !== 'passed' && r.status !== 'skipped';
   const known = failed && r.expected === 'failed'; // a test marked to fail: it documents a known bug
   const surprise = r && r.status === 'passed' && r.expected === 'failed';
@@ -425,7 +425,8 @@ function stepsHtml(steps, r) {
     if (!list.length) return '';
     const bad = list.some((st) => onPath.has(st.id));
     const n = list.reduce((a, st) => a + (kids.get(st.id) ?? []).length, 0);
-    return `<details class="plain" ${bad ? 'open' : ''}><summary><span class="g ${bad ? 'fail' : 'pass'}">${bad ? '✗' : '✓'}</span><span class="dim">${label} · ${n} steps</span></summary>${render(list.flatMap((st) => kids.get(st.id) ?? []), 1)}</details>`;
+    const id = `steps:${dir}:${label}`; // (data-keep: renderer/studio.js)
+    return `<details class="plain" data-keep="${esc(id)}"${studio.kept[id] ?? bad ? ' open' : ''}><summary><span class="g ${bad ? 'fail' : 'pass'}">${bad ? '✗' : '✓'}</span><span class="dim">${label} · ${n} steps</span></summary>${render(list.flatMap((st) => kids.get(st.id) ?? []), 1)}</details>`;
   };
   const count = body.length;
   const before = point ? steps.indexOf(point) : 0;
@@ -445,7 +446,7 @@ async function loadSteps(el) {
   const dir = el.dataset.steps;
   if (!state.stepsCache.has(dir)) { el.innerHTML = '<span class="dim">reading the steps…</span>'; state.stepsCache.set(dir, await window.lab.steps(dir)); }
   if (!el.isConnected) return;
-  el.innerHTML = stepsHtml(state.stepsCache.get(dir)?.steps ?? null, state.stepInfo[dir]);
+  el.innerHTML = stepsHtml(state.stepsCache.get(dir)?.steps ?? null, state.stepInfo[dir], dir);
 }
 function hydrateSteps() { for (const el of document.querySelectorAll('#detail .stepsbox[data-auto], #studio .stepsbox[data-auto]')) loadSteps(el); }
 
@@ -706,7 +707,7 @@ function runVerdictHtml(c) {
   if (waiting) {
     const proposed = (d.defects ?? []).filter((x) => x.by === 'assistant').length;
     const parts = [d.text != null ? 'a comment' : null, (() => { const n = d.defects?.length ? d.defects.length : (d.bugs ?? []).length; return n ? `${n} ${n === 1 ? 'bug' : 'bugs'}${proposed ? ` (${proposed} proposed by the coordinator)` : ''}` : null; })(), d.attachments?.length ? `${d.attachments.length} attachments` : null, d.move ? `a move to ${d.move.to ?? d.move}` : null].filter(Boolean);
-    const comment = d.text ? `<details class="v-comment"><summary class="dim">the comment it would post</summary>${safeHtml(d.text)}</details>` : '';
+    const comment = d.text ? `<details class="v-comment" data-keep="loop-comment:${esc(c.key)}"${studio.kept['loop-comment:' + c.key] ? ' open' : ''}><summary class="dim">the comment it would post</summary>${safeHtml(d.text)}</details>` : '';
     return `<div class="s-draft verdict"><b>VERDICT</b> ${glyph(d.verdict)} <span>${esc(d.summary ?? '')}</span>
       <div class="dim" style="margin-top:6px">${soFar}${parts.length ? ` On approval Test Lab posts ${parts.join(', ')}.` : ''}</div>${comment}<div class="frow2">${open}</div></div>`;
   }
@@ -793,7 +794,7 @@ async function showViewer() {
   const nav = v.list.length > 1 ? `<button class="btn" data-act="prev">← prev</button><span class="dim">${v.i + 1} / ${v.list.length}</span><button class="btn" data-act="next">next →</button>` : '';
   el.innerHTML = `<span tabindex="0" data-edge="last"></span><div class="v-head"><span class="nm" title="${esc(f.name)}">${esc(f.name)}</span><span class="pth" title="${esc(f.path)}">${esc(f.path)}</span>${nav}
       <button class="btn" data-reveal="${esc(f.path)}">reveal</button><button class="btn" data-openpath="${esc(f.path)}">open externally</button><button class="x" style="margin-left:0" data-act="close-viewer">esc ✕</button></div>
-    <div class="v-body" id="vbody"></div><span tabindex="0" data-edge="first"></span>`;
+    <div class="v-body" id="vbody" tabindex="-1"></div><span tabindex="0" data-edge="first"></span>`;
   // the keyboard goes along: into the preview when it opens, and it stays on "next" while stepping
   if (act) el.querySelector(`[data-act="${act}"]`)?.focus({ preventScroll: true }); if (!el.contains(document.activeElement)) el.focus({ preventScroll: true });
   if (inPlace) { el.querySelector('.v-head').classList.add('p-head'); const b = el.querySelector('.v-body'); b.id = 'pbody'; b.classList.add('p-body'); placePreview(); }
@@ -816,6 +817,7 @@ async function showViewer() {
       if (/\.json$/i.test(f.name) && !r.truncated) { try { text = JSON.stringify(JSON.parse(text), null, 2); } catch { /* shown as written */ } }
       body.innerHTML = `<pre data-foreign>${esc(text)}</pre>${cut}`;
     }
+    if (document.activeElement === el) body.focus({ preventScroll: true }); // Page Down, End and the arrows scroll it at once
   } else {
     const no = await window.lab.noFile(f.path); if (state.viewer !== v || v.list[v.i] !== f) return;
     body.innerHTML = no ? `<div class="dim" id="no-file" style="text-align:center">${esc(no)}</div>` : `<div class="dim" style="text-align:center">Test Lab does not render this file type (${bytes(f.size ?? 0)}).<br><br><button class="btn" data-openpath="${esc(f.path)}">open externally</button> <button class="btn" data-reveal="${esc(f.path)}">reveal in folder</button></div>`;
@@ -961,5 +963,5 @@ window.lab.onOpenSettings(() => openSettings());
 // the app menu's setup entry: the 3-step setup (the old onboarding sheet only behind the development flag)
 window.lab.onOpenOnboarding(() => { if (studio.data?.legacySetup) openOnboarding(); else openSetup(); });
 setInterval(() => { if (state.model) renderLoop(); }, 30_000);
-load();
+window.addEventListener('DOMContentLoaded', () => load(), { once: true }); // (it needs the files after this one)
 // a typed answer on the board's question panel is kept across redraws

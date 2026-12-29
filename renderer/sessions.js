@@ -149,10 +149,10 @@ async function refreshSessions() {
   if (studio.open && studio.view === 'sessions') { renderStudio(); placeSessionTerm(); }
   if (typeof renderSwitcher === 'function') renderSwitcher();
 }
-// the number of bugs the ticket's page gives for this run; null (not said) when the ticket's results are another run's
+// the number of bugs this run found, as the ticket's page says it; null (not said) when the ticket's results are another run's
 async function bugsOfRun(s) {
-  const st = await window.lab.studio.status(s.pid).catch(() => null); const t = st?.tickets?.find((x) => x.key === s.key); if (!t?.draft || t.draft.runId !== s.runId) return null;
-  const dd = await window.lab.ticket(s.key).catch(() => null); return bugsOf(t, dd).filter((b) => b.state !== 'not a bug').length;
+  const st = await window.lab.studio.status(s.pid).catch(() => null); const t = st?.tickets?.find((x) => x.key === s.key); if (!t?.draft) return null;
+  const dd = await window.lab.ticket(s.key).catch(() => null); return bugsFound(t, dd, s.runId);
 }
 // what a stopped session did last, in plain steps, from its run's record
 async function loadLast(s) {
@@ -216,7 +216,7 @@ function ssDetailHtml(s) {
   const busy = ss.busy === s.id; const draft = ssDraft(s) && !s.live; // what it was for waits on the ticket: that comes first
   const cont = s.continues === 'run'
     ? ['Continue the run', 'Starts this session again in Claude Code. It goes on where it stopped and writes its verdict for the ticket.']
-    : ['Continue to talk to it', 'Starts this session again in Claude Code, with its whole conversation. It waits for your message; the ticket\'s draft stays as it is unless you ask it for a new verdict.'];
+    : ['Continue to talk to it', 'Starts this session again in Claude Code, with its whole conversation. It waits for your message; the ticket\'s draft stays as it is unless you ask it for a new verdict, and that always waits for your approval.'];
   const head = `<div class="ss-bar"><button class="btn" data-s="sessions-back" title="Back to all sessions">← sessions</button>
       <span class="who"><b>${esc(s.key)}</b> ${esc(s.summary)}</span><span class="grow"></span>
       ${draft ? `<button class="btn primary" data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">Review the draft</button>` : ''}${s.live ? `<button class="btn danger" data-s="session-stop" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''}>Stop</button>` : s.barred ? '' : `<button class="btn ${draft ? '' : 'primary'}" data-s="session-continue" data-key="${esc(s.id)}" ${busy ? 'disabled' : ''} title="${esc(cont[1])}">${busy ? 'starting…' : cont[0]}</button>`}
@@ -228,7 +228,7 @@ function ssDetailHtml(s) {
       ${sterm.secrets ? '<div class="ss-hint">Terminal output is live; secrets a command prints may show here.</div>' : ''}
       ${ss.closed?.id === s.id ? '' : ssOpening(s) ? '<div class="ss-hint faint" id="ss-opening" role="status">Its terminal is opening: wait with typing until it is there. <b>Esc</b> goes back to the list (or ← sessions).</div>' : `<div class="ss-hint faint">What you type goes to this session as you, Esc included. <b>${SS_LEAVE}</b> goes back to the list (or ← sessions).</div>`}
       ${ss.paste?.id === s.id ? `<div class="ss-hint g fail" id="ss-paste" role="status">${esc(ss.paste.text)}</div>` : ''}
-      ${s.newVerdict ? `<div class="ss-hint" id="ss-replaced">It wrote a new verdict (${esc(s.newVerdict)}): ${s.newer && s.ticketState === 'awaiting-approval' ? `it waits for you on the ticket. ${esc(s.newer)}` : s.ticketState === 'posted' ? 'it was posted to Jira, as you allowed under Settings → Permissions. The ticket shows what was sent.' : s.ticketState === 'posting' ? 'it is being posted to Jira, as you allowed under Settings → Permissions.' : 'the ticket\'s draft was replaced and waits for your approval. The earlier draft is kept on the ticket, where you can bring it back.'}</div>` : ''}
+      ${s.newVerdict ? `<div class="ss-hint" id="ss-replaced">It wrote a new verdict (${esc(s.newVerdict)}): ${s.newer && s.ticketState === 'awaiting-approval' ? `it waits for you on the ticket. ${esc(s.newer)}` : s.ticketState === 'posted' ? 'it was posted to Jira. The ticket shows what was sent.' : s.ticketState === 'posting' ? 'it is being posted to Jira.' : 'the ticket\'s draft was replaced and waits for your approval. The earlier draft is kept on the ticket, where you can bring it back.'}</div>` : ''}
       ${unusedHtml(s.unused)}
       ${ss.note ? `<div class="g fail ss-note">${esc(ss.note)}</div>` : ''}
       ${ss.closed?.id === s.id ? `<div class="ss-closed" id="ss-closed"><div><b>${ss.closed.failed ? 'The terminal could not open.' : 'The terminal closed.'}</b>${ss.closed.failed ? ` ${esc(ss.closed.line ?? '')}` : ` The session itself goes on.${ss.closed.line ? ` Claude Code's last line: <code>${esc(ss.closed.line)}</code>` : ''}`}</div><button class="btn primary" data-s="session-reattach" data-key="${esc(s.id)}">Open terminal again</button></div>` : '<div class="ss-slot" aria-label="The session\'s terminal"></div>'}</div>`;
@@ -277,6 +277,7 @@ function silentHtml() {
 // above the list of tickets, while such a session keeps the next run from starting
 function heldAskHtml() {
   const h = studio.status?.heldBy; if (!h || studio.builder || studio.view === 'sessions') return '';
+  if (h.stray) return `<div class="s-note need coord-ask" id="held-ask" role="status"><div class="ca-text">${esc(h.text)}</div></div>`; // (nothing to open: its run is over, and nobody knows its number)
   return `<div class="s-note need coord-ask" id="held-ask" role="status"><div class="ca-text"><b>${esc(h.key)}: its session could not be stopped.</b> It may go on using your Claude plan or API key. Test Lab tries again by itself, and no other run of this project starts until it has ended.</div><span class="frow2"><button type="button" class="btn primary" data-s="session-held" data-key="${esc(h.key)}" data-run="${esc(h.runId)}">Open its session</button>${goOnBtn(studio.pid, h.runId)}</span></div>`;
 }
 async function sessionsClick(btn) {
@@ -326,4 +327,4 @@ function sessionsKey(e) {
 }
 // the list is kept current wherever the person is: the Sessions tab in the header counts the ones waiting for them
 window.lab.studio.onChanged(({ event } = {}) => { if (event) return; clearTimeout(ss.soon); ss.soon = setTimeout(refreshSessions, 250); });
-setTimeout(refreshSessions, 800);
+window.addEventListener('DOMContentLoaded', () => setTimeout(refreshSessions, 800), { once: true }); // (it needs app.js)

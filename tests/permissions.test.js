@@ -41,7 +41,11 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
   async function runs(L, pipe = L.pipe, { keep = false } = {}) {
     if (!keep) tidy();
     jira.issues[KEY].fields.status.name = 'Ready for QA'; pipe.requeue(L.pid, KEY); await pipe.poll(L.pid); const n = L.notes.length; const r = await pipe.run(L.pid, KEY); assert(r.ok, JSON.stringify(r));
-    await until(() => L.notes.slice(n).some((x) => ['approval', 'alone', 'post-failed'].includes(x.kind)), 'the run to end');
+    const told = () => L.notes.slice(n).some((x) => ['approval', 'alone', 'post-failed'].includes(x.kind));
+    try { await until(told, 'the run to end'); } catch (err) { // (what it stood at, and whether it was only slow: for a computer one cannot look at)
+      const t = tk(L, pipe); const { events, ...last } = t?.runs?.at(-1) ?? {}; const was = JSON.stringify({ state: t?.state, error: t?.error, due: t?.draft?.due, inHand: t?.draft?.inHand, warnings: t?.draft?.warnings, active: pipe.status(L.pid).active, notes: L.notes.slice(n), run: last }).slice(0, 2500);
+      const from = Date.now(); const late = await until(told, '', 60_000).then(() => `it came ${Date.now() - from} ms later`, () => 'it never came'); throw new Error(`${err.message}: ${late}. ${was}`);
+    }
     await until(() => tk(L, pipe).state !== 'posting', 'the sends to end'); await wait(30); ranAt = tk(L, pipe).runs.at(-1).endedAt; return tk(L, pipe);
   }
   // the independent confirmation of a defect, as Achilles records it during a run (here the last one that ended)
@@ -121,6 +125,11 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
     // a switch adds nothing to what the stage posts
     const L = lab(ALL, { fail: true, project: { workflow: { posts: { comment: true, defects: false, move: false, pr: false } } } }); const n = jira.writes.length; await runs(L); assert.deepEqual(kinds(since(n)), ['comment', 'attachment']); L.pipe.close();
     console.log('P2p a passing run, and a stage that only comments: a switch never adds a part');
+    // the disk refuses one save of what was looked up for the draft (longer than a save is tried): it is looked up again, and goes once
+    { const L = lab(ALL, { fail: true, project: { workflow: { posts: { comment: true, defects: false, move: false, pr: false } } } }); const n = jira.writes.length; const real = fs.renameSync; let left = 0; let hit = 0;
+      fs.renameSync = (a, b) => { if (String(b).startsWith(L.dir) && /state\.json$/.test(String(b))) { if (!hit && /at checkPull|checkPull \(/.test(new Error().stack)) { hit = 1; left = 11; } if (left > 0) { left -= 1; throw Object.assign(new Error('EPERM: held'), { code: 'EPERM' }); } } return real(a, b); };
+      const loud = console.error; const said = []; console.error = (x) => said.push(x); try { await runs(L); } finally { fs.renameSync = real; console.error = loud; } await wait(100);
+      assert.equal(hit, 1, 'no save was refused'); assert.deepEqual(kinds(since(n)), ['comment', 'attachment']); assert(!tk(L).draft?.due, 'still due'); assert(said.some((x) => /trying again/.test(x)), said.join()); L.pipe.close(); console.log('P2q a save refused just before a draft may go: it is looked at again, and goes once'); }
   }
 
   // P3 turning a switch on sends nothing that waits; turning it off stops what has not gone
@@ -175,7 +184,7 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
       if (alone ? [503, 'page'].includes(how) && !['issue', 'comment'].includes(what) : how !== 500) continue; // read the same way as the ones that are tried
       const L = lab(alone ? ALL : NONE, { fail: true, project: { practices: { defects: { mode: 'issue', issueType: 'Bug', linkType: 'Relates', labels: [] } } } }); const n = jira.writes.length; const label = `${what} answered ${how}, ${alone ? 'alone' : 'approved'}`;
       if (alone) { jira.odd[what] = how; await runs(L); } else { await runs(L); jira.odd[what] = how; await L.pipe.post(L.pid, KEY, tk(L).draft.sha); } assert(!(what in jira.odd), label);
-      const said = JSON.stringify([tk(L), L.notes]); assert(/It may have arrived all the same|may already|"unsure":true/.test(said) && L.notes.some((x) => x.kind === 'post-failed'), `${label}: said`);
+      const said = JSON.stringify([tk(L), L.notes]); if (what === 'transition' && typeof how !== 'number') assert(tk(L).posted.writes.some((w) => w.kind === 'move' && w.ok) && !L.notes.some((x) => x.kind === 'post-failed'), `${label}: the ticket's own status says that it was moved`); /* (something answered: it is looked up at once) */ else assert(/It may have arrived all the same|may already|"unsure":true/.test(said) && L.notes.some((x) => x.kind === 'post-failed'), `${label}: said`);
       for (let i = 0; i < 3; i++) { const t = tk(L); if (t.state === 'awaiting-approval') await L.pipe.post(L.pid, KEY, t.draft.sha); else if (t.posted?.writes.some((w) => !w.ok && w.retry)) await L.pipe.retryPost(L.pid, KEY); }
       const k = kinds(since(n)); for (const x of ['comment', 'attachment', 'move', 'pr-comment']) assert.equal(k.filter((y) => y === x).length, 1, `${label}: one ${x}: ${k}`); assert.equal(k.filter((x) => x === 'issue').length, 2, `${label}: ${k}`); assert.equal(k.filter((x) => x === 'link').length, what === 'issue' ? 1 : 2, `${label}: ${k}`);
       assert(tk(L).posted.writes.filter((w) => w.kind === 'defect' && w.ok).every((w) => w.key), `${label}: no bug on record without its key`); L.pipe.close();
@@ -474,7 +483,7 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
     // Jira answers the last look at the ticket with something that has no status: the never-touch rules cannot be checked
     for (const [how, body, cut] of [['a page', '<html>Sign in</html>'], ['nothing in it', '{}'], ['no status', JSON.stringify({ key: KEY, fields: { labels: [] } })], ['a cut answer', '{"key":"SHOP-1', true]]) await check(`17d the last look at the ticket gets ${how}`, async () => {
       const px = require('node:http').createServer((q, s) => { s.writeHead(200, cut ? { 'content-length': '900' } : {}); if (!cut) return s.end(body); s.write(body); setTimeout(() => s.destroy(), 5); }); await new Promise((r) => px.listen(0, '127.0.0.1', r)); const via = createJiraClient({ site: 'x.atlassian.net', email: 'qa@example.test', token: 'stub-token', baseUrl: `http://127.0.0.1:${px.address().port}` });
-      const L = askedLab((v) => v, { first: addIds, jiraFor: () => ({ ...client, issue: (k) => (L.first && L.started ? via.issue(k) : client.issue(k)) }) }); const n = jira.writes.length; const t = await runs(L); assert.deepEqual(kinds(since(n)), []); assert.equal(t.state, 'awaiting-approval'); assert.match(t.error, /Could not re-read SHOP-102: Jira's answer could not be read/); assert(!(await L.pipe.post(L.pid, KEY, t.draft.sha)).ok); assert.deepEqual(kinds(since(n)), []); L.pipe.close(); px.close(); });
+      const L = askedLab((v) => v, { first: addIds, jiraFor: () => ({ ...client, issue: (k) => (L.first && L.started ? via.issue(k) : client.issue(k)) }) }); const n = jira.writes.length; const t = await runs(L); assert.deepEqual(kinds(since(n)), []); assert.equal(t.state, 'awaiting-approval'); assert.match(t.error, /Could not re-read SHOP-102: Something other than Jira answered/); assert(!(await L.pipe.post(L.pid, KEY, t.draft.sha)).ok); assert.deepEqual(kinds(since(n)), []); L.pipe.close(); px.close(); });
     await check('17b ended without a verdict while Test Lab was closed: it did not finish, and can be continued', async () => { const L = halted(LATER(() => ({ ok: true })), () => null); await L.pipe.poll(L.pid); const n = jira.writes.length; assert((await L.pipe.run(L.pid, KEY)).ok); await L.wrote; await wait(20); await closed(L); const t = await until(() => tk(L).state === 'failed' && tk(L), 'the run to be told as not finished'); assert(t.resumable); assert(L.notes.some((x) => x.kind === 'unfinished')); assert.deepEqual(kinds(since(n)), []); L.pipe.close(); });
     // 17e a ticket the pickup filter does not bring: nothing of it goes by itself, by whatever way its draft or its bug came
     await check('17e outside the pickup filter', async () => {

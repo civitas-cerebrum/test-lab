@@ -61,7 +61,9 @@ function createPrefs(file) {
 }
 // Test Lab's own coordinator has one mode: it waits for the owner and drives Test Lab's QA loop. (An older choice
 // for a ticket watcher of its own, kept in the settings file, is ignored: auto pick-up is the one switch.)
-const modeOf = () => READY;
+// An attached session that was asked to watch, was seen to do it and has stopped is still expected to: only then is a
+// watcher that does not run worth a warning. asked: { job, on, met }, as for autoRunner.
+const modeOf = (_prefs, { coordinator = null, asked = null } = {}) => (coordinator?.owned === false && asked?.on && asked.met && asked.job === coordinator.job ? 'watching' : READY);
 
 // What the coordinator is told when Test Lab starts it (resume: false) or continues it (resume: true).
 //   cwd       the folder the session runs in: the test-automation checkout, else the active project's folder
@@ -195,11 +197,12 @@ function autoRunner({ pipeline, serves = pipeline, coordinator, up = false, pref
   if (!own && !seeWatcher) return { by: 'coordinator', name: who, job: coordinator.job, owned: false, up, on: up && !!mine?.on, pending: null, note: up ? `Test Lab cannot see whether ${who} runs its ticket watcher; the switch shows what you last asked of it.` : `${who} is stopped.` };
   // on only while the session is up: a stopped one tests nothing, whatever was chosen for it
   const on = up && (own ? !!prefs?.watcher || watching : watching);
-  const waits = !own && up && asked && asked.job === coordinator.job && asked.on !== on;
+  const waits = !own && up && !!mine && !mine.met && mine.on !== on; // (met: it was seen to do so, and changed again by itself)
   const pending = waits && now - asked.at < ASK_MS ? (asked.on ? 'on' : 'off') : null;
   const note = !up ? `${who} is stopped.${own && prefs?.watcher ? ' It watches Jira once it runs again.' : ''}`
     : pending ? `Asked ${who} to ${asked.on ? 'start' : 'stop'} its ticket watcher; waiting for it to do so.`
-      : waits ? `${who} was asked to ${asked.on ? 'start' : 'stop'} its ticket watcher and has not. Its panel shows what it says.` : null;
+      : waits ? `${who} was asked to ${asked.on ? 'start' : 'stop'} its ticket watcher and has not. Its panel shows what it says.`
+        : !own && mine?.met && mine.on && !on ? `${who} no longer watches: it stopped its ticket watcher itself. Its panel shows what it says.` : null;
   return { by: 'coordinator', name: who, job: coordinator.job, owned: own, up, on, pending, note };
 }
 // What an attached session is told when the owner uses the switch. It keeps its own instructions; Test Lab adds none.
@@ -512,12 +515,12 @@ const read = () => { let names = []; try { names = fs.readdirSync(dir); } catch 
 // projects: [{ name, permissions (in words), status (pipeline.status), sessions (pipeline.sessions) }]. No secrets, no session ids:
 // the coordinator reads states, it does not reach into a session. writtenAt: written anew at every look (20 s), changed or
 // not, so an old time says that Test Lab is closed. needsOwner: the ticket does not start by itself, the owner decides. waitsBecause: why a draft is not sent by itself. notDone: what of a post is not known to be in Jira, or was not sent, one sentence each. jiraError: the last
-// Jira check failed with this; jiraErrorKind: signin, keychain, site or unreachable, where that is known. foldersNeedOk: the folders
+// Jira check failed with this; startsInTurn: 1 for the ticket that starts next by itself, 2 for the one after it; jiraErrorKind: signin, keychain, site or unreachable, where that is known. foldersNeedOk: the folders
 // Claude Code was not told runs may work in: a queued ticket that needs one waits, and its error says so. estimatedCostUsd: the ticket's latest run in all, over the times it was continued.
 function sessionsBody(projects, { lastEvent = 0, at = new Date().toISOString() } = {}) {
   return { note: 'Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.', writtenAt: at, lastEvent, projects: projects.map(({ name, permissions, status, sessions = [], rules = null }) => ({
     project: name, autoPickup: !!status.on, withoutApproval: permissions ?? null, checkedJiraAt: status.lastPoll ?? null, jiraError: status.lastError ?? null, jiraErrorKind: status.lastError ? status.lastErrorKind ?? null : null, ...(status.more ? { moreThanListed: status.more } : {}), ...(status.stagesAside?.length ? { stagesNotAsked: status.stagesAside.map((x) => `${x.name}: ${x.why}`) } : {}), ...(status.doubtful ? { waitsForOwner: status.doubtful } : {}), foldersNeedOk: status.trust?.dirs ?? [], ...(rules ? { rules } : {}),
-    tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null, ...((l) => (l.length ? { notDone: l } : {}))(notDone(ticketParts(t).filter((w) => t.state === 'awaiting-approval' ? unknown(w) || (t.unsettled ?? []).includes(w) : t.state !== 'posting'))), waitsBecause: t.waits ?? [], ...(t.decide ? { needsOwner: choiceOf(t, status.active?.key ?? status.asking ?? null) } : {}), ...(t.deferred ? { waits: { until: t.deferred.until, reason: t.deferred.reason } } : {}), ...(t.state === 'awaiting-approval' && t.draft?.gate?.blocked ? { stoppedByCheck: `${t.draft.gate.blocked.what}: ${t.draft.gate.blocked.why}` } : {}),
+    tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null, ...((l) => (l.length ? { notDone: l } : {}))(notDone(ticketParts(t).filter((w) => t.state === 'awaiting-approval' ? unknown(w) || (t.unsettled ?? []).includes(w) : t.state !== 'posting'))), ...(t.place ? { startsInTurn: t.place } : {}), waitsBecause: t.waits ?? [], ...(t.decide ? { needsOwner: choiceOf(t, status.active?.key ?? status.asking ?? null) } : {}), ...(t.deferred ? { waits: { until: t.deferred.until, reason: t.deferred.reason } } : {}), ...(t.state === 'awaiting-approval' && t.draft?.gate?.blocked ? { stoppedByCheck: `${t.draft.gate.blocked.what}: ${t.draft.gate.blocked.why}` } : {}),
       session: s ? { state: s.unsaved ? 'ended' : s.state, needs: s.unsaved ? null : s.waiting ?? null, startedAt: s.startedAt, estimatedCostUsd: s.total ?? null } : null }; }),
   })) };
 }

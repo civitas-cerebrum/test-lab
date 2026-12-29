@@ -39,7 +39,7 @@ With no ticket chosen, the page beside the list shows what needs them, "Didn't f
 10. `needsOwner` has a text: it came back, and Test Lab does not start it by itself. A ticket that comes back is tested again by itself once in 24 hours for each stage; after that it waits, however long, until the owner presses **Run test** or **Remove from queue**. A rule in Jira may be sending it back each time. It also waits when an automation in Jira undid Test Lab's own move within 10 minutes (any other move by an automation, such as one after a merge or a deploy, is a hand-back like a person's), when an earlier version of Test Lab tested it, and when Jira did not say whether it was handed back (then it stays `posted`, with **Leave it as it is**). Ask the owner before you send a run request for it: yours goes through, spends the full amount, and counts.
 11. It is not in the list. You cannot see the filter. Possible: another status or issue type, a status Test Lab never touches, no Jira check since it moved, or more than 500 matches (`moreThanListed` is there then). Send to: Settings → **Jira** → **test the query**. A click on "Jira …" in the header checks now.
 
-**"Which one is next?"** The one queued longest; a held one is passed over. `sessions.json` lists the `queued` ones newest first, so tickets near the *end* go first. Tickets that one Jira check found together cannot be told apart there: then name none as certain. To put one first: **Run test** on it, at a moment when the project tests nothing. To drop one: type its key in the search box, press Enter, **Remove from queue**.
+**"Which one is next?"** The one with `startsInTurn` 1; 2 comes after it. No ticket has it: none starts by itself. A run that was cut off goes on first, then what the owner asked for on its ticket while another one ran, in the order they asked, then the ticket queued longest. To put one first: the owner presses the button with the arrow on its ticket (it names the ticket that runs), or **Run test** when the project tests nothing. To drop one: type its key in the search box, press Enter, **Remove from queue**.
 
 **"Test SHOP-101 now."** You can ask for it, see [what you can do](abilities.md). Or they press **Run test** on the ticket. For one that is not in the list, also one whose key no project here has: choose the project to test it with in the header, type the key in the search box, press Enter, then **Test this**. When it is outside the pickup filter, its result waits for approval.
 
@@ -76,11 +76,12 @@ Ask what should stop. All of these are the owner's buttons.
 - On one that is ready to post, **Already done** in the draft lists what of it already went out. Without that heading, nothing of this draft did, unless `error` says that it may have arrived: then look in Jira.
 - On one that is posted, the line **Posted** opens to every write.
 
-**"Will it post by itself?"** Only what `withoutApproval` says, read now. A result that came in while Test Lab was closed waits for approval, whatever is allowed.
+**"Will it post by itself?"** Only what `withoutApproval` says, read now. A result that came in while Test Lab was closed waits for approval, whatever is allowed. So does a new verdict from a session the owner opened again to talk to.
 
 **"Why does this draft wait?"** `waitsBecause` lists the reasons. Say them in plain words. Common ones:
 - no permission is on for the project;
 - the draft was made before the permission was turned on;
+- the verdict came from a session the owner opened again to talk to;
 - the checks flagged it, for example something that looks like a secret;
 - the ticket is outside the pickup filter, or left it while it was tested or posted (also when somebody moved it to the status Test Lab had moved it to after an earlier run), or its stage was changed or taken out of the project meanwhile;
 - the verdict is "pass" and the comment says anywhere that something fails, was not tested or is missing, or the other way round;
@@ -106,7 +107,7 @@ On a ticket in another `state` the list is empty and means nothing.
 
 **"Is this bug real?"** Say whether it was confirmed independently and what the evidence shows. Read the run's files in the project folder before you answer.
 
-**"I disagree with the verdict."** Under **Sessions**, open the ticket's session, **Continue to talk to it**, and ask it to test again or to change its verdict. The new verdict replaces the draft, and with permissions on it can go out by itself.
+**"I disagree with the verdict."** Under **Sessions**, open the ticket's session, **Continue to talk to it**, and ask it to test again or to change its verdict. The new verdict replaces the draft and always waits for the owner, whatever the permissions say; the earlier draft is kept on the ticket. A `rerun` is a new run instead: its result may go out by itself, as the permissions say. The conversation is the owner's: do not write in it, and do not ask Test Lab to post or move what it found. They post it on the ticket.
 
 ## Cost
 

@@ -171,7 +171,8 @@ const homeSaid = (R, repo) => `Runs cannot work in ${R.isGit && R.dir !== R.home
 /* ---------- Settings → Project ---------- */
 const sheetDisc = (p) => sheet.disc?.[p.id] ?? null;
 const stored = (p, path) => (path.startsWith('wf.') ? p.workflow[path.slice(3)] : getPath(p, path)) ?? '';
-// a choice that cannot be saved yet (a bug style whose issue type is still to be chosen) is held here, with why
+// what was typed or chosen and cannot be saved (yet) is held here, with why: a bug style whose issue type is still to be
+// chosen, or anything while the project's folder is refused
 const held = (p, path) => sheet.held?.[p.id]?.[path] ?? stored(p, path);
 const said = (key) => (sheet.said?.[key] ? `<span class="${sheet.said[key].ok ? 'dim' : 'g fail'} said" role="status" style="width:auto">${esc(sheet.said[key].text)}</span>` : '');
 const sheetSel = (path, options, cur, empty = null) => `<span class="sel"><select data-part="${path}" aria-label="${esc(PART_LABEL[path] ?? '')}">${empty != null ? `<option value="">${esc(empty)}</option>` : ''}${options.map((o) => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(l)}</option>`; }).join('')}</select>${icon('chevron')}</span>`;
@@ -221,10 +222,14 @@ async function partChanged(el) {
     part = { testData: { mode: v } };
   } else if (path === 'practices.testData.seed') { if (!v) { say('A seed command is needed; the last one is kept.'); return renderSheet(); } part = { testData: { mode: 'seed', seed: v } }; }
   else if (path === 'practices.preMerge.previewUrl') part = { preMerge: { previewUrl: v } };
+  else if (path.startsWith('stageName.')) { if (!v) { say('A stage needs a name; the last one is kept.'); return renderSheet(); } part = { stageName: { id: path.slice(10), name: v } }; }
   else if (path.startsWith('stageEnv.')) { part = { stageEnvironment: { id: path.slice(9), environment: v } }; }
   else return;
   const r = await savePart(p, path, part); // only what this save was about is done; another choice that waits for its second field goes on waiting
-  if (!r.ok && el.matches('textarea, input')) hold[path] = v; // what was typed stays in its box, beside the reason
+  if (!r.ok) { // what was typed or chosen stays in its box, beside the reason
+    const type = path === 'practices.defects.mode' ? 'practices.defects.issueType' : null; hold[path] = v; if (type) { if (part.defects.issueType) hold[type] = part.defects.issueType; else delete hold[type]; }
+    if (el.matches('select') && v === String(path.startsWith('stageEnv.') ? stageEnvOf(p, path) : stored(p, path))) { delete hold[path]; if (type) delete hold[type]; delete sheet.said[path]; } // (chosen back to what is saved: nothing is left to save)
+  }
   if (r.ok) for (const k of Object.keys(hold)) if (k === path || k.split('.').slice(0, 2).join('.') === path.split('.').slice(0, 2).join('.')) { delete hold[k]; if (sheet.said && k !== path) delete sheet.said[k]; } renderSheet();
 }
 
@@ -263,10 +268,19 @@ function lostEnvs(p) {
 // beside it saves. Nothing when that stage has one again, or the chosen one went too.
 const envPick = (p, s) => { const to = sheet.envPick?.[p.id]?.[s.id]; const names = (p.environments ?? []).map((e) => e.name); return to && names.includes(to) && !names.includes(s.environment) ? to : ''; };
 const pickSays = (to) => (to ? `Test on ${to}` : 'Test on it');
+// Stages of one name (a file written by hand can have them): a run, a draft and a move name their stage, so nobody could
+// tell them apart. Said here, with a box for the name of each, as long as it is so.
+function sameNames(p) {
+  const all = everyStage(p); const key = (s) => String(s.name).trim().toLowerCase(); const twice = all.filter((s) => all.filter((y) => key(y) === key(s)).length > 1);
+  const done = all.filter((s) => !twice.includes(s) && sheet.said?.[`stageName.${s.id}`]?.ok).map((s) => `<div class="dim" role="status" data-stage-named="${esc(s.id)}">The stage is called "${esc(s.name)}" now.</div>`).join(''); if (!twice.length) return done;
+  const from = (s) => (s.id === 'main' ? p.workflow : s); const picks = (s) => { const x = from(s); const l = (s.id === 'main' ? x.trigger : x.statuses) ?? []; return x.jql ? 'picks up by a query of its own' : l.length ? `picks up from ${l.map((y) => `"${y}"`).join(', ')}` : 'picks up nothing yet'; };
+  return `${done}<div class="g warn s-why" id="same-names" style="width:auto;text-align:left" role="alert">Two stages have one name, so their runs and drafts cannot be told apart. Give one of them another name:${twice.map((s) => { const path = `stageName.${s.id}`; return `<div class="s-row"><input type="text" data-part="${esc(path)}" value="${esc(sheet.held?.[p.id]?.[path] ?? s.name)}" maxlength="60" aria-label="Name of the stage that ${esc(picks(s))}" spellcheck="false" style="width:200px"><span class="dim">${esc(picks(s))}</span>${said(path)}</div>`; }).join('')}</div>`;
+}
 // With more than one environment: which of them each stage tests on. One that names none is given all, the live one too.
+const stageEnvOf = (p, path) => everyStage(p).find((s) => s.id === path.slice(9))?.environment ?? '';
 function stageEnvHtml(p) {
-  const names = (p.environments ?? []).map((e) => e.name); if (names.length < 2) return '';
-  return everyStage(p).filter((s) => !s.environment || names.includes(s.environment)).map((s) => `<div class="s-row" data-stage-env="${esc(s.id)}"><span>The stage "${esc(s.name)}" tests on</span><span class="sel"><select data-part="stageEnv.${esc(s.id)}" aria-label="Environment of the stage ${esc(s.name)}"><option value="" ${s.environment ? '' : 'selected'}>no fixed one: a run is given all ${names.length}</option>${names.map((n) => `<option value="${esc(n)}" ${n === s.environment ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>${icon('chevron')}</span></div>`).join('');
+  const names = (p.environments ?? []).map((e) => e.name); if (names.length < 2) return ''; const envOf = (s) => sheet.held?.[p.id]?.[`stageEnv.${s.id}`] ?? s.environment;
+  return everyStage(p).filter((s) => !s.environment || names.includes(s.environment)).map((s) => `<div class="s-row" data-stage-env="${esc(s.id)}"><span>The stage "${esc(s.name)}" tests on</span><span class="sel"><select data-part="stageEnv.${esc(s.id)}" aria-label="Environment of the stage ${esc(s.name)}"><option value="" ${envOf(s) ? '' : 'selected'}>no fixed one: a run is given all ${names.length}</option>${names.map((n) => `<option value="${esc(n)}" ${n === envOf(s) ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>${icon('chevron')}</span>${said(`stageEnv.${s.id}`)}</div>`).join('');
 }
 function accessHtml(p) {
   const x = accessRows(p); const found = foundInFolder(p); const fromFiles = p.practices?.credentials?.source === 'repo-env';
@@ -274,7 +288,7 @@ function accessHtml(p) {
   const why = (t) => (t ? `<div class="g warn s-why" style="width:auto">Not saved yet: ${esc(t)}</div>` : '');
   const tell = (r, k) => (r.renamed && String(r[k]).trim() === r.backAs ? `<div class="dim s-back">Another one is called "${esc(r.renamed)}" now, so this one came back as "${esc(r[k])}".</div>` : '') + (r.lostPw ? '<div class="g warn s-why" style="width:auto">Its password could not be brought back. Type it again.</div>' : '');
   const offer = (kind) => found.map((f, i) => [f, i]).filter(([f]) => f.kind === kind).map(([f, i]) => `<span class="frow2"><span class="dim">Found in the folder: <b>${esc(f.name)}</b>${f.url ? ` · ${esc(f.url)}` : ''}${f.file ? ` <span class="faint">(${esc(f.file)})</span>` : ''}</span><button type="button" class="btn" data-sheet="access-found" data-i="${i}">add it</button></span>`).join('');
-  return `<h4 id="sheet-access">Environments and test accounts</h4>
+  return `${sameNames(p)}<h4 id="sheet-access">Environments and test accounts</h4>
     ${kv('Environments', `${x.env.map((e, i) => `<div><div class="s-row">${inp('env', i, 'name', e.name, 'name, e.g. staging')}${inp('env', i, 'url', e.url, 'https://staging.example.com', 'wide')}<button type="button" class="btn" data-sheet="access-del" data-kind="env" data-i="${i}" aria-label="Remove ${esc(e.name || 'this environment')}">remove</button></div>${why(e.touched && envProblem(e, x.env))}${tell(e, 'name')}</div>`).join('')}${undoLine(p, 'env')}${lostEnvs(p)}${stageEnvHtml(p)}${offer('env')}
       <span class="frow2"><button type="button" class="btn" data-sheet="access-add" data-kind="env">+ environment</button>${said('env')}</span>
       <div class="faint">Where runs test. With none, a run asks you.</div>`)}
@@ -363,10 +377,10 @@ document.addEventListener('change', async (e) => {
     { const r = await S().engine({ mode: t.value }); sheet.engineNo = r?.ok === false ? r.error : null; } await loadAppInfo(); await loadStatus(); if (studio.builder) await loadStudio(); renderSheet(); if (studio.builder) renderStudio();
   }
 });
-// typed text that could not be saved is tried again when its box is left once more: the folder may be back
+// what could not be saved is tried again when its box is left once more: the folder may be back
 document.addEventListener('focusout', (e) => {
   if (sheet.drawing || sheet.mode !== 'settings') return; const t = e.target; const p = sheetProject(); if (!p) return;
-  if (t.matches?.('textarea[data-part], input[data-part]') && sheet.held?.[p.id]?.[t.dataset.part] === t.value.trim()) saving(partChanged(t));
+  if (t.matches?.('[data-part]') && sheet.held?.[p.id]?.[t.dataset.part] === t.value.trim() && (!t.matches('select') || /^Not saved/.test(sheet.said?.[t.dataset.part]?.text ?? ''))) saving(partChanged(t));
   else if (t.matches?.('[data-sheet-env]') && sheet.envFail && sheet.envEdit === t.value) saving(saveEnvName(t));
 });
 // leaving a row that is not complete says what it still needs (not while its next box is being filled in)

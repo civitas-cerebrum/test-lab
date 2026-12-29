@@ -12,7 +12,7 @@ const { launchWith, cmdSplits } = require('./winbin');
 const { Readable } = require('node:stream');
 const { recordRoots } = require('./checkout');
 const { buildModel, emptyModel, ticketDetail, publicModel, loadSettings } = require('./indexer');
-const { mayOpen, NOT_OPENED } = require('./open-file');
+const { mayOpen, NOT_OPENED } = require('./open-file'); const { webAddress } = require('../renderer/web-address.js');
 const settings = require('./settings');
 const { createJira } = require('./jira');
 const { readSteps } = require('./trace');
@@ -243,7 +243,7 @@ function loopStatus() {
   const co = coordination(model);
   const events = co.coordinator ? loop.transcript({ coordinator: co.coordinator }).events : [];
   const pr = prefs?.read() ?? {}; questionNow();
-  let h = loop.health({ model, coordinator: co.coordinator, events, running, mode: coord.modeOf(pr), seeWatcher: legacy.present });
+  let h = loop.health({ model, coordinator: co.coordinator, events, running, mode: coord.modeOf(pr, { coordinator: co.coordinator, asked }), seeWatcher: legacy.present });
   // what the coordinator's session asks is Claude Code's text too (a command line can quote a password): masked here,
   // before the panel, the header, the notification or the tray read it
   try { if (product?.pipeline?.maskAny) h = product.pipeline.maskAny(h); } catch { /* the product is not set up yet */ }
@@ -286,10 +286,13 @@ function productHealth() {
 let boxes = null; const watchBoxes = () => { boxes ??= setInterval(() => { takeProposals(); takeJiraRequests(); takeRunRequests(); }, 3000); };
 // The coordinator the person stopped, and Claude Code did not: tried again at each look, until it has ended or is started again
 const coStop = coord.createStop({ prefs: () => prefs, control: (job, coordinator) => loop.control({ action: 'stop', claudeBin: claudeBin(), job, coordinator }), ended: () => closeConsole() });
+// what runs, by a list of Claude Code. The coordinator stays in it while a list that leaves it out is no proof (loop.js, seen)
+const coordinatorMissed = (list) => { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } return !!c && loop.seen(list, c.job, c) === 'doubt'; };
+function nowRunning(list) { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } const was = c && running?.get(c.job); running = new Map(list.map((x) => [x.id, x])); if (was && loop.seen(list, c.job, c) === 'doubt') running.set(c.job, was); }
 async function watchHealth() {
   watchBoxes(); await coStop.again();
   let list = null; const stoppedBefore = !!prefs?.read().stoppedByUser; // (a stop while the list is asked for is newer than the list)
-  try { list = await loop.listSessions(findBin('claude', process.env.TEST_LAB_CLAUDE_BIN)); if (list) running = new Map(list.map((x) => [x.id, x])); } catch { /* keep the last answer */ }
+  try { list = await loop.listSessions(findBin('claude', process.env.TEST_LAB_CLAUDE_BIN)); if (list) nowRunning(list); if (list && coordinatorMissed(list)) list = null; } catch { /* keep the last answer */ }
   writeHolds(); writeSessionsCalm();
   takeProposals(); takeJiraRequests(); takeRunRequests();
   tellAuto();
@@ -427,7 +430,7 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
       // it stays the coordinator, stopped. One the person attached has its Start button; "try again" is for Test Lab's own
       if (c?.owned !== false) startProblem = { kind: 'failed', why: r.error, next: r.next };
       return { ...r, error: `${r.error} ${r.next}` };
-    } else if (/ is already running$/.test(r.error ?? '')) return r; // one loop at a time: not a start problem to show
+    } else if (r.unsure || / is already running$/.test(r.error ?? '')) return r; // one loop at a time: not a start problem to show
     else {
       const named = !r.own && /trust/i.test(r.error ?? '') ? coord.namedIn(r.error, need) ?? ws : null;
       // refused by Claude Code itself: held until the owner presses try again, whatever the record says
@@ -445,12 +448,13 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
 let restarting = false;
 async function restartCoordinator(c) {
   if (ensuring) return { ok: false, error: 'Test Lab is already starting the coordinator' };
+  { const l = await loop.listSessions(claudeBin()); if (loop.hidden(l, c.job)) return { ok: false, error: loop.NOT_SURE(loop.called(c.name, 'the coordinator')) }; } // (not on such a list: its stop would be taken for done, and continuing it opens a second one)
   restarting = true;
   try {
     ensuring = true; // (no start of its own in between)
     try {
       const s = await loop.control({ action: 'stop', claudeBin: claudeBin(), job: c.job }); if (!s.ok) return s;
-      for (let i = 0; i < 20 && (await loop.listSessions(claudeBin()))?.some((x) => x.id === c.job); i += 1) await new Promise((r) => setTimeout(r, 500)); // (it is listed until it has ended)
+      for (let i = 0; i < 20 && ((await loop.listSessions(claudeBin()))?.some((x) => x.id === c.job) || loop.says(c.job) === 'works'); i += 1) await new Promise((r) => setTimeout(r, 500)); // (it is listed until it has ended)
     } finally { ensuring = false; }
     const r = await startCoordinator(c); return r.ok ? { ...r, note: 'Restarted.' } : { ...r, error: `The coordinator was stopped, and could not be started again: ${r.error}` };
   } finally { restarting = false; }
@@ -480,8 +484,8 @@ async function ensureCoordinator(list, force = false, check = true) {
 // "try again", and the moment a folder is trusted: act now, not at the next check
 async function ensureNow({ check = true } = {}) {
   const list = await loop.listSessions(claudeBin());
-  if (list) running = new Map(list.map((x) => [x.id, x]));
-  await ensureCoordinator(list, true, check);
+  if (list) nowRunning(list);
+  await ensureCoordinator(list && coordinatorMissed(list) ? null : list, true, check);
   setTimeout(() => { watchHealth(); win?.webContents.send('loop-health'); }, 300);
 }
 
@@ -498,11 +502,17 @@ function autoRunnerFor(project) {
   const c = coordinatorNow(); const ws = loopWorkspace();
   const serves = !!ws && (coord.inside(ws, project.repo) || coord.inside(project.repo, ws));
   const pipeline = [project.repo, serves ? ws : null].some((d) => d && fs.existsSync(path.join(d, '.achilles', 'pipeline')));
-  return coord.autoRunner({ pipeline, serves, coordinator: c, up: !!c && !!running?.has(c.job), prefs: prefs.read(), asked, seeWatcher: legacy.present });
+  const up = !!c && !!running?.has(c.job);
+  // what it was asked for is done once it is seen: when it changes again later, that is its own doing
+  if (asked && !asked.met && legacy.present && up && asked.job === c.job && asked.on === !!c.watching) setAsked({ ...asked, met: true });
+  return coord.autoRunner({ pipeline, serves, coordinator: c, up, prefs: prefs.read(), asked, seeWatcher: legacy.present });
 }
-let autoTold = null; // the window is told when what the switch shows changed by itself (the session started or ended its watcher)
+let autoTold = null; // the window is told when what the switch shows changed by itself (the session started or ended its watcher), or which tickets the loop holds
+const heldFile = () => path.join(coordDir() ?? legacyCoordDir, 'held-by-coordinator.json');
+function heldBy() { try { const co = coordination(model); return [co.coordinator?.job ?? null, co.coordinator?.name ?? null, !!co.coordinator && (!running || running.has(co.coordinator.job)), co.tickets.filter((t) => t.item === 'current').map((t) => [t.ticket, t.subtask, t.claimedAt]), coord.heldList(heldFile())]; } catch { return null; } }
 function tellAuto() {
-  const all = product?.projects.all().projects ?? []; const now = JSON.stringify(all.map((p) => [p.id, product.pipeline.auto(p.id)]));
+  if (!product) return;
+  const all = product.projects.all().projects ?? []; const now = JSON.stringify([all.map((p) => [p.id, product.pipeline.auto(p.id)]), heldBy()]);
   if (autoTold !== null && now !== autoTold && win && !win.webContents.isDestroyed()) for (const p of all) win.webContents.send('studio-changed', { pid: p.id });
   autoTold = now;
 }
@@ -540,6 +550,7 @@ async function attachSession(job) {
   const list = await loop.listSessions(claudeBin());
   if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so nothing was changed.' };
   if (cur && cur.owned !== false && list.some((x) => x.id === cur.job)) return { ok: false, error: `${loop.called(cur.name)}, which Test Lab started, is still running. Stop it in its panel first: two loops would claim the same tickets.` };
+  if (cur && cur.owned !== false && loop.seen(list, cur.job, cur) === 'doubt') return { ok: false, error: loop.NOT_SURE(loop.called(cur.name, 'the coordinator')) };
   remember({ job: pick.job, name: pick.name }, { owned: false }); prefs.set({ stoppedByUser: false }); // the person stopped the other one, not this
   afterSwitch();
   // what the header switch now does is said only where it is true: a project this session tests with its own watcher
@@ -552,6 +563,7 @@ async function startOwn() {
   const list = await loop.listSessions(claudeBin());
   if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so nothing was started.' };
   if (cur && list.some((x) => x.id === cur.job)) return { ok: false, error: `${loop.called(cur.name)} is running. Stop it first: two loops would claim the same tickets.` };
+  if (cur && loop.seen(list, cur.job, cur) === 'doubt') return { ok: false, error: loop.NOT_SURE(loop.called(cur.name, 'the coordinator')) };
   const r = await startCoordinator(null);
   if (!r.ok) return r;
   prefs.set({ stoppedByUser: false, keepRunning: true }); afterSwitch();
@@ -706,6 +718,7 @@ function refresh(force = false) {
     digest = next;
     win?.webContents.send('model-changed');
   }
+  tellAuto(); // (a ticket's page says who holds it)
 }
 
 // Titles arrive later and only if Jira answers; nothing waits for them.
@@ -764,6 +777,7 @@ const HARNESS = !app.isPackaged && !!process.env.TEST_LAB_HARNESS;
 // recorded, so a check that clicks a link can never put a browser tab or a Finder window on the person's screen.
 const noted = (r) => (what) => { (global.testLabOpened ??= []).push(what); return r; };
 const desk = HARNESS ? { openExternal: noted(Promise.resolve()), openPath: noted(Promise.resolve('')), showItemInFolder: (p) => { (global.testLabShown ??= []).push(p); noted()(p); } } : { openExternal: (u) => shell.openExternal(u), openPath: (p) => shell.openPath(p), showItemInFolder: (p) => shell.showItemInFolder(p) };
+const openWeb = (x) => { const u = webAddress(x); if (u) desk.openExternal(u.href); }; // web addresses only, by the page's own rule
 const SHOW_HARNESS = HARNESS && process.env.TEST_LAB_SHOW_WINDOW === '1';
 if (HARNESS && process.platform === 'darwin') { try { app.setActivationPolicy('accessory'); } catch { /* older Electron */ } }
 
@@ -775,11 +789,13 @@ function createWindow() {
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, ...(HARNESS ? { backgroundThrottling: false } : {}) },
   });
-  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) desk.openExternal(url); return { action: 'deny' }; });
+  win.webContents.setWindowOpenHandler(({ url }) => { openWeb(url); return { action: 'deny' }; });
   // only the app's own page loads here (again, at a reload): any other file of the app would take its place, without a way back
-  win.webContents.on('will-navigate', (e, url) => { if (url.split('#')[0] !== PAGE) { e.preventDefault(); if (/^https?:\/\//.test(url)) desk.openExternal(url); } });
+  win.webContents.on('will-navigate', (e, url) => { if (url.split('#')[0] !== PAGE) { e.preventDefault(); openWeb(url); } });
   // (an empty page is loaded without that question: the app's own comes back)
   win.webContents.on('did-navigate', (_e, url) => { if (url.split('#')[0] !== PAGE) win.loadURL(PAGE); });
+  // (and after an address that cannot be loaded, whose error page would stay; -3: it was stopped above, and the page is still there)
+  win.webContents.on('did-fail-load', (_e, code, _what, url, main) => { if (main && code !== -3 && url.split('#')[0] !== PAGE) win.loadURL(PAGE); });
   askBeforeClose(win); win.on('closed', () => { win = null; });
   if (SHOW_HARNESS) win.showInactive();
   win.loadURL(PAGE);
@@ -802,6 +818,7 @@ app.whenReady().then(() => {
   if (process.platform === 'darwin' && !app.isPackaged && !HARNESS) { try { app.dock.setIcon(path.join(__dirname, '..', 'build', 'icon.png')); } catch { /* no icon file */ } }
   if (!app.isPackaged && process.env.TEST_LAB_COORDINATOR_JOB) forceCoordinator(process.env.TEST_LAB_COORDINATOR_JOB);
   if (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) sessionsHome(process.env.TEST_LAB_SESSIONS_HOME);
+  loop.filesIn((!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir());
   rememberIn(path.join(app.getPath('userData'), 'coordinator.json'));
   prefs = coord.createPrefs(path.join(app.getPath('userData'), 'coordinator-settings.json'));
   asked = prefs.read().asked ?? null;
@@ -812,7 +829,7 @@ app.whenReady().then(() => {
   const heldElsewhere = (key, fresh = false) => { // fresh: a claim made since the last look counts too
     if (fresh) { refresh(); holding = null; }
     if (!model) return null;
-    if (!holding) { const co = coordination(model); holding = { co: { ...co, runs: !!co.coordinator && (!running || running.has(co.coordinator.job)) }, list: coord.heldList(path.join(coordDir() ?? legacyCoordDir, 'held-by-coordinator.json')) }; setImmediate(() => { holding = null; }); }
+    if (!holding) { const co = coordination(model); holding = { co: { ...co, runs: !!co.coordinator && (!running || running.has(co.coordinator.job)) }, list: coord.heldList(heldFile()) }; setImmediate(() => { holding = null; }); }
     return coord.coordinatorHold(holding.co, key) ?? coord.listedHold(holding.list, key, holding.co.coordinator?.name, holding.co.runs);
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
@@ -864,7 +881,7 @@ app.whenReady().then(() => {
   ipcMain.handle('reveal', (_e, p) => { const why = noFile(p); if (!why) desk.showItemInFolder(allowed(p)); return why; });
   // only what is looked at is opened; anything else is shown in its folder (open-file.js), whoever asks
   ipcMain.handle('open-path', async (_e, p) => { const why = noFile(p); if (why) return why; const file = allowed(p); if (mayOpen(file)) return desk.openPath(file); desk.showItemInFolder(file); return NOT_OPENED; });
-  ipcMain.handle('open-external', (_e, url) => { if (/^https?:\/\//.test(String(url))) desk.openExternal(String(url)); });
+  ipcMain.handle('open-external', (_e, url) => { openWeb(url); });
 
   ipcMain.handle('settings-get', (_e, target) => describeSettings(target));
   ipcMain.handle('app-info', () => ({ version: app.getVersion(), name: app.getName() }));
@@ -885,7 +902,7 @@ app.whenReady().then(() => {
     return { ok: true, reach: ticketReach({ key: String(key), projects: product.projects, pipeline: product.pipeline, coordinator: !!co.coordinator || co.tickets.some((t) => t.ticket === key || t.subtask === key) }) };
   });
   // tests shorten the poll (unpackaged only)
-  setInterval(watchHealth, !app.isPackaged && Number(process.env.TEST_LAB_HEALTH_MS) >= 200 ? Number(process.env.TEST_LAB_HEALTH_MS) : 20_000); watchHealth();
+  { const every = !app.isPackaged && Number(process.env.TEST_LAB_HEALTH_MS) >= 200 ? Number(process.env.TEST_LAB_HEALTH_MS) : 20_000; loop.looksEvery(every); setInterval(watchHealth, every); watchHealth(); }
   ipcMain.handle('loop-status', () => loopStatus());
   ipcMain.handle('loop-transcript', (_e, agentId) => {
     const co = coordination(model);

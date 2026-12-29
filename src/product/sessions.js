@@ -140,17 +140,74 @@ function phaseOf(s) {
   if (s.state === 'working' || s.status === 'busy') return 'working';
   return 'idle'; // done: the turn finished and it waits for the next message
 }
+// What a session's own job file says: 'works' (or waits, or rests between two turns), 'over' (its turn is done: Claude Code lists it
+// no more after a while), 'stopped' (or it failed), or null when there is none to read.
+function jobSays(job, home) {
+  if (!JOB.test(String(job ?? ''))) return null; let s = null; try { s = JSON.parse(fs.readFileSync(path.join(jobDir(job, home), 'state.json'), 'utf8')).state; } catch { return null; }
+  return typeof s !== 'string' || !s ? null : phaseOf({ state: s }) === 'gone' ? 'stopped' : /^(done|completed)$/.test(s) ? 'over' : 'works';
+}
+// How much a session has written, its experts' own records with it (they write there while it waits for them): it only grows. ids: the
+// session's, and the one its start hook named. null: nobody knows yet which session it is, so nothing is known of what it writes.
+function writtenIn({ cwd, ids }, home) {
+  const l = [...new Set((ids ?? []).filter(Boolean))]; if (!cwd || !l.length) return null; const dir = projectDir(cwd, home); let n = 0; const add = (f) => { try { n += fs.statSync(f).size; } catch { /* not there yet */ } };
+  for (const id of l) { add(path.join(dir, `${id}.jsonl`)); const sub = path.join(dir, id, 'subagents'); try { for (const f of fs.readdirSync(sub)) if (f.endsWith('.jsonl')) add(path.join(sub, f)); } catch { /* none */ } }
+  return n;
+}
+// The only place that counts how long a session is missed, toward giving it up (a run, a start nobody saw the end of, one being
+// reopened, a stray, the coordinator). Only silence counts: one that wrote since the last look is alive, whatever a list says, and its wait begins
+// again. w: { at, ms, size }, as it was at the last look, also before Test Lab was closed ({ ms, size } on record). size: writtenIn.
+// most: what one look may add (a computer that slept in between did not look). -> whether it wrote
+function missed(w, { size = null, most = Infinity, at = Date.now(), count = true } = {}) {
+  const wrote = size !== null && size > (w.size ?? -1); if (size !== null) w.size = Math.max(size, w.size ?? 0);
+  if (wrote) { w.ms = 0; w.at = at; } else if (count) { w.ms = (w.ms ?? 0) + Math.min(Math.max(0, at - (w.at ?? at)), most); w.at = at; } else if (at < w.at) w.at = at; // (the clock was put back)
+  return wrote;
+}
+// When Test Lab believes that a session is gone. Asked everywhere it matters (a run, a stop, a talk, the coordinator, after a
+// restart), with the list Claude Code gave: 'here', 'gone', or 'doubt', from which nothing is concluded.
+//   gone: Claude Code lists it as ended. Or two lists in a row leave it out while its own job file says that it was stopped or
+//   failed, or while they show other sessions and that file does not say that it works. Or it has been left out for goneMs. A
+//   list that leaves it out from one moment to the next is no proof: Claude Code gives one now and then, with its sessions at work.
+//   says: what its job file says (jobSays). A computer that went off leaves "working" there for good, so it is not waited for longer.
+//   It wrote on (size: writtenIn, or a function that says it): then it is there, whatever the list says, and the wait begins again (missed).
+//   ended: it is known to have ended already, so one list without it is enough.
+//   before: { ms, size } how long it was missed before Test Lab was closed. That counts on, unless it wrote since: begun anew at
+//   each start, the wait never came to an end for somebody who has Test Lab open for less than that each time.
+// Once gone it stays so, until it is listed again or started again (forget).
+function createSight({ everyMs = 500, goneMs = 60e3 } = {}) {
+  const all = new Map(); // job -> { at, ms, size, list, lists, others }
+  return {
+    forget: (job) => { all.delete(job); }, missed: (job) => { const m = all.get(job); return m ? { ms: m.ms, size: m.size ?? null, at: m.at } : null; },
+    ask(list, job, { ended = false, says = () => null, size = null, before = null } = {}) {
+      if (!list) return 'doubt'; const s = list.find((x) => x.id === job); if (s) { all.delete(job); return phaseOf(s) === 'gone' ? 'gone' : 'here'; }
+      if (ended) return 'gone'; const at = Date.now(); let m = all.get(job); const first = !m; if (first) all.set(job, m = { at, ms: before?.ms ?? 0, size: before?.size ?? null });
+      const next = first || (m.list !== list && at - m.at >= everyMs * 0.8); const wrote = missed(m, { size: typeof size === 'function' ? size() : size, most: goneMs / 3, at, count: next });
+      if (first || wrote) { Object.assign(m, { list, lists: 1, others: list.length ? 1 : 0, gone: false }); return 'doubt'; } if (next) Object.assign(m, { list, lists: m.lists + 1, others: list.length ? m.others + 1 : 0 });
+      if (!m.gone && m.lists >= 2) { const x = says(); m.gone = m.ms >= goneMs || x === 'stopped' || (x !== 'works' && m.others >= 2); } return m.gone ? 'gone' : 'doubt';
+    },
+  };
+}
+// The entries of Claude Code's list of sessions, or null when it is no list, or has entries and none that names a session: read
+// as an empty list, that would say that none of Test Lab's sessions runs. A single entry of a kind not known here (another
+// version's) is passed over, and said once: the others are still what they are.
+let passedOver = false; const names = (y) => (typeof y === 'string' && y !== '') || Number.isFinite(y);
+function sessionEntries(x) {
+  if (!Array.isArray(x)) return null; const l = x.filter((a) => !!a && typeof a === 'object' && (names(a.id) || names(a.sessionId)));
+  if (l.length < x.length && !passedOver) { passedOver = true; console.error(`${x.length - l.length} of ${x.length} entries in Claude Code's list of sessions name no session: passed over`); }
+  return x.length && !l.length ? null : l;
+}
 // Ends a session: asks Claude Code to stop it, then looks whether it still lists it. { ok: true } only when it has ended;
 // blind: Claude Code said so, and gave no list to see it in. { ok: false, error, unread }: still there, or, with unread, nobody
 // can tell. (Right after a stop a session may be listed as working a moment longer.) Used for every session Test Lab ends.
-async function endSession({ stop, list, job, tries = 4, everyMs = 500 }) {
-  const out = await stop(job); let l = await list(); const at = () => phaseOf(l.find((x) => x.id === job));
+// refused: it did not, as the session had ended. see(list): whether it is there (createSight). empty: Claude Code said that it stopped it, and lists nothing at all: its word
+// counts, and whoever can looks once more.
+async function endSession({ stop, list, job, tries = 4, everyMs = 500, see = ((sight) => (l) => sight.ask(l, job))(createSight({ everyMs })) }) {
+  const out = await stop(job); let l = await list(); const at = () => phaseOf(l.find((x) => x.id === job)); let is = see(l);
   // (refused, and not in the list: it had ended before, or this one list left it out. Taken for ended at once, a session that
-  // works on was forgotten: nobody watched it or stopped it, and the next run started beside it. So it is looked for twice, as in pipeline.js, look)
-  if (!out.ok && l && at() === 'gone') { await new Promise((r) => setTimeout(r, everyMs)); l = await list(); }
-  if (!out.ok) return l && at() === 'gone' ? { ok: true } : { ok: false, unread: !l, phase: l ? at() : null, error: out.error };
+  // works on was forgotten: nobody watched it or stopped it, and the next run started beside it. So it is looked for twice)
+  if (!out.ok && l && is === 'doubt') { await new Promise((r) => setTimeout(r, everyMs)); l = await list(); is = see(l); }
+  if (!out.ok) return is === 'gone' ? { ok: true, refused: true } : { ok: false, unread: is === 'doubt', phase: is === 'here' ? at() : null, error: out.error };
   for (let i = 0; l && ['working', 'waiting'].includes(at()); i += 1) { if (i >= tries) return { ok: false, unread: false, phase: at(), error: 'it said that it had, and still lists the session as working' }; await new Promise((r) => setTimeout(r, everyMs)); l = await list(); }
-  return { ok: true, ...(l ? {} : { blind: true }) };
+  return { ok: true, ...(!l ? { blind: true } : l.length ? {} : { empty: true }) };
 }
 // What it waits for, in plain words: the session's own line when it has one ("approve Write: …"), else Claude Code's kind.
 const WAITS = { 'permission prompt': 'It asks permission for an action.', 'input needed': 'It asked a question.', 'sandbox request': 'It asks to run something outside its sandbox.', 'worker request': 'One of its experts asks for something.', 'dialog open': 'A dialog is open in its terminal.' };
@@ -353,18 +410,18 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
 
   async function list() {
     const r = await exec(bin(), ['agents', '--json'], { timeoutMs: 15000 });
-    try { const all = JSON.parse(r.out); if (r.code !== 0 || !Array.isArray(all)) return null; return all.map((a) => ({ id: String(a.id ?? ''), pid: a.pid ?? null, name: a.name ?? null, state: a.state ?? null, status: a.status ?? null, waitingFor: a.waitingFor ?? null, cwd: a.cwd ?? null, sessionId: a.sessionId ?? null, startedAt: a.startedAt ?? null })); } catch { return null; }
+    try { const all = r.code === 0 ? sessionEntries(JSON.parse(r.out)) : null; if (!all) return null; return all.map((a) => ({ id: String(a.id ?? ''), pid: a.pid ?? null, name: a.name ?? null, state: a.state ?? null, status: a.status ?? null, waitingFor: a.waitingFor ?? null, cwd: a.cwd ?? null, sessionId: a.sessionId ?? null, startedAt: a.startedAt ?? null })); } catch { return null; }
   }
   const fail = (r) => { const e = clip(r.out, 400) || `claude stopped with code ${r.code}`; return { ok: false, error: e, trust: /not trusted|trust prompt/i.test(e) }; };
   // The session a start of this run began, by the id its own start hook left in the run's folder (run-hook.js, sayWho), so
   // never a session of the person's. since: when that start was made. sessionId: the one that was to be continued.
   // null: Claude Code did not say what runs. job: null when it lists none; at: when the hook ran.
   const idFile = (dir) => path.join(dir, 'session.json'); const forget = (dir) => { try { fs.rmSync(idFile(dir), { force: true }); } catch { /* its time tells that it is an older one */ } };
+  const named = (dir, since = 0) => { try { const x = JSON.parse(fs.readFileSync(idFile(dir), 'utf8')); return x?.at >= since && /^[a-f0-9-]{36}$/.test(String(x.sessionId)) ? x : null; } catch { return null; } }; // (null: none yet)
   async function find({ dir, sessionId = null, since = 0 }) {
-    const l = await list(); if (!l) return null;
-    let own = null; try { own = JSON.parse(fs.readFileSync(idFile(dir), 'utf8')); } catch { /* none yet */ } if (!(own?.at >= since)) own = null;
+    const l = await list(); if (!l) return null; const own = named(dir, since);
     const by = (id) => (id ? l.find((x) => x.sessionId === id && JOB.test(x.id)) : null); const s = by(own?.sessionId) ?? by(sessionId);
-    return { job: s?.id ?? null, sessionId: s?.sessionId ?? null, at: own?.at ?? null };
+    return { job: s?.id ?? null, sessionId: s?.sessionId ?? null, at: own?.at ?? null, ...(l.length ? {} : { empty: true }) };
   }
   // Claude Code was too slow to say what it started, or said it in words not known here: the session may be there all the same
   async function lookFor(o) { for (const end = Date.now() + lateMs; ;) { const f = await find(o); if (f?.job) return f; if (Date.now() >= end) return null; await new Promise((r) => setTimeout(r, Math.min(1000, lateMs / 5))); } }
@@ -403,7 +460,9 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   }
   // copies Test Lab caused and Claude Code did not stop yet: tried again until it says so, or lists them no more
   const copies = new Set();
-  async function endCopies() { for (const id of [...copies]) if ((await endSession({ stop, list, job: id })).ok) copies.delete(id); }
+  const sight = createSight(); async function endCopies() { for (const id of [...copies]) if ((await endSession({ stop, list, job: id, see: (l) => sight.ask(l, id, { says: () => says(id) }) })).ok) copies.delete(id); }
+  // its own job file says that it ended (that it does not say so proves nothing)
+  const says = (job) => jobSays(job, home()); const ended = (job) => says(job) === 'stopped';
   // gone from Claude Code's list (a continue of a session still listed would start a copy)
   async function gone(job, { tries = 40, everyMs = 500 } = {}) {
     for (let i = 0; i < tries; i += 1) { const l = await list(); if (l && !l.some((x) => x.id === job)) return true; await new Promise((r) => setTimeout(r, everyMs)); }
@@ -417,6 +476,8 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   const transcript = ({ cwd, sessionId }) => path.join(projectDir(cwd, home()), `${sessionId}.jsonl`);
   // how much of a session's transcript is written: where a continued run's own part starts
   const size = (at) => { try { return fs.statSync(transcript(at)).size; } catch { return 0; } };
+  // what it and its experts have written so far (writtenIn). dir: the run's folder, for one whose start nobody saw the end of
+  const written = ({ cwd, sessionId = null, dir = null, since = 0 }) => writtenIn({ cwd, ids: [sessionId, dir ? named(dir, since)?.sessionId : null] }, home());
   // Reads one session's transcript as it grows: its events, and the usage of it and of its experts. from: where this
   // run's part of the transcript starts (a continued session carries its earlier runs); what is before it is read for
   // the usage and for what the later lines refer to, and gives no events.
@@ -453,7 +514,7 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
       },
     };
   }
-  return { list, start, resume, find, stop, endCopies, gone, needsOf, reader, size, prepare, setTeam, renewTeam, setRoots, setShut, ownFiles, handed, dropSecrets, guard: () => guard };
+  return { list, start, resume, find, stop, endCopies, gone, ended, says, needsOf, reader, size, written, prepare, setTeam, renewTeam, setRoots, setShut, ownFiles, handed, dropSecrets, guard: () => guard };
 }
 
 // A terminal's output is masked piece by piece, as it comes. A secret cut in two by the pty would pass, so the end of a
@@ -500,4 +561,4 @@ function streamMask(mask, tailOf, out, holdMs = HOLD_MS, longMs = HOLD_LONG_MS) 
   };
 }
 
-module.exports = { exec, endSession, streamMask, createSessionDriver, testerArgs, fitBrief, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally, madeBy };
+module.exports = { exec, endSession, sessionEntries, createSight, missed, writtenIn, jobSays, streamMask, createSessionDriver, testerArgs, fitBrief, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally, madeBy };

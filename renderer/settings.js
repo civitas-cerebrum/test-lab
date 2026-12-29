@@ -41,9 +41,10 @@ function unsavedIn(p) {
   for (const r of x.env) row('The environment', r.name.trim() || r.stored?.name, envProblem(r, x.env), r.stored || any(r.name, r.url), saved(r));
   x.acc.forEach((r, i) => { const pw = box(`[data-access="acc:${i}:password"]`); row('The account', r.label.trim() || r.stored?.label, accProblem(r, x.acc), r.stored || pw || any(r.label, r.username), saved(r) && !pw); });
   out.push(...customUnsaved(p));
-  const h = sheet.held?.[p.id] ?? {}; const no = (k) => sheet.said?.[k]?.text?.replace(/^Not saved: /, '') ?? 'It could not be saved.';
+  const h = sheet.held?.[p.id] ?? {}; const no = (k) => sheet.said?.[k]?.text?.replace(/^Not saved: /, '') ?? 'It could not be saved.'; const refused = (k) => (/^Not saved: /.test(sheet.said?.[k]?.text ?? '') ? no(k) : null);
   if ('notes' in h) out.push(['What you tell every run', '', no('notes')]); if ('practices.testData.seed' in h && !('practices.testData.mode' in h)) out.push(['The seed command', '', no('practices.testData.seed')]);
-  if (sheet.envFail) out.push(['The test environment name', sheet.envEdit, sheet.envNote]); if ('practices.defects.mode' in h) out.push(['How bugs are reported', '', 'Choose the issue type for bugs.']); if ('practices.testData.mode' in h) out.push(['The test data choice', '', 'Give the seed command.']);
+  if (sheet.envFail) out.push(['The test environment name', sheet.envEdit, sheet.envNote]); if ('practices.defects.mode' in h) out.push(['How bugs are reported', '', refused('practices.defects.mode') ?? 'Choose the issue type for bugs.']); if ('practices.testData.mode' in h) out.push(['The test data choice', '', refused('practices.testData.mode') ?? 'Give the seed command.']);
+  for (const k of Object.keys(h)) if (k !== 'notes' && !k.startsWith('practices.testData.') && !(k.startsWith('practices.defects.') && 'practices.defects.mode' in h)) out.push(k.startsWith('stageName.') ? ['The name of a stage', h[k], no(k)] : [PART_LABEL[k] ? `"${PART_LABEL[k]}"` : 'The environment of a stage', '', no(k)]);
   if ((sheet.data?.groups ?? []).some((g) => g.fields.some((f) => { const v = String(sheet.values?.[f.id] ?? '').trim(); return v && v !== String(f.value ?? '').trim(); }))) out.push(['Something in the QA loop workspace\'s own files', '', 'It is saved with "save" there.']);
   if (box('[data-sheet-jira-token]')) out.push(['The new Jira token', '', 'It is saved with "sign in again".']); if (box('[data-sheet-claude-key]')) out.push(['The Claude API key', '', 'It is saved with "check and save".']);
   return out;
@@ -193,7 +194,7 @@ function projectHtml() {
     ${kv('Project folder', `<code>${esc(p.repo ?? '')}</code>${p.repoUnsure || p.repoGone ? `<div class="s-warn" id="sheet-folder" role="status">${p.repoUnsure ? 'This folder was saved without its full path, so which one it means is not known, and no test starts.' : 'This folder is not there any more, and no test starts. Put it back, or choose the right one.'} Nothing else of the project is saved until then; what you typed stays here. <button type="button" class="link-btn" data-sheet="other-folder">Choose it again</button></div>` : ''}${said('repo')}`)}
     ${kv('<label for="sheet-env">Test environment name</label>', `<span class="frow2"><input id="sheet-env" type="text" data-sheet-env="${esc(p.id)}" value="${esc(v)}" placeholder="${esc(first)}" spellcheck="false" style="width:220px">${sheet.envNote ? `<span class="${sheet.envFail ? 'g fail' : 'dim'}" style="width:auto">${esc(sheet.envNote)}</span>` : ''}</span>
       <div class="faint">Where merged work is confirmed.${hasLoop() ? ` Names the Loop's lanes ("Rework on ${esc(v.trim() || first)}");` : ''} Empty: the first environment's name.</div>`)}
-    ${kv('Check Jira every', `<span class="frow2">${sheetSel('wf.pollMinutes', withStored(POLL_EVERY, p.workflow.pollMinutes, (n) => `${n} minutes`), p.workflow.pollMinutes)}${said('wf.pollMinutes')}</span>`)}
+    ${kv('Check Jira every', `<span class="frow2">${sheetSel('wf.pollMinutes', withStored(POLL_EVERY, p.workflow.pollMinutes, (n) => `${n} minutes`), held(p, 'wf.pollMinutes'))}${said('wf.pollMinutes')}</span>`)}
     <h4>Every run</h4>${projectRunHtml(p)}${notesHtml(p)}
     <h4>How results are reported</h4>${projectRulesHtml(p)}
     ${accessHtml(p)}${customHtml(p)}${removeHtml(p)}</section>`;
@@ -211,13 +212,22 @@ function permissionsHtml() {
     <p class="faint">A switch turned on counts for what is drafted from then on; what waits now keeps waiting. A draft or bug the checks flag always waits for you, and never-touch statuses stay untouched. The comment and move switches also hold for what the coordinator asks for, except a move to a Done status, which always waits for you.</p>
     ${routineRow(on, 'sheet-perm')}${sheet.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(sheet.permNote)}</div>` : ''}</section>`;
 }
-const leavesJira = (on, practices) => { const alone = permWords(on, true, practices); return alone.length ? `reads of tickets; what you approve in a draft, and without asking what you allowed: ${andList(alone)}` : 'reads of tickets; only what you approve in a draft is written (comment, files, bugs, status)'; };
+const leavesJira = (on, practices) => { const alone = permWords({ ...on, pr: false }, true, practices); return alone.length ? `reads of tickets; what you approve in a draft, and without asking what you allowed: ${andList(alone)}` : 'reads of tickets; only what you approve in a draft is written (comment, files, bugs, status)'; };
+// where the code is kept: Test Lab reads how a ticket's pull request stands (github.js), may comment on it, and sends what the
+// team's Publishing rules let a run ask for (nothing, as long as those rules wait to be confirmed)
+function leavesCode(on, sends, p) {
+  const rules = p?.customOpen ? null : p?.custom?.publish; const push = rules?.push ?? []; const pr = rules?.pr ?? []; const note = sends?.pr || on?.pr;
+  const hosts = [...new Set(['GitHub', ...[...push, ...pr].map((r) => { const at = String(r.repo).split('/'); return at.length < 3 || at[0].toLowerCase() === 'github.com' ? 'GitHub' : at[0]; })])];
+  const own = [...push.map((r) => `branches ${r.branch} of ${r.repo}`), ...(pr.length ? [`pull requests in ${andList([...new Set(pr.map((r) => r.repo))])}`] : [])];
+  const says = ['reads of the pull request a ticket has', ...(note ? [`the run's note on it, ${on?.pr ? 'without asking' : 'after you approve it'}`] : []), ...(own.length ? [`without asking, when a run asks for it: ${andList(own)}`] : [])];
+  return `<li><b>To ${esc(andList(hosts))}:</b> ${esc(says.join('; '))}.</li>`;
+}
 // (ANTHROPIC_BASE_URL is set on this computer)
 const claudeAtHtml = () => { const at = studio.data?.engine?.claudeAt; return at ? ` <span class="claude-at">On this computer ANTHROPIC_BASE_URL is set: Claude's requests and its key go to <code>${esc(at)}</code>.</span>` : ''; };
-const leavesHtml = (on, practices) => `<ul class="leaves"><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.${claudeAtHtml()}</li><li><b>To Jira:</b> ${esc(leavesJira(on, practices))}.</li><li><b>Stays here:</b> accounts and tokens (in the keychain), run folders, files you do not attach.</li></ul>`;
+const leavesHtml = (on, practices, sends, p) => `<ul class="leaves"><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.${claudeAtHtml()}</li><li><b>To Jira:</b> ${esc(leavesJira(on, practices))}.</li>${leavesCode(on, sends, p)}<li><b>Stays here:</b> accounts and tokens (in the keychain), run folders, files you do not attach.</li></ul>`;
 function privacyHtml() {
   const p = sheetProject();
-  return kv('Privacy', `<span><button type="button" class="link-btn" data-sheet="leaves" aria-expanded="${sheet.leaves ? 'true' : 'false'}">What leaves this computer</button>${p ? ` · <button type="button" class="link-btn" data-sheet="run-setup" data-pid="${esc(p.id)}">run setup again</button>` : ''}</span>${sheet.leaves ? leavesHtml(p?.workflow.permissions, p?.practices) : ''}`);
+  return kv('Privacy', `<span><button type="button" class="link-btn" data-sheet="leaves" aria-expanded="${sheet.leaves ? 'true' : 'false'}">What leaves this computer</button>${p ? ` · <button type="button" class="link-btn" data-sheet="run-setup" data-pid="${esc(p.id)}">run setup again</button>` : ''}</span>${sheet.leaves ? leavesHtml(p?.workflow.permissions, p?.practices, p ? permSends(p) : null, p) : ''}`);
 }
 function titlesHtml() {
   const j = sheet.data.jira;
@@ -430,7 +440,7 @@ async function folderAgain() {
   const R = await window.lab.studio.repoDiscover(repo); const r = R?.ok && R.home ? { ok: false, error: homeSaid(R, repo) } : await saving(window.lab.studio.saveFolder({ pid: p.id, repo }));
   if (sheet.mode !== 'settings') return; if (!r?.ok) { sheet.said = { ...sheet.said, repo: { ok: false, text: `Not saved: ${r?.error ?? 'Test Lab gave no answer'}` } }; return renderSheet(); }
   await loadAppInfo(); await loadStudio(); if (!studio.builder) renderStudio(); if (sheet.mode !== 'settings') return; renderSheet();
-  for (const k of Object.keys(sheet.held?.[p.id] ?? {})) { const el = document.querySelector(`#sheet [data-part="${CSS.escape(k)}"]`); if (el?.matches('textarea, input') && (el.value.trim() || k === 'notes')) await saving(partChanged(el)); }
+  for (const k of Object.keys(sheet.held?.[p.id] ?? {})) { const el = document.querySelector(`#sheet [data-part="${CSS.escape(k)}"]`); if (el && k in (sheet.held?.[p.id] ?? {}) && (el.matches('select') || el.value.trim() || k === 'notes')) await saving(partChanged(el)); }
   if (sheet.envFail) await saving(saveEnvName($('#sheet-env')));
   const x = accessRows(sheetProject()); for (const kind of ['env', 'acc']) if (x[kind].some((row) => typedOf(row) !== typedOf(row.stored ?? {}) || document.querySelector(`#sheet [data-access="acc:${x[kind].indexOf(row)}:password"]`)?.value)) await saveAccess(kind);
   sheet.said = { ...sheet.said, repo: { ok: true, text: 'saved' } }; renderSheet();

@@ -90,6 +90,7 @@ function jiraTrouble(st) {
   if (st.lastErrorKind === 'keychain') return { s: 'poll', words: 'Jira token cannot be read', short: 'Jira token…', b: 'The saved Jira token cannot be read now.', next: 'This computer\'s keychain is locked, or refused Test Lab. Unlock it, then try again. If that does not help, enter the token again in Settings → Jira.', retry: true };
   if (st.lastErrorKind === 'site') return { s: 'jira-site', words: 'No Jira at this address…', short: 'Jira address…', b: 'There is no Jira at this project\'s address.', next: 'Check the site in the project\'s setup.' };
   if (st.lastErrorKind === 'unreachable') return { s: 'poll', words: 'Jira not reachable', short: 'Jira not reachable', b: 'Jira could not be reached.', next: 'Check the network or VPN. The sign-in is not the problem; Test Lab tries again by itself while auto pick-up is on.', retry: true };
+  if (st.lastErrorKind === 'other') return { s: 'poll', words: 'Something other than Jira answered', short: 'Not Jira\'s answer', b: 'Something other than Jira answered.', next: 'A network that wants you to sign in, a proxy or a maintenance page can do that: open Jira in your browser to see. Nothing in the list was changed; Test Lab tries again by itself while auto pick-up is on.', retry: true };
   if (st.lastErrorKind === 'server') return { s: 'poll', words: 'Jira answered with an error', short: 'Jira error', b: jiraSaid(st), next: 'Jira itself, or something in front of it, has trouble; your network and the sign-in are not the problem. Test Lab tries again by itself while auto pick-up is on.', retry: true };
   return { s: 'poll', words: 'Jira answered with an error', short: 'Jira error', b: 'Jira answered with an error.', next: '', retry: true };
 }
@@ -161,6 +162,8 @@ async function attentionClick(a) {
 // Settings → Jira: why the token is asked for, beside its box; and once Jira took it, the header and the list follow at once
 function jiraTokenLine(p, j) {
   if (j?.me || j?.busy) return ''; const x = studio.pid === p.id ? jiraTrouble(studio.status) : null;
+  if (p.jiraTokenSet && p.jiraTokenFromPipeline && !x) return '<div class="faint" id="jira-token-from">Signed in with the Jira token the QA pipeline has on this computer; nothing was copied.</div>';
+  if (!p.jiraTokenSet && p.jiraTokenLocked) return '<div class="warnline" id="jira-token-why">The saved Jira token cannot be read now: this computer\'s keychain is locked, or refused Test Lab. So nothing can be read from Jira. Unlock it, or paste a token and press "sign in again".</div>';
   const why = !p.jiraTokenSet && p.jiraTokenWhy ? `${esc(p.jiraTokenWhy)} So nothing can be read from Jira.` : !p.jiraTokenSet ? 'No API token is saved for this project, so nothing can be read from Jira.' : x?.s === 'jira-signin' ? 'Jira refused the saved token: it has expired, was withdrawn, or belongs to another e-mail.' : '';
   return why ? `<div class="warnline" id="jira-token-why">${why} Paste a token and press "sign in again".</div>` : '';
 }
@@ -170,11 +173,22 @@ async function jiraSignedIn(pid) {
 }
 
 /* ---------- Settings → Project: remove it from Test Lab ---------- */
-const removeHtml = (p) => `<h4>Remove</h4>${kv('This project', `<span class="frow2"><button type="button" class="btn danger" data-sheet="project-remove" data-pid="${esc(p.id)}">remove from Test Lab…</button></span>${sheet.removeNote?.pid === p.id ? `<div class="g fail" id="remove-note" style="width:auto;text-align:left" role="alert">It cannot be removed yet:<ul>${sheet.removeNote.list.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}<div class="faint">Takes the project out of Test Lab. The code folder and Jira are not touched.</div>`)}`;
+const leftHtml = (list) => list.map((x) => `<li>${esc(x)}</li>`).join('');
+const removeHtml = (p) => `<h4>Remove</h4>${kv('This project', `<span class="frow2"><button type="button" class="btn danger" data-sheet="project-remove" data-pid="${esc(p.id)}">remove from Test Lab…</button></span>${sheet.removeNote?.pid === p.id ? `<div class="g fail" id="remove-note" style="width:auto;text-align:left" role="alert">It cannot be removed yet:<ul>${leftHtml(sheet.removeNote.list)}</ul></div>` : ''}<div class="faint">Takes the project out of Test Lab. The code folder and Jira are not touched.</div>`)}`;
+// what was in the way is looked at again as long as it stands there: it goes with its reason, without a press
+const STANDS_MS = 2500;
+function watchRemoveNote(note) {
+  setTimeout(async () => {
+    if (sheet.removeNote !== note || sheet.mode !== 'settings') return; const can = await S().projectInUse(note.pid).catch(() => null); if (sheet.removeNote !== note) return;
+    const el = document.getElementById('remove-note'); if (can?.ok && !can.inUse.length) { sheet.removeNote = null; const stood = standing('sheet'); el?.remove(); partMoved('sheet', stood); return; }
+    if (can?.ok && can.inUse.join('\n') !== note.list.join('\n')) { note.list = can.inUse; const ul = el?.querySelector('ul'); if (ul) ul.innerHTML = leftHtml(note.list); }
+    watchRemoveNote(note);
+  }, STANDS_MS);
+}
 async function removeProject(p) {
   if (!p) return; sheet.removeNote = null;
   // what is in the way is said before anything is asked, all of it at once
-  const stop = (r) => { sheet.removeNote = { pid: p.id, list: r?.inUse ?? [r?.error ?? 'It was not removed.'] }; renderSheet(); document.getElementById('remove-note')?.scrollIntoView({ block: 'center' }); };
+  const stop = (r) => { sheet.removeNote = { pid: p.id, list: r?.inUse ?? [r?.error ?? 'It was not removed.'] }; renderSheet(); if (r?.inUse?.length) watchRemoveNote(sheet.removeNote); document.getElementById('remove-note')?.scrollIntoView({ block: 'center' }); };
   const can = await S().projectInUse(p.id); if (!can?.ok || can.inUse.length) return stop(can);
   const st = await S().status(p.id); const ts = st?.tickets ?? [];
   const drafts = ts.filter((t) => t.state === 'awaiting-approval').length; const name = esc(p.name || p.jira.projectKey);

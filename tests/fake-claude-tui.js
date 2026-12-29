@@ -105,12 +105,12 @@ function startTester(id, sessionId, prompt) {
   const st = { sessionId, cwd: process.cwd(), name: arg('--name'), state: 'working', status: 'busy', waitingFor: null, startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), fan: [],
     respawnFlags: argv.slice(0, -1),
     tester: { job: id, step: 'start', at: Date.now(), mode: arg('--permission-mode') ?? 'manual', model: arg('--model') ?? 'claude-opus-5-5', settings: arg('--settings'), prompt, out: outOf(prompt), envFile: path.join(jobs, id, 'env.sh') } };
-  write(id, st);
+  write(id, { ...st, tester: { ...st.tester, step: 'waking' } }); // (listed already, and it does nothing before its start hook is through: it took what it quotes from a file half written)
   // Claude Code's SessionStart hooks get a file whose lines later commands start with; nothing else of the caller's
   // environment reaches the session
   fs.writeFileSync(st.tester.envFile, '');
   hook(st, 'SessionStart', { source: 'startup' }, { CLAUDE_ENV_FILE: st.tester.envFile });
-  say(st, 'user', prompt);
+  say(st, 'user', prompt); { const now = read(id); if (now?.tester?.step !== 'waking' || now.state === 'stopped') return; } /* (stopped meanwhile) */ write(id, { ...st, tester: { ...st.tester, at: Date.now() } });
 }
 function resumeTester(id, st, prompt) {
   const talk = /reopened this session/i.test(prompt);
@@ -229,6 +229,7 @@ if (cmd !== 'agents' && process.env.TEST_LAB_CLAUDE_LOG) fs.appendFileSync(proce
 if (cmd === 'agents') {
   if (fs.existsSync(path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'fail-list'))) process.exit(1); // the list does not answer for now
   if (fs.existsSync(path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'empty-list'))) { process.stdout.write('[]'); process.exit(0); } // it answers, and leaves every session out
+  { const f = path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'odd-list'); if (fs.existsSync(f)) { process.stdout.write(fs.readFileSync(f, 'utf8')); process.exit(0); } } // it answers this
   { const f = path.join(process.env.TEST_LAB_SESSIONS_HOME ?? '/nonexistent', 'slow-list'); if (fs.existsSync(f)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(fs.readFileSync(f, 'utf8'))); } // it answers after so many ms
   if (forced) { process.stdout.write(JSON.stringify([{ id: forced, pid: process.pid, name: 'fake loop', state: 'working' }])); process.exit(0); }
   process.stdout.write(JSON.stringify(all().map((x) => ({ id: x.id, st: x.st.tester ? advance(x.id) : x.st })).filter((x) => x.st.state !== 'stopped').map((x) => ({ id: x.id, pid: process.pid, kind: 'background', name: x.st.name, state: x.st.state, ...(x.st.status ? { status: x.st.status, waitingFor: x.st.waitingFor ?? null } : {}), cwd: x.st.cwd, sessionId: x.st.sessionId, ...(x.st.startedAt ? { startedAt: x.st.startedAt } : {}) }))));
