@@ -251,6 +251,9 @@ const shut = async (w) => { await w.close(); jira.close(); };
       const refused = slow.ask(c.job, c); await say({ ok: false, still: true, error: 'no' }); await refused; assert.equal(twice(), 'none', 'nothing is started beside a stop that was refused'); const look = slow.again(); const press = slow.ask(c.job, c); const other = slow.ask('d0d0d0d0', { name: 'My loop' }); await until(() => turns.length); assert.equal(n, 4); await say({ ok: true }); await look; assert.equal((await press).ok, true); await until(() => turns.length); assert.equal(n, 5); assert.equal(p.read().stopping?.job, 'd0d0d0d0'); await say({ ok: true }); assert.equal((await other).ok, true); assert.equal(p.read().stoppedByUser, true); }
     console.log('ok   coordinator: the same three, and a stop that was refused is kept over a restart');
   }
+  if (!only || only === 'queue') { // "Remove from queue" pressed a moment too late
+    const w = await open(CALLERS.stop); await started(w); const r = w.pipe.dequeue(w.pid, K); assert.deepEqual(r, { ok: false, error: 'It has just started. Press Stop to end it' }); assert.equal(w.ticket(K).state, 'running'); assert.match(w.pipe.dequeue(w.pid, NEXT).error, /not waiting in the queue/); await shut(w); console.log('ok   queue: a ticket that has just started says so, and is not taken off');
+  }
   // Test Lab is closed while Claude Code is still at a stop, and opened again: that stop works on by itself, and does not end what is
   // started or continued since. The Test Lab before is a process of its own here, and is ended like one that was closed
   if (!only || only === 'late') {
