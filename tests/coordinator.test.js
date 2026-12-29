@@ -174,6 +174,21 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
     assert((await L.ask('SHOP-103')).queued); assert(L.pipe.runAfter(L.pid, 'SHOP-104').ok); await L.pipe.stop(L.pid); await until(() => L.pipe.status(L.pid).active, 'the one the person pressed'); assert.equal(L.pipe.status(L.pid).active.key, 'SHOP-104');
     await L.pipe.stop(L.pid); await wait(700); assert.equal(L.pipe.status(L.pid).active, null); L.pipe.close();
   });
+  await check('"Run after" brings its ticket next, in the order it was pressed: what starts, the place shown and what the coordinator is told agree', async () => {
+    for (const on of [true, false]) for (const pressed of [['SHOP-104', 'SHOP-102'], ['SHOP-102', 'SHOP-104'], ['SHOP-104']]) {
+      const at = `${pressed}, auto pick-up ${on ? 'on' : 'off'}`; const L = lab(); await L.pipe.poll(L.pid); const file = `${L.dir}/state/${L.pid}/state.json`; assert((await L.pipe.run(L.pid, 'SHOP-101')).ok); L.pipe.setOn(L.pid, on);
+      const pause = () => new Promise((r) => { setTimeout(r, 5); }); await pause(); assert((await L.ask('SHOP-103')).queued, file); for (const k of pressed) { await pause(); assert(L.pipe.runAfter(L.pid, k).ok); } await pause(); assert(L.pipe.runAfter(L.pid, pressed[0]).ok, 'pressed twice');
+      const line = (l, f) => l.filter(f).sort((a, b) => f(a) - f(b)).map((t) => t.key ?? t.ticket); const shown = line(L.pipe.status(L.pid).tickets, (t) => t.place); const told = line(L.body().projects[0].tickets, (t) => t.startsInTurn); assert.deepEqual(told, shown, at);
+      const due = on ? [...pressed, ...shown.filter((k) => !pressed.includes(k))] : ['SHOP-103', ...pressed]; assert.deepEqual(shown, due, `${at}: the places`);
+      const r = await L.ask('SHOP-105'); assert(r.message.includes(`and ${due.length} other ${on ? 'queued ' : ''}ticket`), `${at}: ${r.message}`);
+      let last = 'SHOP-101'; for (const k of due) { await L.pipe.stop(L.pid); await until(() => ![null, last].includes(L.pipe.status(L.pid).active?.key ?? null), `${at}: ${k}`); last = L.pipe.status(L.pid).active.key; assert.equal(last, k, `${at}: ${k} is next`); } L.pipe.setOn(L.pid, false); L.pipe.dequeue(L.pid, 'SHOP-105'); await L.pipe.stop(L.pid); L.pipe.close();
+    }
+  });
+  await check('a paused ticket asked for second goes on second', async () => {
+    const L = lab(); await L.pipe.poll(L.pid); assert((await L.pipe.run(L.pid, 'SHOP-102')).ok); assert((await L.pipe.pause(L.pid)).ok); assert.equal(L.t('SHOP-102').state, 'paused'); assert((await L.pipe.run(L.pid, 'SHOP-101')).ok);
+    assert(L.pipe.runAfter(L.pid, 'SHOP-104').ok); await new Promise((r) => { setTimeout(r, 5); }); assert(L.pipe.runAfter(L.pid, 'SHOP-102').ok); assert.deepEqual([L.t('SHOP-104').place, L.t('SHOP-102').place], [1, 2]);
+    await L.pipe.stop(L.pid); await until(() => L.pipe.status(L.pid).active, 'the next'); assert.equal(L.pipe.status(L.pid).active.key, 'SHOP-104'); L.pipe.dequeue(L.pid, 'SHOP-102'); await L.pipe.stop(L.pid); L.pipe.close();
+  });
   await check('a hold says who holds the ticket and what helps, and is over when the claim is', async () => {
     const co = { coordinator: null, tickets: [{ item: 'current', ticket: 'SHOP-101', claimedAt: '2026-12-20T10:00:00.000Z' }] }; const none = coord.coordinatorHold({ ...co, runs: false }, 'SHOP-101');
     assert(/held by the team's loop, which claimed it on /.test(none) && !/coordinator|panel|T10:00/.test(none) && /current\.json/.test(none), none); assert.match(coord.coordinatorHold({ ...co, coordinator: { name: 'QA Loop' }, runs: true }, 'SHOP-101'), /held by the coordinator, .*ask it in its panel/);
