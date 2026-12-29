@@ -42,11 +42,11 @@ function createStop({ prefs, control, ended = () => {} }) {
     wanted, once, at: () => lane?.job ?? null, drop() { if (wanted()) save(null); }, async idle() { while (lane) await lane.asked.catch(() => {}); },
     ask(job, coordinator) {
       const x = lane?.job === job && known?.job === job ? known : { job, coordinator, error: 'Test Lab tries again by itself.' }; if (x !== known) save(x);
-      return go(x, (r) => { if (r.still) x.error = r.error; else save(null, r.ok ? OVER : {}); });
+      return go(x, (r) => { if (r.still) Object.assign(x, { error: r.error, refused: true }); else save(null, r.ok ? OVER : {}); });
     },
     async again() {
       const x = wanted(); if (!x || lane) return;
-      try { await go(x, (r) => { if (r.still) { x.error = r.error; return; } save(null, OVER); ended(); }); } catch { /* the next look */ }
+      try { await go(x, (r) => { if (r.still) { Object.assign(x, { error: r.error, refused: true }); return; } save(null, OVER); ended(); }); } catch { /* the next look */ }
     },
   };
 }
