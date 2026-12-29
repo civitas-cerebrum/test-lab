@@ -533,6 +533,7 @@ body.resizing-x #chat-console, body.resizing-y #chat-console { pointer-events: n
 .t-actlog { max-height: calc(100vh - 300px); border: 1px solid var(--line); border-radius: 6px; }
 .t-act .filters { margin-bottom: 0; }
 .s-defect .s-dsum { width: 100%; font-weight: 600; margin: 0 0 2px; } .s-defect details textarea { margin: 4px 0; }
+.s-defect > .grow { min-width: 0; } .s-dacts { max-width: 14em; } /* (the bug keeps its width: a long sentence at its right wraps) */
 .s-defect .s-devi { border-bottom: 0; padding: 2px 0 2px 12px; }
 
 .t-card { margin-top: 8px; border: 1px solid var(--accent); border-radius: 6px; padding: 8px 12px; background: color-mix(in srgb, var(--accent) 6%, transparent); }
