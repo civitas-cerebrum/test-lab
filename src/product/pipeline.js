@@ -1216,12 +1216,15 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     } finally { looking = false; }
   }
   const keepShut = () => { let l = null; for (const slot of [...live.values(), ...talks.values()]) if (slot.sdir && !slot.done) try { l ??= coordPrivate(); const k = JSON.stringify(l); if (slot.shut !== k && sessions.setShut(slot.sdir, l)) slot.shut = k; } catch { /* the next time */ } };
+  // The team's never-use list and budgets hold for the runs at work too, from the moment they are saved (and here again, for
+  // one that was just starting, or whose file could not be written). Answers the ones they do not hold for: [{ key, how }]
+  const keepRules = (pid = null) => { const late = []; if (team) for (const slot of [...live.values(), ...talks.values()]) if (slot.sdir && !slot.done && (!pid || slot.pid === pid)) { let how = null; try { const p = projects.get(slot.pid); how = p ? sessions.renewTeam(slot.sdir, hasRules(p) ? team.guardNow(p) : null) : 'now'; } catch { how = 'not'; } if (how !== 'now') late.push({ key: slot.key, how }); } return late; };
   const watcher = setInterval(() => {
     // first what could not be saved: it needs no answer from Claude Code, and may be of a start that has no session
     for (const slot of [...live.values(), ...talks.values()]) if (!slot.done) { if (slot.ending) end(slot); else try { settle(slot); } catch { /* the next time */ } }
     for (const slot of [...adrift]) { try { settle(slot); } catch { /* the next time */ } if (!slot.owed?.length) adrift.delete(slot); }
     for (const [pid, key] of [...ungated.values()]) if (!gating.has(`${pid}:${key}`)) ungate(pid, key);
-    readAgainAll(); keepShut(); watch().catch(() => {}); sweepStrays().catch(() => {}); carePhones(); for (const slot of live.values()) if (slot.job && !slot.done && !halted(slot)) serve(slot);
+    readAgainAll(); keepShut(); keepRules(); watch().catch(() => {}); sweepStrays().catch(() => {}); carePhones(); for (const slot of live.values()) if (slot.job && !slot.done && !halted(slot)) serve(slot);
   }, T.pollMs);
   // a session is continued only once Claude Code no longer lists it (continuing a listed one starts a copy). out: Claude Code
   // refused to stop it, so it goes on: it is watched from here on like any other that has to end
@@ -3550,6 +3553,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     requeue(pid, key) { if (beingSent(pid, key)) return { ok: false, error: SENDING(key) }; let ok = false; update(pid, (st) => { const t = st.tickets[key]; if (t && !['running', 'needs-you', 'posting'].includes(t.state)) { press(t); if (t.state !== 'queued') t.stood = t.state; t.state = 'queued'; t.queuedAt = now(); t.error = null; delete t.deferred; delete t.withoutUntrusted; ok = true; } }); if (ok) tick(); return { ok }; },
     // the team's settings changed: what waited for something to be put right is tried again now
     // (what it waited for is forgotten; of a run that was cut off it stays on record that it is to be continued)
+    keepRules,
     retryWaiting(pid) { update(pid, (st) => { for (const t of Object.values(st.tickets)) if (t.deferred?.fix) { if (t.deferred.resume) t.deferred.until = new Date(0).toISOString(); else delete t.deferred; } }); toldFix.clear(); setTimeout(() => tick(), 100); },
     // The sessions go on when Test Lab closes: a tester keeps working, and the next start finds it again.
     close() { closed = true; for (const slot of [...live.values(), ...adrift]) { try { settle(slot); } catch { /* it could not be saved to the last */ } } for (const slot of talks.values()) if (slot.verdictUnsaved) talkVerdict(slot); team?.close(); clearInterval(timer); clearInterval(watcher); for (const slot of live.values()) keepWorked(slot); },

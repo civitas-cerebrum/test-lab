@@ -1,10 +1,11 @@
 // The second guard of a session: a team's never-use list, its call budgets, and the log of what its allow rules let
 // through. It stands beside run-hook.js (publishing, reads outside the project), which is the same for every run; this one
-// is only in the settings of a run whose project asks for it. Claude Code starts it with Node before a tool call, gives
+// is only in the settings of a run whose project asks for it (for a run that was started before it did, run-hook.js asks it). Claude Code starts it with Node before a tool call, gives
 // it the call on stdin and takes the strictest answer of the two. Copied out of the app: it needs only Node itself and
 // run-hook.js beside it, which says what tools run commands.
 //   node run-custom.js pre <the session's folder>
-// The folder holds team.json (written by Test Lab before every start). When that cannot be read the call is refused:
+// The folder holds team.json, written by Test Lab before every start and again when the rules change while the run works,
+// so it is read anew at every call. When that cannot be read the call is refused:
 // better a run that stops than one that quietly lost its rules.
 const fs = require('node:fs'); const path = require('node:path'); const crypto = require('node:crypto');
 const { commandOf } = require('./run-hook');
@@ -99,16 +100,21 @@ function decide(input, team, { now = Date.now(), dir = '.' } = {}) {
   note(); return {};
 }
 
+// a moment's patience: Windows refuses a file that is just being put in its place
+function rulesIn(dir) {
+  for (let i = 0; i < 5; i += 1) { try { const j = JSON.parse(fs.readFileSync(path.join(dir, 'team.json'), 'utf8')); if (j && typeof j === 'object') return j; } catch { /* once more */ } Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40); }
+  return null;
+}
+function answer(input, dir) { const team = rulesIn(dir); return team ? decide(input, team, { dir }) : deny("Test Lab could not read the team's rules for this run, so nothing is run or fetched. Report the ticket blocked with this reason."); }
+
 if (require.main === module) {
   const [, , mode, dir] = process.argv;
   if (mode === 'pre') {
     let raw = ''; try { raw = fs.readFileSync(0, 'utf8'); } catch { /* none */ }
     let out;
-    try {
-      let team; try { team = JSON.parse(fs.readFileSync(path.join(dir, 'team.json'), 'utf8')); } catch { team = null; }
-      out = team && typeof team === 'object' ? decide(JSON.parse(raw), team, { dir }) : deny("Test Lab could not read the team's rules for this run, so nothing is run or fetched. Report the ticket blocked with this reason.");
+    try { out = answer(JSON.parse(raw), dir);
     } catch { out = deny("Test Lab could not check this call against the team's rules, so it is refused."); }
     process.stdout.write(JSON.stringify(out));
   }
 }
-module.exports = { decide, allowedBy, neverUsed, callsTo, fits };
+module.exports = { answer, decide, allowedBy, neverUsed, callsTo, fits };

@@ -84,7 +84,7 @@ function settingsFor({ node, script, dir, autonomy = 'auto', team = null, phone 
     ...(bash ? { env: { CLAUDE_CODE_GIT_BASH_PATH: bash, CLAUDE_CODE_USE_POWERSHELL_TOOL: '0' } } : {}),
     permissions: { deny, allow },
     hooks: {
-      PreToolUse: [{ matcher: `${SHELLS}|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit`, hooks: [{ type: 'command', command: hookCommand(node, script, 'pre', dir) }] }, ...(team ? [{ matcher: `${SHELLS}|WebFetch|Read|Edit|Write|mcp__.*`, hooks: [{ type: 'command', command: hookCommand(node, team.script, 'pre', dir) }] }] : []), ...(phone ? [{ matcher: SHELLS, hooks: [{ type: 'command', command: hookCommand(node, phone, 'pre', dir), timeout: 180 }] }] : []), ...(routine ? [{ matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: hookCommand(node, routine, 'pre', dir) }] }] : [])],
+      PreToolUse: [{ matcher: `${SHELLS}|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit|WebFetch`, hooks: [{ type: 'command', command: hookCommand(node, script, 'pre', dir) }] }, ...(team ? [{ matcher: `${SHELLS}|WebFetch|Read|Edit|Write|mcp__.*`, hooks: [{ type: 'command', command: hookCommand(node, team.script, 'pre', dir) }] }] : []), ...(phone ? [{ matcher: SHELLS, hooks: [{ type: 'command', command: hookCommand(node, phone, 'pre', dir), timeout: 180 }] }] : []), ...(routine ? [{ matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: hookCommand(node, routine, 'pre', dir) }] }] : [])],
       SessionStart: [{ hooks: [{ type: 'command', command: hookCommand(node, script, 'env', dir) }] }],
     },
   };
@@ -303,7 +303,7 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   const heldOf = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'hook.json'), 'utf8')) ?? {}; } catch { return {}; } };
   // (written beside it and put in its place: a call the guard decides meanwhile reads the old rules or the new ones, never none)
   const putRules = (dir, rules) => { const file = path.join(dir, 'hook.json'); fs.writeFileSync(`${file}.tmp`, JSON.stringify(rules, null, 1)); patient(() => fs.renameSync(`${file}.tmp`, file)); };
-  const setRoots = (dir, roots, protect = [], made = heldOf(dir).made) => { fs.mkdirSync(dir, { recursive: true }); putRules(dir, { roots: [...new Set(roots.filter(Boolean))], protect: [...protect, { tree: path.join(dataDir, 'guard') }], ...(made ? { made } : {}) }); };
+  const setRoots = (dir, roots, protect = [], made = heldOf(dir).made) => { fs.mkdirSync(dir, { recursive: true }); putRules(dir, { roots: [...new Set(roots.filter(Boolean))], protect: [...protect, { tree: path.join(dataDir, 'guard') }], ...(made ? { made } : {}), ...(heldOf(dir).team ? { team: true } : {}) }); }; // (team: renewTeam)
   // what no run touches (run-hook.js, touches) can change while it goes on: the coordinator may be started anew
   const setShut = (dir, list) => { const h = heldOf(dir); if (!h.roots) return false; putRules(dir, { ...h, protect: [...(h.protect ?? []).filter((x) => !x?.shut), ...list] }); return true; };
   // where Claude Code keeps a session's own files (large tool results it spills to disk and reads back)
@@ -313,11 +313,24 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   // bash: Windows only; settings written anew for a session keep the one it has
   const bashIn = (cwd) => (process.platform === 'win32' ? gitBash({ files: ['settings.local.json', 'settings.json'].map((f) => path.join(cwd ?? '.', '.claude', f)) }) : null);
   function setTeam({ dir, autonomy, team = null, bash = null }) {
-    const n = node(); const script = putGuard();
+    const n = node(); const script = putGuard(); { const h = heldOf(dir); if (h.team) putRules(dir, { ...h, team: undefined }); } // (these settings name the second guard themselves, or there is nothing for it to do)
     if (team) { const f = path.join(dir, 'team.json'); fs.writeFileSync(`${f}.tmp`, JSON.stringify(team, null, 1)); patient(() => fs.renameSync(`${f}.tmp`, f)); }
     const settingsFile = path.join(dir, 'settings.json'); if (!bash) try { bash = JSON.parse(fs.readFileSync(settingsFile, 'utf8')).env?.CLAUDE_CODE_GIT_BASH_PATH ?? null; } catch { /* the first time */ }
     fs.writeFileSync(settingsFile, JSON.stringify(settingsFor({ node: n, script, dir, autonomy, team: team ? { script: putTeamGuard(), allow: (team.allow ?? []).map((r) => r.rule) } : null, phone: fs.existsSync(path.join(dir, 'phones.json')) ? putPhoneGuard() : null, routine: heldRoutine(dir) ? putRoutine() : null, bash }), null, 1));
     return settingsFile;
+  }
+  // The never-use list and the budgets as they are now, for a session at work: its guard reads them anew at every call. One
+  // that was started without such rules has no second guard in its settings, which Claude Code read at its start; the first
+  // one asks it then. What the session may do without a question stays as it was started (its settings again), and so does
+  // the list its log goes by. Answers 'now', or 'commands' when its page fetches are not seen: an earlier Test Lab started it.
+  function renewTeam(dir, team) {
+    const held = heldOf(dir); const file = path.join(dir, 'team.json'); if (!held.roots || (!team && !fs.existsSync(file))) return 'now'; // (being prepared, or nothing to hold it to)
+    let was = null; try { was = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none yet, or damaged */ }
+    const pre = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8')).hooks.PreToolUse; const second = pre.some((x) => x.hooks.some((h) => h.command.includes('run-custom.js')));
+    const { allow: _, ...rules } = team ?? { never: { accounts: [], ids: [], hosts: [] }, budgets: [] }; const want = JSON.stringify({ ...rules, ...(was?.allow ? { allow: was.allow } : {}) }, null, 1);
+    if (JSON.stringify(was, null, 1) !== want) { fs.writeFileSync(`${file}.tmp`, want); patient(() => fs.renameSync(`${file}.tmp`, file)); }
+    if (!second && !held.team) { putTeamGuard(); putRules(dir, { ...held, team: true }); }
+    return second || pre.some((x) => /\bWebFetch\b/.test(x.matcher)) ? 'now' : 'commands';
   }
   // a session that is continued keeps the moment it began: what it made before that is still its own
   function prepare({ dir, cwd = null, roots, protect = [], autonomy, team = null }) {
@@ -431,7 +444,7 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
       },
     };
   }
-  return { list, start, resume, find, stop, endCopies, gone, needsOf, reader, size, prepare, setTeam, setRoots, setShut, ownFiles, handed, dropSecrets, guard: () => guard };
+  return { list, start, resume, find, stop, endCopies, gone, needsOf, reader, size, prepare, setTeam, renewTeam, setRoots, setShut, ownFiles, handed, dropSecrets, guard: () => guard };
 }
 
 // A terminal's output is masked piece by piece, as it comes. A secret cut in two by the pty would pass, so the end of a

@@ -436,6 +436,9 @@ function rulesOf(dir) {
   }
   return null;
 }
+// (before the part below: run-custom.js, asked from there, takes from here which tools run commands)
+module.exports = { SHELL_TOOLS, commandOf, NEVER, PUBLISH_REFUSED, publishes, decide, own, its, native, outside, realish, exportLine, handEnv, utf16, textOf };
+
 if (require.main === module) {
   const [mode, dir] = process.argv.slice(2);
   if (mode === 'env') { try { handEnv(String(dir ?? ''), process.env.CLAUDE_ENV_FILE); } catch { /* the run goes on without them and says so */ } try { sayWho(String(dir ?? '')); } catch { /* known already, or found by its job */ } process.exit(0); }
@@ -446,10 +449,11 @@ if (require.main === module) {
     if (!input) { process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'Test Lab could not read this tool call' } })); process.exit(0); }
     // without its rules it cannot tell what the run may touch: nothing goes, whatever tool it is
     if (!held) { process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: "Test Lab's rules for this run could not be read, so this call is refused. Try it once more; if it is refused again, stop and report the run blocked with this reason." } })); process.exit(0); }
-    process.stdout.write(JSON.stringify(decide(input, { roots: held.roots ?? null, protect: held.protect ?? null, made: held.made ?? null })));
+    let out = decide(input, { roots: held.roots ?? null, protect: held.protect ?? null, made: held.made ?? null });
+    // the team made rules after this run had started without any: its settings do not name the second guard, so it is asked from here
+    if (held.team === true && out.hookSpecificOutput?.permissionDecision !== 'deny') { try { const r = require('./run-custom').answer(input, String(dir)); if (r.hookSpecificOutput) out = r; } catch { out = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: "Test Lab could not check this call against the team's rules, so it is refused." } }; } }
+    process.stdout.write(JSON.stringify(out));
     process.exit(0);
   }
   process.exit(2);
 }
-
-module.exports = { SHELL_TOOLS, commandOf, NEVER, PUBLISH_REFUSED, publishes, decide, own, its, native, outside, realish, exportLine, handEnv, utf16, textOf };

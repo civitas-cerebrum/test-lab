@@ -17,7 +17,8 @@ assert(C.prepare(dir)); const files = fs.readdirSync(dir).sort(); assert.deepEqu
   const has = Object.fromEntries(Object.entries(copies).map(([k, d]) => [k, fs.readdirSync(d).filter((f) => /\.c?js$/.test(f)).sort()]));
   assert.deepEqual(has, { coordination: ['device-lease.cjs', 'start-program.cjs', 'wait-events.js'], run: ['run-hook.js'], team: ['run-custom.js', 'run-hook.js'], phone: ['device-leases.js', 'device.js', 'phones.js', 'run-hook.js', 'run-phone.js'], routine: ['routine.js', 'run-hook.js', 'run-routine.js'] }, 'another file is copied out: is what it loads there too?');
   // named, and rightly not there: the same file at its place in Test Lab, or asked for where a missing one is caught and the copy never comes
-  const FINE = { 'start-program.cjs': ['./text-file'], 'device-lease.cjs': ['./winbin'], 'device-leases.js': ['./winbin'], 'phones.js': ['../device-leases'] };
+  // (run-custom.js: only asked once the team made rules during the run, and copied before that, custom.test.js c6b)
+  const FINE = { 'run-hook.js': ['./run-custom'], 'start-program.cjs': ['./text-file'], 'device-lease.cjs': ['./winbin'], 'device-leases.js': ['./winbin'], 'phones.js': ['../device-leases'] };
   for (const [k, files] of Object.entries(has)) for (const f of files) {
     const file = path.join(copies[k], f); const src = fs.readFileSync(file, 'utf8'); for (const [, m] of src.matchAll(/(?:require|import)\(\s*['"`]([^'"`$]+)['"`]/g)) { if (/^(node:|fs$|path$)/.test(m) || FINE[f]?.includes(m)) continue; assert(m.startsWith('./') && [m, `${m}.js`].some((x) => fs.existsSync(path.join(copies[k], x))), `${k}: ${f} loads ${m}, which is not beside it`); }
     if (f === 'wait-events.js') { const r = spawnSync(process.execPath, [file, '0', '1'], { encoding: 'utf8', timeout: 20000 }); assert.equal(r.status, 0, r.stderr); continue; }

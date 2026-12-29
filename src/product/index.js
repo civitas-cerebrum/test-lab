@@ -333,7 +333,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
       plugins: (_p, c) => c.plugins.dirs.map((d) => pluginOf(d).error).find(Boolean) ?? null,
       rules: (p, c) => (c.rules.source && !isUrl(c.rules.source) ? rulesFile(c.rules.source, p, workspace()).error ?? null : null),
     },
-    more: (p, c) => ({ plugins: c.plugins.dirs.map((d) => pluginOf(d)), rules: rulesInfo(p, c.rules.source), report: reports.status(p.id) }) });
+    more: (p, c) => ({ late: pipeline.keepRules(p.id), plugins: c.plugins.dirs.map((d) => pluginOf(d)), rules: rulesInfo(p, c.rules.source), report: reports.status(p.id) }) });
   ipcMain.handle('studio-user-fields', P(async (pid) => ({ ok: true, fields: await jiraFor(projects.get(pid)).userFields() })));
   // Settings → Project → "remove this project": Test Lab's own things for it go (its settings, its secrets, its list,
   // drafts and run records, its team's rules with every yes given for them), nothing else. Refused while one of its

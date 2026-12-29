@@ -34,7 +34,7 @@ let jira = null; const { world, BASE, plainStorage, sealFor } = require('./world
       ['--bg', '--setting-sources', 'project,local', '--plugin-dir', '/data/achilles', '--model', 'claude-opus-5-5', '--permission-mode', 'auto', '--settings', '/data/s/settings.json', '--name', 'SHOP-101 · Test', 'BRIEF']);
     const deny = ['Bash(git push:*)', 'Bash(gh pr create:*)', 'Bash(gh pr comment:*)', 'Bash(gh pr merge:*)', 'Bash(gh pr review:*)', 'Bash(gh pr edit:*)', 'Bash(gh pr close:*)', 'Bash(gh pr reopen:*)', 'Bash(gh pr ready:*)', 'Bash(gh issue:*)', 'Bash(gh release:*)', 'Bash(gh api:*)', 'Bash(npm publish:*)'];
     const allow = ['Write(.testlab/runs/**)', 'Edit(.testlab/runs/**)', 'Read', 'Glob', 'Grep', 'mcp__achilles__delegate_qa'];
-    const hooks = { PreToolUse: [{ matcher: 'Bash|PowerShell|Monitor|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: '"/usr/bin/node" "/data/guard/run-hook.js" pre "/data/s"' }] }], SessionStart: [{ hooks: [{ type: 'command', command: '"/usr/bin/node" "/data/guard/run-hook.js" env "/data/s"' }] }] };
+    const hooks = { PreToolUse: [{ matcher: 'Bash|PowerShell|Monitor|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit|WebFetch', hooks: [{ type: 'command', command: '"/usr/bin/node" "/data/guard/run-hook.js" pre "/data/s"' }] }], SessionStart: [{ hooks: [{ type: 'command', command: '"/usr/bin/node" "/data/guard/run-hook.js" env "/data/s"' }] }] };
     const at = { node: '/usr/bin/node', script: '/data/guard/run-hook.js', dir: '/data/s' };
     for (const a of ['supervised', 'auto']) assert.equal(JSON.stringify(S.settingsFor({ ...at, autonomy: a })), JSON.stringify({ permissions: { deny, allow }, hooks }), `settings, ${a}`);
     assert.equal(JSON.stringify(S.settingsFor({ ...at, autonomy: 'autonomous' })), JSON.stringify({ permissions: { deny, allow: [...allow, 'Bash', 'Agent', 'Task', 'Skill', 'mcp__achilles'] }, hooks }), 'settings, without asking');
@@ -58,8 +58,8 @@ let jira = null; const { world, BASE, plainStorage, sealFor } = require('./world
       same(argv.at(-1), '7f3e1a039c6b4d66f99e040b5b2af3026b3ce570396c9c7e12da54b03edc6d35', 'the whole message a run starts with');
       const settings = JSON.parse(fs.readFileSync(path.join(run.sdir, 'settings.json'), 'utf8'));
       assert.deepEqual(Object.keys(settings), [...(process.platform === 'win32' ? ['env'] : []), 'permissions', 'hooks']); // (Windows: which Bash, sessions.test.js)
-      assert.equal(settings.hooks.PreToolUse.length, 1); assert.equal(settings.hooks.PreToolUse[0].matcher, 'Bash|PowerShell|Monitor|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit'); assert.equal(settings.hooks.PreToolUse[0].hooks.length, 1);
-      same(file('settings.json').replace(/^ "env": \{[^}]*\},\r?\n/m, ''), '1dbba42ad20ea09fc77aa1b912fc89e3fc89f50d84fc1ac75c4b735a2905f16e', 'the settings file as written');
+      assert.equal(settings.hooks.PreToolUse.length, 1); assert.equal(settings.hooks.PreToolUse[0].matcher, 'Bash|PowerShell|Monitor|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit|WebFetch'); assert.equal(settings.hooks.PreToolUse[0].hooks.length, 1);
+      same(file('settings.json').replace(/^ "env": \{[^}]*\},\r?\n/m, ''), 'b78b64b46a4b9f79f0317e7eda3452bd255817884faca0a609bd0139b40297f6', 'the settings file as written');
       assert.deepEqual(JSON.parse(file('hook.json')).roots.slice(0, 2), ['<repo>', '/plugins/achilles']); assert.deepEqual(Object.keys(JSON.parse(file('hook.json'))), ['roots', 'protect', 'made'], 'the guard configuration holds nothing but the folders, Test Lab\'s own files and where a run finds what it made itself');
       assert.deepEqual(fs.readdirSync(run.sdir).filter((f) => f !== 'session.json').sort(), ['hook.json', 'settings.json'], 'nothing else beside the session');
       assert.deepEqual(fs.readdirSync(path.join(w.kit.data, 'guard')), ['run-hook.js'], 'one guard script');
@@ -293,6 +293,30 @@ let jira = null; const { world, BASE, plainStorage, sealFor } = require('./world
     const { spawnSync } = require('node:child_process'); const hook = (d) => JSON.parse(spawnSync(process.execPath, [path.join(w.kit.data, 'guard', 'run-custom.js'), 'pre', d], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'npm test' } }), encoding: 'utf8' }).stdout);
     assert.deepEqual(hook(run.sdir), {}); fs.writeFileSync(path.join(run.sdir, 'team.json'), '{'); assert.equal(hook(run.sdir).hookSpecificOutput.permissionDecision, 'deny'); assert.equal(hook(path.join(T, 'nowhere')).hookSpecificOutput.permissionDecision, 'deny', 'no rules, no command');
     await w.close(); console.log('c6 never use and budgets: named in the brief, refused in every spelling tried by a second guard beside the first, counted in file order, shared by a project\'s runs; unreadable rules refuse everything');
+  }
+
+  { // c6b the rules change while a run works: they hold from its next call on, whether it began with rules or without any
+    const { spawnSync } = require('node:child_process'); const custom = (hosts, limit = 9) => ({ admission: { never: { hosts } }, budgets: [{ name: 'maps', host: 'maps.example.com', limit, per: 'run' }] });
+    for (const [name, first] of [['with rules', custom(['old.example.com'])], ['without', null]]) {
+      const w = world(`c6b-${first ? 1 : 2}`, { agent: { autonomy: 'autonomous' }, ...(first ? { custom: first } : {}) }); const set = (c) => { const p = w.projects.get(w.pid); const r = w.projects.save({ ...p, custom: c }); assert(r.ok, r.problems?.join()); return w.pipe.keepRules(w.pid); };
+      jira.issues['SHOP-101'].fields.status.name = 'Ready for QA'; assert((await w.run('SHOP-101')).ok); await until(() => w.ticket('SHOP-101').state === 'needs-you'); const run = w.ticket('SHOP-101').runs.at(-1);
+      // asked as Claude Code asks: every guard the session's settings name for this tool, the strictest answer counts
+      const settings = fs.readFileSync(path.join(run.sdir, 'settings.json'), 'utf8'); const ask = (tool_name, tool_input) => { const all = JSON.parse(settings).hooks.PreToolUse.filter((x) => new RegExp(`^(${x.matcher})$`).test(tool_name)).map((x) => /"([^"]+\.js)" pre/.exec(x.hooks[0].command)[1]).map((f) => JSON.parse(spawnSync(process.execPath, [f, 'pre', run.sdir], { input: JSON.stringify({ tool_name, tool_input, cwd: w.projects.get(w.pid).repo }), encoding: 'utf8' }).stdout)); return all.map((x) => x.hookSpecificOutput).find((x) => x?.permissionDecision === 'deny')?.permissionDecisionReason ?? 'goes'; };
+      const curl = (host) => ask('Bash', { command: `curl https://${host}/cart` }); const page = (host) => ask('WebFetch', { url: `https://${host}/cart`, prompt: 'x' });
+      assert.deepEqual([curl('pay.example.com'), page('pay.example.com')], ['goes', 'goes'], name);
+      assert.deepEqual(set(custom(['pay.example.com'], 1)), [], `${name}: it holds for the run at work`); assert(/never to use the host "pay/.test(curl('pay.example.com')) && /never to use the host "pay/.test(page('pay.example.com')), `${name}: refused from then on`); assert.equal(curl('old.example.com'), 'goes', `${name}: what was taken off the list goes`);
+      if (!first) { const file = path.join(run.sdir, 'hook.json'); const h = JSON.parse(fs.readFileSync(file, 'utf8')); w.kit.driver.setRoots(run.sdir, h.roots, h.protect); assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).team, true, 'folders renewed during the run leave it standing'); }
+      assert.equal(curl('maps.example.com'), 'goes', `${name}: the one call of the budget, counted once`); assert(/budget "maps" allows 1 call/.test(curl('maps.example.com')), `${name}: the budget as it is now`); assert(/publish|push/i.test(ask('Bash', { command: 'git push origin main' })), 'the first guard still says no');
+      assert.equal(fs.readFileSync(path.join(run.sdir, 'settings.json'), 'utf8'), settings, 'the settings Claude Code read are left alone'); assert.deepEqual(set({}), []); assert.deepEqual([curl('pay.example.com'), curl('maps.example.com')], ['goes', 'goes'], `${name}: no rules any more`);
+      // the watch does it as well, for a change that did not come through Settings
+      { const p = w.projects.get(w.pid); assert(w.projects.save({ ...p, custom: custom(['late.example.com']) }).ok); await until(() => curl('late.example.com') !== 'goes'); }
+      // one an earlier Test Lab started has no guard for page fetches: that is told, and so is what could not be written
+      if (!first) { fs.writeFileSync(path.join(run.sdir, 'settings.json'), settings.replaceAll('|WebFetch', '')); assert.deepEqual(w.pipe.keepRules(w.pid), [{ key: 'SHOP-101', how: 'commands' }]); fs.writeFileSync(path.join(run.sdir, 'settings.json'), '{'); assert.deepEqual(w.pipe.keepRules(w.pid), [{ key: 'SHOP-101', how: 'not' }]); fs.writeFileSync(path.join(run.sdir, 'settings.json'), settings); }
+      // continued, its settings name the second guard themselves: it is asked once, not twice
+      w.kit.answer(w.pipe, w.pid); await w.settled('SHOP-101'); await until(async () => { const x = await w.pipe.continueSession(w.pid, run.id); return x.ok || null; }, 20000); const now = JSON.parse(fs.readFileSync(path.join(run.sdir, 'settings.json'), 'utf8')); assert(now.hooks.PreToolUse.some((x) => x.hooks[0].command.includes('run-custom.js')) && !JSON.parse(fs.readFileSync(path.join(run.sdir, 'hook.json'), 'utf8')).team, name);
+      await w.close();
+    }
+    console.log('c6b rules that change while a run works hold from its next command or page fetch on, also when it began without any; what does not hold yet is told');
   }
 
   { // c7 the check before posting: everything asked before the first write, a yes for exactly that content, what it changed is read first
