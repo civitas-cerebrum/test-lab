@@ -19,7 +19,7 @@
   // it goes no further without the person: a question, what could not be saved, a ticket another project has posted already or
   // that came back in a way Test Lab does not start a run for by itself (decideWhy)
   const needsMe = (t) => t?.state === 'needs-you' || !!t?.notSaved || !!t?.decide;
-  const groupOf = (t) => (needsMe(t) ? 'needs-you' : null) ?? gateWaits(t) ?? (maybeArrived(t) ? 'may have arrived' : postFailed(t) ? 'posting failed' : t.state);
+  const groupOf = (t) => (needsMe(t) ? 'needs-you' : null) ?? gateWaits(t) ?? (maybeArrived(t) ? 'may have arrived' : postFailed(t) ? 'posting failed' : t.comesBack ? 'queued' : t.state); // (comesBack: its session works after all, and its run goes on in its turn)
   // what the coordinator asked for in Jira and is not over: it waits for the person whatever the ticket's own run does
   const requestsWaiting = (t) => (t?.requests ?? []).filter((r) => r.state === 'waiting' || r.state === 'sending');
   // it waits for the person: a question, a draft, a post that did not get through, something the coordinator asks for

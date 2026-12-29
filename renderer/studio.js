@@ -39,7 +39,7 @@ const ticketTip = (t) => (t.state !== 'queued' || t.needsOk ? stateTip(t.state) 
 
 // which group a ticket is in, what waits for the person, ages and reasons: renderer/ticket-list.js
 const DECIDE_LABEL = { again: 'came back again', app: 'moved back by an automation', before: 'back since an earlier version', unsure: 'handed back?' };
-const stateLabel = (t) => (t.notSaved ? 'not saved yet' : t.stopping ? (t.stopping === 'pause' ? 'pausing' : 'stopping') : t.decide ? DECIDE_LABEL[t.decideWhy] ?? 'posted from another project' : null) ?? gateWaits(t) ?? (maybeArrived(t) ? 'may have arrived' : postFailed(t) ? 'posting failed' : STATE_LABEL[t.state] ?? t.state);
+const stateLabel = (t) => (t.notSaved ? 'not saved yet' : t.stopping ? (t.stopping === 'pause' ? 'pausing' : 'stopping') : t.decide ? DECIDE_LABEL[t.decideWhy] ?? 'posted from another project' : null) ?? gateWaits(t) ?? (t.comesBack ? 'waits its turn' : maybeArrived(t) ? 'may have arrived' : postFailed(t) ? 'posting failed' : STATE_LABEL[t.state] ?? t.state);
 const project = () => studio.data?.projects.find((p) => p.id === studio.pid) ?? null;
 // In a question about a ticket: two projects can have the same ticket, and a notification can open the other one behind it
 const ofProject = (pid) => { const all = studio.data?.projects ?? []; const p = all.length > 1 && all.find((x) => x.id === pid); return p ? `<div class="dim" data-of-project>Project: <b>${esc(p.name)}</b></div>` : ''; };
@@ -824,7 +824,8 @@ const EV = { you: ['you', 'you'], say: ['say', 'agent'], note: ['peer', 'hand-ba
 // The run as plain steps (renderer/activity.js); "show details" switches to the raw lines
 // the run as plain steps; with details on, each step keeps its label and shows its own lines under it
 function stepsHtml2(t, active, details) {
-  const steps = plainSteps(studio.events, { state: active ? 'running' : t.state, bugs: bugsOf(t).filter((b) => b.state !== 'not a bug').length });
+  const all = studio.events ?? []; const last = t.comesBack ? all.findLastIndex((e) => e.kind !== 'error') + 1 : all.length; // (what was said when it was taken for ended is not so)
+  const steps = plainSteps(all.slice(0, last), { state: active ? 'running' : t.comesBack ? 'queued' : t.state, bugs: bugsOf(t).filter((b) => b.state !== 'not a bug').length });
   if (!steps.length) return '<div class="s-timeline dim">No run yet.</div>';
   const g = { done: ['pass', '✓'], now: ['run', '●'], failed: ['fail', '✗'] };
   // a vertical timeline, one row per stage of the run (however often the run went back to it), in the order the stages
@@ -919,6 +920,7 @@ function overviewMark(t, active) {
   if (postFailed(t)) return ['didnt', '●', 'posting failed'];
   if (t.state === 'awaiting-approval') return ['ready', '●', gateWaits(t) ?? 'ready to post'];
   if (t.state === 'paused') return ['paused', '⏸', 'paused'];
+  if (t.comesBack) return null;
   if (DIDNT.includes(t.state)) return [t.state === 'stopped' ? 'stopped' : 'didnt', '●', "didn't finish"];
   return null;
 }
@@ -990,6 +992,8 @@ function pinHtml(t, active) {
   if (t.state === 'posting') return postingHtml(t);
   // a ticket posted before whose later run did not finish: how to go on comes first, what was posted stays below it
   if (t.posted && !DIDNT.includes(t.state)) return postedHtml(t);
+  // it had been taken for ended, and its session works after all: nothing went wrong, and nothing has to be pressed
+  if (t.comesBack) return `<section class="pin q" id="pin" tabindex="-1" data-pin="comes-back"><div class="pin-h"><span class="what warn">Waits its turn</span><span class="aside">its session works</span></div><div class="s-msg">${esc(t.error ?? '')}</div></section>`;
   const mine = t.state === 'stopped' && !t.notStarted; // the person's own stop is no failure: grey, and said once
   if (DIDNT.includes(t.state)) return `<section class="pin ${mine ? 'done' : 'rec'}" id="pin" tabindex="-1" data-pin="recovery"><div class="pin-h"><span class="what ${mine ? '' : 'bad'}">${t.notStarted ? (t.notStarted === 'continued' ? 'Was not continued' : 'Did not start') : mine ? 'Stopped by you' : 'Didn\'t finish'}</span><span class="aside">${esc(t.notStarted ? `${t.runs?.at(-1)?.late ? 'Claude Code did not answer in time' : t.resumable ? 'its session is kept' : 'no session was started'}, nothing ${t.resumable ? 'more ' : ''}was tested` : mine ? 'its session is kept' : t.state === 'interrupted' ? 'Test Lab was closed during the run' : 'the run ended early')}</span></div>${t.error && !/^Stopped by you\./.test(t.error) ? `<div class="${t.state === 'interrupted' ? '' : 'g fail '}s-msg">${t.notStarted ? `${t.notStarted === 'continued' ? 'Was not continued' : 'Did not start'}: ` : ''}${esc(t.error)}</div>` : ''}${t.lastStep && !t.notStarted ? `<div class="laststep dim">Stopped at: ${esc(t.lastStep)}</div>` : ''}${canRunNow(t) ? `<div class="frow2"><span class="runctl" role="group" aria-label="Recovery">${t.resumable ? `<button type="button" class="btn primary" data-s="resume">${icon('play')}Continue</button>` : ''}<button type="button" class="btn" data-s="start-over">${icon('replay')}Start over</button></span>${t.untrusted?.length ? `<button class="btn" data-s="run-without" title="Starts the run without ${esc(t.untrusted.join(', '))}. The session cannot read that folder; nothing about Claude Code's trust is changed.">Run without that folder</button>` : ''}</div><div class="dim">${t.resumable ? 'Continue goes on where it stopped, in the same session. Start over begins a fresh run.' : 'Start over begins a fresh run.'}</div>` : playHtml(t, null, false) ? `<div class="frow2">${playHtml(t, null, false)}</div>${t.resumable ? '' : '<div class="dim">It begins a fresh run.</div>'}` : '<div class="faint">It can be continued once the ticket that is running now is done.</div>'}</section>${t.posted ? postedHtml(t, true) : ''}`;
   return '';
@@ -1106,7 +1110,7 @@ function queuedSays(t) {
   const st = studio.status; const busy = busyKey();
   // an attached session picks the tickets: Test Lab starts none by itself but what the person asked for here
   if (st?.auto && st.on && !(t.asked && t.pressed)) return `${st.auto.name} picks up this project's tickets, in its own session, so Test Lab does not start this one by itself. To test it here, press ${busy ? `"${askedText(busy, false)}"` : 'Run test'}.`;
-  const at = t.place > 1 ? ` It is ${nth(t.place)} in the queue.` : '';
+  const at = (t.place > 1 ? ` It is ${nth(t.place)} in the queue.` : '') + (t.behind?.length ? ` ${t.behind.join(', ')} was cut off and goes first if it can go on by then.` : '');
   if (t.held) return t.asked || st?.on ? 'It is in the queue and starts by itself once it is free.' : `It is in the queue. Auto pick-up is off, so it does not start by itself: press ${busy ? `"${askedText(busy, false)}"` : 'Run test once it is free'}.`;
   if (t.asked) return `${busy ? `It was asked for and starts by itself after ${busy}.` : 'It was asked for and starts by itself.'}${at}`;
   return st?.on ? 'It is in the queue and starts by itself when its turn comes.' + at : `It is in the queue, but auto pick-up is off, so it does not start by itself: press ${busy ? `"${askedText(busy, false)}"` : 'Run test'}, or switch auto pick-up on.`;

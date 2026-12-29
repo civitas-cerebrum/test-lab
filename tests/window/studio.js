@@ -202,6 +202,10 @@ module.exports = (win, app, getProduct = () => null) => {
         if (ctl !== JSON.stringify(['Pause', 'Stop']) || !nav) throw new Error(`the Loop's keys do not open the ticket page with its controls: ${JSON.stringify({ ctl, nav })}`);
       }
       await vocab('a run asking permission', [/needs you/i]);
+      // 1w its session works after all and waits its turn: nothing on the ticket says that it went wrong; and one behind a run that was cut off says so
+      { const x = JSON.parse(await js(`(() => { const was = studio.events; try { const t = { key: 'SHOP-101', state: 'failed', comesBack: true, error: 'The session of SHOP-101 works after all.', runs: [{ id: 'a', job: 'b', sessionId: 'c' }] }; studio.events = [{ kind: 'say', text: 'Reading the change' }, { kind: 'error', text: 'The session ended before it wrote a verdict.' }]; return JSON.stringify({ pin: pinHtml(t, null), steps: stepsHtml2(t, false, false), plain: stepsHtml2({ ...t, comesBack: false }, false, false), label: stateLabel(t), mark: overviewMark(t, null), says: queuedSays({ key: 'SHOP-104', state: 'queued', asked: true, pressed: true, place: 2, behind: ['SHOP-101'] }) }); } finally { studio.events = was; } })()`));
+        log('1w waits its turn:', x.label, '|', x.says); if (/finish|ended early|went wrong|Continue|Start over/.test(x.pin + x.steps) || !/works after all/.test(x.pin) || !/finish/.test(x.plain) || x.label !== 'waits its turn' || x.mark) throw new Error(`a run that goes on reads as one that failed: ${JSON.stringify(x)}`);
+        if (!/It is 2nd in the queue\. SHOP-101 was cut off and goes first if it can go on by then\./.test(x.says)) throw new Error(`the run before it is not named: ${x.says}`); }
       { const labels = await js(`JSON.stringify(STATE_LABEL)`); log('1v state names:', labels); const L = JSON.parse(labels); if (L['needs-you'] !== 'needs you' || L.failed !== "didn't finish" || L.interrupted !== "didn't finish" || L['awaiting-approval'] !== 'ready to post') throw new Error(`state names are not the one vocabulary: ${labels}`); }
       {
         await js(`(() => { studio.sel = 'SHOP-101'; renderStudio(); })()`); // 8i borrowed the selection
