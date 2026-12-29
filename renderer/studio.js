@@ -874,6 +874,8 @@ function playHtml(t, active, canRun, attrs = (act) => `data-s="${act}"`) {
   const later = () => (!page || !after || after === t.key || (t.decide && t.decideWhy) || !['queued', 'removed', 'skipped', ...DIDNT, ...(resume || t.envMoved ? ['paused'] : [])].includes(t.state) ? '' : (t.asked && !t.decide ? '' : `<button type="button" class="btn primary run-after" ${attrs('run-after')} title="${esc(`It ${resume ? 'continues where it stopped' : 'is tested'} by itself when ${after} is done, with auto pick-up on or off`)}">${icon('play')}${esc(askedText(after, resume, t.state === 'paused'))}</button>`) + take());
   let out = '';
   if (t.stopping) out = ''; // it is on its way: a second press would change nothing
+  // it is being started, and the team is still asked: it can be called off
+  else if (studio.status?.asking === t.key && !active && t.state !== 'paused') out = !page ? b('stop', 'Do not start it', 'stop', 'danger') : take() || `<button type="button" class="btn" ${attrs('call-off')} title="No session is started for it">${DIDNT.includes(t.state) ? 'Do not continue it' : 'Do not run it again'}</button>`;
   else if (active) out = b('pause', 'Pause', 'pause') + b('stop', 'Stop', 'stop', 'danger');
   else if (t.state === 'paused') out = (!canRun ? later() : t.envMoved ? b('replay', 'Start over', attrs('x') === 'data-s="x"' ? 'start-over' : 'run', 'primary') : b('play', 'Resume', 'resume', 'primary')) + b('stop', 'Stop', 'stop', 'danger');
   else if (!canRun) out = later() + (t.state === 'removed' ? b('queue', 'Add to queue', 'enqueue') : '');
@@ -976,7 +978,7 @@ function earlierDraftHtml(t) {
   // Run again was pressed and the run has to wait: the draft is still the ticket's own, and leaving the queue gives it back
   const own = t.state === 'queued' && ['awaiting-approval', 'rejected'].includes(t.stood) ? t.draft : null; if (!list.length && !own) return '';
   const kept = !own ? '' : `<div class="pe-row" data-queued-draft><span class="grow"><b>${t.stood === 'rejected' ? 'The draft you did not post is kept' : 'The draft that waited for you is kept'}:</b> ${esc(own.verdict ?? 'no verdict')}${own.summary ? `, "${esc(own.summary)}"` : ''}${postRecord.typedIn(own) ? ' <span class="faint">(with your edits)</span>' : ''}</span>
-    <button type="button" class="btn" data-s="dequeue" data-key="${esc(t.key)}" ${studio.status?.asking === t.key ? 'disabled title="Its new run is starting"' : `title="Takes the ticket off the queue, so it is not run again. ${t.stood === 'rejected' ? 'The draft is there as you left it' : 'The draft waits for your approval as before'}. Nothing is posted."`}>Bring this draft back</button></div>`;
+    <button type="button" class="btn" data-s="dequeue" data-key="${esc(t.key)}" ${`title="Takes the ticket off the queue, so it is not run again. ${t.stood === 'rejected' ? 'The draft is there as you left it' : 'The draft waits for your approval as before'}. Nothing is posted."`}>Bring this draft back</button></div>`;
   const busy = ['running', 'needs-you', 'posting', 'queued'].includes(t.state);
   const line = (d, i) => `<div class="pe-row"><span class="grow">${i === 0 ? `<b>${esc(EARLIER_WHY[d.why] ?? 'The draft was set aside')}${d.setAsideAt ? `, ${esc(agoShort(d.setAsideAt))}` : ''}.</b> The draft before it ${d.wasPosted ? 'was posted' : 'is kept'}: ` : `<span class="faint">${d.wasPosted ? `posted ${esc(agoShort(d.wasPosted))}` : `set aside ${esc(agoShort(d.setAsideAt))}`}:</span> `}${esc(d.verdict ?? 'no verdict')}${d.summary ? `, "${esc(d.summary)}"` : ''}${postRecord.typedIn(d) ? ' <span class="faint">(with your edits)</span>' : ''}${d.wasPosted ? '' : ((w) => (w ? ` <span class="faint">(sent already: ${esc(w)})</span>` : ''))(postRecord.words(postRecord.sentOf(t, d)))}</span>
     <button class="btn" data-s="restore-draft" data-i="${i}"${d.setAsideAt ? ` data-at="${esc(d.setAsideAt)}"` : ''} ${busy ? `disabled title="${t.state === 'queued' ? 'The ticket is queued for a new run. Take it off the queue first' : t.state === 'posting' ? 'Once the posting is over' : 'Once this ticket\'s run has ended'}"` : 'title="Puts this draft back for your approval. The draft it replaces is kept here in its place. Nothing is posted."'}>Bring this draft back</button></div>`;
@@ -1733,7 +1735,7 @@ async function act(name, fn, key = null, pid = studio.pid) {
   if (r?.deferred || r?.held || r?.unsaved) await loadStatus(); // it waits: its page says for what, as long as it is so. A note would stay after it
   const of = studio.pid === pid ? studio.status?.tickets.find((t) => t.key === key) : null;
   // a button of the list, pressed without opening the ticket: said right there, with the ticket's key
-  if (r && r.ok === false && !(r.deferred && of?.deferred) && !(open && r.held && of?.held) && !(open && r.unsaved && of && !of.notSaved) /* (it is on record by now) */) { const why = r.error ?? 'That did not work.'; say(!open && of && !why.startsWith(key) ? `${key}: ${why}` : why, open ? key : null, pid); if (of?.held) studio.noted.held = key; if (r.unsaved && of?.notSaved) studio.noted.notSaved = key; /* (only what the status tells of can be seen to end) */ }
+  if (r && r.ok === false && !r.calledOff && !(r.deferred && of?.deferred) && !(open && r.held && of?.held) && !(open && r.unsaved && of && !of.notSaved) /* (it is on record by now) */) { const why = r.error ?? 'That did not work.'; say(!open && of && !why.startsWith(key) ? `${key}: ${why}` : why, open ? key : null, pid); if (of?.held) studio.noted.held = key; if (r.unsaved && of?.notSaved) studio.noted.notSaved = key; /* (only what the status tells of can be seen to end) */ }
   await loadStatus(); renderStudio(); return r;
 }
 
@@ -1885,6 +1887,7 @@ document.addEventListener('click', async (e) => {
     if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); }
     return;
   }
+  if (a === 'call-off') return act('stop', () => S().stop(pid, t.key), t.key, pid);
   if (a === 'pause') return act('pause', () => S().pause(pid), t.key);
   if (a === 'resume') { const r = await withOk(pid, t.key, { resume: true }, () => act('resume', () => S().resume(pid, t.key), t.key, pid)); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }
   if (a === 'open-session') { const tk = (studio.status?.tickets ?? []).find((x) => x.key === btn.dataset.key); return openSessionOf(pid, btn.dataset.key, sessionRun(tk)?.id ?? null); }

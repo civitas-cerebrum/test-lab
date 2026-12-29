@@ -1968,6 +1968,11 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // tick and a "run now" click) would otherwise both pass the check and start the same ticket twice, the first of
   // them no longer tracked or stoppable.
   const starting = new Map(); // pid -> key being started
+  // A start that is under way and has no session yet can be called off, whatever it waits for (Jira, the team's check, a phone):
+  // begun: pid -> { key, off, wake }. It is marked, what is asked for it is left, and nothing of it comes any more
+  const begun = new Map(); const offFor = (pid, key) => { const b = begun.get(pid); return b?.key === key && b.off; };
+  const callOff = (pid, key) => { const b = begun.get(pid); if (!b || b.key !== key || live.get(pid)?.key === key) return false; b.off = true; b.wake?.(); return true; };
+  const wasOff = (key) => ({ ok: false, calledOff: true, error: `${key} did not start: you called it off` });
   const asking = new Map(); // pid -> key whose start waits for the team's check (it may take minutes, and the ticket says so)
   // alone: a start nobody pressed; a person may test a ticket that another project here has posted already
   // fresh: the loop's files are read now, not as they were at the last look
@@ -2001,7 +2006,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     if (mine || (by === 'person' && !opts.alone)) limitAgain();
     if (mine && known && (known.runs?.length || autoOf(projects.get(pid))) && !known.pressed && !IN_HAND.includes(known.state)) try { update(pid, (st) => press(st.tickets[key])); } catch { /* the start says that nothing can be saved */ }
     const busy = live.get(pid)?.key ?? starting.get(pid);
-    if (busy) return busy === key ? { ok: true, already: true } : { ok: false, error: `${busy} is running; one ticket runs at a time` };
+    if (busy) return offFor(pid, key) ? { ok: false, error: `${key} is being called off. Try again in a moment` } : busy === key ? { ok: true, already: true } : { ok: false, error: `${busy} is running; one ticket runs at a time` };
     { const left = holding(pid); if (left) return { ok: false, held: true, error: heldBy(left) }; const back = comingBack(pid); if (back && back.key !== key) return { ok: false, held: true, error: backSays(back) }; }
     if (beingSent(pid, key)) return { ok: false, error: SENDING(key) };
     { const no = noEngine(); if (no) return { ok: false, error: no }; }
@@ -2009,13 +2014,13 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     if (held) { noteHeld(pid, key, held); return { ok: false, held: true, error: held }; }
     const p = projects.get(pid); const need = p ? needOf(p, peek(pid).tickets[key], { resume: !!opts.resume, withoutUntrusted: !!opts.withoutUntrusted }) : [];
     if (need.length) return heldByTrust(p, need);
-    starting.set(pid, key);
+    starting.set(pid, key); begun.set(pid, { key, off: false, wake: null });
     // A start someone pressed is written down until the run is there: it may wait minutes for the team's check, and when Test
     // Lab is closed meanwhile the ticket says at the next start that nothing came of it. (What was asked for starts by itself.)
     const noted = !opts.alone && !!known && !known.asked && !known.rerunAsked; if (noted) try { update(pid, (st) => { const t = st.tickets[key]; if (t) { t.starts = { at: now(), ...(opts.resume ? { resume: true } : {}) }; delete t.startLost; } }); } catch { /* the start itself says that nothing can be saved */ }
     try { return await startRun(pid, key, { ...opts, by }); }
     catch (err) { const s = live.get(pid); if (s?.key === key && !s.job && !s.ending && s.fail) return s.fail(String(err.message ?? err)); throw err; } // a start that broke off never leaves the ticket "running"
-    finally { starting.delete(pid); if (noted && !closed && peek(pid).tickets[key]?.starts) try { update(pid, (st) => { delete st.tickets[key]?.starts; }); } catch { /* said at the next start of Test Lab at worst */ } }
+    finally { starting.delete(pid); begun.delete(pid); if (noted && !closed && peek(pid).tickets[key]?.starts) try { update(pid, (st) => { delete st.tickets[key]?.starts; }); } catch { /* said at the next start of Test Lab at worst */ } }
   }
   // A run that may not start now, for a reason of the team's. Later: a ticket in the queue keeps its place, with the reason
   // and when it is tried again. No: it is taken out of the queue and says why (it would be asked about again at every tick).
@@ -2037,6 +2042,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     Object.assign(t, { state, error: was.error ?? null }); toHand(t); if (!was.manual) t.manual = false; for (const k of ['asked', 'askedAgain', 'pressed', 'deferred', 'withoutUntrusted']) delete t[k]; return true;
   }
   function notStarted(pid, key, why, continuing, { byQueue = false, withoutUntrusted = false } = {}) {
+    if (offFor(pid, key)) return wasOff(key); // (it is as the person left it)
     const t0 = load(pid).tickets[key]; const target = { screen: 'ticket', pid, key }; const waits = t0?.state === 'queued' || (t0?.state === 'awaiting-approval' && t0.rerunAsked);
     if (why.later) {
       const cause = why.later.cause ?? null; const d0 = t0?.deferred; const same = !!cause && d0?.cause === cause; const kept = { ...(continuing || d0?.resume ? { resume: true, ...(d0?.cut ? { cut: d0.cut } : {}) } : {}), ...(cause ? { since: same ? d0.since : now(), ...(same && d0.told ? { told: true } : {}) } : {}) };
@@ -2095,11 +2101,13 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     const before = resume ? sessionOf(known) : null;
     if (resume && !before) return { ok: false, error: 'This ticket has no run to resume; start it again instead.' };
     // the team's rules and tools: everything that can stop the run is asked before anything of the ticket changes
-    let x = null;
+    let x = null; if (offFor(pid, key)) return wasOff(key);
     if (team && hasRules(project)) {
+      const me = begun.get(pid); const off = new Promise((r) => { if (me) me.wake = () => { me.kill?.(); r(null); }; });
       if (project.custom?.admission?.command?.argv?.length) { asking.set(pid, key); onChange(pid); }
-      try { x = await team.prepare({ project, key, issue, resume: !!before, env: shellEnv(project), mask: maskFor(pid, project) }); } finally { if (asking.delete(pid) && !closed) onChange(pid); }
+      try { const asked = team.prepare({ project, key, issue, resume: !!before, env: shellEnv(project), mask: maskFor(pid, project), start: me }); asked.catch(() => {}); x = await Promise.race([asked, off]); } finally { if (me) { me.wake = null; me.kill = null; } if (asking.delete(pid) && !closed) onChange(pid); }
     }
+    if (offFor(pid, key)) return wasOff(key);
     if (closed) return { ok: false, error: `The run did not start: ${CLOSING}` };
     if (x && !x.ok) return notStarted(pid, key, x, !!before, { byQueue, withoutUntrusted });
     if (x) {
@@ -2123,6 +2131,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     // its phone first: without the lease nothing is started and nothing is written down
     const sdir = before?.sdir ?? sessionDir(pid, runId); const need = phoneNeed(project, known ?? { summary: issue.summary }, stage); const desk = phones?.on() ? phones.desk(runId, { sdir, ticket: key, project: project.name }) : null; let phone = null;
     if (need) { const got = await desk.takeAny(need.phones); if (closed || !got.ok) { await desk.letGo('the run did not start'); return closed ? { ok: false, error: `The run did not start: ${CLOSING}` } : notStarted(pid, key, waitFor(got), !!before, { byQueue, withoutUntrusted }); } phone = got.phone; if (peek(pid).tickets[key]?.state === 'posting') { await desk.letGo('the run did not start'); return { ok: false, error: `${key} is being posted; run it when that is done.` }; } }
+    if (offFor(pid, key)) { await desk?.letGo('the run did not start'); return wasOff(key); } // (from here to its slot nothing is waited for)
     // the way here can take minutes (Jira, the team's check, the phone): who holds the ticket by now is asked once more
     { const why = holder(key, pid, alone && !peek(pid).tickets[key]?.hereToo, undefined, true); if (why) { await desk?.letGo('the run did not start'); noteHeld(pid, key, why); return { ok: false, held: true, error: why }; } }
     // the run's own folder (its verdict and evidence) is inside the project, where the session may write without a
@@ -3411,9 +3420,11 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
 
     // stop: the running ticket's run, or (with a key) a paused ticket, which then can no longer be continued
     async stop(pid, key = null) {
-      const slot = live.get(pid);
+      const slot = live.get(pid); if (!slot && !key) key = starting.get(pid) ?? null; // (one that is being started has no session yet)
       if (key && slot?.key !== key) {
-        if (peek(pid).tickets[key]?.state !== 'paused') return { ok: false, error: `${key} is not running or paused` };
+        const off = callOff(pid, key); const is = peek(pid).tickets[key]?.state; if (off && is === 'queued') return this.dequeue(pid, key);
+        if (off && is !== 'paused') { if (peek(pid).tickets[key]?.rerunAsked) update(pid, (st) => { const t = st.tickets[key]; for (const k of ['rerunAsked', 'asked', 'askedAgain', 'pressed']) delete t[k]; }); onChange(pid); return { ok: true }; } // (it is what it was before the press)
+        if (is !== 'paused') return { ok: false, error: `${key} is not running or paused` };
         const x = await endParked(pid, key, 'you stopped it'); if (!x.ok) return x;
         update(pid, (st) => { const t = st.tickets[key]; if (t?.state === 'paused') { t.state = 'stopped'; t.error = 'Stopped by you.'; } }); return { ok: true };
       }
@@ -3581,7 +3592,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     // remove from the queue (the waiting slot only, never a run): the ticket always keeps its record, or the next Jira check
     // would take one the filter finds for a new one, test it and post. It leaves the queue and a Jira check does not requeue it.
     // byHand: no check had found it, so its stage was only assumed; the first one that does find it sets the stage, no more
-    dequeue(pid, key) { let ok = false; let cutOff = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state === 'posted' && turnOf(t)) { setTurn(t, null); t.movedOut = null; ok = true; return; } if (t?.state !== 'queued' || live.get(pid)?.key === key || starting.get(pid) === key) return; delete t.startLost; delete t.hereToo; cutOff = !!t.deferred?.resume; if (backAsItWas(t)) setTurn(t, null); else if (cutOff) { t.state = t.deferred.paused ? 'paused' : 'stopped'; t.error = t.deferred.paused ? t.deferred.said : 'Stopped by you.'; setTurn(t, null); delete t.asked; delete t.pressed; delete t.deferred; } /* its run was cut off: it can still be continued */ else { if (t.manual && t.outside !== false) t.byHand = true; t.state = 'removed'; t.manual = false; setTurn(t, null); delete t.asked; delete t.pressed; delete t.deferred; } ok = true; }); if (cutOff) endParked(pid, key, 'you took its ticket off the queue').catch(() => {}); return ok ? { ok: true } : { ok: false, error: 'That ticket is not waiting in the queue' }; },
+    dequeue(pid, key) { let ok = false; let cutOff = false; const off = callOff(pid, key); if (off && peek(pid).tickets[key]?.state !== 'queued') return this.stop(pid, key); update(pid, (st) => { const t = st.tickets[key]; if (t?.state === 'posted' && turnOf(t)) { setTurn(t, null); t.movedOut = null; ok = true; return; } if (t?.state !== 'queued' || live.get(pid)?.key === key || (starting.get(pid) === key && !off)) return; delete t.startLost; delete t.starts; delete t.hereToo; cutOff = !!t.deferred?.resume; if (backAsItWas(t)) setTurn(t, null); else if (cutOff) { t.state = t.deferred.paused ? 'paused' : 'stopped'; t.error = t.deferred.paused ? t.deferred.said : 'Stopped by you.'; setTurn(t, null); delete t.asked; delete t.pressed; delete t.deferred; } /* its run was cut off: it can still be continued */ else { if (t.manual && t.outside !== false) t.byHand = true; t.state = 'removed'; t.manual = false; setTurn(t, null); delete t.asked; delete t.pressed; delete t.deferred; } ok = true; }); if (cutOff) endParked(pid, key, 'you took its ticket off the queue').catch(() => {}); return ok ? { ok: true } : { ok: false, error: 'That ticket is not waiting in the queue' }; },
     // A run the coordinator asks for, under the project's own rules. What a Run click in the window would not offer is
     // refused in words: a ticket in a status the team said Test Lab never touches, one that is in hand, one already
     // tested (unless "rerun"), one whose draft waits for approval (unless the request says to discard it; the draft is
