@@ -36,19 +36,19 @@
   const base = (p) => String(p ?? '').split(/[\\/]/).pop();
   const REAL = ['bug', 'real-in-source'];
 
-  // rows without an id get one: { row index -> D-id }. recs: the run's confirmed defects { id, words, files }.
-  function matchIds(rows, recs, tags) {
+  // rows without an id get one: { row index -> D-id }. recs: the runs' confirmed defects { id, words, files }; fits(row, rec): the
+  // record can be of a run that row is of.
+  function matchIds(rows, recs, tags, fits) {
     const df = new Map(); for (const r of recs) for (const w of r.words) df.set(w, (df.get(w) ?? 0) + 1);
     const idf = (w) => Math.log((recs.length + 1) / ((df.get(w) ?? 0) + 0.5));
     // the share of the title's (known) words that the defect has, each weighed by how rare it is among the defects
     const score = (q, r) => { let got = 0; let all = 0; for (const w of words(q)) { if (!df.has(w)) continue; const i = idf(w); all += i; if (r.words.has(w)) got += i; } return all ? got / all : 0; };
-    const taken = new Set(rows.map((x) => x.id).filter(Boolean));
+    const taken = new Set(recs.filter((r) => rows.some((x) => x.id && fits(x, r) && x.ids.some((y) => y.id === r.id))).map((r) => r.id));
     const pairs = [];
     rows.forEach((x, i) => {
-      if (x.id) return;
       const onlyComment = x.state === 'in the comment';
       for (const r of recs) {
-        if (taken.has(r.id)) continue;
+        if (taken.has(r.id) || !fits(x, r) || x.ids.some((y) => r.of == null || y.of == null || y.of === r.of)) continue; // (it has a number of that run)
         const tag = tags.get(r.id);
         // a bug only in the comment is one the comment tags, with the same severity
         if (onlyComment && tags.size && (!tag || (x.severity && tag.severity !== x.severity))) continue;
@@ -70,34 +70,44 @@
   }
 
   function bugRows(t, dd) {
-    const d = t.draft ?? {}; const rows = []; const began = (id) => { let r = t.runs?.find((x) => x.id === id); for (let i = 0; r?.resumedFrom && i < 50; i += 1) r = t.runs.find((x) => x.id === r.resumedFrom); return Date.parse(r?.startedAt) || null; };
-    const since = d.runId ? began(d.runId) : null;
+    const d = t.draft ?? {}; const rows = []; const runs = t.runs ?? [];
+    // A run, by the id of the one it began with (a resumed run goes on with its numbers). A draft stands for its run, also the
+    // second one its session wrote; one that is not kept any more, or is no run's, for itself (its time).
+    const first = (id) => { let x = runs.find((y) => y.id === id); for (let i = 0; x?.resumedFrom && i < 50; i += 1) x = runs.find((y) => y.id === x.resumedFrom) ?? { id: x.resumedFrom }; return x?.id ?? id ?? null; };
+    const kept = [d, d.prior?.draft, ...(t.earlier ?? [])].filter(Boolean);
+    const runOf = (of) => first(kept.find((y) => y.at === of && of)?.runId) ?? of ?? null;
+    const cur = first(d.runId) ?? d.at ?? null;
+    // the run a record on disk is of: the last that had begun by then; null when its time is not told (a day is not enough), or is from before the first (a session writes the time itself)
+    const starts = runs.filter((x) => first(x.id) === x.id && Date.parse(x.startedAt)).map((x) => [Date.parse(x.startedAt), x.id]).sort((x, y) => x[0] - y[0]);
+    const runAt = (time) => { const ms = /T\d\d:/.test(String(time ?? '')) ? Date.parse(time) : NaN; return ms && starts.length ? starts.findLast(([from]) => from <= ms)?.[1] ?? null : null; };
+    const known = (of) => starts.some(([, id]) => id === of); const fits = (x, r) => r.of == null || x.runs.some((of) => !known(of) || of === r.of);
     const lineOf = (title) => String(d.text ?? '').split('\n').find((l) => normTitle(l).includes(normTitle(title)) && normTitle(title)) ?? '';
-    // of: the draft (its time) a bug came with, which stands for its run; null: a run's record, or a version that did not say
+    // of: the run a bug is of (runOf); null when that is not known (a version that did not say)
     const apart = (x, r) => (r.key && x.key && r.key !== x.key) || (r.id && x.ids.some((y) => y.of === (r.of ?? null) && y.id !== r.id) && !x.ids.some((y) => y.of === (r.of ?? null) && y.id === r.id)); // two keys are two bugs, two numbers of one run too
     const add = (r, { loose = false } = {}) => {
       const of = r.of ?? null; const at = r.id ? { of, id: r.id } : null; const free = rows.filter((x) => !apart(x, r)); const title = normTitle(r.title);
       let hit = rows.find((x) => r.key && x.key === r.key) ?? (at ? free.find((x) => x.ids.some((y) => y.of === of && y.id === r.id)) : null) ?? free.find((x) => title && normTitle(x.title) === title);
-      if (!hit && loose) { const c = free.filter((x) => x.loose && x.of === of && holds(x.title, r.title)); if (c.length === 1) [hit] = c; }
-      if (!hit) { hit = { ...r, of, ids: at ? [at] : [], loose }; rows.push(hit); return hit; }
+      if (!hit && loose) { const c = free.filter((x) => x.loose && x.runs.includes(of) && holds(x.title, r.title)); if (c.length === 1) [hit] = c; }
+      if (!hit) { hit = { ...r, of, runs: [of], ids: at ? [at] : [], loose }; rows.push(hit); return hit; }
       for (const [k, v] of Object.entries(r)) if (v != null && v !== '' && (hit[k] == null || hit[k] === '')) hit[k] = v;
       if (at && !hit.ids.some((y) => y.of === of && y.id === r.id)) hit.ids.push(at);
-      if (at && of && of === d.at) hit.id = r.id; // (the number the page shows is the latest run's)
+      if (!hit.runs.includes(of)) hit.runs.push(of);
+      if (at && of && of === cur) hit.id = r.id; // (the number the page shows is the latest run's)
       return hit;
     };
     // what the latest run found: `seen` (bugsFound); a bug the coordinator proposed is not the run's
-    const mine = (r, how) => { const row = add({ ...r, of: d.at ?? null }, how); if (r.by !== 'assistant') row.seen = true; };
+    const mine = (r, how) => { const row = add({ ...r, of: cur }, how); if (r.by !== 'assistant') row.seen = true; };
     const filings = t.filedBugs ?? []; const waits = ['awaiting-approval', 'posting'].includes(t.state);
     const ofWrite = (w) => w.of ?? filings.find((y) => w.key && y.key === w.key)?.of ?? (waits ? null : d.at ?? null);
     const writes = t.posted?.writes ?? [];
     // what the draft a filed bug came from says of it, as long as that draft is kept
     const saidOf = (x, of) => { const from = (t.earlier ?? []).find((y) => of && y.at === of) ?? {}; const like = [x.title, x.runTitle].filter(Boolean).map(normTitle); const l = [...(from.filed ?? []), ...(from.defects ?? []), ...(from.bugs ?? [])].filter((y) => like.includes(normTitle(y.summary ?? y.title))); return Object.fromEntries(['url', 'severity', 'body'].map((k) => [k, x[k] ?? l.find((y) => y[k])?.[k] ?? null])); };
     // the ones filed before the last post, first
-    for (const x of filings) if ((x.key || x.said) && !writes.some((w) => w.kind === 'defect' && w.ok && (x.key ? w.key === x.key : normTitle(w.title) === normTitle(x.title)))) add({ title: x.title, key: x.key ?? null, state: 'filed', ...saidOf(x, x.of), id: dOf(x.defect), of: x.of ?? null });
+    for (const x of filings) if ((x.key || x.said) && !writes.some((w) => w.kind === 'defect' && w.ok && (x.key ? w.key === x.key : normTitle(w.title) === normTitle(x.title)))) add({ title: x.title, key: x.key ?? null, state: 'filed', ...saidOf(x, x.of), id: dOf(x.defect), of: runOf(x.of) }).seen = runOf(x.of) === cur && !!x.of;
     const filesOf = (key) => writes.filter((w) => w.kind === 'attachment' && w.ok && key && w.key === key).map((w) => w.name);
     // (a bug an earlier post could not file, which this draft holds again, is the draft's: that refusal is over)
     const again = new Set(waits ? (d.defects ?? []).map((x) => normTitle(x.summary)) : []);
-    for (const w of writes) if (w.kind === 'defect' && (w.ok || !again.has(normTitle(w.title)))) { const of = ofWrite(w); const row = add({ of, title: w.title, key: w.key ?? null, ...saidOf(w, of), state: w.ok ? 'filed' : w.unsure ? 'may be in Jira' : 'not filed', error: w.ok ? null : w.error, id: dOf(w.defect) ?? dIn(w.title), by: w.by ?? null, files: filesOf(w.key) }, { loose: true }); if (of && of === d.at && w.by !== 'assistant') row.seen = true; }
+    for (const w of writes) if (w.kind === 'defect' && (w.ok || !again.has(normTitle(w.title)))) { const from = ofWrite(w); const of = runOf(from); const row = add({ of, title: w.title, key: w.key ?? null, ...saidOf(w, from), state: w.ok ? 'filed' : w.unsure ? 'may be in Jira' : 'not filed', error: w.ok ? null : w.error, id: dOf(w.defect) ?? dIn(w.title), by: w.by ?? null, files: filesOf(w.key) }, { loose: true }); if (of && of === cur && w.by !== 'assistant') row.seen = true; }
     for (const x of d.filed ?? []) mine({ title: x.summary, key: x.key ?? null, url: x.url ?? null, state: 'filed', severity: x.severity ?? null, body: x.body ?? null, by: x.by ?? null, id: dOf(x.defect) ?? dIn(x.summary), files: (x.attachments ?? []).map((a) => a.name) }, { loose: true });
     for (const x of (d.dropped ?? []).filter((y) => y.unsure)) mine({ title: x.summary, state: 'may be in Jira', severity: x.severity ?? null, body: x.body ?? null, id: dOf(x.defect) ?? dIn(x.summary) }, { loose: true }); // (no answer came when it was filed)
     // a bug that is there under a changed title is still that bug when a later run gives it its own title again
@@ -111,9 +121,9 @@
     const real = recs.filter((b) => REAL.includes(b.verdict) && dOf(b.id)).map((b) => {
       const id = dOf(b.id);
       const text = [b.title, b.actual, b.expected, b.auditLine, ...(b.rootCause ?? []).flatMap((c) => [c.location, c.explanation]), tags.get(id)?.prose].join(' ');
-      return { id, words: words(text), files: new Set((b.evidence ?? []).map((e) => e.name ?? base(e.path ?? e.ref))) };
+      return { id, of: runAt(b.recordedAt), words: words(text), files: new Set((b.evidence ?? []).map((e) => e.name ?? base(e.path ?? e.ref))) };
     });
-    for (const [i, id] of matchIds(rows, real, tags)) { rows[i].id = id; rows[i].ids.push({ of: rows[i].of, id }); }
+    for (const [i, id] of matchIds(rows, real, tags, fits)) { const { of } = real.find((x) => x.id === id); rows[i].id ??= id; rows[i].ids.push({ of: of ?? rows[i].of, id }); }
     for (const b of recs) {
       const isReal = REAL.includes(b.verdict);
       const id = dOf(b.id);
@@ -121,12 +131,15 @@
       const text = [b.title, b.actual, b.question, b.nextAction].join(' ');
       const named = b.filed?.key ?? rows.find((x) => x.key && new RegExp(`\\b${x.key}\\b`).test(text))?.key ?? null;
       const sev = b.severity && b.severity !== 'none' ? b.severity : null;
-      // the row of that number: of two runs that both have one, the one it is about by its title, else the latest run's
-      const same = rows.filter((x) => id && !x.run && x.ids.some((y) => y.id === id)); const at = same.find((x) => normTitle(x.title) === normTitle(b.title)) ?? same.find((x) => holds(x.title, b.title)) ?? same.find((x) => x.ids.some((y) => y.id === id && y.of === d.at)) ?? same.at(-1);
-      const to = at ? at.ids.findLast((y) => y.id === id).of : null; const row = add({ of: to, title: b.title, key: named, url: b.filed?.url ?? null, state: b.filed ? 'filed' : isReal ? 'confirmed' : 'not a bug', severity: sev, id, run: b, body: [b.steps?.length ? `Steps:\n${b.steps.map((x, k) => `${k + 1}. ${x}`).join('\n')}` : null, b.actual && `What happened: ${b.actual}`, b.expected && `Expected: ${b.expected}`].filter(Boolean).join('\n') || null });
+      // the row of that number in the record's own run; where its run or the row's is not known, the one it is about by its
+      // title, else the latest run's
+      const of = runAt(b.recordedAt); const own = of && rows.find((x) => x.ids.some((y) => y.id === id && y.of === of)); const same = rows.filter((x) => id && !x.run && x.ids.some((y) => y.id === id && (of == null || !known(y.of))));
+      const at = own || (same.find((x) => normTitle(x.title) === normTitle(b.title)) ?? same.find((x) => holds(x.title, b.title)) ?? same.find((x) => x.ids.some((y) => y.id === id && y.of === cur)) ?? same.at(-1));
+      const to = own ? of : at ? at.ids.findLast((y) => y.id === id && (of == null || !known(y.of))).of : of; const row = add({ of: to, title: b.title, key: named, url: b.filed?.url ?? null, state: b.filed ? 'filed' : isReal ? 'confirmed' : 'not a bug', severity: sev, id, run: b, body: [b.steps?.length ? `Steps:\n${b.steps.map((x, k) => `${k + 1}. ${x}`).join('\n')}` : null, b.actual && `What happened: ${b.actual}`, b.expected && `Expected: ${b.expected}`].filter(Boolean).join('\n') || null });
       // the severity is the run's, where the run rated it
+      if (of && of === cur) row.run = b; // (of a bug two runs have recorded: the latest)
       if (row.run === b && sev) row.severity = sev;
-      if (isReal && since && Date.parse(b.recordedAt) >= since) row.seen = true; // (one its run confirmed, whoever filed it)
+      if (isReal && of && of === cur) row.seen = true; // (one its run confirmed, whoever filed it)
     }
     // a run's record joined to a row keeps the row's title (the filed or reported one), the record's notes go in the body
     return rows;

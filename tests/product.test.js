@@ -1258,6 +1258,20 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     const det = ticketDetail(buildModel({ workspace: W, extraRoots: [], configPath: null }, {}), fx.KEY); assert(det, 'ticket detail');
     const rec = Object.fromEntries(det.bugs.map((b) => [b.id.replace(/^.*-(D\d+)$/, '$1'), b]));
     assert.deepEqual(Object.keys(rec).sort(), ['D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8'], 'every defect once, the renumbered record under its new id');
+    { // 19c a record on disk is one run's too: two runs, D1 of the first filed and posted
+      const { bugsFound } = require(`${APP}/renderer/bug-rows.js`); const at = (h) => new Date(Date.parse('2026-12-20T00:00:00Z') + h * 3600e3).toISOString(); const OLD = 'The basket is empty after paying'; const NEW = 'A reload signs the customer out';
+      const first = { at: at(2), runId: 'r1', bugs: [{ id: 'D1', title: OLD, severity: 'high', body: 'Pay.' }] }; const file = (n, h, title, severity) => ({ id: `SHOP-9-${n}`, verdict: 'bug', severity, title, recordedAt: at(h) });
+      const two = (draft, more = {}) => ({ key: 'SHOP-9', state: 'awaiting-approval', runs: [{ id: 'r1', startedAt: at(0) }, { id: 'r2', startedAt: at(10) }], earlier: [{ ...first, wasPosted: at(3) }], filedBugs: [{ title: OLD, key: 'SHOP-50', of: first.at, defect: 'D1' }], posted: { writes: [{ kind: 'defect', ok: true, key: 'SHOP-50', title: OLD, defect: 'D1', of: first.at }] }, draft: { at: at(12), runId: 'r2', bugs: [], ...draft }, ...more });
+      const say = (t, bugs) => [bugRows(t, { bugs }).map((b) => `${b.key ?? b.state} ${b.severity}`), bugsFound(t, { bugs }, t.draft.runId)];
+      const bare = two({ bugs: [{ title: NEW, severity: 'low' }] }); assert.deepEqual(say(bare, [file('D1', 11, 'The customer is out after a reload: it signs them off', 'low')]), [['SHOP-50 high', 'in the comment low'], 1], 'its verdict names no number: the words tell which bug the record is of, not the number of the filed one');
+      assert.deepEqual(say(bare, [file('D1', 11, 'Session cookie dropped', 'medium')])[0], ['SHOP-50 high', 'in the comment low', 'confirmed medium'], 'and one that nothing ties to a bug stands by itself');
+      assert.deepEqual(say(two({ bugs: [{ id: 'D2', title: OLD, severity: 'high' }] }), [file('D1', 1, OLD, 'high'), file('D2', 11, 'Nothing is left once the order is paid', 'high')]), [['SHOP-50 high'], 1], 'found again as D2, with both records on disk');
+      assert.deepEqual(say(two({}), [file('D1', 1, 'Nothing is left once the order is paid', 'high')]), [['SHOP-50 high'], 0], 'a clean run and the record of the one before');
+      assert.deepEqual(say(two({ bugs: [{ id: 'D1', title: NEW, severity: 'low' }] }), [file('D1', 1, 'Nothing is left once the order is paid', 'high')]), [['SHOP-50 high', 'in the comment low'], 1], 'the first run\'s record is not the second run\'s bug of that number');
+      // a run that was resumed, and a session that wrote a second verdict, go on with their numbers: D1 stays D1, reworded or not
+      const again = two({ bugs: [{ id: 'D1', title: 'Paying empties the basket', severity: 'high' }] }, { runs: [{ id: 'r1', startedAt: at(0) }, { id: 'r2', startedAt: at(10), resumedFrom: 'r1' }] }); assert.deepEqual(say(again, []), [['SHOP-50 high'], 1], 'one run, resumed');
+      const same = two({ runId: 'r1', bugs: [{ id: 'D1', title: 'Paying empties the basket', severity: 'high' }] }, { runs: [{ id: 'r1', startedAt: at(0) }] }); assert.deepEqual(say(same, [file('D1', -1, 'By a clock that is late', 'high')]), [['SHOP-50 high'], 1], 'one run, two verdicts');
+    }
     assert(rec.D2.verdict === 'not-a-bug' && rec.D2.severity === 'info' && /client metadata id/.test(rec.D2.title), `D2 is the audit's not-a-bug: ${JSON.stringify(rec.D2)}`);
     assert(/Payment Pending/.test(rec.D3.title) && rec.D3.renumberedFrom === 'D2', `D3 says it was first recorded as D2: ${rec.D3.renumberedFrom}`);
     assert.equal(rec.D7.severity, 'high');

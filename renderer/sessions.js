@@ -149,9 +149,9 @@ async function refreshSessions() {
   if (studio.open && studio.view === 'sessions') { renderStudio(); placeSessionTerm(); }
   if (typeof renderSwitcher === 'function') renderSwitcher();
 }
-// the number of bugs the ticket's page gives for this run; null (not said) when the ticket's results are another run's
+// the number of bugs this run found, as the ticket's page says it; null (not said) when the ticket's results are another run's
 async function bugsOfRun(s) {
-  const st = await window.lab.studio.status(s.pid).catch(() => null); const t = st?.tickets?.find((x) => x.key === s.key); if (!t?.draft || t.draft.runId !== s.runId) return null;
+  const st = await window.lab.studio.status(s.pid).catch(() => null); const t = st?.tickets?.find((x) => x.key === s.key); if (!t?.draft) return null;
   const dd = await window.lab.ticket(s.key).catch(() => null); return bugsFound(t, dd, s.runId);
 }
 // what a stopped session did last, in plain steps, from its run's record
