@@ -61,8 +61,8 @@ function ruleRows(c) {
   const names = [...new Set([...(c.statuses ?? []), ...never])].filter((n) => never.includes(n) || !c.used.includes(n));
   return `${c.unread ? `<div class="g warn" id="statuses-unread" style="width:auto;text-align:left" role="alert">The statuses and issue types could not be read from Jira, so only what is saved can be chosen here: ${esc(c.unread)} <button type="button" class="btn" data-sheet="statuses-again">try again</button></div>` : ''}${moveRow(c, 'wf.onPass', 'After it passes, move to')}${moveRow(c, 'wf.onFail', 'After it fails, move to')}${circlesOf(c.stages).map((w) => `<div class="g warn s-circle" style="width:auto;text-align:left">${esc(w)}</div>`).join('')}
     ${c.row('Report a bug', c.sel('practices.defects.mode', BUG_STYLES))}
-    ${c.row('Issue type for bugs', c.sel('practices.defects.issueType', withStored(types, type), type ? null : 'choose…'), `${!types.length && c.types ? `This Jira project has no ${mode === 'subtask' ? 'sub-task' : 'issue'} types to choose from. ` : ''}${mode === 'comment' ? `${type && c.types && !types.includes(type) ? `<span class="g warn" style="width:auto" data-type-odd>Jira takes "${esc(type)}" only under a ticket, or not at all: choose another.</span> ` : ''}For bugs the coordinator proposes; those a run finds stay in the comment.${type ? '' : ' Until one is chosen, a proposed bug is refused.'}` : ''}`)}
-    ${c.row('Comment on pull requests', c.sel('practices.github.prComments', [['false', 'No'], ['true', "Yes, the run's note goes on the ticket's pull request"]]))}
+    ${c.row('Issue type for bugs', c.sel('practices.defects.issueType', withStored(types, type), type ? null : 'choose…'), `${!types.length && c.types ? `This Jira project has no ${mode === 'subtask' ? 'sub-task' : 'issue'} types to choose from. ` : ''}${mode === 'comment' ? `${type && c.types && !types.includes(type) ? `<span class="g warn" style="width:auto" data-type-odd>Jira takes "${esc(type)}" only under a ticket, or not at all: choose another.</span> ` : ''}For bugs the coordinator proposes; those a run finds stay in the comment. Sub-task types are not offered: Jira takes one only under a ticket.${type ? '' : ' Until one is chosen, a proposed bug is refused.'}` : ''}`)}
+    ${c.row('Comment on pull requests', c.sel('practices.github.prComments', [['false', 'No'], ['true', "Yes, the run's note goes on the ticket's pull request"]]), String(c.get('practices.github.prComments')) === 'true' ? `They go to GitHub ${c.prAlone ? 'without asking, as soon as a run ends and none of its bugs waits for you' : 'once you approved them'}.` : c.prAlone ? 'This project sends none, although the switch for them is on. With "Yes" they go to GitHub without asking.' : '')}
     ${c.row('Never touch tickets in', c.chips(names, never), 'Test Lab never picks up, comments on or moves these. Click to add or remove.')}
     ${c.row('Test data', c.sel('practices.testData.mode', DATA_STYLES))}
     ${data === 'seed' ? c.row('Seed command', c.text('practices.testData.seed', 'npm run db:seed')) : ''}
@@ -73,7 +73,7 @@ function ruleRows(c) {
 const builderCtx = (b) => ({
   row: (l, i, h) => field(l, i, h), sel: (p, o, empty = null) => select(p, o, { empty }), get: (p) => getPath(b, p), text: (p, ph) => text(p, ph),
   chips: (names, picked) => `<span class="s-flow">${names.map((n) => `<button type="button" class="s-status ${picked.includes(n) ? 'on' : ''}" data-s="never" data-name="${esc(n)}" aria-pressed="${picked.includes(n)}">${esc(n)}</button>`).join('') || '<span class="dim">no other statuses</span>'}</span>`,
-  stages: allBuilderStages(b), picked: pickedIn(allBuilderStages(b)[0]),
+  prAlone: !!b.perms.pr, stages: allBuilderStages(b), picked: pickedIn(allBuilderStages(b)[0]),
   statuses: b.disc?.statuses.map((s) => s.name) ?? null, types: b.disc?.types ?? null, used: allBuilderStages(b).flatMap((st) => [...st.statuses, st.onPass, st.onFail]).filter(Boolean),
 });
 function quickReviewHtml(b, env) {
@@ -185,7 +185,7 @@ const PART_LABEL = { 'agent.budgetUsd': 'Spending limit per ticket', 'agent.auto
 const POLL_EVERY = [[5, '5 minutes'], [10, '10 minutes'], [30, '30 minutes'], [60, 'hour']];
 let rowPath = null; // the row being drawn: its "saved" stands beside its own control
 const sheetCtx = (p) => ({
-  unknownModel: p.defaulted?.model ?? null,
+  unknownModel: p.defaulted?.model ?? null, prAlone: !!p.workflow.permissions?.pr,
   row: (l, i, h) => { const path = rowPath; rowPath = null; return kv(l, `<span class="frow2">${i}${said(path)}</span>${h ? `<div class="faint">${h}</div>` : ''}`); },
   sel: (path, o, empty = null) => { rowPath = path; return sheetSel(path, o, held(p, path), empty); }, get: (path) => (path === 'practices.moves.never' ? p.practices?.moves?.never ?? [] : held(p, path)),
   text: (path, ph) => { rowPath = path; return `<input type="text" data-part="${path}" value="${esc(held(p, path))}" placeholder="${esc(ph)}" aria-label="${esc(PART_LABEL[path])}" spellcheck="false" style="width:260px">`; },

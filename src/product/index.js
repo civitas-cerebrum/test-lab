@@ -280,7 +280,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     const change = Object.entries(permissions ?? {}); if (!change.length || change.some(([a, x]) => !SWITCHES.includes(a) || typeof x !== 'boolean')) return { ok: false, error: 'No such permission' };
     const r = projects.setPermissions(p.id, Object.fromEntries(change));
     if (!r.ok) return r; let to = r.project;
-    if (permissions.pr === true && !sendsPrs(to)) { const s = projects.save(sendPrs(to, true)); if (!s.ok) return { ok: false, error: (s.problems ?? []).join(' ') || s.error }; to = s.project; } // (the project sent none: the switch does what it says)
+    if (action === 'pr' && on === true && !sendsPrs(to)) { const s = projects.save(sendPrs(to, true)); if (!s.ok) return { ok: false, error: (s.problems ?? []).join(' ') || s.error }; to = s.project; } // (the project sent none: a press on this very switch is the person's yes to it. Nothing else begins them, not an update and not another question that saves switches)
     onProjectsChanged();
     return { ok: true, project: pub(to) };
   }));
