@@ -2961,7 +2961,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     if (d.pr && shut) { if (!auto) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: true, todo: true, error: CLOSING }); }
     else if (d.pr && goes('pr') && await still() && goes('pr')) {
       const gh = stopping(githubFor(), stopOf(pid, key, (x) => x?.state === 'posting' && x.sending?.sha === approvedSha));
-      if (!gh) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, ...(vault.locked?.('github:token') ? { retry: true, error: "The saved GitHub token cannot be read now: this computer's keychain is locked, or refused Test Lab" } : { retry: false, error: 'No GitHub token is saved' }) });
+      if (!gh) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, ...(vault.locked?.('github:token') ? { retry: true, error: "The saved GitHub token cannot be read now: this computer's keychain is locked, or refused Test Lab" } : { retry: true, error: 'No GitHub token is saved. Add it in Settings → Jira, then send this again' }) });
       else { try { await look(); doing({ kind: 'pr-comment' }); const c = await gh.comment(d.pr.url, d.pr.text); writes.push({ kind: 'pr-comment', ok: true, url: c.url, ...alone('pr') }); } catch (err) { pass(err); writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: !err.unsure, ...(err.unsure ? { unsure: true } : {}), error: saidError(err, PR_MAYBE) }); } }
     }
     if (!auto && !unfiled.length) writes.push(...barredOf(d)); // what the sign-off rule kept back is told with the rest

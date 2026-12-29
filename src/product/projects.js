@@ -68,6 +68,13 @@ function permissionText(p) {
   return `${on.length ? `Test Lab may do these on its own, without asking the owner: ${say(on)}.` : 'Test Lab does nothing in Jira or GitHub on its own.'}${off.length ? ` It waits for the owner's approval to: ${say(off)}.` : ''}${inComment ? ' The bugs a run finds go in the comment here; no tickets are made for them.' : ''} A draft or bug its checks flag always waits.`;
 }
 
+// Comments on pull requests, on or off for the project: where no stage sends one yet, the main one does from then on.
+function sendPrs(p, on) {
+  const some = [p.workflow, ...(p.stages ?? [])].some((s) => s.posts?.pr);
+  return { ...p, workflow: on && !some ? { ...p.workflow, posts: { ...p.workflow.posts, pr: true } } : p.workflow, practices: { ...p.practices, github: { ...p.practices.github, prComments: !!on } } };
+}
+const sendsPrs = (p) => !!p.practices.github?.prComments && [p.workflow, ...(p.stages ?? [])].some((s) => s.posts?.pr);
+
 // The project with "report bugs in the comment" changed to tickets, the person's choice: of the type it already names, or
 // of Jira's own bug type. types: the project's issue types, [{ type, subtask }].
 function asTickets(p, types) {
@@ -238,10 +245,10 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
   // count as off, but what is written is what was there: only the seal decides, and it can again once the keychain gives it.
   // was: its row in the file. An entry in it that no read takes (an environment without an address, say) and a field this
   // Test Lab does not know stay there.
-  const LISTS = ['environments', 'accounts', 'filters', 'properties'];
+  const LISTS = ['environments', 'accounts', 'filters', 'properties', 'team']; const taken = (k, x) => (k === 'team' ? !!str(x?.accountId, Infinity) : clean({ [k]: [x] }, { id: 'x', createdAt: '' })[k].length > 0); // (a team has up to 2,000 people)
   const asRow = ({ defaulted, customOpen, permissionsUnread: said, ...p }, was = {}) => {
     const out = said ? { ...p, workflow: { ...p.workflow, permissions: said } } : { ...p }; for (const k of Object.keys(was)) if (!(k in p) && k !== 'custom') out[k] = was[k];
-    for (const k of LISTS) if (Array.isArray(was[k])) { const not = was[k].filter((x) => !clean({ [k]: [x] }, { id: 'x', createdAt: '' })[k].length); if (not.length) out[k] = [...p[k], ...not]; }
+    for (const k of LISTS) if (Array.isArray(was[k])) { const not = was[k].filter((x) => !taken(k, x)); if (not.length) out[k] = [...p[k], ...not]; }
     return out;
   };
   const sealed = seal && createSealed(seal, (x, id) => (x?.project === id ? cleanPermissions(x) : null)); // another project's seal counts for nothing
@@ -366,6 +373,7 @@ function patched(p, x = {}) {
   if (x.defects) for (const k of ['mode', 'issueType', 'linkType']) if (x.defects[k] !== undefined) out.practices.defects[k] = x.defects[k];
   if (x.testData) for (const k of ['mode', 'seed']) if (x.testData[k] !== undefined) out.practices.testData[k] = x.testData[k];
   if (x.preMerge?.previewUrl !== undefined) out.practices.preMerge.previewUrl = x.preMerge.previewUrl;
+  if (typeof x.prComments === 'boolean') Object.assign(out, sendPrs(out, x.prComments));
   if (x.notes !== undefined) out.notes = x.notes;
   if (Array.isArray(x.never)) out.practices.moves.never = x.never;
   if (Array.isArray(x.environments)) { out.environments = x.environments; follow(out, renamedOf(p.environments, x.environments)); }
@@ -460,4 +468,4 @@ function stageJql(p, st) {
 // what the lanes, hints and messages call the project's test environment
 const testEnvName = (p) => String(p?.testEnv ?? '').trim() || p?.environments?.find((e) => e?.name)?.name || 'test env';
 
-module.exports = { asTickets, testEnvName, goneEnv, worked, asksJira, renamedOf, follow, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, strayToken, unusedTokens, siteOf, emailOf, allStages, stageJql, cleanPractices, jqlProblem, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, permissionText };
+module.exports = { asTickets, sendPrs, sendsPrs, testEnvName, goneEnv, worked, asksJira, renamedOf, follow, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, strayToken, unusedTokens, siteOf, emailOf, allStages, stageJql, cleanPractices, jqlProblem, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, permissionText };

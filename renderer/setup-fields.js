@@ -21,6 +21,11 @@ const bugTypes = (types, mode) => (types ?? []).filter((t) => (mode === 'subtask
 // the type to file bugs as when the style changes: the one named for bugs, or the only one there is
 const guessType = (types, mode) => { const all = bugTypes(types, mode); return all.find((t) => /^(bug|defect)$/i.test(t)) ?? all.find((t) => /bug|defect|rework/i.test(t)) ?? (all.length === 1 ? all[0] : ''); };
 
+// Bugs go in the comment: the type is for those the coordinator proposes. Jira takes a sub-task type only under a ticket, so
+// another one takes its place; the chosen one stays while the types are not known, or nothing else is named for bugs
+const typeBeside = (types, type) => (!types || bugTypes(types, 'comment').includes(type) ? type : guessType(types, 'comment') || (types.some((t) => t.type === type) ? '' : type));
+const GITHUB_HINT = "One that may write to pull requests. It stays in this computer's keychain, for all projects; only Test Lab uses it, never a run.";
+
 // The rows themselves. `c` says where they are drawn: row(label, control, hint), sel(path, options, empty), get(path),
 // text(path, placeholder), chips(names, picked), and what Jira told (statuses, types; null while unknown).
 function runRows(c) {
@@ -56,7 +61,8 @@ function ruleRows(c) {
   const names = [...new Set([...(c.statuses ?? []), ...never])].filter((n) => never.includes(n) || !c.used.includes(n));
   return `${c.unread ? `<div class="g warn" id="statuses-unread" style="width:auto;text-align:left" role="alert">The statuses and issue types could not be read from Jira, so only what is saved can be chosen here: ${esc(c.unread)} <button type="button" class="btn" data-sheet="statuses-again">try again</button></div>` : ''}${moveRow(c, 'wf.onPass', 'After it passes, move to')}${moveRow(c, 'wf.onFail', 'After it fails, move to')}${circlesOf(c.stages).map((w) => `<div class="g warn s-circle" style="width:auto;text-align:left">${esc(w)}</div>`).join('')}
     ${c.row('Report a bug', c.sel('practices.defects.mode', BUG_STYLES))}
-    ${mode !== 'comment' ? c.row('Issue type for bugs', c.sel('practices.defects.issueType', withStored(types, type), type ? null : 'choose…'), !types.length && c.types ? `This Jira project has no ${mode === 'subtask' ? 'sub-task' : 'issue'} types to choose from.` : '') : ''}
+    ${c.row('Issue type for bugs', c.sel('practices.defects.issueType', withStored(types, type), type ? null : 'choose…'), `${!types.length && c.types ? `This Jira project has no ${mode === 'subtask' ? 'sub-task' : 'issue'} types to choose from. ` : ''}${mode === 'comment' ? `${type && c.types && !types.includes(type) ? `<span class="g warn" style="width:auto" data-type-odd>Jira takes "${esc(type)}" only under a ticket, or not at all: choose another.</span> ` : ''}For bugs the coordinator proposes; those a run finds stay in the comment.${type ? '' : ' Until one is chosen, a proposed bug is refused.'}` : ''}`)}
+    ${c.row('Comment on pull requests', c.sel('practices.github.prComments', [['false', 'No'], ['true', "Yes, the run's note goes on the ticket's pull request"]]))}
     ${c.row('Never touch tickets in', c.chips(names, never), 'Test Lab never picks up, comments on or moves these. Click to add or remove.')}
     ${c.row('Test data', c.sel('practices.testData.mode', DATA_STYLES))}
     ${data === 'seed' ? c.row('Seed command', c.text('practices.testData.seed', 'npm run db:seed')) : ''}
@@ -175,7 +181,7 @@ const stored = (p, path) => (path.startsWith('wf.') ? p.workflow[path.slice(3)] 
 const held = (p, path) => sheet.held?.[p.id]?.[path] ?? stored(p, path);
 const said = (key) => (sheet.said?.[key] ? `<span class="${sheet.said[key].ok ? 'dim' : 'g fail'} said" role="status" style="width:auto">${esc(sheet.said[key].text)}</span>` : '');
 const sheetSel = (path, options, cur, empty = null) => `<span class="sel"><select data-part="${path}" aria-label="${esc(PART_LABEL[path] ?? '')}">${empty != null ? `<option value="">${esc(empty)}</option>` : ''}${options.map((o) => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(l)}</option>`; }).join('')}</select>${icon('chevron')}</span>`;
-const PART_LABEL = { 'agent.budgetUsd': 'Spending limit per ticket', 'agent.autonomy': 'Supervision', 'agent.model': 'Model', 'wf.onPass': 'After it passes, move to', 'wf.onFail': 'After it fails, move to', 'wf.pollMinutes': 'Check Jira every', 'practices.defects.mode': 'Report a bug', 'practices.defects.issueType': 'Issue type for bugs', 'practices.testData.mode': 'Test data', 'practices.testData.seed': 'Seed command', 'practices.preMerge.previewUrl': 'Preview address' };
+const PART_LABEL = { 'agent.budgetUsd': 'Spending limit per ticket', 'agent.autonomy': 'Supervision', 'agent.model': 'Model', 'wf.onPass': 'After it passes, move to', 'wf.onFail': 'After it fails, move to', 'wf.pollMinutes': 'Check Jira every', 'practices.defects.mode': 'Report a bug', 'practices.defects.issueType': 'Issue type for bugs', 'practices.github.prComments': 'Comment on pull requests', 'practices.testData.mode': 'Test data', 'practices.testData.seed': 'Seed command', 'practices.preMerge.previewUrl': 'Preview address' };
 const POLL_EVERY = [[5, '5 minutes'], [10, '10 minutes'], [30, '30 minutes'], [60, 'hour']];
 let rowPath = null; // the row being drawn: its "saved" stands beside its own control
 const sheetCtx = (p) => ({
@@ -212,10 +218,11 @@ async function partChanged(el) {
   else if (path === 'practices.defects.mode') {
     // the type chosen for each way of reporting is kept, as in the setup: looking at another way and back changes nothing
     const mem = (sheet.bugTypeOf ??= {})[p.id] ??= {}; const was = held(p, path); if (was !== 'comment' && held(p, 'practices.defects.issueType')) mem[was] = held(p, 'practices.defects.issueType');
-    const type = v === 'comment' ? undefined : bugTypes(sheetDisc(p)?.types, v).includes(mem[v]) ? mem[v] : guessType(sheetDisc(p)?.types, v);
+    const now = held(p, 'practices.defects.issueType'); const type = v === 'comment' ? ((x) => (x && x !== now ? x : undefined))(typeBeside(sheetDisc(p)?.types, now)) : bugTypes(sheetDisc(p)?.types, v).includes(mem[v]) ? mem[v] : guessType(sheetDisc(p)?.types, v);
     if (type === '') { hold[path] = v; hold['practices.defects.issueType'] = ''; say(sheetDisc(p) ? 'Choose the issue type below; it is saved then.' : sheet.statusFail?.[p.id] ? 'The issue types could not be read from Jira. Try again above, then choose one; it is saved then.' : 'The issue types are still being read. Choose one below once they are here; it is saved then.'); return renderSheet(); }
     part = { defects: { mode: v, ...(type ? { issueType: type } : {}) } };
-  } else if (path === 'practices.defects.issueType') { if (!v) return; part = { defects: { mode: held(p, 'practices.defects.mode'), issueType: v } }; }
+  } else if (path === 'practices.github.prComments') part = { prComments: v === 'true' };
+  else if (path === 'practices.defects.issueType') { if (!v) return; part = { defects: { mode: held(p, 'practices.defects.mode'), issueType: v } }; }
   else if (path === 'practices.testData.mode') {
     if (v === 'seed' && !held(p, 'practices.testData.seed')) { hold[path] = v; say('Give the command below; it is saved then.'); return renderSheet(); }
     part = { testData: { mode: v } };

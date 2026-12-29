@@ -3,7 +3,7 @@
 const path = require('node:path');
 const { pkgDir } = require('../pkgdir');
 const { createVault } = require('./vault');
-const { createProjects, patched, asTickets, SWITCHES, triggerJql, generatedJql, tokenName, strayToken, unusedTokens, siteOf, emailOf, jqlProblem } = require('./projects');
+const { createProjects, patched, asTickets, sendPrs, sendsPrs, SWITCHES, triggerJql, generatedJql, tokenName, strayToken, unusedTokens, siteOf, emailOf, jqlProblem } = require('./projects');
 const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover'); const { isFull } = require('../full-path');
 const { createSearch } = require('./search.js');
@@ -159,12 +159,12 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const safe = (fn) => async (_e, ...args) => { try { return await fn(...args); } catch (err) { return { ok: false, error: String(err?.message ?? err).slice(0, 400) }; } };
   // set: there is one that can be used now. One that the keychain does not give is none, and the page says so
   const jiraSet = (p) => { const x = signInFor(p.jira.site, p.jira.email); if (x.token) return { jiraTokenSet: true, ...(x.from === 'pipeline' ? { jiraTokenFromPipeline: true } : {}) }; return { jiraTokenSet: false, ...(vault.locked(tokenName(p.jira.site, p.jira.email)) ? { jiraTokenLocked: true } : x.why ? { jiraTokenWhy: `${x.why}.` } : {}) }; };
-  const pub = (p) => ({ ...p, repoUnsure: !!p.repo && !isFull(p.repo), repoGone: isFull(p.repo) && !require('node:fs').existsSync(p.repo), ...jiraSet(p), accounts: p.accounts.map((a) => ({ ...a, passwordSet: vault.has(`account:${p.id}:${a.env}`) })), properties: (p.properties ?? []).map((x) => ({ ...x, valueSet: x.secret ? vault.has(`prop:${p.id}:${x.name}`) : !!x.value })), githubSet: vault.has('github:token') });
+  const pub = (p) => ({ ...p, repoUnsure: !!p.repo && !isFull(p.repo), repoGone: isFull(p.repo) && !require('node:fs').existsSync(p.repo), ...jiraSet(p), accounts: p.accounts.map((a) => ({ ...a, passwordSet: vault.has(`account:${p.id}:${a.env}`) })), properties: (p.properties ?? []).map((x) => ({ ...x, valueSet: x.secret ? vault.has(`prop:${p.id}:${x.name}`) : !!x.value })), githubSet: vault.has('github:token'), githubLocked: vault.locked('github:token') });
 
   // The list of projects was damaged, its copy too: a first start again, unless it is said. The file that was put aside, until
   // a project is saved (a list from which every project was removed is there, and empty).
   const lostList = () => { const fs = require('node:fs'); try { if (fs.existsSync(path.join(data, 'projects.json'))) return null; const kept = fs.readdirSync(data).filter((n) => /^projects\.json(?:\.bak)?\.broken-/.test(n)); const of = (own) => kept.filter((n) => n.startsWith('projects.json.broken-') === own).sort().at(-1); const name = of(true) ?? of(false); return name ? { name, folder: data } : null; } catch { return null; } };
-  ipcMain.handle('studio-state', safe(() => { const all = projects.all(); const active = projects.active(); return { ok: true, ...(all.projects.length ? {} : { lost: lostList() }), projects: all.projects.map((p) => ({ ...pub(p), pickupJql: triggerJql(p), builtJql: generatedJql(p) })), active: active?.id ?? null, legacySetup: !app.isPackaged && process.env.TEST_LAB_LEGACY_SETUP === '1', claudeKeySet: vault.has('claude:api-key'), keychain: vault.ready(), dev, demo, canRun: canRun(), engine: engineInfo(), achilles: { ...achilles.status(), dir: undefined } }; }));
+  ipcMain.handle('studio-state', safe(() => { const all = projects.all(); const active = projects.active(); return { ok: true, ...(all.projects.length ? {} : { lost: lostList() }), projects: all.projects.map((p) => ({ ...pub(p), pickupJql: triggerJql(p), builtJql: generatedJql(p) })), active: active?.id ?? null, legacySetup: !app.isPackaged && process.env.TEST_LAB_LEGACY_SETUP === '1', claudeKeySet: vault.has('claude:api-key'), githubSet: vault.has('github:token'), keychain: vault.ready(), dev, demo, canRun: canRun(), engine: engineInfo(), achilles: { ...achilles.status(), dir: undefined } }; }));
   ipcMain.handle('studio-achilles-auto', safe((on) => { achilles.setAuto(on); return { ok: true }; }));
   ipcMain.handle('studio-achilles-check', safe(async () => ({ ok: true, ...(await achilles.update()), dir: undefined })));
   ipcMain.handle('studio-claude-key', safe(async (key) => {
@@ -279,9 +279,16 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
     const change = Object.entries(permissions ?? {}); if (!change.length || change.some(([a, x]) => !SWITCHES.includes(a) || typeof x !== 'boolean')) return { ok: false, error: 'No such permission' };
     const r = projects.setPermissions(p.id, Object.fromEntries(change));
-    if (!r.ok) return r;
+    if (!r.ok) return r; let to = r.project;
+    if (permissions.pr === true && !sendsPrs(to)) { const s = projects.save(sendPrs(to, true)); if (!s.ok) return { ok: false, error: (s.problems ?? []).join(' ') || s.error }; to = s.project; } // (the project sent none: the switch does what it says)
     onProjectsChanged();
-    return { ok: true, project: pub(r.project) };
+    return { ok: true, project: pub(to) };
+  }));
+  // The GitHub token, one for all projects: into the vault, or out of it. It is never given back to the window.
+  ipcMain.handle('studio-github-token', safe(({ token = '', remove = false } = {}) => {
+    const t = String(token ?? '').trim(); const no = remove ? null : !t ? 'Paste the token first.' : t.length > 300 || /\s/.test(t) ? 'That is not a GitHub token: paste the token only.' : null; if (no) return { ok: false, error: no };
+    if (remove) vault.delete('github:token'); else vault.set('github:token', t);
+    onProjectsChanged(); return { ok: true };
   }));
   // Settings → Permissions, in a project that reports bugs in the comment: "file them as tickets" from now on
   ipcMain.handle('studio-file-as-tickets', safe(async (pid) => {
