@@ -232,7 +232,9 @@ function tile(listKey, i, f) {
 }
 // a picture that cannot be read (empty, cut short, not an image) becomes a file tile: the file glyph and its name,
 // never the browser's broken-image icon; it still opens in the viewer
+// (a video that cannot be played says so in the viewer too, with the two ways to it: a good one can be of a kind this window does not know)
 document.addEventListener('error', (e) => {
+  const film = e.target; if (film?.tagName === 'VIDEO' && film.closest('.v-body')) { const f = state.viewer?.list[state.viewer.i]; if (!f) return; const no = document.createElement('div'); no.id = 'no-film'; no.className = 'dim'; no.style.textAlign = 'center'; no.innerHTML = `<span role="status">This video cannot be played here: it is damaged, empty or of a kind Test Lab does not play. Another program may play it.</span><br><br><button class="btn" data-openpath="${esc(f.path)}">open externally</button> <button class="btn" data-reveal="${esc(f.path)}">reveal in folder</button>`; const had = document.activeElement === film; film.replaceWith(no); if (had) no.querySelector('button').focus(); return; }
   const img = e.target; if (img?.tagName !== 'IMG') return; if (img.closest('.v-body')) { const no = document.createElement('div'); no.className = 'dim'; no.setAttribute('role', 'status'); no.style.padding = '16px'; no.textContent = 'This file cannot be shown as a picture: it is empty, damaged or not a picture. "open externally" opens it in another program.'; img.replaceWith(no); return; }
   const t = img.closest('.tile'); if (!t || t.classList.contains('broken')) return;
   // (not while the button is down on it: with the pressed picture gone the browser sends no click, and the preview stays shut)

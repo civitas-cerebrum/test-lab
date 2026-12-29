@@ -42,15 +42,15 @@ module.exports = (win, app) => {
         check(!/\bthe comment\b/i.test(vocab.split('\n').find((l) => /^the comment$/i.test(l.trim())) ?? ''), 'a "the comment" fold is still on the overview');
         await shot(`overview-${w}`);
       }
-      // 1 opened: every attached file opens in the viewer (a video plays), the one gone from disk is a plain line, and the bugs link to Jira
+      // 1 opened: every attached file opens in the viewer (the video here is a made-up file: it is said that it cannot be played), the one gone from disk is a plain line, and the bugs link to Jira
       await click('#pin details.posted-fold > summary'); await until(`document.querySelector('#pin details.posted-fold')?.open`);
       const lines = JSON.parse(await js(`JSON.stringify((() => { const p = document.querySelector('#pin details.posted-fold'); const att = [...p.querySelectorAll('.pw.att')]; return { att: att.length, links: att.filter((a) => a.querySelector('[data-list]')).length, gone: att.filter((a) => !a.querySelector('[data-list]') && /no longer on disk/.test(a.innerText)).length, bugs: [...p.querySelectorAll('.pw.bug')].map((b) => b.querySelector('a.jira[data-href]')?.dataset.href ?? null) }; })())`));
       log('1 opened: attached lines, links, gone, bug links:', lines.att, lines.links, lines.gone, JSON.stringify(lines.bugs));
       check(lines.att === 29 && lines.links === 28 && lines.gone === 1 && lines.bugs.length === 4 && lines.bugs.every((u) => /\/browse\/SHOP-48\d\d$/.test(u ?? '')), `the posted lines do not all open: ${JSON.stringify(lines)}`);
       await js(`[...document.querySelectorAll('#pin details.posted-fold .pw.att [data-list]')].find((a) => /\\.mp4/.test(a.innerText)).click()`);
       await until(`!!state.viewer`); await wait(200);
-      const vid = await js(`!!document.querySelector('#preview:not([hidden]) video, #viewer:not([hidden]) video') && /\\.mp4$/.test(state.viewer.list[state.viewer.i].path)`);
-      log('1b an attached video plays in the viewer:', vid); check(vid, 'the attached video did not open in the viewer');
+      const vid = await js(`!!document.querySelector('#preview:not([hidden]) video, #viewer:not([hidden]) video, #no-film') && /\\.mp4$/.test(state.viewer.list[state.viewer.i].path)`);
+      log('1b an attached video opens in the viewer:', vid); check(vid, 'the attached video did not open in the viewer');
       await js(`state.viewer = null; showViewer()`);
       await js(`renderStudio()`); const kept = await js(`!!document.querySelector('#pin details.posted-fold')?.open`);
       log('2b opened stays open through a redraw:', kept); check(kept, 'the posted block closed on a redraw');
