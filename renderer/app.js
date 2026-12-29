@@ -964,5 +964,5 @@ window.lab.onOpenSettings(() => openSettings());
 // the app menu's setup entry: the 3-step setup (the old onboarding sheet only behind the development flag)
 window.lab.onOpenOnboarding(() => { if (studio.data?.legacySetup) openOnboarding(); else openSetup(); });
 setInterval(() => { if (state.model) renderLoop(); }, 30_000);
-load();
+window.addEventListener('DOMContentLoaded', () => load(), { once: true }); // (it needs the files after this one)
 // a typed answer on the board's question panel is kept across redraws

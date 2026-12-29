@@ -77,6 +77,14 @@ module.exports = (win, app, getProduct = () => null) => {
   win.webContents.once('did-finish-load', async () => {
     try {
       await until(`studio.open && !!studio.builder`);
+      // 0 the window is resized, and the app sends something, while the page's files are still being loaded: nothing of it runs before
+      // all are there, and nothing is lost (app.js is held up here; the page is asked in its frame, which does not wait for the load)
+      { const wc = win.webContents; const errors = []; const hearErr = (e) => { if (e.level === 'error') errors.push(e.message); }; wc.on('console-message', hearErr); const frame = (code) => Promise.race([wc.mainFrame.executeJavaScript(code).catch(() => null), wait(1000)]);
+        const read = fs.createReadStream; let go; const gate = new Promise((r) => { go = r; }); fs.createReadStream = (f, ...a) => { if (!/[\\/]renderer[\\/]app\.js$/.test(String(f))) return read(f, ...a); const out = new (require('node:stream').PassThrough)(); gate.then(() => read(f, ...a).pipe(out)); return out; }; const done = new Promise((r) => wc.once('did-finish-load', r)); wc.reload();
+        for (const end = Date.now() + 15000; !(await frame(`typeof ss !== 'undefined' && typeof $ === 'undefined'`)); await wait(50)) if (Date.now() > end) throw new Error('the page was not held up at app.js');
+        await frame(`window.__told = []; window.addEventListener('resize', () => __told.push('resize')); window.lab.studio.onChanged((d) => __told.push(d.mark)); window.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('resize')); 1`);
+        wc.send('studio-changed', { mark: 'first' }); wc.send('studio-changed', { mark: 'second' }); await wait(1200); const before = await frame('JSON.stringify(__told)'); go(); await done; fs.createReadStream = read; await until(`studio.open && !!studio.builder`, 15000); await wait(300); wc.off('console-message', hearErr);
+        const after = await js('JSON.stringify(__told.filter((x) => x))'); log('0 while its files load:', before, '| then:', after, '| errors:', errors.length); if (before !== '[]' || !after.startsWith('["first","second","resize"') || errors.length) throw new Error(`an event ran before the page was there, or was lost: ${JSON.stringify({ before, after, errors })}`); }
       log('1 first launch opens the builder at:', await stepName()); await shot('1-welcome');
       await click('[data-s=next]'); await wait(200);
       await click('[data-s=next]'); await wait(200); log('2 claude step without a key (demo engine lets it pass):', await stepName());

@@ -327,4 +327,4 @@ function sessionsKey(e) {
 }
 // the list is kept current wherever the person is: the Sessions tab in the header counts the ones waiting for them
 window.lab.studio.onChanged(({ event } = {}) => { if (event) return; clearTimeout(ss.soon); ss.soon = setTimeout(refreshSessions, 250); });
-setTimeout(refreshSessions, 800);
+window.addEventListener('DOMContentLoaded', () => setTimeout(refreshSessions, 800), { once: true }); // (it needs app.js)
