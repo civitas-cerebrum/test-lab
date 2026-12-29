@@ -6,7 +6,8 @@
 //   settle  before a session is started, continued or restarted: waits for those on their way, as long as Test Lab waits for any
 //           (LIMIT, loop.js and sessions.js), and then ends them. false: one is still there
 // A process is known by its number and by when it started: the system gives a number to another program later, and that one is
-// never touched. One nobody can tell about is waited for, and left alone.
+// never touched. One nobody can tell about is waited for, and left alone: also one whose note cannot be read, known by the
+// note's name (<session>-<number>.json). Its note stays until it is gone.
 const fs = require('node:fs'); const path = require('node:path'); const { execFile } = require('node:child_process');
 const WIN = process.platform === 'win32'; const LIMIT = 30000; const NEAR = 3000; // (ps tells whole seconds)
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
@@ -20,21 +21,22 @@ async function startOf(pid) {
 const end = (pid, hard) => (WIN ? ask(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'], process.env) : (() => { try { process.kill(pid, hard ? 'SIGKILL' : 'SIGTERM'); } catch { /* gone */ } })());
 
 function createStops(dir = null, { limit = LIMIT } = {}) {
-  const mine = new Set(); const fileOf = (pid) => path.join(dir, `${pid}.json`); const forget = (pid) => { mine.delete(pid); try { fs.rmSync(fileOf(pid), { force: true }); } catch { /* read again, and seen to be over, next time */ } };
-  const noted = (job) => { let all = []; try { all = dir ? fs.readdirSync(dir) : []; } catch { /* none yet */ } return all.map((f) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { return null; } }).filter((x) => x?.job === job && Number.isInteger(x.pid) && x.pid > 1 && x.from > 0 && x.to >= x.from); };
+  const mine = new Set(); const fileOf = (x) => path.join(dir, `${x.job}-${x.pid}.json`); const forget = (x) => { mine.delete(x.pid); try { fs.rmSync(fileOf(x), { force: true }); } catch { /* read again, and seen to be over, next time */ } };
+  const noted = (job) => { let all = []; try { all = dir ? fs.readdirSync(dir) : []; } catch { /* none yet */ } return all.map((f) => { const m = /^([a-f0-9]+)-(\d+)\.json$/.exec(f); if (m?.[1] !== job || !(Number(m[2]) > 1)) return null; const x = { job, pid: Number(m[2]) }; const file = path.join(dir, f);
+    try { const { from, to } = JSON.parse(fs.readFileSync(file, 'utf8')); if (from > 0 && to >= from) return { ...x, from, to }; } catch { /* damaged */ } let from = Date.now(); try { from = fs.statSync(file).mtimeMs; } catch { /* it is gone by now, or cannot be looked at */ } return { ...x, from, to: null }; }).filter(Boolean); };
   // 'yes', 'no' (it is over, or its number is another program's now), or 'unsure'
-  const still = async (x) => { if (!lives(x.pid)) return 'no'; if (mine.has(x.pid)) return 'yes'; const at = await startOf(x.pid); if (at === null) return lives(x.pid) ? 'unsure' : 'no'; return at >= x.from - NEAR && at <= x.to + NEAR ? 'yes' : 'no'; };
+  const still = async (x) => { if (!lives(x.pid)) return 'no'; if (mine.has(x.pid)) return 'yes'; if (x.to === null) return 'unsure'; const at = await startOf(x.pid); if (at === null) return lives(x.pid) ? 'unsure' : 'no'; return at >= x.from - NEAR && at <= x.to + NEAR ? 'yes' : 'no'; };
   async function over(x, waits) {
-    if (await still(x) === 'no') { forget(x.pid); return true; }
+    if (await still(x) === 'no') { forget(x); return true; }
     if (waits) for (const till = Math.min(x.from, Date.now()) + limit; lives(x.pid) && Date.now() < till;) await wait(100);
     for (const hard of [false, true]) { const is = await still(x); if (is !== 'yes') break; await end(x.pid, hard); for (let i = 0; i < 20 && lives(x.pid); i += 1) await wait(100); }
-    const is = await still(x); if (is === 'yes') return false; if (is === 'no' || waits) forget(x.pid); return true;
+    const is = await still(x); if (is === 'yes') return false; if (is === 'no') forget(x); return true;
   }
   return {
     // run(born): starts the process and gives its answer; born is told the process
     async asked(job, run) {
       const from = Date.now();
-      const r = await run((child) => { if (!dir || !child.pid) return; const { pid } = child; mine.add(pid); try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(fileOf(pid), JSON.stringify({ job, pid, from, to: Date.now() })); } catch { /* the disk is full: as before, it is known to this Test Lab only */ } child.once('exit', () => forget(pid)); });
+      const r = await run((child) => { if (!dir || !child.pid) return; const { pid } = child; mine.add(pid); try { fs.mkdirSync(dir, { recursive: true }); const f = fileOf({ job, pid }); fs.writeFileSync(`${f}.tmp`, JSON.stringify({ job, pid, from, to: Date.now() })); fs.renameSync(`${f}.tmp`, f); } catch { /* the disk is full: as before, it is known to this Test Lab only */ } child.once('exit', () => forget({ job, pid })); });
       if (r.code === 0) for (const x of noted(job)) if (!mine.has(x.pid)) await over(x, false);
       return r;
     },
