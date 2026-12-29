@@ -786,6 +786,8 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(({ url }) => { openWeb(url); return { action: 'deny' }; });
   // only the app's own page loads here (again, at a reload): any other file of the app would take its place, without a way back
   win.webContents.on('will-navigate', (e, url) => { if (url.split('#')[0] !== PAGE) { e.preventDefault(); openWeb(url); } });
+  // (an empty page is loaded without that question: the app's own comes back)
+  win.webContents.on('did-navigate', (_e, url) => { if (url.split('#')[0] !== PAGE) win.loadURL(PAGE); });
   askBeforeClose(win); win.on('closed', () => { win = null; });
   if (SHOW_HARNESS) win.showInactive();
   win.loadURL(PAGE);
