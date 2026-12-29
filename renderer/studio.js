@@ -1110,6 +1110,13 @@ const pressSays = (t) => { const busy = studio.status?.active?.key; const goesOn
 // In quiet hours nothing starts, and a press is kept until they are over: said before it, and on what waits
 const quietKeeps = () => (studio.status?.quiet ? `<div class="dim" data-quiet-keeps>No run starts now: ${esc(studio.status.quiet.text)}. What you start or continue now waits in the queue and does so by itself then.</div>` : '');
 const quietThen = (t) => { const goesOn = !!t.deferred?.resume; if (t.state !== 'queued' || t.decide || t.needsOk) return ''; const does = goesOn ? 'continues where it stopped' : 'starts by itself'; return waitsForPress(t) ? ` Auto pick-up is off: press ${busyKey() ? `"${askedText(busyKey(), goesOn)}"` : 'Run test'} and it ${does} then.` : (studio.status.auto?.on ? t.asked && t.pressed : true) ? ` It ${does} then.` : ''; };
+// With auto pick-up off nothing holds "Run test" when Claude's usage limit is reached: what a press comes to is said before it
+// (the limit's own words, without what they say of the queue, which does not go on by itself here)
+function limitStops(t) {
+  const st = studio.status; if (!st?.limit || t.state !== 'queued' || !waitsForPress(t) || t.deferred?.cause === 'limit' || busyKey() || st.quiet || t.needsOk || t.decide || noAchilles(t)) return '';
+  const says = st.limit.text.replace('The queue goes on when it resets, at ', 'It resets at ').replace('The queue tries again at ', 'It can be tried again at ').replace(' The queue tries again by itself, later each time.', '');
+  return `<div class="g warn s-msg" data-limit-stops style="width:auto;text-align:left">${esc(says)} A run started now would stop at it and wait.</div>`;
+}
 // what "queued" means right now: only auto pick-up (or a run somebody asked for) starts a queued ticket by itself
 function queuedSays(t) {
   const st = studio.status; const busy = busyKey();
@@ -1172,7 +1179,7 @@ function overviewHtml(t, active, canRun) {
   // after a post: the next draft, with the keyboard on it; the page itself stays, so the person sees that it went out
   const next = studio.next === t.key && t.state === 'posted' ? nextOf(readyList(), null) : null;
   const line = next ? `<button type="button" class="s-nextd" data-s="next-draft" data-key="${esc(next.key)}">${esc(t.key)} posted · next: <b>${esc(next.key)}</b> ›</button>` : '';
-  return `${line}${runRowHtml(t, active, canRun)}${requestsHtml(t)}${unknownHtml(t)}${keptHtml(t)}${staysHtml(t)}${pin}${published}${shelvedHtml(t)}${lost}${extra}${outcome ? '' : ticketTextHtml(t)}
+  return `${line}${runRowHtml(t, active, canRun)}${requestsHtml(t)}${unknownHtml(t)}${keptHtml(t)}${staysHtml(t)}${pin}${published}${shelvedHtml(t)}${lost}${extra}${limitStops(t)}${outcome ? '' : ticketTextHtml(t)}
     ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${answersHtml(t)}${assumedHtml(t)}
     ${outcome}${unsentHtml(t)}${outcome ? ticketTextHtml(t) : ''}${loopRecordHtml(ddOf(t))}`; // what came of it first, then the ticket's own text
 }
