@@ -1722,7 +1722,7 @@ async function saveTyped(t, pid = studio.pid, { typing = false } = {}) {
 }
 // Jira's results say where the project has each ticket now, whatever changed it: a press on the row, or the ticket itself
 function knownRows() {
-  const known = new Map((studio.status?.tickets ?? []).map((t) => [t.key, t.state]));
+  const known = new Map((studio.status?.tickets ?? []).filter((t) => t.state !== 'skipped').map((t) => [t.key, t.state])); // (one out of scope is offered as a new one is: src/product/search.js, mark)
   for (const r of [studio.jira, studio.filterResult]) if (r?.ok) for (const t of r.tickets) { if (known.has(t.key)) t.known = known.get(t.key); else delete t.known; } // one taken out of the queue is the project's no longer
 }
 async function refreshFound() { await loadStatus(); renderStudio(); }
