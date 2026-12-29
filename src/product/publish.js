@@ -70,7 +70,7 @@ function createPublisher({ bins = { git: ['git'], gh: ['gh'] }, timeoutSec = 120
     const objects = await start(bins.git, ['rev-parse', '--path-format=absolute', '--git-path', 'objects'], dir, mask); const store = objects.stdout.trim(); if (!objects.ran || objects.code !== 0 || !path.isAbsolute(store)) return no(`the project's repository could not be read (${words(objects)})`);
     const tmp = workIn('testlab-push-');
     try {
-      const own = path.join(tmp, 'repo'); const made = await start(bins.git, ['init', '--quiet', '--bare', '--template=', own], tmp, mask); if (!made.ran || made.code !== 0) return no(`git could not be used (${words(made)})`);
+      const own = path.join(tmp, 'repo'); const made = await start(bins.git, ['init', '--quiet', '--bare', '--template=', own], tmp, mask, { GIT_DEFAULT_REF_FORMAT: 'files' }); if (!made.ran || made.code !== 0) return no(`git could not be used (${words(made)})`);
       // the person's own settings may rewrite an address (insteadOf), and git does it again for the one it is given here:
       // it must stay the address that was compared with the list. (Their rules are read, and the address is never written
       // down here: it may hold a sign-in. Code 1: there are none.)
@@ -85,9 +85,15 @@ function createPublisher({ bins = { git: ['git'], gh: ['gh'] }, timeoutSec = 120
       // the rules as they are now: the far end may have taken its time, and the person has changed them meanwhile
       if (!rules()?.push.some((x) => x.remote === r.remote && fits(x.branch, r.branch) && repoOf(x.repo) === repoOf(entry.repo))) return no(`the team does not let runs push ${r.branch} to ${r.remote} any more`);
       // a file that holds passwords or keys is not published with the rest: by its name, in any commit that is new there (one that
-      // was taken away again is still in the history). What the repository has already is its own matter
-      const has = new RegExp(`^([0-9a-f]{40,64})\\s+HEAD$`, 'm').exec(head.stdout)?.[1]; const more = { GIT_ALTERNATE_OBJECT_DIRECTORIES: store }; const near = has && (await start(bins.git, [...quiet, 'cat-file', '-e', `${has}^{commit}`], own, mask, more)).code === 0;
-      const news = await start(bins.git, [...quiet, 'log', '-m', '--no-renames', '--diff-filter=AMT', '--format=', '--name-only', '-z', commit, ...(near ? [`^${has}`] : ['--not', '--remotes']), '--', ...['.env*', '*.env', '*.env.*', '*npmrc*', '*netrc*', '*credential*', '*client?secret*', '*service*account*', '*kubeconfig*', '*pgpass*', 'id_*', '*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', 'jira-token'].map((x) => `:(icase,glob)**/${x}`)], near ? own : dir, mask, near ? more : {});
+      // was taken away again is still in the history). What the repository has already, on any of its branches, is its own matter,
+      // also when a merge brings it along; of a merge only what neither side had is new (and with --full-history a side branch that took it away again is not skipped). Its branches as they are now are kept as
+      // refs in the empty repository; when its main branch was never fetched here, those this remote was last seen with count too
+      const heads = await start(bins.git, [...quiet, 'ls-remote', '--heads', all[0]], own, mask); if (!heads.ran || heads.code !== 0) return no(`the branches of ${entry.repo} could not be read, so nothing is pushed (${words(heads)})`);
+      const has = /^([0-9a-f]{40,64})\s+HEAD$/m.exec(head.stdout)?.[1]; const more = { GIT_ALTERNATE_OBJECT_DIRECTORIES: store }; const near = has && (await start(bins.git, [...quiet, 'cat-file', '-e', `${has}^{commit}`], own, mask, more)).code === 0;
+      const seen = near ? '' : (await start(bins.git, ['for-each-ref', '--format=%(objectname)', `refs/remotes/${r.remote}/`], dir, mask)).stdout;
+      const there = [...new Set([has, ...`${heads.stdout}\n${seen}`.split('\n').map((x) => /^([0-9a-f]{40,64})(?:\s+refs\/heads\/\S+)?\s*$/.exec(x)?.[1])].filter(Boolean))];
+      fs.writeFileSync(path.join(own, 'packed-refs'), `# pack-refs with: sorted \n${there.map((x, i) => `${x} refs/far/${String(i).padStart(6, '0')}\n`).join('')}`);
+      const news = await start(bins.git, [...quiet, 'log', '-c', '--full-history', '--ignore-missing', '--no-renames', '--diff-filter=AMT', '--format=', '--name-only', '-z', commit, '--not', '--all', '--', ...['.env*', '*.env', '*.env.*', '*npmrc*', '*netrc*', '*credential*', '*client?secret*', '*service*account*', '*kubeconfig*', '*pgpass*', 'id_*', '*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', 'jira-token'].map((x) => `:(icase,glob)**/${x}`)], own, mask, more);
       if (!news.ran || news.code !== 0 || news.stdout.length > 200e3) return no(`what is new on ${r.branch} could not be read, so nothing is pushed (${words(news)})`);
       const held = [...new Set(news.stdout.split('\0').map((x) => x.trim()).filter((x) => x && secretName(x.split('/').at(-1))))]; if (held.length) return no(`${r.branch} has ${held.slice(0, 3).map((x) => mask(x).slice(0, 120)).join(', ')}${held.length > 3 ? ` and ${held.length - 3} more` : ''} in a commit that is new to ${entry.repo}: a file like that can hold passwords or keys, so nothing is pushed. Take it out of the branch's commits, then ask again`);
       const out = await start(bins.git, [...quiet, 'push', '--porcelain', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', all[0], `${commit}:refs/heads/${r.branch}`], own, mask, { GIT_ALTERNATE_OBJECT_DIRECTORIES: store });
