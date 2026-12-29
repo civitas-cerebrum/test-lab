@@ -758,6 +758,7 @@ function menu() {
 // A test run is headless: its window is never shown (it still paints, for screenshots), the app is not a Dock or ⌘Tab
 // app, takes no focus and posts no notifications. TEST_LAB_SHOW_WINDOW=1 shows the window, without focus, to watch a run.
 // (tests/window.js also starts it from a bundle marked LSUIElement, so it is not a Dock app while it launches either.)
+const PAGE = 'lab://app/index.html';
 const HARNESS = !app.isPackaged && !!process.env.TEST_LAB_HARNESS;
 // Everything that opens something outside the window goes through here. Under the window checks nothing is opened: it is
 // recorded, so a check that clicks a link can never put a browser tab or a Finder window on the person's screen.
@@ -775,10 +776,11 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, ...(HARNESS ? { backgroundThrottling: false } : {}) },
   });
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) desk.openExternal(url); return { action: 'deny' }; });
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('lab://app/')) { e.preventDefault(); if (/^https?:\/\//.test(url)) desk.openExternal(url); } });
+  // only the app's own page loads here (again, at a reload): any other file of the app would take its place, without a way back
+  win.webContents.on('will-navigate', (e, url) => { if (url.split('#')[0] !== PAGE) { e.preventDefault(); if (/^https?:\/\//.test(url)) desk.openExternal(url); } });
   askBeforeClose(win); win.on('closed', () => { win = null; });
   if (SHOW_HARNESS) win.showInactive();
-  win.loadURL('lab://app/index.html');
+  win.loadURL(PAGE);
   // the window checks reach the product (in dev, under the harness only) through a getter: it is set up after this
   if (HARNESS) require(path.resolve(process.env.TEST_LAB_HARNESS))(win, app, () => product);
 }

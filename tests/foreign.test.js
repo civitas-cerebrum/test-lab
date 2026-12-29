@@ -8,7 +8,7 @@ const bare = (s) => s.split('\n').map((l) => l.replace(/^\s*(?:\/\/|\*|\/\*).*$/
 for (const f of files) if (!['foreign.js', 'jira-text.js'].includes(f)) assert.doesNotMatch(bare(read(f)), /\bDOMPurify\b|\.sanitize\(|\bmdHtml\b|\bjiraText\b|\bmarked\b\s*[.(]|FORBID_(?:TAGS|ATTR)/, `${f} makes HTML of a text itself: call safeHtml (foreign.js)`);
 assert.equal((bare(read('foreign.js')).match(/\.sanitize\(/g) ?? []).length, 1); assert.match(read('foreign.js'), /ALLOWED_TAGS: TAGS, ALLOWED_ATTR: ATTRS, ALLOW_DATA_ATTR: false/);
 const list = (name) => JSON.parse(new RegExp(`const ${name} = (\\[[^\\]]*\\])`).exec(read('foreign.js'))[1].replaceAll("'", '"'));
-assert.deepEqual(list('ATTRS'), ['align', 'alt', 'colspan', 'href', 'rowspan', 'src', 'start']); for (const t of ['button', 'form', 'input', 'select', 'textarea', 'label', 'style', 'iframe', 'svg', 'math', 'video', 'object', 'link', 'meta', 'base', 'template', 'slot', 'dialog']) assert(!list('TAGS').includes(t), t);
+assert.deepEqual(list('ATTRS'), ['align', 'alt', 'colspan', 'href', 'rowspan', 'src', 'start']); for (const t of ['map', 'area', 'button', 'form', 'input', 'select', 'textarea', 'label', 'style', 'iframe', 'svg', 'math', 'video', 'object', 'link', 'meta', 'base', 'template', 'slot', 'dialog']) assert(!list('TAGS').includes(t), t);
 // it is asked before every file that has a handler
 { const order = [...fs.readFileSync(path.join(RENDERER, 'index.html'), 'utf8').matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]); const own = order.filter((s) => !s.includes('vendor/') && !s.includes('node_modules') && files.includes(s) && /addEventListener/.test(read(s))); assert.equal(own[0], 'foreign.js', `the first file with a handler: ${own[0]}`); }
 
