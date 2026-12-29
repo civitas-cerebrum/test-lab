@@ -29,6 +29,22 @@ const check = async (id, name, fn) => { if (only && only !== id) return; try { a
     const w = await open(); w.may({ defects: true, comment: true, move: true }); const job = await begin(w); await lose(w); await wait(300); assert(up(w, job)); back(w); await until(() => w.ticket(K).state === 'running'); assert.deepEqual([active(w), w.ticket(K).error ?? null, last(w).job, last(w).lost ?? null, last(w).endedAt ?? null], [K, null, job, null, null]);
     const d = await drafted(w, job); await wait(300); assert(/taken for ended/.test((d.changed ?? []).join(' ')), JSON.stringify(d.changed)); assert.equal(w.ticket(K).state, 'awaiting-approval', 'it was posted by itself'); assert.equal(w.kit.starts().length, 1); await until(() => !up(w, job)); await w.close();
   });
+  // opened for less than the wait each time: opens * ms of looking, until the run gives its place free. -> how many openings it took
+  const openings = async (w, ms, most) => { for (let n = 1; n <= most; n += 1) { w.restart(); for (const end = Date.now() + ms; Date.now() < end; await wait(20)) if (!['running', 'needs-you'].includes(w.ticket(K).state)) return n; } return null; };
+  const cutOff = (w, since = 0) => { w.pipe.close(); const f = path.join(w.kit.data, 'projects', w.pid, 'state.json'); const j = JSON.parse(fs.readFileSync(f, 'utf8')); const t = j.tickets[K]; t.state = 'running'; delete t.waiting; const r = t.runs.at(-1); delete r.job; delete r.sessionId; delete r.endedAt; if (since) r.startedAt = new Date(Date.now() - since).toISOString(); for (const x of [f, `${f}.bak`]) fs.writeFileSync(x, JSON.stringify(j)); fs.rmSync(path.join(r.sdir, 'session.json'), { force: true }); };
+  await check('openings', 'opened again and again, each time for less than the wait: a session nobody lists any more gives the place free all the same', async () => {
+    const w = await open({ timing: { goneMs: 1500 } }); await begin(w); delete w.kit.driver.ended; empty(w); const n = await openings(w, 700, 12); assert(n > 1 && n <= 6, `${n} openings`); back(w); await w.close();
+  });
+  for (const [id, others] of [['cutstart', true], ['cutempty', false]]) await check(id, `the same for a start nobody saw the end of, while ${others ? 'other sessions are listed' : 'nothing is listed'}: the next run starts`, async () => {
+    const w = await open({ timing: { seekMs: 1200, goneMs: 600 } }); const job = await begin(w); cutOff(w); assert((await w.real.stop(job)).ok); w.kit.driver.find = async () => ({ job: null, sessionId: null, at: null, ...(others ? {} : { empty: true }) });
+    const n = await openings(w, 500, 14); assert(n > 1 && n <= (others ? 5 : 7), `${n} openings`); assert.equal(active(w), null); const r = await w.run(NEXT); assert(r.ok, r.error); await w.close();
+  });
+  await check('longago', 'a start of ten minutes ago that left nothing, with other sessions listed: it is not waited for a minute more', async () => {
+    const w = await open({ timing: { seekMs: 60e3 } }); const job = await begin(w); cutOff(w, 10 * 60e3); assert((await w.real.stop(job)).ok); w.kit.driver.find = async () => ({ job: null, sessionId: null, at: null }); assert.equal(await openings(w, 2500, 1), 1); await w.close();
+  });
+  await check('kept', 'one that is only missing between two openings, and is there again, is kept, with nothing left of the time it was missed', async () => {
+    const w = await open({ timing: { goneMs: 3000 } }); const job = await begin(w); delete w.kit.driver.ended; empty(w); assert.equal(await openings(w, 700, 2), null); assert(last(w).unseen?.ms > 0, 'the time is not on record'); back(w); await until(() => !last(w).unseen); await wait(300); assert.deepEqual([w.ticket(K).state, active(w), last(w).job], ['running', K, job]); await drafted(w, job); await w.close();
+  });
   await check('others', 'left out while the others are listed: found again as well', async () => {
     const w = await open(); const job = await begin(w); w.kit.driver.list = async () => [...(await w.real.list()).filter((x) => x.id !== job), { id: 'abcdef01', state: 'working', sessionId: 'x' }]; await until(() => w.ticket(K).state === 'failed'); back(w); await until(() => w.ticket(K).state === 'running'); await drafted(w, job); await w.close();
   });

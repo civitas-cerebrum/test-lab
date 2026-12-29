@@ -154,15 +154,17 @@ function jobSays(job, home) {
 //   says: what its job file says (jobSays). A computer that went off leaves "working" there for good, so it is not waited for longer.
 //   It wrote on (size: how long its transcript is): then it is there, whatever the list says, and the wait begins again.
 //   ended: it is known to have ended already, so one list without it is enough.
+//   before: { ms, size } how long it was missed before Test Lab was closed. That counts on, unless it wrote since: begun anew at
+//   each start, the wait never came to an end for somebody who has Test Lab open for less than that each time.
 // Once gone it stays so, until it is listed again or started again (forget).
 function createSight({ everyMs = 500, goneMs = 60e3 } = {}) {
   const missed = new Map(); // job -> { at, waited, list, lists, others, size }
   return {
-    forget: (job) => { missed.delete(job); },
-    ask(list, job, { ended = false, says = () => null, size = null } = {}) {
+    forget: (job) => { missed.delete(job); }, waited: (job) => missed.get(job)?.waited ?? 0,
+    ask(list, job, { ended = false, says = () => null, size = null, before = null } = {}) {
       if (!list) return 'doubt'; const s = list.find((x) => x.id === job); if (s) { missed.delete(job); return phaseOf(s) === 'gone' ? 'gone' : 'here'; }
       if (ended) return 'gone'; const at = Date.now(); let m = missed.get(job); const fresh = { at, waited: 0, list, lists: 1, others: list.length ? 1 : 0, size };
-      if (!m || (size !== null && m.size !== null && size > m.size)) { missed.set(job, m = fresh); return 'doubt'; } m.size = size ?? m.size; if (at < m.at) m.at = at; /* (the clock was put back) */
+      if (!m || (size !== null && m.size !== null && size > m.size)) { if (!m && before && before.size === size) fresh.waited = before.ms; missed.set(job, m = fresh); return 'doubt'; } m.size = size ?? m.size; if (at < m.at) m.at = at; /* (the clock was put back) */
       if (m.list !== list && at - m.at >= everyMs * 0.8) Object.assign(m, { list, at, waited: m.waited + Math.min(at - m.at, goneMs / 3), /* (a computer that slept in between waited no longer for it) */ lists: m.lists + 1, others: list.length ? m.others + 1 : 0 });
       if (!m.gone && m.lists >= 2) { const x = says(); m.gone = m.waited >= goneMs || x === 'stopped' || (x !== 'works' && m.others >= 2); } return m.gone ? 'gone' : 'doubt';
     },
