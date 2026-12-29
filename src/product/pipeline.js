@@ -1299,7 +1299,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   const refusedStop = (x, out, because) => { if (!out) return null; watchOn(x, out, because); return `${NOT_STOPPED(out)} ${CLOSED_IT}`; };
   async function unlisted(job, r = null) {
     await Promise.allSettled([...(underWay.get(job) ?? [])]);
-    if (!job) return { ok: true }; const over = !!r && overFor(r); let listed = null; const look1 = async () => { listed = await sessions.list(); return seen(listed, r ?? { job }, { ended: over }); };
+    if (!job) return { ok: true }; if (await sessions.settle?.(job) === false) return { ok: false }; /* (one an earlier Test Lab asked for: src/stops.js) */ const over = !!r && overFor(r); let listed = null; const look1 = async () => { listed = await sessions.list(); return seen(listed, r ?? { job }, { ended: over }); };
     let is = await look1(); if (is === 'doubt') { await new Promise((y) => setTimeout(y, T.goneEveryMs)); is = await look1(); }
     if (is === 'gone' && !listed.some((x) => x.id === job)) return { ok: true }; // (no list says nothing, and one that leaves it out once is no proof)
     const out = await stopNow(job); if (!out.ok) return { ok: false, out };

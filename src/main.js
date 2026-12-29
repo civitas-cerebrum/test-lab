@@ -817,7 +817,7 @@ app.whenReady().then(() => {
   if (!app.isPackaged && process.env.TEST_LAB_COORDINATOR_JOB) forceCoordinator(process.env.TEST_LAB_COORDINATOR_JOB);
   if (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) sessionsHome(process.env.TEST_LAB_SESSIONS_HOME);
   loop.filesIn((!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir());
-  rememberIn(path.join(app.getPath('userData'), 'coordinator.json'));
+  loop.stopsIn(path.join(app.getPath('userData'), 'stops')); rememberIn(path.join(app.getPath('userData'), 'coordinator.json'));
   prefs = coord.createPrefs(path.join(app.getPath('userData'), 'coordinator-settings.json'));
   asked = prefs.read().asked ?? null;
   legacyCoordDir = path.join(app.getPath('userData'), 'coordination');

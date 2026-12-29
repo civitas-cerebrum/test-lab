@@ -1,0 +1,44 @@
+// Every `claude stop` Test Lab asks for (the coordinator in loop.js, a run in product/sessions.js), noted on disk while its
+// process works: Claude Code can take half a minute, and that process goes on when Test Lab is closed. A stop that is still on
+// its way would end the session that was started or continued since, so the next Test Lab has to know of it. It is not ended
+// when Test Lab closes: the session would then go on, and use the plan, with nobody there.
+//   asked   asks for one. When Claude Code says that the session has ended, older ones of it have nothing left to do: ended
+//   settle  before a session is started, continued or restarted: waits for those on their way, as long as Test Lab waits for any
+//           (LIMIT, loop.js and sessions.js), and then ends them. false: one is still there
+// A process is known by its number and by when it started: the system gives a number to another program later, and that one is
+// never touched. One nobody can tell about is waited for, and left alone.
+const fs = require('node:fs'); const path = require('node:path'); const { execFile } = require('node:child_process');
+const WIN = process.platform === 'win32'; const LIMIT = 30000; const NEAR = 3000; // (ps tells whole seconds)
+const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
+const lives = (pid) => { try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; } };
+const ask = (file, args, env) => new Promise((r) => { execFile(file, args, { env, encoding: 'utf8', timeout: 8000, windowsHide: true }, (err, out) => r(err ? '' : String(out).trim())); });
+// when a process started, in ms, or null when the system does not say
+async function startOf(pid) {
+  if (WIN) { const n = Number(await ask(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', `[Math]::Floor(((Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime() - [DateTime]'1970-01-01').TotalMilliseconds)`], process.env)); return n > 0 ? n : null; }
+  const at = Date.parse(`${await ask('ps', ['-o', 'lstart=', '-p', String(pid)], { PATH: '/usr/bin:/bin', LC_ALL: 'C', TZ: 'UTC' })} UTC`); return at > 0 ? at : null;
+}
+const end = (pid, hard) => (WIN ? ask(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'], process.env) : (() => { try { process.kill(pid, hard ? 'SIGKILL' : 'SIGTERM'); } catch { /* gone */ } })());
+
+function createStops(dir = null, { limit = LIMIT } = {}) {
+  const mine = new Set(); const fileOf = (pid) => path.join(dir, `${pid}.json`); const forget = (pid) => { mine.delete(pid); try { fs.rmSync(fileOf(pid), { force: true }); } catch { /* read again, and seen to be over, next time */ } };
+  const noted = (job) => { let all = []; try { all = dir ? fs.readdirSync(dir) : []; } catch { /* none yet */ } return all.map((f) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { return null; } }).filter((x) => x?.job === job && Number.isInteger(x.pid) && x.pid > 1 && x.from > 0 && x.to >= x.from); };
+  // 'yes', 'no' (it is over, or its number is another program's now), or 'unsure'
+  const still = async (x) => { if (!lives(x.pid)) return 'no'; if (mine.has(x.pid)) return 'yes'; const at = await startOf(x.pid); if (at === null) return lives(x.pid) ? 'unsure' : 'no'; return at >= x.from - NEAR && at <= x.to + NEAR ? 'yes' : 'no'; };
+  async function over(x, waits) {
+    if (await still(x) === 'no') { forget(x.pid); return true; }
+    if (waits) for (const till = Math.min(x.from, Date.now()) + limit; lives(x.pid) && Date.now() < till;) await wait(100);
+    for (const hard of [false, true]) { const is = await still(x); if (is !== 'yes') break; await end(x.pid, hard); for (let i = 0; i < 20 && lives(x.pid); i += 1) await wait(100); }
+    const is = await still(x); if (is === 'yes') return false; if (is === 'no' || waits) forget(x.pid); return true;
+  }
+  return {
+    // run(born): starts the process and gives its answer; born is told the process
+    async asked(job, run) {
+      const from = Date.now();
+      const r = await run((child) => { if (!dir || !child.pid) return; const { pid } = child; mine.add(pid); try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(fileOf(pid), JSON.stringify({ job, pid, from, to: Date.now() })); } catch { /* the disk is full: as before, it is known to this Test Lab only */ } child.once('exit', () => forget(pid)); });
+      if (r.code === 0) for (const x of noted(job)) if (!mine.has(x.pid)) await over(x, false);
+      return r;
+    },
+    async settle(job) { let ok = true; for (const x of noted(job)) ok = await over(x, true) && ok; return ok; },
+  };
+}
+module.exports = { createStops, startOf };
