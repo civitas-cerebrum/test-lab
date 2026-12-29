@@ -210,7 +210,7 @@ const ownOf = (h) => (h?.own ? { ...h, ...h.own, product: null } : h); // the co
 const coordStopped = () => ownOf(chat.health)?.status === 'down';
 // what the person asked of it and Claude Code is still at (chat.acting): said by the pill, and its buttons wait
 // (own.stopping: a stop from before Test Lab was closed, which it asks for again)
-const DOING = { stop: 'stopping…', restart: 'restarting…', start: 'starting…' }; const doing = () => DOING[chat.acting] ?? (chat.health?.own?.stopping ? DOING.stop : chat.health?.own?.oldStop ? DOING.start : null);
+const DOING = { stop: 'stopping…', restart: 'restarting…', start: 'starting…' }; const doing = () => DOING[chat.acting] ?? (chat.health?.own?.stopping ? DOING.stop : chat.health?.own?.oldStop ? (coordStopped() ? DOING.start : DOING.restart) : null);
 function coordWord(hh = chat.health) {
   const h = ownOf(hh);
   if (!h || !hasJob()) return null;
@@ -245,7 +245,7 @@ function renderChat() {
       ${stopped ? '' : ibtn('popout', 'Open in its own window', 'data-chat="popout"')}${stopped ? '' : ibtn('restart', 'Restart coordinator', `data-chat="restart"${wait}`)}${stopped ? '' : ibtn('stop', 'Stop coordinator', `data-chat="stop"${wait}`, 'danger')}${ibtn('close', 'Close the panel (the session keeps running)', 'data-chat="close"')}</div>
       <span class="dim c-sub" title="${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}">${esc(co?.name ?? 'QA Loop')} · Claude Code session ${esc(co?.job ?? '')}${modeText}</span></div>
     <div class="c-edge" data-resize="width" title="Drag to resize the panel · double-click to reset"></div>
-    ${needsLine(h) ? `<div class="c-needs" title="${esc(needsLine(h))}"><b class="k">The coordinator asks:</b> ${esc(needsLine(h))}</div>` : ''}${chat.health?.handbook ? `<div class="c-note dim" id="coord-handbook">${esc(chat.health.handbook)}</div>` : ''}${chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : chat.health?.own?.goesOn ? `<div class="c-note dim" id="coord-goes-on" role="status">${esc(chat.health.own.goesOn)}</div>` : ''}<div class="c-log con"></div>${start || `<div class="c-hint dim" id="c-ask">Ask me how the testing is going, or why something waits.</div><div class="c-hint dim" id="c-keys">${keysSay()}</div>`}`;
+    ${needsLine(h) ? `<div class="c-needs" title="${esc(needsLine(h))}"><b class="k">The coordinator asks:</b> ${esc(needsLine(h))}</div>` : ''}${chat.health?.handbook ? `<div class="c-note dim" id="coord-handbook">${esc(chat.health.handbook)}</div>` : ''}${!stopped && chat.health?.own?.oldStop ? `<div class="c-note dim" id="coord-old-stop" role="status"><b>Waiting for an earlier stop to end</b> · ${esc(co?.name ?? 'QA Loop')} restarts after that, in half a minute at most</div>` : chat.togNote ? `<div class="c-note dim">${esc(chat.togNote)}</div>` : chat.health?.own?.goesOn ? `<div class="c-note dim" id="coord-goes-on" role="status">${esc(chat.health.own.goesOn)}</div>` : ''}<div class="c-log con"></div>${start || `<div class="c-hint dim" id="c-ask">Ask me how the testing is going, or why something waits.</div><div class="c-hint dim" id="c-keys">${keysSay()}</div>`}`;
   });
   placeConsole();
   if (stopped && !chat.startInfo) window.lab.loopStartInfo().then((i) => { chat.startInfo = i; if (chat.open) renderChat(); });

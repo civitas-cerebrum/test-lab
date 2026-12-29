@@ -262,7 +262,7 @@ function loopStatus() {
   const problem = h.status === 'down' && startProblem ? startProblem : null;
   // the coordinator's own state, whatever the project's status shows (the console and its pill read this)
   // (with its own question: a run that waits has its own, on its ticket and under Sessions, and the two are never mixed)
-  const own = { status: h.status, mode: h.mode, label: h.label, reason: h.reason, questions: h.questions ?? null, detail: h.detail ?? null, stopping: !!co.coordinator && coStop.at() === co.coordinator.job, oldStop: h.status === 'down' && oldStop, goesOn: h.status !== 'down' && co.coordinator?.job === coStop.wanted()?.job && coStop.wanted()?.refused ? `You stopped the coordinator, and it goes on. ${coStop.wanted().error}` : null };
+  const own = { status: h.status, mode: h.mode, label: h.label, reason: h.reason, questions: h.questions ?? null, detail: h.detail ?? null, stopping: !!co.coordinator && coStop.at() === co.coordinator.job, oldStop, goesOn: h.status !== 'down' && co.coordinator?.job === coStop.wanted()?.job && coStop.wanted()?.refused ? `You stopped the coordinator, and it goes on. ${coStop.wanted().error}` : null };
   return { ...pick, own, problem, unlisted: !!unlisted && co.coordinator?.job === unlisted, beside: h.status === 'down' && !problem && !co.coordinator && pr.keepRunning && !pr.stoppedByUser ? ensureBeside : null, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, panelDefault: !(HARNESS && process.env.TEST_LAB_PANEL_DEFAULT === '0'), watcher: co.coordinator?.owned === false && !!co.coordinator.watching && !!running?.has(co.coordinator.job), attached: co.coordinator?.owned === false, asked: asked && asked.job === co.coordinator?.job ? asked : null, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, workspaceShown: w ? coord.askedAt(w) : null, coordDir: w ? coord.coordDirFor(w) : null }; })(), handbook: co.coordinator?.owned === false ? null : handbookProblem, stoppedByUser: !!pr.stoppedByUser && !pr.unread, starting: ensuring, why: ensureWhy };
 }
 function productHealth() {
@@ -925,7 +925,7 @@ app.whenReady().then(() => {
       if (book && !book.ok && book.left) r = { ok: false, error: `${loop.called(co.name)} was not restarted: something in ${book.dir} could not be removed (${book.error}), and it may load it.` };
       else if (action === 'restart' && co?.sessionId && co.owned === true) r = await restartCoordinator(co);
       else if (action === 'stop' && co?.job) r = await coStop.ask(co.job, co); // stopped from Test Lab: it stays stopped until the person starts it again
-      else { await coStop.idle(); r = await loop.control({ action: String(action), claudeBin: claudeBin(), workspace: loopWorkspace(), job: co?.job ?? null, coordinator: co }); }
+      else { await coStop.idle(); try { r = await loop.control({ action: String(action), onOldStop, claudeBin: claudeBin(), workspace: loopWorkspace(), job: co?.job ?? null, coordinator: co }); } finally { oldStop = false; } }
       if (r.ok && action === 'stop') startProblem = null; // (why an earlier start failed is over with it)
       if (r.ok || action !== 'stop') closeConsole(); // (not stopped: it works on, and so does its terminal)
     }
