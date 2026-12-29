@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const { launchWith } = require('./winbin'); const { wholeLetters } = require('./text-file');
 const { SHELL_TOOLS } = require('./product/run-hook');
-const { copyOf, endSession } = require('./product/sessions');
+const { copyOf, endSession, sessionEntries } = require('./product/sessions');
 const os = require('node:os');
 const path = require('node:path');
 const { obj, objs, parsed } = require('./shape');
@@ -204,7 +204,7 @@ function run(bin, args, { cwd, timeoutMs = 30000 } = {}) {
 
 async function listSessions(claudeBin) {
   const r = await run(claudeBin, ['agents', '--json'], { timeoutMs: 15000 });
-  try { const all = JSON.parse(r.out); if (r.code !== 0 || !Array.isArray(all)) return null; return all.map((a) => ({ id: String(a.id ?? ''), pid: a.pid ?? null, name: a.name ?? null, state: a.state ?? a.status ?? null, status: a.status ?? null, waitingFor: a.waitingFor ?? null, cwd: a.cwd ?? null, sessionId: a.sessionId ?? null })); } catch { return null; }
+  try { const all = r.code === 0 ? sessionEntries(JSON.parse(r.out)) : null; if (!all) return null; return all.map((a) => ({ id: String(a.id ?? ''), pid: a.pid ?? null, name: a.name ?? null, state: a.state ?? a.status ?? null, status: a.status ?? null, waitingFor: a.waitingFor ?? null, cwd: a.cwd ?? null, sessionId: a.sessionId ?? null })); } catch { return null; }
 }
 
 // Sessions in or above the checkout: a loop that exists, running or not, must be reopened, never doubled.

@@ -115,7 +115,7 @@ function createPublisher({ bins = { git: ['git'], gh: ['gh'] }, timeoutSec = 120
       let url = /https:\/\/\S+\/pull\/\d+/.exec(out.stdout)?.[0] ?? null;
       if (out.ran ? out.code !== 0 : !out.begun) return no(`gh did not open it: ${words(out)}`);
       if (!out.ran && !url) { // stopped before it had answered: GitHub is asked whether it is open
-        const l = await start(bins.gh, ['pr', 'list', `--repo=${repo}`, `--head=${r.head}`, `--base=${r.base}`, '--state=open', '--json=url,title'], tmp, mask); let open = null; if (l.ran && l.code === 0) try { open = JSON.parse(l.stdout); } catch { /* no answer */ }
+        const l = await start(bins.gh, ['pr', 'list', `--repo=${repo}`, `--head=${r.head}`, `--base=${r.base}`, '--state=open', '--json=url,title'], tmp, mask); let open = null; if (l.ran && l.code === 0) try { open = JSON.parse(l.stdout); if (!Array.isArray(open) || !open.every((x) => typeof x?.url === 'string' && typeof x.title === 'string')) open = null; } catch { /* no answer */ }
         url = Array.isArray(open) ? open.find((x) => x?.title === title)?.url ?? null : null;
         if (!url) return unsure(`gh was stopped before it had answered (${words(out)}), so the pull request may or may not be open${Array.isArray(open) ? '. It was not there when Test Lab looked right after' : ''}. Look at ${r.repo} before asking again`);
       }

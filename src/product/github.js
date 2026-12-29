@@ -52,7 +52,7 @@ function createPullState({ token = () => null, base = process.env.TEST_LAB_GITHU
       return res.json();
     })());
     let pr; try { pr = await get(`pulls/${n}`); } catch (err) { return not(err.again ? `${LIMIT}. It answers again ${err.again}` : signal.aborted ? 'GitHub gave no answer in time' : `GitHub could not give PR #${n}`); }
-    const head = String(pr?.head?.sha ?? '').toLowerCase(); if (!HEX.test(head)) return not(`GitHub could not give PR #${n}`);
+    const head = String(pr?.head?.sha ?? '').toLowerCase(); if (!HEX.test(head) || !['open', 'closed'].includes(pr.state)) return not(`GitHub could not give PR #${n}`);
     const tested = HEX.test(sha ?? '') ? sha.toLowerCase() : null; const is = (x) => !!x && !!tested && (x.startsWith(tested) || tested.startsWith(x));
     const name = `PR #${n}`; const short = (x) => x.slice(0, 7); const day = (x) => (x ? ` on ${String(x).slice(0, 10)}` : ''); const wait = (why) => ({ said: why, hold: why });
     const merge = pr.merged && HEX.test(pr.merge_commit_sha ?? '') ? pr.merge_commit_sha.toLowerCase() : null; const mergedOn = pr.merged ? day(pr.merged_at) : '';
