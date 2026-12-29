@@ -12,7 +12,7 @@ const { launchWith, cmdSplits } = require('./winbin');
 const { Readable } = require('node:stream');
 const { recordRoots } = require('./checkout');
 const { buildModel, emptyModel, ticketDetail, publicModel, loadSettings } = require('./indexer');
-const { mayOpen, NOT_OPENED } = require('./open-file');
+const { mayOpen, NOT_OPENED } = require('./open-file'); const { webAddress } = require('../renderer/web-address.js');
 const settings = require('./settings');
 const { createJira } = require('./jira');
 const { readSteps } = require('./trace');
@@ -243,7 +243,7 @@ function loopStatus() {
   const co = coordination(model);
   const events = co.coordinator ? loop.transcript({ coordinator: co.coordinator }).events : [];
   const pr = prefs?.read() ?? {}; questionNow();
-  let h = loop.health({ model, coordinator: co.coordinator, events, running, mode: coord.modeOf(pr), seeWatcher: legacy.present });
+  let h = loop.health({ model, coordinator: co.coordinator, events, running, mode: coord.modeOf(pr, { coordinator: co.coordinator, asked }), seeWatcher: legacy.present });
   // what the coordinator's session asks is Claude Code's text too (a command line can quote a password): masked here,
   // before the panel, the header, the notification or the tray read it
   try { if (product?.pipeline?.maskAny) h = product.pipeline.maskAny(h); } catch { /* the product is not set up yet */ }
@@ -498,11 +498,17 @@ function autoRunnerFor(project) {
   const c = coordinatorNow(); const ws = loopWorkspace();
   const serves = !!ws && (coord.inside(ws, project.repo) || coord.inside(project.repo, ws));
   const pipeline = [project.repo, serves ? ws : null].some((d) => d && fs.existsSync(path.join(d, '.achilles', 'pipeline')));
-  return coord.autoRunner({ pipeline, serves, coordinator: c, up: !!c && !!running?.has(c.job), prefs: prefs.read(), asked, seeWatcher: legacy.present });
+  const up = !!c && !!running?.has(c.job);
+  // what it was asked for is done once it is seen: when it changes again later, that is its own doing
+  if (asked && !asked.met && legacy.present && up && asked.job === c.job && asked.on === !!c.watching) setAsked({ ...asked, met: true });
+  return coord.autoRunner({ pipeline, serves, coordinator: c, up, prefs: prefs.read(), asked, seeWatcher: legacy.present });
 }
-let autoTold = null; // the window is told when what the switch shows changed by itself (the session started or ended its watcher)
+let autoTold = null; // the window is told when what the switch shows changed by itself (the session started or ended its watcher), or which tickets the loop holds
+const heldFile = () => path.join(coordDir() ?? legacyCoordDir, 'held-by-coordinator.json');
+function heldBy() { try { const co = coordination(model); return [co.coordinator?.job ?? null, co.coordinator?.name ?? null, !!co.coordinator && (!running || running.has(co.coordinator.job)), co.tickets.filter((t) => t.item === 'current').map((t) => [t.ticket, t.subtask, t.claimedAt]), coord.heldList(heldFile())]; } catch { return null; } }
 function tellAuto() {
-  const all = product?.projects.all().projects ?? []; const now = JSON.stringify(all.map((p) => [p.id, product.pipeline.auto(p.id)]));
+  if (!product) return;
+  const all = product.projects.all().projects ?? []; const now = JSON.stringify([all.map((p) => [p.id, product.pipeline.auto(p.id)]), heldBy()]);
   if (autoTold !== null && now !== autoTold && win && !win.webContents.isDestroyed()) for (const p of all) win.webContents.send('studio-changed', { pid: p.id });
   autoTold = now;
 }
@@ -706,6 +712,7 @@ function refresh(force = false) {
     digest = next;
     win?.webContents.send('model-changed');
   }
+  tellAuto(); // (a ticket's page says who holds it)
 }
 
 // Titles arrive later and only if Jira answers; nothing waits for them.
@@ -763,6 +770,7 @@ const HARNESS = !app.isPackaged && !!process.env.TEST_LAB_HARNESS;
 // recorded, so a check that clicks a link can never put a browser tab or a Finder window on the person's screen.
 const noted = (r) => (what) => { (global.testLabOpened ??= []).push(what); return r; };
 const desk = HARNESS ? { openExternal: noted(Promise.resolve()), openPath: noted(Promise.resolve('')), showItemInFolder: (p) => { (global.testLabShown ??= []).push(p); noted()(p); } } : { openExternal: (u) => shell.openExternal(u), openPath: (p) => shell.openPath(p), showItemInFolder: (p) => shell.showItemInFolder(p) };
+const openWeb = (x) => { const u = webAddress(x); if (u) desk.openExternal(u.href); }; // web addresses only, by the page's own rule
 const SHOW_HARNESS = HARNESS && process.env.TEST_LAB_SHOW_WINDOW === '1';
 if (HARNESS && process.platform === 'darwin') { try { app.setActivationPolicy('accessory'); } catch { /* older Electron */ } }
 
@@ -774,8 +782,8 @@ function createWindow() {
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, ...(HARNESS ? { backgroundThrottling: false } : {}) },
   });
-  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) desk.openExternal(url); return { action: 'deny' }; });
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('lab://app/')) { e.preventDefault(); if (/^https?:\/\//.test(url)) desk.openExternal(url); } });
+  win.webContents.setWindowOpenHandler(({ url }) => { openWeb(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('lab://app/')) { e.preventDefault(); openWeb(url); } });
   askBeforeClose(win); win.on('closed', () => { win = null; });
   if (SHOW_HARNESS) win.showInactive();
   win.loadURL('lab://app/index.html');
@@ -808,7 +816,7 @@ app.whenReady().then(() => {
   const heldElsewhere = (key, fresh = false) => { // fresh: a claim made since the last look counts too
     if (fresh) { refresh(); holding = null; }
     if (!model) return null;
-    if (!holding) { const co = coordination(model); holding = { co: { ...co, runs: !!co.coordinator && (!running || running.has(co.coordinator.job)) }, list: coord.heldList(path.join(coordDir() ?? legacyCoordDir, 'held-by-coordinator.json')) }; setImmediate(() => { holding = null; }); }
+    if (!holding) { const co = coordination(model); holding = { co: { ...co, runs: !!co.coordinator && (!running || running.has(co.coordinator.job)) }, list: coord.heldList(heldFile()) }; setImmediate(() => { holding = null; }); }
     return coord.coordinatorHold(holding.co, key) ?? coord.listedHold(holding.list, key, holding.co.coordinator?.name, holding.co.runs);
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
@@ -860,7 +868,7 @@ app.whenReady().then(() => {
   ipcMain.handle('reveal', (_e, p) => { const why = noFile(p); if (!why) desk.showItemInFolder(allowed(p)); return why; });
   // only what is looked at is opened; anything else is shown in its folder (open-file.js), whoever asks
   ipcMain.handle('open-path', async (_e, p) => { const why = noFile(p); if (why) return why; const file = allowed(p); if (mayOpen(file)) return desk.openPath(file); desk.showItemInFolder(file); return NOT_OPENED; });
-  ipcMain.handle('open-external', (_e, url) => { if (/^https?:\/\//.test(String(url))) desk.openExternal(String(url)); });
+  ipcMain.handle('open-external', (_e, url) => { openWeb(url); });
 
   ipcMain.handle('settings-get', (_e, target) => describeSettings(target));
   ipcMain.handle('app-info', () => ({ version: app.getVersion(), name: app.getName() }));
