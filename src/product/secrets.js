@@ -286,7 +286,10 @@ function secretsInFile(file, known = [], { now = Date.now, until = now() + IN_TI
 // kept nowhere. .env* and NAME.env, up to six folders down and 4000 folders in all, the nearest first; links to folders
 // are not followed. unread: gets the name of each one that is there and could not be read; unread.more: there are more folders.
 const SKIP = new Set(['node_modules', 'bower_components', 'dist', 'build', 'out', 'coverage', 'vendor', 'test-results', 'playwright-report', '.git', '.hg', '.svn', '.achilles', '.claude', '.cache', '.next', '.venv', 'venv', 'Pods', 'DerivedData']);
-const ENV_FILE = /^\.env|\.env(?:\.[\w-]+)*$/i; const ENV_SAMPLE = /(?:^|[._-])(?:example|sample|template|dist|tpl)(?:[._-]|$)/i;
+// An env file by its name: .env and what starts so (.env.local, .envrc), staging.env, staging.env.local. A picture, a video or a
+// PDF with .env in its name is none. The window's files and the indexer ask here too.
+const isEnvFile = (name) => /^\.env/i.test(name) || (/\.env(?:\.[\w-]+)*$/i.test(name) && !/\.(?:png|jpe?g|gif|webp|bmp|webm|mp4|mov|pdf)$/i.test(name));
+const ENV_SAMPLE = /(?:^|[._-])(?:example|sample|template|dist|tpl)(?:[._-]|$)/i;
 const ORDINARY = new Set(('about access account accounts address admin administrator amount android apple application banana basket booking brand browser button cancel card cart chrome checkout city click client code company confirm contact continue country coupon courier credit customer customers debit default delivery demo deposit desktop device discount display driver dutch email england english error expected firefox france french germany german google guest guests hello home image invoice ireland iphone italian italy item items klarna language laptop link login logout loyalty manager menu merchant message mobile money netherlands number office online order orders overview page partner payment payments paypal person phone platform please price prices pricing privacy product products profile project promo purchase receipt refund register release request restaurant result results retail return review safari sales sample screen search select seller service settings shipping shop shops sign signin sign-in spain spanish staging start status step stock store stores submit summary support tablet terms test tester testing tests ticket total traveller user users visitor voucher vouchers wallet webshop website welcome window windows world').split(' '));
 // more of them, only for a value that is one word (several together are a passphrase): seasons, days, months, colours and
 // what shops, tests and forms are full of
@@ -312,7 +315,7 @@ function envSecrets(repo, unread = []) {
     for (const dir of level) {
       if ((seen += 1) > 4000) { unread.more = true; break; }
       let list = []; try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
-      for (const e of list) { if (e.isDirectory()) { if (!SKIP.has(e.name)) next.push(path.join(dir, e.name)); } else if (ENV_FILE.test(e.name) && !ENV_SAMPLE.test(e.name)) files.push(path.join(dir, e.name)); }
+      for (const e of list) { if (e.isDirectory()) { if (!SKIP.has(e.name)) next.push(path.join(dir, e.name)); } else if (isEnvFile(e.name) && !ENV_SAMPLE.test(e.name)) files.push(path.join(dir, e.name)); }
     }
     level = next;
   }
@@ -329,4 +332,4 @@ function envSecrets(repo, unread = []) {
   return [...out].map(([value, name]) => ({ name, value }));
 }
 
-module.exports = { secretsIn, secretsInFile, envSecrets, hideSecrets, everySpelling, IN_TIME, TEXT_FILE };
+module.exports = { isEnvFile, secretsIn, secretsInFile, envSecrets, hideSecrets, everySpelling, IN_TIME, TEXT_FILE };
