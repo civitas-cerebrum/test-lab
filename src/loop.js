@@ -291,10 +291,10 @@ async function startedLate(claudeBin, before, line, cwd) {
   }
   return null;
 }
-async function control({ action, claudeBin, workspace, cwd = workspace, job, coordinator = null, args, waits = null, runs = [], timeoutMs = 60000 }) {
+async function control({ action, claudeBin, workspace, cwd = workspace, job, coordinator = null, args, waits = null, runs = [], timeoutMs = 60000, onOldStop = null }) {
   const ok = (r, done) => (r.code === 0 ? { ok: true, note: clip(r.out, 400) || done, job: printedJob(r.out) } : { ok: false, error: clip(r.out, 400) || `claude stopped with code ${r.code}` });
   // (one of an earlier Test Lab may be on its way still)
-  if ((action === 'start' || action === 'restart') && job && !(await stops.settle(job))) return { ok: false, own: true, error: `An earlier stop of ${called(coordinator?.name, 'the coordinator')} is still under way and would end it again. Nothing was started.`, next: 'Try again in a minute.' };
+  if ((action === 'start' || action === 'restart') && job && !(await stops.settle(job, onOldStop))) return { ok: false, own: true, error: `An earlier stop of ${called(coordinator?.name, 'the coordinator')} is still under way and would end it again. Nothing was started.`, next: 'Try again in a minute.' };
   if (action === 'start') {
     const live = workspace ? await listSessions(claudeBin) : []; const d = startDecision({ live, coordinator, workspace, cwd, runs });
     if (live && coordinator && seen(live, coordinator.job) === 'doubt') return { ok: false, own: true, unsure: true, error: NOT_SURE(called(coordinator.name, 'the coordinator')) };

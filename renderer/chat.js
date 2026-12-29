@@ -210,7 +210,7 @@ const ownOf = (h) => (h?.own ? { ...h, ...h.own, product: null } : h); // the co
 const coordStopped = () => ownOf(chat.health)?.status === 'down';
 // what the person asked of it and Claude Code is still at (chat.acting): said by the pill, and its buttons wait
 // (own.stopping: a stop from before Test Lab was closed, which it asks for again)
-const DOING = { stop: 'stopping…', restart: 'restarting…', start: 'starting…' }; const doing = () => DOING[chat.acting] ?? (chat.health?.own?.stopping ? DOING.stop : null);
+const DOING = { stop: 'stopping…', restart: 'restarting…', start: 'starting…' }; const doing = () => DOING[chat.acting] ?? (chat.health?.own?.stopping ? DOING.stop : chat.health?.own?.oldStop ? DOING.start : null);
 function coordWord(hh = chat.health) {
   const h = ownOf(hh);
   if (!h || !hasJob()) return null;
@@ -237,7 +237,7 @@ function renderChat() {
   el.classList.add('wide');
   applyPanelWidth(el); layoutDock();
   const wait = chat.acting || doing() ? ' disabled' : ''; // Claude Code can take a while: what was pressed is not to be pressed again
-  const start = !stopped ? '' : `<div class="c-start">${ibtn('play', h.problem ? 'Try starting it again' : 'Start: continue its conversation', `data-chat="${h.problem ? 'retry' : 'start'}"${wait}`, 'primary big')}<div class="c-start-t"><div><b>${esc(co?.name ?? 'QA Loop')} is ${h.problem ? 'not running' : 'stopped'}</b> <span class="dim">· ${esc(h.problem ? h.problem.why : h.stoppedByUser ? 'you stopped it · its conversation is kept' : (h.reason ?? 'its conversation is kept'))}</span></div>${chat.startInfo?.command ? `<code>${esc(chat.startInfo.command)}</code>` : ''}</div></div>`;
+  const start = !stopped ? '' : `<div class="c-start">${ibtn('play', h.problem ? 'Try starting it again' : 'Start: continue its conversation', `data-chat="${h.problem ? 'retry' : 'start'}"${wait}`, 'primary big')}<div class="c-start-t"><div>${chat.health?.own?.oldStop ? `<b role="status">Waiting for an earlier stop to end</b> <span class="dim">· ${esc(co?.name ?? 'QA Loop')} starts after that, in half a minute at most</span>` : doing() === DOING.start ? `<b role="status">${esc(co?.name ?? 'QA Loop')} is starting</b> <span class="dim">· its conversation is kept</span>` : `<b>${esc(co?.name ?? 'QA Loop')} is ${h.problem ? 'not running' : 'stopped'}</b> <span class="dim">· ${esc(h.problem ? h.problem.why : h.stoppedByUser ? 'you stopped it · its conversation is kept' : (h.reason ?? 'its conversation is kept'))}</span>`}</div>${chat.startInfo?.command ? `<code>${esc(chat.startInfo.command)}</code>` : ''}</div></div>`;
   holdScroll(el, () => {
   // the head's first row never wraps (a button on a row of its own made the head taller and moved the console): the
   // state gives way first, cut with "…" and whole in its tooltip; the session's name has the second row

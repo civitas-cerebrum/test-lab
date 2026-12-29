@@ -4,7 +4,8 @@
 // when Test Lab closes: the session would then go on, and use the plan, with nobody there.
 //   asked   asks for one. When Claude Code says that the session has ended, older ones of it have nothing left to do: ended
 //   settle  before a session is started, continued or restarted: waits for those on their way, as long as Test Lab waits for any
-//           (LIMIT, loop.js and sessions.js), and then ends them. false: one is still there
+//           (LIMIT, loop.js and sessions.js), and then ends them. false: one is still there.
+//           said(): called when there is one to wait for, so that the person can be told
 // A process is known by its number and by when it started: the system gives a number to another program later, and that one is
 // never touched. One nobody can tell about is waited for, and left alone: also one whose note cannot be read, known by the
 // note's name (<session>-<number>.json). Its note stays until it is gone.
@@ -26,9 +27,9 @@ function createStops(dir = null, { limit = LIMIT } = {}) {
     try { const { from, to } = JSON.parse(fs.readFileSync(file, 'utf8')); if (from > 0 && to >= from) return { ...x, from, to }; } catch { /* damaged */ } let from = Date.now(); try { from = fs.statSync(file).mtimeMs; } catch { /* it is gone by now, or cannot be looked at */ } return { ...x, from, to: null }; }).filter(Boolean); };
   // 'yes', 'no' (it is over, or its number is another program's now), or 'unsure'
   const still = async (x) => { if (!lives(x.pid)) return 'no'; if (mine.has(x.pid)) return 'yes'; if (x.to === null) return 'unsure'; const at = await startOf(x.pid); if (at === null) return lives(x.pid) ? 'unsure' : 'no'; return at >= x.from - NEAR && at <= x.to + NEAR ? 'yes' : 'no'; };
-  async function over(x, waits) {
+  async function over(x, waits, said) {
     if (await still(x) === 'no') { forget(x); return true; }
-    if (waits) for (const till = Math.min(x.from, Date.now()) + limit; lives(x.pid) && Date.now() < till;) await wait(100);
+    if (waits) { const till = Math.min(x.from, Date.now()) + limit; if (Date.now() < till) said?.(); while (lives(x.pid) && Date.now() < till) await wait(100); }
     for (const hard of [false, true]) { const is = await still(x); if (is !== 'yes') break; await end(x.pid, hard); for (let i = 0; i < 20 && lives(x.pid); i += 1) await wait(100); }
     const is = await still(x); if (is === 'yes') return false; if (is === 'no') forget(x); return true;
   }
@@ -40,7 +41,7 @@ function createStops(dir = null, { limit = LIMIT } = {}) {
       if (r.code === 0) for (const x of noted(job)) if (!mine.has(x.pid)) await over(x, false);
       return r;
     },
-    async settle(job) { let ok = true; for (const x of noted(job)) ok = await over(x, true) && ok; return ok; },
+    async settle(job, said) { let ok = true; for (const x of noted(job)) ok = await over(x, true, said) && ok; return ok; },
   };
 }
 module.exports = { createStops, startOf };
