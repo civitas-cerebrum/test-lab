@@ -52,6 +52,14 @@ const check = async (id, name, fn) => { if (only && only !== id) return; try { a
       w.pipe.requeue(w.pid, K); const r = await w.run(K); assert.equal(r.ok, !wrote, JSON.stringify(r)); await w.close();
     }
   });
+  await check('longlost', 'the same for one that was given up only after the whole wait, at the times the app has: its next press and its Continue start at once, and one that wrote since is waited for', async () => {
+    for (const how of ['run', 'continue', 'wrote']) {
+      const w = await open({ timing: { pollMs: 500, goneMs: 6000, goneEveryMs: 50 } }); const job = await begin(w); w.kit.driver.says = () => null; delete w.kit.driver.ended; w.reopen(); await wait(700); empty(w); /* (nothing tells how it ended) */ const t = Date.now(); assert((await w.real.stop(job)).ok);
+      await until(() => last(w).lost, 20000); assert(Date.now() - t > 4000, 'it was given up without the wait'); w.pipe.close(); w.kit.driver.stop = async () => ({ ok: false, error: 'claude stopped with code 1' }); // (it does not know that session any more)
+      if (how === 'wrote') { const { size } = w.kit.driver; const { sessionId } = last(w); w.kit.driver.size = (x) => (size(x) ?? 0) + (x.sessionId === sessionId ? 500 : 0); } w.restart();
+      if (how !== 'continue') w.pipe.requeue(w.pid, K); const r = await w.run(K, how === 'continue' ? { resume: true } : {}); assert.equal(r.ok, how !== 'wrote', `${how}: ${JSON.stringify(r)}`); assert(!last(w).unseen, 'the wait of the run before is still on record'); await w.close();
+    }
+  });
   await check('others', 'left out while the others are listed: found again as well', async () => {
     const w = await open(); const job = await begin(w); w.kit.driver.list = async () => [...(await w.real.list()).filter((x) => x.id !== job), { id: 'abcdef01', state: 'working', sessionId: 'x' }]; await until(() => w.ticket(K).state === 'failed'); back(w); await until(() => w.ticket(K).state === 'running'); await drafted(w, job); await w.close();
   });
