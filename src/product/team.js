@@ -8,7 +8,7 @@ const { checkDraft, prove, openText } = require('./gate');
 const { createPublisher } = require('./publish');
 const { createAudit } = require('./audit');
 const { createJournal } = require('./report');
-const { parseRule } = require('./allow-rules');
+const { parseRule } = require('./allow-rules'); const { markOld, tidy } = require('./run-custom');
 
 // A plugin folder Claude Code can load: { name } or { error }
 function pluginOf(dir) {
@@ -82,20 +82,24 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   }
 
   // What the session's second guard goes by, or null when the project asks for nothing it does
-  function guard(x, { pid, autonomy }) {
+  function guard(x, { pid, autonomy }) { trim(callsOf(pid)); return rulesFor(x, { pid, autonomy }); }
+  const callsOf = (pid) => path.join(dir, 'projects', pid, 'calls.jsonl');
+  function rulesFor(x, { pid, autonomy }) {
     const { never } = x.custom.admission; const budgets = x.custom.budgets.filter((b) => b.host);
     // rules of the team only count in runs that work without a person; with questions for every command they do nothing
     const allow = ['auto', 'autonomous'].includes(autonomy) ? x.custom.allow.map((r) => ({ ...r, ...parseRule(r.rule) })) : [];
     if (!never.accounts.length && !never.ids.length && !never.hosts.length && !budgets.length && !allow.length) return null;
-    const calls = path.join(dir, 'projects', pid, 'calls.jsonl'); trim(calls);
-    return { never, budgets, calls, ...(allow.length ? { allow } : {}) };
+    return { never, budgets, calls: callsOf(pid), ...(allow.length ? { allow } : {}) };
   }
   // the same for a finished session that is reopened to talk; a rule that would not be taken today is left out
   // rules nobody confirmed allow nothing; what was never to be used stays so, by the confirmed rules and by these
   function guardNow(project) { const o = project.customOpen; const now_ = customOf(project); const both = (f) => [...new Map([...(o.was ? f(o.was) : []), ...(now_ ? f(now_) : [])].map((v) => [JSON.stringify(v), v])).values()]; const some = o && (now_ ?? o.was);
-    const c = some ? { ...some, allow: [], budgets: both((r) => r.budgets), admission: { ...some.admission, never: Object.fromEntries(['accounts', 'ids', 'hosts'].map((k) => [k, both((r) => r.admission.never[k])])) } } : now_; return c ? guard({ custom: customProblems(c).some((x) => x.part === 'allow') ? { ...c, allow: [] } : c }, { pid: project.id, autonomy: project.agent.autonomy }) : null; }
-  // counted calls older than two days can no longer matter to a budget
-  function trim(file) { try { if (fs.statSync(file).size < 200_000) return; const old = Date.now() - 48 * 3600e3; fs.writeFileSync(file, fs.readFileSync(file, 'utf8').split('\n').filter((l) => { try { return JSON.parse(l).t > old; } catch { return false; } }).map((l) => `${l}\n`).join('')); } catch { /* none yet */ } }
+    const c = some ? { ...some, allow: [], budgets: both((r) => r.budgets), admission: { ...some.admission, never: Object.fromEntries(['accounts', 'ids', 'hosts'].map((k) => [k, both((r) => r.admission.never[k])])) } } : now_; return c ? rulesFor({ custom: customProblems(c).some((x) => x.part === 'allow') ? { ...c, allow: [] } : c }, { pid: project.id, autonomy: project.agent.autonomy }) : null; }
+  // before the budgets change: under which limits an earlier Test Lab counted (run-custom.js, markOld)
+  function beforeBudgets(project) { const g = guardNow(project); if (g?.budgets.length) try { markOld(g.calls, g.budgets.filter((b) => b.per !== 'run')); } catch (err) { console.error('calls', err.message); } }
+  // Calls no budget can need any more are taken out when a run starts, and never at any other time: another run may be
+  // adding one just then. One that came while this was worked out leaves the file as it is
+  function trim(file) { try { const { size } = fs.statSync(file); if (size < 200_000) return; const text = tidy(fs.readFileSync(file, 'utf8'), Date.now()); if (text == null) return; fs.writeFileSync(`${file}.tmp`, text); if (fs.statSync(file).size === size) fs.renameSync(`${file}.tmp`, file); else fs.rmSync(`${file}.tmp`); } catch { /* none yet */ } }
 
   // The team's part of a brief. The rules are always in the run's folder as well; they stand in the message itself while
   // it stays short enough for one. size: how long the message is without this part.
@@ -157,6 +161,6 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   // a project taken out of Test Lab: the copy of its rules file goes too (its log and journal are in its own folder)
   const forget = (pid) => { try { fs.rmSync(cacheFile(pid), { force: true }); } catch { /* a copy nobody reads any more */ } };
 
-  return { forget, close, forCoordinator, journal, collect, publishes, publisher, audit, prepare, noAchilles, gated, check, proof, quiet, guard, guardNow, brief, resumeNote, record, cacheFile };
+  return { forget, close, forCoordinator, journal, collect, publishes, publisher, audit, prepare, noAchilles, gated, check, proof, quiet, guard, guardNow, beforeBudgets, brief, resumeNote, record, cacheFile };
 }
 module.exports = { createTeam, pluginOf, BRIEF_MAX };

@@ -55,17 +55,50 @@ function callsTo(command, host) {
 }
 
 const WINDOW = { hour: 3600e3, day: 24 * 3600e3, run: Infinity };
-// Calls are lines added to a file, in the order they came; which of them fit the budget follows from the file alone, so
-// two calls at the same moment cannot both take the last place. Answers whether the line with this id fits.
-function fits(lines, budget, id) {
-  const taken = [];
-  for (const line of lines) {
-    let j; try { j = JSON.parse(line); } catch { continue; } if (j?.name !== budget.name) continue;
-    const used = taken.filter((x) => j.t - x.t < WINDOW[budget.per]).reduce((s, x) => s + x.n, 0);
-    const ok = used + j.n <= budget.limit; if (ok) taken.push(j);
-    if (j.id === id) return { ok, used, again: ok || budget.per === 'run' ? null : (taken.find((x) => j.t - x.t < WINDOW[budget.per])?.t ?? j.t) + WINDOW[budget.per] };
+// Every call is one line added to a file, in the order they came, with the limits it was held to:
+//   { t, id, run, of: [{ name, n, had, max: [[limit, per], …] }] }      had: calls of this run counted by an earlier Test Lab
+// Which calls went follows from the file alone, for whoever reads it and whenever: two calls at the same moment cannot both
+// take the last place, a refused one never counts, and a limit changed later changes nothing about the calls before it.
+// ok: what became of it, written when older lines are taken out (tidy).
+// An earlier Test Lab wrote { t, id, name, n }, one for each budget and without the limit. { old: { name: [[limit, per]] } } is
+// the limit those lines were held to, as far as it is known; the first one that names a budget counts.
+const parsed = (lines) => lines.flatMap((l) => { try { const j = JSON.parse(l); return j && typeof j === 'object' ? [j] : []; } catch { return []; } });
+const oldLine = (j) => !j.of && !j.old && typeof j.name === 'string' && j.n > 0;
+function oldLimits(all) { const m = new Map(); for (const j of all) for (const [name, max] of Object.entries(j.old ?? {})) if (!m.has(name)) m.set(name, max); return m; }
+function replay(all) {
+  const limits = oldLimits(all); const taken = new Map(); const out = [];
+  for (const j of all) {
+    const of = Array.isArray(j.of) ? j.of : oldLine(j) ? [{ name: j.name, n: j.n, max: limits.get(j.name) ?? [] }] : null; if (!of) { out.push({ j, ok: null }); continue; }
+    let no = null;
+    if (typeof j.ok !== 'boolean') for (const a of of) for (const [limit, per] of a.max ?? []) {
+      const before = (taken.get(a.name) ?? []).filter((x) => (per === 'run' ? x.run === j.run : j.t - x.t < WINDOW[per])); let used = before.reduce((s, x) => s + x.n, per === 'run' ? a.had ?? 0 : 0);
+      if (used + a.n <= limit || no) continue; no = { name: a.name, limit, per, used, n: a.n, again: null };
+      if (per !== 'run' && a.n <= limit) for (const x of before.sort((p, q) => p.t - q.t)) { used -= x.n; if (used + a.n <= limit) { no.again = x.t + WINDOW[per]; break; } } // (when enough of them are out of the window)
+    }
+    const ok = typeof j.ok === 'boolean' ? j.ok : !no; if (ok) for (const a of of) (taken.get(a.name) ?? taken.set(a.name, []).get(a.name)).push({ t: j.t, n: a.n, run: j.run });
+    out.push({ j, ok, no });
   }
-  return { ok: false, used: 0, again: null };
+  return out;
+}
+const linesOf = (file) => { try { return parsed(fs.readFileSync(file, 'utf8').split('\n')); } catch (err) { if (err.code === 'ENOENT') return []; throw err; } };
+// Says once under which limits the lines of an earlier Test Lab were written: before those limits change, or at the next call
+function markOld(file, budgets, now = Date.now()) {
+  const all = linesOf(file); const known = oldLimits(all); const old = {};
+  for (const name of new Set(all.filter(oldLine).map((j) => j.name))) { const mine = budgets.filter((b) => b.name === name); if (!known.has(name) && mine.length) old[name] = mine.map((b) => [b.limit, b.per]); }
+  if (Object.keys(old).length) fs.appendFileSync(file, `${JSON.stringify({ t: now, old })}\n`);
+}
+// The file made shorter. Calls older than two days matter to no hour and no day any more, only to a budget per run: they
+// become one line for each run, with their sum, which goes after a month. Every other line keeps what became of it, for
+// that may hang on a line that goes. null: nothing to take out
+function tidy(text, now) {
+  const lines = parsed(text.split('\n')); const sums = new Map(); const kept = [];
+  for (const { j, ok } of replay(lines)) {
+    if (now - j.t < 48 * 3600e3) { kept.push(ok === null ? j : { ...j, ok }); continue; }
+    if (!ok || !j.run || now - j.t >= 30 * 24 * 3600e3) continue;
+    const s = sums.get(j.run) ?? sums.set(j.run, { t: j.t, run: j.run, ok: true, of: [] }).get(j.run); s.t = Math.max(s.t, j.t);
+    for (const { name, n } of j.of) { const x = s.of.find((y) => y.name === name); if (x) x.n += n; else s.of.push({ name, n }); }
+  }
+  const out = [...sums.values(), ...kept]; return out.length < lines.length ? out.map((j) => `${JSON.stringify(j)}\n`).join('') : null;
 }
 const PER = { hour: 'in any hour', day: 'in any 24 hours', run: 'in this run' };
 
@@ -90,12 +123,20 @@ function decide(input, team, { now = Date.now(), dir = '.' } = {}) {
   if (url == null && command == null) { note(); return {}; }
   const bad = neverUsed([url, command == null ? null : besideSearch(command, tool) ?? command].filter((x) => x != null).join('\n'), team.never);
   if (bad) return deny(`The team said never to use the ${bad.what} "${bad.value}". Do not try it another way: go on without it, or report that part blocked with this reason.`);
-  for (const b of team.budgets ?? []) {
-    if (!b.host) continue;
-    const n = (command == null ? 0 : callsTo(command, b.host)) + (url != null && hostRe(b.host).test(readings(url)[1]) ? 1 : 0); if (!n) continue;
-    const file = b.per === 'run' ? path.join(dir, 'calls.jsonl') : team.calls; const id = crypto.randomBytes(8).toString('hex');
-    let r; try { fs.appendFileSync(file, `${JSON.stringify({ t: now, id, name: b.name, n })}\n`); r = fits(fs.readFileSync(file, 'utf8').split('\n'), b, id); } catch { return deny(`Test Lab could not count this call against the team's budget "${b.name}", so it is not made. Report that part blocked with this reason.`); }
-    if (!r.ok) return deny(`The team's budget "${b.name}" allows ${b.limit} call${b.limit === 1 ? '' : 's'} to ${b.host} ${PER[b.per]}; ${r.used} ${r.used === 1 ? 'is' : 'are'} used and this would make ${n} more.${r.again ? ` The next is free at ${new Date(r.again).toISOString().slice(new Date(r.again).toISOString().slice(0, 10) === new Date(now).toISOString().slice(0, 10) ? 11 : 0, 16).replace('T', ' ')} UTC.` : ''} Do not go around it: wait, or report that part blocked with this reason.`);
+  // one call is one line, whatever number of budgets it falls under: refused by one of them, it counts for none
+  const of = new Map(); for (const b of team.budgets ?? []) {
+    const n = !b.host ? 0 : (command == null ? 0 : callsTo(command, b.host)) + (url != null && hostRe(b.host).test(readings(url)[1]) ? 1 : 0); if (!n) continue;
+    const a = of.get(b.name) ?? of.set(b.name, { name: b.name, n: 0, max: [] }).get(b.name); a.n = Math.max(a.n, n); a.max.push([b.limit, b.per]);
+  }
+  if (of.size) {
+    const mine = team.budgets.filter((b) => of.has(b.name)); const id = crypto.randomBytes(8).toString('hex'); const own = path.join(dir, 'calls.jsonl'); const file = team.calls ?? path.join(dir, 'counted.jsonl'); let no;
+    try {
+      // (an earlier Test Lab kept the calls of a budget per run in the run's own folder)
+      const perRun = mine.filter((b) => b.per === 'run'); if (perRun.length) { markOld(own, perRun, now); const went = replay(linesOf(own)).filter((x) => x.ok); for (const a of of.values()) { const had = went.filter((x) => x.j.name === a.name).reduce((s, x) => s + x.j.n, 0); if (had) a.had = had; } }
+      markOld(file, mine, now); fs.appendFileSync(file, `${JSON.stringify({ t: now, id, run: path.basename(path.resolve(dir)), of: [...of.values()] })}\n`);
+      const r = replay(linesOf(file)).find((x) => x.j.id === id); if (!r) throw new Error('the line is not there'); no = r.ok ? null : r.no;
+    } catch { return deny(`Test Lab could not count this call against the team's budget "${mine[0].name}", so it is not made. Report that part blocked with this reason.`); }
+    if (no) { const day = (t) => new Date(t).toISOString().slice(0, 10); return deny(`The team's budget "${no.name}" allows ${no.limit} call${no.limit === 1 ? '' : 's'} to ${mine.find((b) => b.name === no.name && b.limit === no.limit && b.per === no.per).host} ${PER[no.per]}; ${no.used} ${no.used === 1 ? 'is' : 'are'} used and this would make ${no.n} more.${no.again ? ` The next is free at ${new Date(no.again).toISOString().slice(day(no.again) === day(now) ? 11 : 0, 16).replace('T', ' ')} UTC.` : ''} Do not go around it: wait, or report that part blocked with this reason.`); }
   }
   note(); return {};
 }
@@ -117,4 +158,4 @@ if (require.main === module) {
     process.stdout.write(JSON.stringify(out));
   }
 }
-module.exports = { answer, decide, allowedBy, neverUsed, callsTo, fits };
+module.exports = { answer, decide, allowedBy, neverUsed, callsTo, replay, markOld, tidy };

@@ -276,8 +276,8 @@ let jira = null; const { world, BASE, plainStorage, sealFor } = require('./world
     for (const c of ['curl https://pay.example.com/x', 'curl https://api.pay.example.com', 'curl https://PAY.example.com:8443', 'curl "https://pay".example.com', 'curl https://pay%2Eexample.com', 'ping pay.exam\\ple.com', 'login --user owner@example.test', 'node seed.js --card card-9']) assert(RC.neverUsed(c, never), c);
     for (const c of ['curl https://notpay.example.com', 'curl https://pay.example.com.evil.test', 'node seed.js CARD-91', 'echo coowner@example.test', 'npm test']) assert(!RC.neverUsed(c, never), c);
     const H = 'pay.example.com'; for (const [c, n] of [[`curl https://${H}/a`, 1], [`curl https://${H}/a https://${H}/b`, 2], [`for i in 1 2 3; do curl ${H}; done`, 1], [`npm test && /usr/bin/curl -s ${H}`, 1], [`U=${H}; curl https://$U/`, 1], [`curl.exe https://${H}`, 1], [`echo ${H}`, 0], ['curl https://other.example.com', 0]]) assert.equal(RC.callsTo(c, H), n, c);
-    const line = (id, t, n = 1) => JSON.stringify({ id, t, n, name: 'pay' }); const b = { name: 'pay', limit: 2, per: 'hour', host: H }; const H1 = 3600e3;
-    assert.deepEqual(['a', 'b', 'c', 'd'].map((id) => RC.fits([line('a', 0), line('b', 1), line('c', 2), line('d', H1)], b, id).ok), [true, true, false, true], 'a refused call takes no place, and an hour later there is room again'); assert(!RC.fits(['junk'], b, 'x').ok);
+    const line = (id, t, n = 1) => JSON.stringify({ id, t, n, name: 'pay' }); const H1 = 3600e3;
+    assert.deepEqual(['a', 'b', 'c', 'd'].map((id) => RC.replay([{ t: 0, old: { pay: [[2, 'hour']] } }, ...[['a', 0], ['b', 1], ['c', 2], ['d', H1]].map(([i, t]) => JSON.parse(line(i, t)))]).find((x) => x.j.id === id).ok), [true, true, false, true], 'a refused call takes no place, and an hour later there is room again');
 
     const w = world('c6', { agent: { autonomy: 'autonomous' }, notes: `[fake:bash curl https://${H}/pay] [fake:bash curl https://sandbox.example.com/1] [fake:bash curl https://sandbox.example.com/2] [fake:bash npm test] [fake:bash git -C . push]` });
     assert(w.projects.save({ ...w.projects.get(w.pid), custom: { admission: { never }, budgets: [{ name: 'card sandbox', limit: 1, per: 'day', host: 'sandbox.example.com' }, { name: 'mail', limit: 5, per: 'run' }] } }).ok);
@@ -324,6 +324,41 @@ let jira = null; const { world, BASE, plainStorage, sealFor } = require('./world
       await w.close();
     }
     console.log('c6b rules that change while a run works hold from its next command or page fetch on, also when it began without any; what does not hold yet is told');
+  }
+
+  { // c6d only calls that went count, once each, whatever becomes of the limit; and never one more than it allows
+    const RC = require(`${APP}/src/product/run-custom.js`); const { spawn } = require('node:child_process'); const H = 'maps.example.com'; const D = 24 * 3600e3; let n = 0;
+    const place = () => { const dir = path.join(T, 'c6d', `r${n += 1}`); fs.mkdirSync(dir, { recursive: true }); return { dir, calls: path.join(dir, 'shared.jsonl') }; }; const b = (limit, per, name = 'maps', host = H) => ({ name, limit, per, host });
+    const ask = (w, budgets, now = Date.now(), url = `https://${H}/x`) => RC.decide({ tool_name: 'Bash', tool_input: { command: `curl ${url}` } }, { never: {}, budgets, calls: w.calls }, { dir: w.dir, now }).hookSpecificOutput?.permissionDecisionReason ?? 'goes';
+    const times = (k, w, budgets, now) => Array.from({ length: k }, () => ask(w, budgets, now)); const went = (l) => l.filter((x) => x === 'goes').length;
+    for (const per of ['run', 'day', 'hour']) {
+      let w = place(); assert.equal(went(times(4, w, [b(1, per)])), 1); let l = times(3, w, [b(3, per)]); assert.equal(went(l), 2, `per ${per}: raised after three refusals, two are left`); assert.match(l[2], /allows 3 calls .*; 3 are used and this would make 1 more/);
+      assert.match(ask(w, [b(2, per)]), /allows 2 calls .*; 3 are used and/, `per ${per}: lowered, the real number is said`);
+      w = place(); l = times(6, w, [b(4, per), b(9, per)]); assert.equal(went(l), 4, `per ${per}: two limits on one name read one count`); assert.match(l[5], /allows 4 calls .*; 4 are used/); assert.equal(went(times(9, w, [b(9, per)])), 5, `per ${per}: the person confirmed 9`);
+      w = place(); assert.equal(went(times(3, w, [b(5, per), b(1, per, 'all', 'example.com')])), 1); assert.equal(went(times(9, w, [b(5, per)])), 4, `per ${per}: refused by another budget, it counts for none`);
+    }
+    { // a day that ends: room again only as the calls leave the last 24 hours, and the time said is the time it is
+      const w = place(); const t = Date.UTC(2026, 11, 4, 23, 50); assert.equal(ask(w, [b(3, 'day')], t), 'goes'); assert.equal(went(times(2, w, [b(3, 'day')], t + 20 * 60e3)), 2); assert.notEqual(ask(w, [b(3, 'day')], t + D - 1), 'goes'); assert.match(ask(w, [b(2, 'day')], t + D - 60e3), /3 are used .*free at 2026-12-06 00:10 UTC/, 'two have to be out of it first'); assert.equal(ask(w, [b(3, 'day')], t + D), 'goes'); assert.notEqual(ask(w, [b(3, 'day')], t + D + 1), 'goes'); }
+    { // twelve at the same moment, of two runs, while the limit is another one in each: five go
+      const w = place(); const two = path.join(w.dir, 'two'); fs.mkdirSync(two); for (const [d, budgets] of [[w.dir, [b(5, 'day')]], [two, [b(5, 'day'), b(50, 'day')]]]) fs.writeFileSync(path.join(d, 'team.json'), JSON.stringify({ never: {}, budgets, calls: w.calls }));
+      const go = (d) => new Promise((ok) => { const p = spawn(process.execPath, [`${APP}/src/product/run-custom.js`, 'pre', d]); let out = ''; p.stdout.on('data', (x) => { out += x; }); p.on('close', () => ok(out === '{}')); p.stdin.end(JSON.stringify({ tool_name: 'Bash', tool_input: { command: `curl https://${H}/x` } })); });
+      assert.equal((await Promise.all(Array.from({ length: 12 }, (_, i) => go(i % 2 ? w.dir : two)))).filter(Boolean).length, 5); }
+    { // records of an earlier Test Lab: the refused ones among them are told apart by the limit they were held to, said before it changes
+      const old = (file, times_) => fs.writeFileSync(file, times_.map((t, i) => `${JSON.stringify({ t, id: `o${i}`, name: 'maps', n: 1 })}\n`).join('')); const now = Date.now(); const four = [now - 4e3, now - 3e3, now - 2e3, now - 1e3];
+      let w = place(); old(w.calls, four); RC.markOld(w.calls, [b(1, 'day')]); assert.equal(went(times(5, w, [b(3, 'day')])), 2, 'per day'); w = place(); old(path.join(w.dir, 'calls.jsonl'), four); RC.markOld(path.join(w.dir, 'calls.jsonl'), [b(1, 'run')]); assert.equal(went(times(5, w, [b(3, 'run')])), 2, 'per run');
+      w = place(); old(w.calls, four); assert.equal(went(times(5, w, [b(3, 'day')])), 0, 'nobody knows the limit they had: as many as can have gone count'); }
+    { // any limits in any order, with the file tidied in between: no call went over the limit it was held to, and tidying changes no answer
+      let seed = 7; const rnd = (k) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * k); };
+      for (let round = 0; round < 25; round += 1) { const w = place(); const twin = place(); let t = Date.UTC(2026, 11, 1); const gone = [];
+        for (let i = 0; i < 60; i += 1) { t += rnd(5) * 1800e3 + 1; const per = ['hour', 'day', 'run'][rnd(3)]; const limits = [b(1 + rnd(6), per), ...(rnd(2) ? [b(1 + rnd(9), 'day')] : [])]; const a = ask(w, limits, t); assert.equal(ask(twin, limits, t).slice(0, 300), a.slice(0, 300), 'tidied or not, the same answer');
+          const inside = (p) => gone.filter((x) => p === 'run' || t - x < { hour: 3600e3, day: D }[p]).length; const fits = limits.every((x) => inside(x.per) + 1 <= x.limit); assert.equal(a === 'goes', fits, `${JSON.stringify(limits)}: ${a}`); if (fits) gone.push(t);
+          if (i % 9 === 8) { const text = RC.tidy(fs.readFileSync(twin.calls, 'utf8'), t); if (text != null) fs.writeFileSync(twin.calls, text); } } } }
+    { // through Settings: a run at work whose earlier records hold refused calls has two left when 1 becomes 3
+      const w = world('c6d', { agent: { autonomy: 'autonomous' }, custom: { budgets: [b(1, 'day'), b(1, 'run', 'mail', 'mail.example.com')] } }); jira.issues['SHOP-101'].fields.status.name = 'Ready for QA'; assert((await w.run('SHOP-101')).ok); await until(() => w.ticket('SHOP-101').state === 'needs-you'); const { sdir } = w.ticket('SHOP-101').runs.at(-1); const calls = path.join(w.kit.data, 'projects', w.pid, 'calls.jsonl');
+      for (const [file, name] of [[calls, 'maps'], [path.join(sdir, 'calls.jsonl'), 'mail']]) fs.writeFileSync(file, [4, 3, 2, 1].map((x) => `${JSON.stringify({ t: Date.now() - x * 1000, id: `o${x}`, name, n: 1 })}\n`).join(''));
+      const on = {}; const { setupCustom } = require(`${APP}/src/product/custom-ipc.js`); setupCustom({ ipcMain: { handle: (k, f) => { on[k] = f; } }, P: (f) => f, projects: w.projects, pub: (p) => p, approvals: w.approvals, before: (p) => w.team.beforeBudgets(p), onSaved: () => {}, more: (p) => ({ late: w.pipe.keepRules(p.id) }) });
+      const r = await on['studio-save-custom'](w.pid, 'budgets', [b(3, 'day'), b(3, 'run', 'mail', 'mail.example.com')]); assert(r.ok, r.error); const team = JSON.parse(fs.readFileSync(path.join(sdir, 'team.json'), 'utf8')); for (const host of [H, 'mail.example.com']) assert.equal(went(Array.from({ length: 4 }, () => ask({ dir: sdir, calls: team.calls }, team.budgets, Date.now(), `https://${host}/x`))), 2, host); await w.close(); }
+    console.log('c6d a budget counts the calls that went, one line each: refused ones never, also after the limit is raised, lowered or doubled by an unconfirmed change; at the same moment, over the end of a day and with older records never one too many');
   }
 
   { // c7 the check before posting: everything asked before the first write, a yes for exactly that content, what it changed is read first

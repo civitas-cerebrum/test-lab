@@ -326,7 +326,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     try { return { chars: require('node:fs').readFileSync(f.file, 'utf8').trim().length, max: RULES_MAX }; } catch { return { error: 'It could not be read' }; }
   };
   const P = (fn) => safe((pid, ...rest) => { if (!projects.get(String(pid))) return { ok: false, error: 'No such project' }; return fn(String(pid), ...rest); });
-  setupCustom({ ipcMain, P, projects, pub, approvals, audit: team.audit, reveal, onSaved: (pid, part) => { onProjectsChanged(); if (part === 'report') reportCheck(); if (part === 'achilles') checkPins({ again: true }).catch(() => {}); pipeline.retryWaiting(pid); },
+  setupCustom({ ipcMain, P, projects, pub, approvals, audit: team.audit, reveal, before: (p) => team.beforeBudgets(p), onSaved: (pid, part) => { onProjectsChanged(); if (part === 'report') reportCheck(); if (part === 'achilles') checkPins({ again: true }).catch(() => {}); pipeline.retryWaiting(pid); },
     checks: {
       report: (_p, c) => { if (!c.report.dir) return null; try { return require('node:fs').statSync(c.report.dir).isDirectory() ? null : `${c.report.dir} is not a folder`; } catch { return `The folder ${c.report.dir} does not exist`; } },
       plugins: (_p, c) => c.plugins.dirs.map((d) => pluginOf(d).error).find(Boolean) ?? null,

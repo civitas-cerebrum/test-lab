@@ -8,7 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { launchWith, onPath } = require('../winbin'); const { excludeLocally } = require('../git-exclude');
-const { claudeDir, jobDir, projectDir, realFolder, sameFolder } = require('../claude-home'); const { NEVER } = require('./run-hook'); const { patient } = require('./safe-file');
+const { claudeDir, jobDir, projectDir, realFolder, sameFolder } = require('../claude-home'); const { NEVER } = require('./run-hook'); const { markOld } = require('./run-custom'); const { patient } = require('./safe-file');
 
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
 
@@ -332,7 +332,9 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
     const none = { never: { accounts: [], ids: [], hosts: [] }, budgets: [] }; const { allow: _, ...rules } = team ?? { ...none, ...(open && was?.calls ? { calls: was.calls } : {}) };
     if (open && was) { const both = (a, b) => [...new Map([...(a ?? []), ...(b ?? [])].map((v) => [JSON.stringify(v), v])).values()]; rules.never = Object.fromEntries(Object.keys(none.never).map((k) => [k, both(was.never?.[k], rules.never[k])])); rules.budgets = both(was.budgets, rules.budgets); }
     const want = JSON.stringify({ ...rules, ...(was?.allow ? { allow: was.allow } : {}) }, null, 1);
-    if (JSON.stringify(was, null, 1) !== want) { fs.writeFileSync(`${file}.tmp`, want); patient(() => fs.renameSync(`${file}.tmp`, file)); }
+    if (JSON.stringify(was, null, 1) !== want) {
+      putTeamGuard(); if (was?.budgets?.length) for (const [f, per] of [[path.join(dir, 'calls.jsonl'), (b) => b.per === 'run'], [was.calls, () => true]]) if (f) markOld(f, was.budgets.filter(per)); // (the calls an earlier Test Lab wrote were held to these)
+      fs.writeFileSync(`${file}.tmp`, want); patient(() => fs.renameSync(`${file}.tmp`, file)); }
     if (!second && !held.team) { putTeamGuard(); putRules(dir, { ...held, team: true }); }
     return second || pre.some((x) => /\bWebFetch\b/.test(x.matcher)) ? 'now' : 'commands';
   }
