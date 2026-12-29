@@ -794,7 +794,7 @@ async function showViewer() {
   const nav = v.list.length > 1 ? `<button class="btn" data-act="prev">← prev</button><span class="dim">${v.i + 1} / ${v.list.length}</span><button class="btn" data-act="next">next →</button>` : '';
   el.innerHTML = `<span tabindex="0" data-edge="last"></span><div class="v-head"><span class="nm" title="${esc(f.name)}">${esc(f.name)}</span><span class="pth" title="${esc(f.path)}">${esc(f.path)}</span>${nav}
       <button class="btn" data-reveal="${esc(f.path)}">reveal</button><button class="btn" data-openpath="${esc(f.path)}">open externally</button><button class="x" style="margin-left:0" data-act="close-viewer">esc ✕</button></div>
-    <div class="v-body" id="vbody"></div><span tabindex="0" data-edge="first"></span>`;
+    <div class="v-body" id="vbody" tabindex="-1"></div><span tabindex="0" data-edge="first"></span>`;
   // the keyboard goes along: into the preview when it opens, and it stays on "next" while stepping
   if (act) el.querySelector(`[data-act="${act}"]`)?.focus({ preventScroll: true }); if (!el.contains(document.activeElement)) el.focus({ preventScroll: true });
   if (inPlace) { el.querySelector('.v-head').classList.add('p-head'); const b = el.querySelector('.v-body'); b.id = 'pbody'; b.classList.add('p-body'); placePreview(); }
@@ -817,6 +817,7 @@ async function showViewer() {
       if (/\.json$/i.test(f.name) && !r.truncated) { try { text = JSON.stringify(JSON.parse(text), null, 2); } catch { /* shown as written */ } }
       body.innerHTML = `<pre data-foreign>${esc(text)}</pre>${cut}`;
     }
+    if (document.activeElement === el) body.focus({ preventScroll: true }); // Page Down, End and the arrows scroll it at once
   } else {
     const no = await window.lab.noFile(f.path); if (state.viewer !== v || v.list[v.i] !== f) return;
     body.innerHTML = no ? `<div class="dim" id="no-file" style="text-align:center">${esc(no)}</div>` : `<div class="dim" style="text-align:center">Test Lab does not render this file type (${bytes(f.size ?? 0)}).<br><br><button class="btn" data-openpath="${esc(f.path)}">open externally</button> <button class="btn" data-reveal="${esc(f.path)}">reveal in folder</button></div>`;

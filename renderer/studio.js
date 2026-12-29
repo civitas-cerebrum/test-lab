@@ -427,6 +427,7 @@ function builderStep() {
     <div class="s-note"><b>What leaves this computer</b><ul>
       <li>To Claude (through Claude Code, on your Claude plan or an API key): ticket text, the files and pages the agent reads while testing, and its own notes.</li>
       <li>To your Jira site: reads of tickets, and, after your approval or where you allow it, comments, bugs and status moves.</li>
+      <li>To GitHub, or your team's own git server: reads of the pull request a ticket has, and, after your approval or where you allow it, a comment on it. Branches and new pull requests only where your team's Publishing rules let runs send them.</li>
       <li>Passwords, tokens and secret properties stay in this computer's keychain and reach a run as environment variables. The agent is told never to print them; if a command it runs prints one anyway, that output goes to Claude like any other, and Test Lab masks it in everything it keeps, shows and posts.</li></ul></div>`;
   if (step === 'claude') {
     const e = d.engine ?? { mode: 'claude-code', claude: {} }; const c = e.claude ?? {};
@@ -526,7 +527,7 @@ function builderStep() {
   const env = b.environments.filter((e) => e.name && e.url);
   return `<h2>Review</h2>
     ${quickSetup() && claudeNotReady() ? `<div class="g fail s-msg">${esc(claudeNotReady())}</div>${readyHtml()}` : ''}
-    ${quickSetup() ? `<div class="s-note"><b>What leaves this computer</b><ul><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(b.perms, b.practices))}.</li><li><b>Stays here:</b> passwords, tokens and secret properties (in the keychain), run folders, and files you don't attach.</li></ul></div>` : ''}
+    ${quickSetup() ? `<div class="s-note"><b>What leaves this computer</b><ul><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(b.perms, b.practices))}.</li>${leavesCode(b.perms, permSends({ workflow: b.wf, stages: b.stages, practices: b.practices }), (studio.data?.projects ?? []).find((x) => x.id === b.id))}<li><b>Stays here:</b> passwords, tokens and secret properties (in the keychain), run folders, and files you don't attach.</li></ul></div>` : ''}
     ${field('Project name', text('name', b.projectKey))}
     ${quickSetup() ? quickReviewHtml(b, env) : `<div class="s-note"><ul>
       <li>Watch <b>${esc(b.projectKey || '—')}</b> on ${esc(b.jira.site || '—')} every ${esc(b.wf.pollMinutes)} minutes for ${esc(b.wf.types.join(', ') || 'tickets')} in ${b.wf.trigger.map((s) => `<b>${esc(s)}</b>`).join(' or ') || (b.customJql ? 'your query' : '<span class="g fail">no status chosen</span>')}${b.wf.assignedTo === 'me' ? ' assigned to you' : ''}${b.customJql && b.wf.jql ? `, picked up with your own query: <code>${esc(b.wf.jql)}</code>` : ''}.</li>
@@ -827,7 +828,7 @@ const EV = { you: ['you', 'you'], say: ['say', 'agent'], note: ['peer', 'hand-ba
 // the run as plain steps; with details on, each step keeps its label and shows its own lines under it
 function stepsHtml2(t, active, details) {
   const all = studio.events ?? []; const last = t.comesBack ? all.findLastIndex((e) => e.kind !== 'error') + 1 : all.length; // (what was said when it was taken for ended is not so)
-  const steps = plainSteps(all.slice(0, last), { state: active ? 'running' : t.comesBack ? 'queued' : t.state, bugs: bugsOf(t).filter((b) => b.state !== 'not a bug').length });
+  const steps = plainSteps(all.slice(0, last), { state: active ? 'running' : t.comesBack ? 'queued' : t.state, bugs: bugsFound(t, ddOf(t), studio.eventsRun) });
   if (!steps.length) return '<div class="s-timeline dim">No run yet.</div>';
   const g = { done: ['pass', '✓'], now: ['run', '●'], failed: ['fail', '✗'] };
   // a vertical timeline, one row per stage of the run (however often the run went back to it), in the order the stages
@@ -929,7 +930,7 @@ function overviewMark(t, active) {
   return null;
 }
 // The ticket's bugs, each once (renderer/bug-rows.js says how they are joined)
-function bugsOf(t, dd = ddOf(t)) { return bugRows(t, dd); }
+function bugsOf(t, dd = ddOf(t)) { return bugRows(t, dd).map((b) => (b.key && !b.url && project() ? { ...b, url: browse(b.key) } : b)); }
 // one row per bug: severity, title and state; opened, its description, its evidence and where it came from
 function bugStateHtml(b) {
   if (b.state === 'filed') return b.url ? `<a class="jira" data-href="${esc(b.url)}" title="Open ${esc(b.key ?? '')} in Jira">filed ${esc(b.key ?? '')}</a>` : `<span>filed ${esc(b.key ?? '')}</span>`;
@@ -1136,7 +1137,8 @@ function limitStops(t) {
 // what "queued" means right now: only auto pick-up (or a run somebody asked for) starts a queued ticket by itself
 function queuedSays(t) {
   const st = studio.status; const busy = busyKey(); const on = !!t.deferred?.resume; const does = on ? 'continues where it stopped' : 'starts'; const start = on ? 'continue' : 'start';
-  // an attached session picks the tickets: Test Lab starts none by itself but what the person asked for here
+  // an attached session picks the tickets: Test Lab starts none by itself but what the person asked for here (who holds one it works on is said above)
+  if (t.held && st?.auto && st.on && !(t.asked && t.pressed)) return `Test Lab does not ${start} it by itself. To test it here once it is free, press ${busy ? `"${askedText(busy, on)}"` : pressWord(t)}.`;
   if (st?.auto && st.on && !(t.asked && t.pressed)) return `${st.auto.name} picks up this project's tickets, in its own session, so Test Lab does not start this one by itself. To test it here, press ${busy ? `"${askedText(busy, on)}"` : pressWord(t)}.`;
   const at = (t.place > 1 ? ` It is ${nth(t.place)} in the queue.` : '') + (t.behind?.length ? ` ${t.behind.join(', ')} was cut off and goes first if it can go on by then.` : '');
   if (t.held) return t.asked || st?.on ? `It is in the queue and ${does} by itself once it is free.` : `It is in the queue. Auto pick-up is off, so it does not ${start} by itself: press ${busy ? `"${askedText(busy, on)}"` : `${pressWord(t)} once it is free`}.`;

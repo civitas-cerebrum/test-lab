@@ -1258,6 +1258,20 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     const det = ticketDetail(buildModel({ workspace: W, extraRoots: [], configPath: null }, {}), fx.KEY); assert(det, 'ticket detail');
     const rec = Object.fromEntries(det.bugs.map((b) => [b.id.replace(/^.*-(D\d+)$/, '$1'), b]));
     assert.deepEqual(Object.keys(rec).sort(), ['D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8'], 'every defect once, the renumbered record under its new id');
+    { // 19c a record on disk is one run's too: two runs, D1 of the first filed and posted
+      const { bugsFound } = require(`${APP}/renderer/bug-rows.js`); const at = (h) => new Date(Date.parse('2026-12-20T00:00:00Z') + h * 3600e3).toISOString(); const OLD = 'The basket is empty after paying'; const NEW = 'A reload signs the customer out';
+      const first = { at: at(2), runId: 'r1', bugs: [{ id: 'D1', title: OLD, severity: 'high', body: 'Pay.' }] }; const file = (n, h, title, severity) => ({ id: `SHOP-9-${n}`, verdict: 'bug', severity, title, recordedAt: at(h) });
+      const two = (draft, more = {}) => ({ key: 'SHOP-9', state: 'awaiting-approval', runs: [{ id: 'r1', startedAt: at(0) }, { id: 'r2', startedAt: at(10) }], earlier: [{ ...first, wasPosted: at(3) }], filedBugs: [{ title: OLD, key: 'SHOP-50', of: first.at, defect: 'D1' }], posted: { writes: [{ kind: 'defect', ok: true, key: 'SHOP-50', title: OLD, defect: 'D1', of: first.at }] }, draft: { at: at(12), runId: 'r2', bugs: [], ...draft }, ...more });
+      const say = (t, bugs) => [bugRows(t, { bugs }).map((b) => `${b.key ?? b.state} ${b.severity}`), bugsFound(t, { bugs }, t.draft.runId)];
+      const bare = two({ bugs: [{ title: NEW, severity: 'low' }] }); assert.deepEqual(say(bare, [file('D1', 11, 'The customer is out after a reload: it signs them off', 'low')]), [['SHOP-50 high', 'in the comment low'], 1], 'its verdict names no number: the words tell which bug the record is of, not the number of the filed one');
+      assert.deepEqual(say(bare, [file('D1', 11, 'Session cookie dropped', 'medium')])[0], ['SHOP-50 high', 'in the comment low', 'confirmed medium'], 'and one that nothing ties to a bug stands by itself');
+      assert.deepEqual(say(two({ bugs: [{ id: 'D2', title: OLD, severity: 'high' }] }), [file('D1', 1, OLD, 'high'), file('D2', 11, 'Nothing is left once the order is paid', 'high')]), [['SHOP-50 high'], 1], 'found again as D2, with both records on disk');
+      assert.deepEqual(say(two({}), [file('D1', 1, 'Nothing is left once the order is paid', 'high')]), [['SHOP-50 high'], 0], 'a clean run and the record of the one before');
+      assert.deepEqual(say(two({ bugs: [{ id: 'D1', title: NEW, severity: 'low' }] }), [file('D1', 1, 'Nothing is left once the order is paid', 'high')]), [['SHOP-50 high', 'in the comment low'], 1], 'the first run\'s record is not the second run\'s bug of that number');
+      // a run that was resumed, and a session that wrote a second verdict, go on with their numbers: D1 stays D1, reworded or not
+      const again = two({ bugs: [{ id: 'D1', title: 'Paying empties the basket', severity: 'high' }] }, { runs: [{ id: 'r1', startedAt: at(0) }, { id: 'r2', startedAt: at(10), resumedFrom: 'r1' }] }); assert.deepEqual(say(again, []), [['SHOP-50 high'], 1], 'one run, resumed');
+      const same = two({ runId: 'r1', bugs: [{ id: 'D1', title: 'Paying empties the basket', severity: 'high' }] }, { runs: [{ id: 'r1', startedAt: at(0) }] }); assert.deepEqual(say(same, [file('D1', -1, 'By a clock that is late', 'high')]), [['SHOP-50 high'], 1], 'one run, two verdicts');
+    }
     assert(rec.D2.verdict === 'not-a-bug' && rec.D2.severity === 'info' && /client metadata id/.test(rec.D2.title), `D2 is the audit's not-a-bug: ${JSON.stringify(rec.D2)}`);
     assert(/Payment Pending/.test(rec.D3.title) && rec.D3.renumberedFrom === 'D2', `D3 says it was first recorded as D2: ${rec.D3.renumberedFrom}`);
     assert.equal(rec.D7.severity, 'high');
@@ -1358,6 +1372,8 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     const h = (o) => loop.health({ model: { loop: {} }, coordinator: c, running, home, ...o });
     assert.equal(h({ mode: 'ready' }).status, 'ready', 'ready mode without a watcher is ready, not a warning');
     assert.equal(h({ mode: 'watching' }).label, 'watcher not running', 'watching mode without a watcher is still a warning');
+    { const mine = { ...c, owned: false }; const mode = (asked, co = mine) => coord.modeOf({}, { coordinator: co, asked }); const on = { job: c.job, on: true, met: true }; // an attached session that watched and stopped
+      assert.equal(h({ mode: mode(on), coordinator: mine }).label, 'watcher not running', 'an attached loop that stopped watching is not told'); for (const [a, co] of [[null], [{ ...on, met: false }], [{ ...on, on: false }], [{ ...on, job: 'bbbb2222' }], [on, c], [on, null]]) assert.equal(mode(a, co), 'ready', JSON.stringify([a, co?.owned])); }
     assert.equal(h({ mode: 'watching', seeWatcher: false }).label, 'watching', 'a watcher Test Lab cannot see is not reported missing');
     assert.equal(h({ mode: 'ready', coordinator: { ...c, watching: true } }).mode, 'watching', 'a coordinator that runs the watcher is watching, whatever was chosen');
     // after an answer the list of live sessions can still say "blocked"; the person's own message is never the question
@@ -1392,12 +1408,16 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     { const r = await pipeH.poll(pid); assert(r.ok, `the Jira check failed: ${r.error}`); }
     const queued = pipeH.status(pid).tickets.filter((x) => x.state === 'queued').map((x) => x.key); assert(queued.length, 'something queued');
     for (const k of queued) heldKeys.add(k);
+    { const x = pipeH.status(pid).tickets.find((t) => t.key === queued[0]); assert(x.held && /held by the coordinator/.test(x.error), 'said before anybody pressed Run test (LAB-D400)'); heldKeys.delete(queued[0]); const y = pipeH.status(pid).tickets.find((t) => t.key === queued[0]); assert(!y.held && !y.error, 'and no longer once it let go'); heldKeys.add(queued[0]); }
     const r = await pipeH.run(pid, queued[0]);
     assert.equal(r.ok, false); assert(/held by the coordinator/.test(r.error), r.error); assert.equal(n, 0, 'no run started on a ticket the coordinator holds');
     pipeH.setOn(pid, true); await wait(300);
     assert.equal(n, 0, 'the queue skips tickets the coordinator holds');
     const tk = pipeH.status(pid).tickets.find((x) => x.key === queued[0]); assert.equal(tk.state, 'queued', 'a held ticket waits; it is not failed'); assert(/held by the coordinator/.test(tk.error));
     pipeH.setOn(pid, false); pipeH.close();
+    { // a press reads the loop's files now (LAB-D402): what it held at the last look counts no more, and the queue's own turn does not ask for that
+      let seen = true; const how = []; const P = mk({ dir: `${dir}/stateF`, sessions: counting(() => {}), heldElsewhere: (k, fresh) => { how.push(!!fresh); if (fresh) seen = false; return seen ? `${k} is held by My loop.` : null; } }); assert((await P.poll(pid)).ok); const k = P.status(pid).tickets.find((x) => x.state === 'queued').key; assert.equal(P.status(pid).tickets.find((x) => x.key === k).held, true); assert(!how.includes(true));
+      const r = await P.run(pid, k); assert(!/is held by/.test(r.error ?? ''), `refused for a claim that is gone: ${r.error}`); P.close(); }
     // 20b auto pick-up and the coordinator are one: where the coordinator works the project, this runner starts nothing
     {
       const A = (o) => coord.autoRunner({ pipeline: true, prefs: { keepRunning: true, watcher: false, stoppedByUser: false }, ...o });
@@ -1422,6 +1442,9 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       }
       const at = 1e12; const ask = { job: 'a1', on: true, at };
       assert.equal(A({ coordinator: mine, up: true, asked: ask, now: at + 1000 }).pending, 'on');
+      // it did as it was asked and stopped again by itself (LAB-D401): neither waited for, nor said not to have started
+      for (const now of [at + 1000, at + 6 * 60e3]) { const over = A({ coordinator: mine, up: true, asked: { ...ask, met: true }, now }); assert(over.pending === null && /^My loop no longer watches/.test(over.note) && !/has not|waiting/.test(over.note), over.note); }
+      assert.equal(A({ coordinator: { ...mine, watching: true }, up: true, asked: { ...ask, met: true } }).note, null);
       { const late = A({ coordinator: mine, up: true, asked: ask, now: at + 6 * 60e3 }); assert(late.pending === null && /has not/.test(late.note), 'an unanswered ask is said, not shown as on'); }
       assert(!/mode:|--add-dir|--permission/.test(coord.continueOwnArgs({ sessionId: 's' }).join(' ')), 'an attached session is continued without Test Lab\'s prompt');
       let runs = 0; let co = { by: 'coordinator', name: 'My loop', on: true };
