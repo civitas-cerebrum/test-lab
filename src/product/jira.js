@@ -52,8 +52,10 @@ const ODD = 'Something other than Jira answered (a network sign-in, a proxy, a m
 const oddAnswer = () => Object.assign(new Error(ODD), { kind: 'other' });
 const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x); const isWord = (x) => typeof x === 'string' && x !== ''; const wordOrNone = (x) => x == null || typeof x === 'string';
 const listOf = (x, ok) => Array.isArray(x) && x.every(ok);
-const isIssue = (i) => isObj(i) && isWord(i.key) && isObj(i.fields) && isWord(i.fields.status?.name) && wordOrNone(i.fields.summary) && (i.fields.labels == null || listOf(i.fields.labels, isWord)); // (its status is always asked for)
+const isIssue = (i) => isObj(i) && isWord(i.key) && isObj(i.fields) && isWord(i.fields.status?.name) && wordOrNone(i.fields.summary) && listOrNone(i.fields.labels, isWord); // (its status is always asked for)
 const NOTHING = Symbol('Jira said yes, without a word'); // how a write is told apart from an answer that is empty for another reason
+// (a ticket with its key and its fields is Jira's own answer: a field an admin switched off is left out of it, and that is none)
+const isTicket = (r) => isObj(r) && isWord(r.key) && isObj(r.fields); const listOrNone = (x, ok) => x == null || listOf(x, ok);
 const MUST = {
   me: (r) => isWord(r?.accountId),
   projects: (r) => listOf(r?.values, (p) => isObj(p) && isWord(p.key)),
@@ -65,12 +67,12 @@ const MUST = {
   issue: isIssue,
   comments: (r) => listOf(r?.comments, isObj),
   moves: (r) => listOf(r?.transitions, (t) => isObj(t) && (isWord(t.id) || Number.isFinite(t.id))),
-  changes: (r) => listOf(r?.values, (h) => isObj(h) && Number.isFinite(Date.parse(h.created)) && listOf(h.items, isObj)) && (Number.isFinite(r.total) || r.isLast === true),
-  links: (r) => listOf(r?.fields?.issuelinks, isObj),
-  files: (r) => listOf(r?.fields?.attachment, (a) => isWord(a?.filename)),
+  changes: (r) => listOf(r?.values, (h) => isObj(h) && Number.isFinite(Date.parse(h.created)) && listOf(h.items, isObj)) && (Number.isFinite(r.total) || r.isLast === true), // (one of the two must be there: without it nobody can say that the list is whole, and a wait hangs on it)
+  links: (r) => isTicket(r) && listOrNone(r.fields.issuelinks, isObj),
+  files: (r) => isTicket(r) && listOrNone(r.fields.attachment, (a) => isWord(a?.filename)),
   linkTypes: (r) => listOf(r?.issueLinkTypes, (t) => isWord(t?.name)),
-  ticket: (r) => isObj(r) && isWord(r.key) && isObj(r.fields), // asked for one field, which may be a field this Jira does not have
-  pulls: (r) => listOf(r?.detail, (d) => isObj(d) && (d.pullRequests == null || listOf(d.pullRequests, isObj))),
+  ticket: isTicket, // asked for one field, which may be a field this Jira does not have
+  pulls: (r) => listOf(r?.detail, (d) => isObj(d) && listOrNone(d.pullRequests, isObj)),
 };
 
 // How long Jira asks to be left alone (429, also some 503): seconds, or a date as HTTP allows; 0 when it does not say.
@@ -205,7 +207,7 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
     },
     link: async (type, from, to) => said(await about(`${from} or ${to}`, call('POST', '/rest/api/3/issueLink', { type: { name: type }, inwardIssue: { key: to }, outwardIssue: { key: from } }))),
     // What a ticket is linked to, to look before a link whose answer was lost is sent again.
-    linked: async (key) => (await about(key, read(`/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'issuelinks' })}`, 'links'))).fields.issuelinks.map((l) => ({ type: l.type?.name ?? null, key: (l.inwardIssue ?? l.outwardIssue)?.key ?? null })),
+    linked: async (key) => ((await about(key, read(`/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'issuelinks' })}`, 'links'))).fields.issuelinks ?? []).map((l) => ({ type: l.type?.name ?? null, key: (l.inwardIssue ?? l.outwardIssue)?.key ?? null })),
     linkTypes: async () => (await read('/rest/api/3/issueLinkType', 'linkTypes')).issueLinkTypes.map((t) => ({ name: t.name, outward: t.outward, inward: t.inward })),
     attach: async (key, file, bytes = null) => { // bytes: the file as it was looked through, whatever lies there by now
       const fs = require('node:fs'); const path = require('node:path');
@@ -219,7 +221,7 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       return true;
     },
     // What a ticket has attached, to look before an upload whose answer was lost is sent again.
-    attachments: async (key) => (await about(key, read(`/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'attachment' })}`, 'files'))).fields.attachment.map((a) => ({ name: a.filename, size: a.size ?? null, created: a.created ?? null })),
+    attachments: async (key) => ((await about(key, read(`/rest/api/3/issue/${encodeURIComponent(key)}?${q({ fields: 'attachment' })}`, 'files'))).fields.attachment ?? []).map((a) => ({ name: a.filename, size: a.size ?? null, created: a.created ?? null })),
     // The pull requests Jira's development panel shows for a ticket (read-only; empty where nothing is connected). unread: the
     // places it could not be asked about now. That is not the same as none; a clear no (not connected, not allowed) is.
     pullRequests: async (issueId) => {
