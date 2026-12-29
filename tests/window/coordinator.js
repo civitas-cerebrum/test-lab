@@ -274,7 +274,9 @@ module.exports = (win, app, product) => {
         const list = await until(() => js("document.querySelector('#coord-sessions')?.innerText"), 8000, 'the session list');
         check(/My loop/.test(list) && !/elsewhere/.test(list), `the list is not the project's sessions: ${list}`);
         await js("document.querySelector('#coord-sessions').scrollIntoView({ block: 'center' })"); await wait(200); await shot('coordinator-sessions');
-        await js(`document.querySelector('#sheet [data-job=${J}]').click()`);
+        // (Claude Code can take a while: the button that was pressed says what goes on)
+        const slowList = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'slow-list'); const atWork = async (sel) => { fs.writeFileSync(slowList, '1500'); await js(`document.querySelector('${sel}').click()`); await wait(500); const x = JSON.parse(await js(`JSON.stringify([document.querySelector('${sel}')?.innerText, document.querySelector('${sel}')?.disabled])`)); fs.rmSync(slowList); return x; };
+        { const x = await atWork(`#sheet [data-job=${J}]`); log('b1 attach, while at it:', JSON.stringify(x)); check(x[0] === 'attaching…' && x[1], `attach says nothing while at work: ${JSON.stringify(x)}`); }
         await until(async () => note().job === J && (await js("document.querySelector('#coord-kind')?.innerText ?? ''")).startsWith('Attached'), 8000, 'attached');
         // at once, before anything else tells the window: the switch asks about that session, and nothing goes to it unseen
         await flip(); await until(() => js("!!document.querySelector('#overlay .dialog')"), 8000, 'a question'); const first = await js("document.querySelector('#overlay .dialog').innerText.replace(/\\s+/g, ' ')"); check(await js("!!document.querySelector('#overlay #attached-ask')"), `right after attaching, the switch asks about something else: ${first.slice(0, 200)}`); await js("document.querySelector('#overlay [data-dlg=no]').click()"); await wait(300);
@@ -287,7 +289,8 @@ module.exports = (win, app, product) => {
         { const set = () => js("document.querySelector('#sheet [data-group=coordinator] .kvrow')?.innerText.replace(/\\s+/g, ' ') ?? ''"); const row = (x) => x.match(/My loop [^·]*· (running|stopped)/)?.[1]; const said = [];
           await js('openSettings()'); await until(() => js("!!document.querySelector('#sheet [data-chat=sessions]')"), 8000, 'Settings again'); await js("document.querySelector('#sheet [data-chat=sessions]').click()"); await until(async () => row(await set()) === 'running', 8000, 'the list again');
           for (const [state, word] of [['stopped', 'stopped'], ['idle', 'running']]) { setJob({ state }); await until(async () => new RegExp(word).test(await js("document.querySelector('#health').innerText")), 30000, `the header to say ${word}`); await wait(1500); const x = await set(); said.push([word, x.match(/session \w+ · (\w+)/)?.[1], row(x)]); }
-          log('b1a the header, Settings and its list:', JSON.stringify(said)); check(said.every(([a, b, c]) => a === b && a === c), `Settings shows an old state of the coordinator: ${JSON.stringify(said)}`); await js('closeSheet()'); }
+          log('b1a the header, Settings and its list:', JSON.stringify(said)); check(said.every(([a, b, c]) => a === b && a === c), `Settings shows an old state of the coordinator: ${JSON.stringify(said)}`);
+          { const x = await atWork('#sheet [data-chat=own-session]'); log('b1a own session, while at it:', JSON.stringify(x)); check(x[0] === 'starting…' && x[1], `"start its own session" says nothing while at work: ${JSON.stringify(x)}`); await until(async () => /My loop is running\. Stop it first/.test(await js("document.querySelector('#coord-note')?.innerText ?? ''")), 8000, 'the answer'); await until(() => js('!chat.acting'), 8000, 'free again'); } await js('chat.togNote = null; closeSheet()'); }
         // b1b Stop and Restart of a session the person started outside Test Lab stay the person's own, explicit actions:
         // the question names it, the keyboard starts on the safe answer, and without a yes nothing is done to it
         {

@@ -137,9 +137,9 @@ async function loadNotify() { sheet.notify = { ...(await window.lab.notifyPrefs(
 
 // The sessions to choose from: attach to one that exists, or have Test Lab start its own
 function sessionsHtml(h) {
-  const row = (x) => `<div class="frow2"><b>${esc(x.name)}</b> <span class="dim">${esc(x.job)} · ${x.up ? (x.watching ? 'running, watches Jira' : 'running') : 'stopped'} · ${esc(x.cwd)}</span> ${x.current ? '<span class="g pass" style="width:auto">in use</span>' : `<button type="button" class="btn" data-chat="attach-session" data-job="${esc(x.job)}" ${chat.acting ? 'disabled' : ''}>attach</button>`}</div>`;
+  const row = (x) => `<div class="frow2"><b>${esc(x.name)}</b> <span class="dim">${esc(x.job)} · ${x.up ? (x.watching ? 'running, watches Jira' : 'running') : 'stopped'} · ${esc(x.cwd)}</span> ${x.current ? '<span class="g pass" style="width:auto">in use</span>' : `<button type="button" class="btn" data-chat="attach-session" data-job="${esc(x.job)}" ${chat.acting ? 'disabled' : ''}>${chat.acting === 'attach-session' && chat.actingOn === x.job ? 'attaching…' : 'attach'}</button>`}</div>`;
   return `<div id="coord-sessions">${chat.sessions.length ? chat.sessions.map(row).join('') : '<div class="dim">No Claude Code background session works in your projects\' folders.</div>'}
-    ${h.attached ? `<div class="frow2"><button type="button" class="btn" data-chat="own-session" ${chat.acting ? 'disabled' : ''}>let Test Lab start its own session</button></div>` : ''}</div>`;
+    ${h.attached ? `<div class="frow2"><button type="button" class="btn" data-chat="own-session" ${chat.acting ? 'disabled' : ''}>${chat.acting === 'own-session' ? 'starting…' : 'let Test Lab start its own session'}</button></div>` : ''}</div>`;
 }
 // Settings → Coordinator: the QA Loop session and whether Test Lab keeps one running
 function coordinatorHtml() {

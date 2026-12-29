@@ -380,7 +380,7 @@ document.addEventListener('click', async (e) => {
   }
   else if (act === 'sessions') { chat.sessions = chat.sessions ? null : await window.lab.coordinatorSessions(); renderSheet(); }
   else if (act === 'attach-session' || act === 'own-session') {
-    if (chat.acting) return; chat.acting = act; drawActing();
+    if (chat.acting) return; chat.acting = act; chat.actingOn = b.dataset.job ?? null; drawActing();
     const r = act === 'own-session' ? await window.lab.coordinatorOwn().catch(broke) : await window.lab.coordinatorAttach(b.dataset.job).catch(broke);
     noteCoord(r.ok ? r.note : `Not changed: ${r.error}`); if (r.ok) { chat.sessions = null; chat.startInfo = null; con.attached = false; con.left = null; }
     try { await Promise.all([refreshCo(), refreshHealth(), loadStatus()]); } finally { chat.acting = false; drawActing(); } if (studio.open) renderStudio(); else renderStatus(); // (the switch in the header may stand for that session now)
