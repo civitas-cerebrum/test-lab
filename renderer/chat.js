@@ -88,7 +88,7 @@ function consoleBar() {
   const keys = $('#c-keys'); if (keys && keys.textContent !== keysSay()) { keys.textContent = keysSay(); requestAnimationFrame(placeConsole); } // (a line more or less moves the terminal's place)
   const bar = $('#chat-console .bar');
   if (!bar) return;
-  const say = !con.attached && con.note && con.note !== 'opening…' && !coordStopped() ? con.note : ''; // (a stopped one has the Start bar below, and nothing to open)
+  const say = !con.attached && con.note && con.note !== 'opening…' && !coordStopped() && !DOING[chat.acting] ? con.note : ''; // (a stopped one has the Start bar below, and nothing to open; one that is being stopped or started has none either)
   // while attached: the one-line warning a tester's terminal has too, and what became of a paste
   const warn = con.attached && con.secrets ? 'Terminal output is live; secrets a command prints may show here.' : '';
   const lines = [say ? `<span class="dim" role="status">${esc(say)}</span><button type="button" class="btn" data-chat="attach">Open terminal again</button>` : '', warn ? `<span class="dim" id="con-secrets">${esc(warn)}</span>` : '', con.paste ? `<span class="g fail" id="con-paste" role="status">${esc(con.paste)}</span>` : ''].filter(Boolean);
@@ -131,7 +131,7 @@ async function coordControl(action) {
   drawActing();
 }
 // everywhere the coordinator and its buttons are shown: its panel, the pill, Settings and the ask on Projects
-function drawActing() { if (chat.open) renderChat(); renderPill(); drawCoordinator(); if (typeof onCoordHealth === 'function') onCoordHealth(); }
+function drawActing() { if (chat.open) { renderChat(); consoleBar(); } renderPill(); drawCoordinator(); if (typeof onCoordHealth === 'function') onCoordHealth(); }
 
 // Which in-progress rows a waiting loop is waiting on: those whose ticket its question or reason names, or every
 // in-progress row when it names none (the loop works one ticket at a time, so that is almost always one row).
@@ -232,7 +232,7 @@ function renderChat() {
   const h = ownOf(chat.health); const co = chat.health?.coordinator ?? chat.co?.coordinator;
   const stopped = coordStopped(); const w = coordWord();
   // one word about its state: not "ready" beside a question it is asking
-  const modeText = !h || stopped || h.status === 'needs-you' ? '' : h.mode === 'watching' ? ' · watching Jira' : ' · ready';
+  const modeText = !h || stopped || DOING[chat.acting] || h.status === 'needs-you' ? '' : h.mode === 'watching' ? ' · watching Jira' : ' · ready';
   el.classList.add('wide');
   applyPanelWidth(el); layoutDock();
   const wait = chat.acting ? ' disabled' : ''; // Claude Code can take a while: what was pressed is not to be pressed again
