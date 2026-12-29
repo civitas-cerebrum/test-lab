@@ -160,7 +160,7 @@ function coordinatorHtml() {
 function drawCoordinator() {
   if (typeof sheet === 'undefined' || sheet.mode !== 'settings' || redrawLater('coordinator-set', drawCoordinator)) return; const el = document.querySelector('#sheet [data-group=coordinator]'); const html = coordinatorHtml(); if (!el || !html) return;
   const t = document.createElement('template'); t.innerHTML = html; const now = t.content.firstElementChild; if (now.isEqualNode(el)) return;
-  const at = el.contains(document.activeElement) ? document.activeElement.dataset.chat : null; el.replaceWith(now); if (at) (now.querySelector(`[data-chat="${at}"]`) ?? now.querySelector('button'))?.focus({ preventScroll: true });
+  const at = el.contains(document.activeElement) ? document.activeElement.dataset.chat : null; const stood = standing('sheet'); el.replaceWith(now); partMoved('sheet', stood); if (at) (now.querySelector(`[data-chat="${at}"]`) ?? now.querySelector('button'))?.focus({ preventScroll: true });
 }
 // The coordinator's panel; without a session there is none to show, so its place in Settings, with why and the start button
 async function openCoordinator() {
@@ -270,10 +270,10 @@ const SHEET_LINKS = [['[data-group=permissions]', 'Permissions'], ['[data-group=
 function renderSheet() {
   if (redrawLater('sheet', renderSheet)) return;
   if (sheet.drawing) { setTimeout(renderSheet, 0); return; } // see renderStudio
-  const el = $('#sheet'); const mark = focusMark(el); const under = pointerMark(el);
+  const el = $('#sheet'); const mark = focusMark(el); const where = () => $('.s-card', el)?.dataset.where; const was = where(); const stood = was ? standing('sheet') : null; // (steady.js: a press right after something came in)
   $('#gear')?.setAttribute('aria-expanded', String(!!sheet.mode && sheet.mode === 'settings'));
   $('#studio').inert = !!(sheet.mode && sheet.data); // what the page covers takes neither Tab nor Enter: a setup left open under it cannot be saved unseen, over what is changed here
-  if (!sheet.mode || !sheet.data) { el.hidden = true; el.innerHTML = ''; el.classList.remove('page'); return; }
+  if (!sheet.mode || !sheet.data) { el.hidden = true; el.innerHTML = ''; el.classList.remove('page'); partMoved('sheet', null); return; }
   el.hidden = false;
   const keep = $('.s-body', el)?.scrollTop ?? 0; const unfolded = !!$('.sgroup-adv', el)?.open; // (it holds the answer to its own save)
   const targetPick = sheet.data.targets.length > 1
@@ -305,7 +305,7 @@ function renderSheet() {
   for (const [k, v] of kept) { const x = k && el.querySelector(k); if (x) x.value = v; }
   } finally { sheet.drawing = false; }
   refocus(el, mark);
-  $('.s-body', el).scrollTop = keep; keepUnder(el, sheet.mode === 'settings' ? el : $('.s-body', el), under); // (Settings is a page: all of it scrolls)
+  $('.s-body', el).scrollTop = keep; partMoved('sheet', stood, where() === was);
 }
 
 // Only what was typed in the fields on screen is sent; empty means "leave as it is".

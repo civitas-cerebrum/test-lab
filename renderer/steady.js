@@ -106,47 +106,47 @@ function focusMark(root) {
   const blind = e.tagName === 'INPUT' && !box && ['number', 'email'].includes(e.type); const all = blind && !!e.value && String(document.getSelection()) === e.value;
   return { sel, blind: blind ? (all ? 'all' : 'end') : null, i: [...root.querySelectorAll(sel)].indexOf(e), text: data || e.id ? null : e.textContent, row: e.closest('.jkrow')?.dataset.key ?? null, key: e.closest('[data-key]')?.dataset.key ?? null, group: e.closest('[data-group]')?.dataset.group ?? null, writes: writesText(e) || box || blind, part: e.closest('.runctl') ? 'run' : e.closest('#pin') ? 'pin' : null, caret: box ? [e.selectionStart, e.selectionEnd, e.selectionDirection] : null, top: e.scrollTop, choice: byKeys.choice?.el === e ? { of: byKeys.choice, value: e.value } : null };
 }
-// What comes in late (the project's folder read, Jira's answer) is drawn above the button a person is going to press, and
-// moved it away: the press met nothing, or the button that had come into its place. So the control under the pointer
-// stays under it over a redraw. Not while the keyboard is used: a pointer left lying somewhere holds nothing then.
-const pointer = { x: 0, y: 0, on: false };
-for (const kind of ['pointermove', 'pointerdown', 'wheel']) window.addEventListener(kind, (e) => { Object.assign(pointer, { x: e.clientX, y: e.clientY, on: true }); }, { capture: true, passive: true });
-window.addEventListener('keydown', () => { pointer.on = false; }, true); document.documentElement.addEventListener('pointerleave', () => { pointer.on = false; });
-function pointerMark(root) {
-  const e = pointer.on ? document.elementFromPoint(pointer.x, pointer.y)?.closest('button, a, input, select, textarea, summary') : null; if (!e || !root.contains(e)) return null;
-  const data = [...e.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join(''); const sel = e.id ? `#${CSS.escape(e.id)}` : `${e.tagName.toLowerCase()}${data}`;
-  return { sel, i: [...root.querySelectorAll(sel)].indexOf(e), text: data || e.id ? null : e.textContent, top: e.getBoundingClientRect().top };
+// What moves by itself between the aim and the press: the list of tickets is sorted by what each is doing, so one that starts
+// running goes to the top and the rows below it move down; in Settings the project's folder and Jira answer late, and what
+// they say is drawn above the button a person is going to press. The press opened another ticket, or met nothing. So a press
+// that comes too soon after such a move for a person to have seen it, where the pointer already was, counts for what stood
+// there before; when that is gone, or nothing stood there, for nothing. The list and the page themselves stand as they would
+// by themselves, wherever the pointer rests. What the person changed (typed in the search, a filter, a key) is no surprise:
+// the next press counts at once for what stands there.
+const SEEN_MS = 400; const NEAR_PX = 40; let moves = []; let meant = null; // moves: what stood where in which part, and when it changed; meant: { spot, part } of the press that is under way
+const pointer = { x: 0, y: 0 }; for (const kind of ['pointermove', 'pointerdown', 'wheel']) window.addEventListener(kind, (e) => { pointer.x = e.clientX; pointer.y = e.clientY; }, { capture: true, passive: true });
+const OWN_MS = 100; let acted = 0; for (const kind of ['keydown', 'input', 'change', 'click']) window.addEventListener(kind, (e) => { if (e.isTrusted) acted = Date.now(); }, true); // (a click may save what was typed before it draws; what Jira answers later is a surprise again)
+const MOVING = { list: '#studio .s-list', sheet: '#sheet' }; const CONTROLS = 'button, a, input, select, textarea, summary, label';
+// every control of a part with its name; two of the same name are told apart by their order. A label is pressed for its box.
+function controlsOf(root) {
+  const seen = new Map(); const names = new Map(); const all = [...root.querySelectorAll(CONTROLS)].map((e) => ({ e, own: e.control ?? e }));
+  for (const { own } of all) if (!names.has(own)) { const d = [...own.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `${a.name}=${a.value}`).join(' '); const n = `${own.tagName}#${own.id} ${d || own.textContent}`; seen.set(n, (seen.get(n) ?? 0) + 1); names.set(own, `${n} ${seen.get(n)}`); }
+  return all.map((c) => ({ ...c, name: names.get(c.own) }));
 }
-// scrolls: the part that is scrolled to bring it back
-function keepUnder(root, scrolls, m) {
-  const e = m ? root.querySelectorAll(m.sel)[m.i] : null; if (!e || (m.text != null && e.textContent !== m.text) || !e.checkVisibility()) return;
-  const by = e.getBoundingClientRect().top - m.top; if (Math.abs(by) >= 1) scrolls.scrollTop += by;
-}
-// The list of tickets is sorted by what each is doing: one that starts running goes to the top, and every row below it moves
-// down. Between the aim and the press that opened another ticket. So a press that comes too soon after such a move for a
-// person to have seen it, where the pointer already was, counts for what stood there before; when that is gone, or nothing
-// stood there, for nothing. The list itself stands as it would by itself, wherever the pointer rests.
-const SEEN_MS = 400; const NEAR_PX = 40; let moves = []; let meant = null; // moves: what stood where, until when; meant: { spot } of the press that is under way
-const CONTROLS = 'button, a, input, select, textarea, summary';
-const spotName = (e) => { const d = [...e.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `${a.name}=${a.value}`).join(' '); return `${e.tagName}#${e.id} ${d || e.textContent}`; };
-function spotsOf(list) {
-  const b = list.getBoundingClientRect(); return [...list.querySelectorAll(CONTROLS)].map((e) => { const r = e.getBoundingClientRect(); return { name: spotName(e), left: r.left, right: r.right, top: Math.max(r.top, b.top), end: Math.min(r.bottom, b.bottom) }; }).filter((s) => s.end > s.top && s.right > s.left);
+function spotsOf(root) {
+  const b = root.getBoundingClientRect(); const body = root.querySelector('.s-body'); const c = body?.getBoundingClientRect(); // (what is scrolled out of sight was not aimed at)
+  return controlsOf(root).map(({ e, name }) => { const r = e.getBoundingClientRect(); const inner = c && body.contains(e); return { name, left: r.left, right: r.right, top: Math.max(r.top, b.top, inner ? c.top : r.top), end: Math.min(r.bottom, b.bottom, inner ? c.bottom : r.bottom) }; }).filter((s) => s.end > s.top && s.right > s.left);
 }
 const spotAt = (spots, x, y) => spots.findLast((s) => x >= s.left && x < s.right && y >= s.top && y < s.end) ?? null; // (the last: a button in a row, not the row)
-function rowsMoved(stood, list) {
-  if (!list) { moves = []; return; } /* another page */ const now = spotsOf(list); const at = Date.now(); moves = moves.filter((m) => at - m.at < SEEN_MS);
-  if (now.length !== stood.length || now.some((s, i) => s.name !== stood[i].name || Math.abs(s.top - stood[i].top) >= 1)) moves.push({ at, spots: stood, x: pointer.x, y: pointer.y });
+// around a redraw of a part: const stood = standing(part); …draw…; partMoved(part, stood). `same`: it is still the same page
+const standing = (part) => { const root = document.querySelector(MOVING[part]); return root ? Object.assign(spotsOf(root), { own: Date.now() - acted < OWN_MS }) : null; };
+function partMoved(part, stood, same = true) {
+  const now = same && stood ? standing(part) : null; const at = Date.now(); moves = moves.filter((m) => at - m.at < SEEN_MS && (now || m.part !== part)); if (!now) return; // another page: nobody aimed at it before it came
+  if (now.length === stood.length && now.every((s, i) => s.name === stood[i].name && Math.abs(s.top - stood[i].top) < 1)) return;
+  if (stood.own) moves = moves.filter((m) => m.part !== part); else moves.push({ part, at, spots: stood, x: pointer.x, y: pointer.y });
 }
 window.addEventListener('wheel', () => { moves = []; }, { capture: true, passive: true }); // (scrolled by the person: they look at where it stands now)
 window.addEventListener('pointerdown', (e) => {
-  meant = null; if (e.button !== 0) return; const m = moves.find((x) => Date.now() - x.at < SEEN_MS && Math.hypot(x.x - e.clientX, x.y - e.clientY) <= NEAR_PX); if (!m) return;
-  const spot = spotAt(m.spots, e.clientX, e.clientY); const here = e.target?.closest?.(CONTROLS); if (!spot && !e.target?.closest?.('#studio .s-list')) return;
-  if ((here ? spotName(here) : null) !== (spot?.name ?? null)) meant = { spot };
+  meant = null; if (e.button !== 0) return; const root = (m) => e.target?.closest?.(MOVING[m.part]); // (not the rows that moved behind an open Settings or a question)
+  const m = moves.find((x) => Date.now() - x.at < SEEN_MS && Math.hypot(x.x - e.clientX, x.y - e.clientY) <= NEAR_PX && root(x)); if (!m) return;
+  const spot = spotAt(m.spots, e.clientX, e.clientY); const here = e.target.closest(CONTROLS); const name = here ? controlsOf(root(m)).find((c) => c.e === here)?.name ?? null : null;
+  if (name !== (spot?.name ?? null)) meant = { spot, part: m.part };
 }, true);
 window.addEventListener('mousedown', (e) => { if (meant) e.preventDefault(); }, true); // the keyboard does not go to the wrong row
 window.addEventListener('click', (e) => {
   const m = meant; meant = null; if (!m || !e.isTrusted || !e.detail) return; e.preventDefault(); e.stopImmediatePropagation(); // (a key's click has no detail)
-  const to = m.spot && [...document.querySelectorAll('#studio .s-list :is(button, a, input, select, textarea, summary)')].find((x) => spotName(x) === m.spot.name); if (to && !to.disabled) { to.focus({ preventScroll: true }); to.click(); }
+  const find = () => { const root = m.spot && document.querySelector(MOVING[m.part]); const own = root && controlsOf(root).find((c) => c.name === m.spot.name)?.own; return own && !own.disabled ? own : null; };
+  find()?.focus({ preventScroll: true }); find()?.click(); // (looked for again: the box that was left may be saved, and drawn again)
 }, true);
 // Where the keyboard goes when an action took its control away, so that it is never nowhere: to what came in its place,
 // which is something to read or to choose (after a run control: the run control now in its place). Not out of a box that
