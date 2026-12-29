@@ -1297,7 +1297,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   function endTalk(slot, how = null) {
     if (slot.done) return; if (slot.holds || slot.again) setTimeout(() => tick(), 100); // (its project's place is free)
     slot.done = true; const used = Math.max(0, Math.round((spentOf(slot) - (slot.paid ?? 0)) * 100) / 100); if (talks.get(slot.id) === slot) talks.delete(slot.id);
-    keepOn(slot, () => { if (projects.get(slot.pid)) update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((y) => y.id === slot.of); if (r?.talk?.runId !== slot.runId) return; delete r.talk; if (how) r.talkStop = { at: now(), ...how }; else delete r.talkStop; const to = st.tickets[slot.key].runs.find((y) => y.id === slot.last) ?? r; if (used > 0) to.cost = Math.round(((to.cost ?? 0) + used) * 100) / 100; }); }, { must: false }); onChange(slot.pid);
+    keepOn(slot, () => { if (projects.get(slot.pid)) update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((y) => y.id === slot.of); if (r?.talk?.runId !== slot.runId) return; const { was } = r.talk; delete r.talk; if (how) r.talkStop = { at: now(), ...how }; else if (!slot.job && was) r.talkStop = was; /* (it never started: how the talk before it ended is still what is true) */ else delete r.talkStop; const to = st.tickets[slot.key].runs.find((y) => y.id === slot.last) ?? r; if (used > 0) to.cost = Math.round(((to.cost ?? 0) + used) * 100) / 100; }); }, { must: false }); onChange(slot.pid);
   }
   // its session has ended: a verdict it wrote and nobody read yet still counts; while that cannot be taken, the slot stays
   function finishTalk(slot, cut, how = null) { slot.how ??= how; if (freshVerdict(slot)) talkVerdict(slot, cut); if (!freshVerdict(slot)) endTalk(slot, slot.how); else onChange(slot.pid); }
@@ -1330,7 +1330,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     talks.set(id, slot);
     const fail = (error) => { endTalk(slot); return { ok: false, error }; };
     try {
-      try { putTalk(slot, { runId: newRun, repo: project.repo, at: slot.startedAt }); update(pid, (st) => { const y = st.tickets[key]?.runs?.find((x) => x.id === runId); if (y) { delete y.talkStop; delete y.closedByHand; } }); } catch (err) { return fail(`It was not reopened: that could not be saved (${err.code ?? err.message}). The disk may be full, or another program holds the file.`); }
+      try { update(pid, (st) => { const y = st.tickets[key]?.runs?.find((x) => x.id === runId); if (y) { y.talk = { ...y.talk, runId: newRun, repo: project.repo, at: slot.startedAt, ...(y.talkStop ? { was: y.talkStop } : {}) }; delete y.talkStop; delete y.closedByHand; } }); } catch (err) { return fail(`It was not reopened: that could not be saved (${err.code ?? err.message}). The disk may be full, or another program holds the file.`); }
       { const x = await unlisted(r.job, { ...r, pid }); if (!x.ok) { endTalk(slot); return { ok: false, error: refusedStop({ ...r, of: r.id, pid, key }, x.out, r.verdict ? OVER : 'it was to be continued') ?? 'The session is still closing. Try again in a moment.' }; } } markLeft({ pid, key, of: runId }, null);
       const from = sessions.size({ cwd: project.repo, sessionId: r.sessionId }); slot.reader = sessions.reader({ cwd: project.repo, sessionId: r.sessionId, from }); slot.base = slot.reader.spent();
       keepOn(slot, () => putTalk(slot, { from, base: slot.base }), { must: false }); // (known also when Test Lab is closed before the answer)
