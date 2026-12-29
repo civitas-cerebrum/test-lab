@@ -911,4 +911,5 @@ body.resizing-x #session-console, body.resizing-y #session-console { pointer-eve
 /* what a run decided, what it leaves to you, and what was answered for you */
 .s-answers { margin-top: 14px; } .s-answers ul { margin: 0; padding-left: 18px; } .s-answers li { margin-bottom: 6px; } .s-answers h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
 /* the post buttons stay in view at the end of the pane while the draft is read */
+.s-postrow .btn { max-width: 100%; white-space: normal; padding-block: 4px; } /* (its label names all that goes: it wraps) */
 .s-postrow { position: sticky; bottom: -12px; z-index: 2; padding: 10px 0 12px; background: color-mix(in srgb, var(--accent) 4%, var(--panel)); border-top: 1px solid var(--line); }
