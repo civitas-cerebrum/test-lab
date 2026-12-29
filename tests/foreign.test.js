@@ -1,7 +1,7 @@
 // Text that is not Test Lab's own is made safe in one place, and only files that are looked at are opened. The window's side
 // of both is tests/window/foreign.js; this looks at the source, so that a new place is seen before it is used.
-const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os'); const assert = require('node:assert/strict');
-const ROOT = path.join(__dirname, '..'); const RENDERER = path.join(ROOT, 'renderer'); const files = fs.readdirSync(RENDERER).filter((f) => f.endsWith('.js')); const read = (f) => fs.readFileSync(path.join(RENDERER, f), 'utf8');
+const fs = require('node:fs'); const path = require('node:path'); const assert = require('node:assert/strict');
+const temp = require('./temp.js'); const ROOT = path.join(__dirname, '..'); const RENDERER = path.join(ROOT, 'renderer'); const files = fs.readdirSync(RENDERER).filter((f) => f.endsWith('.js')); const read = (f) => fs.readFileSync(path.join(RENDERER, f), 'utf8');
 const bare = (s) => s.split('\n').map((l) => l.replace(/^\s*(?:\/\/|\*|\/\*).*$/, '').replace(/ \/\/ .*$/, '')).join('\n'); // (without the notes)
 
 // 1 one file cleans and one reads Markdown; every other calls safeHtml or safeInto
@@ -24,14 +24,14 @@ const OWN = new Set(['app.js g.cls', 'app.js g.ch', 'app.js it.event?.status', '
 for (const f of files) for (const [i, l] of read(f).split('\n').entries()) if (/<\/?[a-z]/.test(l)) for (const m of l.matchAll(FIELD)) if (!/\.length$/.test(m[1])) assert(OWN.has(`${f} ${m[1]}`), `renderer/${f}:${i + 1} puts ${m[1]} into HTML as it is: write esc(${m[1]}), or name it here when it is Test Lab's own`);
 
 // 4 what is opened, by the name a file really has; every other kind is shown in its folder
-const { mayOpen } = require('../src/open-file.js'); const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'testlab-open-'));
-try {
+const { mayOpen } = require('../src/open-file.js'); const dir = temp('open');
+{
   const put = (n, mode = 0o644) => { const f = path.join(dir, n); fs.writeFileSync(f, 'x'); fs.chmodSync(f, mode); return f; };
   for (const n of ['a.png', 'b.JPG', 'c.webm', 'd.mp4', 'e.pdf', 'f.txt', 'g.log', 'h.md', 'i.json']) for (const p of ['darwin', 'win32', 'linux']) assert.equal(mayOpen(put(n), p), true, `${n} on ${p}`);
   for (const n of ['a.command', 'a.tool', 'a.sh', 'a.scpt', 'a.workflow', 'a.exe', 'a.bat', 'a.cmd', 'a.ps1', 'a.lnk', 'a.url', 'a.js', 'a.vbs', 'a.hta', 'a.jar', 'a.desktop', 'a.pkg', 'a.dmg', 'a.msi', 'a.webloc', 'a.html', 'a.svg', 'a.xml', 'a.csv', 'a.docm', 'a.zip', 'a.terminal', 'a.fileloc', 'a.png.command', 'a.command ', 'noend', '.png', 'a.']) for (const p of ['darwin', 'win32', 'linux']) assert.equal(mayOpen(put(n), p), false, `${JSON.stringify(n)} on ${p}`);
   if (process.platform !== 'win32') { assert.equal(mayOpen(put('run.txt', 0o755)), false, 'a text marked as a program'); assert.equal(mayOpen(put('stick.png', 0o755)), true, 'a picture from a disk that marks everything'); assert.equal(mayOpen(path.join(dir, 'a.png:x.txt'), 'win32'), false); }
   fs.mkdirSync(path.join(dir, 'app.png')); assert.equal(mayOpen(path.join(dir, 'app.png')), false, 'a folder'); assert.equal(mayOpen(path.join(dir, 'gone.png')), false, 'a file that is gone');
-} finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
 // the app asks for it, and the system opens nothing else
 { const main = fs.readFileSync(path.join(ROOT, 'src', 'main.js'), 'utf8'); assert.equal((main.match(/desk\.openPath\(/g) ?? []).length, 1); assert.match(main, /if \(mayOpen\(file\)\) return desk\.openPath\(file\);/); const asks = fs.readdirSync(path.join(ROOT, 'src'), { recursive: true }).map(String).filter((x) => x.endsWith('.js')).flatMap((f) => (fs.readFileSync(path.join(ROOT, 'src', f), 'utf8').match(/shell\.openPath/g) ?? []).map(() => f)); assert.deepEqual(asks, ['main.js'], 'the system is asked to open a file in one place only'); }
 console.log('all foreign-text checks passed');
