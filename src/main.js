@@ -16,7 +16,7 @@ const settings = require('./settings');
 const { createJira } = require('./jira');
 const { readSteps } = require('./trace');
 const { coordination, sessions: allSessions, ticketSessions, forceCoordinator, rememberIn, remember, sessionsHome } = require('./coordination');
-const coord = require('./coordinator');
+const coord = require('./coordinator'); const { isFull } = require('./full-path');
 const handbooks = require('./handbook'); // the coordinator's handbook, copied beside its files
 const legacy = require('./legacy');
 const { ticketReach } = require('./product/ticket');
@@ -332,7 +332,7 @@ const loopWorkspace = () => loadSettings().workspace ?? model?.workspace ?? null
 function coordinatorPlan() {
   const checkout = loopWorkspace();
   let folders = [];
-  try { folders = (product?.projects.all().projects ?? []).map((x) => x.repo).filter(Boolean); } catch { folders = []; }
+  try { folders = (product?.projects.all().projects ?? []).map((x) => x.repo).filter((d) => isFull(d)); } catch { folders = []; }
   const pr = prefs.read();
   const cwd = coord.chooseFolder({ workspace: checkout, folders, home: os.homedir(), override: pr.folder ?? null });
   return { cwd, checkout, folders, heldFile: cwd ? heldPathOf(cwd) : null, mode: coord.modeOf(pr) };
@@ -493,7 +493,7 @@ let asked = null; // { job, on, at }: what an attached session was last asked to
 let coSeen = { at: 0, c: null }; // read at most once a second: every run event asks
 function coordinatorNow() { if (Date.now() - coSeen.at > 1000) { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } coSeen = { at: Date.now(), c }; } return coSeen.c; }
 function autoRunnerFor(project) {
-  if (!prefs || !project?.repo) return null;
+  if (!prefs || !isFull(project?.repo)) return null;
   const c = coordinatorNow(); const ws = loopWorkspace();
   const serves = !!ws && (coord.inside(ws, project.repo) || coord.inside(project.repo, ws));
   const pipeline = [project.repo, serves ? ws : null].some((d) => d && fs.existsSync(path.join(d, '.achilles', 'pipeline')));
@@ -522,7 +522,7 @@ async function askAttached(c, on, list, told = null) {
 // The sessions Test Lab can attach to: Claude Code background sessions in, above or inside a project's folder.
 async function attachable() {
   const list = await loop.listSessions(claudeBin()); const cur = coordination(model).coordinator;
-  const folders = [loopWorkspace(), ...(product?.projects.all().projects ?? []).map((p) => p.repo)].filter(Boolean);
+  const folders = [loopWorkspace(), ...(product?.projects.all().projects ?? []).map((p) => p.repo).filter((d) => isFull(d))].filter(Boolean);
   const live = new Set((list ?? []).map((x) => x.id));
   return allSessions().filter((x) => x.job === cur?.job || folders.some((f) => coord.inside(f, x.cwd) || coord.inside(x.cwd, f)))
     .map((x) => ({ job: x.job, name: x.name ?? x.job, cwd: x.cwd, up: live.has(x.job), watching: live.has(x.job) && x.watching, current: x.job === cur?.job, updatedAt: x.updatedAt }))
@@ -690,7 +690,7 @@ function handle(request) {
 function refresh(force = false) {
   try {
     const st = loadSettings();
-    if (!st.workspace) st.workspace = product?.projects.active()?.repo ?? null; // a project's folder is the workspace when no loop is attached
+    if (!st.workspace) { const at = product?.projects.active()?.repo; st.workspace = isFull(at) ? at : null; } // a project's folder is the workspace when no loop is attached
     // the lanes take the project's test environment name (its first environment); "test env" when none is set
     // the project's own Settings field wins over the loop config's testEnv
     if (product?.projects.active() && (product.projects.active().testEnv || !st.testEnv)) st.testEnv = require('./product/projects.js').testEnvName(product.projects.active());

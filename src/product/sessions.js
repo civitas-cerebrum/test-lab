@@ -145,6 +145,9 @@ function phaseOf(s) {
 // can tell. (Right after a stop a session may be listed as working a moment longer.) Used for every session Test Lab ends.
 async function endSession({ stop, list, job, tries = 4, everyMs = 500 }) {
   const out = await stop(job); let l = await list(); const at = () => phaseOf(l.find((x) => x.id === job));
+  // (refused, and not in the list: it had ended before, or this one list left it out. Taken for ended at once, a session that
+  // works on was forgotten: nobody watched it or stopped it, and the next run started beside it. So it is looked for twice, as in pipeline.js, look)
+  if (!out.ok && l && at() === 'gone') { await new Promise((r) => setTimeout(r, everyMs)); l = await list(); }
   if (!out.ok) return l && at() === 'gone' ? { ok: true } : { ok: false, unread: !l, phase: l ? at() : null, error: out.error };
   for (let i = 0; l && ['working', 'waiting'].includes(at()); i += 1) { if (i >= tries) return { ok: false, unread: false, phase: at(), error: 'it said that it had, and still lists the session as working' }; await new Promise((r) => setTimeout(r, everyMs)); l = await list(); }
   return { ok: true, ...(l ? {} : { blind: true }) };

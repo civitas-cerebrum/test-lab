@@ -696,7 +696,7 @@ function runVerdictHtml(c) {
   const open = `<button class="btn" data-act="open-project" data-pid="${esc(c.pid)}" data-key="${esc(c.key)}">${d ? 'review, edit and post →' : 'open in Projects →'}</button>`;
   // only a draft that waits is "waiting for your approval": a posted ticket keeps its draft as the record of what went out
   const waiting = t?.state === 'awaiting-approval' ? d : null; const openPosted = open.replace('review, edit and post →', 'open in Projects →');
-  const went = [...(waiting?.filed ?? []).map((f) => `filed ${f.key}`), ...(waiting?.done ?? []).filter((w) => w.kind !== 'attachment').map((w) => (w.kind === 'move' ? `moved to ${w.to}` : w.kind === 'comment' ? 'posted the comment' : 'commented on the pull request'))];
+  const went = waiting ? postRecord.wentOf(t, waiting).filter((w) => w.kind !== 'attachment' && !w.past).map((w) => (w.kind === 'defect' ? (w.key ? `filed ${w.key}` : 'a bug is in Jira') : w.kind === 'move' ? `moved to ${w.to}` : w.kind === 'comment' ? 'posted the comment' : 'commented on the pull request')) : [];
   const soFar = went.length ? `Partly done: ${esc(went.join(', '))}. The rest waits for you.` : `${gateWaits(t) ? `${gateWaits(t).replace(/^./, (l) => l.toUpperCase())}: nothing is posted yet.` : 'Ready to post: nothing is posted yet.'}`;
   if (waiting?.by === 'assistant') {
     const n = d.defects?.length ?? 0;

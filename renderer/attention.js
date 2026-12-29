@@ -100,6 +100,7 @@ function projectAsks() {
   if (st.noEngine) add('Test Lab', 'No run starts until you choose what runs use', 'choose', 'data-s="choose-engine"');
   if (st.notConfirmed) add('Test Lab', `No run starts and nothing is posted: ${st.notConfirmed}`, 'open Settings', 'data-act="needs" data-what="rules"', true);
   if (st.noAchilles) add('Test Lab', `No test starts: ${st.noAchilles.replace(', which this project always uses,', '')}`, 'choose another version', 'data-act="needs" data-what="achilles"', true);
+  if (studio.data?.projects.find((p) => p.id === studio.pid)?.repoUnsure) add('Test Lab', 'No test starts: the project folder was saved without its full path, so which one it means is not known', 'choose it again', 'data-s="other-folder"');
   const fs = runsNeed(); if (homeOnly(fs)) add('Runs', 'They cannot work in your home folder: another project folder is needed', 'choose it', 'data-s="other-folder"');
   else if (fs.length) add('Runs', `Claude Code needs your OK for ${folderWords(fs)}`, 'give the OK', 'data-s="allow-runs"');
   const x = jiraTrouble(st); if (x) add('Jira', x.b, x.retry ? 'try again' : 'put it right', `data-s="${x.s}"`);

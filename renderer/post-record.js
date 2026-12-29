@@ -7,6 +7,7 @@
 //   not tried  nothing was sent, because Test Lab was closing (todo)
 //   waits      it is still to go, or goes after something else (waits)
 //   settled    a person looked: it is not there, and nothing sends it any more
+// past: a bug an earlier draft had filed. It is in the record, and no post counts it as its own.
 (function (root) {
   const CLOSING = /Test Lab was clos(?:ed|ing)/;
   // (what an earlier version kept says it in its words only)
@@ -56,9 +57,26 @@
   // what was sent of the draft on the ticket, or may have been: an earlier post is not its doing
   const ofDraft = (t) => { const d = t.draft; return ticketParts(t).filter((w) => (w.of ? w.of === d?.at : !!t.posted && Date.parse(t.posted.at) >= Date.parse(d?.at) && !w.asked)); };
 
+  // Everything that went out of a draft (d), also before it was set aside: brought back, it does not have that itself any
+  // more, only the ticket's record says it
+  const same = (a, b) => a.kind === b.kind && (a.kind === 'defect' ? (a.key && b.key ? a.key === b.key : String(a.title ?? '').trim().toLowerCase() === String(b.title ?? '').trim().toLowerCase()) : (a.path ?? '') === (b.path ?? '') && (a.to ?? '') === (b.to ?? ''));
+  function sentOf(t, d) {
+    if (!d) return []; const l = [...draftParts({ filed: d.filed, done: d.done }), ...(d.wentOut ?? []), ...(t?.posted?.writes ?? []).filter((w) => w.of && w.of === d.at)].filter((w) => w.ok && !w.past && (w.kind === 'defect' || !w.key));
+    return l.filter((w, i) => l.findIndex((y) => same(y, w)) === i);
+  }
+  const contentOf = (d) => [...(d?.defects ?? []).map((x) => ({ kind: 'defect', title: x.summary })), ...(d?.text != null ? [{ kind: 'comment' }] : []), ...(d?.attachments ?? []).map((a) => ({ kind: 'attachment', path: a.path })), ...(d?.move ? [{ kind: 'move', to: d.move }] : []), ...(d?.pr ? [{ kind: 'pr-comment' }] : [])];
+  // what of it went and is not in it any more: that is not sent with it again
+  const wentOf = (t, d) => { const has = contentOf(d); return sentOf(t, d).filter((w) => !has.some((y) => same(y, w))); };
+  // what becomes of the ticket's draft when it is set aside: what was sent stays where it is, only the rest is kept
+  function asideOf(t) {
+    const d = t.draft; const sent = sentOf(t, d); const may = (t.state === 'awaiting-approval' ? draftParts(d) : ticketParts(t).filter((w) => w.of === d?.at)).filter((w) => unknown(w) && (w.kind === 'defect' || !w.key));
+    return { sent: words(sent), unknown: words(may), rest: words(contentOf(d).filter((w) => ![...sent, ...may].some((y) => same(y, w)))) };
+  }
+
   const andList = (l) => (l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l.at(-1)}`); const some = (n, a, b) => `${n} ${n === 1 ? a : b}`;
   // "1 bug, the comment and 2 files"
-  function words(ws) {
+  function words(all) {
+    const ws = all.filter((w) => !w.past);
     const n = (k) => ws.filter((w) => w.kind === k).length; const to = ws.find((w) => w.kind === 'move')?.to;
     return andList([n('defect') ? some(n('defect'), 'bug', 'bugs') : null, n('comment') ? 'the comment' : null, n('attachment') ? some(n('attachment'), 'file', 'files') : null, n('link') ? some(n('link'), 'link between tickets', 'links between tickets') : null, to ? `the move to "${to}"` : null, n('pr-comment') ? 'the pull request comment' : null].filter(Boolean));
   }
@@ -68,12 +86,17 @@
   const upper = (s) => `${s[0].toUpperCase()}${s.slice(1)}`; const line = (w) => String(w.error ?? '').replace(/^not moved: /, '').replace(/[.\s]+$/, '');
   // each part that is not done, one sentence each, for whoever only reads (the coordinator)
   const notDone = (ws) => ws.filter(open).map((w) => (unknown(w) ? `${upper(nameOf(w))}: not known whether it is there. ${line(w)}.` : `${upper(nameOf(w))} was not sent${line(w) ? `: ${line(w)}` : ' yet'}.`));
+  // "Run again" sets a draft aside: what of it stays in Jira, and what is kept to be brought back
+  function asideSays(t) {
+    const { sent, unknown, rest } = asideOf(t); const part = !!(sent || unknown);
+    return `is set aside${part ? '' : ', not posted'}. ${sent ? `Sent already, and it stays there: ${sent}. ` : ''}${unknown ? `It may be there, and the ticket goes on asking: ${unknown}. ` : ''}${part ? `${rest ? 'The rest' : 'The draft'} is kept with the ticket and can be brought back` : 'It is kept with the ticket and can be brought back'}${rest ? `: ${rest}` : ''}`;
+  }
   // the title of the notification about a post that did not go through whole
   const title = (key, ws) => { const bad = ws.filter(open); return `${key}: ${bad.length && bad.every(unknown) ? 'part of the post may have arrived' : bad.length && bad.every(ruled) ? 'the ticket was not moved' : bad.length && bad.every((w) => ruled(w) || ['waits', 'not tried'].includes(stateOf(w))) ? 'part of the post still waits' : 'posting failed'}`; };
   // a person's own words are in it: the comment, the pull-request comment or a bug was changed by hand
   const typedIn = (d) => !!d && (!!d.edited || [...(d.defects ?? []), ...(d.dropped ?? [])].some((x) => x.edited));
   // it was tried, and it is known that nothing of it arrived
-  const nothingWent = (ws) => ws.some(open) && !ws.some((w) => w.ok || unknown(w));
-  const api = { nothingWent, typedIn, stateOf, ruled, open, unknown, kept, partOf, idOf, lostBug, lostBugs, triedParts, barred, draftParts, ticketParts, ofDraft, words, told, nameOf, notDone, title };
+  const nothingWent = (ws) => ws.some(open) && !ws.some((w) => (w.ok && !w.past) || unknown(w));
+  const api = { sentOf, wentOf, asideOf, asideSays, nothingWent, typedIn, stateOf, ruled, open, unknown, kept, partOf, idOf, lostBug, lostBugs, triedParts, barred, draftParts, ticketParts, ofDraft, words, told, nameOf, notDone, title };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.postRecord = api;
 })(this);

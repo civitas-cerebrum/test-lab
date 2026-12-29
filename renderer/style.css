@@ -92,6 +92,8 @@ kbd { font: inherit; border: 1px solid var(--line); border-bottom-width: 2px; bo
 .g.active { color: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
 .g.upcoming { color: var(--blue); } .g.pass { color: var(--green); } .g.fail { color: var(--red); }
 .g.warn { color: var(--yellow); } .g.idle { color: var(--faint); }
+/* a sentence beside a control wraps like one, a long path in it too: as wide as its words it ran out of the window */
+.frow2 > .g:is(.fail, .warn, .said), .frow2 > .dim { flex: 0 1 auto; min-width: 1.2em; overflow-wrap: anywhere; }
 .g.s-msg, .g.s-why, .g.ss-hint, .g.said { text-align: left; } /* a sentence, not a glyph */
 @keyframes pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .g.active { animation: none; } }

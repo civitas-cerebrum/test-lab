@@ -64,9 +64,12 @@
   const stillAsked = (r) => { const went = (kind, path) => (r.writes ?? []).some((w) => w.ok && w.kind === kind && (!path || w.path === path)); const comment = r.action !== 'move' && !went('comment');
     return { comment, files: !comment && (r.attachments ?? []).some((a) => !went('attachment', a.path)), move: r.action !== 'comment' && !went('move') }; };
   const wantsText = (r) => { const w = stillAsked(r); return `The coordinator asks to ${[w.comment ? 'comment' : '', w.files ? 'attach files' : '', w.move ? `move it to ${r.to}` : ''].filter(Boolean).join(' and ')}`; };
+  // The choice about a ticket that came back, in the words of the button it has: while another one runs (busy) there is no
+  // "Run test", it can only be queued. The row, the card and the coordinator say it from here
+  const choiceOf = (t, busy) => (busy && busy !== t.key ? t.decide.replace(/\bRun test, or /, 'Add to queue, or ') : t.decide);
   // Why a ticket waits for the person, in one line for its row; '' when there is nothing beyond its group
-  function reasonOf(t) {
-    const own = t.notSaved ? [t.error] : t.decide ? [t.decide] : t.state === 'needs-you' ? [t.waiting?.text ?? 'The run asks something.'] : t.state === 'awaiting-approval' ? draftReasons(t) : postFailed(t) || stillOpen(t).length ? [failedText(t)] : [];
+  function reasonOf(t, busy = null) { // busy: the ticket that runs now
+    const own = t.notSaved ? [t.error] : t.decide ? [choiceOf(t, busy)] : t.state === 'needs-you' ? [t.waiting?.text ?? 'The run asks something.'] : t.state === 'awaiting-approval' ? draftReasons(t) : postFailed(t) || stillOpen(t).length ? [failedText(t)] : [];
     const l = [...own.filter(Boolean), ...requestsWaiting(t).map(wantsText)]; return l.length ? more(l[0], l.length) : '';
   }
   const failedText = (t) => { const w = (t.state === 'posted' ? t.posted?.writes ?? [] : []).find((x) => (canRetry(x) && !unknown(x)) || (open(x) && nothingWent(t.posted.writes))); const l = w ? null : keptIn(t)[0]; const at = l?.stageName && l.stageName !== t.stageName ? ` (${l.stageName})` : ''; return w || l ? `Not sent${at}: ${(w ?? l).error ?? 'no reason given'}` : `It may be there: ${unknownIn(t)[0].error ?? 'no answer came'}`; };
@@ -77,7 +80,7 @@
   const nth = (n) => `${n}${[11, 12, 13].includes(n % 100) ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
   // ▶ on a ticket while another one runs
   const askedText = (after, resume, paused) => `${paused ? 'Resume' : resume ? 'Continue' : 'Run'} after ${after}`;
-  const api = { GROUPS, gateWaits, canRetry, keptIn, leftOver, unknownIn, postFailed, maybeArrived, needsMe, groupOf, waitsForMe, sinceOf, shortAge, groupsOf, nextOf, requestsWaiting, askingFirst, stillAsked, wantsText, reasonOf, dotOf, nth, askedText };
+  const api = { GROUPS, gateWaits, canRetry, keptIn, leftOver, unknownIn, postFailed, maybeArrived, needsMe, groupOf, waitsForMe, sinceOf, shortAge, groupsOf, nextOf, requestsWaiting, askingFirst, stillAsked, wantsText, choiceOf, reasonOf, dotOf, nth, askedText };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else Object.assign(root, api);
 })(this);

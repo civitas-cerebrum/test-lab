@@ -106,6 +106,22 @@ function focusMark(root) {
   const blind = e.tagName === 'INPUT' && !box && ['number', 'email'].includes(e.type); const all = blind && !!e.value && String(document.getSelection()) === e.value;
   return { sel, blind: blind ? (all ? 'all' : 'end') : null, i: [...root.querySelectorAll(sel)].indexOf(e), text: data || e.id ? null : e.textContent, row: e.closest('.jkrow')?.dataset.key ?? null, key: e.closest('[data-key]')?.dataset.key ?? null, group: e.closest('[data-group]')?.dataset.group ?? null, writes: writesText(e) || box || blind, part: e.closest('.runctl') ? 'run' : e.closest('#pin') ? 'pin' : null, caret: box ? [e.selectionStart, e.selectionEnd, e.selectionDirection] : null, top: e.scrollTop, choice: byKeys.choice?.el === e ? { of: byKeys.choice, value: e.value } : null };
 }
+// What comes in late (the project's folder read, Jira's answer) is drawn above the button a person is going to press, and
+// moved it away: the press met nothing, or the button that had come into its place. So the control under the pointer
+// stays under it over a redraw. Not while the keyboard is used: a pointer left lying somewhere holds nothing then.
+const pointer = { x: 0, y: 0, on: false };
+for (const kind of ['pointermove', 'pointerdown', 'wheel']) window.addEventListener(kind, (e) => { Object.assign(pointer, { x: e.clientX, y: e.clientY, on: true }); }, { capture: true, passive: true });
+window.addEventListener('keydown', () => { pointer.on = false; }, true); document.documentElement.addEventListener('pointerleave', () => { pointer.on = false; });
+function pointerMark(root) {
+  const e = pointer.on ? document.elementFromPoint(pointer.x, pointer.y)?.closest('button, a, input, select, textarea, summary') : null; if (!e || !root.contains(e)) return null;
+  const data = [...e.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join(''); const sel = e.id ? `#${CSS.escape(e.id)}` : `${e.tagName.toLowerCase()}${data}`;
+  return { sel, i: [...root.querySelectorAll(sel)].indexOf(e), text: data || e.id ? null : e.textContent, top: e.getBoundingClientRect().top };
+}
+// scrolls: the part that is scrolled to bring it back
+function keepUnder(root, scrolls, m) {
+  const e = m ? root.querySelectorAll(m.sel)[m.i] : null; if (!e || (m.text != null && e.textContent !== m.text) || !e.checkVisibility()) return;
+  const by = e.getBoundingClientRect().top - m.top; if (Math.abs(by) >= 1) scrolls.scrollTop += by;
+}
 // Where the keyboard goes when an action took its control away, so that it is never nowhere: to what came in its place,
 // which is something to read or to choose (after a run control: the run control now in its place). Not out of a box that
 // was written in: the next letters are not meant for anything else.
