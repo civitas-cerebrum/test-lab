@@ -3047,14 +3047,14 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       else { try { await look(); doing({ kind: 'pr-comment' }); const c = await gh.comment(d.pr.url, d.pr.text); writes.push({ kind: 'pr-comment', ok: true, url: c.url, ...alone('pr') }); } catch (err) { pass(err); writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: !err.unsure, ...(err.unsure ? { unsure: true } : {}), error: saidError(err, PR_MAYBE) }); } }
     }
     if (!auto && !unfiled.length) writes.push(...barredOf(d)); // what the sign-off rule kept back is told with the rest
-    let note = failNote(writes); if (waits) note = `${note.replace(/[.\s]+$/, '')}. The rest waits for ${refused.length === 1 ? 'this bug, as the comment names it. "Don\'t file" leaves the bug out' : 'these bugs, as the comment names them. "Don\'t file" leaves a bug out'}`; track.doing = null; // the last write is settled: only its record is left
+    let note = failNote(writes); if (waits) note = `${note.replace(/[.\s]+$/, '')}. ${waitsSays(refused.length)}`; track.doing = null; // the last write is settled: only its record is left
     const kept = record(pid, key, () => update(pid, (st) => {
       const x = st.tickets[key]; if (x?.state !== 'posting') return; delete x.sending; movedBy(x, writes); seenAs(x, now_); if (!auto && !moved && now_.status) seenIn(x, now_.status);
       if (left && x.draft) { if (!left.unsure) { x.outside = true; if (left.status) seenIn(x, left.status); } x.draft.left = left.why; }
       if (auto || d.asked || (unfiled.length && !(x.draft?.by === 'assistant' && x.draft.prior))) {
         // what went is done; what was refused, what is not allowed and what depends on either waits for the person. By hand
         // too when a bug is among it: Retry posting has no text for a bug, the draft does (to send as it is, or changed)
-        for (const y of x.draft.defects ?? []) { const z = d.defects.find((q) => q.summary === y.summary); if (z?.hold) y.hold = z.hold; if (z?.secret) y.secret = z.secret; }
+        for (const y of x.draft.defects ?? []) { const z = d.defects.find((q) => q.summary === y.summary); if (z?.hold) y.hold = z.hold; if (z?.secret) y.secret = z.secret; if (refused.some((w) => w.title === y.summary)) y.refused = true; else delete y.refused; }
         if (d.secrets?.length) x.draft.secrets = d.secrets;
         fold(x, writes);
         if (allGone(x.draft)) { const no = barredOf(x.draft); note = failNote([...writes, ...no]); closeDraft(x, { state: 'posted', sha: approvedSha, status: now_.status, note: failNote([...earlyWrites(x.draft), ...no]) }); }
@@ -3210,13 +3210,18 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     });
     return dup ? { ok: false, error: `${out[0].name} is already attached` } : r;
   }
+  // What the rest of a draft waits for when Jira refused bugs that its comment names; none of them left in the draft: for nothing.
+  // Said anew when one is left out or put back, as the failure stays on the ticket until the next post
+  const waitsSays = (n, out = 0) => (n === 1 ? 'The rest waits for this bug, as the comment names it. "Don\'t file" leaves the bug out' : n ? 'The rest waits for these bugs, as the comment names them. "Don\'t file" leaves a bug out' : `${out === 1 ? 'This bug is' : 'These bugs are'} left out, so the rest can go now`);
+  const WAITS = /(?:The rest waits for (?:this bug|these bugs), as the comment names (?:it|them)\. "Don't file" leaves (?:the|a) bug out|(?:This bug is|These bugs are) left out, so the rest can go now)$/;
+  const waitsNow = (t) => { const n = (l) => (l ?? []).filter((x) => x.refused).length; const [left, out] = [n(t.draft.defects), n(t.draft.dropped)]; if (left + out && WAITS.test(t.error ?? '')) t.error = t.error.replace(WAITS, () => waitsSays(left, out)); };
   function changeDraft(pid, key, fn) {
     let out = null; let why = null; const project = projects.get(pid);
     if (gating.has(`${pid}:${key}`)) return { ok: false, error: "The team's check is reading this draft. Try again in a moment." };
     update(pid, (st) => {
       const t = st.tickets[key];
       if (!t?.draft || t.state !== 'awaiting-approval' || !project) return;
-      const did = fn(t.draft, t); if (did !== true) { why = did || null; return; }
+      const did = fn(t.draft, t); if (did !== true) { why = did || null; return; } waitsNow(t);
       delete t.draft.due; t.draft.inHand = true; if (unreadIn(t.draft).length) t.draft.byHand = true; // the person has it in hand: it goes when they post it
       t.draft.warnings = t.draft.text ? commentWarnings(t.draft.text, project.practices, t.draft.verdict) : [];
       if (t.draft.doubts?.verdict) t.draft.doubts.verdict = against(t.draft, knownIn(project)); // the line quotes the text as it is now
