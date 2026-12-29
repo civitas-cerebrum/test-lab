@@ -429,7 +429,7 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
       // it stays the coordinator, stopped. One the person attached has its Start button; "try again" is for Test Lab's own
       if (c?.owned !== false) startProblem = { kind: 'failed', why: r.error, next: r.next };
       return { ...r, error: `${r.error} ${r.next}` };
-    } else if (/ is already running$/.test(r.error ?? '')) return r; // one loop at a time: not a start problem to show
+    } else if (r.unsure || / is already running$/.test(r.error ?? '')) return r; // one loop at a time: not a start problem to show
     else {
       const named = !r.own && /trust/i.test(r.error ?? '') ? coord.namedIn(r.error, need) ?? ws : null;
       // refused by Claude Code itself: held until the owner presses try again, whatever the record says
@@ -447,12 +447,13 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
 let restarting = false;
 async function restartCoordinator(c) {
   if (ensuring) return { ok: false, error: 'Test Lab is already starting the coordinator' };
+  { const l = await loop.listSessions(claudeBin()); if (loop.hidden(l, c.job)) return { ok: false, error: loop.NOT_SURE(loop.called(c.name, 'the coordinator')) }; } // (not on such a list: its stop would be taken for done, and continuing it opens a second one)
   restarting = true;
   try {
     ensuring = true; // (no start of its own in between)
     try {
       const s = await loop.control({ action: 'stop', claudeBin: claudeBin(), job: c.job }); if (!s.ok) return s;
-      for (let i = 0; i < 20 && (await loop.listSessions(claudeBin()))?.some((x) => x.id === c.job); i += 1) await new Promise((r) => setTimeout(r, 500)); // (it is listed until it has ended)
+      for (let i = 0; i < 20 && ((await loop.listSessions(claudeBin()))?.some((x) => x.id === c.job) || loop.says(c.job) === 'works'); i += 1) await new Promise((r) => setTimeout(r, 500)); // (it is listed until it has ended)
     } finally { ensuring = false; }
     const r = await startCoordinator(c); return r.ok ? { ...r, note: 'Restarted.' } : { ...r, error: `The coordinator was stopped, and could not be started again: ${r.error}` };
   } finally { restarting = false; }
@@ -802,6 +803,7 @@ app.whenReady().then(() => {
   if (process.platform === 'darwin' && !app.isPackaged && !HARNESS) { try { app.dock.setIcon(path.join(__dirname, '..', 'build', 'icon.png')); } catch { /* no icon file */ } }
   if (!app.isPackaged && process.env.TEST_LAB_COORDINATOR_JOB) forceCoordinator(process.env.TEST_LAB_COORDINATOR_JOB);
   if (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) sessionsHome(process.env.TEST_LAB_SESSIONS_HOME);
+  loop.filesIn((!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir());
   rememberIn(path.join(app.getPath('userData'), 'coordinator.json'));
   prefs = coord.createPrefs(path.join(app.getPath('userData'), 'coordinator-settings.json'));
   asked = prefs.read().asked ?? null;

@@ -135,6 +135,12 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
         fs.rmSync(path.join(home, 'fail-stop')); const g = await go(); assert(g.ok && g.job === J, JSON.stringify(g)); assert.deepEqual(live(), [J]);
       }
     }
+    { // it works, and Claude Code's list is empty: no copy is opened when that can be known, and one at most when it cannot
+      const home = path.join(T, `co${++seq}`); const f = path.join(home, '.claude', 'jobs', J, 'state.json'); const log = path.join(home, 'log'); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify({ sessionId: sid, cwd: T, name: 'QA Loop', state: 'idle' })); fs.writeFileSync(path.join(home, 'empty-list'), ''); Object.assign(process.env, { TEST_LAB_SESSIONS_HOME: home, TEST_LAB_CLAUDE_LOG: log }); loop.filesIn(home); loop.looksEvery(200);
+      const bg = () => { try { return fs.readFileSync(log, 'utf8').split('\n').filter((l) => l.includes('"--bg"')).length; } catch { return 0; } }; const co = { job: J, name: 'QA Loop', sessionId: sid, cwd: T, owned: true }; const go = () => loop.control({ action: 'start', claudeBin: bin, workspace: T, cwd: T, job: J, coordinator: co, args: (c) => coord.startArgs({ stopped: c, cwd: T, heldFile: path.join(T, 'h.json') }), waits: [20, 20, 20] });
+      let r = await go(); assert(!r.ok && r.unsure && /cannot tell whether it still runs/.test(r.error), JSON.stringify(r)); assert.equal(bg(), 0, 'a second one was opened'); assert(loop.hidden([], J)); for (let i = 0; i < 6; i += 1) { await new Promise((y) => setTimeout(y, 450)); loop.seen([], J); }
+      r = await go(); assert(!r.ok && r.copy && /it still runs/.test(r.error) && /Wait a minute/.test(r.next), JSON.stringify(r)); assert.equal(bg(), 1, 'more than one copy'); assert.equal(JSON.parse(fs.readFileSync(f, 'utf8')).state, 'idle'); loop.filesIn(null); loop.looksEvery(20_000);
+    }
     delete process.env.TEST_LAB_SESSIONS_HOME; delete process.env.TEST_LAB_CLAUDE_LOG;
   });
   await check('a ticket\'s run is no loop, whatever its project or stage is called: the first coordinator starts beside it', async () => {
