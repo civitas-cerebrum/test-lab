@@ -1353,6 +1353,20 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // verdict is taken once, also over a restart, and one that is written after it is noticed.
   const markOf = (f) => { try { const x = fs.statSync(f); return `${Math.round(x.mtimeMs)}:${x.size}`; } catch { return null; } };
   function freshVerdict(slot) { const v = validVerdict(slot.outFile); return v && markOf(slot.outFile) !== slot.seen ? v : null; }
+  // Why a reopened session's verdict waits for the person whatever may go by itself, or null: something on the ticket was
+  // sent, turned down or worked on before. Only the ticket's own record is asked, never whether this session gave a verdict
+  // before: its first one replaces the run's, and that may be long posted, before Test Lab was last closed too.
+  function decidedBefore(t0) {
+    const t = t0.state === 'awaiting-approval' && t0.draft?.prior ? { ...t0, ...t0.draft.prior } : t0; // (a draft of the coordinator's or the assistant's lies over the ticket as it was)
+    const d = t0.state === 'awaiting-approval' ? t0.draft : null; const under = t.state === 'awaiting-approval' ? t.draft : null; const any = (f) => [d, under].some((x) => x && f(x)); const yours = 'Whether this one goes out is your choice.'; const stays = 'What went out stays as it is; whether this one goes out too is your choice.';
+    if (any((x) => x.edited)) return 'The reopened session wrote a new verdict after you had changed the draft. Your changed draft is kept on the ticket, where you can bring it back.';
+    if (any((x) => x.inHand)) return 'The reopened session wrote a new verdict after you had decided something about the draft before it. That draft is kept on the ticket, where you can bring it back.';
+    if (any((x) => x.done?.length || x.filed?.length || x.lost?.length)) return `The reopened session wrote a newer verdict after a part of the one before had gone to Jira. ${stays}`;
+    if (t.state === 'rejected') return `The reopened session wrote a newer verdict after you had decided not to post the one before. ${yours}`;
+    if (t.state === 'posted' || (t.posted?.writes ?? []).some((w) => w.ok || postRecord.unknown(w))) return 'The reopened session wrote a newer verdict after the one before was posted. What was posted stays as it is; whether this one goes out too is your choice.';
+    const newer = under && (t.runs ?? []).find((r) => r.id === under.runId)?.newer; if (newer) return newer; // (the draft it replaces waited for this, and nobody has decided yet)
+    return !under && (t.draft || (t.runs ?? []).some((r) => r.verdict)) ? `The reopened session wrote a newer verdict, and the draft of the one before does not wait any more. ${yours}` : null;
+  }
   // The reopened session wrote a new verdict: a new run of the ticket, drafted like any other. It may write more than one, and
   // the last one counts: each is a run (slot.last) with what it cost since the one before (slot.paid), and takes the place of
   // the draft that waits, which is kept. A draft that went out, or was closed, stays as it is: then the new one says so, and
@@ -1375,10 +1389,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     // The run and its draft are saved in one step. When that fails, the verdict file stays the slot's, and the next look
     // tries again, with the same reason: the session is not let go before.
     slot.cutBy ??= { cut }; slot.next ??= slot.last ? newRunId(key) : slot.runId; const id = slot.next; const saved = () => (peek(pid).tickets[key]?.runs ?? []).some((r) => r.id === id);
-    const spent = spentOf(slot); const from = slot.last ? (t0.runs ?? []).find((r) => r.id === slot.last) : null; const waits = t0.state === 'awaiting-approval' && !!t0.draft; const out = waits && (t0.draft.done?.length || t0.draft.filed?.length);
-    const hold = waits && t0.draft.edited ? 'The reopened session wrote a new verdict after you had changed the draft. Your changed draft is kept on the ticket, where you can bring it back.'
-      : from && out ? 'The reopened session wrote a newer verdict after a part of the one before had gone to Jira. What went out stays as it is; whether this one goes out too is your choice.'
-        : from && !waits ? `The reopened session wrote a newer verdict after ${t0.state === 'posted' ? 'the one before was posted. What was posted stays as it is; whether this one goes out too is your choice' : t0.state === 'rejected' ? 'you had decided not to post the one before. Whether this one goes out is your choice' : 'the one before was dealt with. Whether this one goes out is your choice'}.` : null;
+    const spent = spentOf(slot); const from = slot.last ? (t0.runs ?? []).find((r) => r.id === slot.last) : null;
+    const hold = decidedBefore(t0);
     const begin = (t) => { const stage = stageOfTicket(project, t); delete t.ownMove; t.movedOut = null; for (const r of t.runs) if (r.id === slot.of) { delete r.unused; if (r.talk) Object.assign(r.talk, { last: id, paid: spent, seen: markOf(outFile) }); /* (in one step with the draft: it is never taken twice) */ } t.runs.push({ id, ...(id === slot.runId ? {} : { out: slot.runId }), ...(hold ? { newer: hold } : {}), repo: slot.repo, startedAt: from?.endedAt ?? slot.startedAt, by: 'person', stage: stage.id, target: { ...runTarget(project, t, stage), ...startedOn(t.runs.find((r) => r.id === slot.of)) }, envs: t.runs.find((r) => r.id === slot.of)?.envs ?? null, job: slot.job, sessionId: slot.sessionId, sdir: slot.sdir, resumedFrom: from?.id ?? slot.of, talk: true, ...(({ achilles: was, achillesDir, plugins }) => ({ ...((v) => (v ? { achilles: v } : {}))(versionIn(achillesDir) ?? was), ...(achillesDir ? { achillesDir } : {}), ...(plugins ? { plugins } : {}) }))(t.runs.find((r) => r.id === slot.of) ?? {}) }); };
     try { finishRun(pid, key, id, outFile, Math.max(0, Math.round((spent - (slot.paid ?? 0)) * 100) / 100), null, false, null, slot.cutBy.cut, begin, null, hold); slot.last = id; slot.paid = spent; taken(); }
     catch (err) {
@@ -3149,7 +3161,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       const t = st.tickets[key];
       if (!t?.draft || t.state !== 'awaiting-approval' || !project) return;
       const did = fn(t.draft, t); if (did !== true) { why = did || null; return; }
-      delete t.draft.due; if (unreadIn(t.draft).length) t.draft.byHand = true; // the person has it in hand: it goes when they post it
+      delete t.draft.due; t.draft.inHand = true; if (unreadIn(t.draft).length) t.draft.byHand = true; // the person has it in hand: it goes when they post it
       t.draft.warnings = t.draft.text ? commentWarnings(t.draft.text, project.practices, t.draft.verdict) : [];
       if (t.draft.doubts?.verdict) t.draft.doubts.verdict = against(t.draft, knownIn(project)); // the line quotes the text as it is now
       markSecrets(project, t.draft); t.draft.sha = draftSha(t.draft); out = t.draft.sha; if (t.draft.gate) t.draft.gate.stale = true;
@@ -3508,7 +3520,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
         const t = st.tickets[key]; if (!t || !project || beingSent(pid, key) || live.get(pid)?.key === key || starting.get(pid) === key) return;
         if (what === 'bugs') { if (!t.shelved || !SETTLED.includes(t.state)) return; t.draft = { ...t.shelved, prior: { state: t.state, draft: t.draft ?? null, error: t.error ?? null } }; delete t.shelved; }
         else if (t.state !== 'rejected' || !t.draft) return;
-        t.state = 'awaiting-approval'; t.error = null; ok = true;
+        t.state = 'awaiting-approval'; t.error = null; ok = true; t.draft.inHand = true; // (a new verdict of its session does not go out in its place by itself)
         t.draft.warnings = t.draft.text ? commentWarnings(t.draft.text, project.practices, t.draft.verdict) : []; t.draft.sha = draftSha(t.draft);
       });
       return ok ? { ok: true } : { ok: false, error: 'There is no draft to reopen' };
@@ -3607,7 +3619,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
         if (cur) keepDraft(t, 'you brought an earlier draft back');
         const other = (old.stage ?? 'main') !== (t.stage ?? 'main'); if (other && old.move) { old.notes = [...(old.notes ?? []), `The move to "${old.move}" is left out: it belongs to the stage "${old.stageName ?? 'Test'}", and the ticket is in "${t.stageName ?? 'Test'}" now.`]; old.move = null; } if (other) { delete old.moveOffered; delete old.moveBarred; delete old.tried?.move; old.stays = true; } // (that stage's move would take it back)
         t.unsettled = (t.unsettled ?? []).filter((w) => !(postRecord.kept(w) && w.of === old.at && !w.key)); // they go with the draft again, once
-        t.draft = old; const back = (w) => postRecord.unknown(w) && w.of === old.at && !w.key && w.kind !== 'defect' && !(other && w.kind === 'move'); for (const w of [...(t.posted?.writes ?? []), ...(t.unsettled ?? [])].filter(back)) { if (w.kind === 'pr-comment' && !old.lost?.length) old.pr ??= old.kept?.pr ?? null; maybeSent(old, w); } /* sent from it without an answer: looked for before it goes again */ t.unsettled = (t.unsettled ?? []).filter((w) => !back(w)); const project = projects.get(pid); if (project) markSecrets(project, t.draft); askMaybe(t, t.draft); t.draft.sha = draftSha(t.draft); t.state = 'awaiting-approval'; t.error = null; delete t.rerunAsked; ok = true;
+        t.draft = old; const back = (w) => postRecord.unknown(w) && w.of === old.at && !w.key && w.kind !== 'defect' && !(other && w.kind === 'move'); for (const w of [...(t.posted?.writes ?? []), ...(t.unsettled ?? [])].filter(back)) { if (w.kind === 'pr-comment' && !old.lost?.length) old.pr ??= old.kept?.pr ?? null; maybeSent(old, w); } /* sent from it without an answer: looked for before it goes again */ t.unsettled = (t.unsettled ?? []).filter((w) => !back(w)); const project = projects.get(pid); if (project) markSecrets(project, t.draft); askMaybe(t, t.draft); t.draft.sha = draftSha(t.draft); t.draft.inHand = true; t.state = 'awaiting-approval'; t.error = null; delete t.rerunAsked; ok = true;
       });
       return ok ? { ok: true } : { ok: false, error: 'There is no earlier draft to bring back right now.' };
     },
