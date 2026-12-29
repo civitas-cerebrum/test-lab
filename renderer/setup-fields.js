@@ -48,6 +48,7 @@ function moveRow(c, path, label) {
   const never = c.get('practices.moves.never') ?? [];
   return c.row(label, c.sel(path, withStored((c.statuses ?? []).filter((n) => !never.includes(n)), c.get(path)), 'leave it where it is'), c.get(path) && c.picked.includes(c.get(path)) ? `<span class="g warn s-loops" style="width:auto">${esc(backInQueue(c.get(path), path === 'wf.onFail'))}</span>` : undefined);
 }
+const previewOk = (url) => /^https?:\/\/\S+$/.test(String(url ?? '').trim());
 function ruleRows(c) {
   const mode = c.get('practices.defects.mode'); const type = c.get('practices.defects.issueType'); const types = bugTypes(c.types, mode);
   const never = c.get('practices.moves.never') ?? []; const data = c.get('practices.testData.mode');
@@ -58,7 +59,8 @@ function ruleRows(c) {
     ${mode !== 'comment' ? c.row('Issue type for bugs', c.sel('practices.defects.issueType', withStored(types, type), type ? null : 'choose…'), !types.length && c.types ? `This Jira project has no ${mode === 'subtask' ? 'sub-task' : 'issue'} types to choose from.` : '') : ''}
     ${c.row('Never touch tickets in', c.chips(names, never), 'Test Lab never picks up, comments on or moves these. Click to add or remove.')}
     ${c.row('Test data', c.sel('practices.testData.mode', DATA_STYLES))}
-    ${data === 'seed' ? c.row('Seed command', c.text('practices.testData.seed', 'npm run db:seed')) : ''}`;
+    ${data === 'seed' ? c.row('Seed command', c.text('practices.testData.seed', 'npm run db:seed')) : ''}
+    ${c.get('practices.preMerge.where') === 'preview' ? c.row('Preview address', c.text('practices.preMerge.previewUrl', 'https://pr-{number}.preview.example.com'), `${previewOk(c.get('practices.preMerge.previewUrl')) ? '' : '<span class="g warn s-why" style="width:auto" data-preview-bad>This is not one web address, so runs before the merge cannot open it.</span> '}Where a change can be tested before it merges. {number} becomes the pull request number, {branch} its branch.`) : ''}`;
 }
 
 /* ---------- the setup ---------- */
@@ -174,7 +176,7 @@ const stored = (p, path) => (path.startsWith('wf.') ? p.workflow[path.slice(3)] 
 const held = (p, path) => sheet.held?.[p.id]?.[path] ?? stored(p, path);
 const said = (key) => (sheet.said?.[key] ? `<span class="${sheet.said[key].ok ? 'dim' : 'g fail'} said" role="status" style="width:auto">${esc(sheet.said[key].text)}</span>` : '');
 const sheetSel = (path, options, cur, empty = null) => `<span class="sel"><select data-part="${path}" aria-label="${esc(PART_LABEL[path] ?? '')}">${empty != null ? `<option value="">${esc(empty)}</option>` : ''}${options.map((o) => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(l)}</option>`; }).join('')}</select>${icon('chevron')}</span>`;
-const PART_LABEL = { 'agent.budgetUsd': 'Spending limit per ticket', 'agent.autonomy': 'Supervision', 'agent.model': 'Model', 'wf.onPass': 'After it passes, move to', 'wf.onFail': 'After it fails, move to', 'wf.pollMinutes': 'Check Jira every', 'practices.defects.mode': 'Report a bug', 'practices.defects.issueType': 'Issue type for bugs', 'practices.testData.mode': 'Test data', 'practices.testData.seed': 'Seed command' };
+const PART_LABEL = { 'agent.budgetUsd': 'Spending limit per ticket', 'agent.autonomy': 'Supervision', 'agent.model': 'Model', 'wf.onPass': 'After it passes, move to', 'wf.onFail': 'After it fails, move to', 'wf.pollMinutes': 'Check Jira every', 'practices.defects.mode': 'Report a bug', 'practices.defects.issueType': 'Issue type for bugs', 'practices.testData.mode': 'Test data', 'practices.testData.seed': 'Seed command', 'practices.preMerge.previewUrl': 'Preview address' };
 const POLL_EVERY = [[5, '5 minutes'], [10, '10 minutes'], [30, '30 minutes'], [60, 'hour']];
 let rowPath = null; // the row being drawn: its "saved" stands beside its own control
 const sheetCtx = (p) => ({
@@ -219,6 +221,7 @@ async function partChanged(el) {
     if (v === 'seed' && !held(p, 'practices.testData.seed')) { hold[path] = v; say('Give the command below; it is saved then.'); return renderSheet(); }
     part = { testData: { mode: v } };
   } else if (path === 'practices.testData.seed') { if (!v) { say('A seed command is needed; the last one is kept.'); return renderSheet(); } part = { testData: { mode: 'seed', seed: v } }; }
+  else if (path === 'practices.preMerge.previewUrl') part = { preMerge: { previewUrl: v } };
   else if (path.startsWith('stageEnv.')) { part = { stageEnvironment: { id: path.slice(9), environment: v } }; }
   else return;
   const r = await savePart(p, path, part); // only what this save was about is done; another choice that waits for its second field goes on waiting

@@ -116,7 +116,7 @@ async function openJiraToken() {
 }
 async function attentionClick(a) {
   if (a === 'allow-runs') { const t = ticket(); await allowRuns(studio.pid, t?.needsOk ? t.key : null); return true; }
-  if (a === 'other-folder') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit({ anew: true }); const box = document.querySelector('#studio [data-b="repo"]'); box?.focus(); box?.scrollIntoView({ block: 'center' }); return true; }
+  if (a === 'other-folder') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit({ anew: true, at: 'pick' }); const box = document.querySelector('#studio [data-b="repo"]'); box?.focus(); box?.scrollIntoView({ block: 'center' }); return true; }
   if (a === 'confirm-damage') { const r = await S().confirmDamage(studio.pid); if (!r?.ok) studio.note = r?.error ?? 'That did not work.'; await loadStatus(); renderStudio(); return true; }
   if (a === 'choose-engine') { await openSettings(); const s = document.querySelector('#sheet [data-engine-mode]'); s?.scrollIntoView({ block: 'center' }); s?.focus({ preventScroll: true }); return true; }
   if (a === 'achilles-newest') {
@@ -125,7 +125,7 @@ async function attentionClick(a) {
     if (!r?.ok) say(`The Achilles version was not changed: ${r?.error ?? 'no answer'}`, key, pid); await loadStudio(); renderStudio(); return true;
   }
   if (a === 'jira-signin') { await openJiraToken(); return true; }
-  if (a === 'jira-site') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit({ anew: true }); document.querySelector('#studio [data-b="jira.site"]')?.focus(); return true; }
+  if (a === 'jira-site') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit({ anew: true, at: 'jira' }); document.querySelector('#studio [data-b="jira.site"]')?.focus(); return true; }
   return false;
 }
 

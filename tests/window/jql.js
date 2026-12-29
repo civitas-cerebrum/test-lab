@@ -13,6 +13,11 @@ module.exports = (win, app) => {
     try {
       await wait(1500); await js(`openStudio()`); await until(`!!studio.status`);
       const check = (ok, msg) => { if (!ok) throw new Error(msg); };
+      // a ticket of this step's own, in the queue by the built query and out of it by the own one below: what the steps before
+      // left in the queue depends on which ticket ran there. Auto pick-up is off meanwhile, or it would run it
+      const wasOn = await js(`!!studio.status.on`); if (wasOn) await js(`S().on(studio.pid, false)`); const stub = (p, o) => fetch(`${process.env.TEST_LAB_JIRA_BASE}${p}`, o).then((r) => r.json());
+      const { key: OWN } = await stub('/rest/api/3/issue', { method: 'POST', headers: { authorization: `Basic ${Buffer.from('qa@example.test:stub-token').toString('base64')}` }, body: JSON.stringify({ fields: { summary: 'Order of the saved cards', issuetype: { name: 'Story' } } }) }); await stub(`/__status?key=${OWN}&name=Ready%20for%20QA`);
+      await js(`S().poll(studio.pid)`); await until(`(async () => { await loadStatus(); return studio.status.tickets.some((t) => t.key === '${OWN}' && t.state === 'queued'); })()`);
       // step 11: the pickup query and the saved filters are edited in one place, Settings → Jira queries; the setup's
       // workflow step only shows the query and points there
       await js(`(() => { const s = document.querySelector('#top [data-s-change=project]'); s.value = '__edit'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await until(`!!studio.builder?.disc`);
@@ -48,15 +53,16 @@ module.exports = (win, app) => {
       check(q.queued.length && q.left.length, `the own query did not change the queue: ${JSON.stringify(q)}`);
       // 5o a ticket the query no longer finds is "Out of scope" (the list's group, its status line, the Loop page), with
       // the tooltip saying what that means; "left the status" is gone everywhere
-      { check(q.out.length, `no queued ticket left the query, so there is none to look at (the studio step before leaves one, when it ends well): ${JSON.stringify(q)}`);
+      { check(q.out.includes(OWN), `the own ticket did not leave the queue with the query: ${JSON.stringify(q)}`);
         const TIP = "Not in the pickup query (any more); Test Lab won't run it by itself. It is queued once Jira moves it there.";
-        await js(`(async () => { studio.view = 'tickets'; studio.sel = ${JSON.stringify(q.out[0])}; studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`); await wait(200);
+        await js(`(async () => { studio.view = 'tickets'; studio.sel = ${JSON.stringify(OWN)}; studio.pane = 'overview'; await loadStatus(); renderStudio(); })()`); await wait(200);
         const out = JSON.parse(await js(`JSON.stringify((() => { const g = [...document.querySelectorAll('#studio .s-list .s-group')].find((x) => /OUT OF SCOPE/.test(x.innerText)); const st = document.querySelector('#studio .s-thead .dim [data-state]'); return { group: g?.innerText.trim() ?? null, groupTip: g?.title ?? null, state: st?.innerText.trim() ?? null, stateTip: st?.title ?? null, old: /left the status/i.test(document.body.innerText) }; })())`));
         await js(`(async () => { await showLoop(); })()`).catch(() => {}); await wait(300);
         const loopOld = await js(`/left the status/i.test(document.body.innerText)`);
         log('5o out of scope:', JSON.stringify(out), '| Loop page says "left the status":', loopOld);
         check(/^OUT OF SCOPE \d+$/.test(out.group) && out.groupTip === TIP && out.state === 'out of scope' && out.stateTip === TIP && !out.old && !loopOld, `the ticket that left the query is not "Out of scope": ${JSON.stringify(out)}`);
         await js(`(async () => { studio.view = 'tickets'; renderStudio(); })()`); }
+      await stub(`/__status?key=${OWN}&name=Done`); if (wasOn) await js(`S().on(studio.pid, true)`);
       await click('[data-s=filter][data-i="0"]'); await until(`studio.filterResult?.ok`); await wait(200);
       log('6 filter on the board:', await js(`[...document.querySelectorAll('.s-list .jrow, .s-list .jknown')].map(d => d.innerText.replace(/\\s+/g, ' ').trim()).join(' | ')`)); await shot('12-filter');
       await click('[data-s=enqueue]'); await until(`studio.status.tickets.some(t => t.key === 'SHOP-107' && t.state === 'queued')`);

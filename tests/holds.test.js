@@ -653,7 +653,7 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
   });
   await check('q57 a ticket with a draft that is now in a status the team never touches: another run is refused, and the draft stays as it was', async () => {
     const w = world('q57', { ...PLAIN, practices: { moves: { never: ['Done'], skipLabel: '' } } }); const t = await draft(w); status('Done'); w.pipe.requeue(w.pid, KEY); const r = await w.run(KEY); assert(!r.ok && /never touches/.test(r.error), JSON.stringify(r)); const x = w.ticket(KEY);
-    assert.deepEqual([x.state, x.draft?.sha, x.runs.length], ['awaiting-approval', t.draft.sha, 1]); assert.match(x.error, /^Not run again: /); await w.close();
+    assert.deepEqual([x.state, x.draft?.sha, x.runs.length], ['awaiting-approval', t.draft.sha, 1]); assert.match(x.error, /^Not run again: /); assert.equal(x.status, 'Done', 'the head of the page says the status the refusal names'); await w.close();
   });
   await check('q58 a run stays with the environments it was started with: changed in Settings, it is not continued for another place, whoever asks', async () => {
     const { patched } = require('../src/product/projects.js'); const { placeMoved } = require('../src/product/pipeline.js'); const LIVE = { name: 'live', url: 'https://www.shop.example.test', envFile: '.env.live' }; const STAG = { name: 'staging', url: 'https://staging.shop.example.test' };
