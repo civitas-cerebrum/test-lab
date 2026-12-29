@@ -7,7 +7,7 @@
 //   publish-requests/<n>.result.json   {"state":"done", …}, {"state":"refused","reason"} or {"state":"unsure","reason"}: it may have gone through
 const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os');
 const { runCommand } = require('./custom-exec');
-const { branchProblem, fits, repoOf, repoOfUrl, MAIN } = require('./publish-rules');
+const { secretName } = require('./secrets'); const { branchProblem, fits, repoOf, repoOfUrl, MAIN } = require('./publish-rules');
 
 const FIELDS = { push: ['kind', 'remote', 'branch'], pr: ['kind', 'repo', 'head', 'base', 'title', 'bodyFile'] };
 const MAX_REQUESTS = 20; const MAX_SIZE = 16 * 1024; const BODY_MAX = 60000; const HALF_WRITTEN_MS = 3000;
@@ -84,6 +84,12 @@ function createPublisher({ bins = { git: ['git'], gh: ['gh'] }, timeoutSec = 120
       { const why = stopped(); if (why) return no(why === true ? 'the run was stopped' : why); }
       // the rules as they are now: the far end may have taken its time, and the person has changed them meanwhile
       if (!rules()?.push.some((x) => x.remote === r.remote && fits(x.branch, r.branch) && repoOf(x.repo) === repoOf(entry.repo))) return no(`the team does not let runs push ${r.branch} to ${r.remote} any more`);
+      // a file that holds passwords or keys is not published with the rest: by its name, in any commit that is new there (one that
+      // was taken away again is still in the history). What the repository has already is its own matter
+      const has = new RegExp(`^([0-9a-f]{40,64})\\s+HEAD$`, 'm').exec(head.stdout)?.[1]; const more = { GIT_ALTERNATE_OBJECT_DIRECTORIES: store }; const near = has && (await start(bins.git, [...quiet, 'cat-file', '-e', `${has}^{commit}`], own, mask, more)).code === 0;
+      const news = await start(bins.git, [...quiet, 'log', '-m', '--no-renames', '--diff-filter=AMT', '--format=', '--name-only', '-z', commit, ...(near ? [`^${has}`] : ['--not', '--remotes']), '--', ...['.env*', '*.env', '*.env.*', '*npmrc*', '*netrc*', '*credential*', '*client?secret*', '*service*account*', '*kubeconfig*', '*pgpass*', 'id_*', '*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', 'jira-token'].map((x) => `:(icase,glob)**/${x}`)], near ? own : dir, mask, near ? more : {});
+      if (!news.ran || news.code !== 0 || news.stdout.length > 200e3) return no(`what is new on ${r.branch} could not be read, so nothing is pushed (${words(news)})`);
+      const held = [...new Set(news.stdout.split('\0').map((x) => x.trim()).filter((x) => x && secretName(x.split('/').at(-1))))]; if (held.length) return no(`${r.branch} has ${held.slice(0, 3).map((x) => mask(x).slice(0, 120)).join(', ')}${held.length > 3 ? ` and ${held.length - 3} more` : ''} in a commit that is new to ${entry.repo}: a file like that can hold passwords or keys, so nothing is pushed. Take it out of the branch's commits, then ask again`);
       const out = await start(bins.git, [...quiet, 'push', '--porcelain', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', all[0], `${commit}:refs/heads/${r.branch}`], own, mask, { GIT_ALTERNATE_OBJECT_DIRECTORIES: store });
       if (!out.ran || out.code !== 0) { // stopped, or its line was cut, it may have gone through all the same: GitHub is asked what is there now
         const there = out.ran || out.begun ? await start(bins.git, [...quiet, 'ls-remote', all[0], `refs/heads/${r.branch}`], own, mask) : null; const seen = !!there?.ran && there.code === 0;
