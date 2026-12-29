@@ -176,7 +176,7 @@ function missed(w, { size = null, most = Infinity, at = Date.now(), count = true
 function createSight({ everyMs = 500, goneMs = 60e3 } = {}) {
   const all = new Map(); // job -> { at, ms, size, list, lists, others }
   return {
-    forget: (job) => { all.delete(job); }, missed: (job) => { const m = all.get(job); return m ? { ms: m.ms, size: m.size ?? null } : null; },
+    forget: (job) => { all.delete(job); }, missed: (job) => { const m = all.get(job); return m ? { ms: m.ms, size: m.size ?? null, at: m.at } : null; },
     ask(list, job, { ended = false, says = () => null, size = null, before = null } = {}) {
       if (!list) return 'doubt'; const s = list.find((x) => x.id === job); if (s) { all.delete(job); return phaseOf(s) === 'gone' ? 'gone' : 'here'; }
       if (ended) return 'gone'; const at = Date.now(); let m = all.get(job); const first = !m; if (first) all.set(job, m = { at, ms: before?.ms ?? 0, size: before?.size ?? null });

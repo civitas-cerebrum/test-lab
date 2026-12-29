@@ -544,7 +544,10 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // How long a session has been missed is on record while it is, so that a restart does not begin that wait anew
   function keepUnseen(slot, is) {
     const m = is === 'doubt' ? sight.missed(slot.job) : null; const ms = m?.ms ?? 0; const had = slot.unseen?.ms ?? 0; if (is === 'gone' || (ms ? ms >= had && ms - had < T.goneMs / 20 : !had || is !== 'here')) return;
-    slot.unseen = ms ? m : null; const put = (r) => { if (ms) r.unseen = slot.unseen; else delete r.unseen; };
+    putUnseen(slot, ms ? { ms, size: m.size } : null);
+  }
+  function putUnseen(slot, m) {
+    const ms = m?.ms ?? 0; slot.unseen = m; const put = (r) => { if (ms) r.unseen = slot.unseen; else delete r.unseen; };
     keepOn(slot, () => update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((y) => y.id === (slot.talk ? slot.of : slot.runId)); const x = slot.talk ? r?.talk : r; if (x) put(x); }), { must: false });
   }
   // a run on record whose session was stopped, or had ended, when the run was closed: nothing says that it may still work
@@ -1182,7 +1185,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // who has it open for less than that each time never got the project's place free. A start that is long past and whose hook left
   // nothing: two lists that show other sessions are enough.
   const seekFrom = (kept) => ({ at: Date.now(), ms: kept?.ms ?? 0, size: kept?.size ?? null, kept: kept?.ms ?? 0 });
-  const keepSought = (slot) => { const x = slot.seek; if (!x?.ms || slot.done || x.ms === x.kept) return; x.kept = x.ms; const sought = { ms: Math.round(x.ms), size: x.size ?? null }; try { if (slot.talk) putTalk(slot, { sought }); else update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((y) => y.id === slot.runId); if (r) r.sought = sought; }); } catch { /* the next look */ } };
+  const keepSought = (slot, last = false) => { const x = slot.seek; if (!x || slot.done || (last ? x.size == null && !x.ms : !x.ms || x.ms === x.kept)) return; // (last: what it wrote so far as well, or the next start would take that for a sign of life)
+    x.kept = x.ms; const sought = { ms: Math.round(x.ms), size: x.size ?? null }; try { if (slot.talk) putTalk(slot, { sought }); else update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((y) => y.id === slot.runId); if (r) r.sought = sought; }); } catch { /* the next look */ } };
   function soughtEnough(slot, f) {
     const x = slot.seek; if (S.missed(x, { size: writtenBy(slot), most: Math.max(T.seekMs / 3, T.pollMs * 2) })) { x.others = 0; x.kept = 0; } x.others = f.empty ? 0 : (x.others ?? 0) + 1;
     if (x.ms - (x.kept ?? 0) >= T.seekMs / 20) keepSought(slot);
@@ -1219,7 +1223,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   function setStray(slot) { const x = { pid: slot.pid, key: slot.key, runId: slot.talk ? slot.of : slot.runId, sdir: slot.sdir, since: slot.seek?.since ?? slot.asked ?? slot.at, until: Date.now() + T.strayMs, repo: slot.repo }; x.wait = { at: Date.now(), ms: 0, size: writtenBy(x) }; strays.set(x.runId, x); keepOn(slot, () => strayRun(x, (r) => { if (!r.job) r.late = true; r.stray = strayRecord(x); }), { must: false }); }
   // false: it is there and could not be stopped; null: Claude Code did not say what runs, so it is asked again
   async function endStray(x) {
-    const f = await sessions.find({ dir: x.sdir, since: x.since }); if (!f) return null; if (!strays.has(x.runId)) return true;
+    const f = await sessions.find({ dir: x.sdir, since: x.since }); if (!f || closed) return null; if (!strays.has(x.runId)) return true; // (closed: counted there)
     const used = f.job && [...live.values(), ...talks.values()].find((s) => !s.done && s.sessionId === f.sessionId); if (used && !used.job) return true; // (being continued right now)
     const ours = f.job && f.at <= x.until && !used; // (continued since: it is a run's own again)
     if (ours && !(await stopNow(f.job)).ok) return false;
@@ -1227,6 +1231,17 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     strays.delete(x.runId); if (x.heard) setTimeout(() => tick(), 100); strayRun(x, (r, t) => { delete r.stray; if (ours && t.notStarted && t.runs.at(-1) === r) t.error = 'Claude Code did not answer in time. The session it had started was found later and stopped, so nothing was tested.'; });
     if (ours) { journal(x.pid, { what: 'late-session', key: x.key, job: f.job }); onChange(x.pid); }
     return true;
+  }
+  // Test Lab closes: the silence since the last look counts as that look's successor would have counted it. An opening that ends
+  // before its first look does (Claude Code takes seconds for a list) counted for nothing, and whoever has it open only that long
+  // never got the place free. Nothing is given up here: that takes a look.
+  function missedToClose() {
+    for (const slot of [...live.values(), ...talks.values()]) if (!slot.done) {
+      if (slot.seek) { S.missed(slot.seek, { size: writtenBy(slot), most: Math.max(T.seekMs / 3, T.pollMs * 2) }); keepSought(slot, true); continue; }
+      const m = slot.job && slot.unseen ? sight.missed(slot.job) : null; if (!slot.unseen) continue; const w = { at: m?.at ?? startedAt, ms: m?.ms ?? slot.unseen.ms, size: m?.size ?? slot.unseen.size ?? null };
+      S.missed(w, { size: writtenBy(slot), most: T.goneMs / 3 }); putUnseen(slot, w.ms ? { ms: Math.round(w.ms), size: w.size } : null);
+    }
+    for (const x of strays.values()) if (x.heard) { S.missed(x.wait, { size: writtenBy(x), most: T.goneMs / 3 }); try { strayRun(x, (r) => { if (r.stray) r.stray = strayRecord(x); }); } catch { /* it could not be saved to the last */ } }
   }
   let sweeping = false; async function sweepStrays() { if (sweeping || closed) return; sweeping = true; try { await sessions.endCopies?.(); for (const x of [...strays.values()]) { if (closed) return; await endStray(x); } } finally { sweeping = false; } }
   let looking = false;
@@ -3717,7 +3732,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     keepRules,
     retryWaiting(pid) { update(pid, (st) => { for (const t of Object.values(st.tickets)) if (t.deferred?.fix) { if (t.deferred.resume) t.deferred.until = new Date(0).toISOString(); else delete t.deferred; } }); toldFix.clear(); setTimeout(() => tick(), 100); },
     // The sessions go on when Test Lab closes: a tester keeps working, and the next start finds it again.
-    close() { closed = true; for (const slot of [...live.values(), ...adrift]) { try { settle(slot); } catch { /* it could not be saved to the last */ } } for (const slot of talks.values()) if (slot.verdictUnsaved) talkVerdict(slot); team?.close(); clearInterval(timer); clearInterval(watcher); for (const slot of live.values()) keepWorked(slot); for (const slot of [...live.values(), ...talks.values()]) keepSought(slot); },
+    close() { closed = true; for (const slot of [...live.values(), ...adrift]) { try { settle(slot); } catch { /* it could not be saved to the last */ } } for (const slot of talks.values()) if (slot.verdictUnsaved) talkVerdict(slot); team?.close(); clearInterval(timer); clearInterval(watcher); for (const slot of live.values()) keepWorked(slot); missedToClose(); },
   };
 }
 
