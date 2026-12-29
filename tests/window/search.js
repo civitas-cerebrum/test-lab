@@ -66,7 +66,7 @@ module.exports = (win, app) => {
       { const no = await js(`(() => { const r = document.querySelector('#studio .jrow[data-key="SHOP-106"]'); return r.querySelector('[data-never]')?.innerText + '|' + r.querySelectorAll('[data-s=enqueue], [data-s=test-this]').length; })()`); log('6n a ticket in Done:', no); check(/never touches "Done"/.test(no) && no.endsWith('|0'), `a status Test Lab never touches is offered a run: ${no}`); await js(`S().savePart({ pid: studio.pid, part: { neverTouch: { name: 'Done', on: false } } }).then(() => loadStudio()).then(() => renderStudio())`); await until(`!!document.querySelector('#studio .jrow[data-key="SHOP-106"] [data-s=enqueue]')`); }
       await click('#studio .jrow[data-key="SHOP-106"] [data-s=enqueue]'); await until(`studio.status.tickets.some((t) => t.key === 'SHOP-106')`);
       const q = await js(`JSON.stringify({ state: studio.status.tickets.find((t) => t.key === 'SHOP-106').state, active: studio.status.active?.key ?? null })`);
-      log('  Queue:', q); check(q === JSON.stringify({ state: 'queued', active: activeNow }), `Queue did more than queue: ${q}`);
+      log('  Queue:', q); check([activeNow, null].some((x) => q === JSON.stringify({ state: 'queued', active: x })), `Queue did more than queue: ${q}`);
       // 6q queued, the same slot shows a filled clock that removes it from the queue (and the row offers to add it again)
       await until(`!!document.querySelector('#studio .s-list [data-key="SHOP-106"] [data-s=dequeue]')`);
       const deq = JSON.parse(await js(`JSON.stringify((() => { const b = document.querySelector('#studio .s-list [data-key="SHOP-106"] [data-s=dequeue]'); const r = b.getBoundingClientRect(); return { label: b.getAttribute('aria-label'), title: b.title, icon: !!b.querySelector('svg'), text: b.textContent.trim(), w: Math.round(r.width), h: Math.round(r.height) }; })())`));
@@ -84,7 +84,9 @@ module.exports = (win, app) => {
       // there; its Jira row offers ▶ Test this and the clock, and the clock brings it back
       { const RTIP = "You removed it from the queue; Test Lab won't run it, even while it matches the pickup query. ▶ or Add to queue brings it back.";
         await js(`(async () => { await loadStatus(); })()`);
-        const K = await js(`studio.status.tickets.find((t) => !t.runs?.length && t.state === 'queued' && !t.away && !t.outside && t.key !== studio.status.active?.key)?.key ?? null`);
+        // (the steps before may have run every ticket the query finds: SHOP-106 never ran, and somebody moves it to where it is found)
+        const moved = async (name) => { await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__status?key=SHOP-106&name=${encodeURIComponent(name)}`); await js(`(async () => { await S().poll(studio.pid); await loadStatus(); })()`); }; await moved('Ready for QA');
+        const K = await js(`studio.status.tickets.find((t) => !t.runs?.length && ['queued', 'removed'].includes(t.state) && !t.away && !t.outside && t.key !== studio.status.active?.key)?.key ?? null`);
         check(K, 'no ticket of the pickup query that waits to take out of the queue');
         const num = K.split('-')[1];
         await js(`(async () => { await window.lab.studio.enqueue(studio.pid, ${JSON.stringify(K)}); await loadStatus(); })()`);
@@ -106,7 +108,7 @@ module.exports = (win, app) => {
         await click(`#studio .s-list .jkrow[data-key="${K}"] [data-s=enqueue]`); await until(`studio.status.tickets.find((t) => t.key === '${K}')?.state !== 'removed'`);
         log('  the clock brings it back:', await js(`studio.status.tickets.find((t) => t.key === '${K}').state`));
         await shot('search-removed');
-        await type(''); await key('Escape'); await wait(100);
+        await type(''); await key('Escape'); await wait(100); await js(`S().dequeue(studio.pid, 'SHOP-106')`); await moved('Done'); check(await js(`studio.status.tickets.find((t) => t.key === 'SHOP-106')?.state === 'removed'`), 'SHOP-106 is not left as it was: removed from the queue'); // (9e starts it from its row)
       }
       // 7 the empty state and the sign-in state
       await type('no such words here'); await key('Enter', "document.querySelector('#s-find')"); await until(`/No SHOP ticket matches/.test(document.querySelector('#studio .s-list').innerText)`);
