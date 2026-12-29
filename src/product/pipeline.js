@@ -540,7 +540,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // record, or only the job. ended: it is on record that it has ended
   const sight = S.createSight({ everyMs: T.goneEveryMs, goneMs: T.goneMs });
   const writtenBy = (x) => { try { const at = x.sessionId ? x : [...live.values(), ...talks.values(), ...orphans.values()].find((y) => y.job === x.job); const cwd = at?.repo ?? projects.get(at?.pid)?.repo; return cwd && at.sessionId ? sessions.size({ cwd, sessionId: at.sessionId }) : null; } catch { return null; } };
-  const seen = (list, x, { ended = false } = {}) => sight.ask(list, x.job, { ended, size: writtenBy(x), dead: () => !!sessions.ended?.(x.job) });
+  const seen = (list, x, { ended = false } = {}) => sight.ask(list, x.job, { ended, size: writtenBy(x), says: () => sessions.says?.(x.job) ?? null });
   // a run on record whose session was stopped, or had ended, when the run was closed: nothing says that it may still work
   const overFor = (r) => saidGone.get(r.job)?.said || (!!r.endedAt && !r.leaving && !r.lost);
   const money = (n) => `$${Number(n).toFixed(2)}`;

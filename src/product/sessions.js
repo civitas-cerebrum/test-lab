@@ -140,11 +140,18 @@ function phaseOf(s) {
   if (s.state === 'working' || s.status === 'busy') return 'working';
   return 'idle'; // done: the turn finished and it waits for the next message
 }
+// What a session's own job file says: 'works' (or waits, or rests between two turns), 'over' (its turn is done: Claude Code lists it
+// no more after a while), 'stopped' (or it failed), or null when there is none to read.
+function jobSays(job, home) {
+  if (!JOB.test(String(job ?? ''))) return null; let s = null; try { s = JSON.parse(fs.readFileSync(path.join(jobDir(job, home), 'state.json'), 'utf8')).state; } catch { return null; }
+  return typeof s !== 'string' || !s ? null : phaseOf({ state: s }) === 'gone' ? 'stopped' : /^(done|completed)$/.test(s) ? 'over' : 'works';
+}
 // When Test Lab believes that a session is gone. Asked everywhere it matters (a run, a stop, a talk, the coordinator, after a
 // restart), with the list Claude Code gave: 'here', 'gone', or 'doubt', from which nothing is concluded.
-//   gone: Claude Code lists it as ended. Or two lists in a row leave it out while they show other sessions, or while its own
-//   job file says that it ended (dead). Or nothing at all has been listed for goneMs. A list that is empty from one moment to the
-//   next is no proof: Claude Code gives one now and then, with its sessions at work.
+//   gone: Claude Code lists it as ended. Or two lists in a row leave it out while its own job file says that it was stopped or
+//   failed, or while they show other sessions and that file does not say that it works. Or it has been left out for goneMs. A
+//   list that leaves it out from one moment to the next is no proof: Claude Code gives one now and then, with its sessions at work.
+//   says: what its job file says (jobSays). A computer that went off leaves "working" there for good, so it is not waited for longer.
 //   It wrote on (size: how long its transcript is): then it is there, whatever the list says, and the wait begins again.
 //   ended: it is known to have ended already, so one list without it is enough.
 // Once gone it stays so, until it is listed again or started again (forget).
@@ -152,12 +159,12 @@ function createSight({ everyMs = 500, goneMs = 60e3 } = {}) {
   const missed = new Map(); // job -> { at, waited, list, lists, others, size }
   return {
     forget: (job) => { missed.delete(job); },
-    ask(list, job, { ended = false, dead = () => false, size = null } = {}) {
+    ask(list, job, { ended = false, says = () => null, size = null } = {}) {
       if (!list) return 'doubt'; const s = list.find((x) => x.id === job); if (s) { missed.delete(job); return phaseOf(s) === 'gone' ? 'gone' : 'here'; }
       if (ended) return 'gone'; const at = Date.now(); let m = missed.get(job); const fresh = { at, waited: 0, list, lists: 1, others: list.length ? 1 : 0, size };
       if (!m || (size !== null && m.size !== null && size > m.size)) { missed.set(job, m = fresh); return 'doubt'; } m.size = size ?? m.size;
       if (m.list !== list && at - m.at >= everyMs * 0.8) Object.assign(m, { list, at, waited: m.waited + Math.min(at - m.at, goneMs / 3), /* (a computer that slept in between waited no longer for it) */ lists: m.lists + 1, others: list.length ? m.others + 1 : 0 });
-      m.gone ||= m.others >= 2 || (m.lists >= 2 && (m.waited >= goneMs || dead())); return m.gone ? 'gone' : 'doubt';
+      if (!m.gone && m.lists >= 2) { const x = says(); m.gone = m.waited >= goneMs || x === 'stopped' || (x !== 'works' && m.others >= 2); } return m.gone ? 'gone' : 'doubt';
     },
   };
 }
@@ -404,9 +411,9 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   }
   // copies Test Lab caused and Claude Code did not stop yet: tried again until it says so, or lists them no more
   const copies = new Set();
-  const sight = createSight(); async function endCopies() { for (const id of [...copies]) if ((await endSession({ stop, list, job: id, see: (l) => sight.ask(l, id, { dead: () => ended(id) }) })).ok) copies.delete(id); }
+  const sight = createSight(); async function endCopies() { for (const id of [...copies]) if ((await endSession({ stop, list, job: id, see: (l) => sight.ask(l, id, { says: () => says(id) }) })).ok) copies.delete(id); }
   // its own job file says that it ended (that it does not say so proves nothing)
-  function ended(job) { if (!JOB.test(String(job ?? ''))) return false; try { return phaseOf({ state: JSON.parse(fs.readFileSync(path.join(jobDir(job, home()), 'state.json'), 'utf8')).state }) === 'gone'; } catch { return false; } }
+  const says = (job) => jobSays(job, home()); const ended = (job) => says(job) === 'stopped';
   // gone from Claude Code's list (a continue of a session still listed would start a copy)
   async function gone(job, { tries = 40, everyMs = 500 } = {}) {
     for (let i = 0; i < tries; i += 1) { const l = await list(); if (l && !l.some((x) => x.id === job)) return true; await new Promise((r) => setTimeout(r, everyMs)); }
@@ -456,7 +463,7 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
       },
     };
   }
-  return { list, start, resume, find, stop, endCopies, gone, ended, needsOf, reader, size, prepare, setTeam, setRoots, setShut, ownFiles, handed, dropSecrets, guard: () => guard };
+  return { list, start, resume, find, stop, endCopies, gone, ended, says, needsOf, reader, size, prepare, setTeam, setRoots, setShut, ownFiles, handed, dropSecrets, guard: () => guard };
 }
 
 // A terminal's output is masked piece by piece, as it comes. A secret cut in two by the pty would pass, so the end of a
@@ -503,4 +510,4 @@ function streamMask(mask, tailOf, out, holdMs = HOLD_MS, longMs = HOLD_LONG_MS) 
   };
 }
 
-module.exports = { exec, endSession, createSight, streamMask, createSessionDriver, testerArgs, fitBrief, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally, madeBy };
+module.exports = { exec, endSession, createSight, jobSays, streamMask, createSessionDriver, testerArgs, fitBrief, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally, madeBy };
