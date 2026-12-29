@@ -76,11 +76,12 @@ Ask what should stop. All of these are the owner's buttons.
 - On one that is ready to post, **Already done** in the draft lists what of it already went out. Without that heading, nothing of this draft did, unless `error` says that it may have arrived: then look in Jira.
 - On one that is posted, the line **Posted** opens to every write.
 
-**"Will it post by itself?"** Only what `withoutApproval` says, read now. A result that came in while Test Lab was closed waits for approval, whatever is allowed.
+**"Will it post by itself?"** Only what `withoutApproval` says, read now. A result that came in while Test Lab was closed waits for approval, whatever is allowed. So does a new verdict from a session the owner opened again to talk to.
 
 **"Why does this draft wait?"** `waitsBecause` lists the reasons. Say them in plain words. Common ones:
 - no permission is on for the project;
 - the draft was made before the permission was turned on;
+- the verdict came from a session the owner opened again to talk to;
 - the checks flagged it, for example something that looks like a secret;
 - the ticket is outside the pickup filter, or left it while it was tested or posted (also when somebody moved it to the status Test Lab had moved it to after an earlier run), or its stage was changed or taken out of the project meanwhile;
 - the verdict is "pass" and the comment says anywhere that something fails, was not tested or is missing, or the other way round;
@@ -106,7 +107,7 @@ On a ticket in another `state` the list is empty and means nothing.
 
 **"Is this bug real?"** Say whether it was confirmed independently and what the evidence shows. Read the run's files in the project folder before you answer.
 
-**"I disagree with the verdict."** Under **Sessions**, open the ticket's session, **Continue to talk to it**, and ask it to test again or to change its verdict. The new verdict replaces the draft, and with permissions on it can go out by itself.
+**"I disagree with the verdict."** Under **Sessions**, open the ticket's session, **Continue to talk to it**, and ask it to test again or to change its verdict. The new verdict replaces the draft and always waits for the owner, whatever the permissions say; the earlier draft is kept on the ticket. A `rerun` is a new run instead: its result may go out by itself, as the permissions say. The conversation is the owner's: do not write in it, and do not ask Test Lab to post or move what it found. They post it on the ticket.
 
 ## Cost
 

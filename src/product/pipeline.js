@@ -1354,7 +1354,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       if (team && (hasRules(project) || fs.existsSync(path.join(r.sdir, 'team.json')))) sessions.setTeam({ dir: r.sdir, autonomy: project.agent.autonomy, team: team.guardNow(project) });
       if (phones?.on() && fs.existsSync(path.join(r.sdir, PHONES))) { const d = phones.desk(newRun, { sdir: r.sdir, ticket: key, project: project.name }); desks.set(slot, d); d.open({ repo: project.repo, env: phoneEnv(project), phone: aboutPhone(peek(pid).tickets[key]) }); }
       slot.asked = Date.now(); const out = await sessions.resume({ cwd: project.repo, sessionId: r.sessionId, auth: authFor(), dir: r.sdir, secrets: shellEnv(project),
-        prompt: `The QA owner reopened this session to talk with you about ${key}. Your earlier verdict stands; this conversation does not change it. Wait for their message and answer it. The rules of the brief at the start of this conversation still hold: post nothing anywhere and push nothing. Only if they ask you to test again or to change the verdict, write a new verdict file at ${outFile} (the same format as before) and end with the VERDICT line; Test Lab then drafts it like any other. Each time they ask for that, write the file at that place again, whole: the last one counts.${away ? ` Except now: ${away.why}. Do not test again and write no new verdict file; if they ask for that, say that ${key} has to be run again in Test Lab.` : r.envs ? '' : placeAsk(project, stageOfTicket(project, peek(pid).tickets[key]), true)} As they have it set now: ${permissionText(project)}` });
+        prompt: `The QA owner reopened this session to talk with you about ${key}. Your earlier verdict stands; this conversation does not change it. Wait for their message and answer it. The rules of the brief at the start of this conversation still hold: post nothing anywhere and push nothing. Only if they ask you to test again or to change the verdict, write a new verdict file at ${outFile} (the same format as before) and end with the VERDICT line; Test Lab then drafts it like any other. Each time they ask for that, write the file at that place again, whole: the last one counts.${away ? ` Except now: ${away.why}. Do not test again and write no new verdict file; if they ask for that, say that ${key} has to be run again in Test Lab.` : r.envs ? '' : placeAsk(project, stageOfTicket(project, peek(pid).tickets[key]), true)} As they have it set now: ${permissionText(project)}${away ? '' : ' Whatever may go out on its own, a verdict from this conversation always waits for their approval.'}` });
       if (closed) return { ok: false, error: CLOSING }; // the record stays, and the next start of Test Lab looks for the session
       if (!out.ok && out.trust) { endTalk(slot); refused.set(pid, new Set([...(refused.get(pid) ?? []), project.repo])); return heldByTrust(project, [project.repo]); }
       if (out.late) setStray(slot);
@@ -1369,9 +1369,18 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // verdict is taken once, also over a restart, and one that is written after it is noticed.
   const markOf = (f) => { try { const x = fs.statSync(f); return `${Math.round(x.mtimeMs)}:${x.size}`; } catch { return null; } };
   function freshVerdict(slot) { const v = validVerdict(slot.outFile); return v && markOf(slot.outFile) !== slot.seen ? v : null; }
-  // Why a reopened session's verdict waits for the person whatever may go by itself, or null: something on the ticket was
-  // sent, turned down or worked on before. Only the ticket's own record is asked, never whether this session gave a verdict
-  // before: its first one replaces the run's, and that may be long posted, before Test Lab was last closed too.
+  // Why a verdict that comes out of a conversation waits for the person, whatever may go by itself. It always does: a person
+  // opened the session again (or its run was over, and it went on), so what it says now is an answer to them, and they are at
+  // it. What became of the draft before it only makes the reason more exact (decidedBefore). null: the session is what is left
+  // of a run that was cut off and could not be stopped. Its verdict is that run's own, and keeps to the permissions.
+  function talkWaits(slot, t0) {
+    const why = decidedBefore(t0); if (why || (slot.holds && !slot.over)) return why;
+    const kept = t0.state === 'awaiting-approval' && t0.draft ? ' The draft before it is kept on the ticket, where you can bring it back.' : '';
+    return `${slot.holds ? 'Its session wrote this verdict after its run was over' : 'You opened its session again to talk to it, and it wrote this verdict there'}, so it waits for you, whatever may go by itself.${kept}`;
+  }
+  // What was decided on the ticket before, or null: something was sent, turned down or worked on. Only the ticket's own record
+  // is asked, never whether this session gave a verdict before: its first one replaces the run's, and that may be long posted,
+  // before Test Lab was last closed too.
   function decidedBefore(t0) {
     const t = t0.state === 'awaiting-approval' && t0.draft?.prior ? { ...t0, ...t0.draft.prior } : t0; // (a draft of the coordinator's or the assistant's lies over the ticket as it was)
     const d = t0.state === 'awaiting-approval' ? t0.draft : null; const under = t.state === 'awaiting-approval' ? t.draft : null; const any = (f) => [d, under].some((x) => x && f(x)); const yours = 'Whether this one goes out is your choice.'; const stays = 'What went out stays as it is; whether this one goes out too is your choice.';
@@ -1385,8 +1394,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   }
   // The reopened session wrote a new verdict: a new run of the ticket, drafted like any other. It may write more than one, and
   // the last one counts: each is a run (slot.last) with what it cost since the one before (slot.paid), and takes the place of
-  // the draft that waits, which is kept. A draft that went out, or was closed, stays as it is: then the new one says so, and
-  // nothing of it goes out by itself. Not while the ticket has a run of its own, whose result is newer: then it is kept on
+  // the draft that waits, which is kept. A draft that went out, or was closed, stays as it is. Nothing of the new one goes out
+  // by itself, and it says why (talkWaits). Not while the ticket has a run of its own, whose result is newer: then it is kept on
   // record with the reason, and said.
   function talkVerdict(slot, cut = null) {
     cut ??= slot.byPerson ?? null;
@@ -1406,7 +1415,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     // tries again, with the same reason: the session is not let go before.
     slot.cutBy ??= { cut }; slot.next ??= slot.last ? newRunId(key) : slot.runId; const id = slot.next; const saved = () => (peek(pid).tickets[key]?.runs ?? []).some((r) => r.id === id);
     const spent = spentOf(slot); const from = slot.last ? (t0.runs ?? []).find((r) => r.id === slot.last) : null;
-    const hold = decidedBefore(t0);
+    const hold = talkWaits(slot, t0);
     const begin = (t) => { const stage = stageOfTicket(project, t); delete t.ownMove; t.movedOut = null; for (const r of t.runs) if (r.id === slot.of) { delete r.unused; if (r.talk) Object.assign(r.talk, { last: id, paid: spent, seen: markOf(outFile) }); /* (in one step with the draft: it is never taken twice) */ } t.runs.push({ id, ...(id === slot.runId ? {} : { out: slot.runId }), ...(hold ? { newer: hold } : {}), repo: slot.repo, startedAt: from?.endedAt ?? slot.startedAt, by: 'person', stage: stage.id, target: { ...runTarget(project, t, stage), ...startedOn(t.runs.find((r) => r.id === slot.of)) }, envs: t.runs.find((r) => r.id === slot.of)?.envs ?? null, job: slot.job, sessionId: slot.sessionId, sdir: slot.sdir, resumedFrom: from?.id ?? slot.of, talk: true, ...(({ achilles: was, achillesDir, plugins }) => ({ ...((v) => (v ? { achilles: v } : {}))(versionIn(achillesDir) ?? was), ...(achillesDir ? { achillesDir } : {}), ...(plugins ? { plugins } : {}) }))(t.runs.find((r) => r.id === slot.of) ?? {}) }); };
     try { finishRun(pid, key, id, outFile, Math.max(0, Math.round((spent - (slot.paid ?? 0)) * 100) / 100), null, false, null, slot.cutBy.cut, begin, null, hold); slot.last = id; slot.paid = spent; taken(); }
     catch (err) {

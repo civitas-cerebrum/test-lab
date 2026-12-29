@@ -336,7 +336,7 @@ module.exports = (win, app) => {
         await until(async () => (await ticket('SHOP-104')).draft?.sha !== t1.draft.sha && (await ticket('SHOP-104')).state === 'awaiting-approval', 20000, 'the new verdict'); await wait(900);
         const st = await state(); const said = await js(`document.getElementById('ss-replaced')?.innerText ?? ''`); await shot('sessions-draft-replaced');
         log('f a new verdict asked in a reopened session →', JSON.stringify({ stayed: st.open === id0, attached: st.attached, mark, glyph }), '|', said);
-        check(st.open === id0 && st.attached && /the ticket's draft was replaced and waits for your approval\. The earlier draft is kept/.test(said), `the person was moved out of the session, or is not told that the draft was replaced: ${JSON.stringify(st)} ${said}`);
+        check(st.open === id0 && st.attached && /it waits for you on the ticket\. You opened its session again to talk to it.*The draft before it is kept on the ticket, where you can bring it back/.test(said), `the person was moved out of the session, or is not told that the draft was replaced: ${JSON.stringify(st)} ${said}`);
         check(/^✓ finished$/.test(mark) && glyph === '◇', `a session open to talk to is not told apart from a working one: ${mark} / ${glyph}`);
         await js(`window.lab.sessions.stop(${JSON.stringify(id0)})`); await until(async () => !fs.readdirSync(jobsDir).some((id) => id === job && JSON.parse(fs.readFileSync(path.join(jobsDir, id, 'state.json'), 'utf8')).state !== 'stopped') || true, 3000);
         // stopped after its new verdict, and continued from there: the page stays on this session, under the run it did last

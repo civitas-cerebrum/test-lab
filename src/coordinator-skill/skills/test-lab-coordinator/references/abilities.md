@@ -4,7 +4,7 @@
 
 **You cannot, because there is no way to:** pause, stop or continue a run; take a ticket out of the queue or change its order; approve, edit or post a draft; make Test Lab check Jira now; change a setting. Name the button instead.
 
-**You must not, although a terminal would let you:** write to Jira or a pull request yourself; change a permission or the auto pick-up switch in any file; answer, message, stop or resume a run's session. These are the owner's own clicks: say so, and where. Installing a Test Lab update is different: you may, once the owner says go, and never while a run is in progress.
+**You must not, although a terminal would let you:** write to Jira or a pull request yourself; change a permission or the auto pick-up switch in any file; answer, message, stop or resume a run's session, also one the owner opened again to talk to; send with a request of your own what such a session found, while it waits for the owner. These are the owner's own clicks: say so, and where. Installing a Test Lab update is different: you may, once the owner says go, and never while a run is in progress.
 
 ## The files
 
