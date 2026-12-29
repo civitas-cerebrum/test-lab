@@ -5,7 +5,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs'); const path = require('node:path');
 const root = path.join(__dirname, '..');
 const only = process.argv.slice(2); // e.g. node tests/window.js console
-const STEPS = ['studio', 'search', 'jql', 'setup', 'setup-projects', 'loop-page', 'keyboard', 'focus', 'usability', 'onboarding', 'clicks', 'daily', 'stages', 'two-projects', 'settings', 'permissions', 'custom', 'custom-run', 'holds', 'inbox', 'drafts', 'slips', 'auto-run', 'console', 'posted', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-moved', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
+const STEPS = ['studio', 'search', 'jql', 'setup', 'setup-projects', 'loop-page', 'keyboard', 'focus', 'usability', 'onboarding', 'clicks', 'daily', 'stages', 'two-projects', 'settings', 'permissions', 'custom', 'custom-run', 'holds', 'inbox', 'drafts', 'slips', 'auto-run', 'console', 'posted', 'foreign', 'coordinator', 'coordinator-continue', 'coordinator-adopted', 'coordinator-stopped', 'coordinator-trust', 'coordinator-refused', 'coordinator-project', 'coordinator-attached', 'coordinator-allow', 'coordinator-moved', 'coordinator-git', 'coordinator-folder', 'instance', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'pictures-setup'];
 // a misspelt step would run nothing and still say that all checks passed
 { const unknown = only.filter((x) => !STEPS.includes(x)); if (unknown.length) { console.error(`Unknown step: ${unknown.join(', ')}. Steps: ${STEPS.join(', ')}`); process.exit(2); } }
 // a run that passed leaves nothing, its screenshots (shots/) included: TEST_LAB_KEEP=1 keeps them. The steps that make the
@@ -172,7 +172,7 @@ function electronBin() {
   const emptyHome = path.join(T, 'home-empty'); fs.mkdirSync(path.join(emptyHome, '.claude', 'jobs'), { recursive: true });
   // the coordinator step tests the no-double-work check on the project the studio step makes
   if ((only.includes('coordinator') || only.includes('coordinator-project') || only.includes('coordinator-attached')) && !only.includes('studio')) only.unshift('studio');
-  if (['search', 'jql', 'settings', 'console', 'posted', 'permissions', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'auto-run', 'inbox', 'drafts', 'slips'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
+  if (['search', 'jql', 'settings', 'console', 'posted', 'foreign', 'permissions', 'sessions', 'sessions-quit', 'sessions-panel', 'pictures', 'auto-run', 'inbox', 'drafts', 'slips'].some((x) => only.includes(x)) && !only.includes('studio')) only.unshift('studio'); // they use the project the studio check builds (each runs alone)
   // --use-mock-keychain: a test launch never asks the real macOS keychain (a fresh install's bundle has no access to it,
   // and a hidden window can never answer its prompt); safeStorage still encrypts, with a test key
   // "pictures" and "pictures-setup" are no checks: they make the website's pictures, and run only when named
@@ -180,16 +180,16 @@ function electronBin() {
     const harness = step.startsWith('coordinator') ? 'coordinator' : step.startsWith('sessions') || step === 'pictures' ? 'sessions' : step;
     // on Windows a window never shown gets no wheel input: the studio step (wheel checks 8r, 8t) shows it, without focus
     // so do the real mouse events of the clicks step, and of every other one that sends them through the debugger
-    if (process.platform === 'win32' && ['studio', 'keyboard', 'focus', 'clicks', 'daily', 'stages', 'two-projects', 'custom', 'custom-run', 'inbox', 'drafts', 'slips', 'auto-run'].includes(step)) extra[step] = { ...(extra[step] ?? {}), TEST_LAB_SHOW_WINDOW: '1' };
+    if (process.platform === 'win32' && ['studio', 'keyboard', 'focus', 'clicks', 'daily', 'stages', 'two-projects', 'custom', 'custom-run', 'inbox', 'drafts', 'slips', 'auto-run', 'foreign'].includes(step)) extra[step] = { ...(extra[step] ?? {}), TEST_LAB_SHOW_WINDOW: '1' };
     // a ticket posted by an earlier build (tests/window/posted-fixture.js), in a copy of the studio step's data, with a
     // stand-in coordinator that is waiting for an answer
-    if (step === 'posted') {
-      const to = path.join(T, 'userdata-posted'); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
+    if (step === 'posted' || step === 'foreign') {
+      const to = path.join(T, `userdata-${step}`); fs.cpSync(path.join(T, 'userdata'), to, { recursive: true, filter: (f) => !/coordinat|Singleton|Cache|GPUCache|Local Storage|Session Storage/.test(path.basename(f)) || f === path.join(T, 'userdata') });
       if (!fs.existsSync(path.join(to, 'projects'))) { console.log('— posted\n[h] FAILED the studio step left no project to copy (see the studio step above)'); failed = true; continue; }
       require('./window/posted-fixture.js').seed(to, repo);
-      const home = path.join(T, 'home-posted'); const pj = 'c0ffee57'; fs.mkdirSync(path.join(home, '.claude', 'jobs', pj), { recursive: true });
+      const home = path.join(T, `home-${step}`); const pj = 'c0ffee57'; fs.mkdirSync(path.join(home, '.claude', 'jobs', pj), { recursive: true });
       fs.writeFileSync(path.join(home, '.claude', 'jobs', pj, 'state.json'), JSON.stringify({ sessionId: '00000000-0000-4000-8000-000000000057', cwd: repo, name: 'fake loop', state: 'working', needs: 'reply to a Zephyr access check? <b>not bold</b>' }));
-      extra.posted = { ...extra.console, TEST_LAB_USERDATA: to, TEST_LAB_SESSIONS_HOME: home, TEST_LAB_COORDINATOR_JOB: pj, TEST_LAB_TUI_LOG: path.join(T, 'tui-posted.log'), TEST_LAB_TUI_KEYS: path.join(T, 'tui-keys-posted.log') };
+      extra[step] = { ...(extra[step] ?? {}), ...extra.console, TEST_LAB_USERDATA: to, TEST_LAB_SESSIONS_HOME: home, TEST_LAB_COORDINATOR_JOB: pj, TEST_LAB_TUI_LOG: path.join(T, 'tui-posted.log'), TEST_LAB_TUI_KEYS: path.join(T, 'tui-keys-posted.log') };
     }
     // the inbox, drafts and slips steps: each its own copy of the project, with a busy day's tickets
     if (['inbox', 'drafts', 'slips'].includes(step)) {
