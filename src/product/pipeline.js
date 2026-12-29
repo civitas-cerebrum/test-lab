@@ -1928,23 +1928,38 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       // The one place that posts by itself. What the person allowed goes out now, once, from the draft just made; the rest
       // waits in the approval box. (A ticket the pickup filter does not bring, however its verdict came: aloneNow gives nothing.)
       const { sha } = t.draft;
-      inLine(`${pid}:${key}`, () => goAlone(pid, key, sha, project));
+      goSoon(pid, key, sha, project);
     } else if (t?.state === 'failed') notify({ kind: 'unfinished', id: `${pid}:${key}:${runId}`, target: { screen: 'ticket', pid, key }, title: `${key}: the run did not finish`, body: t?.error ?? '' });
     setTimeout(() => tick(), 500);
   }
 
+  // What is looked up for a draft before it may go is saved with it. When that is refused (the disk is full, the file is held),
+  // nothing has gone out yet, so it is looked up again: else the draft neither went nor was said to wait, until the next start.
+  const goSoon = (pid, key, sha, project, tell = true) => { inLine(`${pid}:${key}`, () => goAlone(pid, key, sha, project, tell)).catch((err) => console.error(`${key}: its draft could not be looked at (${err.code ?? err.message})`)); };
+  function goLater(pid, key, sha, tell, err, said) {
+    if (!said) console.error(`${key}: what was looked up for its draft could not be saved yet (${err.code ?? err.message}); trying again`);
+    setTimeout(() => { const project = projects.get(pid); if (closed || !project) return; inLine(`${pid}:${key}`, () => goAlone(pid, key, sha, project, tell, true)).catch(() => {}); }, T.pollMs);
+  }
   // tell: whether a draft that waits is told. Its due mark is taken off when it was sent or found to wait.
-  async function goAlone(pid, key, sha, project, tell = true) {
+  async function goAlone(pid, key, sha, project, tell = true, again = false) {
     const { runId } = peek(pid).tickets[key]?.draft ?? {};
-    if (!closed) { const r = await lookPull(pid, key); if (r?.sha && r.was === sha) sha = r.sha; }
-    // who may sign off, and the team's check, come first: only then is it known what would be sent, and whether it may
-    if (!closed && looksFirst(project)) sha = await lookFirst(pid, key, sha).catch(() => null) ?? sha;
-    if (!closed) await checkPull(pid, key);
+    try { sha = await lookedUp(pid, key, sha, project); } catch (err) { if (!closed) goLater(pid, key, err.sha ?? sha, tell, err, again); return; }
     const x = load(pid).tickets[key]; const same = x?.state === 'awaiting-approval' && x.draft?.sha === sha; // not edited, posted or started again meanwhile
     const go = same && !x.draft.inHand && !x.draft.warnings.length && aloneNow(pid, closed ? unanswered(x.draft) : x.draft, { outside: x.outside !== false }).length > 0;
     if (closed && (go || (same && looksFirst(project)))) return; // it stays due, and the next start says why it waits (or that it does: the check was cut off with Test Lab)
     if (go) await sendAlone(pid, key); else if (same && tell) tellWaiting(pid, key);
-    if (!closed || !go) update(pid, (st) => { const d = st.tickets[key]?.draft; if (d?.runId === runId) delete d.due; });
+    const looked = () => { try { update(pid, (st) => { const d = st.tickets[key]?.draft; if (d?.runId === runId) delete d.due; }); } catch { if (!closed) setTimeout(looked, T.pollMs); } }; // (not in the line: the person's own post of it does not wait for that)
+    if (!closed || !go) looked();
+  }
+  // -> the draft's sha after that (an address that is found, or the team's check, may change it)
+  async function lookedUp(pid, key, sha, project) {
+    try {
+      if (!closed) { const r = await lookPull(pid, key); if (r?.sha && r.was === sha) sha = r.sha; }
+      // who may sign off, and the team's check, come first: only then is it known what would be sent, and whether it may
+      if (!closed && looksFirst(project)) sha = await lookFirst(pid, key, sha).catch(() => null) ?? sha;
+      if (!closed) await checkPull(pid, key);
+      return sha;
+    } catch (err) { err.sha = sha; throw err; }
   }
   // A bug that waits only because its confirmation could not be read is looked at again until it can be. Then it is judged
   // like any other, and what may go by itself goes, unless the person has had the draft in hand (byHand) or Test Lab was

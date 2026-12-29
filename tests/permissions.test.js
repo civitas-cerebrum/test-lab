@@ -41,7 +41,11 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
   async function runs(L, pipe = L.pipe, { keep = false } = {}) {
     if (!keep) tidy();
     jira.issues[KEY].fields.status.name = 'Ready for QA'; pipe.requeue(L.pid, KEY); await pipe.poll(L.pid); const n = L.notes.length; const r = await pipe.run(L.pid, KEY); assert(r.ok, JSON.stringify(r));
-    await until(() => L.notes.slice(n).some((x) => ['approval', 'alone', 'post-failed'].includes(x.kind)), 'the run to end');
+    const told = () => L.notes.slice(n).some((x) => ['approval', 'alone', 'post-failed'].includes(x.kind));
+    try { await until(told, 'the run to end'); } catch (err) { // (what it stood at, and whether it was only slow: for a computer one cannot look at)
+      const t = tk(L, pipe); const { events, ...last } = t?.runs?.at(-1) ?? {}; const was = JSON.stringify({ state: t?.state, error: t?.error, due: t?.draft?.due, inHand: t?.draft?.inHand, warnings: t?.draft?.warnings, active: pipe.status(L.pid).active, notes: L.notes.slice(n), run: last }).slice(0, 2500);
+      const from = Date.now(); const late = await until(told, '', 60_000).then(() => `it came ${Date.now() - from} ms later`, () => 'it never came'); throw new Error(`${err.message}: ${late}. ${was}`);
+    }
     await until(() => tk(L, pipe).state !== 'posting', 'the sends to end'); await wait(30); ranAt = tk(L, pipe).runs.at(-1).endedAt; return tk(L, pipe);
   }
   // the independent confirmation of a defect, as Achilles records it during a run (here the last one that ended)
@@ -121,6 +125,11 @@ const switches = (p) => Object.fromEntries(ACTIONS.map((a) => [a, p.workflow.per
     // a switch adds nothing to what the stage posts
     const L = lab(ALL, { fail: true, project: { workflow: { posts: { comment: true, defects: false, move: false, pr: false } } } }); const n = jira.writes.length; await runs(L); assert.deepEqual(kinds(since(n)), ['comment', 'attachment']); L.pipe.close();
     console.log('P2p a passing run, and a stage that only comments: a switch never adds a part');
+    // the disk refuses one save of what was looked up for the draft (longer than a save is tried): it is looked up again, and goes once
+    { const L = lab(ALL, { fail: true, project: { workflow: { posts: { comment: true, defects: false, move: false, pr: false } } } }); const n = jira.writes.length; const real = fs.renameSync; let left = 0; let hit = 0;
+      fs.renameSync = (a, b) => { if (String(b).startsWith(L.dir) && /state\.json$/.test(String(b))) { if (!hit && /at checkPull|checkPull \(/.test(new Error().stack)) { hit = 1; left = 11; } if (left > 0) { left -= 1; throw Object.assign(new Error('EPERM: held'), { code: 'EPERM' }); } } return real(a, b); };
+      const loud = console.error; const said = []; console.error = (x) => said.push(x); try { await runs(L); } finally { fs.renameSync = real; console.error = loud; } await wait(100);
+      assert.equal(hit, 1, 'no save was refused'); assert.deepEqual(kinds(since(n)), ['comment', 'attachment']); assert(!tk(L).draft?.due, 'still due'); assert(said.some((x) => /trying again/.test(x)), said.join()); L.pipe.close(); console.log('P2q a save refused just before a draft may go: it is looked at again, and goes once'); }
   }
 
   // P3 turning a switch on sends nothing that waits; turning it off stops what has not gone
