@@ -539,12 +539,12 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // Whether a session is there, by a list of Claude Code: 'here', 'gone' or 'doubt' (sessions.js, createSight). x: a slot, a run on
   // record, or only the job. ended: it is on record that it has ended
   const sight = S.createSight({ everyMs: T.goneEveryMs, goneMs: T.goneMs });
-  const writtenBy = (x) => { try { const at = x.sessionId ? x : [...live.values(), ...talks.values(), ...orphans.values()].find((y) => y.job === x.job); const cwd = at?.repo ?? projects.get(at?.pid)?.repo; return cwd && at.sessionId ? sessions.size({ cwd, sessionId: at.sessionId }) : null; } catch { return null; } };
-  const seen = (list, x, { ended = false } = {}) => sight.ask(list, x.job, { ended, size: writtenBy(x), says: () => sessions.says?.(x.job) ?? null, before: x.lost && 'size' in x.lost ? { ms: T.goneMs, size: x.lost.size } : x.unseen ?? null }); // (lost: its run was closed after that wait, which is not begun anew at each start: "Run test" on its ticket was refused for a minute then)
+  const writtenBy = (x) => { try { const at = x.sessionId || x.sdir ? x : [...live.values(), ...talks.values(), ...orphans.values()].find((y) => y.job === x.job); const cwd = at?.repo ?? projects.get(at?.pid)?.repo; return cwd ? sessions.written({ cwd, sessionId: at.sessionId, dir: at.sdir, since: at.seek?.since ?? at.since ?? 0 }) : null; } catch { return null; } };
+  const seen = (list, x, { ended = false } = {}) => sight.ask(list, x.job, { ended, size: () => writtenBy(x), says: () => sessions.says?.(x.job) ?? null, before: x.lost && 'size' in x.lost ? { ms: T.goneMs, size: x.lost.size } : x.unseen ?? null }); // (lost: its run was closed after that wait, which is not begun anew at each start: "Run test" on its ticket was refused for a minute then)
   // How long a session has been missed is on record while it is, so that a restart does not begin that wait anew
   function keepUnseen(slot, is) {
-    const ms = is === 'doubt' ? sight.waited(slot.job) : 0; const had = slot.unseen?.ms ?? 0; if (is === 'gone' || (ms ? ms >= had && ms - had < T.goneMs / 20 : !had || is !== 'here')) return;
-    slot.unseen = ms ? { ms, size: writtenBy(slot) } : null; const put = (r) => { if (ms) r.unseen = slot.unseen; else delete r.unseen; };
+    const m = is === 'doubt' ? sight.missed(slot.job) : null; const ms = m?.ms ?? 0; const had = slot.unseen?.ms ?? 0; if (is === 'gone' || (ms ? ms >= had && ms - had < T.goneMs / 20 : !had || is !== 'here')) return;
+    slot.unseen = ms ? m : null; const put = (r) => { if (ms) r.unseen = slot.unseen; else delete r.unseen; };
     keepOn(slot, () => update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((y) => y.id === (slot.talk ? slot.of : slot.runId)); const x = slot.talk ? r?.talk : r; if (x) put(x); }), { must: false });
   }
   // a run on record whose session was stopped, or had ended, when the run was closed: nothing says that it may still work
@@ -726,7 +726,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   }
   function close(slot, { failure = null, paused = false, cut = null, wait = null, lost: gone = false }) {
     collect(slot); findFirst(slot); finishRun(slot.pid, slot.key, slot.runId, slot.outFile, spentOf(slot), failure, paused, slot.first, cut, null, wait, !slot.first && slot.firstUnread ? firstUnread(slot.pid, runOf(slot.pid, slot.runId), slot.firstUnread) : null);
-    if (gone && peek(slot.pid).tickets[slot.key]?.state === 'failed') { keepOn(slot, () => update(slot.pid, (st) => { const t = st.tickets[slot.key]; const r = t?.runs?.find((x) => x.id === slot.runId); if (r) { r.lost = { at: now(), error: t.error, size: writtenBy(slot) }; delete r.unseen; /* (found again, it is not given up after a moment) */ } }), { must: false }); seekLost(slot.pid, slot.key, slot.runId); }
+    if (gone && peek(slot.pid).tickets[slot.key]?.state === 'failed') { keepOn(slot, () => update(slot.pid, (st) => { const t = st.tickets[slot.key]; const r = t?.runs?.find((x) => x.id === slot.runId); if (r) { r.lost = { at: now(), error: t.error, size: sight.missed(slot.job)?.size ?? writtenBy(slot) }; delete r.unseen; /* (found again, it is not given up after a moment) */ } }), { must: false }); seekLost(slot.pid, slot.key, slot.runId); }
   }
   // Every end that is wanted is on the run's record before it is asked for (r.mustEnd): by, the person's stop or pause; limit, a
   // limit it reached; cut, what it was cut off for. So it is kept while Claude Code refuses it, and over a restart or a crash,
@@ -1177,14 +1177,16 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // ── a start nobody saw the end of ──
   // Test Lab was closed while Claude Code started a run's session: that session is looked for by the id its start hook left
   // (sessions.js, find) and taken up like any other. Not there after a while: the run did not start, and what comes later is a stray.
-  // For seekMs of looking in all, and goneMs more while Claude Code lists nothing at all. That is counted over every start of
-  // Test Lab (r.sought): begun anew at each, somebody who has it open for less than that each time never got the project's place
-  // free. A start that is long past and whose hook left nothing: two lists that show other sessions are enough.
-  const keepSought = (slot) => { const x = slot.seek; if (!x?.sought || slot.done || x.sought === x.kept) return; x.kept = x.sought; const sought = Math.round(x.sought); try { if (slot.talk) putTalk(slot, { sought }); else update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((y) => y.id === slot.runId); if (r) r.sought = sought; }); } catch { /* the next look */ } };
+  // For seekMs of silence in all, and goneMs more while Claude Code lists nothing at all. That is counted like every such wait
+  // (sessions.js, missed), so one that writes is waited for, and over every start of Test Lab (r.sought): begun anew at each, somebody
+  // who has it open for less than that each time never got the project's place free. A start that is long past and whose hook left
+  // nothing: two lists that show other sessions are enough.
+  const seekFrom = (kept) => ({ at: Date.now(), ms: kept?.ms ?? 0, size: kept?.size ?? null, kept: kept?.ms ?? 0 });
+  const keepSought = (slot) => { const x = slot.seek; if (!x?.ms || slot.done || x.ms === x.kept) return; x.kept = x.ms; const sought = { ms: Math.round(x.ms), size: x.size ?? null }; try { if (slot.talk) putTalk(slot, { sought }); else update(slot.pid, (st) => { const r = st.tickets[slot.key]?.runs?.find((y) => y.id === slot.runId); if (r) r.sought = sought; }); } catch { /* the next look */ } };
   function soughtEnough(slot, f) {
-    const x = slot.seek; const at = Date.now(); x.sought = (x.sought ?? 0) + Math.min(Math.max(0, at - x.at), Math.max(T.seekMs / 3, T.pollMs * 2)); x.at = at; x.others = f.empty ? 0 : (x.others ?? 0) + 1; // (a computer that slept in between did not look)
-    if (x.sought - (x.kept ?? 0) >= T.seekMs / 20) keepSought(slot);
-    return x.sought >= T.seekMs + (f.empty ? T.goneMs : 0) || (!f.at && x.others >= 2 && at - x.since > T.strayMs);
+    const x = slot.seek; if (S.missed(x, { size: writtenBy(slot), most: Math.max(T.seekMs / 3, T.pollMs * 2) })) { x.others = 0; x.kept = 0; } x.others = f.empty ? 0 : (x.others ?? 0) + 1;
+    if (x.ms - (x.kept ?? 0) >= T.seekMs / 20) keepSought(slot);
+    return x.ms >= T.seekMs + (f.empty ? T.goneMs : 0) || (!f.at && x.others >= 2 && x.at - x.since > T.strayMs);
   }
   async function seek(slot) {
     if (slot.seeking || slot.done || slot.ending || closed) return; slot.seeking = true;
@@ -1204,14 +1206,15 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // Only one whose hook ran within strayMs of that; Claude Code was told to stop starting it. On the run's record, for a restart.
   const strays = new Map(); // run id -> { pid, key, runId, sdir, since, until }
   const strayRun = (x, fn) => { if (projects.get(x.pid)) update(x.pid, (st) => { const t = st.tickets[x.key]; const r = t?.runs?.find((y) => y.id === x.runId); if (r) fn(r, t); }); };
-  function setStray(slot) { const x = { pid: slot.pid, key: slot.key, runId: slot.talk ? slot.of : slot.runId, sdir: slot.sdir, since: slot.seek?.since ?? slot.asked ?? slot.at, until: Date.now() + T.strayMs }; strays.set(x.runId, x); keepOn(slot, () => strayRun(x, (r) => { if (!r.job) r.late = true; r.stray = { since: x.since, until: x.until }; }), { must: false }); }
+  function setStray(slot) { const x = { pid: slot.pid, key: slot.key, runId: slot.talk ? slot.of : slot.runId, sdir: slot.sdir, since: slot.seek?.since ?? slot.asked ?? slot.at, until: Date.now() + T.strayMs, repo: slot.repo, wait: { at: Date.now(), size: writtenBy(slot) ?? 0 } }; strays.set(x.runId, x); keepOn(slot, () => strayRun(x, (r) => { if (!r.job) r.late = true; r.stray = { since: x.since, until: x.until, size: x.wait.size }; }), { must: false }); }
   // false: it is there and could not be stopped; null: Claude Code did not say what runs, so it is asked again
   async function endStray(x) {
     const f = await sessions.find({ dir: x.sdir, since: x.since }); if (!f) return null; if (!strays.has(x.runId)) return true;
     const used = f.job && [...live.values(), ...talks.values()].find((s) => !s.done && s.sessionId === f.sessionId); if (used && !used.job) return true; // (being continued right now)
     const ours = f.job && f.at <= x.until && !used; // (continued since: it is a run's own again)
     if (ours && !(await stopNow(f.job)).ok) return false;
-    if (!f.job && Date.now() <= x.until + (f.empty ? T.goneMs : 0)) return true;
+    // (not listed, and it wrote since: it works, so it is looked for on, and nothing starts beside it, until it was silent for the whole wait)
+    if (!f.job) { if (S.missed(x.wait, { size: writtenBy(x), most: T.goneMs / 3 })) x.heard = true; else if (x.heard && x.wait.ms >= T.goneMs) x.heard = false; if (x.heard) return null; if (Date.now() <= x.until + (f.empty ? T.goneMs : 0)) return true; }
     strays.delete(x.runId); strayRun(x, (r, t) => { delete r.stray; if (ours && t.notStarted && t.runs.at(-1) === r) t.error = 'Claude Code did not answer in time. The session it had started was found later and stopped, so nothing was tested.'; });
     if (ours) { journal(x.pid, { what: 'late-session', key: x.key, job: f.job }); onChange(x.pid); }
     return true;
@@ -1273,7 +1276,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // refused, say) changes nothing in that: only a session that took its place does. When another run has that place by then, it waits for its end,
   // and no further run starts before it. When the ticket went on without it (run again, continued, taken out, posted), its session is stopped.
   const lost = new Map(); // run id -> { pid, key, runId, next, every, mark, waits }
-  const seekLost = (pid, key, runId) => { lost.set(runId, { pid, key, runId, next: Date.now() + T.pollMs, every: T.pollMs, mark: null, waits: false }); };
+  const seekLost = (pid, key, runId) => { lost.set(runId, { pid, key, runId, next: Date.now() + T.pollMs, every: T.pollMs, mark: null, waits: false, wait: { at: Date.now(), size: runOf(pid, runId)?.lost?.size ?? null } }); };
   const lostDue = () => { for (const x of lost.values()) if (x.waits || Date.now() >= x.next) return true; return false; };
   const comingBack = (pid) => { for (const x of lost.values()) if (x.pid === pid && x.waits) return x; return null; };
   const backSays = (x) => `The session of ${x.key} works after all, although Claude Code did not list it for a while. Its run goes on first; no other run of this project starts before that.`;
@@ -1284,7 +1287,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     const own = slotOf(x.pid, r.sessionId) ?? (live.get(x.pid)?.key === x.key ? live.get(x.pid) : null); if ((own && !own.job) || starting.get(x.pid) === x.key) return; // (being started right now: whether anything comes of it shows in a moment)
     if (slotOf(x.pid, r.sessionId) || t.runs.some((y) => y !== r && y.job && y.sessionId === r.sessionId && String(y.startedAt) > String(r.startedAt))) { dropLost(x); return; } // (continued, or opened to talk to: watched again as that)
     if (Date.now() - Date.parse(r.lost.at) > T.lostForMs) { dropLost(x); return; }
-    const s = list?.find((y) => y.id === r.job); const works = !!s && S.phaseOf(s) !== 'gone';
+    const s = list?.find((y) => y.id === r.job); const had = x.wait.size; const writes = S.missed(x.wait, { size: writtenBy({ ...r, pid: x.pid }), most: T.lostMs }) && had !== null && !r.closedByHand; /* (not listed, and it wrote since it was given up: it works) */ if (writes) x.writes = true; else if (x.wait.ms >= T.goneMs) x.writes = false; const works = s ? S.phaseOf(s) !== 'gone' : !!list && !!x.writes;
     const since = t.runs.slice(t.runs.indexOf(r) + 1); const nothing = since.every((y) => !y.job && (y.notStarted || y.endedAt)); // (starts that no session came of)
     if (!nothing || !['failed', 'interrupted'].includes(t.state) || !(since.length || t.notStarted || t.error === r.lost.error)) { if (works) { dropLost(x); letGo({ ...r, runId: r.id, pid: x.pid, key: x.key }, r.job, 'its ticket went on without it').catch(() => {}); } else if (list && x.waits) { x.waits = false; setTimeout(() => tick(), 100); } if (Date.now() >= x.next) lookLater(x); return; }
     const out = path.join(runDir(homeOf(projects.get(x.pid), r), r.id), 'verdict.json'); const mark = validVerdict(out) ? markOf(out) : null; const wrote = !!mark && mark === x.mark; x.mark = mark;
@@ -1445,7 +1448,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // a run on record whose session goes on: watched again, its events read anew from where the run began
   function slotAgain(p, t, r) {
     try { fs.rmSync(eventsFile(p.id, r.id), { force: true }); } catch { /* read again below */ }
-    const slot = { pid: p.id, key: t.key, repo: r.repo ?? p.repo, runId: r.id, job: r.job ?? null, sessionId: r.sessionId ?? null, sdir: r.sdir, unseen: r.unseen ?? null, ...(r.job ? {} : { seek: { since: Date.parse(r.startedAt) || 0, at: Date.now(), sought: r.sought ?? 0, kept: r.sought ?? 0, from: r.from ?? 0, base: r.base ?? null, resumed: !!r.resumedFrom } }), outFile: path.join(runDir(homeOf(p, r), r.id), 'verdict.json'), mask: maskFor(p.id, p), waiting: null, adopted: true, plugins: r.plugins ?? [], achillesDir: r.achillesDir ?? null, first: null, at: Date.parse(r.startedAt) || Date.now() };
+    const slot = { pid: p.id, key: t.key, repo: r.repo ?? p.repo, runId: r.id, job: r.job ?? null, sessionId: r.sessionId ?? null, sdir: r.sdir, unseen: r.unseen ?? null, ...(r.job ? {} : { seek: { ...seekFrom(r.sought), since: Date.parse(r.startedAt) || 0, from: r.from ?? 0, base: r.base ?? null, resumed: !!r.resumedFrom } }), outFile: path.join(runDir(homeOf(p, r), r.id), 'verdict.json'), mask: maskFor(p.id, p), waiting: null, adopted: true, plugins: r.plugins ?? [], achillesDir: r.achillesDir ?? null, first: null, at: Date.parse(r.startedAt) || Date.now() };
     { const x = firstVerdict(p.id, r); slot.first = x.v; slot.firstUnread = x.unread; slot.askedIds = !!(x.v || x.unread); if (x.unread) r.firstOf ??= r.id; }
     slot.reader = r.job && r.sessionId ? sessions.reader({ cwd: r.repo ?? p.repo, sessionId: r.sessionId, from: r.from ?? 0 }) : null; slot.base = r.base ?? 0; slot.before = r.before ?? 0; slot.worked = slot.workedSaved = Number(r.worked) || 0; slot.allow = null; // the limit is read at the first look (the sign-in mode is not known this early)
     return slot;
@@ -1458,12 +1461,12 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     const cut = [];
     for (const t of Object.values(peek(p.id).tickets)) for (const r of t.runs ?? []) if (r.talk?.runId && r.sessionId && r.sdir) { // a session that was open to talk to
       const x = r.talk; const id = `${p.id}:${r.sessionId}`; const repo = x.repo ?? r.repo ?? p.repo; if (talks.has(id)) continue; const outFile = path.join(runDir(homeOf(p, { repo }), x.runId), 'verdict.json');
-      talks.set(id, { id, talk: true, pid: p.id, key: t.key, repo, runId: x.runId, of: r.id, job: x.job ?? null, ...(x.job ? {} : { seek: { at: Date.now(), sought: x.sought ?? 0, kept: x.sought ?? 0 } }), sessionId: r.sessionId, sdir: r.sdir, outFile, unseen: x.unseen ?? null, seen: x.seen ?? (t.runs.some((y) => y.id === x.runId) ? markOf(outFile) : null), mask: maskFor(p.id, p), waiting: null, startedAt: x.at, adopted: true, last: x.last ?? (t.runs.some((y) => y.id === x.runId) ? x.runId : null), paid: x.paid ?? t.runs.find((y) => y.id === x.runId)?.cost ?? 0, plugins: r.plugins ?? [], achillesDir: r.achillesDir ?? null, base: x.base ?? 0, allow: null, at: Date.parse(x.at) || Date.now(), reader: sessions.reader({ cwd: repo, sessionId: r.sessionId, from: x.from ?? 0 }) });
+      talks.set(id, { id, talk: true, pid: p.id, key: t.key, repo, runId: x.runId, of: r.id, job: x.job ?? null, ...(x.job ? {} : { seek: seekFrom(x.sought) }), sessionId: r.sessionId, sdir: r.sdir, outFile, unseen: x.unseen ?? null, seen: x.seen ?? (t.runs.some((y) => y.id === x.runId) ? markOf(outFile) : null), mask: maskFor(p.id, p), waiting: null, startedAt: x.at, adopted: true, last: x.last ?? (t.runs.some((y) => y.id === x.runId) ? x.runId : null), paid: x.paid ?? t.runs.find((y) => y.id === x.runId)?.cost ?? 0, plugins: r.plugins ?? [], achillesDir: r.achillesDir ?? null, base: x.base ?? 0, allow: null, at: Date.parse(x.at) || Date.now(), reader: sessions.reader({ cwd: repo, sessionId: r.sessionId, from: x.from ?? 0 }) });
       if (x.leave) { const left = talks.get(id); Object.assign(left, { holds: !!x.holds, over: !!x.over || x.leave === OVER, free: !!x.free, byPerson: x.cut ?? null, how: x.how ?? null, idleStop: !!x.idle }, x.job ? { again: () => stopTalk(left, x.cut ?? null, x.leave) } : { stopped: 'stop' }); }
     }
     for (const t of Object.values(peek(p.id).tickets)) for (const r of t.runs ?? []) if (r.leaving && r.job && r.sessionId) saidGone.set(r.job, { x: { ...r, of: r.id, pid: p.id, key: t.key, left: true }, because: r.leaving });
     for (const t of Object.values(peek(p.id).tickets)) for (const r of t.runs ?? []) if (r.lost && r.job && r.sessionId && r.sdir) seekLost(p.id, t.key, r.id);
-    for (const t of Object.values(peek(p.id).tickets)) for (const r of t.runs ?? []) if (r.stray && r.sdir) strays.set(r.id, { pid: p.id, key: t.key, runId: r.id, sdir: r.sdir, ...r.stray });
+    for (const t of Object.values(peek(p.id).tickets)) for (const r of t.runs ?? []) if (r.stray && r.sdir) strays.set(r.id, { pid: p.id, key: t.key, runId: r.id, sdir: r.sdir, repo: r.repo ?? null, ...r.stray, wait: { at: Date.now(), size: r.stray.size ?? null } });
     update(p.id, (st) => {
       for (const t of Object.values(st.tickets)) if (t.state === 'running' || t.state === 'needs-you') {
         const r = t.runs?.at(-1);

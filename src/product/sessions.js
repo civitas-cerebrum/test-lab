@@ -146,27 +146,43 @@ function jobSays(job, home) {
   if (!JOB.test(String(job ?? ''))) return null; let s = null; try { s = JSON.parse(fs.readFileSync(path.join(jobDir(job, home), 'state.json'), 'utf8')).state; } catch { return null; }
   return typeof s !== 'string' || !s ? null : phaseOf({ state: s }) === 'gone' ? 'stopped' : /^(done|completed)$/.test(s) ? 'over' : 'works';
 }
+// How much a session has written, its experts' own records with it (they write there while it waits for them): it only grows. ids: the
+// session's, and the one its start hook named. null: nobody knows yet which session it is, so nothing is known of what it writes.
+function writtenIn({ cwd, ids }, home) {
+  const l = [...new Set((ids ?? []).filter(Boolean))]; if (!cwd || !l.length) return null; const dir = projectDir(cwd, home); let n = 0; const add = (f) => { try { n += fs.statSync(f).size; } catch { /* not there yet */ } };
+  for (const id of l) { add(path.join(dir, `${id}.jsonl`)); const sub = path.join(dir, id, 'subagents'); try { for (const f of fs.readdirSync(sub)) if (f.endsWith('.jsonl')) add(path.join(sub, f)); } catch { /* none */ } }
+  return n;
+}
+// The only place that counts how long a session is missed, toward giving it up (a run, a start nobody saw the end of, one being
+// reopened, a stray, the coordinator). Only silence counts: one that wrote since the last look is alive, whatever a list says, and its wait begins
+// again. w: { at, ms, size }, as it was at the last look, also before Test Lab was closed ({ ms, size } on record). size: writtenIn.
+// most: what one look may add (a computer that slept in between did not look). -> whether it wrote
+function missed(w, { size = null, most = Infinity, at = Date.now(), count = true } = {}) {
+  const wrote = size !== null && size > (w.size ?? -1); if (size !== null) w.size = Math.max(size, w.size ?? 0);
+  if (wrote) { w.ms = 0; w.at = at; } else if (count) { w.ms = (w.ms ?? 0) + Math.min(Math.max(0, at - (w.at ?? at)), most); w.at = at; } else if (at < w.at) w.at = at; // (the clock was put back)
+  return wrote;
+}
 // When Test Lab believes that a session is gone. Asked everywhere it matters (a run, a stop, a talk, the coordinator, after a
 // restart), with the list Claude Code gave: 'here', 'gone', or 'doubt', from which nothing is concluded.
 //   gone: Claude Code lists it as ended. Or two lists in a row leave it out while its own job file says that it was stopped or
 //   failed, or while they show other sessions and that file does not say that it works. Or it has been left out for goneMs. A
 //   list that leaves it out from one moment to the next is no proof: Claude Code gives one now and then, with its sessions at work.
 //   says: what its job file says (jobSays). A computer that went off leaves "working" there for good, so it is not waited for longer.
-//   It wrote on (size: how long its transcript is): then it is there, whatever the list says, and the wait begins again.
+//   It wrote on (size: writtenIn, or a function that says it): then it is there, whatever the list says, and the wait begins again (missed).
 //   ended: it is known to have ended already, so one list without it is enough.
 //   before: { ms, size } how long it was missed before Test Lab was closed. That counts on, unless it wrote since: begun anew at
 //   each start, the wait never came to an end for somebody who has Test Lab open for less than that each time.
 // Once gone it stays so, until it is listed again or started again (forget).
 function createSight({ everyMs = 500, goneMs = 60e3 } = {}) {
-  const missed = new Map(); // job -> { at, waited, list, lists, others, size }
+  const all = new Map(); // job -> { at, ms, size, list, lists, others }
   return {
-    forget: (job) => { missed.delete(job); }, waited: (job) => missed.get(job)?.waited ?? 0,
+    forget: (job) => { all.delete(job); }, missed: (job) => { const m = all.get(job); return m ? { ms: m.ms, size: m.size ?? null } : null; },
     ask(list, job, { ended = false, says = () => null, size = null, before = null } = {}) {
-      if (!list) return 'doubt'; const s = list.find((x) => x.id === job); if (s) { missed.delete(job); return phaseOf(s) === 'gone' ? 'gone' : 'here'; }
-      if (ended) return 'gone'; const at = Date.now(); let m = missed.get(job); const fresh = { at, waited: 0, list, lists: 1, others: list.length ? 1 : 0, size };
-      if (!m || (size !== null && m.size !== null && size > m.size)) { if (!m && before && before.size === size) fresh.waited = before.ms; missed.set(job, m = fresh); return 'doubt'; } m.size = size ?? m.size; if (at < m.at) m.at = at; /* (the clock was put back) */
-      if (m.list !== list && at - m.at >= everyMs * 0.8) Object.assign(m, { list, at, waited: m.waited + Math.min(at - m.at, goneMs / 3), /* (a computer that slept in between waited no longer for it) */ lists: m.lists + 1, others: list.length ? m.others + 1 : 0 });
-      if (!m.gone && m.lists >= 2) { const x = says(); m.gone = m.waited >= goneMs || x === 'stopped' || (x !== 'works' && m.others >= 2); } return m.gone ? 'gone' : 'doubt';
+      if (!list) return 'doubt'; const s = list.find((x) => x.id === job); if (s) { all.delete(job); return phaseOf(s) === 'gone' ? 'gone' : 'here'; }
+      if (ended) return 'gone'; const at = Date.now(); let m = all.get(job); const first = !m; if (first) all.set(job, m = { at, ms: before?.ms ?? 0, size: before?.size ?? null });
+      const next = first || (m.list !== list && at - m.at >= everyMs * 0.8); const wrote = missed(m, { size: typeof size === 'function' ? size() : size, most: goneMs / 3, at, count: next });
+      if (first || wrote) { Object.assign(m, { list, lists: 1, others: list.length ? 1 : 0, gone: false }); return 'doubt'; } if (next) Object.assign(m, { list, lists: m.lists + 1, others: list.length ? m.others + 1 : 0 });
+      if (!m.gone && m.lists >= 2) { const x = says(); m.gone = m.ms >= goneMs || x === 'stopped' || (x !== 'works' && m.others >= 2); } return m.gone ? 'gone' : 'doubt';
     },
   };
 }
@@ -392,9 +408,9 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   // never a session of the person's. since: when that start was made. sessionId: the one that was to be continued.
   // null: Claude Code did not say what runs. job: null when it lists none; at: when the hook ran.
   const idFile = (dir) => path.join(dir, 'session.json'); const forget = (dir) => { try { fs.rmSync(idFile(dir), { force: true }); } catch { /* its time tells that it is an older one */ } };
+  const named = (dir, since = 0) => { try { const x = JSON.parse(fs.readFileSync(idFile(dir), 'utf8')); return x?.at >= since && /^[a-f0-9-]{36}$/.test(String(x.sessionId)) ? x : null; } catch { return null; } }; // (null: none yet)
   async function find({ dir, sessionId = null, since = 0 }) {
-    const l = await list(); if (!l) return null;
-    let own = null; try { own = JSON.parse(fs.readFileSync(idFile(dir), 'utf8')); } catch { /* none yet */ } if (!(own?.at >= since)) own = null;
+    const l = await list(); if (!l) return null; const own = named(dir, since);
     const by = (id) => (id ? l.find((x) => x.sessionId === id && JOB.test(x.id)) : null); const s = by(own?.sessionId) ?? by(sessionId);
     return { job: s?.id ?? null, sessionId: s?.sessionId ?? null, at: own?.at ?? null, ...(l.length ? {} : { empty: true }) };
   }
@@ -451,6 +467,8 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   const transcript = ({ cwd, sessionId }) => path.join(projectDir(cwd, home()), `${sessionId}.jsonl`);
   // how much of a session's transcript is written: where a continued run's own part starts
   const size = (at) => { try { return fs.statSync(transcript(at)).size; } catch { return 0; } };
+  // what it and its experts have written so far (writtenIn). dir: the run's folder, for one whose start nobody saw the end of
+  const written = ({ cwd, sessionId = null, dir = null, since = 0 }) => writtenIn({ cwd, ids: [sessionId, dir ? named(dir, since)?.sessionId : null] }, home());
   // Reads one session's transcript as it grows: its events, and the usage of it and of its experts. from: where this
   // run's part of the transcript starts (a continued session carries its earlier runs); what is before it is read for
   // the usage and for what the later lines refer to, and gives no events.
@@ -487,7 +505,7 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
       },
     };
   }
-  return { list, start, resume, find, stop, endCopies, gone, ended, says, needsOf, reader, size, prepare, setTeam, renewTeam, setRoots, setShut, ownFiles, handed, dropSecrets, guard: () => guard };
+  return { list, start, resume, find, stop, endCopies, gone, ended, says, needsOf, reader, size, written, prepare, setTeam, renewTeam, setRoots, setShut, ownFiles, handed, dropSecrets, guard: () => guard };
 }
 
 // A terminal's output is masked piece by piece, as it comes. A secret cut in two by the pty would pass, so the end of a
@@ -534,4 +552,4 @@ function streamMask(mask, tailOf, out, holdMs = HOLD_MS, longMs = HOLD_LONG_MS) 
   };
 }
 
-module.exports = { exec, endSession, createSight, jobSays, streamMask, createSessionDriver, testerArgs, fitBrief, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally, madeBy };
+module.exports = { exec, endSession, createSight, missed, writtenIn, jobSays, streamMask, createSessionDriver, testerArgs, fitBrief, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally, madeBy };

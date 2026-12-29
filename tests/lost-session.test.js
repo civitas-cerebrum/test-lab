@@ -31,7 +31,7 @@ const check = async (id, name, fn) => { if (only && only !== id) return; try { a
   });
   // opened for less than the wait each time: opens * ms of looking, until the run gives its place free. -> how many openings it took
   const openings = async (w, ms, most) => { for (let n = 1; n <= most; n += 1) { w.restart(); for (const end = Date.now() + ms; Date.now() < end; await wait(20)) if (!['running', 'needs-you'].includes(w.ticket(K).state)) return n; } return null; };
-  const cutOff = (w, since = 0) => { w.pipe.close(); const f = path.join(w.kit.data, 'projects', w.pid, 'state.json'); const j = JSON.parse(fs.readFileSync(f, 'utf8')); const t = j.tickets[K]; t.state = 'running'; delete t.waiting; const r = t.runs.at(-1); delete r.job; delete r.sessionId; delete r.endedAt; if (since) r.startedAt = new Date(Date.now() - since).toISOString(); for (const x of [f, `${f}.bak`]) fs.writeFileSync(x, JSON.stringify(j)); fs.rmSync(path.join(r.sdir, 'session.json'), { force: true }); };
+  const cutOff = (w, since = 0, { named = false } = {}) => { w.pipe.close(); const f = path.join(w.kit.data, 'projects', w.pid, 'state.json'); const j = JSON.parse(fs.readFileSync(f, 'utf8')); const t = j.tickets[K]; t.state = 'running'; delete t.waiting; const r = t.runs.at(-1); delete r.job; delete r.sessionId; delete r.endedAt; if (since) r.startedAt = new Date(Date.now() - since).toISOString(); for (const x of [f, `${f}.bak`]) fs.writeFileSync(x, JSON.stringify(j)); if (!named) fs.rmSync(path.join(r.sdir, 'session.json'), { force: true }); };
   await check('openings', 'opened again and again, each time for less than the wait: a session nobody lists any more gives the place free all the same', async () => {
     const w = await open({ timing: { goneMs: 1500 } }); await begin(w); delete w.kit.driver.ended; empty(w); const n = await openings(w, 700, 12); assert(n > 1 && n <= 6, `${n} openings`); back(w); await w.close();
   });
@@ -48,7 +48,7 @@ const check = async (id, name, fn) => { if (only && only !== id) return; try { a
   await check('oldlost', 'a run whose session was given up, Test Lab started again and nothing listed: its ticket is run at the first press; one that wrote since is not taken for ended', async () => {
     for (const wrote of [false, true]) {
       const w = await open({ timing: { goneMs: 6000 } }); const job = await begin(w); assert((await w.real.stop(job)).ok); await until(() => last(w).lost); w.pipe.close(); fs.rmSync(path.join(w.kit.conf, 'jobs', job), { recursive: true, force: true }); delete w.kit.driver.ended;
-      if (wrote) { const { size } = w.kit.driver; const { sessionId } = last(w); w.kit.driver.size = (x) => (size(x) ?? 0) + (x.sessionId === sessionId ? 500 : 0); } w.restart();
+      if (wrote) { const { size } = w.kit.driver; const { sessionId } = last(w); w.kit.driver.written = (x) => (size(x) ?? 0) + (x.sessionId === sessionId ? 500 : 0); } w.restart();
       w.pipe.requeue(w.pid, K); const r = await w.run(K); assert.equal(r.ok, !wrote, JSON.stringify(r)); await w.close();
     }
   });
@@ -56,9 +56,41 @@ const check = async (id, name, fn) => { if (only && only !== id) return; try { a
     for (const how of ['run', 'continue', 'wrote']) {
       const w = await open({ timing: { pollMs: 500, goneMs: 6000, goneEveryMs: 50 } }); const job = await begin(w); w.kit.driver.says = () => null; delete w.kit.driver.ended; w.reopen(); await wait(700); empty(w); /* (nothing tells how it ended) */ const t = Date.now(); assert((await w.real.stop(job)).ok);
       await until(() => last(w).lost, 20000); assert(Date.now() - t > 4000, 'it was given up without the wait'); w.pipe.close(); w.kit.driver.stop = async () => ({ ok: false, error: 'claude stopped with code 1' }); // (it does not know that session any more)
-      if (how === 'wrote') { const { size } = w.kit.driver; const { sessionId } = last(w); w.kit.driver.size = (x) => (size(x) ?? 0) + (x.sessionId === sessionId ? 500 : 0); } w.restart();
+      if (how === 'wrote') { const { size } = w.kit.driver; const { sessionId } = last(w); w.kit.driver.written = (x) => (size(x) ?? 0) + (x.sessionId === sessionId ? 500 : 0); } w.restart();
       if (how !== 'continue') w.pipe.requeue(w.pid, K); const r = await w.run(K, how === 'continue' ? { resume: true } : {}); assert.equal(r.ok, how !== 'wrote', `${how}: ${JSON.stringify(r)}`); assert(!last(w).unseen, 'the wait of the run before is still on record'); await w.close();
     }
+  });
+  // ── one that writes is alive, whatever the list says: every place that counts toward giving up ──
+  // It writes all the time, and the list shows another session and leaves it out, until stop() (quiet: it only stops writing). expert: only one of its experts writes
+  const writing = (w, { expert = false } = {}) => {
+    const { job, sessionId } = last(w); const f = w.kit.driver.reader({ cwd: last(w).repo ?? w.projects.get(w.pid).repo, sessionId }).at; const to = expert ? path.join(f.replace(/\.jsonl$/, ''), 'subagents', 'agent-abc123.jsonl') : f; fs.mkdirSync(path.dirname(to), { recursive: true }); let iv = null; const write = () => { iv = setInterval(() => fs.appendFileSync(to, '{"type":"progress"}\n'), 40); }; write(); delete w.kit.driver.ended; w.kit.driver.says = () => null;
+    const list = async () => [...(await w.real.list()).filter((x) => x.id !== job), { id: 'abcdef01', state: 'working', sessionId: 'x' }]; w.kit.driver.list = list; const { find } = w.kit.driver; w.kit.driver.find = async (o) => { const x = await find(o); return x?.job === job && w.kit.driver.list === list ? { ...x, job: null, sessionId: null } : x; };
+    return { job, sessionId, write, quiet: () => clearInterval(iv), stop: () => { clearInterval(iv); w.kit.driver.list = w.real.list; } };
+  };
+  const T1 = { seekMs: 900, goneMs: 900 }; const stillIts = (w, job) => { assert.equal(active(w), K, 'its place was given to others'); assert(up(w, job), 'it was stopped'); assert.equal(w.kit.starts().length, 1); };
+  const cut = (w, fn) => { w.pipe.close(); const f = path.join(w.kit.data, 'projects', w.pid, 'state.json'); const j = JSON.parse(fs.readFileSync(f, 'utf8')); fn(j.tickets[K].runs.at(-1), j.tickets[K]); for (const x of [f, `${f}.bak`]) fs.writeFileSync(x, JSON.stringify(j)); };
+  for (const [id, name, how] of [
+    ['writes-start', 'a start nobody saw the end of', (w) => cutOff(w, 0, { named: true })],
+    ['writes-known', 'a run whose session is known', () => {}],
+    ['writes-expert', 'a run where only an expert writes', () => {}],
+    ['writes-unnamed', 'a run whose session was started, and not named yet', (w) => cut(w, (r) => { delete r.sessionId; })],
+  ]) await check(id, `${name}, its session writes and the list leaves it out: opened again and again it keeps its place, and goes on when it is listed`, async () => {
+    const w = await open({ timing: T1 }); await begin(w); const s = writing(w, { expert: id === 'writes-expert' }); try { how(w); assert.equal(await openings(w, 400, 8), null, 'it was given up'); await wait(1500); stillIts(w, s.job); assert(!(await w.run(NEXT)).ok, 'another run started beside it'); } finally { s.stop(); }
+    await until(() => last(w).job === s.job && last(w).sessionId === s.sessionId); await drafted(w, s.job); await w.close();
+  });
+  await check('writes-silent', 'and once such a start is silent it is given up all the same', async () => {
+    const w = await open({ timing: T1 }); await begin(w); const s = writing(w); cutOff(w, 0, { named: true }); assert.equal(await openings(w, 400, 3), null); s.quiet(); const n = await openings(w, 400, 8); assert(n > 1, `${n} openings`); s.stop(); await w.close();
+  });
+  await check('writes-talk', 'the same for a session that was being reopened to talk to when Test Lab was closed', async () => {
+    const w = await open({ timing: T1 }); const job = await begin(w); await drafted(w, job); await until(() => !up(w, job)); const t = await w.pipe.continueSession(w.pid, last(w).id); assert(t.ok, t.error); const s = writing(w); cut(w, (r) => { delete r.talk.job; });
+    try { for (let i = 0; i < 6; i += 1) { w.restart(); await wait(400); assert(last(w).talk, `it was given up at opening ${i + 1}`); } } finally { s.stop(); } await until(() => last(w).talk?.job); await w.close();
+  });
+  await check('writes-lost', 'a run that was given up while it was silent, and writes again: it goes on, listed or not', async () => {
+    const w = await open({ timing: T1 }); await begin(w); const s = writing(w); s.quiet(); await until(() => last(w).lost); s.write(); try { await until(() => w.ticket(K).state === 'running'); await wait(1500); stillIts(w, s.job); } finally { s.stop(); } await drafted(w, s.job); await w.close();
+  });
+  await check('writes-stray', 'a start that was given up and whose session writes: nothing starts beside it, and it is stopped when it is listed', async () => {
+    const w = await open({ timing: { ...T1, strayMs: 300 } }); await begin(w); const s = writing(w); s.quiet(); cutOff(w, 0, { named: true }); w.restart(); await until(() => w.ticket(K).state === 'interrupted'); s.write();
+    try { await wait(1200); const r = await w.run(NEXT); assert(!r.ok && /may have left a session at work/.test(r.error), JSON.stringify(r)); } finally { s.stop(); } await until(() => !up(w, s.job)); await w.close();
   });
   await check('others', 'left out while the others are listed: found again as well', async () => {
     const w = await open(); const job = await begin(w); w.kit.driver.list = async () => [...(await w.real.list()).filter((x) => x.id !== job), { id: 'abcdef01', state: 'working', sessionId: 'x' }]; await until(() => w.ticket(K).state === 'failed'); back(w); await until(() => w.ticket(K).state === 'running'); await drafted(w, job); await w.close();
@@ -117,6 +149,12 @@ const check = async (id, name, fn) => { if (only && only !== id) return; try { a
     const loop = require('../src/loop.js'); const kit = require('./session-kit.js').sessionKit(T, 'co'); const j = path.join(kit.conf, 'jobs', 'c0c0c0c0'); fs.mkdirSync(j, { recursive: true }); fs.writeFileSync(path.join(j, 'state.json'), JSON.stringify({ sessionId: 'co', cwd: T, name: 'QA Loop', state: 'working' })); const flag = (n, on) => (on ? fs.writeFileSync(path.join(kit.home, n), '') : fs.rmSync(path.join(kit.home, n), { force: true }));
     const stop = () => loop.control({ action: 'stop', claudeBin: kit.bin, job: 'c0c0c0c0', coordinator: { name: 'QA Loop' } }); assert.equal(loop.seen(await loop.listSessions(kit.bin), 'c0c0c0c0'), 'here'); flag('empty-list', true); flag('fail-stop', true); assert.equal(loop.seen(await loop.listSessions(kit.bin), 'c0c0c0c0'), 'doubt'); let r = await stop(); assert(!r.ok && r.still && /does not say which sessions run/.test(r.error), JSON.stringify(r));
     flag('fail-stop', false); r = await stop(); assert(r.ok, r.error); flag('empty-list', false); assert.equal(loop.seen([], 'c0c0c0c0'), 'gone', 'stopped, and still waited for'); assert.equal(loop.seen([], 'dddddddd'), 'gone', 'one that was never there');
+  });
+  await check('writes-coordinator', 'nor while it writes and is left out', async () => {
+    const loop = require('../src/loop.js'); const home = path.join(T, 'co2'); const { projectDir } = require('../src/claude-home.js'); const was = process.env.CLAUDE_CONFIG_DIR; delete process.env.CLAUDE_CONFIG_DIR; try {
+      const f = path.join(projectDir(T, home), 'co2.jsonl'); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, 'x'); loop.filesIn(home); loop.looksEvery(400); const other = { id: 'abcdef01', state: 'working' }; const see = async (n, write) => { let is; for (let i = 0; i < n; i += 1) { await wait(450); if (write) fs.appendFileSync(f, 'x'); is = loop.seen([other], 'c0c0c0c1'); if (is === 'gone') return is; } return is; };
+      assert.equal(loop.seen([other, { id: 'c0c0c0c1', sessionId: 'co2', cwd: T, state: 'working' }], 'c0c0c0c1'), 'here'); assert.equal(await see(6, true), 'doubt'); assert.equal(await see(6, false), 'gone');
+    } finally { loop.filesIn(null); if (was !== undefined) process.env.CLAUDE_CONFIG_DIR = was; }
   });
   console.log(failed.length ? `lost-session: ${failed.length} failed: ${failed.join(', ')}` : 'lost-session: all checks passed'); process.exit(failed.length ? 1 : 0);
 })().catch((err) => { console.error('FAILED', err); process.exit(1); });

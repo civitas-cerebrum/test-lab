@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const { launchWith } = require('./winbin'); const { wholeLetters } = require('./text-file');
 const { SHELL_TOOLS } = require('./product/run-hook');
-const { copyOf, endSession, createSight, jobSays } = require('./product/sessions');
+const { copyOf, endSession, createSight, jobSays, writtenIn } = require('./product/sessions');
 const os = require('node:os');
 const path = require('node:path');
 const { obj, objs, parsed } = require('./shape');
@@ -212,7 +212,8 @@ async function listSessions(claudeBin) {
 // everyMs: how often the caller looks; three of those with nothing listed, and never more than a minute, are enough
 // What its own job file says counts too (sessions.js, jobSays): filesIn, where those are, is told by main.js
 let sight = createSight(); const wasHere = new Set(); const wasEnded = new Set(); let files = null; const filesIn = (home) => { files = home; }; const says = (job) => (files ? jobSays(job, files) : null); const looksEvery = (everyMs) => { sight = createSight({ goneMs: Math.min(60e3, 3 * everyMs) }); };
-function seen(list, job) { const is = sight.ask(list, job, { ended: wasEnded.has(job) || (!wasHere.has(job) && says(job) !== 'works'), says: () => says(job) }); if (is === 'here') { wasHere.add(job); wasEnded.delete(job); } else if (is === 'gone') wasHere.delete(job); return is; }
+const where = new Map(); // job -> where it writes, as the last list that showed it said
+function seen(list, job) { const s = list?.find((x) => x.id === job); if (s?.sessionId && s.cwd) where.set(job, { cwd: s.cwd, ids: [s.sessionId] }); const is = sight.ask(list, job, { size: () => (files && where.has(job) ? writtenIn(where.get(job), files) : null), ended: wasEnded.has(job) || (!wasHere.has(job) && says(job) !== 'works'), says: () => says(job) }); if (is === 'here') { wasHere.add(job); wasEnded.delete(job); } else if (is === 'gone') wasHere.delete(job); return is; }
 // left out of this list, while its own file says that it works: nothing is started, stopped or continued on such a list
 const hidden = (list, job) => !!list && !list.some((x) => x.id === job) && says(job) === 'works';
 const NOT_SURE = (name) => `Claude Code does not list ${name} just now, so Test Lab cannot tell whether it still runs. Nothing was changed. Try again in a minute.`;
