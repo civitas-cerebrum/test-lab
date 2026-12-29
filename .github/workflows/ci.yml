@@ -41,7 +41,8 @@ jobs:
           set -e
           bash -n launcher/launch.sh
           npm run dist:launcher
-          hdiutil verify dist/Test-Lab-Launcher-*.dmg
+          # (right after the build macOS may still hold the file: "Resource temporarily unavailable")
+          for n in 1 2 3 4 5; do hdiutil verify dist/Test-Lab-Launcher-*.dmg && break; [ $n -lt 5 ] || exit 1; sleep 5; done
           M=$(mktemp -d); hdiutil attach -nobrowse -readonly -mountpoint "$M" dist/Test-Lab-Launcher-*.dmg
           test -x "$M/Test Lab Launcher.app/Contents/MacOS/launch" && test -L "$M/Applications"
           codesign --verify "$M/Test Lab Launcher.app"
