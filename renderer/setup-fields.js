@@ -192,8 +192,8 @@ const projectRunHtml = (p) => runRows(sheetCtx(p));
 const projectRulesHtml = (p) => ruleRows(sheetCtx(p));
 
 // One part of the project, saved the moment it changes, with a short "saved" beside it. `quiet` keeps other rows' notes.
-async function savePart(p, key, part) {
-  const r = await S().savePart({ pid: p.id, part });
+async function savePart(p, key, part, send = () => S().savePart({ pid: p.id, part })) {
+  const r = await send();
   if (r.ok) await loadAppInfo();
   // what still waits for its second field keeps its word
   const waits = Object.fromEntries(Object.entries(sheet.said ?? {}).filter(([k]) => k !== key && k in (sheet.held?.[p.id] ?? {})));
@@ -284,6 +284,16 @@ function accessHtml(p) {
       <span class="frow2"><button type="button" class="btn" data-sheet="access-add" data-kind="acc">+ test account</button>${said('acc')}</span>
       <div class="faint">Passwords go to this computer's keychain and are never shown again. A run gets them as environment variables, not in its instructions.${fromFiles ? ' Runs of this project also use the sign-ins in the folder\'s own .env files.' : ''}</div>`)}`;
 }
+// A secret property with a value written by hand in the project file: said by its name, and typed here it goes to the keychain
+// and out of the file. The value itself never reaches this window.
+function plainSecretsHtml(p) {
+  const l = (p.properties ?? []).filter((x) => x.plain); if (!l.length && !sheet.said?.plain) return '';
+  return kv('Secret properties', `${l.map((x) => `<div data-plain="${esc(x.name)}"><div class="g warn s-why" style="width:auto" role="status">The project file holds a value for ${esc(x.name)} in plain text; Test Lab does not use it. Type it here and it is kept encrypted, and the plain text goes out of the file.</div><div class="s-row"><input type="password" class="wide" data-plain-secret="${esc(x.name)}" placeholder="value of ${esc(x.name)}" aria-label="Value of ${esc(x.name)}" autocomplete="off" spellcheck="false"></div></div>`).join('')}${said('plain')}`);
+}
+async function savePlain(box) {
+  const p = sheetProject(); const name = box.dataset.plainSecret; const value = box.value; if (!p || !value.trim()) return;
+  const r = await savePart(p, 'plain', null, () => S().saveSecret({ pid: p.id, name, value })); if (r.ok) box.value = ''; renderSheet();
+}
 // "remove" acts at once; for a while a line in its place takes it back, with the password it had
 const UNDO_SHOWN = 15_000;
 const undoLine = (p, kind) => (sheet.undos ?? []).filter((u) => u.pid === p.id && u.kind === kind).map((u) => `<div class="frow2 s-undo" role="status"><span>${esc(u.name || (kind === 'env' ? 'The environment' : 'The account'))} removed${u.hadPassword ? ', with its password' : ''}</span><button type="button" class="btn" data-sheet="access-undo" data-id="${u.id}">undo</button></div>`).join('');
@@ -357,7 +367,7 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', async (e) => {
   const t = e.target;
-  if (t.matches?.('[data-part]')) return saving(partChanged(t));
+  if (t.matches?.('[data-part]')) return saving(partChanged(t)); if (t.matches?.('[data-plain-secret]')) return saving(savePlain(t));
   if (t.matches?.('[data-access]')) { const [kind, i] = t.dataset.access.split(':'); const rows = accessRows(sheetProject())[kind]; const row = rows[Number(i)]; if (row && !(kind === 'env' ? envProblem(row, rows) : accProblem(row, rows))) return saving(saveAccess(kind)); return; }
   if (t.matches?.('[data-engine-mode]')) {
     // a key that is typed and not saved goes with its box: asked first

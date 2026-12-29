@@ -89,6 +89,22 @@ function lab(name, edit = () => {}, over = {}, pipeline = {}) {
     // projects without an id of their own keep the one they are known by when another is removed
     const v = lab('e2', (p, all) => { all.projects.unshift({ ...structuredClone(p), name: 'A' }, { ...structuredClone(p), name: 'B' }); delete all.projects[0].id; delete all.projects[1].id; }); const id = v.projects.all().projects.find((p) => p.name === 'B').id; v.projects.remove(v.projects.all().projects.find((p) => p.name === 'A').id); assert.deepStrictEqual(v.projects.all().projects.map((p) => p.name), ['B', 'Web shop']); assert.equal(v.projects.all().projects.find((p) => p.name === 'B').id, id); await v.close();
   });
+  // the value a hand wrote into the file for a secret property: known by its name, in nothing Test Lab keeps, shows or hands on, and out of the file and its copy once the secret is typed
+  await check('5b a secret written into the project file, and a field with one that this version does not know, are in no run, record, log or project that is handed on', async () => {
+    const PLAIN = 'Tr1cky-Horse-88x'; const OTHER = 'Qu1et-Otter-51z'; const said = []; const was = {}; for (const k of ['log', 'warn', 'error']) { was[k] = console[k]; console[k] = (...a) => said.push(a.map(String).join(' ')); }
+    const all = (dir) => fs.readdirSync(dir, { recursive: true }).map((f) => path.join(dir, f)).filter((f) => fs.statSync(f).isFile()); let w;
+    try {
+      at(KEY, 'Ready for QA'); w = lab('e4', (p) => { p.properties = [{ name: 'shop key', secret: true, value: PLAIN }, { name: 'SHOP_OPEN', value: 'open-value' }, { name: 'SHOP_OLD', secret: true, value: '' }]; p.apiToken = OTHER; p.agent.password = OTHER; }); const clear = (x, what) => { const s = typeof x === 'string' ? x : JSON.stringify(x); assert(!s.includes(PLAIN) && !s.includes(OTHER), `it stands in ${what}`); };
+      assert.deepStrictEqual(w.projects.inPlain(w.pid), [{ name: 'SHOP_KEY', value: PLAIN }]); clear(w.projects.all(), 'the projects'); assert(!w.pipe.mask(w.pid, `the page says ${PLAIN}`).includes(PLAIN), 'a run that comes across it shows it');
+      await w.poll(); await w.go(); clear(w.prompts.join('\n'), 'what a run is told'); clear(w.pipe.status(w.pid), 'the tickets'); clear(w.told, 'a notification'); const f = path.join(w.kit.data, 'projects.json'); for (const x of all(w.kit.data)) if (!x.startsWith(f)) clear(fs.readFileSync(x, 'latin1'), path.relative(w.kit.data, x)); for (const x of all(w.repo)) clear(fs.readFileSync(x, 'latin1'), 'the project folder');
+      const r = w.set({ agent: { budgetUsd: 30 } }); assert(r.ok); clear(r, 'the answer to a save'); clear(w.projects.save({ ...w.projects.get(w.pid), name: '', jira: {} }), 'what is wrong with a project');
+      // a part nothing can be read from does not hand the row on as it stands
+      w.hand((p) => { p.practices = null; }); clear(w.projects.all(), 'a project with a part that cannot be read'); assert.equal(w.projects.get(w.pid).agent.budgetUsd, 30); assert.equal(w.projects.get(w.pid).properties.length, 3);
+      // typed, it goes from the file and its copy; what else stands there stays
+      assert(JSON.stringify([w.file(), w.copy()]).split(PLAIN).length === 3, 'it is not where it was written any more'); w.projects.dropPlain(w.pid, 'SHOP_KEY'); assert(!JSON.stringify([w.file(), w.copy()]).includes(PLAIN), 'it is still in the file or its copy'); assert.deepStrictEqual(w.projects.inPlain(w.pid), []); assert.equal(w.file().apiToken, OTHER); assert.equal(w.file().properties[1].value, 'open-value');
+    } finally { Object.assign(console, was); await w?.close(); }
+    assert(!said.join('\n').includes(PLAIN) && !said.join('\n').includes(OTHER), 'it is printed');
+  });
   await check('6 a run before the merge names the place it is told to test at, and its stage, from the queue to the post (LAB-D275)', async () => {
     const url = 'https://pr-{number}.preview.example.test'; for (const [where, env, place, own = 'staging'] of [['preview', /^the preview of its pull request$/, /^https:\/\/pr-(\{number\}|\d+)\.preview\.example\.test$/], ['local', /^this computer$/, null], ['none', /^where you say \(the run asks\)$/, null, '']]) {
       at(KEY, 'In Review'); const w = lab(`f${where}`, (p) => { p.stages = [stage({ id: 'pre', environment: own })]; p.practices.preMerge = { where, previewUrl: where === 'preview' ? url : '', codeRepos: [], start: '' }; }); await w.poll();

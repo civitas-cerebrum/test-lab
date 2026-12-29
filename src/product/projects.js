@@ -129,6 +129,9 @@ const emailOf = (x) => String(x ?? '').trim();
 // model is not known here, goes on with the one it has been running on.
 const MODELS = ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5'];
 
+// A property's name as the runs get it
+const propName = (x) => str(x?.name, 60, `The property name "${short(x?.name)}"`).toUpperCase().replace(/[^A-Z0-9_]/g, '_').replace(/^[^A-Z_]+/, '');
+
 // permissions come only from the store below (what the person set), never from the project that is handed in
 function clean(p, old = {}, permissions = null) {
   const wf = p.workflow ?? {}; 
@@ -163,7 +166,7 @@ function clean(p, old = {}, permissions = null) {
     // the name the team uses for its test environment (Settings → Project); empty: the first environment's name
     testEnv: str(p.testEnv, 40, 'The test environment name'),
     // Custom properties for integrations (platform API keys, hosts, flags). Secret values are kept in the vault, never here.
-    properties: list(p.properties, 40, 'Custom properties').map((x) => { const secret = !!x?.secret; return { name: str(x?.name, 60, `The property name "${short(x?.name)}"`).toUpperCase().replace(/[^A-Z0-9_]/g, '_').replace(/^[^A-Z_]+/, ''), description: str(x?.description, 300, `The description of ${short(x?.name)}`), secret, value: secret ? '' : str(x?.value, 2000, `The value of ${short(x?.name)}`) }; }).filter((x) => x.name),
+    properties: list(p.properties, 40, 'Custom properties').map((x) => { const secret = !!x?.secret; return { name: propName(x), description: str(x?.description, 300, `The description of ${short(x?.name)}`), secret, value: secret ? '' : str(x?.value, 2000, `The value of ${short(x?.name)}`) }; }).filter((x) => x.name),
   };
   // "Advanced: plugins and checks" (custom.js): a project without any has no such key, and its file stays as it was
   const custom = cleanCustom(p.custom); if (custom) out.custom = custom;
@@ -213,7 +216,9 @@ function problems(p) {
 // open: the team's rules in the file are not the ones the person confirmed (below); null when they are.
 const idOf = (p, i) => p.id ?? `p${i + 1}`;
 function filled(p, i, permissions, open = null, unread = null) {
-  let out; try { out = clean(Array.isArray(p.stages) ? { ...p, stages: steadyIds(p.stages) } : p, { id: idOf(p, i), createdAt: p.createdAt ?? '' }, permissions); } catch { const { posting, ...workflow } = p.workflow ?? {}; return { ...p, workflow: { ...workflow, permissions }, ...(open ? { customOpen: open } : {}), ...(unread ? { permissionsUnread: unread } : {}) }; }
+  // (a part nothing can be read from, "practices": null, counts as not there. The row as it stands is never handed on: it can hold a secret somebody wrote into it)
+  const old = { id: idOf(p, i), createdAt: p.createdAt ?? '' }; const read = (x) => clean(Array.isArray(x.stages) ? { ...x, stages: steadyIds(x.stages) } : x, old, permissions);
+  let out; try { out = read(p); } catch { out = read(Object.fromEntries(Object.entries(p).filter(([k, v]) => { try { read({ [k]: v }); return true; } catch { return false; } }))); }
   if (open) out.customOpen = open; if (unread) out.permissionsUnread = unread;
   const had = p.agent?.model; if (had != null && had !== out.agent.model) out.defaulted = { model: String(had).slice(0, 80) };
   return out;
@@ -231,7 +236,7 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
   // not take or puts something else for. Never the cleaned ones (read(), below) of a project nobody changed.
   const raw = () => { const j = store.read(); return { ...j, active: j?.active ?? null, projects: (j?.projects ?? []).filter((p) => p && typeof p === 'object') }; };
   // (one thing is put back: never-touch statuses and the skip label edited in the file while Test Lab runs, see moves below)
-  const write = (all) => { all.projects.forEach((p, i) => { const m = moves.get(idOf(p, i)); if (m && JSON.stringify(cleanPractices(p.practices).moves) !== JSON.stringify(m)) p.practices = { ...p.practices, moves: { ...(plain(p.practices?.moves) ? p.practices.moves : {}), ...structuredClone(m) } }; }); store.write(all); };
+  const write = (all) => { all.projects.forEach((p, i) => { const m = moves.get(idOf(p, i)); if (m && JSON.stringify(cleanPractices(p.practices ?? {}).moves) !== JSON.stringify(m)) p.practices = { ...p.practices, moves: { ...(plain(p.practices?.moves) ? p.practices.moves : {}), ...structuredClone(m) } }; }); store.write(all); };
   const rowOf = (all, id) => all.projects.findIndex((p, i) => idOf(p, i) === id);
   // A project as it is saved. permissionsUnread: what the file says about permissions while the seal could not be read. They
   // count as off, but what is written is what was there: only the seal decides, and it can again once the keychain gives it.
@@ -312,7 +317,14 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
     }
     if (changed) try { write(all); } catch (err) { console.error('projects', err.message); }
   }());
+  // A value that was written by hand for a secret property: it stands in the file in plain text and is not used (a secret's
+  // value is in the vault). Settings says so by the name; the value is only for what covers secrets. dropPlain: the person
+  // typed the secret, it is in the vault now, so what stands in the file goes, from its copy too.
+  const strings = (v) => (v && typeof v === 'object' ? Object.values(v).flatMap(strings) : v == null || v === '' ? [] : [String(v)]);
+  const plainOf = (row) => (Array.isArray(row?.properties) ? row.properties : []).filter((x) => x?.secret && strings(x.value).length);
   return {
+    inPlain(id) { const all = raw(); return plainOf(all.projects[rowOf(all, id)]).flatMap((x) => strings(x.value).map((value) => ({ name: propName(x), value }))); },
+    dropPlain(id, name) { const all = raw(); const l = plainOf(all.projects[rowOf(all, id)]).filter((x) => propName(x) === name); if (!l.length) return; for (const x of l) x.value = ''; write(all); },
     askAgain, heard: store.heard, gap: store.gap,
     all: () => read(),
     get: (id) => read().projects.find((p) => p.id === id) ?? null,
