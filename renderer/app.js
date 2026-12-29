@@ -1,5 +1,5 @@
 /* Test Lab window. Everything shown comes from files on disk and is treated as untrusted text:
-   every value goes through esc(), markdown through DOMPurify. */
+   every value goes through esc(), text in Markdown through safeHtml() (foreign.js). */
 'use strict';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -27,7 +27,7 @@ function ago(iso) {
 }
 const minutesSince = (iso) => (iso ? (Date.now() - Date.parse(iso)) / 60000 : Infinity);
 const when = (iso) => (iso && !Number.isNaN(Date.parse(iso)) ? new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
-const bytes = (n) => (n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n > 1e3 ? `${Math.round(n / 1e3)} kB` : `${n} B`);
+const bytes = (n) => (n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n > 1e3 ? `${Math.round(n / 1e3)} kB` : `${Number(n) || 0} B`);
 const lane = (id) => state.model.lanes.find((l) => l.id === id) ?? { id, name: id };
 // a lane's stage number as shown: the stored ids 3-pr and 3-trunk both read 3 (their names tell them apart)
 const laneTag = (id) => String(id).replace(/^3-(pr|trunk)$/, '3');
@@ -72,7 +72,7 @@ function renderLoop() {
   // the coordinator: ready (waits for you, picks up no ticket) or watching Jira
   const ch = typeof chat !== 'undefined' ? chat.health : null;
   if (ch?.coordinator && ['ready', 'idle', 'working', 'stale', 'needs-you'].includes(ch.status) && !ch.product) parts.push(`<span id="loop-mode" title="${esc(ch.reason ?? '')}">coordinator ${ch.status === 'ready' ? 'ready · watcher off' : ch.mode === 'watching' ? 'watching Jira' : esc(ch.label ?? '')}</span>`);
-  parts.push(`<span><b>${loop.queued ?? 0}</b> events queued</span>`);
+  parts.push(`<span><b>${esc(loop.queued ?? 0)}</b> events queued</span>`);
   const stale = minutesSince(loop.lastPoll) > 45;
   parts.push(`<span class="${stale ? 'warn' : ''}">${loop.lastPoll ? `${stale ? 'no poll since' : 'polled'} ${esc(ago(loop.lastPoll))}` : 'never polled'}</span>`);
   $('#loop').innerHTML = parts.join('<span class="faint">│</span>');
@@ -122,7 +122,7 @@ function itemMeta(it) {
   const g = glyph(it);
   if (it.status === 'active') {
     const quiet = minutesSince(it.activityAt) > 30;
-    return `${it.run ? `${bar(it.run.done, it.run.total)} <span>${it.run.done}/${it.run.total}</span>` : ''}<span class="${quiet ? 'g warn' : ''}" style="width:auto">${quiet ? 'quiet since' : 'active'} ${esc(ago(it.activityAt))}</span>`;
+    return `${it.run ? `${bar(it.run.done, it.run.total)} <span>${esc(it.run.done)}/${esc(it.run.total)}</span>` : ''}<span class="${quiet ? 'g warn' : ''}" style="width:auto">${quiet ? 'quiet since' : 'active'} ${esc(ago(it.activityAt))}</span>`;
   }
   if (it.status === 'upcoming') return `${it.elsewhere ? `<span class="chip">${esc(it.elsewhere)} machine</span>` : ''}<span>${esc(it.event?.status ?? it.event?.kind ?? '')}</span><span class="faint">queued ${esc(ago(it.at))}</span>`;
   return `<span class="g ${g.cls}" style="width:auto">${esc(g.label)}</span><span class="faint">${esc(ago(it.at))}</span>`;
@@ -136,7 +136,7 @@ function rowHtml(it) {
     <span>${laneChip(it.lane, it.predicted && it.likely)}</span>
     <span class="keys">${itemKeys(it)}</span>
     <span class="title ${title ? '' : 'none'}" title="${esc(title ?? '')}">${it.titleInherited ? '<span class="faint">parent: </span>' : ''}${esc(title ?? 'no title yet')}</span>
-    <span class="meta">${need ? '<button class="need-badge" data-act="health" title="Open it to answer">needs you</button>' : ''}${it.earlierRuns ? `<span class="faint" title="Earlier runs of this ticket are folded into this row; the ticket's page lists them">+${it.earlierRuns} earlier</span> ` : ''}${itemMeta(it)}</span>
+    <span class="meta">${need ? '<button class="need-badge" data-act="health" title="Open it to answer">needs you</button>' : ''}${it.earlierRuns ? `<span class="faint" title="Earlier runs of this ticket are folded into this row; the ticket's page lists them">+${esc(it.earlierRuns)} earlier</span> ` : ''}${itemMeta(it)}</span>
   </div>`;
 }
 
@@ -314,7 +314,7 @@ function tabOverview(d) {
       const hit = state.hit && state.model.items.find((i) => i.id === state.hit && i.runId && i.runId === s.runId && i.lane === String(s.stage));
       return `<div class="tl ${hit ? 'hit' : ''}"><span class="g ${g.cls}">${g.ch}</span>${laneChip(String(s.stage))}<span>${lk(s.subtask ?? d.key)}</span><span class="dim">${lk(g.label)}${s.env ? ` on ${lk(s.env)}` : ''}${s.runId ? ` · ${lk(s.runId)}` : ''}</span><span class="faint">${lk(when(s.at))}</span></div>`;
     }).join('')}
-    ${d.blocked.count ? `<div class="faint" style="margin-top:4px">⊘ ${d.blocked.count} attempts ended blocked before a run started (last ${lk(when(d.blocked.last))}); the loop counts those as not run.</div>` : ''}</div>`;
+    ${d.blocked.count ? `<div class="faint" style="margin-top:4px">⊘ ${esc(d.blocked.count)} attempts ended blocked before a run started (last ${lk(when(d.blocked.last))}); the loop counts those as not run.</div>` : ''}</div>`;
   } else html += '<div class="box dim">No pipeline stage is recorded for this ticket.</div>';
   for (const m of d.moves) html += `<div class="box"><span class="g pass">✓</span>Signed off: <b>${lk(m.from)} → ${lk(m.to)}</b> <span class="dim">by run ${lk(m.run)} · receipt ${lk(m.receipt)} · ${lk(when(m.at))}</span></div>`;
   if (tk.subtasks.length) {
@@ -412,7 +412,7 @@ function stepsHtml(steps, r) {
       const children = kids.get(st.id) ?? [];
       const open = onPath.has(st.id) || st.kind === 'test.step';
       const kind = st.kind === 'expect' ? 'check' : st.kind === 'pw:api' ? 'action' : st.kind === 'test.step' ? 'step' : st.kind;
-      out.push(`<div class="st ${isPoint ? 'point' : ''} k-${esc(kind)}" style="padding-left:${depth * 18}px"><span class="g ${cls}">${ch}</span><span class="stt">${esc(st.title)}${times > 1 ? ` <span class="faint">×${times}</span>` : ''}${st.error && !onPath.has(st.id) ? ' <span class="faint">failed here, then the test carried on</span>' : ''}</span><span class="faint">${esc(kind)}${st.ms != null ? ` · ${st.ms < 1000 ? `${st.ms}ms` : `${(st.ms / 1000).toFixed(1)}s`}` : ''}</span></div>`);
+      out.push(`<div class="st ${isPoint ? 'point' : ''} k-${esc(kind)}" style="padding-left:${depth * 18}px"><span class="g ${cls}">${ch}</span><span class="stt">${esc(st.title)}${times > 1 ? ` <span class="faint">×${esc(times)}</span>` : ''}${st.error && !onPath.has(st.id) ? ' <span class="faint">failed here, then the test carried on</span>' : ''}</span><span class="faint">${esc(kind)}${st.ms != null ? ` · ${st.ms < 1000 ? `${st.ms}ms` : `${(st.ms / 1000).toFixed(1)}s`}` : ''}</span></div>`);
       if (isPoint) out.push(`<div class="faint" style="padding-left:${depth * 18 + 28}px">↑ the test failed here; the steps below ran afterwards (soft checks and clean-up)</div>`);
       if (children.length && (open || depth < 1)) out.push(render(children, depth + 1));
     }
@@ -621,7 +621,7 @@ function drawDetail() {
         <button class="x" data-act="close">esc ✕</button></div>
       <div class="d-title">${esc(ft?.title ?? (focus.hit.titleInherited ? null : focus.hit.title) ?? 'No title yet for this subtask')}</div>
       <div class="d-parent dim">${esc(tk.title ?? '')}</div>
-      <div class="tabs">${TABS.map((t, i) => `<button class="${state.tab === t ? 'on' : ''}" data-tab="${t}"><span class="faint">${i + 1}</span> ${t}${counts[t] != null ? `<span class="n">${counts[t]}</span>` : ''}</button>`).join('')}</div>
+      <div class="tabs">${TABS.map((t, i) => `<button class="${state.tab === t ? 'on' : ''}" data-tab="${t}"><span class="faint">${i + 1}</span> ${t}${counts[t] != null ? `<span class="n">${esc(counts[t])}</span>` : ''}</button>`).join('')}</div>
     </div>
     <div class="d-body" data-tab="${state.tab}">${content}</div>`;
     $('.d-body', el).scrollTop = top;
@@ -632,13 +632,13 @@ function drawDetail() {
       <div class="d-top"><span class="d-key">${keyLink(d.key, 'span')}</span><span id="d-runctl">${(state.runCtlHtml = runCtlHtml())}</span>
         ${tk.jiraStatus ? `<span class="chip info">${esc(tk.jiraStatus)}</span>` : ''}
         ${tk.signedOff ? '<span class="chip ok">signed off</span>' : ''}
-        ${tk.filed.total ? `<span class="chip ${tk.filed.notFixed ? 'fail' : tk.filed.fixed === tk.filed.total ? 'ok' : 'warn'}">${tk.filed.total} filed · ${tk.filed.fixed} fixed</span>` : ''}
+        ${tk.filed.total ? `<span class="chip ${tk.filed.notFixed ? 'fail' : tk.filed.fixed === tk.filed.total ? 'ok' : 'warn'}">${esc(tk.filed.total)} filed · ${esc(tk.filed.fixed)} fixed</span>` : ''}
         ${tk.url ? `<a data-ext="${esc(tk.url)}">open in Jira ↗</a>` : ''}
         <button class="x" data-act="close">esc ✕</button></div>
       <div class="d-title ${tk.titleFromRun ? 'dim' : ''}">${esc(tk.title ?? 'No title yet for this ticket')}</div>
       <div id="d-ask">${(state.askHtml = askHtml())}</div>
       <div id="d-verdict">${(state.verdictHtml = verdictHtml())}</div>
-      <div class="tabs">${TABS.map((t, i) => `<button class="${state.tab === t ? 'on' : ''}" data-tab="${t}"><span class="faint">${i + 1}</span> ${t}${counts[t] != null ? `<span class="n">${counts[t]}</span>` : ''}</button>`).join('')}</div>
+      <div class="tabs">${TABS.map((t, i) => `<button class="${state.tab === t ? 'on' : ''}" data-tab="${t}"><span class="faint">${i + 1}</span> ${t}${counts[t] != null ? `<span class="n">${esc(counts[t])}</span>` : ''}</button>`).join('')}</div>
     </div>
     <div class="d-body" data-tab="${state.tab}">${content}</div>`;
   $('.d-body', el).scrollTop = top;
@@ -706,7 +706,7 @@ function runVerdictHtml(c) {
   if (waiting) {
     const proposed = (d.defects ?? []).filter((x) => x.by === 'assistant').length;
     const parts = [d.text != null ? 'a comment' : null, (() => { const n = d.defects?.length ? d.defects.length : (d.bugs ?? []).length; return n ? `${n} ${n === 1 ? 'bug' : 'bugs'}${proposed ? ` (${proposed} proposed by the coordinator)` : ''}` : null; })(), d.attachments?.length ? `${d.attachments.length} attachments` : null, d.move ? `a move to ${d.move.to ?? d.move}` : null].filter(Boolean);
-    const comment = d.text ? `<details class="v-comment"><summary class="dim">the comment it would post</summary><div class="md">${window.DOMPurify.sanitize(window.mdHtml(d.text), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></details>` : '';
+    const comment = d.text ? `<details class="v-comment"><summary class="dim">the comment it would post</summary>${safeHtml(d.text)}</details>` : '';
     return `<div class="s-draft verdict"><b>VERDICT</b> ${glyph(d.verdict)} <span>${esc(d.summary ?? '')}</span>
       <div class="dim" style="margin-top:6px">${soFar}${parts.length ? ` On approval Test Lab posts ${parts.join(', ')}.` : ''}</div>${comment}<div class="frow2">${open}</div></div>`;
   }
@@ -810,12 +810,11 @@ async function showViewer() {
     if (r.error) { body.innerHTML = `<span class="dim">${esc(r.error)}</span>`; return; }
     const cut = r.truncated ? `<p class="dim">Showing the first 600 kB of ${bytes(r.size)}.</p>` : '';
     if (f.kind === 'doc') {
-      body.innerHTML = `<div class="md">${window.DOMPurify.sanitize(window.mdHtml(r.text), { FORBID_TAGS: ['style', 'form', 'input', 'iframe'], FORBID_ATTR: ['style'] })}${cut}</div>`;
-      for (const img of body.querySelectorAll('img')) if (!/^data:/.test(img.getAttribute('src') ?? '')) img.remove();
+      const doc = safeHtml(r.text, { pictures: true }); body.innerHTML = cut ? `<div class="md">${doc}${cut}</div>` : doc;
     } else {
       let text = r.text;
       if (/\.json$/i.test(f.name) && !r.truncated) { try { text = JSON.stringify(JSON.parse(text), null, 2); } catch { /* shown as written */ } }
-      body.innerHTML = `<pre>${esc(text)}</pre>${cut}`;
+      body.innerHTML = `<pre data-foreign>${esc(text)}</pre>${cut}`;
     }
   } else {
     const no = await window.lab.noFile(f.path); if (state.viewer !== v || v.list[v.i] !== f) return;
@@ -858,7 +857,6 @@ document.addEventListener('click', (e) => {
   if ((el = at('[data-openpath]'))) { window.lab.openPath(el.dataset.openpath).then(sayNoFile); return; }
   if ((el = at('[data-act="runctl"]'))) { runCtl(el); return; }
   if ((el = at('[data-view-path]'))) { e.preventDefault(); viewPath(el.dataset.viewPath); return; }
-  if ((el = at('.md a, .v-body a'))) { e.preventDefault(); const href = el.getAttribute('href') ?? ''; if (/^https?:\/\//.test(href)) window.lab.openExternal(href); return; }
   if ((el = at('[data-list]'))) { e.preventDefault(); const list = state.lists[el.dataset.list]; if (list) openViewer(list, Number(el.dataset.i)); return; }
   if ((el = at('[data-act]'))) {
     const act = el.dataset.act;

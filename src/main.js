@@ -12,6 +12,7 @@ const { launchWith, cmdSplits } = require('./winbin');
 const { Readable } = require('node:stream');
 const { recordRoots } = require('./checkout');
 const { buildModel, emptyModel, ticketDetail, publicModel, loadSettings } = require('./indexer');
+const { mayOpen, NOT_OPENED } = require('./open-file');
 const settings = require('./settings');
 const { createJira } = require('./jira');
 const { readSteps } = require('./trace');
@@ -761,7 +762,7 @@ const HARNESS = !app.isPackaged && !!process.env.TEST_LAB_HARNESS;
 // Everything that opens something outside the window goes through here. Under the window checks nothing is opened: it is
 // recorded, so a check that clicks a link can never put a browser tab or a Finder window on the person's screen.
 const noted = (r) => (what) => { (global.testLabOpened ??= []).push(what); return r; };
-const desk = HARNESS ? { openExternal: noted(Promise.resolve()), openPath: noted(Promise.resolve('')), showItemInFolder: noted() } : { openExternal: (u) => shell.openExternal(u), openPath: (p) => shell.openPath(p), showItemInFolder: (p) => shell.showItemInFolder(p) };
+const desk = HARNESS ? { openExternal: noted(Promise.resolve()), openPath: noted(Promise.resolve('')), showItemInFolder: (p) => { (global.testLabShown ??= []).push(p); noted()(p); } } : { openExternal: (u) => shell.openExternal(u), openPath: (p) => shell.openPath(p), showItemInFolder: (p) => shell.showItemInFolder(p) };
 const SHOW_HARNESS = HARNESS && process.env.TEST_LAB_SHOW_WINDOW === '1';
 if (HARNESS && process.platform === 'darwin') { try { app.setActivationPolicy('accessory'); } catch { /* older Electron */ } }
 
@@ -857,7 +858,8 @@ app.whenReady().then(() => {
   const noFile = (p) => (settings.isSecretFile(String(p)) ? 'Test Lab does not open this file: it holds secrets.' : !fs.existsSync(String(p)) ? 'This file is not there any more.' : allowed(p) ? '' : 'This file is outside the folders Test Lab reads, so it is not opened.');
   ipcMain.handle('no-file', (_e, p) => noFile(p));
   ipcMain.handle('reveal', (_e, p) => { const why = noFile(p); if (!why) desk.showItemInFolder(allowed(p)); return why; });
-  ipcMain.handle('open-path', async (_e, p) => noFile(p) || desk.openPath(allowed(p)));
+  // only what is looked at is opened; anything else is shown in its folder (open-file.js), whoever asks
+  ipcMain.handle('open-path', async (_e, p) => { const why = noFile(p); if (why) return why; const file = allowed(p); if (mayOpen(file)) return desk.openPath(file); desk.showItemInFolder(file); return NOT_OPENED; });
   ipcMain.handle('open-external', (_e, url) => { if (/^https?:\/\//.test(String(url))) desk.openExternal(String(url)); });
 
   ipcMain.handle('settings-get', (_e, target) => describeSettings(target));

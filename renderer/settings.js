@@ -173,7 +173,7 @@ const kv = (label, body) => `<div class="kvrow"><span class="dim">${label}</span
 function jiraHtml() {
   const p = sheetProject(); if (!p) return '';
   const j = sheet.jira; const e = sheet.qedit?.[p.id] ?? { jql: '', filters: [], tests: {} };
-  const test = (k) => { const t = e.tests?.[k]; return !t ? '' : `<span data-tested="${esc(p.id)}:${k}">${t.busy ? '<span class="dim">asking Jira…</span>' : t.ok ? `<span class="g pass" style="width:auto">${t.count}${t.capped ? '+' : ''} ticket${t.count === 1 ? ' matches' : 's match'}</span> <span class="dim">${t.sample.map((i) => esc(i.key)).join(', ')}</span>` : `<span class="g fail" style="width:auto">${esc(t.error)}</span>`}</span>`; };
+  const test = (k) => { const t = e.tests?.[k]; return !t ? '' : `<span data-tested="${esc(p.id)}:${k}">${t.busy ? '<span class="dim">asking Jira…</span>' : t.ok ? `<span class="g pass" style="width:auto">${esc(t.count)}${t.capped ? '+' : ''} ticket${t.count === 1 ? ' matches' : 's match'}</span> <span class="dim">${t.sample.map((i) => esc(i.key)).join(', ')}</span>` : `<span class="g fail" style="width:auto">${esc(t.error)}</span>`}</span>`; };
   return `<section class="sgroup" data-group="jira"><h3>Jira</h3>
     ${kv('Site', `<span>${esc(p.jira.site)} · ${esc(p.jira.email)}${j?.me ? ` <span class="g pass" style="width:auto">· signed in as ${esc(j.me.name)}</span>` : ''}</span>
       <span class="frow2"><input type="password" data-sheet-jira-token aria-label="Jira API token" placeholder="${p.jiraTokenSet ? 'new API token' : 'paste the API token'}" autocomplete="off" style="width:200px"><button class="btn" data-sheet="jira-connect" data-pid="${esc(p.id)}" ${j?.busy ? 'disabled' : ''}>${j?.busy ? 'connecting…' : 'sign in again'}</button>${j?.error ? `<span class="g fail" style="width:auto">${esc(j.error)}</span>` : ''}</span>${jiraTokenLine(p, j)}`)}
@@ -224,7 +224,7 @@ function titlesHtml() {
       : j.state === 'not set up' ? 'No Atlassian email and token yet, so titles come from files on disk only.' : 'Not asked yet.';
   return `<section class="sgroup"><h3>Ticket titles</h3>
     <p class="dim">When Jira answers, Test Lab reads each ticket's title, status and parent from ${esc(j.site ?? 'your Jira site')} with your token (read-only) and remembers them. When it does not answer, nothing changes.</p>
-    <div class="frow2"><span>${j.cached} titles remembered. ${line}</span><button class="btn" data-sheet="fetch-titles">fetch now</button></div></section>`;
+    <div class="frow2"><span>${esc(j.cached)} titles remembered. ${line}</span><button class="btn" data-sheet="fetch-titles">fetch now</button></div></section>`;
 }
 
 // A message a newcomer can send to ask for what only someone else can give them.
