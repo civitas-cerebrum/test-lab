@@ -262,7 +262,7 @@ function loopStatus() {
   // the coordinator's own state, whatever the project's status shows (the console and its pill read this)
   // (with its own question: a run that waits has its own, on its ticket and under Sessions, and the two are never mixed)
   const own = { status: h.status, mode: h.mode, label: h.label, reason: h.reason, questions: h.questions ?? null, detail: h.detail ?? null };
-  return { ...pick, own, problem, beside: h.status === 'down' && !problem && !co.coordinator && pr.keepRunning && !pr.stoppedByUser ? ensureBeside : null, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, panelDefault: !(HARNESS && process.env.TEST_LAB_PANEL_DEFAULT === '0'), watcher: co.coordinator?.owned === false && !!co.coordinator.watching && !!running?.has(co.coordinator.job), attached: co.coordinator?.owned === false, asked: asked && asked.job === co.coordinator?.job ? asked : null, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, workspaceShown: w ? coord.askedAt(w) : null, coordDir: w ? coord.coordDirFor(w) : null }; })(), handbook: co.coordinator?.owned === false ? null : handbookProblem, stoppedByUser: !!pr.stoppedByUser && !pr.unread, starting: ensuring, why: ensureWhy };
+  return { ...pick, own, problem, unlisted: !!unlisted && co.coordinator?.job === unlisted, beside: h.status === 'down' && !problem && !co.coordinator && pr.keepRunning && !pr.stoppedByUser ? ensureBeside : null, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, panelDefault: !(HARNESS && process.env.TEST_LAB_PANEL_DEFAULT === '0'), watcher: co.coordinator?.owned === false && !!co.coordinator.watching && !!running?.has(co.coordinator.job), attached: co.coordinator?.owned === false, asked: asked && asked.job === co.coordinator?.job ? asked : null, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, workspaceShown: w ? coord.askedAt(w) : null, coordDir: w ? coord.coordDirFor(w) : null }; })(), handbook: co.coordinator?.owned === false ? null : handbookProblem, stoppedByUser: !!pr.stoppedByUser && !pr.unread, starting: ensuring, why: ensureWhy };
 }
 function productHealth() {
   if (!product) return null;
@@ -288,6 +288,18 @@ const coStop = coord.createStop({ prefs: () => prefs, control: (job, coordinator
 // what runs, by a list of Claude Code. The coordinator stays in it while a list that leaves it out is no proof (loop.js, seen)
 const coordinatorMissed = (list) => { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } return !!c && loop.seen(list, c.job) === 'doubt'; };
 function nowRunning(list) { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } const was = c && running?.get(c.job); running = new Map(list.map((x) => [x.id, x])); if (was && loop.seen(list, c.job) === 'doubt') running.set(c.job, was); }
+// A start or restart was refused because Claude Code's list left the coordinator out: looked again every few seconds, and
+// the window is told once the list says what is there, so that "try again in a minute" does not outlive its reason
+let unlisted = null; let unlistedLook = null;
+function untilListed(job) {
+  unlisted = job; clearTimeout(unlistedLook);
+  unlistedLook = setTimeout(async () => {
+    let list = null; try { list = await loop.listSessions(claudeBin()); } catch { /* the next look */ }
+    if (unlisted !== job) return; let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ }
+    if (c?.job === job && (!list || loop.hidden(list, job) || loop.seen(list, job) === 'doubt')) return untilListed(job);
+    unlisted = null; win?.webContents.send('loop-health');
+  }, 5000);
+}
 async function watchHealth() {
   watchBoxes(); await coStop.again();
   let list = null; const stoppedBefore = !!prefs?.read().stoppedByUser; // (a stop while the list is asked for is newer than the list)
@@ -448,7 +460,7 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
 let restarting = false;
 async function restartCoordinator(c) {
   if (ensuring) return { ok: false, error: 'Test Lab is already starting the coordinator' };
-  { const l = await loop.listSessions(claudeBin()); if (loop.hidden(l, c.job)) return { ok: false, error: loop.NOT_SURE(loop.called(c.name, 'the coordinator')) }; } // (not on such a list: its stop would be taken for done, and continuing it opens a second one)
+  { const l = await loop.listSessions(claudeBin()); if (loop.hidden(l, c.job)) return { ok: false, unsure: true, error: loop.NOT_SURE(loop.called(c.name, 'the coordinator')) }; } // (not on such a list: its stop would be taken for done, and continuing it opens a second one)
   restarting = true;
   try {
     ensuring = true; // (no start of its own in between)
@@ -914,6 +926,7 @@ app.whenReady().then(() => {
       if (r.ok && action === 'stop') startProblem = null; // (why an earlier start failed is over with it)
       if (r.ok || action !== 'stop') closeConsole(); // (not stopped: it works on, and so does its terminal)
     }
+    if (r.unsure && co?.job) untilListed(co.job);
     await watchHealth();
     setTimeout(() => { refresh(true); watchHealth(); }, 4000);
     return r;

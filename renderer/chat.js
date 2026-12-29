@@ -125,7 +125,7 @@ async function coordControl(action) {
   const r = await window.lab.loopControl(action).catch((err) => ({ ok: false, error: err.message }));
   if (!r.ok) chat.acting = false; // (done: until its state is read again)
   chat.ending = r.ok && action === 'stop'; // (until its state is read again: its terminal is not opened once more)
-  noteCoord(r.ok ? null : `Not done: ${r.error}`);
+  noteCoord(r.ok ? null : `Not done: ${r.error}`, !!r.unsure);
   if (r.ok) { con.attached = false; con.note = null; chat.startInfo = null; }
   setTimeout(async () => { chat.ending = false; if (r.ok) con.left = null; try { await Promise.all([refreshCo(), refreshHealth()]); } finally { if (r.ok) chat.acting = false; drawActing(); } }, r.ok ? 1500 : 0);
   drawActing();
@@ -176,10 +176,12 @@ function allowFits() {
 }
 const panelSays = () => { const h = ownOf(chat.health); return JSON.stringify([coordWord(), needsLine(h), h?.mode ?? null]); };
 // What an action came to. It is about the coordinator as it was then: gone when it starts or stops later
-const noteCoord = (text) => { chat.togNote = text ?? null; chat.noteNew = !!text; };
+// (unsure: refused because Claude Code's list left it out; that is over as soon as the list can be read again)
+const noteCoord = (text, unsure = false) => { chat.togNote = text ?? null; chat.noteNew = !!text; chat.noteUnsure = unsure; };
 async function refreshHealth() {
   const before = `${chat.health?.status}|${chat.health?.mode}|${!!chat.health?.coordinator}`; const book = chat.health?.handbook ?? null; const said = panelSays();
   const down = coordStopped(); chat.health = await window.lab.loopStatus(); if (down !== coordStopped() && chat.togNote && !chat.noteNew) chat.togNote = null; chat.noteNew = false;
+  if (chat.noteUnsure && !chat.health?.unlisted) { chat.noteUnsure = false; if (chat.togNote) { chat.togNote = null; if (chat.open) renderChat(); } }
   // the open panel says what the pill says: a question that came or went is drawn at once
   if (chat.open && (book !== (chat.health?.handbook ?? null) || said !== panelSays())) renderChat();
   // an open Settings page too, with the list of sessions there: read again while it is on the screen
