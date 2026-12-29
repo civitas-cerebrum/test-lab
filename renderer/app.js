@@ -374,7 +374,7 @@ function tabScenarios(d) {
 }
 
 // The steps a test really executed, from its trace: green checks, or the step it failed at.
-function stepsHtml(steps, r) {
+function stepsHtml(steps, r, dir) {
   const failed = r && r.status !== 'passed' && r.status !== 'skipped';
   const known = failed && r.expected === 'failed'; // a test marked to fail: it documents a known bug
   const surprise = r && r.status === 'passed' && r.expected === 'failed';
@@ -425,7 +425,8 @@ function stepsHtml(steps, r) {
     if (!list.length) return '';
     const bad = list.some((st) => onPath.has(st.id));
     const n = list.reduce((a, st) => a + (kids.get(st.id) ?? []).length, 0);
-    return `<details class="plain" ${bad ? 'open' : ''}><summary><span class="g ${bad ? 'fail' : 'pass'}">${bad ? '✗' : '✓'}</span><span class="dim">${label} · ${n} steps</span></summary>${render(list.flatMap((st) => kids.get(st.id) ?? []), 1)}</details>`;
+    const id = `steps:${dir}:${label}`; // (data-keep: renderer/studio.js)
+    return `<details class="plain" data-keep="${esc(id)}"${studio.kept[id] ?? bad ? ' open' : ''}><summary><span class="g ${bad ? 'fail' : 'pass'}">${bad ? '✗' : '✓'}</span><span class="dim">${label} · ${n} steps</span></summary>${render(list.flatMap((st) => kids.get(st.id) ?? []), 1)}</details>`;
   };
   const count = body.length;
   const before = point ? steps.indexOf(point) : 0;
@@ -445,7 +446,7 @@ async function loadSteps(el) {
   const dir = el.dataset.steps;
   if (!state.stepsCache.has(dir)) { el.innerHTML = '<span class="dim">reading the steps…</span>'; state.stepsCache.set(dir, await window.lab.steps(dir)); }
   if (!el.isConnected) return;
-  el.innerHTML = stepsHtml(state.stepsCache.get(dir)?.steps ?? null, state.stepInfo[dir]);
+  el.innerHTML = stepsHtml(state.stepsCache.get(dir)?.steps ?? null, state.stepInfo[dir], dir);
 }
 function hydrateSteps() { for (const el of document.querySelectorAll('#detail .stepsbox[data-auto], #studio .stepsbox[data-auto]')) loadSteps(el); }
 
@@ -706,7 +707,7 @@ function runVerdictHtml(c) {
   if (waiting) {
     const proposed = (d.defects ?? []).filter((x) => x.by === 'assistant').length;
     const parts = [d.text != null ? 'a comment' : null, (() => { const n = d.defects?.length ? d.defects.length : (d.bugs ?? []).length; return n ? `${n} ${n === 1 ? 'bug' : 'bugs'}${proposed ? ` (${proposed} proposed by the coordinator)` : ''}` : null; })(), d.attachments?.length ? `${d.attachments.length} attachments` : null, d.move ? `a move to ${d.move.to ?? d.move}` : null].filter(Boolean);
-    const comment = d.text ? `<details class="v-comment"><summary class="dim">the comment it would post</summary><div class="md">${window.DOMPurify.sanitize(window.mdHtml(d.text), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></details>` : '';
+    const comment = d.text ? `<details class="v-comment" data-keep="loop-comment:${esc(c.key)}"${studio.kept[`loop-comment:${c.key}`] ? ' open' : ''}><summary class="dim">the comment it would post</summary><div class="md">${window.DOMPurify.sanitize(window.mdHtml(d.text), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div></details>` : '';
     return `<div class="s-draft verdict"><b>VERDICT</b> ${glyph(d.verdict)} <span>${esc(d.summary ?? '')}</span>
       <div class="dim" style="margin-top:6px">${soFar}${parts.length ? ` On approval Test Lab posts ${parts.join(', ')}.` : ''}</div>${comment}<div class="frow2">${open}</div></div>`;
   }
