@@ -1378,7 +1378,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // stale and the poll asks again, so an old query's late answer never re-queues what the new one leaves
   const pollQueries = (project) => JSON.stringify(allStages(project).filter((x) => x.here).map((x) => (asksJira(x) ? stageJql(project, x) : `none: ${x.id}`)));
   // st.asks: what the last good check asked with; another one now means that the person changed it since
-  const ASK_MAX = 20; // tickets asked about one by one in a check
+  const askedAt = new Map(); const ASK_MAX = 20; // tickets asked about one by one in a check
   // project id -> before when auto pick-up does not ask Jira again: a check failed, or is on
   // its way. A minute later, or when Jira said (its quotas start anew every hour, so never longer than that). The
   // person's own check asks at once.
@@ -1456,15 +1456,28 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       // before. For most that costs a check. Not for one that waits for the person, one they asked for, or one that is posted
       // and not where its post left it: gone for a moment, it would come back as work and be tested by itself. Those, and one
       // that another stage's list has now, are asked about themselves: they stay as they are until Jira says that they left.
-      // At most ASK_MAX in a check, the others at the next ones; what a query the person just changed leaves out is out at once.
-      const stages = allStages(project); const same = !st.asks || st.asks === sha(asked); let n = 0;
+      // At most ASK_MAX in a check, those asked longest ago first; what a query the person just changed leaves out is out at once.
+      const stages = allStages(project); const same = !st.asks || st.asks === sha(asked); let me = null; const ask = [];
       const missing = (t) => !more && !found.has(t.key) && !unsure.has(t.key) && !aside.some((x) => x.id === (t.stage ?? 'main'));
       const kept = (t) => !!turnOf(t) || !!t.asked || !!t.pressed || (t.state === 'posted' && !!t.posted?.status && t.posted.status !== t.status && t.ownMove !== t.status);
+      // Whether the ticket as it is now belongs to a stage, by its own fields: the search for one ticket can be behind too. null: the
+      // stage has a query of its own, or a person field, which only Jira can tell
+      const fits = async (x, i) => { if (x.jql || /^field:/.test(project.workflow.assignedTo)) return null; const is = (l, v) => l.some((y) => String(y).toLowerCase() === String(v).toLowerCase()); const { never, skipLabel } = project.practices.moves;
+        if (!is(x.statuses, i.status) || (x.types.length && !is(x.types, i.type)) || is(never, i.status) || (skipLabel && i.labels.includes(skipLabel))) return false; return project.workflow.assignedTo !== 'me' || i.assigneeId === (me ??= (await jira.myself()).accountId); };
+      const stay = async (t, own, f) => {
+        if (f && t.state === 'removed' && t.status === f.i.status) return true; // (the person took it out, and nothing of it changed)
+        // an earlier stage takes a ticket whatever the later ones say, if it is really there; a later one gets what left its own
+        if (f && stages.indexOf(stages.find((x) => x.id === f.stage.id)) < stages.indexOf(own)) return !!await leftFilter(jira, project, t.key, f.stage) && !(await fits(f.stage, await jira.issue(t.key)));
+        const l = await leftFilter(jira, project, t.key, own); if (!l || (f && l.status !== f.i.status)) return true; if (l.unsure) return !l.gone; return same && await fits(own, l.issue) === true;
+      };
       for (const t of Object.values(st.tickets)) {
         if (t.away || IN_HAND.includes(t.state)) continue; const f = found.get(t.key); const own = stages.find((x) => x.id === (t.stage ?? 'main') && x.here && asksJira(x)); if (!own) continue;
-        const other = !!f && f.stage.id !== own.id && !t.byHand; if (!other && !(missing(t) && kept(t))) continue;
-        if ((n += 1) > ASK_MAX) { if (same) stays.add(t.key); continue; }
-        const l = await leftFilter(jira, project, t.key, own); if (!l || (l.unsure && !l.gone) || (other && l.status !== f.i.status)) stays.add(t.key);
+        const other = !!f && f.stage.id !== own.id && !t.byHand; if (other || (missing(t) && kept(t))) ask.push([t, own, other ? f : null]);
+      }
+      const when = ([t]) => askedAt.get(`${pid}:${t.key}`) ?? 0; ask.sort((a, b) => when(a) - when(b));
+      for (const [n, [t, own, f]] of ask.entries()) {
+        if (n >= ASK_MAX) { if (same) stays.add(t.key); continue; } askedAt.set(`${pid}:${t.key}`, Date.now());
+        let yes = true; try { yes = await stay(t, own, f); } catch { /* no answer: it stays as it is */ } if (yes) stays.add(t.key);
       }
       ahead = jira.clockAhead?.() ?? 0;
     } catch (err) { notBefore.set(pid, Date.now() + Math.min(RETRY_MAX_MS, Math.max(RETRY_MS, err.retryAfterMs ?? 0))); update(pid, (st) => { st.lastError = err.message; st.lastErrorKind = err.kind ?? null; }); return { ok: false, error: err.message }; }
@@ -2168,7 +2181,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     try {
       const i = await jira.issue(key); const hit = (await jira.search(`(${stageJql(project, stage).replace(/\s+ORDER BY[\s\S]*$/i, '')}) AND key = "${key}"`, 5, { fresh: [i.id] })).find((x) => x.key === key);
       if (hit && hit.status === i.status) return null;
-      return hit ? { unsure: true, status: i.status, why: `Jira gave two answers about the status of ${key} ("${hit.status}" and "${i.status}")` } : { status: i.status, why: `${key} had left ${filterOf(project, stage.id)}${i.status ? ` (it was in "${i.status}")` : ''}` };
+      return hit ? { unsure: true, status: i.status, why: `Jira gave two answers about the status of ${key} ("${hit.status}" and "${i.status}")` } : { status: i.status, issue: i, why: `${key} had left ${filterOf(project, stage.id)}${i.status ? ` (it was in "${i.status}")` : ''}` };
     } catch (err) { return { unsure: true, ...(err?.status === 404 ? { gone: true } : {}), why: `Jira could not say whether ${key} is still in ${filterOf(project, stage.id)} (${err?.message ?? err})` }; }
   }
   // ownMove: the status Test Lab's own move put the ticket in. It counts until a new run begins or Jira shows the ticket

@@ -9,8 +9,8 @@ const status = (s, key = KEY) => { jira.issues[key].fields.status.name = s; }; c
 const fresh = async () => { jira?.close(); jira = await require('./jira-stub.js')(); for (const k of ['SHOP-102', 'SHOP-104', 'SHOP-105', 'SHOP-107']) status('To Do', k); };
 const only = process.argv[2]; const failed = []; const check = async (name, fn) => { if (only && !name.startsWith(only)) return; await fresh(); try { await fn(); console.log(`ok   ${name}`); } catch (err) { failed.push(name); console.log(`FAIL ${name}: ${String(err?.message ?? err).slice(0, 700)}`); } };
 const stateFile = (w) => path.join(w.kit.data, 'projects', w.pid, 'state.json'); const OTHER = /^Something other than Jira answered/;
-// Jira answers, but its lists leave these tickets out (keep(query): only the lists it says yes to)
-const without = (keys, lists = () => true) => { jira.instead.of = (m, p, q) => { const jql = q.get('jql') ?? ''; if (p !== '/rest/api/3/search/jql' || / AND key = /.test(jql) || !lists(jql)) return undefined; const st = [...(jql.match(/status in \(([^)]*)\)/)?.[1] ?? '').matchAll(/"([^"]+)"/g)].map((x) => x[1]); const list = Object.values(jira.issues).filter((i) => (!st.length || st.includes(i.fields.status.name)) && !keys.includes(i.key)); return JSON.stringify({ issues: list, isLast: true }); }; };
+// Jira answers, but its lists leave these tickets out (one: the search for the ticket alone too; keep(query): only the lists it says yes to)
+const without = (keys, lists = () => true, one = false) => { jira.instead.of = (m, p, q) => { const jql = q.get('jql') ?? ''; if (p !== '/rest/api/3/search/jql' || !lists(jql)) return undefined; if (/ AND key = /.test(jql)) return one && keys.some((k) => jql.includes(`"${k}"`)) ? '{"issues":[],"isLast":true}' : undefined; const st = [...(jql.match(/status in \(([^)]*)\)/)?.[1] ?? '').matchAll(/"([^"]+)"/g)].map((x) => x[1]); const list = Object.values(jira.issues).filter((i) => (!st.length || st.includes(i.fields.status.name)) && !keys.includes(i.key)); return JSON.stringify({ issues: list, isLast: true }); }; };
 const right = () => { jira.instead.of = null; };
 // a project whose KEY was tested and posted by itself, and moved to "Tested"
 const posted = async (name, over = PLAIN, may = ALL) => {
@@ -28,6 +28,11 @@ const ODD = { 'a page': (j) => j.PAGE, 'an empty body': () => ' ', null: () => '
     const w = await held('n1'); const was = w.ticket(KEY).decide;
     without([KEY]); assert((await w.pipe.poll(w.pid)).ok); right(); jira.histories[KEY].splice(0); assert((await w.pipe.poll(w.pid)).ok); await w.rest();
     assert.deepEqual([w.runs(), count('comment'), w.ticket(KEY).state, w.ticket(KEY).decide], [1, 1, 'posted', was]); await w.close();
+  });
+  await check('n1a the search for that one ticket is behind too: its own status says that it is still there', async () => {
+    const w = await held('n1a'); without([KEY], () => true, true); assert((await w.pipe.poll(w.pid)).ok); assert(w.ticket(KEY).decide && !w.ticket(KEY).away); right(); jira.histories[KEY].splice(0); await w.pipe.poll(w.pid); await w.rest(); assert.deepEqual([w.runs(), count('comment')], [1, 1]);
+    // its fields do not match any more: it left, though its status is the same
+    await fresh(); const v = await held('n1l', { ...PLAIN, practices: { moves: { never: ['Done'], skipLabel: 'no-qa' } } }); await v.pipe.poll(v.pid); assert(v.ticket(KEY).decide); jira.issues[KEY].fields.labels = ['no-qa']; without([KEY], () => true, true); await v.pipe.poll(v.pid); assert(!v.ticket(KEY).decide && v.ticket(KEY).away, 'it still waits'); await v.close(); await w.close();
   });
   await check('n1b the same for one the person left as it is, and for one that waits in the queue', async () => {
     { const w = await held('n1b'); assert(w.pipe.dequeue(w.pid, KEY).ok); without([KEY]); await w.pipe.poll(w.pid); right(); await w.pipe.poll(w.pid); await w.rest(); assert.deepEqual([w.runs(), count('comment'), w.ticket(KEY).state], [1, 1, 'posted']); await w.close(); }
@@ -70,7 +75,7 @@ const ODD = { 'a page': (j) => j.PAGE, 'an empty body': () => ' ', null: () => '
     for (const how of ['held', 'removed', 'queued']) {
       await fresh(); let w; if (how === 'held') w = await held('s1held', { ...PLAIN, stages }); else { w = world(`s1${how}`, { ...PLAIN, stages }); w.runs = () => w.ticket(KEY).runs.length; await w.pipe.poll(w.pid); if (how === 'removed') { assert(w.pipe.dequeue(w.pid, KEY).ok); await w.pipe.poll(w.pid); } }
       const was = [w.ticket(KEY).state, w.runs(), 'main', w.ticket(KEY).decide]; without([KEY], first); assert((await w.pipe.poll(w.pid)).ok); assert.deepEqual([w.ticket(KEY).state, w.runs(), stage(w), w.ticket(KEY).decide], was, how); right(); await w.pipe.poll(w.pid); assert.deepEqual([w.ticket(KEY).state, w.runs(), stage(w)], was.slice(0, 3), `${how}, at the next check`);
-      if (how === 'queued') { status('In Review'); await w.pipe.poll(w.pid); assert.equal(stage(w), 'late', 'it did move on'); } await w.close();
+      if (how === 'queued') { status('In Review'); await w.pipe.poll(w.pid); assert.equal(stage(w), 'late', 'it did move on'); status('Ready for QA'); await w.pipe.poll(w.pid); assert.deepEqual([stage(w), w.ticket(KEY).status, w.ticket(KEY).state], ['main', 'Ready for QA', 'queued'], 'the earlier stage takes it though the later one\'s query has it too'); } await w.close();
     }
   });
   await check('h1 half a list is no list: a later page that breaks, or one that says more follow and not where', async () => {
