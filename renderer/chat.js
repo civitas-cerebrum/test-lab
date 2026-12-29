@@ -105,7 +105,7 @@ async function attachConsole() {
   consoleBar();
   // Claude Code's list of sessions can fail to answer once (a busy machine): tried again a few times while the panel is open
   if (r.ok) con.tries = 0; else if ((con.tries = (con.tries ?? 0) + 1) <= 3) setTimeout(() => { if (chat.open && !con.attached && !$('#chat .c-start')) attachConsole(); }, 2000);
-  if (r.ok) { con.sent = null; try { con.fit.fit(); } catch { /* not laid out */ } setTimeout(() => sendSize({ repaint: true }), 400); if (!chat.quiet) termFocus(con.term); }
+  if (r.ok) { con.sent = null; try { con.fit.fit(); } catch { /* not laid out */ } setTimeout(() => sendSize({ repaint: true }), 400); if (!chat.quiet && !con.elsewhere) termFocus(con.term); }
 }
 async function detachConsole() { if (con.attached) { con.attached = false; await window.lab.consoleClose(); con.note = 'Detached. The session keeps running.'; consoleBar(); } }
 
@@ -297,8 +297,9 @@ const rememberPanel = (open) => { try { localStorage.setItem(PANEL_KEY, open ? '
 // quiet: opened by Test Lab itself (at start), so it does not take the keyboard from where the person is
 async function openChat({ quiet = false } = {}) {
   // already open (it is by default): asked for again, the keyboard goes to the coordinator's console
-  if (chat.open && !quiet) { chat.quiet = false; rememberPanel(true); if (con.attached) termFocus(con.term); else { con.left = null; con.asked = true; renderChat(); } return true; }
-  await Promise.all([refreshCo(), refreshHealth()]); if (!hasJob()) return false; chat.quiet = quiet; chat.open = true; con.left = null; con.asked = !quiet; if (!quiet) rememberPanel(true); renderChat(); return true;
+  if (chat.open && !quiet) { chat.quiet = false; rememberPanel(true); if (con.attached) termFocus(con.term); else { con.left = null; askFor(); renderChat(); } return true; }
+  if (!quiet) askFor(); // (before the coordinator is looked up: that can take as long)
+  await Promise.all([refreshCo(), refreshHealth()]); if (!hasJob()) { con.asked = false; return false; } chat.quiet = quiet; chat.open = true; con.left = null; if (!quiet) rememberPanel(true); renderChat(); return true;
 }
 // The coordinator is where the owner checks how the testing goes: once there is one, its panel is open unless the
 // owner closed it (remembered).
@@ -311,8 +312,13 @@ async function panelByDefault() {
   let was = null; try { was = localStorage.getItem(PANEL_KEY); } catch { /* storage off */ }
   if (was !== 'closed' && !chat.open && !(await openChat({ quiet: true }))) chat.byDefault = false; // (the coordinator was not listed for a moment: tried again at the next look)
 }
-// (asked: the panel was asked for, and the keyboard is meant for its terminal, until the person goes on elsewhere)
-for (const kind of ['pointerdown', 'focusin']) window.addEventListener(kind, (e) => { if (con.asked && !e.target?.closest?.('#chat, #chat-console')) con.asked = false; }, true);
+// asked: the panel was asked for, and the keyboard is meant for its terminal once that is there. Not when the person went on
+// elsewhere meanwhile, by a press or a key that moves on the page (elsewhere): then it does not take the keyboard from there.
+// (a redraw that gives the focus back is not the person)
+const wentOn = (e) => { if (con.asked && !e.target?.closest?.('#chat, #chat-console')) { con.asked = false; con.elsewhere = true; } };
+window.addEventListener('pointerdown', wentOn, true);
+window.addEventListener('keydown', (e) => { if (/^(?:Tab|Escape|Arrow.*|Page.*|Home|End)$/.test(e.key)) wentOn(e); }, true);
+const askFor = () => { con.asked = true; con.elsewhere = false; };
 // an overlaid panel makes room when the person goes to a ticket or a session (it is not remembered as closed)
 function panelGivesWay() { if (chat.open && !docks()) closeChat({ remember: false }); }
 function closeChat({ remember = true } = {}) { const had = !!document.activeElement?.closest?.('#chat, #chat-console'); if (remember) rememberPanel(false); chat.open = false; chat.act = null; chat.startInfo = null; con.tries = 0; if (con.attached) detachConsole(); renderChat(); if (had) $('#health')?.focus({ preventScroll: true }); } // (what opens it again)
@@ -329,7 +335,7 @@ document.addEventListener('click', async (e) => {
   e.preventDefault(); e.stopPropagation();
   const act = b.dataset.chat;
   if (act === 'close') closeChat();
-  else if (act === 'attach') { con.tries = 0; chat.quiet = false; con.asked = true; attachConsole(); } // (asked for: the keyboard goes to it)
+  else if (act === 'attach') { con.tries = 0; chat.quiet = false; askFor(); attachConsole(); } // (asked for: the keyboard goes to it)
   else if (act === 'allow-ask') { chat.allow = { busy: false, error: null }; renderAllow(); }
   else if (act === 'not-now') { chat.allow = null; renderAllow(); await window.lab.coordinatorNotNow(); }
   else if (act === 'allow') {
