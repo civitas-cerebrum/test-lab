@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const { launchWith } = require('./winbin'); const { wholeLetters } = require('./text-file');
 const { SHELL_TOOLS } = require('./product/run-hook');
-const { copyOf, endSession, createSight, jobSays } = require('./product/sessions'); const { createStops } = require('./stops');
+const { copyOf, endSession, createSight, jobSays } = require('./product/sessions'); const { createStops, apart } = require('./stops');
 const os = require('node:os');
 const path = require('node:path');
 const { obj, objs, parsed } = require('./shape');
@@ -189,11 +189,11 @@ function health({ model, coordinator, events = [], running = null, now = Date.no
   return { status: state === 'working' ? 'working' : 'idle', mode: 'watching', label: state === 'working' ? 'working' : 'watching', reason: detail || (state === 'working' ? 'It is working.' : 'The coordinator watches Jira for tickets to test.'), detail, at };
 }
 
-function run(bin, args, { cwd, timeoutMs = 30000, born = () => {} } = {}) {
+function run(bin, args, { cwd, timeoutMs = 30000, born = () => {}, start = spawn } = {}) {
   return new Promise((resolve) => {
     let out = '';
     let child;
-    try { const l = launchWith(bin, args); child = spawn(l.file, [...l.pre, ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'] }); born(child); } catch (e) { return resolve({ code: -1, out: e.message }); }
+    try { const l = launchWith(bin, args); child = start(l.file, [...l.pre, ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'] }); born(child); } catch (e) { return resolve({ code: -1, out: e.message }); }
     // (answered here too: a program it started can keep its output open after it is killed, and `close` then never comes)
     const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } resolve({ code: -1, late: true, out: 'Claude Code did not answer in time' }); }, timeoutMs);
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out: e.code === 'ENOENT' ? 'Claude Code is not installed on this machine' : String(e.message) }); });
@@ -250,7 +250,7 @@ function startDecision({ live, coordinator = null, workspace, cwd = workspace, r
 const COPY_WAITS = [1500, 3000, 6000]; // before the second, third and fourth try
 const strays = new Set(); // copies that could not be stopped: nothing is continued while one of them may run
 let stops = createStops(); const stopsIn = (dir) => { stops = createStops(dir); }; // (where they are noted is told by main.js)
-const ending = (claudeBin, job, more = {}) => endSession({ job, list: () => listSessions(claudeBin), stop: async (id) => { const r = await stops.asked(id, (born) => run(claudeBin, ['stop', id], { born })); return r.code === 0 ? { ok: true } : { ok: false, error: clip(r.out, 300) || `claude stopped with code ${r.code}` }; }, see: (l) => seen(l, job), ...more }).then((x) => { if (x.ok) { wasHere.delete(job); wasEnded.add(job); } return x; });
+const ending = (claudeBin, job, more = {}) => endSession({ job, list: () => listSessions(claudeBin), stop: async (id) => { const r = await stops.asked(id, (born) => run(claudeBin, ['stop', id], { born, start: apart })); return r.code === 0 ? { ok: true } : { ok: false, error: clip(r.out, 300) || `claude stopped with code ${r.code}` }; }, see: (l) => seen(l, job), ...more }).then((x) => { if (x.ok) { wasHere.delete(job); wasEnded.add(job); } return x; });
 async function stopCopy(claudeBin, id) {
   strays.add(id);
   for (let i = 0; i < 3; i += 1) {

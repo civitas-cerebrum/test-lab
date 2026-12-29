@@ -285,10 +285,11 @@ function tail(file, st, upTo = Infinity) {
 }
 
 
-function exec(bin, args, { cwd, env, timeoutMs = 30000, born = () => {} } = {}) {
+const { createStops, apart } = require('../stops');
+function exec(bin, args, { cwd, env, timeoutMs = 30000, born = () => {}, start = spawn } = {}) {
   return new Promise((resolve) => {
     let out = ''; let child;
-    try { const l = launchWith(bin, args); child = spawn(l.file, [...l.pre, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); born(child); } catch (e) { return resolve({ code: -1, out: e.message }); }
+    try { const l = launchWith(bin, args); child = start(l.file, [...l.pre, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); born(child); } catch (e) { return resolve({ code: -1, out: e.message }); }
     // (answered here too: a program it started can keep its output open after it is killed, and `close` then never comes)
     const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } resolve({ code: -1, late: true, out: 'Claude Code did not answer in time' }); }, timeoutMs);
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out: e.code === 'ENOENT' ? 'Claude Code is not installed on this computer' : String(e.message) }); });
@@ -308,7 +309,7 @@ const NO_BASH = 'Git for Windows was not found on this computer. A run needs its
 // dataDir: Test Lab's own folder; the guard script and each session's settings live there, outside what a run may write
 // startMs, lateMs: how long a start may take, and how long its session is looked for after that
 function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () => os.homedir(), dataDir, node = () => (process.versions.electron ? onPath('node', process.platform === 'win32' ? ['.exe'] : ['']) : process.execPath) }) {
-  const stops = require('../stops').createStops(path.join(dataDir, 'stops')); const guard = path.join(dataDir, 'guard', 'run-hook.js');
+  const stops = createStops(path.join(dataDir, 'stops')); const guard = path.join(dataDir, 'guard', 'run-hook.js');
   // the guard is copied out of the app (a packaged app's files are inside an archive Node cannot run from)
   const putFile = (from) => { const file = path.join(dataDir, 'guard', path.basename(from)); const src = fs.readFileSync(path.join(__dirname, from)); fs.mkdirSync(path.dirname(file), { recursive: true }); let had = null; try { had = fs.readFileSync(file); } catch { /* first time */ } if (!had || !had.equals(src)) fs.writeFileSync(file, src); return file; };
   const putGuard = () => putFile('run-hook.js'); const putTeamGuard = () => { putFile('run-hook.js'); return putFile('run-custom.js'); }; // (it asks the first one which tools run commands)
@@ -406,7 +407,7 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   }
   async function stop(job) {
     if (!JOB.test(String(job ?? ''))) return { ok: false, error: 'No session to stop' };
-    const r = await stops.asked(job, (born) => exec(bin(), ['stop', job], { born }));
+    const r = await stops.asked(job, (born) => exec(bin(), ['stop', job], { born, start: apart }));
     return r.code === 0 ? { ok: true } : { ok: false, error: clip(r.out, 300) || `claude stopped with code ${r.code}` };
   }
   // copies Test Lab caused and Claude Code did not stop yet: tried again until it says so, or lists them no more

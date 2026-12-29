@@ -9,8 +9,14 @@
 // A process is known by its number and by when it started: the system gives a number to another program later, and that one is
 // never touched. One nobody can tell about is waited for, and left alone: also one whose note cannot be read, known by the
 // note's name (<session>-<number>.json). Its note stays until it is gone.
-const fs = require('node:fs'); const path = require('node:path'); const { execFile } = require('node:child_process');
+const fs = require('node:fs'); const path = require('node:path'); const { execFile, spawn } = require('node:child_process');
 const WIN = process.platform === 'win32'; const LIMIT = 30000; const NEAR = 3000; // (ps tells whole seconds)
+// Windows ends what a program started when that program ends, unless it was started apart from it: a stop on its way would be
+// lost with Test Lab, and the session would go on. (Elsewhere it goes on by itself.) A program started apart has no console, so
+// what it starts in its turn would open a window: this app's own Node goes in between, and gives it a hidden one. The number of
+// that one is noted; it ends when the stop does, and takes the stop with it when it is ended.
+const BETWEEN = "const e = { ...process.env }; delete e.ELECTRON_RUN_AS_NODE; const [file, ...args] = process.argv.slice(1); const c = require('node:child_process').spawn(file, args, { stdio: 'inherit', windowsHide: true, env: e }); c.on('error', (x) => { console.error(x.message); process.exit(1); }); c.on('exit', (code) => process.exit(code ?? 1));";
+const apart = (file, args, opts, on = WIN) => (on ? spawn(process.execPath, ['-e', BETWEEN, '--', file, ...args], { ...opts, detached: true, windowsHide: true, env: { ...(opts.env ?? process.env), ELECTRON_RUN_AS_NODE: '1' } }) : spawn(file, args, opts));
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const lives = (pid) => { try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; } };
 const ask = (file, args, env) => new Promise((r) => { execFile(file, args, { env, encoding: 'utf8', timeout: 8000, windowsHide: true }, (err, out) => r(err ? '' : String(out).trim())); });
@@ -44,4 +50,4 @@ function createStops(dir = null, { limit = LIMIT } = {}) {
     async settle(job, said) { let ok = true; for (const x of noted(job)) ok = await over(x, true, said) && ok; return ok; },
   };
 }
-module.exports = { createStops, startOf };
+module.exports = { createStops, startOf, apart };
