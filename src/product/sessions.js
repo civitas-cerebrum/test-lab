@@ -162,7 +162,7 @@ function createSight({ everyMs = 500, goneMs = 60e3 } = {}) {
     ask(list, job, { ended = false, says = () => null, size = null } = {}) {
       if (!list) return 'doubt'; const s = list.find((x) => x.id === job); if (s) { missed.delete(job); return phaseOf(s) === 'gone' ? 'gone' : 'here'; }
       if (ended) return 'gone'; const at = Date.now(); let m = missed.get(job); const fresh = { at, waited: 0, list, lists: 1, others: list.length ? 1 : 0, size };
-      if (!m || (size !== null && m.size !== null && size > m.size)) { missed.set(job, m = fresh); return 'doubt'; } m.size = size ?? m.size;
+      if (!m || (size !== null && m.size !== null && size > m.size)) { missed.set(job, m = fresh); return 'doubt'; } m.size = size ?? m.size; if (at < m.at) m.at = at; /* (the clock was put back) */
       if (m.list !== list && at - m.at >= everyMs * 0.8) Object.assign(m, { list, at, waited: m.waited + Math.min(at - m.at, goneMs / 3), /* (a computer that slept in between waited no longer for it) */ lists: m.lists + 1, others: list.length ? m.others + 1 : 0 });
       if (!m.gone && m.lists >= 2) { const x = says(); m.gone = m.waited >= goneMs || x === 'stopped' || (x !== 'works' && m.others >= 2); } return m.gone ? 'gone' : 'doubt';
     },

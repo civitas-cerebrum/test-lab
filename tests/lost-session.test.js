@@ -79,6 +79,7 @@ const check = async (id, name, fn) => { if (only && only !== id) return; try { a
   });
   await check('asleep', 'a computer that slept between two lists has not waited for it', async () => {
     const { createSight } = require('../src/product/sessions.js'); const real = Date.now; let t = real(); Date.now = () => t; try { const s = createSight({ everyMs: 500, goneMs: 60e3 }); assert.equal(s.ask([{ id: 'a', state: 'working' }], 'a'), 'here'); assert.equal(s.ask([], 'a'), 'doubt'); t += 8 * 3600e3; assert.equal(s.ask([], 'a'), 'doubt'); for (let i = 0; i < 3; i += 1) t += 20e3, s.ask([], 'a'); assert.equal(s.ask([], 'a'), 'gone');
+      const b = createSight({ everyMs: 500, goneMs: 60e3 }); b.ask([{ id: 'z' }], 'a'); t -= 3600e3; b.ask([{ id: 'z' }], 'a'); t += 500; assert.equal(b.ask([{ id: 'z' }], 'a'), 'gone', 'the clock was put back, and it is waited for until it has caught up');
       const g = createSight({ everyMs: 500, goneMs: 60e3 }); for (let i = 0; i < 30; i += 1) { t += 5e3; assert.equal(g.ask([], 'a', { size: i }), 'doubt', 'it writes on, and is taken for ended'); } assert.equal(g.ask(null, 'a'), 'doubt'); assert.equal(g.ask([], 'a', { ended: true }), 'gone'); } finally { Date.now = real; }
   });
   await check('coordinator', 'the coordinator is not taken for ended by an empty list either', async () => {
