@@ -1910,7 +1910,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     { const left = holding(pid); if (left) return { ok: false, held: true, error: heldBy(left) }; }
     if (beingSent(pid, key)) return { ok: false, error: SENDING(key) };
     { const no = noEngine(); if (no) return { ok: false, error: no }; }
-    const held = holder(key, pid, !!opts.alone && !known?.hereToo, undefined, by !== 'queue'); // (a press looks at the loop's files now: it may have let go a moment ago)
+    const held = holder(key, pid, !!opts.alone && !known?.hereToo, undefined, !opts.alone); // (a press looks at the loop's files now: it may have let go a moment ago. A start in its turn looks just before it starts)
     if (held) { noteHeld(pid, key, held); return { ok: false, held: true, error: held }; }
     const p = projects.get(pid); const need = p ? needOf(p, peek(pid).tickets[key], { resume: !!opts.resume, withoutUntrusted: !!opts.withoutUntrusted }) : [];
     if (need.length) return heldByTrust(p, need);
