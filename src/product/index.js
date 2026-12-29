@@ -16,7 +16,7 @@ const { createApprovals } = require('./approvals');
 const { setupCustom } = require('./custom-ipc');
 const { createTeam, pluginOf } = require('./team'); const { customOf } = require('./custom');
 const { createPublisher } = require('./publish');
-const { createReports } = require('./report');
+const { createReports } = require('./report'); const { broughtBack } = require('./safe-file');
 const { rulesFile, cachedRules, isUrl, RULES_MAX } = require('./team-rules');
 const coord = require('../coordinator.js');
 
@@ -50,7 +50,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const demo = dev && process.env.TEST_LAB_ENGINE === 'fake';
   const pluginPath = pkgDir('@civitas-cerebrum/achilles');
   // New runs use the newest verified Achilles; a run in flight keeps the copy it started with.
-  const achilles = createAchilles({ bundledDir: pluginPath, dataDir: path.join(data, 'achilles'), inUse: () => pipeline.achillesInUse(), ...(dev && process.env.TEST_LAB_NPM_REGISTRY ? { registry: process.env.TEST_LAB_NPM_REGISTRY } : {}) });
+  const achilles = createAchilles({ bundledDir: pluginPath, dataDir: path.join(data, 'achilles'), inUse: () => pipeline.achillesInUse(), restored: (e) => setImmediate(() => notify(broughtBack(e))), /* (read right below, before anything can be told) */ ...(dev && process.env.TEST_LAB_NPM_REGISTRY ? { registry: process.env.TEST_LAB_NPM_REGISTRY } : {}) });
   if (achilles.auto()) achilles.update().then((r) => { send('studio-changed', { achilles: true }); if (r.updated) notify({ kind: 'update', id: `achilles:${r.version ?? r.note ?? Date.now()}`, target: { screen: 'studio' }, title: 'Achilles was updated', body: r.note }); }).catch(() => {});
   const claudeOverride = dev ? process.env.TEST_LAB_CLAUDE_BIN ?? null : null;
   const jiraBase = dev ? process.env.TEST_LAB_JIRA_BASE ?? null : null;
@@ -110,7 +110,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
   // A damaged choice comes back from its last good copy. Without one nobody knows whose sign-in runs may use, so none starts
   // until the person has chosen again (noEngine: why, in words).
-  const engineChoice = require('../choices').createChoices({ file: path.join(data, 'engine.json'), what: 'The settings of how runs use Claude', ok: (j) => ENGINES.includes(j.mode) || typeof j.lost === 'string' });
+  const engineChoice = require('../choices').createChoices({ file: path.join(data, 'engine.json'), what: 'The settings of how runs use Claude', ok: (j) => ENGINES.includes(j.mode) || typeof j.lost === 'string', restored: (e) => notify(broughtBack(e)) });
   const noEngine = () => { const why = engineChoice.note(); return why ? `${why}. No run starts until you choose in Settings → App what runs use: Claude Code or an API key.` : null; };
   const readEngine = () => (noEngine() ? null : engineChoice.read().mode ?? 'claude-code');
   { const why = noEngine(); if (why) notify({ kind: 'needs-you', always: true, id: `engine:${why}`, target: { screen: 'settings' }, title: 'No run starts: choose what runs use', body: why }); }

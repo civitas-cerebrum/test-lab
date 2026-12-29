@@ -43,7 +43,7 @@ function createPrefs(file) {
   // One that is there and cannot be read now is not taken for none: the choices stay as last known, and nothing is written over it.
   // A damaged one is put aside, and its last good copy takes its place (src/product/safe-file.js).
   let last = null; const held = () => { try { fs.readFileSync(file); return null; } catch (err) { return err.code === 'ENOENT' ? null : err.code ?? 'error'; } };
-  const safe = require('./product/safe-file').createSafeFile({ file, what: "the coordinator's settings", space: 2 }); let lost = null; safe.heard((e) => { if (!e.restored) lost = e; });
+  const safe = require('./product/safe-file').createSafeFile({ file, what: "the coordinator's settings", space: 2 }); let lost = null; let back = null; let tell = null; safe.heard((e) => { if (!e.restored) lost = e; else if (tell) tell(e); else back = e; });
   const unsure = (unread) => ({ ...DEFAULTS, stoppedByUser: true, unread }); const save = (x) => { try { fs.mkdirSync(path.dirname(file), { recursive: true }); safe.write(x); } catch { /* next time */ } };
   const read = () => {
     const no = held(); if (no) return last ? { ...DEFAULTS, ...last } : unsure(`${file} cannot be read (${no})`);
@@ -54,6 +54,7 @@ function createPrefs(file) {
   };
   return {
     read,
+    restored(fn) { tell = fn; if (back) fn(back); back = null; }, // its copy took its place: read before anybody could be told
     set(patch) {
       const next = { ...read(), ...patch, at: new Date().toISOString() }; if ('stoppedByUser' in patch) delete next.unread; last = next; if (!held()) save(next); return next;
     },
