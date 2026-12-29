@@ -568,7 +568,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .dialog { width: 560px; max-width: calc(100vw - 40px); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; box-shadow: 0 20px 60px rgba(0, 0, 0, .5); max-height: calc(100vh - 40px); overflow: auto; }
 .dialog:has(.ap-post) { width: 720px; } .dialog:has(.ap-post) .row { position: sticky; bottom: -18px; margin: 0 -20px -18px; padding: 12px 20px 18px; background: var(--panel); } /* long: its buttons stay in view in a small window */
 .dialog h3 { margin: 0 0 8px; font-size: 14px; }
-.dialog ul { padding-left: 18px; margin: 8px 0; }
+.dialog ul { padding-left: 18px; margin: 8px 0; } .dialog [data-goes] { display: flow-root; } /* (its margins count as its height: askPost keeps that) */
 .dialog .row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; margin-top: 16px; } .dialog .row .btn { max-width: 100%; white-space: normal; padding-block: 4px; } /* a long label takes a line of its own; pushed out to the left, a button could not be reached */
 .btn.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
 

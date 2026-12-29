@@ -1342,11 +1342,12 @@ function confirmPostHtml(t, d, pid) {
   return `<h3>Post to ${esc(t.key)}?</h3>${ofProject(pid)}<div data-goes aria-live="polite">${postGoesHtml(t, d, new Set())}</div>${has.length ? `<div data-has><b>${esc(t.key)} has this already.</b> It is left out unless you tick it to send it again:${has.map((h) => `<label class="s-item"><input type="checkbox" data-again="${esc(h.id)}"> <span>${esc(name(h))}${h.at ? ` <span class="faint">sent ${esc(ago(h.at))}</span>` : ''}</span></label>`).join('')}</div>` : ''}${dropped ? `<div class="faint">Not filed: ${dropped} bug${dropped === 1 ? '' : 's'}</div>` : ''}${maybe ? `<div class="s-warn" data-confirm-maybe>${maybe === 1 ? 'A bug' : `${maybe} bugs`} of this draft may already be in Jira: no answer came. ${maybe === 1 ? 'It is' : 'They are'} not filed again, and stay${maybe === 1 ? 's' : ''} on the ticket until you say what is there.</div>` : ''}${postRecord.barred(d).map((w) => `<div class="s-warn" data-confirm-barred>${esc(t.key)} is not moved to ${esc(w.to)}: ${esc(w.error.replace(/^not moved: /, ''))}.</div>`).join('')}${secrets.length ? `<div data-confirm-secrets>${secrets.map((x) => `<div class="s-warn">⚠ ${esc(x)}</div>`).join('')}${t.canHide ? `<div>It is sent as text, and Test Lab keeps it in its files on this computer, also after the post. You can hide it first.</div>` : ''}</div>` : ''}${d.gate?.hold && !d.gate.stale ? `<div class="s-warn" data-confirm-hold>⚠ The check asks you to look first: ${esc(d.gate.hold)}</div>` : ''}`;
 }
 // Asks it. What is ticked goes into `again`, and the list above the boxes says at once what goes now. Its place is as high
-// as it gets with every box ticked: a line more would move the next box from under the pointer
+// as it gets, with every box ticked or with all but the comment's (a line then says that the comment does not name the bugs):
+// a line more would move the next box from under the pointer
 function askPost(t, pid, again) {
   const asked = confirmDialog(confirmPostHtml(t, t.draft, pid), [['back', 'Back'], ...(t.canHide ? [['hide', 'Hide it (••••••)']] : []), ['post', t.has?.length ? 'Post' : postLabel(t.draft), 'primary']]);
   const goes = $('#overlay [data-goes]'); const draw = (ids) => { goes.innerHTML = postGoesHtml(t, t.draft, ids); return goes.offsetHeight; };
-  if (t.has?.length) goes.style.minHeight = `${Math.max(draw(new Set(t.has.map((h) => h.id))), draw(again))}px`;
+  if (t.has?.length) { const all = t.has.map((h) => h.id); goes.style.minHeight = `${Math.max(draw(new Set(all)), draw(new Set(all.filter((id) => id !== 'comment'))), draw(again))}px`; }
   for (const c of document.querySelectorAll('#overlay [data-again]')) c.onchange = () => { if (c.checked) again.add(c.dataset.again); else again.delete(c.dataset.again); draw(again); };
   return asked;
 }
