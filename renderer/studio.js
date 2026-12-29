@@ -1106,7 +1106,8 @@ const pressSays = (t) => { const busy = studio.status?.active?.key; const goesOn
 // what "queued" means right now: only auto pick-up (or a run somebody asked for) starts a queued ticket by itself
 function queuedSays(t) {
   const st = studio.status; const busy = busyKey();
-  // an attached session picks the tickets: Test Lab starts none by itself but what the person asked for here
+  // an attached session picks the tickets: Test Lab starts none by itself but what the person asked for here (who holds one it works on is said above)
+  if (t.held && st?.auto && st.on && !(t.asked && t.pressed)) return `Test Lab does not start it by itself. To test it here once it is free, press ${busy ? `"${askedText(busy, false)}"` : 'Run test'}.`;
   if (st?.auto && st.on && !(t.asked && t.pressed)) return `${st.auto.name} picks up this project's tickets, in its own session, so Test Lab does not start this one by itself. To test it here, press ${busy ? `"${askedText(busy, false)}"` : 'Run test'}.`;
   const at = t.place > 1 ? ` It is ${nth(t.place)} in the queue.` : '';
   if (t.held) return t.asked || st?.on ? 'It is in the queue and starts by itself once it is free.' : `It is in the queue. Auto pick-up is off, so it does not start by itself: press ${busy ? `"${askedText(busy, false)}"` : 'Run test once it is free'}.`;

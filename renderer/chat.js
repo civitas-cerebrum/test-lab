@@ -224,7 +224,7 @@ function renderChat() {
   const h = ownOf(chat.health); const co = chat.health?.coordinator ?? chat.co?.coordinator;
   const stopped = coordStopped(); const w = coordWord();
   // one word about its state: not "ready" beside a question it is asking
-  const modeText = !h || stopped || h.status === 'needs-you' ? '' : h.mode === 'watching' ? ' · watching Jira' : ' · ready';
+  const modeText = !h || stopped || h.status === 'needs-you' ? '' : h.status === 'stale' ? ` · ${h.label}` : h.mode === 'watching' ? ' · watching Jira' : ' · ready';
   el.classList.add('wide');
   applyPanelWidth(el); layoutDock();
   const start = !stopped ? '' : `<div class="c-start">${ibtn('play', h.problem ? 'Try starting it again' : 'Start: continue its conversation', `data-chat="${h.problem ? 'retry' : 'start'}"`, 'primary big')}<div class="c-start-t"><div><b>${esc(co?.name ?? 'QA Loop')} is ${h.problem ? 'not running' : 'stopped'}</b> <span class="dim">· ${esc(h.problem ? h.problem.why : h.stoppedByUser ? 'you stopped it · its conversation is kept' : (h.reason ?? 'its conversation is kept'))}</span></div>${chat.startInfo?.command ? `<code>${esc(chat.startInfo.command)}</code>` : ''}</div></div>`;

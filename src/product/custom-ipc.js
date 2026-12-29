@@ -7,7 +7,8 @@ const { shape, withPart, customProblems, PARTS, COMMANDS, NOTHING, minutesLeft }
 function setupCustom({ ipcMain, P, projects, pub, approvals, audit = null, reveal = () => {}, before = () => {}, onSaved = () => {}, checks = {}, more = () => ({}) }) {
   const info = (pid) => {
     const p = projects.get(pid); const c = shape(p.custom ?? {});
-    return { custom: c, plain: NOTHING, used: !!p.custom, neverRuns: minutesLeft(c.admission.blackouts) < 60, open: p.customOpen ?? null, commands: approvals.states(p), values: Object.fromEntries(Object.entries(COMMANDS).map(([id, k]) => [id, k.values])), ...more(p, c) };
+    const wrong = {}; for (const x of p.custom ? customProblems(c) : []) wrong[x.part] ??= x.text; // what stands in the file and could not be saved here: no run starts with it (team.js)
+    return { custom: c, plain: NOTHING, wrong, used: !!p.custom, neverRuns: minutesLeft(c.admission.blackouts) < 60, open: p.customOpen ?? null, commands: approvals.states(p), values: Object.fromEntries(Object.entries(COMMANDS).map(([id, k]) => [id, k.values])), ...more(p, c) };
   };
   ipcMain.handle('studio-custom-info', P((pid) => ({ ok: true, ...info(pid) })));
   ipcMain.handle('studio-save-custom', P(async (pid, part, value) => {

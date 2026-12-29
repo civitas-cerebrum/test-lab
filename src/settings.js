@@ -78,9 +78,10 @@ function quote(v) {
   throw new Error("This value has an apostrophe together with a quote, $, backslash or backtick, which an env file cannot hold safely");
 }
 
-// Changes only the named keys; every other line, comment and blank stays as it was.
+// Changes only the named keys; every other line, comment and blank stays as it was, and so do the file's line ends: a changed
+// line keeps its own, an added one gets the file's.
 function editEnv(text, changes) {
-  const lines = (text ?? '').split('\n');
+  const cr = /\r\n/.test(text ?? '') ? '\r' : ''; const lines = (text ?? '').split('\n');
   const left = new Map(Object.entries(changes));
   const keyOf = (line) => line.match(/^(\s*(?:export\s+)?)([A-Z0-9_]+)(\s*=\s*)/);
   // Readers take the last line that sets a key, so that is the one to rewrite.
@@ -91,27 +92,42 @@ function editEnv(text, changes) {
     if (!m || last.get(m[2]) !== i) return line;
     const v = left.get(m[2]);
     left.delete(m[2]);
-    return `${m[1]}${m[2]}${m[3]}${quote(v)}`;
+    return `${m[1]}${m[2]}${m[3]}${quote(v)}${line.endsWith('\r') ? '\r' : ''}`;
   });
   if (left.size) {
-    while (out.length && out.at(-1) === '') out.pop();
-    for (const [k, v] of left) out.push(`${k}=${quote(v)}`);
+    while (out.length && /^\r?$/.test(out.at(-1))) out.pop();
+    if (cr && out.length && !out.at(-1).endsWith('\r')) out.push(`${out.pop()}\r`); // (its last line had no end yet)
+    for (const [k, v] of left) out.push(`${k}=${quote(v)}${cr}`);
     out.push('');
   }
   return out.join('\n');
 }
 
-function writePrivate(file, text) {
-  if (isDir(file)) throw new Error(`${file} is a folder, and Test Lab saves a file there. Nothing was saved in it: move the folder away, then save again.`);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const target = fs.existsSync(file) ? fs.realpathSync(file) : file; // a linked .env keeps pointing where it did
-  const tmp = `${target}.test-lab.tmp`;
+// Several files, all or none: every text is written next to its file first, then they take their places one after the other.
+// When one cannot, those before it get back what they held; what could not be put back is named, so nobody has to guess.
+function writeAll(todo) {
+  const { patient } = require('./product/safe-file'); const why = (err) => (err.code ? `${err.code}` : String(err.message ?? err)); const ready = [];
+  const put = (target, text, mode) => { const tmp = `${target}.test-lab.tmp`; try { fs.rmSync(tmp, { force: true }); fs.writeFileSync(tmp, text, { mode }); } catch (err) { fs.rmSync(tmp, { force: true }); throw err; } return tmp; }; // (it holds the secret as text: never left behind)
+  const drop = () => { for (const x of ready) try { fs.rmSync(x.tmp, { force: true }); } catch { /* its folder does not let it go; nothing more can be done */ } };
+  let at = null;
   try {
-    fs.writeFileSync(tmp, text, { mode: 0o600 });
-    require('./product/safe-file').patient(() => fs.renameSync(tmp, target)); // (Windows refuses while somebody reads it)
-  } catch (err) { fs.rmSync(tmp, { force: true }); throw err; } // it holds the secret as text: never left behind
-  try { fs.chmodSync(target, 0o600); } catch { /* not every file system has modes */ }
-  return target;
+    for (const [file, text] of todo) {
+      at = file; if (isDir(file)) throw Object.assign(new Error(`${file} is a folder, and Test Lab saves a file there. Nothing was saved: move the folder away, then save again.`), { said: true });
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const there = fs.existsSync(file); const target = there ? fs.realpathSync(file) : file; // a linked .env keeps pointing where it did
+      ready.push({ file, target, was: there ? patient(() => fs.readFileSync(target)) : null, mode: there ? fs.statSync(target).mode & 0o777 : 0o600, tmp: put(target, text, 0o600) });
+    }
+    for (const x of ready) { at = x.file; patient(() => fs.renameSync(x.tmp, x.target)); x.done = true; } // (Windows refuses while somebody reads it)
+  } catch (err) {
+    drop(); const changed = [];
+    for (const x of ready.filter((y) => y.done).reverse()) try {
+      if (x.was == null) fs.rmSync(x.target); else { const tmp = put(x.target, x.was, x.mode); try { patient(() => fs.renameSync(tmp, x.target)); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; } }
+    } catch { changed.unshift(x.file); }
+    if (err.said) throw err;
+    throw new Error(`${at} could not be written (${why(err)}). ${changed.length ? `${changed.join(' and ')} ${changed.length > 1 ? 'were' : 'was'} already changed and could not be put back: what you typed is in there. Nothing else was saved.` : 'Nothing was saved: every file is as it was.'}`);
+  }
+  for (const x of ready) try { fs.chmodSync(x.target, 0o600); } catch { /* not every file system has modes */ }
+  return ready.map((x) => x.target);
 }
 
 function paths(env = process.env) {
@@ -205,7 +221,7 @@ function save({ values = {}, workspace, roots = [], target, env = process.env })
   if (token) {
     if (p.inline) byFile.qa.JIRA_API_TOKEN = token;
     else {
-      todo.push([p.tokenFile, `${token}\n`]);
+      todo.push([p.tokenFile, `${token}${/\r\n$/.test(readText(p.tokenFile) ?? '') ? '\r\n' : '\n'}`]);
       if (!p.values.JIRA_API_TOKEN_FILE) byFile.qa.JIRA_API_TOKEN_FILE = p.tokenFile;
     }
   }
@@ -219,10 +235,7 @@ function save({ values = {}, workspace, roots = [], target, env = process.env })
     const file = path.join(dir, name);
     todo.push([file, editEnv(textToChange(file), byFile[kind])]);
   }
-  { const dir = todo.find(([f]) => isDir(f)); if (dir) writePrivate(...dir); } // (it says why, before the others are written)
-  const written = [];
-  for (const [file, text] of todo) written.push(writePrivate(file, text));
-  return { written };
+  return { written: writeAll(todo) };
 }
 
 module.exports = { GROUPS, describe, save, jiraCredentials, isSecretFile, parseEnv, editEnv, paths };

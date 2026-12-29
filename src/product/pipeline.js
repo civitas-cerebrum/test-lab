@@ -1875,6 +1875,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // alone: a start nobody pressed; a person may test a ticket that another project here has posted already
   // fresh: the loop's files are read now, not as they were at the last look
   const holder = (key, pid = null, alone = false, near = nearOf(pid), fresh = false) => { try { const h = heldElsewhere(key, fresh); if (h) return h; } catch { /* nobody holds it */ } if (pid && alone && ownLeft(pid, key)) return `${OWN_LEFT(key)} It starts when that one has ended.`; const o = pid ? elsewhere(pid, key, near) : null; return o && (o.now || alone) ? `${o.text}, so it waits here.${o.now ? '' : ' To test it here all the same, run it yourself.'}` : null; };
+  const byLoop = (key) => { try { return heldElsewhere(key) ?? null; } catch { return null; } };
   // Another project of this Test Lab with the same Jira project (their filters can find the same ticket): what it does or
   // did with this one. now: it is at it at this moment. posting: it is sending. { now, posting, text } or null
   // near: the other projects and their tickets, looked up once for a whole list (nearOf), and only when a ticket needs it
@@ -1897,7 +1898,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   const noteHeld = (pid, key, why) => { const t = peek(pid).tickets[key]; if (t && !IN_HAND.includes(t.state) && t.error !== why) update(pid, (st) => { Object.assign(st.tickets[key], { error: why, heldSaid: why }); }); };
   // It was true when it was written down: what is shown is what holds the ticket now, or nothing (read, never stored).
   // (what an earlier build wrote down is known by its words)
-  const heldNow = (pid, t, near) => (t.error && (t.error === t.heldSaid || / in the project ".*", so it waits here\.$/.test(t.error)) && !IN_HAND.includes(t.state) ? ((h) => ({ error: h, held: !!h }))(holder(t.key, pid, t.state === 'queued' && !t.hereToo, near)) : {});
+  // A ticket in the queue says it before anybody pressed Run test: what the page says and what a press does are one look.
+  const heldNow = (pid, t, near) => ((t.state === 'queued' && !t.error && !t.needsOk) ? ((h) => (h ? { error: h, held: true } : {}))(byLoop(t.key)) : t.error && (t.error === t.heldSaid || / in the project ".*", so it waits here\.$/.test(t.error)) && !IN_HAND.includes(t.state) ? ((h) => ({ error: h, held: !!h }))(holder(t.key, pid, t.state === 'queued' && !t.hereToo, near)) : {});
   async function run(pid, key, opts = {}) {
     const mine = !opts.alone && !opts.by && !opts.resume; const known = peek(pid).tickets[key]; // nothing but the window calls it like that
     const by = known?.pressed || mine ? 'person' : opts.by ?? (known?.asked || known?.rerunAsked ? 'coordinator' : 'queue');
@@ -1908,7 +1910,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     { const left = holding(pid); if (left) return { ok: false, held: true, error: heldBy(left) }; }
     if (beingSent(pid, key)) return { ok: false, error: SENDING(key) };
     { const no = noEngine(); if (no) return { ok: false, error: no }; }
-    const held = holder(key, pid, !!opts.alone && !known?.hereToo);
+    const held = holder(key, pid, !!opts.alone && !known?.hereToo, undefined, by !== 'queue'); // (a press looks at the loop's files now: it may have let go a moment ago)
     if (held) { noteHeld(pid, key, held); return { ok: false, held: true, error: held }; }
     const p = projects.get(pid); const need = p ? needOf(p, peek(pid).tickets[key], { resume: !!opts.resume, withoutUntrusted: !!opts.withoutUntrusted }) : [];
     if (need.length) return heldByTrust(p, need);
@@ -3461,7 +3463,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     // auto pick-up on or off. One that stopped part-way stays in the queue as one to go on with.
     runAfter(pid, key) {
       const busy = live.get(pid)?.key ?? starting.get(pid) ?? null; if (busy === key) return { ok: true, already: true }; if (beingSent(pid, key)) return { ok: false, error: SENDING(key) };
-      const held = holder(key, pid, false); if (held) { if (peek(pid).tickets[key]?.state === 'queued') noteHeld(pid, key, held); return { ok: false, held: true, error: held }; }
+      const held = holder(key, pid, false, undefined, true); if (held) { if (peek(pid).tickets[key]?.state === 'queued') noteHeld(pid, key, held); return { ok: false, held: true, error: held }; }
       const kept = (t) => t.runs?.some((r) => r.sessionId && r.job && r.sdir); // (a session to go on in)
       const t0 = peek(pid).tickets[key]; if (!t0 || IN_HAND.includes(t0.state) || (t0.state === 'paused' && !kept(t0))) return { ok: false, error: 'That ticket is already in hand' };
       const goesOn = (t0.state === 'paused' && !awayOf(projects.get(pid), t0)) || (t0.state !== 'queued' && t0.state !== 'removed' && recovery(pid, t0).resumable); const too = !!elsewhere(pid, key); let ok = false;
@@ -3497,7 +3499,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       if (tested && t0.state === 'awaiting-approval' && t0.draft && !discardDraft) return { ok: false, error: `${key} has a draft that waits for the owner's approval. Ask the owner first; to replace it anyway send "discardDraft": true with the rerun (the draft is then kept on the ticket among its earlier drafts).` };
       // (said before anything of the ticket changes: "not started" means it is as it was)
       if (inDoubt(pid)) return { ok: false, held: true, error: `A data file of Test Lab was damaged, so nothing starts by itself in ${name} until the owner confirms it in Test Lab.` };
-      const held = holder(key, pid, true); if (held) { if (t0?.state === 'queued') noteHeld(pid, key, held); return { ok: false, held: true, error: held }; }
+      const held = holder(key, pid, true, undefined, true); if (held) { if (t0?.state === 'queued') noteHeld(pid, key, held); return { ok: false, held: true, error: held }; }
       const inside = !!beyond?.stage && (!t0 || (t0.stage ?? 'main') === beyond.stage.id); const outside = !inside && (!t0 || (t0.outside ?? !!t0.manual)); // the pickup filter did not bring it
       // What keeps it from starting now, each said in the answer: another ticket runs, the team's quiet hours, a folder the
       // owner has not given their OK for, and rules nobody confirmed. What is asked for waits.

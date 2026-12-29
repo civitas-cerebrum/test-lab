@@ -141,11 +141,22 @@ async function jiraSignedIn(pid) {
 }
 
 /* ---------- Settings → Project: remove it from Test Lab ---------- */
-const removeHtml = (p) => `<h4>Remove</h4>${kv('This project', `<span class="frow2"><button type="button" class="btn danger" data-sheet="project-remove" data-pid="${esc(p.id)}">remove from Test Lab…</button></span>${sheet.removeNote?.pid === p.id ? `<div class="g fail" id="remove-note" style="width:auto;text-align:left" role="alert">It cannot be removed yet:<ul>${sheet.removeNote.list.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}<div class="faint">Takes the project out of Test Lab. The code folder and Jira are not touched.</div>`)}`;
+const leftHtml = (list) => list.map((x) => `<li>${esc(x)}</li>`).join('');
+const removeHtml = (p) => `<h4>Remove</h4>${kv('This project', `<span class="frow2"><button type="button" class="btn danger" data-sheet="project-remove" data-pid="${esc(p.id)}">remove from Test Lab…</button></span>${sheet.removeNote?.pid === p.id ? `<div class="g fail" id="remove-note" style="width:auto;text-align:left" role="alert">It cannot be removed yet:<ul>${leftHtml(sheet.removeNote.list)}</ul></div>` : ''}<div class="faint">Takes the project out of Test Lab. The code folder and Jira are not touched.</div>`)}`;
+// what was in the way is looked at again as long as it stands there: it goes with its reason, without a press
+const STANDS_MS = 2500;
+function watchRemoveNote(note) {
+  setTimeout(async () => {
+    if (sheet.removeNote !== note || sheet.mode !== 'settings') return; const can = await S().projectInUse(note.pid).catch(() => null); if (sheet.removeNote !== note) return;
+    const el = document.getElementById('remove-note'); if (can?.ok && !can.inUse.length) { sheet.removeNote = null; el?.remove(); return; }
+    if (can?.ok && can.inUse.join('\n') !== note.list.join('\n')) { note.list = can.inUse; const ul = el?.querySelector('ul'); if (ul) ul.innerHTML = leftHtml(note.list); }
+    watchRemoveNote(note);
+  }, STANDS_MS);
+}
 async function removeProject(p) {
   if (!p) return; sheet.removeNote = null;
   // what is in the way is said before anything is asked, all of it at once
-  const stop = (r) => { sheet.removeNote = { pid: p.id, list: r?.inUse ?? [r?.error ?? 'It was not removed.'] }; renderSheet(); document.getElementById('remove-note')?.scrollIntoView({ block: 'center' }); };
+  const stop = (r) => { sheet.removeNote = { pid: p.id, list: r?.inUse ?? [r?.error ?? 'It was not removed.'] }; renderSheet(); if (r?.inUse?.length) watchRemoveNote(sheet.removeNote); document.getElementById('remove-note')?.scrollIntoView({ block: 'center' }); };
   const can = await S().projectInUse(p.id); if (!can?.ok || can.inUse.length) return stop(can);
   const st = await S().status(p.id); const ts = st?.tickets ?? [];
   const drafts = ts.filter((t) => t.state === 'awaiting-approval').length; const name = esc(p.name || p.jira.projectKey);

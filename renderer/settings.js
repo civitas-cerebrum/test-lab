@@ -42,6 +42,7 @@ function unsavedIn(p) {
   x.acc.forEach((r, i) => { const pw = box(`[data-access="acc:${i}:password"]`); row('The account', r.label.trim() || r.stored?.label, accProblem(r, x.acc), r.stored || pw || any(r.label, r.username), saved(r) && !pw); });
   out.push(...customUnsaved(p));
   const h = sheet.held?.[p.id] ?? {}; const no = (k) => sheet.said?.[k]?.text?.replace(/^Not saved: /, '') ?? 'It could not be saved.';
+  for (const k of Object.keys(h)) if (k.startsWith('stageName.')) out.push(['The name of a stage', h[k], no(k)]);
   if ('notes' in h) out.push(['What you tell every run', '', no('notes')]); if ('practices.testData.seed' in h && !('practices.testData.mode' in h)) out.push(['The seed command', '', no('practices.testData.seed')]);
   if (sheet.envFail) out.push(['The test environment name', sheet.envEdit, sheet.envNote]); if ('practices.defects.mode' in h) out.push(['How bugs are reported', '', 'Choose the issue type for bugs.']); if ('practices.testData.mode' in h) out.push(['The test data choice', '', 'Give the seed command.']);
   if ((sheet.data?.groups ?? []).some((g) => g.fields.some((f) => { const v = String(sheet.values?.[f.id] ?? '').trim(); return v && v !== String(f.value ?? '').trim(); }))) out.push(['Something in the QA loop workspace\'s own files', '', 'It is saved with "save" there.']);

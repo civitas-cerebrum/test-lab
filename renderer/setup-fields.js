@@ -221,6 +221,7 @@ async function partChanged(el) {
     part = { testData: { mode: v } };
   } else if (path === 'practices.testData.seed') { if (!v) { say('A seed command is needed; the last one is kept.'); return renderSheet(); } part = { testData: { mode: 'seed', seed: v } }; }
   else if (path === 'practices.preMerge.previewUrl') part = { preMerge: { previewUrl: v } };
+  else if (path.startsWith('stageName.')) { if (!v) { say('A stage needs a name; the last one is kept.'); return renderSheet(); } part = { stageName: { id: path.slice(10), name: v } }; }
   else if (path.startsWith('stageEnv.')) { part = { stageEnvironment: { id: path.slice(9), environment: v } }; }
   else return;
   const r = await savePart(p, path, part); // only what this save was about is done; another choice that waits for its second field goes on waiting
@@ -263,6 +264,14 @@ function lostEnvs(p) {
 // beside it saves. Nothing when that stage has one again, or the chosen one went too.
 const envPick = (p, s) => { const to = sheet.envPick?.[p.id]?.[s.id]; const names = (p.environments ?? []).map((e) => e.name); return to && names.includes(to) && !names.includes(s.environment) ? to : ''; };
 const pickSays = (to) => (to ? `Test on ${to}` : 'Test on it');
+// Stages of one name (a file written by hand can have them): a run, a draft and a move name their stage, so nobody could
+// tell them apart. Said here, with a box for the name of each, as long as it is so.
+function sameNames(p) {
+  const all = everyStage(p); const key = (s) => String(s.name).trim().toLowerCase(); const twice = all.filter((s) => all.filter((y) => key(y) === key(s)).length > 1);
+  const done = all.filter((s) => !twice.includes(s) && sheet.said?.[`stageName.${s.id}`]?.ok).map((s) => `<div class="dim" role="status" data-stage-named="${esc(s.id)}">The stage is called "${esc(s.name)}" now.</div>`).join(''); if (!twice.length) return done;
+  const from = (s) => (s.id === 'main' ? p.workflow : s); const picks = (s) => { const x = from(s); const l = (s.id === 'main' ? x.trigger : x.statuses) ?? []; return x.jql ? 'picks up by a query of its own' : l.length ? `picks up from ${l.map((y) => `"${y}"`).join(', ')}` : 'picks up nothing yet'; };
+  return `${done}<div class="g warn s-why" id="same-names" style="width:auto;text-align:left" role="alert">Two stages have one name, so their runs and drafts cannot be told apart. Give one of them another name:${twice.map((s) => { const path = `stageName.${s.id}`; return `<div class="s-row"><input type="text" data-part="${esc(path)}" value="${esc(sheet.held?.[p.id]?.[path] ?? s.name)}" maxlength="60" aria-label="Name of the stage that ${esc(picks(s))}" spellcheck="false" style="width:200px"><span class="dim">${esc(picks(s))}</span>${said(path)}</div>`; }).join('')}</div>`;
+}
 // With more than one environment: which of them each stage tests on. One that names none is given all, the live one too.
 function stageEnvHtml(p) {
   const names = (p.environments ?? []).map((e) => e.name); if (names.length < 2) return '';
@@ -274,7 +283,7 @@ function accessHtml(p) {
   const why = (t) => (t ? `<div class="g warn s-why" style="width:auto">Not saved yet: ${esc(t)}</div>` : '');
   const tell = (r, k) => (r.renamed && String(r[k]).trim() === r.backAs ? `<div class="dim s-back">Another one is called "${esc(r.renamed)}" now, so this one came back as "${esc(r[k])}".</div>` : '') + (r.lostPw ? '<div class="g warn s-why" style="width:auto">Its password could not be brought back. Type it again.</div>' : '');
   const offer = (kind) => found.map((f, i) => [f, i]).filter(([f]) => f.kind === kind).map(([f, i]) => `<span class="frow2"><span class="dim">Found in the folder: <b>${esc(f.name)}</b>${f.url ? ` · ${esc(f.url)}` : ''}${f.file ? ` <span class="faint">(${esc(f.file)})</span>` : ''}</span><button type="button" class="btn" data-sheet="access-found" data-i="${i}">add it</button></span>`).join('');
-  return `<h4 id="sheet-access">Environments and test accounts</h4>
+  return `${sameNames(p)}<h4 id="sheet-access">Environments and test accounts</h4>
     ${kv('Environments', `${x.env.map((e, i) => `<div><div class="s-row">${inp('env', i, 'name', e.name, 'name, e.g. staging')}${inp('env', i, 'url', e.url, 'https://staging.example.com', 'wide')}<button type="button" class="btn" data-sheet="access-del" data-kind="env" data-i="${i}" aria-label="Remove ${esc(e.name || 'this environment')}">remove</button></div>${why(e.touched && envProblem(e, x.env))}${tell(e, 'name')}</div>`).join('')}${undoLine(p, 'env')}${lostEnvs(p)}${stageEnvHtml(p)}${offer('env')}
       <span class="frow2"><button type="button" class="btn" data-sheet="access-add" data-kind="env">+ environment</button>${said('env')}</span>
       <div class="faint">Where runs test. With none, a run asks you.</div>`)}

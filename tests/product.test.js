@@ -1372,6 +1372,8 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     const h = (o) => loop.health({ model: { loop: {} }, coordinator: c, running, home, ...o });
     assert.equal(h({ mode: 'ready' }).status, 'ready', 'ready mode without a watcher is ready, not a warning');
     assert.equal(h({ mode: 'watching' }).label, 'watcher not running', 'watching mode without a watcher is still a warning');
+    { const mine = { ...c, owned: false }; const mode = (asked, co = mine) => coord.modeOf({}, { coordinator: co, asked }); const on = { job: c.job, on: true, met: true }; // an attached session that watched and stopped
+      assert.equal(h({ mode: mode(on), coordinator: mine }).label, 'watcher not running', 'an attached loop that stopped watching is not told'); for (const [a, co] of [[null], [{ ...on, met: false }], [{ ...on, on: false }], [{ ...on, job: 'bbbb2222' }], [on, c], [on, null]]) assert.equal(mode(a, co), 'ready', JSON.stringify([a, co?.owned])); }
     assert.equal(h({ mode: 'watching', seeWatcher: false }).label, 'watching', 'a watcher Test Lab cannot see is not reported missing');
     assert.equal(h({ mode: 'ready', coordinator: { ...c, watching: true } }).mode, 'watching', 'a coordinator that runs the watcher is watching, whatever was chosen');
     // after an answer the list of live sessions can still say "blocked"; the person's own message is never the question
@@ -1406,12 +1408,16 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     { const r = await pipeH.poll(pid); assert(r.ok, `the Jira check failed: ${r.error}`); }
     const queued = pipeH.status(pid).tickets.filter((x) => x.state === 'queued').map((x) => x.key); assert(queued.length, 'something queued');
     for (const k of queued) heldKeys.add(k);
+    { const x = pipeH.status(pid).tickets.find((t) => t.key === queued[0]); assert(x.held && /held by the coordinator/.test(x.error), 'said before anybody pressed Run test (LAB-D400)'); heldKeys.delete(queued[0]); const y = pipeH.status(pid).tickets.find((t) => t.key === queued[0]); assert(!y.held && !y.error, 'and no longer once it let go'); heldKeys.add(queued[0]); }
     const r = await pipeH.run(pid, queued[0]);
     assert.equal(r.ok, false); assert(/held by the coordinator/.test(r.error), r.error); assert.equal(n, 0, 'no run started on a ticket the coordinator holds');
     pipeH.setOn(pid, true); await wait(300);
     assert.equal(n, 0, 'the queue skips tickets the coordinator holds');
     const tk = pipeH.status(pid).tickets.find((x) => x.key === queued[0]); assert.equal(tk.state, 'queued', 'a held ticket waits; it is not failed'); assert(/held by the coordinator/.test(tk.error));
     pipeH.setOn(pid, false); pipeH.close();
+    { // a press reads the loop's files now (LAB-D402): what it held at the last look counts no more, and the queue's own turn does not ask for that
+      let seen = true; const how = []; const P = mk({ dir: `${dir}/stateF`, sessions: counting(() => {}), heldElsewhere: (k, fresh) => { how.push(!!fresh); if (fresh) seen = false; return seen ? `${k} is held by My loop.` : null; } }); assert((await P.poll(pid)).ok); const k = P.status(pid).tickets.find((x) => x.state === 'queued').key; assert.equal(P.status(pid).tickets.find((x) => x.key === k).held, true); assert(!how.includes(true));
+      const r = await P.run(pid, k); assert(!/is held by/.test(r.error ?? ''), `refused for a claim that is gone: ${r.error}`); P.close(); }
     // 20b auto pick-up and the coordinator are one: where the coordinator works the project, this runner starts nothing
     {
       const A = (o) => coord.autoRunner({ pipeline: true, prefs: { keepRunning: true, watcher: false, stoppedByUser: false }, ...o });
@@ -1436,6 +1442,9 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       }
       const at = 1e12; const ask = { job: 'a1', on: true, at };
       assert.equal(A({ coordinator: mine, up: true, asked: ask, now: at + 1000 }).pending, 'on');
+      // it did as it was asked and stopped again by itself (LAB-D401): neither waited for, nor said not to have started
+      for (const now of [at + 1000, at + 6 * 60e3]) { const over = A({ coordinator: mine, up: true, asked: { ...ask, met: true }, now }); assert(over.pending === null && /^My loop no longer watches/.test(over.note) && !/has not|waiting/.test(over.note), over.note); }
+      assert.equal(A({ coordinator: { ...mine, watching: true }, up: true, asked: { ...ask, met: true } }).note, null);
       { const late = A({ coordinator: mine, up: true, asked: ask, now: at + 6 * 60e3 }); assert(late.pending === null && /has not/.test(late.note), 'an unanswered ask is said, not shown as on'); }
       assert(!/mode:|--add-dir|--permission/.test(coord.continueOwnArgs({ sessionId: 's' }).join(' ')), 'an attached session is continued without Test Lab\'s prompt');
       let runs = 0; let co = { by: 'coordinator', name: 'My loop', on: true };
