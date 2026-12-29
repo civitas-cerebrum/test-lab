@@ -81,10 +81,12 @@ function replay(all) {
   return out;
 }
 const linesOf = (file) => { try { return parsed(fs.readFileSync(file, 'utf8').split('\n')); } catch (err) { if (err.code === 'ENOENT') return []; throw err; } };
-// Says once under which limits the lines of an earlier Test Lab were written: before those limits change, or at the next call
+// Says once under which limits the lines of an earlier Test Lab were written: before those limits change, or at the next call.
+// Of two limits on one name (a change nobody has confirmed) the larger one: rather a refused call counted than one that went
+// forgotten. Two that cannot be compared say nothing, and without a limit every line counts.
 function markOld(file, budgets, now = Date.now()) {
   const all = linesOf(file); const known = oldLimits(all); const old = {};
-  for (const name of new Set(all.filter(oldLine).map((j) => j.name))) { const mine = budgets.filter((b) => b.name === name); if (!known.has(name) && mine.length) old[name] = mine.map((b) => [b.limit, b.per]); }
+  for (const name of new Set(all.filter(oldLine).map((j) => j.name))) { const mine = budgets.filter((b) => b.name === name); if (!known.has(name) && mine.length && mine.every((b) => b.per === mine[0].per)) old[name] = [[Math.max(...mine.map((b) => b.limit)), mine[0].per]]; }
   if (Object.keys(old).length) fs.appendFileSync(file, `${JSON.stringify({ t: now, old })}\n`);
 }
 // The file made shorter. Calls older than two days matter to no hour and no day any more, only to a budget per run: they
@@ -133,7 +135,7 @@ function decide(input, team, { now = Date.now(), dir = '.' } = {}) {
     try {
       // (an earlier Test Lab kept the calls of a budget per run in the run's own folder)
       const perRun = mine.filter((b) => b.per === 'run'); if (perRun.length) { markOld(own, perRun, now); const went = replay(linesOf(own)).filter((x) => x.ok); for (const a of of.values()) { const had = went.filter((x) => x.j.name === a.name).reduce((s, x) => s + x.j.n, 0); if (had) a.had = had; } }
-      markOld(file, mine, now); fs.appendFileSync(file, `${JSON.stringify({ t: now, id, run: path.basename(path.resolve(dir)), of: [...of.values()] })}\n`);
+      markOld(file, mine.filter((b) => b.per !== 'run'), now); fs.appendFileSync(file, `${JSON.stringify({ t: now, id, run: path.basename(path.resolve(dir)), of: [...of.values()] })}\n`);
       const r = replay(linesOf(file)).find((x) => x.j.id === id); if (!r) throw new Error('the line is not there'); no = r.ok ? null : r.no;
     } catch { return deny(`Test Lab could not count this call against the team's budget "${mine[0].name}", so it is not made. Report that part blocked with this reason.`); }
     if (no) { const day = (t) => new Date(t).toISOString().slice(0, 10); return deny(`The team's budget "${no.name}" allows ${no.limit} call${no.limit === 1 ? '' : 's'} to ${mine.find((b) => b.name === no.name && b.limit === no.limit && b.per === no.per).host} ${PER[no.per]}; ${no.used} ${no.used === 1 ? 'is' : 'are'} used and this would make ${no.n} more.${no.again ? ` The next is free at ${new Date(no.again).toISOString().slice(day(no.again) === day(now) ? 11 : 0, 16).replace('T', ' ')} UTC.` : ''} Do not go around it: wait, or report that part blocked with this reason.`); }

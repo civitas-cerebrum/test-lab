@@ -312,9 +312,12 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   // team: what the second guard goes by (never-use, budgets, allow rules), or null
   // bash: Windows only; settings written anew for a session keep the one it has
   const bashIn = (cwd) => (process.platform === 'win32' ? gitBash({ files: ['settings.local.json', 'settings.json'].map((f) => path.join(cwd ?? '.', '.claude', f)) }) : null);
+  // Before other limits take the place of the ones in team.json: the calls an earlier Test Lab wrote were held to those
+  const markHeld = (dir) => { let was = null; try { was = JSON.parse(fs.readFileSync(path.join(dir, 'team.json'), 'utf8')); } catch { return; } if (!was?.budgets?.length) return;
+    for (const [f, mine] of [[path.join(dir, 'calls.jsonl'), was.budgets.filter((b) => b.per === 'run')], [was.calls, was.budgets.filter((b) => b.per !== 'run')]]) if (f && mine.length) try { markOld(f, mine); } catch (err) { console.error('calls', err.message); } };
   function setTeam({ dir, autonomy, team = null, bash = null }) {
     const n = node(); const script = putGuard(); { const h = heldOf(dir); if (h.team) putRules(dir, { ...h, team: undefined }); } // (these settings name the second guard themselves, or there is nothing for it to do)
-    if (team) { const f = path.join(dir, 'team.json'); fs.writeFileSync(`${f}.tmp`, JSON.stringify(team, null, 1)); patient(() => fs.renameSync(`${f}.tmp`, f)); }
+    if (team) { markHeld(dir); const f = path.join(dir, 'team.json'); fs.writeFileSync(`${f}.tmp`, JSON.stringify(team, null, 1)); patient(() => fs.renameSync(`${f}.tmp`, f)); }
     const settingsFile = path.join(dir, 'settings.json'); if (!bash) try { bash = JSON.parse(fs.readFileSync(settingsFile, 'utf8')).env?.CLAUDE_CODE_GIT_BASH_PATH ?? null; } catch { /* the first time */ }
     fs.writeFileSync(settingsFile, JSON.stringify(settingsFor({ node: n, script, dir, autonomy, team: team ? { script: putTeamGuard(), allow: (team.allow ?? []).map((r) => r.rule) } : null, phone: fs.existsSync(path.join(dir, 'phones.json')) ? putPhoneGuard() : null, routine: heldRoutine(dir) ? putRoutine() : null, bash }), null, 1));
     return settingsFile;
@@ -333,7 +336,7 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
     if (open && was) { const both = (a, b) => [...new Map([...(a ?? []), ...(b ?? [])].map((v) => [JSON.stringify(v), v])).values()]; rules.never = Object.fromEntries(Object.keys(none.never).map((k) => [k, both(was.never?.[k], rules.never[k])])); rules.budgets = both(was.budgets, rules.budgets); }
     const want = JSON.stringify({ ...rules, ...(was?.allow ? { allow: was.allow } : {}) }, null, 1);
     if (JSON.stringify(was, null, 1) !== want) {
-      putTeamGuard(); if (was?.budgets?.length) for (const [f, per] of [[path.join(dir, 'calls.jsonl'), (b) => b.per === 'run'], [was.calls, () => true]]) if (f) markOld(f, was.budgets.filter(per)); // (the calls an earlier Test Lab wrote were held to these)
+      putTeamGuard(); markHeld(dir);
       fs.writeFileSync(`${file}.tmp`, want); patient(() => fs.renameSync(`${file}.tmp`, file)); }
     if (!second && !held.team) { putTeamGuard(); putRules(dir, { ...held, team: true }); }
     return second || pre.some((x) => /\bWebFetch\b/.test(x.matcher)) ? 'now' : 'commands';
