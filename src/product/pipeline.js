@@ -1242,7 +1242,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // Its session was missing for so long that its run was closed (r.lost), and all the same it may work on: Claude Code may have
   // listed it no longer for a reason of its own. So it is looked for on, less and less often, for a day, also after a restart.
   // Is it listed again, or is its verdict written, the run goes on where it was: the ticket reads "running", its place is
-  // taken, its cost counts, and its verdict waits for the person. When another run has that place by then, it waits for its end,
+  // taken, its cost counts, and its verdict waits for the person. A start of its ticket that came to nothing (a Continue that Claude Code
+  // refused, say) changes nothing in that: only a session that took its place does. When another run has that place by then, it waits for its end,
   // and no further run starts before it. When the ticket went on without it (run again, continued, taken out, posted), its session is stopped.
   const lost = new Map(); // run id -> { pid, key, runId, next, every, mark, waits }
   const seekLost = (pid, key, runId) => { lost.set(runId, { pid, key, runId, next: Date.now() + T.pollMs, every: T.pollMs, mark: null, waits: false }); };
@@ -1253,20 +1254,23 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   function findLost(list) { for (const x of [...lost.values()]) { try { lookLost(x, list); } catch (err) { console.error(`${x.key}: its run could not be taken up again yet (${err.code ?? err.message})`); } } }
   function lookLost(x, list) {
     if (closed) return; const t = projects.get(x.pid) ? peek(x.pid).tickets[x.key] : null; const r = t?.runs?.find((y) => y.id === x.runId); if (!r?.lost) { dropLost(x); return; }
-    if (t.runs.some((y) => y !== r && y.sessionId === r.sessionId && String(y.startedAt) > String(r.startedAt)) || slotOf(x.pid, r.sessionId)) { dropLost(x); return; } // (continued, or opened to talk to: watched again as that)
+    const own = slotOf(x.pid, r.sessionId) ?? (live.get(x.pid)?.key === x.key ? live.get(x.pid) : null); if ((own && !own.job) || starting.get(x.pid) === x.key) return; // (being started right now: whether anything comes of it shows in a moment)
+    if (slotOf(x.pid, r.sessionId) || t.runs.some((y) => y !== r && y.job && y.sessionId === r.sessionId && String(y.startedAt) > String(r.startedAt))) { dropLost(x); return; } // (continued, or opened to talk to: watched again as that)
     if (Date.now() - Date.parse(r.lost.at) > T.lostForMs) { dropLost(x); return; }
     const s = list?.find((y) => y.id === r.job); const works = !!s && S.phaseOf(s) !== 'gone';
-    if (t.runs.at(-1) !== r || t.state !== 'failed' || t.error !== r.lost.error) { if (works) { dropLost(x); letGo({ ...r, runId: r.id, pid: x.pid, key: x.key }, r.job, 'its ticket went on without it').catch(() => {}); } else if (list && x.waits) { x.waits = false; setTimeout(() => tick(), 100); } if (Date.now() >= x.next) lookLater(x); return; }
+    const since = t.runs.slice(t.runs.indexOf(r) + 1); const nothing = since.every((y) => !y.job && (y.notStarted || y.endedAt)); // (starts that no session came of)
+    if (!nothing || !['failed', 'interrupted'].includes(t.state) || !(since.length || t.notStarted || t.error === r.lost.error)) { if (works) { dropLost(x); letGo({ ...r, runId: r.id, pid: x.pid, key: x.key }, r.job, 'its ticket went on without it').catch(() => {}); } else if (list && x.waits) { x.waits = false; setTimeout(() => tick(), 100); } if (Date.now() >= x.next) lookLater(x); return; }
     const out = path.join(runDir(homeOf(projects.get(x.pid), r), r.id), 'verdict.json'); const mark = validVerdict(out) ? markOf(out) : null; const wrote = !!mark && mark === x.mark; x.mark = mark;
     if (!works && !wrote) { if (list && x.waits && !mark) { x.waits = false; setTimeout(() => tick(), 100); } if (mark) x.next = Date.now(); else if (Date.now() >= x.next) lookLater(x); return; } // (a verdict counts when it is the same on two looks)
     if (live.has(x.pid) || starting.has(x.pid) || holding(x.pid)) { if (!x.waits) { x.waits = true; onChange(x.pid); } return; }
     takeUp(x);
   }
+  const lookSoon = (pid, key) => { for (const x of lost.values()) if (x.pid === pid && x.key === key) { x.every = T.pollMs; x.next = 0; } };
   const lookLater = (x) => { x.every = Math.min(x.every * 1.5, Math.max(T.lostMs, T.pollMs)); x.next = Date.now() + x.every; };
   // (broke: what this run finds never goes out by itself, however it ends)
   function takeUp(x) {
     const p = projects.get(x.pid); let slot = null;
-    update(x.pid, (st) => { const t = st.tickets[x.key]; const r = t.runs.find((y) => y.id === x.runId); delete r.lost; delete r.endedAt; r.broke = 'was taken for ended while its session worked on,'; t.state = 'running'; t.error = null; delete t.waiting; slot = slotAgain(p, t, r); slot.lookedAt = true; });
+    update(x.pid, (st) => { const t = st.tickets[x.key]; const r = t.runs.find((y) => y.id === x.runId); delete r.lost; delete r.endedAt; r.broke = 'was taken for ended while its session worked on,'; t.runs = [...t.runs.filter((y) => y !== r), r]; /* (behind the starts that came to nothing: it is the ticket's run again) */ t.state = 'running'; t.error = null; delete t.waiting; delete t.notStarted; slot = slotAgain(p, t, r); slot.lookedAt = true; });
     lost.delete(x.runId); live.set(x.pid, slot); lastSteps.delete(x.runId); emit(slot, { at: now(), kind: 'note', agent: null, text: 'Found again: its session was not listed by Claude Code for a while, so this run had been taken for ended. It goes on.' });
     journal(x.pid, { what: 'found-again', key: x.key, job: slot.job }); onChange(x.pid); setTimeout(() => { watch().catch(() => {}); }, T.goneEveryMs);
   }
@@ -2114,7 +2118,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       // no session was started (or continued): the ticket says so, not that a run ended early. Saved first, let go after
       // that: a run that is let go and still reads "running" would hold up its project with nothing behind it
       slot.unsavedSays = `The run did not start: ${error.replace(/[.\s]+$/, '')}. That could not be saved yet${TRIED}`;
-      slot.finish = () => { update(pid, (st) => { const t = st.tickets[key]; t.state = 'failed'; t.error = slot.late ? `${error.replace(/[.\s]+$/, '')}. A session that still comes of it is stopped.` : error; if (!slot.job) t.notStarted = before ? 'continued' : 'started'; const r = t.runs.find((x) => x.id === runId); if (r) { r.endedAt = now(); if (!slot.job) r.notStarted = true; } }); if (live.get(pid) === slot) live.delete(pid); setTimeout(() => tick(), 500); };
+      slot.finish = () => { update(pid, (st) => { const t = st.tickets[key]; t.state = 'failed'; t.error = slot.late ? `${error.replace(/[.\s]+$/, '')}. A session that still comes of it is stopped.` : error; if (!slot.job) t.notStarted = before ? 'continued' : 'started'; const r = t.runs.find((x) => x.id === runId); if (r) { r.endedAt = now(); if (!slot.job) r.notStarted = true; } }); if (live.get(pid) === slot) live.delete(pid); lookSoon(pid, key); setTimeout(() => tick(), 500); };
       end(slot); return { ok: false, error };
     };
     slot.fail = fail;
