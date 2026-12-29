@@ -1427,7 +1427,7 @@ function matches(t) {
   const hay = `${t.key} ${t.summary ?? ''}`.toLowerCase();
   return q.split(/\s+/).every((w) => hay.includes(w));
 }
-const GROUP_NAME = { 'needs-you': 'Needs you', 'awaiting-approval': 'Ready to post', running: 'Running', posting: 'Posting', paused: 'Paused', queued: 'Queued', failed: "Didn't finish", interrupted: "Didn't finish", stopped: "Didn't finish", posted: 'Posted', rejected: 'Not posted', removed: 'Removed from queue', skipped: 'Out of scope' };
+const GROUP_NAME = { 'needs-you': 'Needs you', 'awaiting-approval': 'Ready to post', running: 'Running', posting: 'Posting', paused: 'Paused', queued: 'Queued', failed: "Didn't finish", interrupted: "Didn't finish", stopped: "Didn't finish", posted: 'Posted', rejected: 'Not posted', removed: 'Removed from queue', skipped: 'Out of scope', 'posting failed': 'Posting failed', 'may have arrived': 'May have arrived', 'stopped by the check': "Stopped by the team's check", 'look first': 'Look first' };
 // Jira's answer, in the list: a ticket you have says where it is and opens; another says what a run would test, with
 // ▶ Test this (queue it and start it as soon as nothing else runs) and the clock: Add to queue
 // inFilter: the list of the sprint or a saved filter, which the search box narrows down; else Jira's answer to the search
@@ -1443,7 +1443,7 @@ function jiraBlock(title, r, inFilter = false) {
   const own = (key) => studio.status?.tickets?.find((x) => x.key === key);
   const rows = list.map((t) => {
     // a ticket you have opens; one waiting in the queue keeps the queue slot: the filled clock takes it out again
-    if (t.known) { const open = `<button class="jknown" data-s="select" data-key="${esc(t.key)}"><span style="min-width:0"><span class="k">${hl(t.key)}</span> <span class="chip">${esc(t.status ?? '')}</span><span class="tt">${hl(t.summary)}</span></span><span class="side"${((tip) => (tip ? ` title="${esc(tip)}"` : ''))(own(t.key) ? ticketTip(own(t.key)) : stateTip(t.known))}>in ${esc(GROUP_NAME[t.known] ?? t.known)} ›</span></button>`; if (t.known === 'queued') return `<div class="jkrow" data-key="${esc(t.key)}">${open}<span class="acts">${ibtn('queued', 'Remove from queue', `data-s="dequeue" data-key="${esc(t.key)}"`)}</span></div>`;
+    if (t.known) { const open = `<button class="jknown" data-s="select" data-key="${esc(t.key)}"><span style="min-width:0"><span class="k">${hl(t.key)}</span> <span class="chip">${esc(t.status ?? '')}</span><span class="tt">${hl(t.summary)}</span></span><span class="side"${((tip) => (tip ? ` title="${esc(tip)}"` : ''))(own(t.key) ? ticketTip(own(t.key)) : stateTip(t.known))}>in ${esc(((g) => GROUP_NAME[g] ?? g)(own(t.key) ? groupOf(own(t.key)) : t.known))} ›</span></button>`; if (t.known === 'queued') return `<div class="jkrow" data-key="${esc(t.key)}">${open}<span class="acts">${ibtn('queued', 'Remove from queue', `data-s="dequeue" data-key="${esc(t.key)}"`)}</span></div>`;
       // one you removed from the queue comes back with ▶ or the clock
       if (t.known === 'removed' && !neverOf(t)) return `<div class="jkrow" data-key="${esc(t.key)}">${open}<span class="acts" role="group" aria-label="${esc(t.key)}">${ibtn('play', 'Test this', `data-s="test-this" data-key="${esc(t.key)}"`, 'primary')}${ibtn('queue', 'Add to queue', `data-s="enqueue" data-key="${esc(t.key)}"`)}</span></div>`;
       return open; }
