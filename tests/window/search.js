@@ -84,8 +84,7 @@ module.exports = (win, app) => {
       // there; its Jira row offers ▶ Test this and the clock, and the clock brings it back
       { const RTIP = "You removed it from the queue; Test Lab won't run it, even while it matches the pickup query. ▶ or Add to queue brings it back.";
         await js(`(async () => { await loadStatus(); })()`);
-        const K = await js(`studio.status.tickets.find((t) => !t.runs?.length && t.state === 'queued' && !t.away && !t.outside && t.key !== studio.status.active?.key)?.key ?? null`);
-        check(K, 'no ticket of the pickup query that waits to take out of the queue');
+        const K = 'SHOP-106'; await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__status?key=${K}&name=${encodeURIComponent('Ready for QA')}`); // (never run; the pickup query brings it from now on)
         const num = K.split('-')[1];
         await js(`(async () => { await window.lab.studio.enqueue(studio.pid, ${JSON.stringify(K)}); await loadStatus(); })()`);
         await type(num); await key('Enter', "document.querySelector('#s-find')"); await until(`!!document.querySelector('#studio .s-list [data-key="${K}"] [data-s=dequeue]')`);
@@ -107,6 +106,7 @@ module.exports = (win, app) => {
         log('  the clock brings it back:', await js(`studio.status.tickets.find((t) => t.key === '${K}').state`));
         await shot('search-removed');
         await type(''); await key('Escape'); await wait(100);
+        await js(`window.lab.studio.dequeue(studio.pid, '${K}')`); await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__status?key=${K}&name=Done`); await js(`(async () => { await S().poll(studio.pid); await loadStatus(); })()`); // (as it was, for what follows)
       }
       // 7 the empty state and the sign-in state
       await type('no such words here'); await key('Enter', "document.querySelector('#s-find')"); await until(`/No SHOP ticket matches/.test(document.querySelector('#studio .s-list').innerText)`);
