@@ -49,6 +49,9 @@ const unreadable = (who = 'Jira') => unsureError(`${who}'s answer does not say w
 // How long Jira asks to be left alone (429, also some 503): seconds, or a date as HTTP allows; 0 when it does not say.
 const retryAfter = (res) => { const v = res.headers.get('retry-after')?.trim(); if (!v) return 0; const ms = /^\d+$/.test(v) ? Number(v) * 1000 : Date.parse(v) - Date.now(); return ms > 0 ? ms : 0; };
 
+const { onlyThere } = require('./one-host');
+const sentOn = (err) => unsureError(err.message, err.unsure, 'site'); // (it answered with another host: nothing went there)
+
 function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 15000 }) {
   const base = baseFor(site, baseUrl);
   const auth = `Basic ${Buffer.from(`${email}:${token}`).toString('base64')}`;
@@ -58,8 +61,9 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
   async function call(method, path, body, again = method === 'GET' ? 6 : 0) {
     let res;
     try {
-      res = await fetch(`${base}${path}`, { method, headers: { authorization: auth, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs) });
+      res = await onlyThere(`${base}${path}`, { method, headers: { authorization: auth, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs) });
     } catch (err) {
+      if (err.elsewhere) throw sentOn(err);
       // a kept-alive connection the server had closed: there can be several, so a read goes on until it gets a new one. The
       // pause lets the closes that already arrived be noticed. A server that is not there is asked once more only.
       if (again && err.name !== 'TimeoutError' && err.name !== 'AbortError') { await new Promise((r) => { setTimeout(r, 25); }); return call(method, path, body, lostAnswer(err) ? again - 1 : 0); }
@@ -184,8 +188,8 @@ function createJiraClient({ site, email, token, baseUrl = null, timeoutMs = 1500
       const fs = require('node:fs'); const path = require('node:path');
       const form = new FormData(); form.append('file', new Blob([bytes ?? fs.readFileSync(file)]), path.basename(file));
       let res;
-      try { res = await fetch(`${base}/rest/api/3/issue/${encodeURIComponent(key)}/attachments`, { method: 'POST', headers: { authorization: auth, accept: 'application/json', 'X-Atlassian-Token': 'no-check' }, body: form, signal: AbortSignal.timeout(120000) }); }
-      catch (err) { throw unsureError('Jira could not be reached', lostAnswer(err)); }
+      try { res = await onlyThere(`${base}/rest/api/3/issue/${encodeURIComponent(key)}/attachments`, { method: 'POST', headers: { authorization: auth, accept: 'application/json', 'X-Atlassian-Token': 'no-check' }, body: form, signal: AbortSignal.timeout(120000) }); }
+      catch (err) { throw err.elsewhere ? sentOn(err) : unsureError('Jira could not be reached', lostAnswer(err)); }
       if (res.status === 404) throw gone(key); if (!res.ok) throw unsureError(`Jira refused the attachment ${path.basename(file)} (${res.status})`, res.status >= 500);
       let made = null; try { made = await res.json(); } catch { made = null; }
       if (!Array.isArray(made) || !made.length) throw unreadable();

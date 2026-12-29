@@ -128,6 +128,21 @@ function jiraCredentials(env = process.env) {
   return { email: p.values.JIRA_EMAIL ?? null, token: token || null };
 }
 
+// Which Jira site the pipeline's sign-in is for, as its plugin says (config/pipeline.json, in every copy and version of it on this
+// computer). { site } only when all that name one name the same; else { site: null, why }. A file that cannot be read may name
+// another. (siteOf: a link, capitals, the port and the dot that change nothing; http is another address than https)
+function pipelineSite() {
+  const { siteOf } = require('./product/projects'); const { claudeDir } = require('./claude-home'); const { readJsonFile } = require('./text-file');
+  const cache = path.join(claudeDir(), 'plugins', 'cache'); const named = new Set(); let unread = false; const none = (err) => { if (!['ENOENT', 'ENOTDIR'].includes(err.code)) unread = true; };
+  const under = (d) => { try { return fs.readdirSync(d); } catch (err) { none(err); return []; } };
+  for (const market of under(cache)) for (const version of under(path.join(cache, market, legacy.NAME))) {
+    let said; try { said = readJsonFile(path.join(cache, market, legacy.NAME, version, 'config', 'pipeline.json'))?.jira?.site ?? null; } catch (err) { none(err); continue; } if (said === null || said === '') continue;
+    const site = typeof said === 'string' && !/^\s*http:/i.test(said) ? siteOf(said) : ''; if (site) named.add(site); else unread = true;
+  }
+  if (named.size === 1 && !unread) return { site: [...named][0], why: null };
+  return { site: null, why: named.size > 1 ? `names more than one Jira site (${[...named].slice(0, 3).join(', ')})` : unread ? 'has a settings file that cannot be read, so its Jira site is not known' : 'does not say which Jira site it is for' };
+}
+
 // Files the window must never be served, wherever they sit.
 function isSecretFile(file, env = process.env) {
   const base = path.basename(file);
@@ -225,4 +240,4 @@ function save({ values = {}, workspace, roots = [], target, env = process.env })
   return { written };
 }
 
-module.exports = { GROUPS, describe, save, jiraCredentials, isSecretFile, parseEnv, editEnv, paths };
+module.exports = { GROUPS, describe, save, jiraCredentials, pipelineSite, isSecretFile, parseEnv, editEnv, paths };

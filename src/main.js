@@ -819,7 +819,7 @@ app.whenReady().then(() => {
   protocol.handle('lab', handle);
   jira = createJira({
     cacheFile: path.join(app.getPath('userData'), 'jira-titles.json'),
-    site: () => model?.jiraSite ?? null,
+    site: () => settings.pipelineSite().site, // (the token is the pipeline's, so it goes to the one site that is for)
     credentials: () => settings.jiraCredentials(),
     baseUrl: !app.isPackaged && process.env.TEST_LAB_JIRA_BASE ? process.env.TEST_LAB_JIRA_BASE : null, // tests point this at a local stand-in
   });

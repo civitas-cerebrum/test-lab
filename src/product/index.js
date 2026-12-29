@@ -56,17 +56,24 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const jiraBase = dev ? process.env.TEST_LAB_JIRA_BASE ?? null : null;
   const jiraWith = ({ site, email, token }) => createJiraClient({ site: siteOf(site), email: emailOf(email), token, baseUrl: jiraBase });
   // A project's own token, or else the token the terminal QA pipeline already has on this computer for the same
-  // Jira e-mail (read from the pipeline's own settings file, never copied into the vault).
-  const pipelineToken = (email) => { try { const c = require('../settings').jiraCredentials(); return c.token && c.email && String(c.email).trim().toLowerCase() === String(email ?? '').trim().toLowerCase() ? c.token : null; } catch { return null; } };
-  const tokenFor = (site, email) => vault.get(tokenName(site, email)) ?? pipelineToken(email);
+  // Jira e-mail (read from the pipeline's own settings file, never copied into the vault), and only for the site that pipeline is
+  // set up for (settings.js, pipelineSite). why: it is there, and not used for this site. Whoever needs a sign-in asks signInFor.
+  const pipelineFor = (site, email) => { try {
+    const S = require('../settings'); const c = S.jiraCredentials(); if (!c.token || !c.email || String(c.email).trim().toLowerCase() !== String(email ?? '').trim().toLowerCase()) return { token: null, why: null };
+    const at = S.pipelineSite(); const here = /^\s*http:/i.test(String(site ?? '')) ? null : siteOf(site); if (at.site && here && at.site === here) return { token: c.token, why: null };
+    return { token: null, why: `This computer's QA pipeline has a Jira token for this e-mail. It is not used for ${siteOf(site)}, because the pipeline ${at.site ? `is set up for ${at.site}` : at.why}` };
+  } catch { return { token: null, why: null }; } };
+  const signInFor = (site, email) => { const own = vault.get(tokenName(site, email)); return own ? { token: own, from: 'vault', why: null } : { from: 'pipeline', ...pipelineFor(site, email) }; };
+  const tokenFor = (site, email) => signInFor(site, email).token;
   // a token an earlier Test Lab stored under the text as it was typed goes under the name its project looks for
   for (const p of projects.all().projects) { const name = tokenName(p.jira.site, p.jira.email); if (vault.has(name)) continue; const old = strayToken(vault.names(), p.jira.site, p.jira.email); const token = old && vault.get(old); if (token) try { vault.set(name, token); vault.delete(old); } catch { /* no keychain now: the next start tries again */ } }
   const NO_TOKEN = 'No Jira token is saved for this project: enter it in Settings → Jira';
   const LOCKED = "The saved Jira token cannot be read now: this computer's keychain is locked, or refused Test Lab. Unlock it and try again. If that does not help, enter the token again in Settings → Jira";
-  const noTokenOf = (site, email) => (vault.locked(tokenName(site, email)) ? { error: LOCKED, kind: 'keychain' } : { error: NO_TOKEN, kind: 'signin' });
+  const noTokenOf = (site, email) => (vault.locked(tokenName(site, email)) ? { error: LOCKED, kind: 'keychain' } : { error: ((why) => (why ? `${why}. Enter the API token in Settings → Jira` : NO_TOKEN))(pipelineFor(site, email).why), kind: 'signin' });
   const jiraFor = (p) => { const token = tokenFor(p.jira.site, p.jira.email); if (!token) { const no = noTokenOf(p.jira.site, p.jira.email); throw Object.assign(new Error(no.error), { kind: no.kind }); } return jiraWith({ ...p.jira, token }); };
   const notify = (ev) => { if (notifyEvent) { notifyEvent(ev); return; } try { if (Notification.isSupported() && !(dev && process.env.TEST_LAB_HARNESS)) new Notification({ title: ev.title, body: String(ev.body ?? '').slice(0, 220) }).show(); } catch { /* no notifications here */ } };
-  const githubFor = () => { const token = vault.get('github:token'); return token ? createGithub({ token }) : null; };
+  const githubFor = () => { const token = vault.get('github:token'); return token ? createGithub({ token, ...githubAt }) : null; };
+  const githubAt = dev && process.env.TEST_LAB_GITHUB_BASE ? { base: process.env.TEST_LAB_GITHUB_BASE } : {}; // (checks only: the token goes to GitHub)
   // A ticket's run is a Claude Code background session. Claude Code mode: the person's installed Claude Code and its
   // sign-in. API-key mode: the same program as it ships inside Test Lab (the Agent SDK's copy), with the key.
   const bundledClaude = () => path.join(pkgDir(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`), process.platform === 'win32' ? 'claude.exe' : 'claude');
@@ -94,14 +101,14 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const publisher = createPublisher({ home: path.join(data, 'publishing'), ...(process.env.TEST_LAB_HARNESS ? { bins: dev && process.env.TEST_LAB_GIT_BIN && process.env.TEST_LAB_GH_BIN ? { git: ['node', process.env.TEST_LAB_GIT_BIN], gh: ['node', process.env.TEST_LAB_GH_BIN] } : null } : {}) }); publisher.tidy().catch(() => {});
   const team = createTeam({ dir: data, approvals, publisher, achilles: (c) => achilles.choose(c), achillesCannot: (v) => achilles.cannot(v), workspace, fetchImpl: rulesFetch });
   // with a stand-in Jira (checks) nothing outside is asked
-  const pullState = jiraBase && !process.env.TEST_LAB_GITHUB_BASE ? null : createPullState({ token: () => vault.get('github:token') ?? null, gh: jiraBase ? null : runGh });
+  const pullState = jiraBase && !githubAt.base ? null : createPullState({ ...githubAt, token: () => vault.get('github:token') ?? null, gh: jiraBase ? null : runGh });
   // automatic posting from an earlier Test Lab is off now: said once, by name, also to someone who turned approval
   // notifications off (they had nothing to approve until now)
   if (projects.askAgain.length) notify({ kind: 'approval', always: true, id: `ask-again:${projects.askAgain.map((p) => p.id).join()}:${Date.now()}`, target: { screen: 'settings' }, title: 'Automatic posting is off: Test Lab asks first now', body: `${projects.askAgain.map((p) => p.name).join(', ')}: every draft waits for you. Turn on what Test Lab may do without asking in Settings → Permissions.` });
   // The phones runs share with each other and with the QA coordinator (phones.js). Window checks name a stand-in adb or have
   // none. A run's own adb, and the marks on what it starts, are in a folder of this Test Lab in the temp folder (run-place.js).
   const adbBin = findAdb; const phones = createPhones({ onRelease: (e) => { try { onPhoneFree(e); } catch { /* the lease is gone all the same; the coordinator's own look shows it */ } }, dir: leaseDir, adb: createAdb(adbBin), adbBin, ...(envMs('TEST_LAB_PHONE_GRACE_MS') ? { graceMs: envMs('TEST_LAB_PHONE_GRACE_MS') } : {}), places: createPlaces({ root: placesOf(data), adb: adbBin }) });
-  const pipeline = createPipeline({ phones, online, onRequest, coordPrivate, team, trustedDir, trustedRepo: (d) => (demo && !process.env.TEST_LAB_CLAUDE_CONFIG) || trustedNow(d), dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, pluginVersion: () => achilles.current().version, jiraFor, githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, noEngine: () => noEngine(), onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
+  const pipeline = createPipeline({ phones, online, onRequest, coordPrivate, team, trustedDir, trustedRepo: (d) => (demo && !process.env.TEST_LAB_CLAUDE_CONFIG) || trustedNow(d), dir: path.join(data, 'projects'), projects, vault, sessions, timing, pluginDir: () => achilles.current().dir, pluginVersion: () => achilles.current().version, jiraFor, jiraToken: (p) => tokenFor(p.jira.site, p.jira.email), githubFor, pullState, notify, authFor: () => authFor(), heldElsewhere, autoRunner, protect, noEngine: () => noEngine(), onChange: (pid, extra) => send('studio-changed', { pid, ...(extra ?? {}) }) });
   // the daily report of each project that has one: looked at a moment after the start (what was missed) and every half minute
   const reports = createReports({ dir: data, projects, journal: team.journal, ticketsOf: (pid) => pipeline.glance(pid).tickets, mask: (pid, x) => pipeline.mask(pid, x), notify });
   approvals.heard((e) => pipeline.damaged(e)); reports.heard((e) => pipeline.damaged({ ...e, hold: false })); // (only which day was reported last: nothing has to wait for it)
@@ -150,7 +157,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const authOf = () => (readEngine() === 'api-key' ? { apiKey: vault.get('claude:api-key'), claudePath: null } : { apiKey: null, claudePath: claude.path });
 
   const safe = (fn) => async (_e, ...args) => { try { return await fn(...args); } catch (err) { return { ok: false, error: String(err?.message ?? err).slice(0, 400) }; } };
-  const pub = (p) => ({ ...p, repoUnsure: !!p.repo && !isFull(p.repo), repoGone: isFull(p.repo) && !require('node:fs').existsSync(p.repo), jiraTokenSet: vault.has(tokenName(p.jira.site, p.jira.email)) || !!pipelineToken(p.jira.email), accounts: p.accounts.map((a) => ({ ...a, passwordSet: vault.has(`account:${p.id}:${a.env}`) })), properties: (p.properties ?? []).map((x) => ({ ...x, valueSet: x.secret ? vault.has(`prop:${p.id}:${x.name}`) : !!x.value })), githubSet: vault.has('github:token') });
+  const jiraSet = (p) => { if (vault.has(tokenName(p.jira.site, p.jira.email))) return { jiraTokenSet: true }; const x = pipelineFor(p.jira.site, p.jira.email); return { jiraTokenSet: !!x.token, ...(x.why ? { jiraTokenWhy: `${x.why}.` } : {}) }; };
+  const pub = (p) => ({ ...p, repoUnsure: !!p.repo && !isFull(p.repo), repoGone: isFull(p.repo) && !require('node:fs').existsSync(p.repo), ...jiraSet(p), accounts: p.accounts.map((a) => ({ ...a, passwordSet: vault.has(`account:${p.id}:${a.env}`) })), properties: (p.properties ?? []).map((x) => ({ ...x, valueSet: x.secret ? vault.has(`prop:${p.id}:${x.name}`) : !!x.value })), githubSet: vault.has('github:token') });
 
   // The list of projects was damaged, its copy too: a first start again, unless it is said. The file that was put aside, until
   // a project is saved (a list from which every project was removed is there, and empty).
@@ -186,22 +194,23 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   ipcMain.handle('studio-setup-left', safe(() => { setupOver(); return { ok: true }; }));
   ipcMain.handle('studio-jira-connect', safe(async ({ site: typedSite, email: typedEmail, token }) => {
     const site = siteOf(typedSite); const email = emailOf(typedEmail); const name = tokenName(site, email); // cleaned once, here: the window goes on with what this answers
-    const typed = String(token ?? '').trim(); const fromPipeline = !typed && !vault.get(name) && !!pipelineToken(email);
-    const t = typed || tokenFor(site, email);
-    if (!t) return { ok: false, error: vault.locked(name) ? `${LOCKED}.` : 'Enter the API token.' };
+    const typed = String(token ?? '').trim(); const kept = typed ? null : signInFor(typedSite, email); const fromPipeline = !!kept?.token && kept.from === 'pipeline';
+    const t = typed || kept.token;
+    if (!t) return { ok: false, error: vault.locked(name) ? `${LOCKED}.` : `${kept.why ? `${kept.why}. ` : ''}Enter the API token.` };
     const client = jiraWith({ site, email, token: t });
     let me; let list; try { me = await client.myself(); list = await client.projects(); } catch (err) { return { ok: false, error: String(err?.message ?? err).slice(0, 400), kind: err?.kind ?? null }; } // (kind: the setup leads to the sign-in only when that can help)
     if (String(token ?? '').trim()) { vault.set(noteOf(name), 'setup'); vault.set(name, t); setupTokens.add(name); }
     return { ok: true, site, email, me: { name: me.name }, projects: list, recent: await client.recentProjects(), fromPipeline };
   }));
+  const connectFirst = (site, email) => { if (vault.locked(tokenName(site, email))) return `${LOCKED}.`; const { why } = pipelineFor(site, email); return `${why ? `${why}. ` : ''}Connect to Jira first.`; };
   ipcMain.handle('studio-jira-discover', safe(async ({ site, email, projectKey }) => {
     const token = tokenFor(site, email);
-    if (!token) return { ok: false, error: vault.locked(tokenName(site, email)) ? `${LOCKED}.` : 'Connect to Jira first.' };
+    if (!token) return { ok: false, error: connectFirst(site, email) };
     return { ok: true, ...(await discoverJira(jiraWith({ site, email, token }), String(projectKey))) };
   }));
   ipcMain.handle('studio-jql-test', safe(async ({ site, email, jql }) => {
     const token = tokenFor(site, email);
-    if (!token) return { ok: false, error: vault.locked(tokenName(site, email)) ? `${LOCKED}.` : 'Connect to Jira first.' };
+    if (!token) return { ok: false, error: connectFirst(site, email) };
     if (!String(jql ?? '').trim()) return { ok: false, error: 'The query is empty.' };
     const long = jqlProblem(jql); if (long) return { ok: false, error: long }; // asked as a whole, as it is saved, or not at all
     const found = await jiraWith({ site, email, token }).search(String(jql), 50);

@@ -155,6 +155,7 @@ A fifth switch, also off, lets Test Lab answer three fixed **routine questions**
 The Loop page, its ticket detail and the coordinator's panel also follow an existing QA loop run from a Claude Code terminal, once its session is attached as the coordinator (Settings → Coordinator). Here Test Lab never writes under `.achilles/` and never posts to Jira or GitHub itself: posting stays the loop's job. It does two things beyond reading the loop's files:
 
 - **Ticket titles from Jira.** When Jira answers, Test Lab reads each ticket's title, status and parent with your own Atlassian token (GET requests only, to the site named in the plugin's `pipeline.json`) and remembers them in its own app-data folder. When Jira does not answer, or no token is set, nothing changes: titles come from the files on disk.
+- **The same token for a project.** A project of your own (the Projects tab) with the same Jira e-mail uses this token only when its Jira site is the one that `pipeline.json` names. When no site is named there, or its versions name different ones, Test Lab asks for the project's own token and says why.
 - **Settings.** The Settings screen writes only the values you type, into the files the workflow already reads.
 
 ### Where the data comes from
