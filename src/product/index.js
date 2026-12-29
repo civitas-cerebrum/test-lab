@@ -3,7 +3,7 @@
 const path = require('node:path');
 const { pkgDir } = require('../pkgdir');
 const { createVault } = require('./vault');
-const { createProjects, patched, asTickets, SWITCHES, triggerJql, generatedJql, tokenName, strayToken, unusedTokens, siteOf, emailOf, jqlProblem } = require('./projects');
+const { createProjects, patched, asTickets, SWITCHES, triggerJql, generatedJql, tokenName, cutToken, strayToken, unusedTokens, siteOf, emailOf, jqlProblem } = require('./projects');
 const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover'); const { isFull } = require('../full-path');
 const { createSearch } = require('./search.js');
@@ -66,7 +66,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const signInFor = (site, email) => { const own = vault.get(tokenName(site, email)); return own ? { token: own, from: 'vault', why: null } : { from: 'pipeline', ...pipelineFor(site, email) }; };
   const tokenFor = (site, email) => signInFor(site, email).token;
   // a token an earlier Test Lab stored under the text as it was typed goes under the name its project looks for
-  for (const p of projects.all().projects) { const name = tokenName(p.jira.site, p.jira.email); if (vault.has(name)) continue; const old = strayToken(vault.names(), p.jira.site, p.jira.email); const token = old && vault.get(old); if (token) try { vault.set(name, token); vault.delete(old); } catch { /* no keychain now: the next start tries again */ } }
+  for (const p of projects.all().projects) { const name = tokenName(p.jira.site, p.jira.email); if (vault.has(name)) continue; const old = cutToken(vault.names(), p.jira.site, p.jira.email, projects.all().projects) ?? strayToken(vault.names(), p.jira.site, p.jira.email); const token = old && vault.get(old); if (token) try { vault.set(name, token); vault.delete(old); } catch { /* no keychain now: the next start tries again */ } }
   const NO_TOKEN = 'No Jira token is saved for this project: enter it in Settings → Jira';
   const LOCKED = "The saved Jira token cannot be read now: this computer's keychain is locked, or refused Test Lab. Unlock it and try again. If that does not help, enter the token again in Settings → Jira";
   const noTokenOf = (site, email) => (vault.locked(tokenName(site, email)) ? { error: LOCKED, kind: 'keychain' } : { error: ((why) => (why ? `${why}. Enter the API token in Settings → Jira` : NO_TOKEN))(pipelineFor(site, email).why), kind: 'signin' });
@@ -126,7 +126,9 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const pathReady = widenPath().catch(() => {});
   const recheckClaude = async () => { await pathReady; claude = { ...(await claudeStatus(claudeOverride).catch(() => ({ installed: true, path: null, problem: 'start' }))), checked: true }; if (readEngine() === 'api-key') own = { checked: true, version: await versionOf(claudeOverride ?? bundledClaude(), 20000).catch(() => null) }; return claude; };
   recheckClaude().then(() => send('studio-changed', { engine: true })).catch(() => {});
-  const engineInfo = () => ({ mode: readEngine(), unsure: noEngine(), claude: { installed: claude.installed, checked: claude.checked, version: claude.version ?? null, old: !!claude.old, signedIn: !!claude.signedIn, problem: claude.problem ?? null, method: claude.method ?? null, plan: claude.plan ?? null }, own, keySet: vault.has('claude:api-key') });
+  // (the person's own setting, a company's proxy say: Claude's requests and its key go there. The host is said, never a sign-in in it)
+  const claudeAt = () => { const x = process.env.ANTHROPIC_BASE_URL; if (!x) return null; try { return new URL(x).host || 'an address that cannot be read'; } catch { return 'an address that cannot be read'; } };
+  const engineInfo = () => ({ mode: readEngine(), claudeAt: claudeAt(), unsure: noEngine(), claude: { installed: claude.installed, checked: claude.checked, version: claude.version ?? null, old: !!claude.old, signedIn: !!claude.signedIn, problem: claude.problem ?? null, method: claude.method ?? null, plan: claude.plan ?? null }, own, keySet: vault.has('claude:api-key') });
   const OWN_BROKEN = 'The Claude Code that comes inside Test Lab does not start on this computer, so no run can start with an API key. Install Test Lab again, or install Claude Code, sign in and choose it in Settings → App.';
   // A project that always uses one Achilles: whether that one can run in this Test Lab is found out now, and said, not only
   // at the first run it refuses (an update of Test Lab may have brought other libraries)

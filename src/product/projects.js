@@ -434,7 +434,16 @@ function generatedJql(p) {
 
 // The vault name of a Jira token for one site and e-mail, however the two were typed.
 const vaultText = (s) => s.toLowerCase().replace(/[^a-z0-9:_.-]/g, '_');
-const tokenName = (site, email) => vaultText(`jira:${siteOf(site)}:${emailOf(email)}`).slice(0, 120);
+// An ordinary site and e-mail are told apart by the name as it is. Where the cleaning takes a letter away, or the name is too
+// long, two of them could share one name, and one would be given the other's token: those get a short hash of what was typed.
+const plainName = (site, email) => vaultText(`jira:${siteOf(site)}:${emailOf(email)}`);
+const tokenName = (site, email) => { const n = plainName(site, email); const s = siteOf(site); const e = emailOf(email).toLowerCase(); if (n.length < 120 && /^[a-z0-9:.-]*$/.test(s) && /^[a-z0-9_.-]*@[a-z0-9.-]*$/.test(e)) return n; return `${n.slice(0, 100)}:h${crypto.createHash('sha256').update(JSON.stringify([s, e])).digest('hex').slice(0, 16)}`; };
+// The name an earlier Test Lab gave such a one, when only one sign-in among the saved projects can be meant by it; else null
+// (the person signs in again).
+function cutToken(names, site, email, list) {
+  const of = (x) => plainName(x.site, x.email).slice(0, 120); const mine = of({ site, email }); const now = tokenName(site, email); if (mine === now || !names.includes(mine)) return null;
+  return new Set([now, ...list.map((p) => p.jira).filter((j) => of(j) === mine).map((j) => tokenName(j.site, j.email))]).size === 1 ? mine : null;
+}
 // An earlier Test Lab stored the token under the text as it was typed (a whole link, a space around the e-mail), where
 // its project never found it. That name among the stored ones, or null. A name is cut at 120 characters: one of that
 // length may have lost the e-mail, or its end, and a _ before the e-mail may have been a space or be part of it: nobody can
@@ -442,11 +451,11 @@ const tokenName = (site, email) => vaultText(`jira:${siteOf(site)}:${emailOf(ema
 function strayToken(names, site, email) {
   const re = (s) => vaultText(s).replace(/[.\\]/g, '\\$&');
   const whole = new RegExp(`^jira:_*(?:https?:__)?${re(siteOf(site))}\\.*(?::443)?(?:_.*)?:${re(emailOf(email))}_*$`);
-  return names.find((n) => n.length < 120 && n !== tokenName(site, email) && whole.test(n)) ?? null;
+  return names.find((n) => n.length < 120 && n !== tokenName(site, email) && n !== plainName(site, email) && whole.test(n)) ?? null;
 }
 // The stored Jira tokens that no project uses (one still under the text it was typed as counts as its project's).
 function unusedTokens(names, list) {
-  const used = new Set(list.flatMap((p) => { const n = tokenName(p.jira.site, p.jira.email); return [n, names.includes(n) ? null : strayToken(names, p.jira.site, p.jira.email)]; }));
+  const used = new Set(list.flatMap((p) => { const n = tokenName(p.jira.site, p.jira.email); return [n, plainName(p.jira.site, p.jira.email).slice(0, 120), names.includes(n) ? null : strayToken(names, p.jira.site, p.jira.email)]; })); // (one under a cut name may be this project's: it is not taken for left over)
   return names.filter((n) => n.startsWith('jira:') && !used.has(n));
 }
 
@@ -480,4 +489,4 @@ function stageJql(p, st) {
 // what the lanes, hints and messages call the project's test environment
 const testEnvName = (p) => String(p?.testEnv ?? '').trim() || p?.environments?.find((e) => e?.name)?.name || 'test env';
 
-module.exports = { asTickets, testEnvName, goneEnv, worked, asksJira, renamedOf, follow, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, strayToken, unusedTokens, siteOf, emailOf, allStages, stageJql, cleanPractices, jqlProblem, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, permissionText };
+module.exports = { asTickets, testEnvName, goneEnv, worked, asksJira, renamedOf, follow, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, cutToken, strayToken, unusedTokens, siteOf, emailOf, allStages, stageJql, cleanPractices, jqlProblem, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, permissionText };
