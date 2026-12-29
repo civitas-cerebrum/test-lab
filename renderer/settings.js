@@ -213,13 +213,13 @@ function permissionsHtml() {
     ${routineRow(on, 'sheet-perm')}${sheet.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(sheet.permNote)}</div>` : ''}</section>`;
 }
 const leavesJira = (on, practices) => { const alone = permWords({ ...on, pr: false }, true, practices); return alone.length ? `reads of tickets; what you approve in a draft, and without asking what you allowed: ${andList(alone)}` : 'reads of tickets; only what you approve in a draft is written (comment, files, bugs, status)'; };
-// where the code is kept: a comment on a pull request, and what the team's Publishing rules let a run have sent (nothing, as long
-// as those rules wait to be confirmed). Its line is there only when something can go
+// where the code is kept: Test Lab reads how a ticket's pull request stands (github.js), may comment on it, and sends what the
+// team's Publishing rules let a run ask for (nothing, as long as those rules wait to be confirmed)
 function leavesCode(on, sends, p) {
-  const rules = p?.customOpen ? null : p?.custom?.publish; const push = rules?.push ?? []; const pr = rules?.pr ?? []; const note = sends?.pr || on?.pr; if (!note && !push.length && !pr.length) return '';
-  const hosts = [...new Set([...(note ? ['GitHub'] : []), ...[...push, ...pr].map((r) => { const at = String(r.repo).split('/'); return at.length < 3 || at[0].toLowerCase() === 'github.com' ? 'GitHub' : at[0]; })])];
+  const rules = p?.customOpen ? null : p?.custom?.publish; const push = rules?.push ?? []; const pr = rules?.pr ?? []; const note = sends?.pr || on?.pr;
+  const hosts = [...new Set(['GitHub', ...[...push, ...pr].map((r) => { const at = String(r.repo).split('/'); return at.length < 3 || at[0].toLowerCase() === 'github.com' ? 'GitHub' : at[0]; })])];
   const own = [...push.map((r) => `branches ${r.branch} of ${r.repo}`), ...(pr.length ? [`pull requests in ${andList([...new Set(pr.map((r) => r.repo))])}`] : [])];
-  const says = [...(note ? [`the run's note on a pull request, ${on?.pr ? 'without asking' : 'after you approve it'}`] : []), ...(own.length ? [`without asking, when a run asks for it: ${andList(own)}`] : [])];
+  const says = ['reads of the pull request a ticket has', ...(note ? [`the run's note on it, ${on?.pr ? 'without asking' : 'after you approve it'}`] : []), ...(own.length ? [`without asking, when a run asks for it: ${andList(own)}`] : [])];
   return `<li><b>To ${esc(andList(hosts))}:</b> ${esc(says.join('; '))}.</li>`;
 }
 const leavesHtml = (on, practices, sends, p) => `<ul class="leaves"><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(on, practices))}.</li>${leavesCode(on, sends, p)}<li><b>Stays here:</b> accounts and tokens (in the keychain), run folders, files you do not attach.</li></ul>`;

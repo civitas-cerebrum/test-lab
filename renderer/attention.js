@@ -148,7 +148,7 @@ const STANDS_MS = 2500;
 function watchRemoveNote(note) {
   setTimeout(async () => {
     if (sheet.removeNote !== note || sheet.mode !== 'settings') return; const can = await S().projectInUse(note.pid).catch(() => null); if (sheet.removeNote !== note) return;
-    const el = document.getElementById('remove-note'); if (can?.ok && !can.inUse.length) { sheet.removeNote = null; el?.remove(); return; }
+    const el = document.getElementById('remove-note'); if (can?.ok && !can.inUse.length) { sheet.removeNote = null; const stood = standing('sheet'); el?.remove(); partMoved('sheet', stood); return; }
     if (can?.ok && can.inUse.join('\n') !== note.list.join('\n')) { note.list = can.inUse; const ul = el?.querySelector('ul'); if (ul) ul.innerHTML = leftHtml(note.list); }
     watchRemoveNote(note);
   }, STANDS_MS);

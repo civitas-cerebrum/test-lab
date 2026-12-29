@@ -427,7 +427,7 @@ function builderStep() {
     <div class="s-note"><b>What leaves this computer</b><ul>
       <li>To Claude (through Claude Code, on your Claude plan or an API key): ticket text, the files and pages the agent reads while testing, and its own notes.</li>
       <li>To your Jira site: reads of tickets, and, after your approval or where you allow it, comments, bugs and status moves.</li>
-      <li>To GitHub: nothing, unless you have it comment on pull requests, or your team's Publishing rules let runs push branches and open pull requests.</li>
+      <li>To GitHub, or your team's own git server: reads of the pull request a ticket has, and, after your approval or where you allow it, a comment on it. Branches and new pull requests only where your team's Publishing rules let runs send them.</li>
       <li>Passwords, tokens and secret properties stay in this computer's keychain and reach a run as environment variables. The agent is told never to print them; if a command it runs prints one anyway, that output goes to Claude like any other, and Test Lab masks it in everything it keeps, shows and posts.</li></ul></div>`;
   if (step === 'claude') {
     const e = d.engine ?? { mode: 'claude-code', claude: {} }; const c = e.claude ?? {};

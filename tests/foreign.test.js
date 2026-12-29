@@ -32,8 +32,10 @@ const { mayOpen } = require('../src/open-file.js'); const dir = temp('open');
   for (const n of ['a.command', 'a.tool', 'a.sh', 'a.scpt', 'a.workflow', 'a.exe', 'a.bat', 'a.cmd', 'a.ps1', 'a.lnk', 'a.url', 'a.js', 'a.vbs', 'a.hta', 'a.jar', 'a.desktop', 'a.pkg', 'a.dmg', 'a.msi', 'a.webloc', 'a.html', 'a.svg', 'a.xml', 'a.csv', 'a.docm', 'a.zip', 'a.terminal', 'a.fileloc', 'a.png.command', 'a.command ', 'noend', '.png', 'a.']) for (const p of ['darwin', 'win32', 'linux']) assert.equal(mayOpen(put(n), p), false, `${JSON.stringify(n)} on ${p}`);
   if (process.platform !== 'win32') { assert.equal(mayOpen(put('run.txt', 0o755)), false, 'a text marked as a program'); assert.equal(mayOpen(put('stick.png', 0o755)), true, 'a picture from a disk that marks everything'); assert.equal(mayOpen(path.join(dir, 'a.png:x.txt'), 'win32'), false); }
   // by what is in it: a Finder alias, a program, or nothing, under a good name
-  for (const n of ['p.png', 'p.mp4', 'p.pdf', 'p.txt', 'p.md', 'p.json']) for (const what of ['book\0\0\0\0mark\0\0\0\0', '\xcf\xfa\xed\xfe\0\0', 'MZ\x90\0', '']) assert.equal(mayOpen(put(n, 0o644, what)), false, `${n} with ${JSON.stringify(what)} in it`);
+  for (const n of ['p.png', 'p.mp4', 'p.pdf', 'p.txt', 'p.md', 'p.json']) for (const what of ['book\0\0\0\0mark\0\0\0\0', '\xcf\xfa\xed\xfe\0\0', 'MZ\x90\0', ...(/txt|md|json/.test(n) ? [] : [''])]) assert.equal(mayOpen(put(n, 0o644, what)), false, `${n} with ${JSON.stringify(what)} in it`);
   assert.equal(mayOpen(put('p.png', 0o644, '\xff\xd8\xff\xe0')), true, 'a JPEG saved as .png'); assert.equal(mayOpen(put('p.txt', 0o644, '\xff\xfea\0')), true, 'a text of Windows (UTF-16)');
+  assert.equal(mayOpen(put('empty.log', 0o644, '')), true, 'an empty log');
+  if (process.platform === 'darwin') for (const n of ['o.png', 'o.txt', 'o.log']) { const f = put(n); assert.equal(mayOpen(f), true, n); fs.writeFileSync(`${f}/..namedfork/rsrc`, 'leads elsewhere'); assert.equal(mayOpen(f), false, `an older alias named ${n}`); }
   fs.mkdirSync(path.join(dir, 'app.png')); assert.equal(mayOpen(path.join(dir, 'app.png')), false, 'a folder'); assert.equal(mayOpen(path.join(dir, 'gone.png')), false, 'a file that is gone');
 }
 // the app asks for it, and the system opens nothing else

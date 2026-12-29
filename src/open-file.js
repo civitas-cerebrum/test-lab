@@ -10,9 +10,11 @@ const TEXTS = new Set(['txt', 'log', 'md', 'json']);
 const at = (b, i, s) => b.toString('latin1', i, i + s.length) === s;
 const MEDIA = (b) => at(b, 0, '\x89PNG') || at(b, 0, '\xff\xd8\xff') || at(b, 0, 'GIF8') || at(b, 0, 'BM') || at(b, 0, 'II*\0') || at(b, 0, 'MM\0*') || at(b, 0, 'II+\0') || at(b, 0, 'MM\0+')
   || (at(b, 0, 'RIFF') && (at(b, 8, 'WEBP') || at(b, 8, 'AVI '))) || at(b, 0, '\x1a\x45\xdf\xa3') || ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip'].some((k) => at(b, 4, k));
+// an older alias keeps where it leads beside what is in it (the file's resource fork, on a Mac only)
+const leadsAway = (file) => { if (process.platform !== 'darwin') return false; try { return fs.statSync(`${file}/..namedfork/rsrc`).size > 0; } catch (err) { return !['ENOENT', 'ENOTDIR', 'EINVAL', 'ENOTSUP', 'EOPNOTSUPP'].includes(err.code); } };
 function isWhatItSays(file, ext) {
   const b = Buffer.alloc(1024); let n; const fd = fs.openSync(file, 'r'); try { n = fs.readSync(fd, b, 0, 1024, 0); } finally { fs.closeSync(fd); } const head = b.subarray(0, n);
-  if (!n || at(head, 0, 'book\0\0\0\0mark')) return false; // (an older alias has nothing in it at all)
+  if (at(head, 0, 'book\0\0\0\0mark') || leadsAway(file)) return false; if (!n) return TEXTS.has(ext); // (an empty log is one)
   if (ext === 'pdf') return head.includes('%PDF-'); if (!TEXTS.has(ext)) return MEDIA(head);
   return at(head, 0, '\xff\xfe') || at(head, 0, '\xfe\xff') || !head.includes(0);
 }
@@ -24,5 +26,5 @@ function mayOpen(file, platform = process.platform) {
   if (!st.isFile() || (platform !== 'win32' && TEXTS.has(ext) && st.mode & 0o111)) return false;
   try { return isWhatItSays(file, ext); } catch { return false; }
 }
-const NOT_OPENED = 'Test Lab opens pictures, videos, PDF and text files only, and this file is none of them by its name or by what is in it. It is shown in its folder instead.';
+const NOT_OPENED = 'Test Lab opens pictures, videos, PDF and text files only. By its name or by what is in it this file is something else, so it is shown in its folder instead.';
 module.exports = { mayOpen, NOT_OPENED, OPENS };
