@@ -140,6 +140,7 @@ async function refreshSessions() {
   // the open session ended (its verdict was read, or it was stopped): its terminal goes, what it did last is shown
   if (ss.open && sterm.key === ss.open && (!cur || !cur.live)) await stermDetach();
   if (ss.closed && (!cur || !cur.live || ss.closed.id !== cur.id)) ss.closed = null; // what was said about a terminal goes with the state it was about
+  if (ss.note && ss.note === ss.notStopped && !cur?.live) ss.note = null; // "Not stopped … It goes on": it has ended after all (Test Lab tries again by itself)
   // and one that is live gets its terminal, also when it came back to life while it was open here
   // (not while it is still being reopened: there is no terminal to attach to yet, and a failed try would be shown as
   // a terminal that closed; the list is read again when the session is up)
@@ -290,7 +291,7 @@ async function sessionsClick(btn) {
     const what = s.gone ? 'The session stops where it is. Its conversation is kept in Claude Code.' : s.talk ? 'The session stops where it is. Its conversation is kept, and the ticket\'s draft stays as it is.' : 'The session stops where it is and its conversation is kept. The ticket\'s run ends; if it has not written its verdict, the ticket shows "stopped" and can be run again.';
     if (await confirmDialog(`<h3>Stop the session of ${esc(s.key)}?</h3>${ofProject(key.split(':')[1])}<div class="dim">${what}</div>`, [['no', 'Keep it running'], ['yes', 'Stop', 'danger']]) !== 'yes') return true;
     // (it may have ended while the question was open: then nothing is left to stop, and nothing went wrong)
-    ss.busy = key; renderStudio(); const r = ssOf(key)?.live ? await window.lab.sessions.stop(key) : { ok: true }; ss.busy = null; ss.note = null; await refreshSessions(); if (!r.ok && ssOf(key)?.live) { ss.note = `Not stopped: ${r.error}`; renderStudio(); } return true;
+    ss.busy = key; renderStudio(); const r = ssOf(key)?.live ? await window.lab.sessions.stop(key) : { ok: true }; ss.busy = null; ss.note = null; await refreshSessions(); if (!r.ok && ssOf(key)?.live) { ss.note = ss.notStopped = `Not stopped: ${r.error}`; renderStudio(); } return true;
   }
   if (a === 'session-go-on') return goOnAsk(key);
   if (a === 'session-closed') return closedAsk(key);
