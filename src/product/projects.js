@@ -231,18 +231,35 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
   // not take or puts something else for. Never the cleaned ones (read(), below) of a project nobody changed.
   const raw = () => { const j = store.read(); return { ...j, active: j?.active ?? null, projects: (j?.projects ?? []).filter((p) => p && typeof p === 'object') }; };
   // (one thing is put back: never-touch statuses and the skip label edited in the file while Test Lab runs, see moves below)
-  const write = (all) => { all.projects.forEach((p, i) => { const m = moves.get(idOf(p, i)); if (m && JSON.stringify(cleanPractices(p.practices).moves) !== JSON.stringify(m)) p.practices = { ...p.practices, moves: structuredClone(m) }; }); store.write(all); };
+  const write = (all) => { all.projects.forEach((p, i) => { const m = moves.get(idOf(p, i)); if (m && JSON.stringify(cleanPractices(p.practices).moves) !== JSON.stringify(m)) p.practices = { ...p.practices, moves: { ...(plain(p.practices?.moves) ? p.practices.moves : {}), ...structuredClone(m) } }; }); store.write(all); };
   const rowOf = (all, id) => all.projects.findIndex((p, i) => idOf(p, i) === id);
   // A project as it is saved. permissionsUnread: what the file says about permissions while the seal could not be read. They
   // count as off, but what is written is what was there: only the seal decides, and it can again once the keychain gives it.
-  // was: its row in the file. An entry in it that no read takes (an environment without an address, say) and a field this
-  // Test Lab does not know stay there.
-  const LISTS = ['environments', 'accounts', 'filters', 'properties'];
-  const asRow = ({ defaulted, customOpen, permissionsUnread: said, ...p }, was = {}) => {
-    const out = said ? { ...p, workflow: { ...p.workflow, permissions: said } } : { ...p }; for (const k of Object.keys(was)) if (!(k in p) && k !== 'custom') out[k] = was[k];
-    for (const k of LISTS) if (Array.isArray(was[k])) { const not = was[k].filter((x) => !clean({ [k]: [x] }, { id: 'x', createdAt: '' })[k].length); if (not.length) out[k] = [...p[k], ...not]; }
+  // was: its row in the file; seen: what a read of that row gave. What the person did not change stays as it stands in the
+  // file, also where the read put something else for it: a field this Test Lab does not know, in the project, in a part of it
+  // or in an entry of a list, a value it does not take, and an entry no read takes (an environment without an address, say).
+  // A model it does not know is named in Settings (defaulted) and gives way to the one that is shown there. The permissions
+  // are the seal's, and a stage's id is the one its tickets know (one that does not fit is given by what else stands there).
+  // What the file leaves empty is filled (an account's variable name goes by its place, which can change).
+  const alike = (a, b) => JSON.stringify(a) === JSON.stringify(b); const OWN = ['agent.model', 'workflow.permissions', 'stages[].id'];
+  const ENTRY = { stages: 'id', environments: 'name', accounts: 'env', filters: 'name', properties: 'name', team: 'accountId' };
+  const kept = (now, seen, was, at = '') => {
+    if (was == null || was === '' || OWN.includes(at)) return now;
+    if (!plain(now) || !plain(was)) return alike(now, seen) ? was : now;
+    const from = plain(seen) ? seen : {}; const out = {};
+    for (const k of Object.keys(now)) { const to = at ? `${at}.${k}` : k; out[k] = ENTRY[to] && Array.isArray(was[k]) ? keptList(k, now[k], from[k] ?? [], was[k]) : kept(now[k], from[k], was[k], to); }
+    for (const k of Object.keys(was)) if (!(k in now) && !(k in from)) out[k] = was[k];
     return out;
   };
+  // An entry is the one it was by its name (or id), or, renamed, by its place and something else that is the same
+  const keptList = (k, now, seen, was) => {
+    const not = LISTS.includes(k) ? was.filter((x) => !clean({ [k]: [x] }, { id: 'x', createdAt: '' })[k].length) : []; const taken = was.filter((x) => !not.includes(x)); const id = ENTRY[k];
+    if (taken.length !== seen.length) return [...now, ...not];
+    const by = new Map(seen.map((x, i) => [x[id], i])); const named = new Set(now.map((x) => by.get(x[id])));
+    return [...now.map((x, i) => { const n = by.get(x[id]) ?? (now.length === seen.length && !named.has(i) && Object.keys(x).some((f) => typeof x[f] === 'string' && x[f] && x[f] === seen[i][f]) ? i : -1); if (n < 0) return x; const y = kept(x, seen[n], taken[n], `${k}[]`); return k === 'properties' && x.secret !== seen[n].secret ? { ...y, value: x.value } : y; }), ...not]; // (what stands in the file for a secret one is not used, and is none of an open one's)
+  };
+  const LISTS = ['environments', 'accounts', 'filters', 'properties'];
+  const asRow = ({ defaulted, customOpen, permissionsUnread: said, ...p }, was = {}, seen = {}) => kept(said ? { ...p, workflow: { ...p.workflow, permissions: said } } : p, seen, was);
   const sealed = seal && createSealed(seal, (x, id) => (x?.project === id ? cleanPermissions(x) : null)); // another project's seal counts for nothing
   const setSeal = (id, perms) => { if (!seal) return; seal.set(id, JSON.stringify({ ...perms, project: id })); sealed.put(id, cleanPermissions(perms)); };
   const both = (a, b) => cleanPermissions({ ...b, ...Object.fromEntries(SWITCHES.map((k) => [k, a[k] && b[k]])) });
@@ -309,7 +326,7 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
       const all = raw(); const known = read().projects;
       const old = input.id ? known.find((p) => p.id === input.id) : null;
       const perms = changePermissions(old?.workflow.permissions, permissions);
-      let p; const had = old ? overIn(() => clean(old, old, perms)) : []; // (what a file written by hand has over a limit stops no other change)
+      let p; let seen = {}; const had = old ? overIn(() => { seen = clean(old, old, perms); }) : []; // (what a file written by hand has over a limit stops no other change)
       const long = overIn(() => { p = clean(input, old ?? {}, perms); }).filter((x) => !had.includes(x)); // (a stage of the file without a status: it asks Jira for nothing and is named beside the tickets. It stops no other change)
       const stood = (old?.stages ?? []).filter((s) => !asksJira(s)).map((s) => s.id); const waits = p.stages.filter((s) => stood.includes(s.id) && !asksJira(s)).map(noQuery);
       // (one that is stored already is never used, and this setup may have no box for it: it stops no other change)
@@ -321,7 +338,7 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
       else if (permissions) { const r = changed(old, p.id, permissions); if (r.error) return { ok: false, problems: [`The permissions could not be kept safely, so nothing was saved: ${r.error}`] }; unread = r.unread; }
       if (unread) p.permissionsUnread = unread;
       if (rules && !old?.customOpen) { try { sealRules(p.id, p.custom); } catch (err) { return { ok: false, problems: [`The team's rules could not be kept safely, so nothing was saved: ${err.message}`] }; } }
-      if (old) { const n = rowOf(all, old.id); all.projects[n] = asRow(p, all.projects[n]); } else all.projects.push(asRow(p));
+      if (old) { const n = rowOf(all, old.id); all.projects[n] = asRow(p, all.projects[n], seen); } else all.projects.push(asRow(p));
       all.active = p.id; moves.set(p.id, structuredClone(p.practices.moves)); write(all); const open = openOf(p, p.id); if (open) p.customOpen = open;
       const same = known.filter((q) => q.id !== p.id && q.jira?.projectKey === p.jira.projectKey && siteOf(q.jira?.site) === siteOf(p.jira.site));
       return { ok: true, project: p, ...(same.length ? { warnings: [`${same.map((q) => `"${q.name}"`).join(' and ')} here ${same.length === 1 ? 'uses' : 'use'} the Jira project ${p.jira.projectKey} too. A ticket that both filters find is tested and posted by one project only; the other waits and says so. Give each its own filter to avoid that.`] } : {}) };
