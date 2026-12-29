@@ -1454,7 +1454,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       }
       // Jira's search runs a little behind: one list can miss a ticket that is still there, or have it in the stage it was in
       // before. For most that costs a check. Not for one that waits for the person, one they asked for, or one that is posted
-      // and not where its post left it: gone for a moment, it would come back as work and be tested by itself. Those, and one
+      // and not where its post left it: gone for a moment, it would come back as work and be tested by itself. Those, one that
+      // waits in the queue (it would lose its place; more of them than fit in a check are out as the list says), and one
       // that another stage's list has now, are asked about themselves: they stay as they are until Jira says that they left.
       // At most ASK_MAX in a check, those asked longest ago first; what a query the person just changed leaves out is out at once.
       const stages = allStages(project); const same = !st.asks || st.asks === sha(asked); let me = null; const ask = [];
@@ -1472,11 +1473,11 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       };
       for (const t of Object.values(st.tickets)) {
         if (t.away || IN_HAND.includes(t.state)) continue; const f = found.get(t.key); const own = stages.find((x) => x.id === (t.stage ?? 'main') && x.here && asksJira(x)); if (!own) continue;
-        const other = !!f && f.stage.id !== own.id && !t.byHand; if (other || (missing(t) && kept(t))) ask.push([t, own, other ? f : null]);
+        const other = !!f && f.stage.id !== own.id && !t.byHand; if (other || (missing(t) && (kept(t) || t.state === 'queued'))) ask.push([t, own, other ? f : null]);
       }
-      const when = ([t]) => askedAt.get(`${pid}:${t.key}`) ?? 0; ask.sort((a, b) => when(a) - when(b));
+      const when = ([t]) => askedAt.get(`${pid}:${t.key}`) ?? 0; const last = ([t, , f]) => (f || kept(t) ? 0 : 1); ask.sort((a, b) => last(a) - last(b) || when(a) - when(b));
       for (const [n, [t, own, f]] of ask.entries()) {
-        if (n >= ASK_MAX) { if (same) stays.add(t.key); continue; } askedAt.set(`${pid}:${t.key}`, Date.now());
+        if (n >= ASK_MAX) { if (same && !last([t, own, f])) stays.add(t.key); continue; } askedAt.set(`${pid}:${t.key}`, Date.now());
         let yes = true; try { yes = await stay(t, own, f); } catch { /* no answer: it stays as it is */ } if (yes) stays.add(t.key);
       }
       ahead = jira.clockAhead?.() ?? 0;
