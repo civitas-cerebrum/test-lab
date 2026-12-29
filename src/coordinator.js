@@ -26,6 +26,7 @@ const DEFAULTS = { keepRunning: true, stoppedByUser: false };
 // At most one stop is under way, and it belongs to one session: who asks for that one's stop meanwhile gets its answer, one of
 // another session waits for it, and a look asks for nothing. Nothing is started before it is over (idle): a stop that is late
 // would end the session that was started since.
+// at(): the session whose stop is under way, or null
 // control(job, coordinator): asks for the stop, as src/loop.js does. ended(): it has, or is not in the list any more
 function createStop({ prefs, control, ended = () => {} }) {
   let known; let lane = null; const save = (x, more = {}) => { known = x; prefs().set({ stopping: x ? { job: x.job, name: x.coordinator?.name ?? null } : null, ...more }); }; const OVER = { stoppedByUser: true }; // (it stays stopped until the person starts it again)
@@ -38,7 +39,7 @@ function createStop({ prefs, control, ended = () => {} }) {
   // (then: what its answer comes to, unless the person started it again, or stopped another one, in between)
   const go = async (x, then) => { const r = await once(x.job, x.coordinator, () => known === x); if (known === x) then(r); return r; };
   return {
-    wanted, once, drop() { if (wanted()) save(null); }, async idle() { while (lane) await lane.asked.catch(() => {}); },
+    wanted, once, at: () => lane?.job ?? null, drop() { if (wanted()) save(null); }, async idle() { while (lane) await lane.asked.catch(() => {}); },
     ask(job, coordinator) {
       const x = lane?.job === job && known?.job === job ? known : { job, coordinator, error: 'Test Lab tries again by itself.' }; if (x !== known) save(x);
       return go(x, (r) => { if (r.still) x.error = r.error; else save(null, r.ok ? OVER : {}); });

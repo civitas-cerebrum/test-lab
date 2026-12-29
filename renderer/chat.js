@@ -88,7 +88,7 @@ function consoleBar() {
   const keys = $('#c-keys'); if (keys && keys.textContent !== keysSay()) { keys.textContent = keysSay(); requestAnimationFrame(placeConsole); } // (a line more or less moves the terminal's place)
   const bar = $('#chat-console .bar');
   if (!bar) return;
-  const say = !con.attached && con.note && con.note !== 'opening…' && !coordStopped() && !DOING[chat.acting] ? con.note : ''; // (a stopped one has the Start bar below, and nothing to open; one that is being stopped or started has none either)
+  const say = !con.attached && con.note && con.note !== 'opening…' && !coordStopped() && !doing() ? con.note : ''; // (a stopped one has the Start bar below, and nothing to open; one that is being stopped or started has none either)
   // while attached: the one-line warning a tester's terminal has too, and what became of a paste
   const warn = con.attached && con.secrets ? 'Terminal output is live; secrets a command prints may show here.' : '';
   const lines = [say ? `<span class="dim" role="status">${esc(say)}</span><button type="button" class="btn" data-chat="attach">Open terminal again</button>` : '', warn ? `<span class="dim" id="con-secrets">${esc(warn)}</span>` : '', con.paste ? `<span class="g fail" id="con-paste" role="status">${esc(con.paste)}</span>` : ''].filter(Boolean);
@@ -209,11 +209,12 @@ const jobNow = () => chat.health?.coordinator?.job ?? chat.co?.coordinator?.job 
 const ownOf = (h) => (h?.own ? { ...h, ...h.own, product: null } : h); // the coordinator's own status, not a project's
 const coordStopped = () => ownOf(chat.health)?.status === 'down';
 // what the person asked of it and Claude Code is still at (chat.acting): said by the pill, and its buttons wait
-const DOING = { stop: 'stopping…', restart: 'restarting…', start: 'starting…' };
+// (own.stopping: a stop from before Test Lab was closed, which it asks for again)
+const DOING = { stop: 'stopping…', restart: 'restarting…', start: 'starting…' }; const doing = () => DOING[chat.acting] ?? (chat.health?.own?.stopping ? DOING.stop : null);
 function coordWord(hh = chat.health) {
   const h = ownOf(hh);
   if (!h || !hasJob()) return null;
-  if (hh === chat.health && DOING[chat.acting]) return ['down', `○ coordinator ${DOING[chat.acting]}`];
+  if (hh === chat.health && doing()) return ['down', `○ coordinator ${doing()}`];
   if (h.status === 'needs-you' && !h.product) { const n = h.questions?.length || 1; return ['need', `● coordinator: ${n} question${n === 1 ? '' : 's'}`]; }
   if (h.problem && h.status === 'down') return ['stale', `△ coordinator ${h.coordinatorLabel ?? h.label}`];
   if (h.status === 'down') return ['down', h.starting ? '○ coordinator starting' : '○ coordinator stopped'];
@@ -232,10 +233,10 @@ function renderChat() {
   const h = ownOf(chat.health); const co = chat.health?.coordinator ?? chat.co?.coordinator;
   const stopped = coordStopped(); const w = coordWord();
   // one word about its state: not "ready" beside a question it is asking
-  const modeText = !h || stopped || DOING[chat.acting] || h.status === 'needs-you' ? '' : h.mode === 'watching' ? ' · watching Jira' : ' · ready';
+  const modeText = !h || stopped || doing() || h.status === 'needs-you' ? '' : h.mode === 'watching' ? ' · watching Jira' : ' · ready';
   el.classList.add('wide');
   applyPanelWidth(el); layoutDock();
-  const wait = chat.acting ? ' disabled' : ''; // Claude Code can take a while: what was pressed is not to be pressed again
+  const wait = chat.acting || doing() ? ' disabled' : ''; // Claude Code can take a while: what was pressed is not to be pressed again
   const start = !stopped ? '' : `<div class="c-start">${ibtn('play', h.problem ? 'Try starting it again' : 'Start: continue its conversation', `data-chat="${h.problem ? 'retry' : 'start'}"${wait}`, 'primary big')}<div class="c-start-t"><div><b>${esc(co?.name ?? 'QA Loop')} is ${h.problem ? 'not running' : 'stopped'}</b> <span class="dim">· ${esc(h.problem ? h.problem.why : h.stoppedByUser ? 'you stopped it · its conversation is kept' : (h.reason ?? 'its conversation is kept'))}</span></div>${chat.startInfo?.command ? `<code>${esc(chat.startInfo.command)}</code>` : ''}</div></div>`;
   holdScroll(el, () => {
   // the head's first row never wraps (a button on a row of its own made the head taller and moved the console): the
@@ -250,7 +251,7 @@ function renderChat() {
   if (stopped && !chat.startInfo) window.lab.loopStartInfo().then((i) => { chat.startInfo = i; if (chat.open) renderChat(); });
   // (every redraw comes by here, also one for a file that changed: a terminal the person left stays closed, or what they type goes to the session again)
   if (stopped) con.left = null;
-  if (!stopped && !chat.acting && !chat.ending && !con.attached && !con.opening && con.term && !(con.left && con.left === jobNow())) attachConsole();
+  if (!stopped && !chat.acting && !doing() && !chat.ending && !con.attached && !con.opening && con.term && !(con.left && con.left === jobNow())) attachConsole();
 }
 
 /* Resizing: the panel's width (dragging its left edge) and the banner's height (dragging the line under it). The
@@ -390,7 +391,7 @@ document.addEventListener('click', async (e) => {
 
 
 // the terminal's own buttons sit outside #chat
-window.lab.onLoopHealth(async () => { await refreshHealth(); if (chat.open) renderChat(); });
+window.lab.onLoopHealth(async () => { await refreshHealth(); if (chat.open) { renderChat(); consoleBar(); } });
 window.lab.onOpenLoop(async () => { await refreshHealth(); openCoordinator(); });
 setInterval(() => { const was = coordStopped(); refreshHealth().then(() => { if (chat.open && was !== coordStopped()) renderChat(); panelByDefault(); }); }, 8000);
 setTimeout(panelByDefault, 1200);

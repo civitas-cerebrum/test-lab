@@ -368,6 +368,12 @@ module.exports = (win, app, product) => {
         // b8 stopped here, started again elsewhere, ended by itself; a restart of it is Claude Code's own: it gets no message, so no proof
         setJob({ state: 'idle' }); await until(async () => (await itself()).status !== 'down', 8000, 'it again'); const n8 = bgs().length; check((await js("window.lab.loopControl('restart')")).ok && calls().some((c) => c.argv[0] === 'respawn' && c.argv[1] === J) && bgs().length === n8, 'a session of the person was sent a message, or a proof, by a restart');
         check((await js("window.lab.loopControl('stop')")).ok, 'not stopped'); await wait(1200); check((await itself()).label === 'stopped by you' && prefs().stoppedByUser, 'a stop from here is not said'); setJob({ state: 'idle' }); await until(async () => (await itself()).status !== 'down', 8000, 'it once more'); await wait(900); await ends('stopped here, started elsewhere, ended by itself');
+      } else if (which === 'stopping') {
+        // t1 opened again in the middle of a stop: said at once, nothing to press, and done without a press
+        await until(() => js("typeof chat !== 'undefined' && !!chat.health?.coordinator"), 8000, 'the coordinator'); await js('openChat()'); await wait(700);
+        const at = JSON.parse(await js("JSON.stringify({ pill: document.querySelector('#health').textContent, head: document.querySelector('#chat .c-row .pill')?.innerText, sub: document.querySelector('#chat .c-sub')?.innerText, bar: document.querySelector('#chat-console .bar:not([hidden])')?.innerText ?? '', free: [...document.querySelectorAll('#chat [data-chat=stop], #chat [data-chat=restart], #chat [data-chat=start]')].filter((b) => !b.disabled).map((b) => b.dataset.chat) })")); await shot('coordinator-stopping');
+        log('t1 opened during a slow stop:', JSON.stringify(at)); check(at.pill === '○ coordinator stopping…' && at.head === at.pill && !at.free.length && !/ready/.test(at.sub) && !at.bar, `the panel does not say that it is being stopped: ${JSON.stringify(at)}`);
+        await until(async () => await pill() === '○ coordinator stopped' && await js("!!document.querySelector('#chat .c-start [data-chat=start]:not(:disabled)')"), 20000, 'stopped, with Start'); log('t1 then:', await pill(), '| starts:', bgs().length); check(!bgs().length && prefs().stoppedByUser === true && !prefs().stopping, JSON.stringify(prefs()));
       } else if (which === 'stopped') {
         await wait(3500);
         const h = await health();
