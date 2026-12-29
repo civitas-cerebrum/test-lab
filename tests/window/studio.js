@@ -722,6 +722,9 @@ module.exports = (win, app, getProduct = () => null) => {
           log('6 attach from Evidence:', label0, '→', label1, '| fingerprint', s0.slice(0, 8), '→', s1.slice(0, 8), '→', s2.slice(0, 8), '| Jira writes:', w1 - w0);
           if (label0 !== 'attach' || label1 !== "don't attach" || s1 === s0 || s2 === s1 || w1 !== w0) throw new Error(`attach / remove did not change the draft and its fingerprint, or sent something: ${JSON.stringify({ label0, label1, s0, s1, s2, sent: w1 - w0 })}`);
           await js(`(async () => { await window.lab.studio.reject(studio.pid, 'SHOP-101'); await loadStatus(); studio.pane = 'overview'; renderStudio(); })()`);
+          // the tab Bugs does not promise a filing that will not come
+          const notFiled = await js(`(() => { const t = studio.status.tickets.find((x) => x.key === 'SHOP-101'); const d = t.draft; const was = d.defects; const p = studio.pane; const say = () => { studio.pane = 'bugs'; renderStudio(); return document.querySelector('#studio').innerText; }; d.defects = [{ summary: 'The total is empty', body: 'Pay.', severity: 'low' }]; const after = say(); t.state = 'awaiting-approval'; const before = say(); t.state = 'rejected'; d.defects = was; studio.pane = p; renderStudio(); return { state: t.state, after: /not filed: its draft was not posted/.test(after) && !/filed with the post/.test(after), before: /filed with the post/.test(before) }; })()`);
+          log('6b not posted, on the tab Bugs:', JSON.stringify(notFiled)); if (notFiled.state !== 'rejected' || !notFiled.after || !notFiled.before) throw new Error(`the tab Bugs says that a bug of a draft that was not posted is filed: ${JSON.stringify(notFiled)}`);
         }
       }
       await js(`(() => { studio.pane = 'activity'; renderStudio(); })()`);

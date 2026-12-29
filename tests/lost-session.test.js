@@ -88,6 +88,10 @@ const check = async (id, name, fn) => { if (only && only !== id) return; try { a
   await check('writes-lost', 'a run that was given up while it was silent, and writes again: it goes on, listed or not', async () => {
     const w = await open({ timing: T1 }); await begin(w); const s = writing(w); s.quiet(); await until(() => last(w).lost); s.write(); try { await until(() => w.ticket(K).state === 'running'); await wait(1500); stillIts(w, s.job); } finally { s.stop(); } await drafted(w, s.job); await w.close();
   });
+  await check('lost-unnamed', 'a run that was given up before any list showed its session: after a restart it is looked for all the same, by its job, and goes on when it is listed', async () => {
+    const w = await open({ timing: T1 }); await begin(w); const s = writing(w); s.quiet(); await until(() => last(w).lost); cut(w, (r) => { delete r.sessionId; }); w.restart(); await wait(800); assert.equal(w.ticket(K).state, 'failed'); s.stop();
+    await until(() => w.ticket(K).state === 'running'); await until(() => last(w).sessionId === s.sessionId); assert(!(await w.run(NEXT)).ok, 'another run started beside it'); assert.equal(w.kit.starts().length, 1); await drafted(w, s.job); await w.close();
+  });
   await check('writes-stray', 'a start that was given up and whose session writes: nothing starts beside it, and it is stopped when it is listed', async () => {
     const w = await open({ timing: { ...T1, strayMs: 300 } }); await begin(w); const s = writing(w); s.quiet(); cutOff(w, 0, { named: true }); w.restart(); await until(() => w.ticket(K).state === 'interrupted'); s.write();
     try { await wait(1200); const r = await w.run(NEXT); assert(!r.ok && /still works, although Claude Code does not list it/.test(r.error), JSON.stringify(r)); { const h = w.pipe.status(w.pid).heldBy; assert.deepEqual([h?.key, h?.stray], [K, true], 'the page does not say why'); } } finally { s.stop(); } await until(() => !up(w, s.job)); await w.close();

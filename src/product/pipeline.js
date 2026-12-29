@@ -1308,8 +1308,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   function findLost(list) { for (const x of [...lost.values()]) { try { lookLost(x, list); } catch (err) { console.error(`${x.key}: its run could not be taken up again yet (${err.code ?? err.message})`); } } }
   function lookLost(x, list) {
     if (closed) return; const t = projects.get(x.pid) ? peek(x.pid).tickets[x.key] : null; const r = t?.runs?.find((y) => y.id === x.runId); if (!r?.lost) { dropLost(x); return; }
-    const own = slotOf(x.pid, r.sessionId) ?? (live.get(x.pid)?.key === x.key ? live.get(x.pid) : null); if ((own && !own.job) || starting.get(x.pid) === x.key) return; // (being started right now: whether anything comes of it shows in a moment)
-    if (slotOf(x.pid, r.sessionId) || t.runs.some((y) => y !== r && y.job && y.sessionId === r.sessionId && String(y.startedAt) > String(r.startedAt))) { dropLost(x); return; } // (continued, or opened to talk to: watched again as that)
+    const at = r.sessionId ? slotOf(x.pid, r.sessionId) : null; /* (none when no list ever showed it: it is known by its job) */ const own = at ?? (live.get(x.pid)?.key === x.key ? live.get(x.pid) : null); if ((own && !own.job) || starting.get(x.pid) === x.key) return; // (being started right now: whether anything comes of it shows in a moment)
+    if (at || t.runs.some((y) => y !== r && y.job && r.sessionId && y.sessionId === r.sessionId && String(y.startedAt) > String(r.startedAt))) { dropLost(x); return; } // (continued, or opened to talk to: watched again as that)
     if (Date.now() - Date.parse(r.lost.at) > T.lostForMs) { dropLost(x); return; }
     const s = list?.find((y) => y.id === r.job); const had = x.wait.size; const writes = S.missed(x.wait, { size: writtenBy({ ...r, pid: x.pid }), most: T.lostMs }) && had !== null && !r.closedByHand; /* (not listed, and it wrote since it was given up: it works) */ if (writes) x.writes = true; else if (x.wait.ms >= T.goneMs) x.writes = false; const works = s ? S.phaseOf(s) !== 'gone' : !!list && !!x.writes;
     const since = t.runs.slice(t.runs.indexOf(r) + 1); const nothing = since.every((y) => !y.job && (y.notStarted || y.endedAt)); // (starts that no session came of)
@@ -1489,7 +1489,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       if (x.leave) { const left = talks.get(id); Object.assign(left, { holds: !!x.holds, over: !!x.over || x.leave === OVER, free: !!x.free, byPerson: x.cut ?? null, how: x.how ?? null, idleStop: !!x.idle }, x.job ? { again: () => stopTalk(left, x.cut ?? null, x.leave) } : { stopped: 'stop' }); }
     }
     for (const t of Object.values(peek(p.id).tickets)) for (const r of t.runs ?? []) if (r.leaving && r.job && r.sessionId) saidGone.set(r.job, { x: { ...r, of: r.id, pid: p.id, key: t.key, left: true }, because: r.leaving });
-    for (const t of Object.values(peek(p.id).tickets)) for (const r of t.runs ?? []) if (r.lost && r.job && r.sessionId && r.sdir) seekLost(p.id, t.key, r.id);
+    for (const t of Object.values(peek(p.id).tickets)) for (const r of t.runs ?? []) if (r.lost && r.job && r.sdir) seekLost(p.id, t.key, r.id);
     for (const t of Object.values(peek(p.id).tickets)) for (const r of t.runs ?? []) if (r.stray && r.sdir) strays.set(r.id, { pid: p.id, key: t.key, runId: r.id, sdir: r.sdir, repo: r.repo ?? null, since: r.stray.since, until: r.stray.until, heard: !!r.stray.heard, kept: r.stray.ms ?? 0 }); for (const x of strays.values()) if (!x.wait) { const y = runOf(x.pid, x.runId)?.stray; x.wait = { at: Date.now(), ms: y?.ms ?? 0, size: y && 'size' in y ? y.size : writtenBy(x) }; }
     update(p.id, (st) => {
       for (const t of Object.values(st.tickets)) if (t.state === 'running' || t.state === 'needs-you') {

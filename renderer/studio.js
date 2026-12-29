@@ -937,6 +937,7 @@ function bugStateHtml(b) {
   if (b.state === 'may be in Jira') return '<span class="g warn">may be in Jira: no answer came when it was filed</span>';
   if (b.state === 'not filed') return `<span class="g fail">not filed${b.error ? `: ${esc(b.error)}` : ''}</span>`;
   if (b.state === 'proposed') return '<span class="chip info">proposed by the coordinator</span>';
+  if (b.left && ['to file', 'proposed'].includes(b.state)) return '<span class="faint">not filed: its draft was not posted</span>';
   if (b.state === 'to file') return '<span class="faint">filed with the post</span>';
   return `<span class="faint">${esc(b.state)}</span>`;
 }
