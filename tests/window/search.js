@@ -75,13 +75,17 @@ module.exports = (win, app) => {
       await click('#studio .s-list [data-key="SHOP-106"] [data-s=dequeue]'); await until(`studio.status.tickets.find((t) => t.key === 'SHOP-106')?.state === 'removed'`); // (its record stays, so that no Jira check queues it again)
       await until(`!!document.querySelector('#studio .jkrow[data-key="SHOP-106"] [data-s=enqueue]')`);
       log('  removed from the queue: the row offers Add to queue again'); 
-      // 6r a ticket that ran, taken out of the queue by you while it still matches the pickup query, is "Removed from
+      // 6p a ticket that ran, put in the queue again and taken out of it before it started, is what it was before
+      { await js(`loadStatus()`); const was = JSON.parse(await js(`JSON.stringify((({ key, state }) => ({ key, state }))(studio.status.tickets.find((t) => t.runs?.length && ['posted', 'rejected', 'failed', 'stopped', 'interrupted'].includes(t.state) && !t.away && t.key !== studio.status.active?.key) ?? {}))`)); check(was.key, 'no ticket that ran to take out of the queue'); const sel = `#studio .s-list [data-key="${was.key}"] [data-s=dequeue]`;
+        await js(`(async () => { await window.lab.studio.enqueue(studio.pid, ${JSON.stringify(was.key)}); await loadStatus(); })()`); await type(was.key.split('-')[1]); await key('Enter', "document.querySelector('#s-find')"); await until(`!!document.querySelector(${JSON.stringify(sel)})`);
+        await click(sel); await until(`studio.status.tickets.find((t) => t.key === '${was.key}')?.state !== 'queued'`); const is = await js(`studio.status.tickets.find((t) => t.key === '${was.key}').state`); log('6p ran, queued again, taken out:', JSON.stringify(was), is); check(is === was.state, `a ticket that was ${was.state} is ${is} after it left the queue without a run`); await type(''); await key('Escape'); await wait(150); }
+      // 6r a ticket that never ran, taken out of the queue by you while it still matches the pickup query, is "Removed from
       // queue" (not "Out of scope"), the tooltip saying you removed it and how it comes back; a Jira check keeps it
       // there; its Jira row offers ▶ Test this and the clock, and the clock brings it back
       { const RTIP = "You removed it from the queue; Test Lab won't run it, even while it matches the pickup query. ▶ or Add to queue brings it back.";
         await js(`(async () => { await loadStatus(); })()`);
-        const K = await js(`studio.status.tickets.find((t) => t.runs?.length && ['posted', 'rejected', 'failed', 'stopped', 'interrupted'].includes(t.state) && !t.away && t.key !== studio.status.active?.key)?.key ?? null`);
-        check(K, 'no ticket that ran to take out of the queue');
+        const K = await js(`studio.status.tickets.find((t) => !t.runs?.length && t.state === 'queued' && !t.away && !t.outside && t.key !== studio.status.active?.key)?.key ?? null`);
+        check(K, 'no ticket of the pickup query that waits to take out of the queue');
         const num = K.split('-')[1];
         await js(`(async () => { await window.lab.studio.enqueue(studio.pid, ${JSON.stringify(K)}); await loadStatus(); })()`);
         await type(num); await key('Enter', "document.querySelector('#s-find')"); await until(`!!document.querySelector('#studio .s-list [data-key="${K}"] [data-s=dequeue]')`);
