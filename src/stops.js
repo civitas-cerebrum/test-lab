@@ -22,7 +22,7 @@ async function startOf(pid) {
 const end = (pid, hard) => (WIN ? ask(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'], process.env) : (() => { try { process.kill(pid, hard ? 'SIGKILL' : 'SIGTERM'); } catch { /* gone */ } })());
 
 function createStops(dir = null, { limit = LIMIT } = {}) {
-  const mine = new Set(); const fileOf = (x) => path.join(dir, `${x.job}-${x.pid}.json`); const forget = (x) => { mine.delete(x.pid); try { fs.rmSync(fileOf(x), { force: true }); } catch { /* read again, and seen to be over, next time */ } };
+  const mine = new Set(); const fileOf = (x) => path.join(dir, `${x.job}-${x.pid}.json`); const forget = (x) => { mine.delete(x.pid); try { fs.rmSync(fileOf(x), { force: true }); } catch { /* read again, and seen to be over, next time */ } try { fs.rmdirSync(dir); } catch { /* it holds another, or there is none */ } };
   const noted = (job) => { let all = []; try { all = dir ? fs.readdirSync(dir) : []; } catch { /* none yet */ } return all.map((f) => { const m = /^([a-f0-9]+)-(\d+)\.json$/.exec(f); if (m?.[1] !== job || !(Number(m[2]) > 1)) return null; const x = { job, pid: Number(m[2]) }; const file = path.join(dir, f);
     try { const { from, to } = JSON.parse(fs.readFileSync(file, 'utf8')); if (from > 0 && to >= from) return { ...x, from, to }; } catch { /* damaged */ } let from = Date.now(); try { from = fs.statSync(file).mtimeMs; } catch { /* it is gone by now, or cannot be looked at */ } return { ...x, from, to: null }; }).filter(Boolean); };
   // 'yes', 'no' (it is over, or its number is another program's now), or 'unsure'
