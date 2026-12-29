@@ -1,0 +1,69 @@
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
+// When Test Lab believes that a session is gone (LAB-D351): a list of Claude Code that leaves it out for a moment is no proof, one
+// that has really ended still ends its run, and a run that was taken for ended is found again when its session shows up or its
+// verdict is there. Fictional data only, stand-ins for Claude Code and Jira. Run: node tests/lost-session.test.js [case] (part of npm test)
+const T = fs.realpathSync(process.env.T || require('./temp')('t'));
+let jira = null; const { world, wait, until } = require('./world.js')(T, () => jira); const [K, NEXT, THIRD] = ['SHOP-101', 'SHOP-102', 'SHOP-104']; const only = process.argv[2];
+const HAND = { agent: { autonomy: 'autonomous' }, notes: '[fake:hand]' }; let seq = 0; const failed = [];
+const check = async (id, name, fn) => { if (only && only !== id) return; try { await fn(); console.log(`ok   ${id}: ${name}`); } catch (err) { failed.push(id); console.log(`FAIL ${id}: ${name}\n     ${String(err.message ?? err).split('\n').slice(0, 14).join('\n     ')}`); } };
+(async () => {
+
+  const cue = (w, job, l) => fs.writeFileSync(path.join(w.kit.conf, 'jobs', job, 'cue.json'), JSON.stringify(l)); const last = (w, k = K) => w.ticket(k).runs.at(-1); const up = (w, job) => { const s = w.kit.state(job)?.state; return !!s && s !== 'stopped'; }; const active = (w) => w.pipe.status(w.pid).active?.key ?? null;
+  const open = async (opts = {}) => { jira?.close(); jira = await require('./jira-stub.js')(); const w = world(`lost${seq += 1}`, HAND, opts); w.real = { list: w.kit.driver.list, stop: w.kit.driver.stop }; assert((await w.pipe.poll(w.pid)).ok); return w; };
+  const at = async (w, k = K) => { const job = await until(() => last(w, k)?.sessionId && last(w, k).job); await until(() => w.kit.state(job)?.tester.step === 'hand'); return job; }; const begin = async (w, k = K) => { const r = await w.run(k); assert(r.ok, r.error); return at(w, k); };
+  // so many lists of Claude Code with nothing in them, and then its sessions again. looks: Infinity, until back(w)
+  let empties = 0; const empty = (w, looks = Infinity) => { let n = 0; w.kit.driver.list = async () => { n += 1; empties = n; if (n > looks) { w.kit.driver.list = w.real.list; return w.real.list(); } return []; }; }; const back = (w) => { w.kit.driver.list = w.real.list; };
+  const lose = async (w) => { empty(w); await until(() => w.ticket(K).state === 'failed'); assert(/ended before it wrote a verdict/.test(w.ticket(K).error), w.ticket(K).error); };
+  const drafted = async (w, job) => { cue(w, job, [{ verdict: true }]); return until(() => w.ticket(K).state === 'awaiting-approval' && w.ticket(K).draft); };
+
+  await check('moment', 'two empty lists end nothing: the run is followed on, the next ticket waits, and its verdict becomes a draft', async () => {
+    const w = await open(); const job = await begin(w); assert(w.pipe.runAfter(w.pid, NEXT).ok); empty(w, 2); await until(() => w.kit.driver.list === w.real.list); await wait(300);
+    assert.deepEqual([w.ticket(K).state, active(w), w.ticket(NEXT).state, w.kit.starts().length], ['running', K, 'queued', 1]); await drafted(w, job); assert.equal(w.ticket(K).runs.length, 1); await at(w, NEXT); await w.close();
+  });
+  await check('dead', 'one that has really ended ends its run after a while, and Continue goes on at once', async () => {
+    const w = await open(); const job = await begin(w); const t = Date.now(); delete w.kit.driver.ended; empty(w); await wait(250); assert.equal(w.ticket(K).state, 'running', 'at the first lists'); await until(() => w.ticket(K).state === 'failed'); const ms = Date.now() - t; assert(ms < 3000, `${ms} ms`); assert((await w.real.stop(job)).ok);
+    const r = await w.run(K, { resume: true }); assert(r.ok, r.error); await until(() => w.kit.starts().length === 2); await w.close();
+  });
+  await check('file', 'its own file says that it ended: two lists without it are enough', async () => { const w = await open({ timing: { goneMs: 60e3 } }); const job = await begin(w); assert((await w.real.stop(job)).ok); await until(() => w.ticket(K).state === 'failed'); await w.close(); });
+  await check('again', 'missing for long, and listed again: its run goes on where it was, and what it finds waits for the person', async () => {
+    const w = await open(); w.may({ defects: true, comment: true, move: true }); const job = await begin(w); await lose(w); await wait(300); assert(up(w, job)); back(w); await until(() => w.ticket(K).state === 'running'); assert.deepEqual([active(w), w.ticket(K).error ?? null, last(w).job, last(w).lost ?? null, last(w).endedAt ?? null], [K, null, job, null, null]);
+    const d = await drafted(w, job); await wait(300); assert(/taken for ended/.test((d.changed ?? []).join(' ')), JSON.stringify(d.changed)); assert.equal(w.ticket(K).state, 'awaiting-approval', 'it was posted by itself'); assert.equal(w.kit.starts().length, 1); await until(() => !up(w, job)); await w.close();
+  });
+  await check('others', 'left out while the others are listed: found again as well', async () => {
+    const w = await open(); const job = await begin(w); w.kit.driver.list = async () => [...(await w.real.list()).filter((x) => x.id !== job), { id: 'abcdef01', state: 'working', sessionId: 'x' }]; await until(() => w.ticket(K).state === 'failed'); back(w); await until(() => w.ticket(K).state === 'running'); await drafted(w, job); await w.close();
+  });
+  await check('beside', 'another run has its place by then: it waits for that one, says so, and no further run starts before it', async () => {
+    const w = await open(); const job = await begin(w); assert(w.pipe.runAfter(w.pid, NEXT).ok); assert(w.pipe.runAfter(w.pid, THIRD).ok); await lose(w); await until(() => w.ticket(NEXT).state === 'running'); back(w); const other = await at(w, NEXT); await until(() => /works after all/.test(w.ticket(K).error)); assert.equal(active(w), NEXT);
+    cue(w, other, [{ verdict: true }]); await until(() => w.ticket(NEXT).state === 'awaiting-approval'); await until(() => active(w)); assert.equal(active(w), K, 'another one started first'); assert.equal(w.ticket(THIRD).state, 'queued'); await drafted(w, job); await until(() => active(w) === THIRD); await w.close();
+  });
+  await check('verdict', 'its verdict is written while nobody follows it: taken up, also after a restart', async () => {
+    for (const restart of [false, true]) {
+      const w = await open(); const job = await begin(w); await lose(w); if (restart) w.pipe.close(); cue(w, job, [{ verdict: true }]); await until(async () => { await w.real.list(); return w.kit.state(job).state === 'done'; }); if (restart) w.reopen();
+      const t = await until(() => w.ticket(K).state === 'awaiting-approval' && w.ticket(K)).catch(() => { throw new Error(`restart ${restart}: ${w.ticket(K).state}, ${w.ticket(K).error}`); }); assert(t.draft && t.runs.length === 1); await w.close();
+    }
+  });
+  await check('restart', 'taken for ended, Test Lab closed and opened, and listed again', async () => { const w = await open(); const job = await begin(w); await lose(w); w.reopen(); await wait(200); assert.equal(w.ticket(K).state, 'failed'); back(w); await until(() => w.ticket(K).state === 'running'); await drafted(w, job); await w.close(); });
+  await check('without', 'its ticket went on without it: it is stopped when it shows up, and never works beside the new run', async () => {
+    const w = await open(); const job = await begin(w); await lose(w); const r = await w.run(K); assert(r.ok, r.error); const two = await at(w).catch(() => null); back(w); await until(() => !up(w, job)); const now = await at(w); assert.notEqual(now, job); assert(two === null || two === now); assert.equal(active(w), K); assert(up(w, now)); await until(() => !w.ticket(K).runs[0].lost && !w.ticket(K).runs[0].leaving); await w.close();
+  });
+  await check('refused', 'a stop that is refused while nothing is listed is no end: it is tried again', async () => {
+    const w = await open({ timing: { goneMs: 5000 } }); const job = await begin(w); empty(w); w.kit.driver.stop = async () => ({ ok: false, error: 'Error: could not stop it' }); const r = await w.pipe.stop(w.pid); assert(!r.ok && /does not say which sessions run/.test(r.error), JSON.stringify(r)); assert.notEqual(w.ticket(K).state, 'stopped'); assert(!(await w.run(NEXT)).ok, 'the next run started beside it');
+    back(w); w.kit.driver.stop = w.real.stop; await until(() => w.ticket(K).state === 'stopped'); assert(!up(w, job)); await w.close();
+  });
+  await check('finished', 'its verdict is read and it ended by itself: the next run does not wait for it', async () => {
+    const w = await open({ timing: { goneMs: 60e3 } }); delete w.kit.driver.ended; const job = await begin(w); cue(w, job, [{ verdict: true }]); await until(async () => { await w.real.list(); return w.kit.state(job).state === 'done'; }); empty(w); w.kit.driver.stop = async () => ({ ok: false, error: 'No such session' }); await until(() => w.ticket(K).state === 'awaiting-approval'); await wait(200); assert.equal(w.pipe.status(w.pid).heldBy ?? null, null); back(w); w.kit.driver.stop = w.real.stop; const r = await w.run(NEXT); assert(r.ok, r.error); await until(() => !up(w, job)); await w.close();
+  });
+  await check('left', 'told to stop when Test Lab closed, and the first list after that is empty: it is still looked for', async () => {
+    const w = await open(); const job = await begin(w); cue(w, job, [{ verdict: true }]); w.kit.driver.stop = () => new Promise(() => {}); await until(() => w.ticket(K).state === 'awaiting-approval'); assert(last(w).leaving); w.pipe.close(); w.kit.driver.stop = w.real.stop; empty(w, 2); w.reopen(); await until(() => !up(w, job)).catch(() => { throw new Error('it is forgotten, and works on'); }); await until(() => !last(w).leaving); await w.close();
+  });
+  await check('asleep', 'a computer that slept between two lists has not waited for it', async () => {
+    const { createSight } = require('../src/product/sessions.js'); const real = Date.now; let t = real(); Date.now = () => t; try { const s = createSight({ everyMs: 500, goneMs: 60e3 }); assert.equal(s.ask([{ id: 'a', state: 'working' }], 'a'), 'here'); assert.equal(s.ask([], 'a'), 'doubt'); t += 8 * 3600e3; assert.equal(s.ask([], 'a'), 'doubt'); for (let i = 0; i < 3; i += 1) t += 20e3, s.ask([], 'a'); assert.equal(s.ask([], 'a'), 'gone');
+      const g = createSight({ everyMs: 500, goneMs: 60e3 }); for (let i = 0; i < 30; i += 1) { t += 5e3; assert.equal(g.ask([], 'a', { size: i }), 'doubt', 'it writes on, and is taken for ended'); } assert.equal(g.ask(null, 'a'), 'doubt'); assert.equal(g.ask([], 'a', { ended: true }), 'gone'); } finally { Date.now = real; }
+  });
+  await check('coordinator', 'the coordinator is not taken for ended by an empty list either', async () => {
+    const loop = require('../src/loop.js'); const kit = require('./session-kit.js').sessionKit(T, 'co'); const j = path.join(kit.conf, 'jobs', 'c0c0c0c0'); fs.mkdirSync(j, { recursive: true }); fs.writeFileSync(path.join(j, 'state.json'), JSON.stringify({ sessionId: 'co', cwd: T, name: 'QA Loop', state: 'working' })); const flag = (n, on) => (on ? fs.writeFileSync(path.join(kit.home, n), '') : fs.rmSync(path.join(kit.home, n), { force: true }));
+    const stop = () => loop.control({ action: 'stop', claudeBin: kit.bin, job: 'c0c0c0c0', coordinator: { name: 'QA Loop' } }); assert.equal(loop.seen(await loop.listSessions(kit.bin), 'c0c0c0c0'), 'here'); flag('empty-list', true); flag('fail-stop', true); assert.equal(loop.seen(await loop.listSessions(kit.bin), 'c0c0c0c0'), 'doubt'); let r = await stop(); assert(!r.ok && r.still && /does not say which sessions run/.test(r.error), JSON.stringify(r));
+    flag('fail-stop', false); r = await stop(); assert(r.ok, r.error); flag('empty-list', false); assert.equal(loop.seen([], 'c0c0c0c0'), 'gone', 'stopped, and still waited for'); assert.equal(loop.seen([], 'dddddddd'), 'gone', 'one that was never there');
+  });
+  console.log(failed.length ? `lost-session: ${failed.length} failed: ${failed.join(', ')}` : 'lost-session: all checks passed'); process.exit(failed.length ? 1 : 0);
+})().catch((err) => { console.error('FAILED', err); process.exit(1); });

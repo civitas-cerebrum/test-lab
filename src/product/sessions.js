@@ -140,17 +140,40 @@ function phaseOf(s) {
   if (s.state === 'working' || s.status === 'busy') return 'working';
   return 'idle'; // done: the turn finished and it waits for the next message
 }
+// When Test Lab believes that a session is gone. Asked everywhere it matters (a run, a stop, a talk, the coordinator, after a
+// restart), with the list Claude Code gave: 'here', 'gone', or 'doubt', from which nothing is concluded.
+//   gone: Claude Code lists it as ended. Or two lists in a row leave it out while they show other sessions, or while its own
+//   job file says that it ended (dead). Or nothing at all has been listed for goneMs. A list that is empty from one moment to the
+//   next is no proof: Claude Code gives one now and then, with its sessions at work.
+//   It wrote on (size: how long its transcript is): then it is there, whatever the list says, and the wait begins again.
+//   ended: it is known to have ended already, so one list without it is enough.
+// Once gone it stays so, until it is listed again or started again (forget).
+function createSight({ everyMs = 500, goneMs = 60e3 } = {}) {
+  const missed = new Map(); // job -> { at, waited, list, lists, others, size }
+  return {
+    forget: (job) => { missed.delete(job); },
+    ask(list, job, { ended = false, dead = () => false, size = null } = {}) {
+      if (!list) return 'doubt'; const s = list.find((x) => x.id === job); if (s) { missed.delete(job); return phaseOf(s) === 'gone' ? 'gone' : 'here'; }
+      if (ended) return 'gone'; const at = Date.now(); let m = missed.get(job); const fresh = { at, waited: 0, list, lists: 1, others: list.length ? 1 : 0, size };
+      if (!m || (size !== null && m.size !== null && size > m.size)) { missed.set(job, m = fresh); return 'doubt'; } m.size = size ?? m.size;
+      if (m.list !== list && at - m.at >= everyMs * 0.8) Object.assign(m, { list, at, waited: m.waited + Math.min(at - m.at, goneMs / 3), /* (a computer that slept in between waited no longer for it) */ lists: m.lists + 1, others: list.length ? m.others + 1 : 0 });
+      m.gone ||= m.others >= 2 || (m.lists >= 2 && (m.waited >= goneMs || dead())); return m.gone ? 'gone' : 'doubt';
+    },
+  };
+}
 // Ends a session: asks Claude Code to stop it, then looks whether it still lists it. { ok: true } only when it has ended;
 // blind: Claude Code said so, and gave no list to see it in. { ok: false, error, unread }: still there, or, with unread, nobody
 // can tell. (Right after a stop a session may be listed as working a moment longer.) Used for every session Test Lab ends.
-async function endSession({ stop, list, job, tries = 4, everyMs = 500 }) {
-  const out = await stop(job); let l = await list(); const at = () => phaseOf(l.find((x) => x.id === job));
+// refused: it did not, as the session had ended. see(list): whether it is there (createSight). empty: Claude Code said that it stopped it, and lists nothing at all: its word
+// counts, and whoever can looks once more.
+async function endSession({ stop, list, job, tries = 4, everyMs = 500, see = ((sight) => (l) => sight.ask(l, job))(createSight({ everyMs })) }) {
+  const out = await stop(job); let l = await list(); const at = () => phaseOf(l.find((x) => x.id === job)); let is = see(l);
   // (refused, and not in the list: it had ended before, or this one list left it out. Taken for ended at once, a session that
-  // works on was forgotten: nobody watched it or stopped it, and the next run started beside it. So it is looked for twice, as in pipeline.js, look)
-  if (!out.ok && l && at() === 'gone') { await new Promise((r) => setTimeout(r, everyMs)); l = await list(); }
-  if (!out.ok) return l && at() === 'gone' ? { ok: true } : { ok: false, unread: !l, phase: l ? at() : null, error: out.error };
+  // works on was forgotten: nobody watched it or stopped it, and the next run started beside it. So it is looked for twice)
+  if (!out.ok && l && is === 'doubt') { await new Promise((r) => setTimeout(r, everyMs)); l = await list(); is = see(l); }
+  if (!out.ok) return is === 'gone' ? { ok: true, refused: true } : { ok: false, unread: is === 'doubt', phase: is === 'here' ? at() : null, error: out.error };
   for (let i = 0; l && ['working', 'waiting'].includes(at()); i += 1) { if (i >= tries) return { ok: false, unread: false, phase: at(), error: 'it said that it had, and still lists the session as working' }; await new Promise((r) => setTimeout(r, everyMs)); l = await list(); }
-  return { ok: true, ...(l ? {} : { blind: true }) };
+  return { ok: true, ...(!l ? { blind: true } : l.length ? {} : { empty: true }) };
 }
 // What it waits for, in plain words: the session's own line when it has one ("approve Write: …"), else Claude Code's kind.
 const WAITS = { 'permission prompt': 'It asks permission for an action.', 'input needed': 'It asked a question.', 'sandbox request': 'It asks to run something outside its sandbox.', 'worker request': 'One of its experts asks for something.', 'dialog open': 'A dialog is open in its terminal.' };
@@ -342,7 +365,7 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
     const l = await list(); if (!l) return null;
     let own = null; try { own = JSON.parse(fs.readFileSync(idFile(dir), 'utf8')); } catch { /* none yet */ } if (!(own?.at >= since)) own = null;
     const by = (id) => (id ? l.find((x) => x.sessionId === id && JOB.test(x.id)) : null); const s = by(own?.sessionId) ?? by(sessionId);
-    return { job: s?.id ?? null, sessionId: s?.sessionId ?? null, at: own?.at ?? null };
+    return { job: s?.id ?? null, sessionId: s?.sessionId ?? null, at: own?.at ?? null, ...(l.length ? {} : { empty: true }) };
   }
   // Claude Code was too slow to say what it started, or said it in words not known here: the session may be there all the same
   async function lookFor(o) { for (const end = Date.now() + lateMs; ;) { const f = await find(o); if (f?.job) return f; if (Date.now() >= end) return null; await new Promise((r) => setTimeout(r, Math.min(1000, lateMs / 5))); } }
@@ -381,7 +404,9 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   }
   // copies Test Lab caused and Claude Code did not stop yet: tried again until it says so, or lists them no more
   const copies = new Set();
-  async function endCopies() { for (const id of [...copies]) if ((await endSession({ stop, list, job: id })).ok) copies.delete(id); }
+  const sight = createSight(); async function endCopies() { for (const id of [...copies]) if ((await endSession({ stop, list, job: id, see: (l) => sight.ask(l, id, { dead: () => ended(id) }) })).ok) copies.delete(id); }
+  // its own job file says that it ended (that it does not say so proves nothing)
+  function ended(job) { if (!JOB.test(String(job ?? ''))) return false; try { return phaseOf({ state: JSON.parse(fs.readFileSync(path.join(jobDir(job, home()), 'state.json'), 'utf8')).state }) === 'gone'; } catch { return false; } }
   // gone from Claude Code's list (a continue of a session still listed would start a copy)
   async function gone(job, { tries = 40, everyMs = 500 } = {}) {
     for (let i = 0; i < tries; i += 1) { const l = await list(); if (l && !l.some((x) => x.id === job)) return true; await new Promise((r) => setTimeout(r, everyMs)); }
@@ -431,7 +456,7 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
       },
     };
   }
-  return { list, start, resume, find, stop, endCopies, gone, needsOf, reader, size, prepare, setTeam, setRoots, setShut, ownFiles, handed, dropSecrets, guard: () => guard };
+  return { list, start, resume, find, stop, endCopies, gone, ended, needsOf, reader, size, prepare, setTeam, setRoots, setShut, ownFiles, handed, dropSecrets, guard: () => guard };
 }
 
 // A terminal's output is masked piece by piece, as it comes. A secret cut in two by the pty would pass, so the end of a
@@ -478,4 +503,4 @@ function streamMask(mask, tailOf, out, holdMs = HOLD_MS, longMs = HOLD_LONG_MS) 
   };
 }
 
-module.exports = { exec, endSession, streamMask, createSessionDriver, testerArgs, fitBrief, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally, madeBy };
+module.exports = { exec, endSession, createSight, streamMask, createSessionDriver, testerArgs, fitBrief, resumeArgs, settingsFor, hookCommand, permissionModeOf, runEnv, phaseOf, waitText, transcriptEvents, usageInto, estimateUsd, priceOf, jobOf, copyOf, projectDir, realFolder, sameFolder, tail, excludeLocally, madeBy };
