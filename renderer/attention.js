@@ -134,6 +134,8 @@ async function attentionClick(a) {
 // Settings → Jira: why the token is asked for, beside its box; and once Jira took it, the header and the list follow at once
 function jiraTokenLine(p, j) {
   if (j?.me || j?.busy) return ''; const x = studio.pid === p.id ? jiraTrouble(studio.status) : null;
+  if (p.jiraTokenSet && p.jiraTokenFromPipeline && !x) return '<div class="faint" id="jira-token-from">Signed in with the Jira token the QA pipeline has on this computer; nothing was copied.</div>';
+  if (!p.jiraTokenSet && p.jiraTokenLocked) return '<div class="warnline" id="jira-token-why">The saved Jira token cannot be read now: this computer\'s keychain is locked, or refused Test Lab. So nothing can be read from Jira. Unlock it, or paste a token and press "sign in again".</div>';
   const why = !p.jiraTokenSet && p.jiraTokenWhy ? `${esc(p.jiraTokenWhy)} So nothing can be read from Jira.` : !p.jiraTokenSet ? 'No API token is saved for this project, so nothing can be read from Jira.' : x?.s === 'jira-signin' ? 'Jira refused the saved token: it has expired, was withdrawn, or belongs to another e-mail.' : '';
   return why ? `<div class="warnline" id="jira-token-why">${why} Paste a token and press "sign in again".</div>` : '';
 }

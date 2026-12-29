@@ -157,7 +157,8 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const authOf = () => (readEngine() === 'api-key' ? { apiKey: vault.get('claude:api-key'), claudePath: null } : { apiKey: null, claudePath: claude.path });
 
   const safe = (fn) => async (_e, ...args) => { try { return await fn(...args); } catch (err) { return { ok: false, error: String(err?.message ?? err).slice(0, 400) }; } };
-  const jiraSet = (p) => { if (vault.has(tokenName(p.jira.site, p.jira.email))) return { jiraTokenSet: true }; const x = pipelineFor(p.jira.site, p.jira.email); return { jiraTokenSet: !!x.token, ...(x.why ? { jiraTokenWhy: `${x.why}.` } : {}) }; };
+  // set: there is one that can be used now. One that the keychain does not give is none, and the page says so
+  const jiraSet = (p) => { const x = signInFor(p.jira.site, p.jira.email); if (x.token) return { jiraTokenSet: true, ...(x.from === 'pipeline' ? { jiraTokenFromPipeline: true } : {}) }; return { jiraTokenSet: false, ...(vault.locked(tokenName(p.jira.site, p.jira.email)) ? { jiraTokenLocked: true } : x.why ? { jiraTokenWhy: `${x.why}.` } : {}) }; };
   const pub = (p) => ({ ...p, repoUnsure: !!p.repo && !isFull(p.repo), repoGone: isFull(p.repo) && !require('node:fs').existsSync(p.repo), ...jiraSet(p), accounts: p.accounts.map((a) => ({ ...a, passwordSet: vault.has(`account:${p.id}:${a.env}`) })), properties: (p.properties ?? []).map((x) => ({ ...x, valueSet: x.secret ? vault.has(`prop:${p.id}:${x.name}`) : !!x.value })), githubSet: vault.has('github:token') });
 
   // The list of projects was damaged, its copy too: a first start again, unless it is said. The file that was put aside, until
