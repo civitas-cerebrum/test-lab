@@ -45,6 +45,13 @@ const check = async (id, name, fn) => { if (only && only !== id) return; try { a
   await check('kept', 'one that is only missing between two openings, and is there again, is kept, with nothing left of the time it was missed', async () => {
     const w = await open({ timing: { goneMs: 3000 } }); const job = await begin(w); delete w.kit.driver.ended; empty(w); assert.equal(await openings(w, 700, 2), null); assert(last(w).unseen?.ms > 0, 'the time is not on record'); back(w); await until(() => !last(w).unseen); await wait(300); assert.deepEqual([w.ticket(K).state, active(w), last(w).job], ['running', K, job]); await drafted(w, job); await w.close();
   });
+  await check('oldlost', 'a run whose session was given up, Test Lab started again and nothing listed: its ticket is run at the first press; one that wrote since is not taken for ended', async () => {
+    for (const wrote of [false, true]) {
+      const w = await open({ timing: { goneMs: 6000 } }); const job = await begin(w); assert((await w.real.stop(job)).ok); await until(() => last(w).lost); w.pipe.close(); fs.rmSync(path.join(w.kit.conf, 'jobs', job), { recursive: true, force: true }); delete w.kit.driver.ended;
+      if (wrote) { const { size } = w.kit.driver; const { sessionId } = last(w); w.kit.driver.size = (x) => (size(x) ?? 0) + (x.sessionId === sessionId ? 500 : 0); } w.restart();
+      w.pipe.requeue(w.pid, K); const r = await w.run(K); assert.equal(r.ok, !wrote, JSON.stringify(r)); await w.close();
+    }
+  });
   await check('others', 'left out while the others are listed: found again as well', async () => {
     const w = await open(); const job = await begin(w); w.kit.driver.list = async () => [...(await w.real.list()).filter((x) => x.id !== job), { id: 'abcdef01', state: 'working', sessionId: 'x' }]; await until(() => w.ticket(K).state === 'failed'); back(w); await until(() => w.ticket(K).state === 'running'); await drafted(w, job); await w.close();
   });

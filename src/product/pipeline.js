@@ -540,7 +540,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // record, or only the job. ended: it is on record that it has ended
   const sight = S.createSight({ everyMs: T.goneEveryMs, goneMs: T.goneMs });
   const writtenBy = (x) => { try { const at = x.sessionId ? x : [...live.values(), ...talks.values(), ...orphans.values()].find((y) => y.job === x.job); const cwd = at?.repo ?? projects.get(at?.pid)?.repo; return cwd && at.sessionId ? sessions.size({ cwd, sessionId: at.sessionId }) : null; } catch { return null; } };
-  const seen = (list, x, { ended = false } = {}) => sight.ask(list, x.job, { ended, size: writtenBy(x), says: () => sessions.says?.(x.job) ?? null, before: x.unseen ?? null });
+  const seen = (list, x, { ended = false } = {}) => sight.ask(list, x.job, { ended, size: writtenBy(x), says: () => sessions.says?.(x.job) ?? null, before: x.unseen ?? (x.lost && 'size' in x.lost ? { ms: T.goneMs, size: x.lost.size } : null) }); // (lost: its run was closed after that wait, which is not begun anew at each start: "Run test" on its ticket was refused for a minute then)
   // How long a session has been missed is on record while it is, so that a restart does not begin that wait anew
   function keepUnseen(slot, is) {
     const ms = is === 'doubt' ? sight.waited(slot.job) : 0; const had = slot.unseen?.ms ?? 0; if (is === 'gone' || (ms ? ms >= had && ms - had < T.goneMs / 20 : !had || is !== 'here')) return;
@@ -726,7 +726,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   }
   function close(slot, { failure = null, paused = false, cut = null, wait = null, lost: gone = false }) {
     collect(slot); findFirst(slot); finishRun(slot.pid, slot.key, slot.runId, slot.outFile, spentOf(slot), failure, paused, slot.first, cut, null, wait, !slot.first && slot.firstUnread ? firstUnread(slot.pid, runOf(slot.pid, slot.runId), slot.firstUnread) : null);
-    if (gone && peek(slot.pid).tickets[slot.key]?.state === 'failed') { keepOn(slot, () => update(slot.pid, (st) => { const t = st.tickets[slot.key]; const r = t?.runs?.find((x) => x.id === slot.runId); if (r) r.lost = { at: now(), error: t.error }; }), { must: false }); seekLost(slot.pid, slot.key, slot.runId); }
+    if (gone && peek(slot.pid).tickets[slot.key]?.state === 'failed') { keepOn(slot, () => update(slot.pid, (st) => { const t = st.tickets[slot.key]; const r = t?.runs?.find((x) => x.id === slot.runId); if (r) r.lost = { at: now(), error: t.error, size: writtenBy(slot) }; }), { must: false }); seekLost(slot.pid, slot.key, slot.runId); }
   }
   // Every end that is wanted is on the run's record before it is asked for (r.mustEnd): by, the person's stop or pause; limit, a
   // limit it reached; cut, what it was cut off for. So it is kept while Claude Code refuses it, and over a restart or a crash,
