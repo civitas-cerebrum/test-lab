@@ -208,9 +208,11 @@ async function startNew() {
   if (near?.jiraTokenSet && quickSetup()) return connectJira(b);
   renderStudio();
 }
-// (anew: a banner asks for one box of it, so it opens where that box is)
-async function startEdit({ anew = false } = {}) { if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; const kept = bringBack(studio.pid); if (kept && !anew) return renderStudio(); const b = kept ?? newBuilder(project()); if (kept) kept.step = newBuilder(project()).step; studio.builder = b; renderStudio(); const r = await S().jiraConnect({ site: b.jira.site, email: b.jira.email, token: '' }); if (studio.builder !== b) return; // (cancelled, or another setup was opened since)
-  if (r.ok) Object.assign(b.jira, { me: r.me, projects: r.projects, recent: r.recent }); else { b.step = BUILD_STEPS.indexOf('jira'); b.jira.error = r.error; } await enterStep(); renderStudio(); if (!r.ok) showRefused(); }
+// (anew: a banner asks for one box of it, so it opens where that box is; at: the step that box is on)
+// Only what the first step can put right leads there. When Jira itself does not answer there is nothing to correct in it: the
+// setup stays where the folder is, and says there that Jira does not answer (LAB-D380)
+async function startEdit({ anew = false, at = null } = {}) { if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; const kept = bringBack(studio.pid); if (kept && !anew) return renderStudio(); const b = kept ?? newBuilder(project()); if (kept) kept.step = newBuilder(project()).step; studio.builder = b; renderStudio(); const r = await S().jiraConnect({ site: b.jira.site, email: b.jira.email, token: '' }); if (studio.builder !== b) return; // (cancelled, or another setup was opened since)
+  if (r.ok) Object.assign(b.jira, { me: r.me, projects: r.projects, recent: r.recent }); else if (!quickSetup() || at === 'jira' || (at !== 'pick' && !['unreachable', 'server'].includes(r.kind))) { b.step = BUILD_STEPS.indexOf('jira'); b.jira.error = r.error; } await enterStep(); renderStudio(); if (!r.ok) showRefused(); }
 // Choose a tab on the ticket page. From the keyboard the focus follows the tab; from a click the focus stays where the click put it.
 // The run's files for the ticket (scenarios, evidence, bugs, documents), read from disk as the board reads them
 async function fetchDet(key, force = false) {

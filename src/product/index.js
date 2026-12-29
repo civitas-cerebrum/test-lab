@@ -190,8 +190,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     const t = typed || tokenFor(site, email);
     if (!t) return { ok: false, error: vault.locked(name) ? `${LOCKED}.` : 'Enter the API token.' };
     const client = jiraWith({ site, email, token: t });
-    const me = await client.myself();
-    const list = await client.projects();
+    let me; let list; try { me = await client.myself(); list = await client.projects(); } catch (err) { return { ok: false, error: String(err?.message ?? err).slice(0, 400), kind: err?.kind ?? null }; } // (kind: the setup leads to the sign-in only when that can help)
     if (String(token ?? '').trim()) { vault.set(noteOf(name), 'setup'); vault.set(name, t); setupTokens.add(name); }
     return { ok: true, site, email, me: { name: me.name }, projects: list, recent: await client.recentProjects(), fromPipeline };
   }));

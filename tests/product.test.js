@@ -109,6 +109,19 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
   assert(!spaced.problems.some((m) => /Give the address pattern/.test(m)), 'invalid is not reported as missing');
   const good = withPreview(' https://{branch}.feature.example.test '); assert(good.ok); assert.equal(good.project.practices.preMerge.previewUrl, 'https://{branch}.feature.example.test');
   const back = projects.save(saved.project); assert(back.ok); Object.assign(saved, back);
+  // 3d what was wrong in the file before stops no save of something else, and can be put right; a wrong value given now is refused
+  { const f = `${dir}/projects.json`; const text = fs.readFileSync(f, 'utf8'); const id = saved.project.id; const { patched } = require('../src/product/projects.js'); const now_ = () => projects.get(id); const stage = (name, x = {}) => ({ id: name.toLowerCase().replace(/\W/g, ''), name, purpose: 'pre-merge', statuses: ['In Review'], ...x }); const wrong = [];
+    const edit = (change) => { const j = JSON.parse(text); change(j.projects.find((p) => p.id === id)); fs.writeFileSync(f, JSON.stringify(j)); };
+    const preview = (url) => (p) => { p.stages = [stage('Before merge')]; p.practices.preMerge = { ...p.practices.preMerge, where: 'preview', previewUrl: url }; };
+    for (const [what, change] of Object.entries({ 'a preview address with words': preview('https://pr-1.example.test and ask first'), 'no preview address': preview(''), 'two stages of one name': (p) => { p.stages = [stage('Same'), stage('same', { id: 'b' })]; }, 'a move to a status never touched': (p) => { p.workflow.onPass = 'Done'; p.practices.moves.never = ['Done']; },
+      'a property name the system uses': (p) => { p.properties = [{ name: 'PATH', value: 'x' }]; }, 'no issue type for bugs': (p) => { p.practices.defects = { mode: 'issue', issueType: '' }; }, 'no status to test in': (p) => { p.workflow.trigger = []; p.workflow.jql = ''; }, 'a rule of the team nobody may give': (p) => { p.custom = { allow: [{ rule: 'Bash(git push:*)', reason: 'x' }] }; } })) {
+      edit(change); const part = projects.save(patched(now_(), { agent: { budgetUsd: 30 } })); if (!part.ok || now_().agent.budgetUsd !== 30) wrong.push(`${what}: ${part.problems}`); const all = projects.save({ ...now_(), notes: 'Said to every run.' }); if (!all.ok) wrong.push(`${what}, the whole setup: ${all.problems}`); }
+    assert.deepEqual(wrong, []);
+    edit(preview('https://pr-1.example.test and ask first')); const worse = projects.save(patched(now_(), { preMerge: { previewUrl: 'ask the team' } })); assert(!worse.ok && /It is now "ask the team"/.test(worse.problems.join()) && !/Application step|How you work/.test(worse.problems.join()), JSON.stringify(worse));
+    assert(projects.save(patched(now_(), { preMerge: { previewUrl: 'https://pr-{number}.example.test' } })).ok); assert.equal(now_().practices.preMerge.previewUrl, 'https://pr-{number}.example.test'); assert(!projects.save(patched(now_(), { preMerge: { previewUrl: 'ask first' } })).ok, 'a right one is not replaced by a wrong one');
+    edit((p) => { p.custom = { allow: [{ rule: 'Bash(git push:*)', reason: 'x' }] }; }); assert(!projects.save(now_(), { rules: true }).ok, 'a save of the rules themselves does not take one nobody may give');
+    edit((p) => { p.repo = `${dir}/gone`; }); assert(!projects.save(patched(now_(), { agent: { budgetUsd: 30 } })).ok, 'the folder is asked for first, as Settings says'); fs.writeFileSync(f, text); }
+  console.log('3d what was wrong in the file before stops no other save; it can be corrected, and nothing wrong is added');
   console.log('3c preview address: a missing one and a malformed one get different messages; a valid one is kept trimmed');
   assert(!fs.readFileSync(`${dir}/projects.json`, 'utf8').includes('hunter2'));
   const notes = []; const noteEvents = [];
