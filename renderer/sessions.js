@@ -97,6 +97,22 @@ async function stermAttach(key) {
   return r;
 }
 // the terminal is one element kept outside the page's own HTML (which is redrawn often): it is laid over its slot
+// the page of a session that runs, before its terminal is there: Claude Code can take many seconds to list its sessions
+const ssOpening = (s) => !!s?.live && !(sterm.attached && sterm.key === s.id) && ss.closed?.id !== s.id;
+// Letters are the page's shortcuts, but not where a person is writing to a session: "yes" went back to the list, as s is
+// the shortcut for Sessions. Before the terminal is there they do nothing (the page says to wait; Space and Enter of the
+// same sentence press nothing either). When it is there and the keyboard is beside it, a letter goes to the session, as
+// the page says, and the keyboard with it. The same for the coordinator's panel while it opens because it was asked for.
+let typedAt = 0;
+window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey || (e.key.length !== 1 && e.key !== 'Enter')) return;
+  if (!studio.open || sheet.mode || state.viewer || inTerm(e.target) || (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '') && !deadTerm(e.target)) || document.querySelector('#overlay .dialog, #coord-dialog')) return;
+  const s = studio.view === 'sessions' && ss.open && !e.target?.closest?.('#chat, #chat-console') ? ssOf(ss.open) : null; const there = !!s?.live && sterm.attached && sterm.key === s.id;
+  if (!ssOpening(s) && !there && !(chat.open && con.asked && con.opening)) return;
+  if ((e.key === ' ' || e.key === 'Enter') && Date.now() - typedAt > 3000 && (e.key === 'Enter' || e.target?.matches?.(PRESSED_BY_KEY))) return; // a button is pressed with these
+  e.preventDefault(); e.stopImmediatePropagation(); typedAt = Date.now(); if (!there || ss.busy) return;
+  window.lab.sessions.input(sterm.key, e.key === 'Enter' ? '\r' : e.key); sterm.term.focus();
+}, true);
 function placeSessionTerm() {
   const host = $('#session-console'); if (!host) return;
   const slot = $('#studio .ss-slot');
@@ -209,7 +225,7 @@ function ssDetailHtml(s) {
     return `<div class="ss-page open">${head}
       ${s.unstopped && s.waiting ? `<div class="ss-hint" id="ss-unstopped" role="status">${esc(s.waiting)}${s.holds ? ` <button type="button" class="link-btn" data-s="session-go-on" data-key="${esc(s.id)}">Go on without waiting…</button>` : ''} ${closedBtn(s.id)}</div>` : ''}
       ${sterm.secrets ? '<div class="ss-hint">Terminal output is live; secrets a command prints may show here.</div>' : ''}
-      ${ss.closed?.id === s.id ? '' : `<div class="ss-hint faint">What you type goes to this session as you, Esc included. <b>${SS_LEAVE}</b> goes back to the list (or ← sessions).</div>`}
+      ${ss.closed?.id === s.id ? '' : ssOpening(s) ? '<div class="ss-hint faint" id="ss-opening" role="status">Its terminal is opening: wait with typing until it is there. <b>Esc</b> goes back to the list (or ← sessions).</div>' : `<div class="ss-hint faint">What you type goes to this session as you, Esc included. <b>${SS_LEAVE}</b> goes back to the list (or ← sessions).</div>`}
       ${ss.paste?.id === s.id ? `<div class="ss-hint g fail" id="ss-paste" role="status">${esc(ss.paste.text)}</div>` : ''}
       ${s.newVerdict ? `<div class="ss-hint" id="ss-replaced">It wrote a new verdict (${esc(s.newVerdict)}): ${s.newer && s.ticketState === 'awaiting-approval' ? `it waits for you on the ticket. ${esc(s.newer)}` : s.ticketState === 'posted' ? 'it was posted to Jira, as you allowed under Settings → Permissions. The ticket shows what was sent.' : s.ticketState === 'posting' ? 'it is being posted to Jira, as you allowed under Settings → Permissions.' : 'the ticket\'s draft was replaced and waits for your approval. The earlier draft is kept on the ticket, where you can bring it back.'}</div>` : ''}
       ${unusedHtml(s.unused)}
