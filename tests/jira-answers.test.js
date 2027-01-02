@@ -64,6 +64,18 @@ const ODD = { 'a page': (j) => j.PAGE, 'an empty body': () => ' ', null: () => '
     without(keys); await w.pipe.poll(w.pid); assert(jira.seen.length - n <= 45, `${jira.seen.length - n} calls`); assert.equal(queued(), 60, 'those that wait for the person stay, the others are out as ever'); right();
     await w.pipe.poll(w.pid); const p = w.projects.get(w.pid); assert(w.projects.save({ ...p, workflow: { ...p.workflow, trigger: ['In Review'] } }).ok); const m = jira.seen.length; await w.pipe.poll(w.pid); assert(jira.seen.length - m <= 65, `${jira.seen.length - m} calls`); assert.equal(queued(), 0, 'the query was changed'); await w.close();
   });
+  // A, B and C wait, A is tested; then the person changes what is picked up, and only D is in the new list
+  for (const [n, name] of Object.entries({ late: 'comes late', odd: 'is no list', restart: 'is no list and Test Lab is started again' })) await check(`q1 ${n}: what is picked up was changed and Jira's answer ${name}: nothing of the old queue starts by itself, what the person pressed does, and the status says so`, async () => {
+    const [B, C, D] = ['SHOP-104', 'SHOP-105', 'SHOP-107']; const w = world(`q1${n}`, PLAIN); w.may(ALL); status('Ready for QA'); await w.pipe.poll(w.pid); for (const k of [B, C]) { await wait(5); status('Ready for QA', k); await w.pipe.poll(w.pid); }
+    const at = () => w.pipe.status(w.pid); const done = (k) => ['posted', 'awaiting-approval'].includes(w.ticket(k)?.state); const runs = (k) => w.ticket(k)?.runs.length ?? 0; w.pipe.setOn(w.pid, true); w.pipe.tick(); await until(() => runs(KEY) === 1); assert(!at().listWaits); assert.equal(w.ticket(B).place, 1);
+    let let_; const gate = new Promise((r) => { let_ = r; }); let lists = 0; const plain = n === 'late'; jira.instead.of = async (m, p, q) => { if (p !== '/rest/api/3/search/jql' || / AND key = /.test(q.get('jql'))) return undefined; lists += 1; if (plain) { await gate; return undefined; } return '{}'; };
+    status('In Review', D); const p = w.projects.get(w.pid); assert(w.projects.save({ ...p, workflow: { ...p.workflow, trigger: ['In Review'] } }).ok); const poll = w.pipe.poll(w.pid);
+    const beat = async (ms) => { for (const end = Date.now() + ms; Date.now() < end;) { w.kit.answer(w.pipe, w.pid); w.pipe.tick(); await wait(40); } };
+    await until(() => { w.kit.answer(w.pipe, w.pid); w.pipe.tick(); return done(KEY); }, 20000); if (n === 'restart') { await poll; w.restart(); } await beat(900);
+    assert.deepEqual([runs(B), runs(C), w.ticket(B).state, w.ticket(C).state, at().active, at().listWaits, w.ticket(B).place], [0, 0, 'queued', 'queued', null, true, undefined]); assert(lists > 0);
+    { const r = await w.pipe.runAfter(w.pid, C); assert(r.ok, r.error); } await until(() => { w.kit.answer(w.pipe, w.pid); w.pipe.tick(); return done(C); }, 20000); await beat(400); assert.deepEqual([runs(B), runs(C)], [0, 1]);
+    right(); let_(); await poll; if (!plain) assert((await w.pipe.poll(w.pid)).ok); await until(() => { w.kit.answer(w.pipe, w.pid); w.pipe.tick(); return done(D); }, 20000); assert(!at().listWaits); assert.deepEqual([runs(B), w.ticket(B).state], [0, 'skipped']); await w.close();
+  });
   await check('p1 something else answers in Jira\'s place: the check failed, nothing changes, and the next good answer goes on as if nothing had been', async () => {
     const w = await held('p1'); w.pipe.setOn(w.pid, false); status('Ready for QA', 'SHOP-104'); assert((await w.pipe.poll(w.pid)).ok); const was = same(w); assert.match(was, /SHOP-104","queued/);
     for (const [n, x] of Object.entries(ODD)) {

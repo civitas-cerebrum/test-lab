@@ -136,7 +136,7 @@ async function askFilter() {
   const r = studio.filter === 'sprint' ? await S().find(pid, 'sprint') : await S().filter(pid, studio.filter); if (studio.filterAsked === ask && studio.pid === pid) { studio.filterResult = r; renderStudio(); }
 }
 // (that somebody holds a ticket, or that what went out is not on record yet, is said for as long as it is so)
-function noteOver(status, pid) { const n = notedOf(); for (const k of ['held', 'notSaved']) if (n?.[k] && n.pid === pid && !status.tickets.some((t) => t.key === n[k] && t[k])) say(null); if (n?.asking && n.pid === pid && !status.auto?.pending) say(null); /* (the attached session did what it was asked, or the wait is over) */ }
+function noteOver(status, pid) { const n = notedOf(); for (const k of ['held', 'notSaved']) if (n?.[k] && n.pid === pid && !status.tickets.some((t) => t.key === n[k] && t[k])) say(null); if (n?.asking && n.pid === pid && !status.auto?.pending && !isBusy('toggle', null, pid)) say(null); /* (the attached session did what it was asked, or the wait is over; while the message is still on its way there is no wait yet) */ }
 // Jira takes the sign-in again: what was said while it did not is over, and what could not be read is read now
 function signedInAgain() {
   if (/Jira refused the sign-in|No Jira token/.test(studio.note ?? '')) studio.note = null;
@@ -1147,6 +1147,7 @@ function queuedSays(t) {
   const at = (t.place > 1 ? ` It is ${nth(t.place)} in the queue.` : '') + (t.behind?.length ? ` ${t.behind.join(', ')} was cut off and goes first if it can go on by then.` : '');
   if (t.held) return t.asked || st?.on ? `It is in the queue and ${does} by itself once it is free.` : `It is in the queue. Auto pick-up is off, so it does not ${start} by itself: press ${busy ? `"${askedText(busy, on)}"` : `${pressWord(t)} once it is free`}.`;
   if (t.asked) return `${busy ? `It was asked for and ${does} by itself after ${busy}.` : `It was asked for and ${does} by itself.`}${at}`;
+  if (st?.listWaits) return `It is in the queue. What is picked up was changed, so it waits for Jira's new list and ${does} by itself only if it is in it. To test it now, press ${busy ? `"${askedText(busy, on)}"` : pressWord(t)}.`;
   return st?.on ? `It is in the queue and ${does} by itself when its turn comes.${at}` : `It is in the queue, but auto pick-up is off, so it does not ${start} by itself: press ${busy ? `"${askedText(busy, on)}"` : pressWord(t)}, or switch auto pick-up on.`;
 }
 // why a run stopped that the person did not pause: a limit of its own, or something it needs was gone; null for a pause
@@ -1554,7 +1555,7 @@ function renderStudio() {
   studio.drawing = true;
   try { holdScroll(el, () => {
   const loopBeside = studio.view === 'loop' && !studio.builder && project();
-  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${(studio.runsAsk = runsAskHtml())}${silentHtml()}${heldAskHtml()}${damageAskHtml()}${jiraAskHtml()}${stagesAskHtml()}${moreAskHtml()}${asideHtml()}${toggleNote()}${studio.view === 'sessions' && !studio.builder ? sessionsPageHtml() : studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
+  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${(studio.runsAsk = runsAskHtml())}${silentHtml()}${heldAskHtml()}${damageAskHtml()}${jiraAskHtml()}${listWaitsHtml()}${stagesAskHtml()}${moreAskHtml()}${asideHtml()}${toggleNote()}${studio.view === 'sessions' && !studio.builder ? sessionsPageHtml() : studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
   }); } finally { studio.drawing = false; }
   if (typed != null) { const n = $('#studio [data-draft]'); if (n && n.dataset.for === typedFor) n.value = typed; }
