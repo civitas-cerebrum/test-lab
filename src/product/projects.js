@@ -228,6 +228,10 @@ function filled(p, i, permissions, open = null, unread = null) {
   const old = { id: idOf(p, i), createdAt: p.createdAt ?? '' }; const read = (x) => clean(Array.isArray(x.stages) ? { ...x, stages: steadyIds(x.stages) } : x, old, permissions);
   let out; try { out = read(p); } catch { out = read(Object.fromEntries(Object.entries(p).filter(([k, v]) => { try { read({ [k]: v }); return true; } catch { return false; } }))); }
   if (open) out.customOpen = open; if (unread) out.permissionsUnread = unread;
+  // an environment whose address is none (another program wrote it without https://, say) is not among them: said by its name, for
+  // a stage that names no environment would test on the others alone. (One without any address never was one)
+  const spoilt = (Array.isArray(p.environments) ? p.environments : []).map((e) => ({ name: String(e?.name ?? '').trim().slice(0, 40), url: String(e?.url ?? '').trim() })).filter((e) => e.name && e.url && !/^https?:\/\/\S+$/.test(e.url) && !out.environments.some((x) => x.name === e.name));
+  if (spoilt.length) out.envsSpoilt = spoilt.map((e) => ({ ...e, url: short(e.url) }));
   const had = p.agent?.model; if (had != null && had !== out.agent.model) out.defaulted = { model: String(had).slice(0, 80) };
   return out;
 }
@@ -267,13 +271,13 @@ function createProjects({ file, seal = null, rulesSeal = null, placesSeal = null
   };
   // An entry is the one it was by its name (or id), or, renamed, by its place and something else that is the same
   const keptList = (k, now, seen, was) => {
-    const not = LISTS.includes(k) ? was.filter((x) => !fits(k, x)) : []; const taken = was.filter((x) => !not.includes(x)); const id = ENTRY[k];
+    const bad = LISTS.includes(k) ? was.filter((x) => !fits(k, x)) : []; const not = bad.filter((x) => k !== 'environments' || !now.some((y) => y.name === String(x?.name ?? '').trim())); /* (an environment the person has put right takes the place of the spoilt one) */ const taken = was.filter((x) => !bad.includes(x)); const id = ENTRY[k];
     if (taken.length !== seen.length) return [...now, ...not];
     const by = new Map(seen.map((x, i) => [x[id], i])); const named = new Set(now.map((x) => by.get(x[id])));
     return [...now.map((x, i) => { const n = by.get(x[id]) ?? (now.length === seen.length && !named.has(i) && Object.keys(x).some((f) => typeof x[f] === 'string' && x[f] && x[f] === seen[i][f]) ? i : -1); if (n < 0) return x; const y = kept(x, seen[n], taken[n], `${k}[]`); return k === 'properties' && x.secret !== seen[n].secret ? { ...y, value: x.value } : y; }), ...not]; // (what stands in the file for a secret one is not used, and is none of an open one's)
   };
   const LISTS = ['environments', 'accounts', 'filters', 'properties', 'team']; const fits = (k, x) => (k === 'team' ? !!str(x?.accountId, Infinity) : clean({ [k]: [x] }, { id: 'x', createdAt: '' })[k].length > 0); // (a team has up to 2,000 people)
-  const asRow = ({ defaulted, customOpen, placesOpen, permissionsUnread: said, ...p }, was = {}, seen = {}) => kept(said ? { ...p, workflow: { ...p.workflow, permissions: said } } : p, seen, was);
+  const asRow = ({ defaulted, customOpen, placesOpen, envsSpoilt, permissionsUnread: said, ...p }, was = {}, seen = {}) => kept(said ? { ...p, workflow: { ...p.workflow, permissions: said } } : p, seen, was);
   const sealed = seal && createSealed(seal, (x, id) => (x?.project === id ? cleanPermissions(x) : null)); // another project's seal counts for nothing
   const setSeal = (id, perms) => { if (!seal) return; seal.set(id, JSON.stringify({ ...perms, project: id })); sealed.put(id, cleanPermissions(perms)); };
   const both = (a, b) => cleanPermissions({ ...b, ...Object.fromEntries(SWITCHES.map((k) => [k, a[k] && b[k]])) });
