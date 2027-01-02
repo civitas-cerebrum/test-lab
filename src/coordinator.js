@@ -560,6 +560,17 @@ function ticketOwner(all, has, key, input = {}, active = null) {
   if (new Set(l.map((x) => siteOf(x.jira?.site))).size > 1) return { error: `${key} is a ticket of more than one Test Lab project here, and their Jiras are not the same: ${may.map((x) => `"${x.name}" (${siteOf(x.jira?.site) || 'no site'})`).join(', ')}. Nothing was done. Name the one you mean: "project": "its name", and ask again with a new file.` };
   return { p: l.find(has) ?? l.find((x) => x.id === active?.id && mine(x)) ?? l.find(mine) ?? null };
 }
+const inList = (P, key) => (x) => P.glance(x.id).tickets.some((t) => t.key === key);
+// A bug the coordinator proposes joins the approval queue of a ticket a project here has
+async function proposeFor({ pipeline: P, projects }, key, input, when) {
+  const has = inList(P, key); const { p, error } = ticketOwner((projects.all().projects ?? []).filter(has), has, key, input); if (error) return { ok: false, error };
+  return p ? P.propose(p.id, key, input, when) : { ok: false, error: `${key} is not a ticket of a Test Lab project on this computer, so it has no approval queue.` };
+}
+// A comment or a status move it asks for: only on a ticket of a project's Jira project, known here or not
+async function jiraRequestFor({ pipeline: P, projects }, key, input, when) {
+  const { p, error = `${key} is not in the Jira project of a Test Lab project on this computer.` } = ticketOwner(projects.all().projects ?? [], inList(P, key), key, input);
+  if (p) return P.askJira(p.id, key, input, when); P.requestRefused(null, key, error); return { ok: false, error };
+}
 async function runRequest({ pipeline: P, projects, whyNot = () => null }, key, input = {}) {
   const all = projects.all().projects ?? [];
   if (!all.length) return { ok: false, error: 'No Test Lab project is set up on this computer.' };
@@ -592,7 +603,7 @@ async function takeRunRequests(dir, run, max = 20, mask = (x) => x, { settleMs =
       let input; try { input = JSON.parse(text); } catch { throw new Error('The request is not valid JSON. It should read {"ticket":"SHOP-101","action":"run"}.'); } const key = String(input?.ticket ?? ''); const action = input?.action ?? 'run';
       if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
       if (action !== 'run' && action !== 'rerun') throw new Error('"action" must be "run" or "rerun".');
-      out = (await run(key, { action, discardDraft: input?.discardDraft === true, req: id })) ?? { ok: false, error: 'Not started' }; // (req: which request it is, so that one taken up again starts nothing twice)
+      out = (await run(key, { action, discardDraft: input?.discardDraft === true, req: id, ...(typeof input?.project === 'string' ? { project: input.project } : {}) })) ?? { ok: false, error: 'Not started' }; // (req: which request it is, so that one taken up again starts nothing twice)
     } catch (err) { out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; }
     return { ...out, message: out.ok ? out.message ?? 'Done.' : `Not started: ${out.error}` };
   });
@@ -655,4 +666,4 @@ function explainStart({ folder = null, workspace = null, error = '', own = false
   return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
 }
 
-module.exports = { ticketOwner, createStop, isFolder, autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, askedAt, claudeNames, namedIn, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, heldList, listedHold, takeProposals, takeJiraRequests, writeResult, createProofs, calledBy, jiraRequestText, proposalAnswer, privateOf, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, phoneFree, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+module.exports = { ticketOwner, proposeFor, jiraRequestFor, createStop, isFolder, autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, askedAt, claudeNames, namedIn, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, heldList, listedHold, takeProposals, takeJiraRequests, writeResult, createProofs, calledBy, jiraRequestText, proposalAnswer, privateOf, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, phoneFree, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };

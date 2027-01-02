@@ -123,7 +123,7 @@ function siteAskHtml() {
     return `<div class="s-note need coord-ask" data-site-ask="${esc(x.site)}" role="status" tabindex="-1"><div class="ca-text"><div><b>${one ? '1 ticket here comes' : `${x.n} tickets here come`} from ${esc(x.site)}. This project now uses ${esc(x.here)}.</b> Nothing of ${one ? 'it' : 'them'} starts or is sent until this is clear.</div>
       <div>${shut.length ? `${shut.length === 1 ? `1 ticket of ${esc(x.here)} is not taken in, because a ticket from ${esc(x.site)} has its key` : `${shut.length} tickets of ${esc(x.here)} are not taken in, because tickets from ${esc(x.site)} have their keys`}: ${esc(some)}.` : `A ticket of ${esc(x.here)} that has the key of one of these is not taken in.`}</div>
       <div><b>Is it the same Jira under a new address?</b> Then ${one ? 'it goes on, and its result is' : 'they go on, and their results are'} posted to ${esc(x.here)}.</div>
-      <div><b>Is it another Jira?</b> Set it up as a new project, and put ${esc(x.site)} back in this one to go on with ${one ? 'this ticket' : 'these tickets'}.</div></div>
+      <div><b>Is it another Jira?</b> Set it up as a new project, and put ${esc(x.site)} back in this one to go on with ${one ? 'this ticket' : 'these tickets'}${x.noToken ? '; its token is asked for again' : ''}.</div></div>
       <span class="frow2"><button type="button" class="btn" data-s="same-jira" data-from="${esc(x.site)}" data-to="${esc(x.here)}" title="The results of ${one ? 'this ticket' : `these ${x.n} tickets`} will be posted to ${esc(x.here)}">Same Jira, new address</button></span></div>`; }).join('');
 }
 // a data file was damaged: what happened, and the person's word that the project may go on

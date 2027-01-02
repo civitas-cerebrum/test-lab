@@ -2384,7 +2384,9 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   const notHere = (pid, key) => otherSite(projects.get(pid), peek(pid).tickets[key]);
   // The tickets of this project that come from another site than it uses now, per site: what the person is asked about.
   // shut: this site's own tickets that the last list had and that are not taken in, as one of those has the key
-  const fromElsewhere = (project, st) => { const here = siteOf(project?.jira?.site); if (!here) return []; const by = new Map(); for (const t of Object.values(st.tickets)) if (otherSite(project, t)) by.set(t.site, [...(by.get(t.site) ?? []), t.key]); return [...by].map(([site, keys]) => ({ site, here, n: keys.length, shut: (st.notTaken ?? []).filter((k) => keys.includes(k)) })); };
+  // noToken: going back to that address asks for its token again (one the keychain does not give now is there all the same)
+  const noToken = (p) => { try { return !jiraToken(p) && !vault.locked?.(tokenName(p.jira.site, p.jira.email)); } catch { return false; } };
+  const fromElsewhere = (project, st) => { const here = siteOf(project?.jira?.site); if (!here) return []; const by = new Map(); for (const t of Object.values(st.tickets)) if (otherSite(project, t)) by.set(t.site, [...(by.get(t.site) ?? []), t.key]); return [...by].map(([site, keys]) => ({ site, here, n: keys.length, ...(noToken({ ...project, jira: { ...project.jira, site } }) ? { noToken: true } : {}), shut: (st.notTaken ?? []).filter((k) => keys.includes(k)) })); };
   const jiraOf = (project, key) => { const why = () => otherSite(project, peek(project.id).tickets[key]); const no = why(); if (no) throw Object.assign(new Error(no), { kind: 'site' }); return stopping(jiraFor(project), why); };
   const stopOf = (pid, key, mine) => () => (closed ? CLOSED_FIRST : removed.has(pid) || !projects.get(pid) ? 'The project was removed from Test Lab before it was sent' : mine(load(pid).tickets[key]) ? null : 'The ticket was taken up again before it was sent');
   const stopping = (client, stop) => client && { ...client, ...Object.fromEntries(WRITES.filter((k) => client[k]).map((k) => [k, async (...a) => { const why = stop(); if (why) throw Object.assign(new Error(why), { stopped: true }); return client[k](...a); }])) };
@@ -3594,6 +3596,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     // two the question named; when the address is another one again by now, nothing is changed and it is asked anew
     sameJira(pid, from, to) {
       const project = projects.get(pid); const here = siteOf(project?.jira?.site); const l = project ? Object.values(peek(pid).tickets).filter((t) => t.site === from && from !== here) : [];
+      if (here && here === to && from !== to && !l.length) return { ok: true, n: 0 }; // (pressed twice: they are this one's already)
       if (!here || here !== to || !l.length) return { ok: false, error: `Nothing was changed: ${here ? `this project uses ${here} now` : 'this project has no Jira site now'}. Look at the question again.` };
       const sends = l.find((t) => t.state === 'posting' || beingSent(pid, t.key)); if (sends) return { ok: false, error: `Nothing was changed. ${SENDING(sends.key)}` };
       update(pid, (st) => { for (const t of Object.values(st.tickets)) if (t.site === from) t.site = here; delete st.notTaken; });

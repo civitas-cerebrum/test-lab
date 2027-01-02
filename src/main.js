@@ -607,8 +607,7 @@ async function switchWatcher(on, told) {
 // on a ticket a project here has.
 async function proposeFor(key, input, when) {
   if (!product) return { ok: false, error: 'This Test Lab has no projects, so there is no approval queue.' };
-  const has = (x) => product.pipeline.glance(x.id).tickets.some((t) => t.key === key); const { p, error } = coord.ticketOwner((product.projects.all().projects ?? []).filter(has), has, key, input); if (error) return { ok: false, error }; if (p) return product.pipeline.propose(p.id, key, input, when);
-  return { ok: false, error: `${key} is not a ticket of a Test Lab project on this computer, so it has no approval queue.` };
+  return coord.proposeFor(product, key, input, when);
 }
 // Test Lab's QA loop for the coordinator (src/coordinator.js): where every ticket and session stands, each event worth
 // telling the owner, and the runs the coordinator asks for. Written only where a coordinator has a folder.
@@ -666,9 +665,7 @@ async function takeRunRequests() { const d = coordDir(); if (!d || !product?.pip
 // checked and sent by the pipeline (src/product/requests.js); the outcome is written beside the request, again when the owner decides.
 const JIRA_REQUESTS = 'jira-requests'; let proofs = null; const proofsOf = () => (proofs ??= coord.createProofs({ get: (k) => product?.vault.get(k) ?? null, set: (k, v) => product.vault.set(k, v) }));
 async function askJira(key, input, when) {
-  const { p, error: whose } = coord.ticketOwner(product?.projects.all().projects ?? [], (x) => product.pipeline.glance(x.id).tickets.some((t) => t.key === key), key, input); if (whose) { product.pipeline.requestRefused(null, key, whose); return { ok: false, error: whose }; }
-  if (p) return product.pipeline.askJira(p.id, key, input, when);
-  const error = `${key} is not in the Jira project of a Test Lab project on this computer.`; product?.pipeline.requestRefused(null, key, error); return { ok: false, error };
+  return product ? coord.jiraRequestFor(product, key, input, when) : { ok: false, error: `${key} is not in the Jira project of a Test Lab project on this computer.` };
 }
 const jiraAnswer = ({ file, ...out }) => { const d = coordDir(); return !file || (!!d && coord.writeResult(path.join(d, JIRA_REQUESTS), file, out, maskOwn)); };
 const calledNow = (file, input) => { const c = coordinatorNow(); return !!c?.sessionId && !!c.cwd && coord.calledBy({ transcript: path.join(projectDir(c.cwd, (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir()), `${c.sessionId}.jsonl`), tail: loop.tailLines, file, input }); }; // held against the coordinator's own record
