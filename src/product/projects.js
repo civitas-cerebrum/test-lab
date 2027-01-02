@@ -316,14 +316,17 @@ function createProjects({ file, seal = null, rulesSeal = null, placesSeal = null
   const agreed = placesSeal && createSealed(placesSeal, (j, id) => (j?.project === id && Array.isArray(j.hosts) ? j.hosts.map(String) : null));
   // (a project without accounts and secret properties has nothing to hand over: it is asked nothing, and the keychain neither)
   const placesNow = (p, id) => (agreed && hasSecrets(p) ? openPlaces(p, agreed.read(id)) : null);
-  const withPlaces = (p) => { const open = placesNow(p, p.id); if (open) p.placesOpen = open; else delete p.placesOpen; return p; };
+  // shownOpen: the addresses that waited for a yes since the last save or yes. The page may still hold one of them after another
+  // program has written the next: a save that only brings it back is no yes to it.
+  const shownOpen = new Map(); const sawOpen = (id, open) => { if (open) shownOpen.set(id, new Set([...(shownOpen.get(id) ?? []), ...open.list.map((x) => x.host)])); };
+  const withPlaces = (p) => { const open = placesNow(p, p.id); sawOpen(p.id, open); if (open) p.placesOpen = open; else delete p.placesOpen; return p; };
   const sealPlaces = (id, hosts) => { placesSeal.set(id, JSON.stringify({ project: id, hosts })); agreed.put(id, hosts); };
   // A save by the person: an address they changed is theirs. One that already stood in the file without their yes, and that
   // this save leaves as it was, goes on waiting. With the first account or secret property they see them all: all are theirs.
   // What cannot be kept (no keychain) only leaves the question open.
   function savedPlaces(p, old) {
     if (!agreed || !hasSecrets(p)) return; const all = hostsOf(p); const was = agreed.fresh(p.id); const stood = old ? hostsOf(old) : [];
-    const hosts = !old || !hasSecrets(old) ? all : all.filter((h) => was.value?.includes(h) || !stood.includes(h)); if (was.refused && !agreed.replaceable(p.id)) return;
+    const hosts = !old || !hasSecrets(old) ? all : all.filter((h) => was.value?.includes(h) || (!stood.includes(h) && !shownOpen.get(p.id)?.has(h))); shownOpen.delete(p.id); if (was.refused && !agreed.replaceable(p.id)) return;
     if (JSON.stringify(hosts) !== JSON.stringify(was.value ?? [])) try { sealPlaces(p.id, hosts); } catch (err) { console.error('addresses', err.message); }
   }
   // The never-touch statuses and the skip label as they were when Test Lab started, or as the person saved them since: an
@@ -409,7 +412,7 @@ function createProjects({ file, seal = null, rulesSeal = null, placesSeal = null
       if (agreed) agreed.fresh(id); const p = read().projects.find((x) => x.id === id); const o = p?.placesOpen; if (!o) return { ok: true };
       if (o.unread && !agreed.replaceable(id)) return { ok: false, error: `Your yes cannot be kept now: ${REFUSED}.` };
       if (o.hash !== hash) return { ok: false, error: 'The addresses changed since they were shown. Look at them again.' };
-      try { sealPlaces(id, hostsOf(p)); } catch (err) { return { ok: false, error: `Your yes could not be kept safely, so nothing changed: ${err.message}` }; }
+      try { sealPlaces(id, hostsOf(p)); shownOpen.delete(id); } catch (err) { return { ok: false, error: `Your yes could not be kept safely, so nothing changed: ${err.message}` }; }
       return { ok: true };
     },
     setActive(id) { const all = raw(); if (rowOf(all, id) >= 0) { all.active = id; write(all); } },
