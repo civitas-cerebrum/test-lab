@@ -32,6 +32,11 @@ function permPlan(on, p) {
   const late = !!on?.move && s.comment && !on?.comment; const alone = sent.filter((a) => on?.[a] && !(a === 'move' && late));
   return { alone: alone.map(word), after: sent.filter((a) => a === 'move' && late).map(word), ask: sent.filter((a) => !on?.[a]).map(word), held: s.defects && !on?.defects && !inComment(p.practices) && alone.length > 0 };
 }
+// the same in one line, for the question the first auto pick-up asks
+function permSays(on, p) {
+  const { alone, after, ask } = permPlan(on, p); if (!alone.length && !after.length) return '<b>Every draft waits for your approval.</b>';
+  return [alone.length ? `<b>Without asking you:</b> ${esc(andList(alone))}; a draft or bug the checks flag still waits.` : '', after.length ? `<b>By itself, once you approved the comment:</b> ${esc(andList(after))}.` : '', ask.length ? `<b>Only after you approve:</b> ${esc(andList(ask))}.` : ''].filter(Boolean).join(' ');
+}
 // Comments on pull requests, on or off for the project: where no stage sends one yet, the main one does from then on
 // (the same as sendPrs in src/product/projects.js)
 function sendPrsIn(b, on) { b.practices.github = { ...b.practices.github, prComments: on }; if (on && ![b.wf, ...b.stages].some((s) => s.posts?.pr)) b.wf.posts = { ...b.wf.posts, pr: true }; }
