@@ -328,7 +328,8 @@ async function watchHealth() {
   // one started outside Test Lab was stopped here and runs again: somebody started it, so when it ends later that is not the person's stop.
   // (Test Lab's own keeps the stop: a list that lags right after it must not start it again)
   if (coordWasUp === false && up && co.owned === false && stoppedBefore) prefs.set({ stoppedByUser: false });
-  if (coordWasUp && !up && !restarting && !prefs?.read().stoppedByUser) notifier?.event({ kind: 'coordinator', id: `stopped:${co?.job ?? ''}:${Date.now()}`, target: { screen: 'console' }, title: 'The coordinator stopped', body: co?.owned === false ? `${loop.called(co.name)} was started outside Test Lab, so Test Lab does not start it again. Start it from its panel.` : prefs?.read().keepRunning ? 'Test Lab is starting it again; its panel says how it goes.' : 'Keep running is off: start it from its panel.' });
+  // (coStop.wanted: the person's stop is on its way. It can have ended before Claude Code's answer is here, and only that answer writes stoppedByUser)
+  if (coordWasUp && !up && !restarting && !coStop.wanted() && !prefs?.read().stoppedByUser) notifier?.event({ kind: 'coordinator', id: `stopped:${co?.job ?? ''}:${Date.now()}`, target: { screen: 'console' }, title: 'The coordinator stopped', body: co?.owned === false ? `${loop.called(co.name)} was started outside Test Lab, so Test Lab does not start it again. Start it from its panel.` : prefs?.read().keepRunning ? 'Test Lab is starting it again; its panel says how it goes.' : 'Keep running is off: start it from its panel.' });
   coordWasUp = up;
   if (startProblem && !up) notifier?.event({ kind: 'coordinator', id: `problem:${startProblem.kind}:${startProblem.folder ?? ''}:${startProblem.why}`, target: { screen: 'coordinator' }, title: startProblem.kind === 'trust' ? 'The coordinator needs your OK' : 'The coordinator could not start', body: startProblem.why });
 }
