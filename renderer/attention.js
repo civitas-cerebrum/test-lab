@@ -41,6 +41,7 @@ async function withOk(pid, key, opts, fn) {
 /* ---------- the addresses runs sign in at ---------- */
 // One question for all that another program may have changed or that was never confirmed: the addresses, the team's rules
 // and a Jira token that is missing are in one list. "These are ours" says yes to the addresses and rules shown, nothing else.
+const NO_KEYCHAIN = "this computer's keychain is locked, or refused Test Lab"; // (as the ticket says it: src/product/places.js)
 const lookalike = (url) => /(?:\/\/|\.)xn--/.test(url);
 const placesList = (list) => `<ul class="c-audit">${list.map((x) => `<li>${esc(x.name)}: <code>${esc(x.url)}</code>${lookalike(x.url) ? ' <span class="g warn" style="width:auto">This name has letters that are not a to z. They can look like others, so it is written as computers read it (xn--).</span>' : ''}</li>`).join('')}</ul>`;
 // starting: a run was pressed; it may also start without the sign-in. true: go on
@@ -49,7 +50,7 @@ async function lookAtOurs(pid, places = studio.status?.places, starting = false)
   for (;;) {
     const rules = p?.customOpen ? await S().customInfo(pid).catch(() => null) : null; const jira = pid === studio.pid && jiraTrouble(studio.status)?.s === 'jira-signin' ? jiraTrouble(studio.status) : null;
     if (!places && !rules?.open) return true;
-    const go = await confirmDialog(`<div id="ours"><h3>Are these yours?</h3>${places ? `<div>Runs of this project sign in at these addresses, with its test accounts and secret properties. Test Lab has no yes from you for ${places.list.length === 1 ? 'this one' : 'these'}: ${places.list.length === 1 ? 'it was' : 'they were'} saved by an earlier version, or changed by another program.</div>${placesList(places.list)}` : ''}
+    const go = await confirmDialog(`<div id="ours"><h3>Are these yours?</h3>${places ? `<div>Runs of this project sign in at these addresses, with its test accounts and secret properties. ${places.unread ? `Your yes to ${places.list.length === 1 ? 'it' : 'them'} cannot be read now: ${NO_KEYCHAIN}. Unlock it, and nothing is asked here if that yes covers ${places.list.length === 1 ? 'it' : 'them'}.` : `Test Lab has no yes from you for ${places.list.length === 1 ? 'this one' : 'these'}: ${places.list.length === 1 ? 'it was' : 'they were'} saved by an earlier version, or changed by another program.`}</div>${placesList(places.list)}` : ''}
       ${rules?.open ? `<div><b>Plugins and checks</b> ${rules.open.why === 'removed' ? 'are gone from the project file.' : 'are not the ones you confirmed.'}</div><div class="c-diff">${rulesDiffHtml(rules)}</div>` : ''}
       ${jira ? `<div><b>Jira:</b> ${esc(jira.b)} You enter the token after this, in Settings.</div>` : ''}
       <p class="dim">"These are ours" says yes to ${places ? `the address${places.list.length === 1 ? '' : 'es'}` : ''}${places && rules?.open ? ' and ' : ''}${rules?.open ? 'the plugins and checks' : ''} above. If one is not yours, change it in Settings → Project.</p>${error ? `<p class="g fail" style="width:auto" role="alert">${esc(error)}</p>` : ''}</div>`,
@@ -62,7 +63,7 @@ async function lookAtOurs(pid, places = studio.status?.places, starting = false)
 }
 function oursAskHtml() {
   const st = studio.status; if (!st?.places || studio.builder || studio.view === 'sessions') return ''; const l = st.places.list; const n = st.tickets.filter((t) => t.needsPlace).length; const jira = jiraTrouble(st)?.s === 'jira-signin';
-  return `<div class="s-note need coord-ask" id="ours-ask" role="status"><div class="ca-text"><b>Are these addresses yours?</b> Runs sign in at ${[...new Set(l.map((x) => x.url))].map((u) => `<code>${esc(u)}</code>`).join(' and ')}, and Test Lab has no yes from you for that. Until then no run gets the test accounts or secret properties there${n ? `, and ${n === 1 ? '1 ticket waits' : `${n} tickets wait`} in the queue` : ''}.${st.notConfirmed ? ' The plugins and checks wait for your look too.' : ''}${jira ? ' Jira needs a token too.' : ''}</div><span class="frow2"><button type="button" class="btn primary" data-s="ours">look at ${l.length === 1 && !st.notConfirmed && !jira ? 'it' : 'them'}…</button></span></div>`;
+  return `<div class="s-note need coord-ask" id="ours-ask" role="status"><div class="ca-text"><b>${st.places.unread ? 'The keychain cannot be read.' : 'Are these addresses yours?'}</b> Runs sign in at ${[...new Set(l.map((x) => x.url))].map((u) => `<code>${esc(u)}</code>`).join(' and ')}, and ${st.places.unread ? `your yes to that cannot be read: ${NO_KEYCHAIN}` : 'Test Lab has no yes from you for that'}. Until then no run gets the test accounts or secret properties there${n ? `, and ${n === 1 ? '1 ticket waits' : `${n} tickets wait`} in the queue` : ''}.${st.notConfirmed ? ' The plugins and checks wait for your look too.' : ''}${jira ? ' Jira needs a token too.' : ''}</div><span class="frow2"><button type="button" class="btn primary" data-s="ours">look at ${l.length === 1 && !st.notConfirmed && !jira ? 'it' : 'them'}…</button></span></div>`;
 }
 // above the list, beside the coordinator's own ask (one box when both wait for the same folder)
 function runsAskHtml() {
@@ -131,7 +132,7 @@ function projectAsks() {
   if (st.unreadable) add('Test Lab', "This project's list of tickets cannot be read", 'see what to do', 'data-act="needs" data-what="damage"', true);
   else if (st.doubtful) add('Test Lab', 'A data file was damaged: nothing goes on by itself until you confirm', 'read and confirm', 'data-act="needs" data-what="damage"', true);
   if (st.noEngine) add('Test Lab', 'No run starts until you choose what runs use', 'choose', 'data-s="choose-engine"');
-  if (st.places) add('Test Lab', `Are the addresses runs sign in at yours?${st.notConfirmed ? ' And the plugins and checks?' : ''}${jiraTrouble(st)?.s === 'jira-signin' ? ' Jira needs a token too' : ''}`, 'look at them', 'data-s="ours"', true);
+  if (st.places) add('Test Lab', `${st.places.unread ? `Your yes to the addresses runs sign in at cannot be read: ${NO_KEYCHAIN}.` : 'Are the addresses runs sign in at yours?'}${st.notConfirmed ? ' And the plugins and checks?' : ''}${jiraTrouble(st)?.s === 'jira-signin' ? ' Jira needs a token too' : ''}`, 'look at them', 'data-s="ours"', true);
   else if (st.notConfirmed) add('Test Lab', `No run starts and nothing is posted: ${st.notConfirmed}`, 'open Settings', 'data-act="needs" data-what="rules"', true);
   if (st.noAchilles) add('Test Lab', `No test starts: ${st.noAchilles.replace(', which this project always uses,', '')}`, 'choose another version', 'data-act="needs" data-what="achilles"', true);
   if (studio.data?.projects.find((p) => p.id === studio.pid)?.repoUnsure) add('Test Lab', 'No test starts: the project folder was saved without its full path, so which one it means is not known', 'choose it again', 'data-s="other-folder"');

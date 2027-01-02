@@ -344,15 +344,18 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   const heldRoutine = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'routine.json'), 'utf8')).hook === true; } catch { return false; } }; const putRoutine = () => { putFile('routine.js'); return putFile('run-routine.js'); };
   const secretsFile = (dir) => path.join(dir, 'secrets.json');
   // true when the file was still there (the session's start hook had not taken it)
-  const dropSecrets = (dir) => { try { const was = fs.existsSync(secretsFile(dir)); fs.rmSync(secretsFile(dir), { force: true }); return was; } catch { return false; } };
+  const goneFile = (dir) => path.join(dir, 'gone.json'); // names only: what the session's shell is to have no more (run-hook.js, handEnv)
+  const dropSecrets = (dir) => { let was = false; for (const f of [secretsFile(dir), goneFile(dir)]) try { was = fs.existsSync(f) || was; fs.rmSync(f, { force: true }); } catch { /* the next look */ } return was; };
   // what the start hook could not hand to the session's commands: { missing: [names] } (run-hook.js, handEnv), or null
   const handed = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'handed.json'), 'utf8')); } catch { return null; } };
   // Before every start and every continue: the secrets, for the SessionStart hook to pick up, in a file only this user reads
-  function putSecrets(dir, secrets) {
+  // names: the project's accounts and secret properties; those that are not handed over now are taken out of a session that goes on
+  function putSecrets(dir, secrets, names = null) {
     dropSecrets(dir); fs.rmSync(path.join(dir, 'handed.json'), { force: true });
     const safe = Object.fromEntries(Object.entries(secrets ?? {}).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && typeof v === 'string' && v && !/[\r\n\0]/.test(v)));
     const left = Object.keys(secrets ?? {}).filter((k) => !(k in safe));
     if (Object.keys(safe).length || left.length) fs.writeFileSync(secretsFile(dir), JSON.stringify({ ...safe, ...Object.fromEntries(left.map((k) => [k, null])) }), { mode: 0o600 }); // (null: the session is told that it has no such value)
+    if (names) fs.writeFileSync(goneFile(dir), JSON.stringify(names.filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n) && !(n in safe))), { mode: 0o600 });
     return left; // names that could not be handed over (a value with a line break)
   }
   // the folders a run reads without a question; the guard reads this file at every call, so it can be widened later
@@ -437,9 +440,10 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
       return { ok: true, job, left };
     } catch (err) { dropSecrets(dir); return { ok: false, error: String(err.message ?? err) }; }
   }
-  async function resume({ cwd, sessionId, prompt, auth = {}, dir, secrets = {} }) {
+  async function resume({ cwd, sessionId, prompt, auth = {}, dir, secrets = {}, names = [] }) {
     if (!/^[a-f0-9-]{36}$/.test(String(sessionId ?? ''))) return { ok: false, error: 'This run has no session to continue.' };
-    const left = putSecrets(dir, secrets); forget(dir); const since = Date.now();
+    putGuard(); const left = putSecrets(dir, secrets, names); // (the guard of this Test Lab: the one an earlier one left only adds)
+    forget(dir); const since = Date.now();
     const r = await exec(bin(), resumeArgs({ sessionId, prompt }), { cwd, env: runEnv(auth), timeoutMs: startMs });
     let copy = copyOf(r.out); let job = r.code === 0 && !copy ? jobOf(r.out) : null; const unsure = !copy && !job && (r.late || r.code === 0);
     if (unsure) { const f = await lookFor({ dir, sessionId, since }); if (f && f.sessionId !== sessionId) copy = f.job; else job = f?.job ?? null; }
