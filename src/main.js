@@ -239,6 +239,7 @@ function openTarget(target) {
   win.webContents.send('notification-open', target ?? {});
 }
 let running = null; // job ids Claude Code lists as live; null until first asked
+let missing = null; // the coordinator's, when the list leaves it out and that is no proof that it ended (loop.js, seen): after a restart it was in no list yet
 function loopStatus() {
   const co = coordination(model);
   const events = co.coordinator ? loop.transcript({ coordinator: co.coordinator }).events : [];
@@ -248,11 +249,13 @@ function loopStatus() {
   // before the panel, the header, the notification or the tray read it
   try { if (product?.pipeline?.maskAny) h = product.pipeline.maskAny(h); } catch { /* the product is not set up yet */ }
   if (startProblem?.kind === 'failed' && co.coordinator && h.status !== 'down') startProblem = null; // it runs after all: an old reason must not come back with its next end
-  if (h.status === 'down' && pr.unread) h = { ...h, label: 'not started', reason: `Test Lab does not know whether you had stopped the coordinator: ${pr.unread}. So it did not start it. Start it when you want it.` };
-  else if (h.status === 'down' && pr.stoppedByUser) h = { ...h, label: 'stopped by you', reason: 'You stopped the coordinator. Test Lab does not start it again until you start it (or switch "keep running" off and on).' };
+  if (h.status === 'down' && oldStop) h = { ...h, label: 'starting', reason: 'Waiting for an earlier stop to end. The coordinator starts after that.' };
+  else if (h.status === 'down' && pr.unread) h = { ...h, label: 'not started', reason: `Test Lab does not know whether you had stopped the coordinator: ${pr.unread}. So it did not start it. Start it when you want it.` };
+  else if (h.status === 'down' && pr.stoppedByUser && !startProblem) h = { ...h, label: 'stopped by you', reason: 'You stopped the coordinator. Test Lab does not start it again until you start it (or switch "keep running" off and on).' };
   else if (h.status !== 'down' && coStop.wanted() && co.coordinator?.job === coStop.wanted().job) h = { ...h, reason: `You stopped the coordinator, and it goes on. ${coStop.wanted().error}` };
   else if (h.status === 'down' && ensuring) h = { ...h, label: 'starting', reason: 'Test Lab is starting the coordinator.' };
   else if (h.status === 'down' && startProblem) h = { ...h, label: startProblem.kind === 'trust' ? 'needs your OK' : 'could not start', reason: `${startProblem.why} ${startProblem.next}`, problem: startProblem };
+  else if (h.stopped && missing === co.coordinator.job) h = { ...h, missing: true, label: 'not listed just now', reason: 'Claude Code\'s list leaves it out, and it may still run. Test Lab looks again by itself.' };
   else if (h.status === 'down' && pr.keepRunning && ensureWhy && !/^(running|starting|checking)/.test(ensureWhy)) h = { ...h, reason: `${h.reason} Test Lab did not start one: ${ensureWhy}.` };
   // A project's own runs (the Projects view) are a loop too: without a coordinator session, or when a run
   // waits for the person, they decide what the panel says, instead of "not running" over a run in progress.
@@ -262,8 +265,8 @@ function loopStatus() {
   const problem = h.status === 'down' && startProblem ? startProblem : null;
   // the coordinator's own state, whatever the project's status shows (the console and its pill read this)
   // (with its own question: a run that waits has its own, on its ticket and under Sessions, and the two are never mixed)
-  const own = { status: h.status, mode: h.mode, label: h.label, reason: h.reason, questions: h.questions ?? null, detail: h.detail ?? null };
-  return { ...pick, own, problem, beside: h.status === 'down' && !problem && !co.coordinator && pr.keepRunning && !pr.stoppedByUser ? ensureBeside : null, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, panelDefault: !(HARNESS && process.env.TEST_LAB_PANEL_DEFAULT === '0'), watcher: co.coordinator?.owned === false && !!co.coordinator.watching && !!running?.has(co.coordinator.job), attached: co.coordinator?.owned === false, asked: asked && asked.job === co.coordinator?.job ? asked : null, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, workspaceShown: w ? coord.askedAt(w) : null, coordDir: w ? coord.coordDirFor(w) : null }; })(), handbook: co.coordinator?.owned === false ? null : handbookProblem, stoppedByUser: !!pr.stoppedByUser && !pr.unread, starting: ensuring, why: ensureWhy };
+  const own = { status: h.status, missing: !!h.missing, mode: h.mode, label: h.label, reason: h.reason, questions: h.questions ?? null, detail: h.detail ?? null, stopping: !!co.coordinator && coStop.at() === co.coordinator.job, oldStop, goesOn: h.status !== 'down' && co.coordinator?.job === coStop.wanted()?.job && coStop.wanted()?.refused ? `You stopped the coordinator, and it goes on. ${coStop.wanted().error}` : null };
+  return { ...pick, own, problem, unlisted: !!unlisted && co.coordinator?.job === unlisted, beside: h.status === 'down' && !problem && !co.coordinator && pr.keepRunning && !pr.stoppedByUser ? ensureBeside : null, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, panelDefault: !(HARNESS && process.env.TEST_LAB_PANEL_DEFAULT === '0'), watcher: co.coordinator?.owned === false && !!co.coordinator.watching && !!running?.has(co.coordinator.job), attached: co.coordinator?.owned === false, asked: asked && asked.job === co.coordinator?.job ? asked : null, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, workspaceShown: w ? coord.askedAt(w) : null, coordDir: w ? coord.coordDirFor(w) : null }; })(), handbook: co.coordinator?.owned === false ? null : handbookProblem, stoppedByUser: !!pr.stoppedByUser && !pr.unread, starting: ensuring, why: ensureWhy };
 }
 function productHealth() {
   if (!product) return null;
@@ -288,10 +291,22 @@ let boxes = null; const watchBoxes = () => { boxes ??= setInterval(() => { takeP
 const coStop = coord.createStop({ prefs: () => prefs, control: (job, coordinator) => loop.control({ action: 'stop', claudeBin: claudeBin(), job, coordinator }), ended: () => closeConsole() });
 // what runs, by a list of Claude Code. The coordinator stays in it while a list that leaves it out is no proof (loop.js, seen)
 const coordinatorMissed = (list) => { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } return !!c && loop.seen(list, c.job, c) === 'doubt'; };
-function nowRunning(list) { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } const was = c && running?.get(c.job); running = new Map(list.map((x) => [x.id, x])); if (was && loop.seen(list, c.job, c) === 'doubt') running.set(c.job, was); }
+function nowRunning(list) { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } const was = c && running?.get(c.job); running = new Map(list.map((x) => [x.id, x])); const doubt = !!c && loop.seen(list, c.job, c) === 'doubt'; if (was && doubt) running.set(c.job, was); missing = doubt && !was ? c.job : null; }
+// A start or restart was refused because Claude Code's list left the coordinator out: looked again every few seconds, and
+// the window is told once the list says what is there, so that "try again in a minute" does not outlive its reason
+let unlisted = null; let unlistedLook = null;
+function untilListed(job) {
+  unlisted = job; clearTimeout(unlistedLook);
+  unlistedLook = setTimeout(async () => {
+    let list = null; try { list = await loop.listSessions(claudeBin()); } catch { /* the next look */ }
+    if (unlisted !== job) return; let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ }
+    if (c?.job === job && (!list || loop.hidden(list, job) || loop.seen(list, job, c) === 'doubt')) return untilListed(job);
+    unlisted = null; win?.webContents.send('loop-health');
+  }, 5000);
+}
 async function watchHealth() {
-  watchBoxes(); await coStop.again();
-  let list = null; const stoppedBefore = !!prefs?.read().stoppedByUser; // (a stop while the list is asked for is newer than the list)
+  watchBoxes(); if (coStop.wanted() && !coStop.at()) { const asked = coStop.again(); win?.webContents.send('loop-health'); await asked; win?.webContents.send('loop-health'); } // (the panel says that it is being stopped, and what came of it)
+  let list = null; const missed = missing; const stoppedBefore = !!prefs?.read().stoppedByUser; // (a stop while the list is asked for is newer than the list)
   try { list = await loop.listSessions(findBin('claude', process.env.TEST_LAB_CLAUDE_BIN)); if (list) nowRunning(list); if (list && coordinatorMissed(list)) list = null; } catch { /* keep the last answer */ }
   writeHolds(); writeSessionsCalm();
   takeProposals(); takeJiraRequests(); takeRunRequests();
@@ -299,7 +314,7 @@ async function watchHealth() {
   ensureCoordinator(list).catch(() => {});
   let h; try { h = loopStatus(); } catch { return; }
   const was = lastHealth; lastHealth = h.status;
-  if (was && was !== h.status) win?.webContents.send('loop-health');
+  if ((was && was !== h.status) || missed !== missing) win?.webContents.send('loop-health');
   // the coordinator's own wait, whatever a project's run is doing: a run that waits is told by its pipeline, the
   // coordinator's question here, and neither hides the other
   const o = h.own ?? h;
@@ -400,7 +415,10 @@ function questionNow() {
   const doubt = need.find((f) => !coord.trusted(claudeConfig(), f));
   startProblem = doubt ? trustQuestion(doubt, ws, c) : null; ensureFailedAt = 0; ensureKey = null; return true; // (none needed: the next look starts it)
 }
+// a start waits for a stop from before Test Lab was closed (src/stops.js): the panel says so
+let oldStop = false; const onOldStop = () => { oldStop = true; win?.webContents.send('loop-health'); };
 async function startCoordinator(c, request = null, { check = true } = {}) {
+  await coStop.idle(); // (a stop that is still on its way would end the one started now)
   if (ensuring) return { ok: false, error: 'Test Lab is already starting the coordinator' };
   // a start in a folder Claude Code does not trust fails: say so, and let the owner answer Claude Code's prompt first
   const resumeIt = !!c?.sessionId;
@@ -422,7 +440,7 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
   }
   ensuring = true; let handed = false; const proof = c?.owned === false ? null : proofsOf().next(); // one the person attached never gets one: what it asks for waits for their click
   try {
-    const r = await loop.control({ action: 'start', claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, runs: runJobs(), job: c?.job ?? null, coordinator: c, args: (stopped) => { handed = true; return argsFor(stopped, request, book.ok ? book : null, proof?.value); } });
+    const r = await loop.control({ action: 'start', onOldStop, claudeBin: claudeBin(), workspace: loopWorkspace(), cwd: coordinatorPlan().cwd, runs: runJobs(), job: c?.job ?? null, coordinator: c, args: (stopped) => { handed = true; return argsFor(stopped, request, book.ok ? book : null, proof?.value); } });
     if (r.ok && handed) proof?.keep(); // one that already ran keeps the proof it has
     if (r.ok && r.job && !c) remember({ job: r.job, name: coord.NAME }, { owned: true });
     if (r.ok) startProblem = null;
@@ -440,7 +458,7 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
       return { ...r, trust: named, error: `${startProblem.why} ${startProblem.next}` };
     }
     return r;
-  } finally { ensuring = false; }
+  } finally { ensuring = oldStop = false; }
 }
 // Restart of the session Test Lab started: it is stopped and continued in its own conversation, as Start does, so it gets a
 // new proof for what it asks for. Claude Code's own restart gives a session no message, and so no proof; that one is kept for a
@@ -448,12 +466,12 @@ async function startCoordinator(c, request = null, { check = true } = {}) {
 let restarting = false;
 async function restartCoordinator(c) {
   if (ensuring) return { ok: false, error: 'Test Lab is already starting the coordinator' };
-  { const l = await loop.listSessions(claudeBin()); if (loop.hidden(l, c.job)) return { ok: false, error: loop.NOT_SURE(loop.called(c.name, 'the coordinator')) }; } // (not on such a list: its stop would be taken for done, and continuing it opens a second one)
+  { const l = await loop.listSessions(claudeBin()); if (loop.hidden(l, c.job)) return { ok: false, unsure: true, error: loop.NOT_SURE(loop.called(c.name, 'the coordinator')) }; } // (not on such a list: its stop would be taken for done, and continuing it opens a second one)
   restarting = true;
   try {
     ensuring = true; // (no start of its own in between)
     try {
-      const s = await loop.control({ action: 'stop', claudeBin: claudeBin(), job: c.job }); if (!s.ok) return s;
+      const s = await coStop.once(c.job, c); if (!s.ok) return s;
       for (let i = 0; i < 20 && ((await loop.listSessions(claudeBin()))?.some((x) => x.id === c.job) || loop.says(c.job) === 'works'); i += 1) await new Promise((r) => setTimeout(r, 500)); // (it is listed until it has ended)
     } finally { ensuring = false; }
     const r = await startCoordinator(c); return r.ok ? { ...r, note: 'Restarted.' } : { ...r, error: `The coordinator was stopped, and could not be started again: ${r.error}` };
@@ -519,13 +537,16 @@ function tellAuto() {
 // An attached session (started outside Test Lab) is never stopped, continued or given Test Lab's prompt by the switch:
 // it is asked, once per click, in its own conversation, and the switch then shows what it does.
 // told: the session whose message the person was shown and agreed to; no other is ever sent one
+let asking = null; // the session a message is on its way to: a second press (a double click) sends none beside it
 async function askAttached(c, on, list, told = null) {
   const who = loop.called(c.name);
   if (!list.some((x) => x.id === c.job)) return on ? { ok: false, error: `${who} is stopped. Start it in its panel first, or let Test Lab start its own session in Settings → Coordinator.` } : { ok: true, note: `${who} is stopped, so nothing watches Jira.` };
   if (legacy.present && !!c.watching === on) { setAsked(null); return { ok: true, note: on ? `${who} already watches Jira.` : `${who} is not watching Jira.` }; }
-  if (asked && asked.job === c.job && asked.on === on && Date.now() - asked.at < 60e3) return { ok: true, note: `${who} was asked a moment ago.` };
+  // (only while it has not done so yet: one that did and changed again by itself is asked again at once)
+  if (asked && !asked.met && asked.job === c.job && asked.on === on && Date.now() - asked.at < 60e3) return { ok: false, asking: true, error: `${who} was asked a moment ago to ${on ? 'start' : 'stop'} its ticket watcher and has not done so yet. Nothing more was sent.` };
+  if (asking === c.job) return { ok: false, asking: true, error: `${who} is being asked just now. Nothing more was sent.` };
   if (told !== c.job) return { ok: false, error: `${who} picks up the tickets here now, and you have not seen the message it would get. Nothing was sent: press the switch again.` };
-  const r = await loop.sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: c.sessionId, text: coord.askWatcher(on) });
+  asking = c.job; let r; try { r = await loop.sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: c.sessionId, text: coord.askWatcher(on) }); } finally { asking = null; }
   if (!r.ok) return { ok: false, error: `${who} could not be asked: ${r.error}. Tell it in its panel instead: "${on ? 'start' : 'stop'} the QA pipeline".` };
   setAsked({ job: c.job, on, at: Date.now() });
   return { ok: true, note: `Asked ${who} to ${on ? 'start' : 'stop'} its ticket watcher.` };
@@ -819,7 +840,7 @@ app.whenReady().then(() => {
   if (!app.isPackaged && process.env.TEST_LAB_COORDINATOR_JOB) forceCoordinator(process.env.TEST_LAB_COORDINATOR_JOB);
   if (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) sessionsHome(process.env.TEST_LAB_SESSIONS_HOME);
   loop.filesIn((!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir());
-  rememberIn(path.join(app.getPath('userData'), 'coordinator.json'));
+  loop.stopsIn(path.join(app.getPath('userData'), 'stops')); rememberIn(path.join(app.getPath('userData'), 'coordinator.json'));
   prefs = coord.createPrefs(path.join(app.getPath('userData'), 'coordinator-settings.json'));
   asked = prefs.read().asked ?? null;
   legacyCoordDir = path.join(app.getPath('userData'), 'coordination');
@@ -833,6 +854,7 @@ app.whenReady().then(() => {
     return coord.coordinatorHold(holding.co, key) ?? coord.listedHold(holding.list, key, holding.co.coordinator?.name, holding.co.runs);
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
+  prefs.restored((e) => notifier.event(require('./product/safe-file').broughtBack(e)));
   { const why = prefs.read().unread; if (why) notifier.event({ kind: 'coordinator', always: true, id: `choices:${why}`, target: { screen: 'console' }, title: 'The coordinator was not started', body: `Test Lab does not know whether you had stopped it: ${why}. Start it when you want it.` }); }
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
   product = setupProduct({ onPhoneFree: (e) => { const dir = loopFiles(); if (dir) { coord.phoneFree(dir, e); writeSessionsSoon(); } }, leaseDir, online, onRequest: jiraAnswer, coordPrivate: () => { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } return coord.privateOf({ dir: coordDir(), coordinator: c, home: (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), projectDir }); }, app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => { tellCoordinator(ev); notifier.event(ev); }, heldElsewhere, onTrusted: () => { if (startProblem?.kind === 'trust' && coord.trusted(claudeConfig(), startProblem.folder)) { startProblem = null; ensureNow().catch(() => {}); } }, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, workspace: loopWorkspace, reveal: (f) => desk.showItemInFolder(f), send: (ch, payload) => { if (ch === 'studio-changed' && !payload?.event) writeSessionsSoon(); /* (a line of a run's log changes nothing the coordinator reads) */ if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { if (questionNow()) win?.webContents.send('loop-health'); writeSessionsSoon(); writePermissions(); refresh(true); } });
@@ -917,17 +939,19 @@ app.whenReady().then(() => {
       // the person starts it: their earlier stop no longer holds
       coStop.drop(); r = await startCoordinator(co);
       if (r.ok) prefs.set({ stoppedByUser: false });
-    } else {
+    } else if (restarting) r = { ok: false, error: 'Test Lab is restarting the coordinator. Try again when it runs' };
+    else {
+      if (action !== 'stop') coStop.drop(); // (first: a look must not ask for the old stop again while the session is started)
       // a restart loads what the session was started with, so the handbook is put right first
       const book = action === 'restart' && co?.cwd ? prepareHandbook(co.cwd, { owned: co.owned !== false }) : null;
       if (book && !book.ok && book.left) r = { ok: false, error: `${loop.called(co.name)} was not restarted: something in ${book.dir} could not be removed (${book.error}), and it may load it.` };
       else if (action === 'restart' && co?.sessionId && co.owned === true) r = await restartCoordinator(co);
       else if (action === 'stop' && co?.job) r = await coStop.ask(co.job, co); // stopped from Test Lab: it stays stopped until the person starts it again
-      else r = await loop.control({ action: String(action), claudeBin: claudeBin(), workspace: loopWorkspace(), job: co?.job ?? null, coordinator: co });
+      else { await coStop.idle(); try { r = await loop.control({ action: String(action), onOldStop, claudeBin: claudeBin(), workspace: loopWorkspace(), job: co?.job ?? null, coordinator: co }); } finally { oldStop = false; } }
       if (r.ok && action === 'stop') startProblem = null; // (why an earlier start failed is over with it)
-      if (action !== 'stop') coStop.drop();
       if (r.ok || action !== 'stop') closeConsole(); // (not stopped: it works on, and so does its terminal)
     }
+    if (r.unsure && co?.job) untilListed(co.job);
     await watchHealth();
     setTimeout(() => { refresh(true); watchHealth(); }, 4000);
     return r;

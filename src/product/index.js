@@ -3,7 +3,7 @@
 const path = require('node:path');
 const { pkgDir } = require('../pkgdir');
 const { createVault } = require('./vault');
-const { createProjects, patched, asTickets, SWITCHES, triggerJql, generatedJql, tokenName, cutToken, strayToken, unusedTokens, siteOf, emailOf, jqlProblem } = require('./projects');
+const { createProjects, patched, asTickets, sendPrs, sendsPrs, SWITCHES, triggerJql, generatedJql, tokenName, cutToken, strayToken, unusedTokens, siteOf, emailOf, jqlProblem } = require('./projects');
 const { createJiraClient } = require('./jira');
 const { discoverJira, discoverRepo } = require('./discover'); const { isFull } = require('../full-path');
 const { createSearch } = require('./search.js');
@@ -16,7 +16,7 @@ const { createApprovals } = require('./approvals');
 const { setupCustom } = require('./custom-ipc');
 const { createTeam, pluginOf } = require('./team'); const { customOf } = require('./custom');
 const { createPublisher } = require('./publish');
-const { createReports } = require('./report');
+const { createReports } = require('./report'); const { broughtBack } = require('./safe-file');
 const { rulesFile, cachedRules, isUrl, RULES_MAX } = require('./team-rules');
 const coord = require('../coordinator.js');
 
@@ -50,7 +50,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const demo = dev && process.env.TEST_LAB_ENGINE === 'fake';
   const pluginPath = pkgDir('@civitas-cerebrum/achilles');
   // New runs use the newest verified Achilles; a run in flight keeps the copy it started with.
-  const achilles = createAchilles({ bundledDir: pluginPath, dataDir: path.join(data, 'achilles'), inUse: () => pipeline.achillesInUse(), ...(dev && process.env.TEST_LAB_NPM_REGISTRY ? { registry: process.env.TEST_LAB_NPM_REGISTRY } : {}) });
+  const achilles = createAchilles({ bundledDir: pluginPath, dataDir: path.join(data, 'achilles'), inUse: () => pipeline.achillesInUse(), restored: (e) => setImmediate(() => notify(broughtBack(e))), /* (read right below, before anything can be told) */ ...(dev && process.env.TEST_LAB_NPM_REGISTRY ? { registry: process.env.TEST_LAB_NPM_REGISTRY } : {}) });
   if (achilles.auto()) achilles.update().then((r) => { send('studio-changed', { achilles: true }); if (r.updated) notify({ kind: 'update', id: `achilles:${r.version ?? r.note ?? Date.now()}`, target: { screen: 'studio' }, title: 'Achilles was updated', body: r.note }); }).catch(() => {});
   const claudeOverride = dev ? process.env.TEST_LAB_CLAUDE_BIN ?? null : null;
   const jiraBase = dev ? process.env.TEST_LAB_JIRA_BASE ?? null : null;
@@ -117,7 +117,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   // their Claude plan. 'api-key': the bundled runtime with a key from the vault, billed to that key's organisation.
   // A damaged choice comes back from its last good copy. Without one nobody knows whose sign-in runs may use, so none starts
   // until the person has chosen again (noEngine: why, in words).
-  const engineChoice = require('../choices').createChoices({ file: path.join(data, 'engine.json'), what: 'The settings of how runs use Claude', ok: (j) => ENGINES.includes(j.mode) || typeof j.lost === 'string' });
+  const engineChoice = require('../choices').createChoices({ file: path.join(data, 'engine.json'), what: 'The settings of how runs use Claude', ok: (j) => ENGINES.includes(j.mode) || typeof j.lost === 'string', restored: (e) => notify(broughtBack(e)) });
   const noEngine = () => { const why = engineChoice.note(); return why ? `${why}. No run starts until you choose in Settings → App what runs use: Claude Code or an API key.` : null; };
   const readEngine = () => (noEngine() ? null : engineChoice.read().mode ?? 'claude-code');
   { const why = noEngine(); if (why) notify({ kind: 'needs-you', always: true, id: `engine:${why}`, target: { screen: 'settings' }, title: 'No run starts: choose what runs use', body: why }); }
@@ -161,12 +161,12 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const safe = (fn) => async (_e, ...args) => { try { return await fn(...args); } catch (err) { return { ok: false, error: String(err?.message ?? err).slice(0, 400) }; } };
   // set: there is one that can be used now. One that the keychain does not give is none, and the page says so
   const jiraSet = (p) => { const x = signInFor(p.jira.site, p.jira.email); if (x.token) return { jiraTokenSet: true, ...(x.from === 'pipeline' ? { jiraTokenFromPipeline: true } : {}) }; return { jiraTokenSet: false, ...(vault.locked(tokenName(p.jira.site, p.jira.email)) ? { jiraTokenLocked: true } : x.why ? { jiraTokenWhy: `${x.why}.` } : {}) }; };
-  const pub = (p) => ({ ...p, repoUnsure: !!p.repo && !isFull(p.repo), repoGone: isFull(p.repo) && !require('node:fs').existsSync(p.repo), ...jiraSet(p), accounts: p.accounts.map((a) => ({ ...a, passwordSet: vault.has(`account:${p.id}:${a.env}`) })), properties: (p.properties ?? []).map((x) => ({ ...x, valueSet: x.secret ? vault.has(`prop:${p.id}:${x.name}`) : !!x.value })), githubSet: vault.has('github:token') });
+  const pub = (p) => ({ ...p, repoUnsure: !!p.repo && !isFull(p.repo), repoGone: isFull(p.repo) && !require('node:fs').existsSync(p.repo), ...jiraSet(p), accounts: p.accounts.map((a) => ({ ...a, passwordSet: vault.has(`account:${p.id}:${a.env}`) })), properties: (p.properties ?? []).map((x) => ({ ...x, ...(x.secret && projects.inPlain(p.id).some((y) => y.name === x.name) ? { plain: true } : {}), valueSet: x.secret ? vault.has(`prop:${p.id}:${x.name}`) : !!x.value })), githubSet: vault.has('github:token'), githubLocked: vault.locked('github:token') });
 
   // The list of projects was damaged, its copy too: a first start again, unless it is said. The file that was put aside, until
   // a project is saved (a list from which every project was removed is there, and empty).
   const lostList = () => { const fs = require('node:fs'); try { if (fs.existsSync(path.join(data, 'projects.json'))) return null; const kept = fs.readdirSync(data).filter((n) => /^projects\.json(?:\.bak)?\.broken-/.test(n)); const of = (own) => kept.filter((n) => n.startsWith('projects.json.broken-') === own).sort().at(-1); const name = of(true) ?? of(false); return name ? { name, folder: data } : null; } catch { return null; } };
-  ipcMain.handle('studio-state', safe(() => { const all = projects.all(); const active = projects.active(); return { ok: true, ...(all.projects.length ? {} : { lost: lostList() }), projects: all.projects.map((p) => ({ ...pub(p), pickupJql: triggerJql(p), builtJql: generatedJql(p) })), active: active?.id ?? null, legacySetup: !app.isPackaged && process.env.TEST_LAB_LEGACY_SETUP === '1', claudeKeySet: vault.has('claude:api-key'), keychain: vault.ready(), dev, demo, canRun: canRun(), engine: engineInfo(), achilles: { ...achilles.status(), dir: undefined } }; }));
+  ipcMain.handle('studio-state', safe(() => { const all = projects.all(); const active = projects.active(); return { ok: true, ...(all.projects.length ? {} : { lost: lostList() }), projects: all.projects.map((p) => ({ ...pub(p), pickupJql: triggerJql(p), builtJql: generatedJql(p) })), active: active?.id ?? null, legacySetup: !app.isPackaged && process.env.TEST_LAB_LEGACY_SETUP === '1', claudeKeySet: vault.has('claude:api-key'), githubSet: vault.has('github:token'), keychain: vault.ready(), dev, demo, canRun: canRun(), engine: engineInfo(), achilles: { ...achilles.status(), dir: undefined } }; }));
   ipcMain.handle('studio-achilles-auto', safe((on) => { achilles.setAuto(on); return { ok: true }; }));
   ipcMain.handle('studio-achilles-check', safe(async () => ({ ok: true, ...(await achilles.update()), dir: undefined })));
   ipcMain.handle('studio-claude-key', safe(async (key) => {
@@ -248,7 +248,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     if (before && before.repo !== r.project.repo) pipeline.leftFolder(r.project.id, before.repo);
     const keep = new Set(r.project.properties.filter((x) => x.secret).map((x) => x.name));
     for (const x of before?.properties ?? []) if (x.secret && !keep.has(x.name)) vault.delete(`prop:${r.project.id}:${x.name}`);
-    for (const x of r.project.properties) { const v = secrets[x.name]; if (x.secret && typeof v === 'string' && v) vault.set(`prop:${r.project.id}:${x.name}`, v); }
+    for (const x of r.project.properties) { const v = secrets[x.name]; if (x.secret && typeof v === 'string' && v) { vault.set(`prop:${r.project.id}:${x.name}`, v); projects.dropPlain(r.project.id, x.name); } }
     dropPasswords(before, r.project); { const had = before && tokenName(before.jira.site, before.jira.email); if (more) { if (had) dropTokens(new Set([had])); } else { if (had) setupTokens.add(had); setupOver(); } } // (more: another setup waits to be gone on with, and may use what it stored)
     for (const a of r.project.accounts) { const pw = passwords[a.env]; if (typeof pw === 'string' && pw) vault.set(`account:${r.project.id}:${a.env}`, pw); }
     if (typeof githubToken === 'string' && githubToken.trim()) vault.set('github:token', githubToken.trim());
@@ -281,9 +281,16 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
     const change = Object.entries(permissions ?? {}); if (!change.length || change.some(([a, x]) => !SWITCHES.includes(a) || typeof x !== 'boolean')) return { ok: false, error: 'No such permission' };
     const r = projects.setPermissions(p.id, Object.fromEntries(change));
-    if (!r.ok) return r;
+    if (!r.ok) return r; let to = r.project;
+    if (action === 'pr' && on === true && !sendsPrs(to)) { const s = projects.save(sendPrs(to, true)); if (!s.ok) return { ok: false, error: (s.problems ?? []).join(' ') || s.error }; to = s.project; } // (the project sent none: a press on this very switch is the person's yes to it. Nothing else begins them, not an update and not another question that saves switches)
     onProjectsChanged();
-    return { ok: true, project: pub(r.project) };
+    return { ok: true, project: pub(to) };
+  }));
+  // The GitHub token, one for all projects: into the vault, or out of it. It is never given back to the window.
+  ipcMain.handle('studio-github-token', safe(({ token = '', remove = false } = {}) => {
+    const t = String(token ?? '').trim(); const no = remove ? null : !t ? 'Paste the token first.' : t.length > 300 || /\s/.test(t) ? 'That is not a GitHub token: paste the token only.' : null; if (no) return { ok: false, error: no };
+    if (remove) vault.delete('github:token'); else vault.set('github:token', t);
+    onProjectsChanged(); return { ok: true };
   }));
   // Settings → Permissions, in a project that reports bugs in the comment: "file them as tickets" from now on
   ipcMain.handle('studio-file-as-tickets', safe(async (pid) => {
@@ -320,6 +327,14 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     if (part.never) Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {}); // what is picked up changed
     if (part.environments || part.stageEnvironment) pipeline.retryWaiting(r.project.id); // a ticket may have waited for its environment
     return { ok: true, project: pub(r.project), ...(gone.length ? { gone } : {}) };
+  }));
+  // Settings → Project: a secret property whose value stands in the project file in plain text, typed by the person: { name, value }.
+  // First into the vault, then out of the file
+  ipcMain.handle('studio-save-secret', safe(({ pid, name, value }) => {
+    const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
+    if (!p.properties.some((x) => x.secret && x.name === name)) return { ok: false, error: 'No such secret property' }; if (typeof value !== 'string' || !value.trim()) return { ok: false, error: 'Type its value' };
+    vault.set(`prop:${p.id}:${name}`, value); projects.dropPlain(p.id, name); onProjectsChanged();
+    return { ok: true, project: pub(projects.get(p.id)) };
   }));
   ipcMain.handle('studio-save-queries', safe(({ pid, jql, filters, known }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };

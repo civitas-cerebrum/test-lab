@@ -38,11 +38,12 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   // with what the run gets, or { ok: false, error } and, with `later` ({ until, reason }), that the ticket keeps its place
   // in the queue: for quiet hours, for "later" from the team's check, and for whatever someone has to put right first (a
   // rules file that is gone should not empty the queue). Without `later` the team's check said no to this ticket.
-  async function prepare({ project, key, issue = {}, resume = false, env = {}, mask = (x) => x }) {
-    const r = await ready({ project, key, issue, resume, env, mask });
+  // start: the start this is asked for; its kill stops the check when the person calls it off
+  async function prepare({ project, key, issue = {}, resume = false, env = {}, mask = (x) => x, start = null }) {
+    const r = await ready({ project, key, issue, resume, env, mask, start });
     return r.ok || r.later || r.refused ? r : { ...r, later: { until: new Date(now().getTime() + RETRY_MS).toISOString(), reason: r.error, fix: true, ...(r.never ? { never: r.never } : {}) } };
   }
-  async function ready({ project, key, issue, resume, env, mask }) {
+  async function ready({ project, key, issue, resume, env, mask, start }) {
     if (project.customOpen) return { ok: false, error: `No run starts in ${project.name}: ${openText(project.customOpen)}.` };
     const c = customOf(project); if (!c) return { ok: true };
     const q = quiet(project); if (q) return { ok: false, error: `No run starts now: ${q.text} (Settings → Project).`, later: { until: q.until, reason: q.text, quiet: true } };
@@ -53,7 +54,7 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
     if (!resume) for (const d of c.plugins.dirs) { const p = pluginOf(d); if (p.error) return { ok: false, error: `${p.error}. Correct it in Settings → Project.` }; plugins.push({ dir: d, name: p.name }); }
     const out = { ok: true, custom: c, plugins, ownSettings: c.plugins.ownSettings, rules: null };
     // asked before the rest: it may take minutes, and what a run gets is read after it
-    const no = await admission({ project, key, issue, env, mask }); if (no) return no;
+    const no = await admission({ project, key, issue, env, mask, start }); if (no) return no;
     if (c.rules.source) { const r = await loadRules({ source: c.rules.source, project, workspace: workspace(), cacheFile: cacheFile(project.id), fetchImpl }); if (!r.ok) return { ok: false, error: `${r.error}. A run does not start without the team's rules.` }; out.rules = r; }
     // which Achilles: another than the newest has to be there before anything starts (a continued run keeps the one it has)
     if (!resume && achilles && c.achilles.follow !== 'latest') { const a = await achilles(c.achilles); if (a.error) return a.never ? { ok: false, never: 'achilles', error: `${a.error}. No run of this project starts until another version is chosen in Settings → Project.` } : { ok: false, error: `${a.error}. Change it in Settings → Project, or try again when it can be fetched.` }; out.achilles = a; }
@@ -63,11 +64,12 @@ function createTeam({ dir, approvals = null, workspace = () => null, fetchImpl =
   const noAchilles = (project) => { const a = customOf(project)?.achilles; return a?.follow === 'pin' ? achillesCannot(a.version) : null; };
   // The team's own check before a run: 0 lets it start; its "later" code, or {"defer": seconds, "reason": "…"}, keeps the
   // ticket waiting; anything else is a no, with what it printed.
-  async function admission({ project, key, issue, env, mask }) {
+  async function admission({ project, key, issue, env, mask, start }) {
     const cmd = approvals?.state(project, 'admission'); if (!cmd) return null;
     if (cmd.unread) return { ok: false, error: `Your yes to the check before a run cannot be read, so no run starts in ${project.name}: this computer's keychain is locked, or refused Test Lab. Unlock it and try again.` };
     if (!cmd.confirmed) return { ok: false, error: `The check before a run ${cmd.changed ? 'is not the command you confirmed' : cmd.unsealed ? 'needs your yes once more' : 'is not confirmed yet'}, so no run starts in ${project.name}. Look at it and confirm it in Settings → Project → Advanced: plugins and checks.` };
-    const r = await runCommand({ ...cmd, alive, values: { key, type: issue.type ?? '', from: issue.status ?? '' }, env, mask, fields: { ok: 'flag', problems: 'texts', defer: 'seconds', reason: 'text' } });
+    const mine = start ? { get closed() { return alive.closed; }, add(c) { alive.add(c); start.kill = () => killNow(c); }, delete: (c) => alive.delete(c) } : alive;
+    const r = await runCommand({ ...cmd, alive: mine, values: { key, type: issue.type ?? '', from: issue.status ?? '' }, env, mask, fields: { ok: 'flag', problems: 'texts', defer: 'seconds', reason: 'text' } });
     if (!r.ran) return { ok: false, error: `The check before a run did not give an answer: ${r.error}.${r.lines.length ? ` It printed: ${r.lines.join(' / ')}` : ''}` };
     const j = r.said; const wait = Number(j?.defer);
     if (r.code === cmd.deferCode || (j && Number.isFinite(wait) && wait > 0)) {

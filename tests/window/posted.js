@@ -42,15 +42,15 @@ module.exports = (win, app) => {
         check(!/\bthe comment\b/i.test(vocab.split('\n').find((l) => /^the comment$/i.test(l.trim())) ?? ''), 'a "the comment" fold is still on the overview');
         await shot(`overview-${w}`);
       }
-      // 1 opened: every attached file opens in the viewer (a video plays), the one gone from disk is a plain line, and the bugs link to Jira
+      // 1 opened: every attached file opens in the viewer (the video here is a made-up file: it is said that it cannot be played), the one gone from disk is a plain line, and the bugs link to Jira
       await click('#pin details.posted-fold > summary'); await until(`document.querySelector('#pin details.posted-fold')?.open`);
       const lines = JSON.parse(await js(`JSON.stringify((() => { const p = document.querySelector('#pin details.posted-fold'); const att = [...p.querySelectorAll('.pw.att')]; return { att: att.length, links: att.filter((a) => a.querySelector('[data-list]')).length, gone: att.filter((a) => !a.querySelector('[data-list]') && /no longer on disk/.test(a.innerText)).length, bugs: [...p.querySelectorAll('.pw.bug')].map((b) => b.querySelector('a.jira[data-href]')?.dataset.href ?? null) }; })())`));
       log('1 opened: attached lines, links, gone, bug links:', lines.att, lines.links, lines.gone, JSON.stringify(lines.bugs));
       check(lines.att === 29 && lines.links === 28 && lines.gone === 1 && lines.bugs.length === 4 && lines.bugs.every((u) => /\/browse\/SHOP-48\d\d$/.test(u ?? '')), `the posted lines do not all open: ${JSON.stringify(lines)}`);
       await js(`[...document.querySelectorAll('#pin details.posted-fold .pw.att [data-list]')].find((a) => /\\.mp4/.test(a.innerText)).click()`);
       await until(`!!state.viewer`); await wait(200);
-      const vid = await js(`!!document.querySelector('#preview:not([hidden]) video, #viewer:not([hidden]) video') && /\\.mp4$/.test(state.viewer.list[state.viewer.i].path)`);
-      log('1b an attached video plays in the viewer:', vid); check(vid, 'the attached video did not open in the viewer');
+      const vid = await js(`!!document.querySelector('#preview:not([hidden]) video, #viewer:not([hidden]) video, #no-film') && /\\.mp4$/.test(state.viewer.list[state.viewer.i].path)`);
+      log('1b an attached video opens in the viewer:', vid); check(vid, 'the attached video did not open in the viewer');
       await js(`state.viewer = null; showViewer()`);
       await js(`renderStudio()`); const kept = await js(`!!document.querySelector('#pin details.posted-fold')?.open`);
       log('2b opened stays open through a redraw:', kept); check(kept, 'the posted block closed on a redraw');
@@ -89,6 +89,9 @@ module.exports = (win, app) => {
           await key('Escape'); await wait(200); const back = await at(); log(`6a ${pane} by keyboard:`, from, '→', [...new Set(seen)].join(), '| reached', [...acts].filter(Boolean).join(), '| after Esc', back);
           check(!plain && seen.every((x) => x === 'preview') && ['reveal', 'openpath', 'close-viewer'].every((x) => acts.has(x)) && back === from && !(await js(`!!state.viewer || document.querySelector('#s-panel').inert`)), `the ${pane} preview and the keyboard: ${JSON.stringify([plain, from, seen, [...acts], back])}`);
         }
+        // 6a2 the first Tab goes to the first control of the preview, the first Shift+Tab to its last, and neither leaves it
+        { const first = async (modifiers) => { await js(`document.querySelector('#s-panel [data-list]').focus()`); await key('Return'); win.webContents.sendInputEvent({ type: 'char', keyCode: '\r' }); await until(`!!state.viewer && !document.querySelector('#preview').hidden`, 3000); await wait(200); const own = await js(`document.activeElement.id`); for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Tab', modifiers }); await wait(150); const got = JSON.parse(await js(`(() => { const all = [...document.querySelectorAll('#preview button, #preview a[href], #preview video')]; return JSON.stringify([all.indexOf(document.activeElement), all.length]); })()`)); await key('Escape'); await wait(200); return [own, ...got]; };
+          await tab('evidence'); await until(`!!document.querySelector('#s-panel [data-list]')`); const f = await first([]); const l = await first(['shift']); log('6a2 the first Tab and the first Shift+Tab:', JSON.stringify([f, l])); check(f[0] === 'preview' && f[1] === 0 && f[2] > 2 && l[1] === l[2] - 1, `the first Tab or Shift+Tab goes elsewhere: ${JSON.stringify([f, l])}`); }
         // a file that holds secrets, or is gone: the preview says so and offers nothing that does not work; a press that comes too late says it too
         {
           const dir = path.join(process.env.T, 'no-file'); fs.mkdirSync(dir, { recursive: true }); const f = (n) => path.join(dir, n); fs.writeFileSync(f('jira-token'), 'x'); fs.writeFileSync(f('out.bin'), 'x'); const see = async (n) => { await js(`openViewer([{ path: ${JSON.stringify(f(n))}, name: ${JSON.stringify(n)}, kind: 'file', size: 1 }], 0)`); await wait(200); return js(`JSON.stringify([document.querySelector('#preview .v-body').innerText, document.querySelectorAll('#preview .v-body button').length])`).then(JSON.parse); };

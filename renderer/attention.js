@@ -99,6 +99,11 @@ function jiraAskHtml() {
   const st = studio.status; const x = jiraTrouble(st); if (st?.places && x?.s === 'jira-signin') return ''; /* (in the one list, above) */ if (!x || studio.builder || studio.view === 'sessions') return '';
   return `<div class="s-note need coord-ask" id="jira-ask" role="status"><div class="ca-text"><b>${esc(x.b)}</b> ${x.next ? esc(x.next) : ''}${x.s === 'poll' && !x.next ? ` ${esc(jiraSaid(st))}` : ''} ${st.lastPoll ? `The list is from the last check that worked, ${esc(ago(st.lastPoll))}; no` : 'No'} new ticket comes in until this is fixed.</div><span class="frow2"><button type="button" class="btn ${x.retry ? '' : 'primary'}" data-s="${x.s}">${x.retry ? 'try again' : x.s === 'jira-site' ? 'check the site…' : 'open Settings → Jira'}</button></span></div>`;
 }
+// What is picked up was changed, and Jira has given no list for it yet: the tickets in the queue are the old query's
+function listWaitsHtml() {
+  const st = studio.status; if (!st?.listWaits || studio.builder || studio.view === 'sessions' || !st.tickets.some((t) => t.state === 'queued' && !t.asked)) return '';
+  return `<div class="s-note need coord-ask" id="list-waits" role="status"><div class="ca-text"><b>Auto pick-up waits for Jira's list.</b> What is picked up was changed, and Jira has not given the new list yet. Until it is here, no ticket starts from the queue by itself; one you press "Run test" on does.</div></div>`;
+}
 // a stage that could not be asked for its tickets: named, with what mends it
 function stagesAskHtml() {
   const l = studio.status?.lastError ? [] : studio.status?.stagesAside ?? []; if (!l.length || studio.builder || studio.view === 'sessions') return '';
