@@ -15,7 +15,7 @@ assert.deepEqual(list('ATTRS'), ['align', 'alt', 'colspan', 'href', 'rowspan', '
 // 2 the places that write HTML into the page. One more, or one less: look whether each value in it goes through esc() or
 // safeHtml(), then change the number
 const WRITES = /\.(?:innerHTML|outerHTML|srcdoc)\s*\+?=(?!=)|insertAdjacentHTML\(|document\.write|createContextualFragment|setHTMLUnsafe|parseFromString/g;
-const KNOWN = { 'app.js': 27, 'attention.js': 1, 'chat.js': 3, 'custom.js': 2, 'foreign.js': 3, 'header.js': 7, 'icons.js': 2, 'settings.js': 3, 'setup-fields.js': 1, 'studio.js': 6, 'ticket.js': 2 };
+const KNOWN = { 'app.js': 28, 'attention.js': 1, 'chat.js': 3, 'custom.js': 2, 'foreign.js': 3, 'header.js': 7, 'icons.js': 2, 'settings.js': 3, 'setup-fields.js': 1, 'studio.js': 7, 'ticket.js': 2 };
 assert.deepEqual(Object.fromEntries(files.map((f) => [f, (bare(read(f)).match(WRITES) ?? []).length]).filter(([, n]) => n)), KNOWN, 'a place that writes HTML came or went');
 
 // 3 a field put into HTML as it is, without esc(): each of these is Test Lab's own word or number, or stands inside esc()

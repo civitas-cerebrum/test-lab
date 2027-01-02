@@ -23,16 +23,30 @@ const SESSION_ID = /^[a-f0-9-]{36}$/;
 const DEFAULTS = { keepRunning: true, stoppedByUser: false };
 // The person's Stop of the coordinator, until Claude Code says that it has ended: written down (stopping) before it is asked,
 // so that it is asked again after Test Lab was closed or killed in between, and dropped when they start it again.
+// At most one stop is under way, and it belongs to one session: who asks for that one's stop meanwhile gets its answer, one of
+// another session waits for it, and a look asks for nothing. Nothing is started before it is over (idle): a stop that is late
+// would end the session that was started since.
+// at(): the session whose stop is under way, or null
 // control(job, coordinator): asks for the stop, as src/loop.js does. ended(): it has, or is not in the list any more
 function createStop({ prefs, control, ended = () => {} }) {
-  let known; let busy = false; const save = (x, more = {}) => { known = x; prefs().set({ stopping: x ? { job: x.job, name: x.coordinator?.name ?? null } : null, ...more }); }; const OVER = { stoppedByUser: true }; // (it stays stopped until the person starts it again)
+  let known; let lane = null; const save = (x, more = {}) => { known = x; prefs().set({ stopping: x ? { job: x.job, name: x.coordinator?.name ?? null } : null, ...more }); }; const OVER = { stoppedByUser: true }; // (it stays stopped until the person starts it again)
   const wanted = () => { if (known === undefined) { const x = prefs()?.read().stopping; if (!prefs()) return null; known = typeof x?.job === 'string' && x.job ? { job: x.job, coordinator: { name: typeof x.name === 'string' ? x.name : null }, error: 'Test Lab tries again by itself.' } : null; } return known; };
+  const once = (job, coordinator, wants = () => true) => {
+    if (lane?.job === job) return lane.asked; const before = lane?.asked; const mine = { job }; lane = mine;
+    mine.asked = (async () => { try { await (before ? before.catch(() => {}) : null); if (before && !wants()) return { ok: false, error: 'It was started again meanwhile' }; return await control(job, coordinator); } finally { if (lane === mine) lane = null; } })();
+    return mine.asked;
+  };
+  // (then: what its answer comes to, unless the person started it again, or stopped another one, in between)
+  const go = async (x, then) => { const r = await once(x.job, x.coordinator, () => known === x); if (known === x) then(r); return r; };
   return {
-    wanted, drop() { if (wanted()) save(null); },
-    async ask(job, coordinator) { const x = { job, coordinator, error: 'Test Lab tries again by itself.' }; save(x); const r = await control(job, coordinator); if (known === x) { if (r.still) x.error = r.error; else save(null, r.ok ? OVER : {}); } return r; },
+    wanted, once, at: () => lane?.job ?? null, drop() { if (wanted()) save(null); }, async idle() { while (lane) await lane.asked.catch(() => {}); },
+    ask(job, coordinator) {
+      const x = lane?.job === job && known?.job === job ? known : { job, coordinator, error: 'Test Lab tries again by itself.' }; if (x !== known) save(x);
+      return go(x, (r) => { if (r.still) Object.assign(x, { error: r.error, refused: true }); else save(null, r.ok ? OVER : {}); });
+    },
     async again() {
-      const x = wanted(); if (!x || busy) return; busy = true;
-      try { const r = await control(x.job, x.coordinator); if (known !== x) return; if (r.still) { x.error = r.error; return; } save(null, OVER); ended(); } catch { /* the next look */ } finally { busy = false; }
+      const x = wanted(); if (!x || lane) return;
+      try { await go(x, (r) => { if (r.still) { Object.assign(x, { error: r.error, refused: true }); return; } save(null, OVER); ended(); }); } catch { /* the next look */ }
     },
   };
 }
@@ -43,7 +57,7 @@ function createPrefs(file) {
   // One that is there and cannot be read now is not taken for none: the choices stay as last known, and nothing is written over it.
   // A damaged one is put aside, and its last good copy takes its place (src/product/safe-file.js).
   let last = null; const held = () => { try { fs.readFileSync(file); return null; } catch (err) { return err.code === 'ENOENT' ? null : err.code ?? 'error'; } };
-  const safe = require('./product/safe-file').createSafeFile({ file, what: "the coordinator's settings", space: 2 }); let lost = null; safe.heard((e) => { if (!e.restored) lost = e; });
+  const safe = require('./product/safe-file').createSafeFile({ file, what: "the coordinator's settings", space: 2 }); let lost = null; let back = null; let tell = null; safe.heard((e) => { if (!e.restored) lost = e; else if (tell) tell(e); else back = e; });
   const unsure = (unread) => ({ ...DEFAULTS, stoppedByUser: true, unread }); const save = (x) => { try { fs.mkdirSync(path.dirname(file), { recursive: true }); safe.write(x); } catch { /* next time */ } };
   const read = () => {
     const no = held(); if (no) return last ? { ...DEFAULTS, ...last } : unsure(`${file} cannot be read (${no})`);
@@ -54,6 +68,7 @@ function createPrefs(file) {
   };
   return {
     read,
+    restored(fn) { tell = fn; if (back) fn(back); back = null; }, // its copy took its place: read before anybody could be told
     set(patch) {
       const next = { ...read(), ...patch, at: new Date().toISOString() }; if ('stoppedByUser' in patch) delete next.unread; last = next; if (!held()) save(next); return next;
     },
@@ -100,7 +115,7 @@ function coordinatorPrompt({ resume = false, cwd, checkout = null, folders = [],
     `Test Lab's QA loop (you drive it for the owner through files in ${dir}, and you are where they ask how the testing is going):`,
     `- Where things stand: read ${path.join(dir, 'sessions.json')} first, at that moment, and answer from it: every project, its tickets, what each needs, why a draft waits, the last Jira error. "writtenAt" is renewed about every 20 seconds while Test Lab is open: when it is more than two minutes old, Test Lab is closed and the file is old; say so.`,
     `- What just happened: run \`node ${shellWord(path.join(dir, 'wait-events.js'))} <after> <seconds>\` in the background (after: the number of the last event you saw; the first time, "lastEvent" from sessions.json). It ends when Test Lab records an event (a run needs the owner, a draft waits for the owner's approval, a run stopped before a result, something was sent without approval as the owner allowed, or could not be posted) and prints it. Tell the owner in one line (not for "device-released", a phone that became free: that one is for you), then wait again from that number. When it prints a timeout, wait again.`,
-    `- To have a ticket tested: write ${path.join(dir, 'run-requests')}/<TICKET>-<anything>.json with {"ticket":"SHOP-101","action":"run"} ("rerun" for a ticket that was already tested; only when the owner told you to replace a draft that waits for their approval, add "discardDraft": true). Test Lab starts or queues the run, or refuses it, and writes the outcome next to it as <same name>.result.json. Tell the owner what it says. Do not test a Test Lab project's ticket yourself unless the owner asks you to.`,
+    `- To have a ticket tested: write ${path.join(dir, 'run-requests')}/<TICKET>-<anything>.json with {"ticket":"SHOP-101","action":"run"} ("rerun" for a ticket that was already tested; only when the owner told you to replace a draft that waits for their approval, add "discardDraft": true). Where projects of two Jiras have the same ticket key, add "project": "<the project's name>", here and in every other file you hand in for a ticket. Test Lab starts or queues the run, or refuses it, and writes the outcome next to it as <same name>.result.json. Tell the owner what it says. Do not test a Test Lab project's ticket yourself unless the owner asks you to.`,
     `- Propose bugs: never file them in Jira yourself. Write each bug as a JSON file in ${path.join(dir, 'proposals')} named <TICKET>-<anything>.json, with at least "ticket" (one a Test Lab project has), "summary", and "steps" (a list), "actual" or "description". Test Lab puts it in that ticket's approval queue, or files it at once where the owner allowed that and the bug is confirmed, and writes the outcome next to it as <same name>.result.json. Read that and tell the owner which of the two happened.`,
     `- ${jiraRequestText(path.join(dir, 'jira-requests'))}`,
     `- What Test Lab may do without the owner's approval is the owner's setting, per project (Settings → Permissions), and it can change while you run: read ${path.join(dir, 'permissions.json')} each time it matters, not this message. The file only informs you: Test Lab writes it and never reads it. You cannot give or widen a permission, and you never try to.`,
@@ -157,6 +172,7 @@ function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = f
   const twice = (d) => { const key = `${d.action}:${coordinator?.job ?? ''}`; return previous === key ? { ...d, key } : { action: 'none', why: 'checking again before acting', key }; };
   if (!prefs?.keepRunning) return none('off');
   if (prefs.unread) return none(prefs.unread); if (prefs.stoppedByUser) return none('stopped by you');
+  if (prefs.stopping && (!coordinator || prefs.stopping.job === coordinator.job)) return none('being stopped by you'); // (Claude Code is still at it: out of its list is not gone by itself)
   if (busy) return none('starting');
   if (!live) return none('no session list');
   if (coordinator && live.some((s) => s.id === coordinator.job)) return none('running');
@@ -535,11 +551,30 @@ const writeSessions = (file, projects, { mask = (_p, v) => v, at = new Date().to
 // A run the coordinator asked for: which project the ticket belongs to (the one that has it in its list, else the one
 // with its key, never just the active one: that would test it under another team's rules),
 // then the pipeline decides under that project's rules (pipeline.request) and words the answer.
+// Whose ticket a key is, for what the coordinator hands in: the project that has it in its list, else the one with its key.
+// Projects of two Jiras can have the same key for two tickets: then only the project's name tells, and without it nothing is
+// guessed. has(p): whether the ticket is in its list. { p } (null: nobody's) or { error }
+function ticketOwner(all, has, key, input = {}, active = null) {
+  const { siteOf } = require('./product/projects'); const of = String(key).split('-')[0]; const mine = (x) => x?.jira?.projectKey === of; const may = all.filter((x) => mine(x) || has(x));
+  const name = typeof input?.project === 'string' ? input.project.trim().toLowerCase() : ''; const named = may.filter((x) => name && String(x.name).trim().toLowerCase() === name); const l = named.length ? named : may;
+  if (new Set(l.map((x) => siteOf(x.jira?.site))).size > 1) return { error: `${key} is a ticket of more than one Test Lab project here, and their Jiras are not the same: ${may.map((x) => `"${x.name}" (${siteOf(x.jira?.site) || 'no site'})`).join(', ')}. Nothing was done. Name the one you mean: "project": "its name", and ask again with a new file.` };
+  return { p: l.find(has) ?? l.find((x) => x.id === active?.id && mine(x)) ?? l.find(mine) ?? null };
+}
+const inList = (P, key) => (x) => P.glance(x.id).tickets.some((t) => t.key === key);
+// A bug the coordinator proposes joins the approval queue of a ticket a project here has
+async function proposeFor({ pipeline: P, projects }, key, input, when) {
+  const has = inList(P, key); const { p, error } = ticketOwner((projects.all().projects ?? []).filter(has), has, key, input); if (error) return { ok: false, error };
+  return p ? P.propose(p.id, key, input, when) : { ok: false, error: `${key} is not a ticket of a Test Lab project on this computer, so it has no approval queue.` };
+}
+// A comment or a status move it asks for: only on a ticket of a project's Jira project, known here or not
+async function jiraRequestFor({ pipeline: P, projects }, key, input, when) {
+  const { p, error = `${key} is not in the Jira project of a Test Lab project on this computer.` } = ticketOwner(projects.all().projects ?? [], inList(P, key), key, input);
+  if (p) return P.askJira(p.id, key, input, when); P.requestRefused(null, key, error); return { ok: false, error };
+}
 async function runRequest({ pipeline: P, projects, whyNot = () => null }, key, input = {}) {
   const all = projects.all().projects ?? [];
   if (!all.length) return { ok: false, error: 'No Test Lab project is set up on this computer.' };
-  const of = String(key).split('-')[0]; const mine = (x) => x?.jira?.projectKey === of; const active = projects.active();
-  const p = all.find((x) => P.status(x.id).tickets.some((t) => t.key === key)) ?? (mine(active) ? active : all.find(mine));
+  const of = String(key).split('-')[0]; const { p, error } = ticketOwner(all, (x) => P.status(x.id).tickets.some((t) => t.key === key), key, input, projects.active()); if (error) return { ok: false, error };
   if (!p) return { ok: false, error: `No Test Lab project here is for ${of} tickets, and none has ${key} in its list. The projects are ${all.map((x) => `${x.name} (${x.jira?.projectKey ?? 'no key'})`).join(', ')}. The owner can still run it from the window, in the project they choose.` };
   const why = whyNot(); if (why) return { ok: false, error: why };
   return P.request(p.id, key, { action: input.action === 'rerun' ? 'rerun' : 'run', discardDraft: input.discardDraft === true, req: input.req ?? null });
@@ -568,7 +603,7 @@ async function takeRunRequests(dir, run, max = 20, mask = (x) => x, { settleMs =
       let input; try { input = JSON.parse(text); } catch { throw new Error('The request is not valid JSON. It should read {"ticket":"SHOP-101","action":"run"}.'); } const key = String(input?.ticket ?? ''); const action = input?.action ?? 'run';
       if (!KEY.test(key)) throw new Error('"ticket" must be a ticket key such as SHOP-101.');
       if (action !== 'run' && action !== 'rerun') throw new Error('"action" must be "run" or "rerun".');
-      out = (await run(key, { action, discardDraft: input?.discardDraft === true, req: id })) ?? { ok: false, error: 'Not started' }; // (req: which request it is, so that one taken up again starts nothing twice)
+      out = (await run(key, { action, discardDraft: input?.discardDraft === true, req: id, ...(typeof input?.project === 'string' ? { project: input.project } : {}) })) ?? { ok: false, error: 'Not started' }; // (req: which request it is, so that one taken up again starts nothing twice)
     } catch (err) { out = { ok: false, error: String(err.message ?? err).slice(0, 300) }; }
     return { ...out, message: out.ok ? out.message ?? 'Done.' : `Not started: ${out.error}` };
   });
@@ -631,4 +666,4 @@ function explainStart({ folder = null, workspace = null, error = '', own = false
   return { kind: 'failed', why: `Claude Code refused to start it: ${e.slice(0, 300)}`, next: 'Fix what it says, then press try again.' };
 }
 
-module.exports = { createStop, isFolder, autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, askedAt, claudeNames, namedIn, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, heldList, listedHold, takeProposals, takeJiraRequests, writeResult, createProofs, calledBy, jiraRequestText, proposalAnswer, privateOf, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, phoneFree, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };
+module.exports = { ticketOwner, proposeFor, jiraRequestFor, createStop, isFolder, autoRunner, askWatcher, continueOwnArgs, inside, sameFolder, trustRecord, askedAt, claudeNames, namedIn, coordDirFor, prepareCoordDir, allowTrust, trusted, foldersOf, explainStart, chooseFolder, heldList, listedHold, takeProposals, takeJiraRequests, writeResult, createProofs, calledBy, jiraRequestText, proposalAnswer, privateOf, writePermissions, writeSessions, sessionsBody, runRequest, addEvent, phoneFree, takeRunRequests, WAIT_EVENTS, READY, WATCHING, NAME, createPrefs, modeOf, coordinatorPrompt, startArgs, decide, projectHolds, writeHolds, coordinatorHold };

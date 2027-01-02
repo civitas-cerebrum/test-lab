@@ -34,9 +34,36 @@ async function allowRuns(pid, key = null, folders = runsNeed()) {
 // Every way to start or continue a run goes through here: the OK is asked first, and nothing has happened to the ticket
 // when the person says "Not now". Claude Code itself can still refuse a start: then it is asked once more.
 async function withOk(pid, key, opts, fn) {
-  const need = await S().needsOk(pid, key, opts); if (need?.folders?.length && !await allowRuns(pid, key, need.folders)) return null;
+  const need = await S().needsOk(pid, key, opts); if (need?.places && !await lookAtOurs(pid, need.places, true)) return null; if (need?.folders?.length && !await allowRuns(pid, key, need.folders)) return null;
   const r = await fn(); if (!r?.trust) return r;
   await loadStatus(); const more = await S().needsOk(pid, key, opts); return more?.folders?.length && await allowRuns(pid, key, more.folders) ? fn() : r;
+}
+/* ---------- the addresses runs sign in at ---------- */
+// One question for all that another program may have changed or that was never confirmed: the addresses, the team's rules
+// and a Jira token that is missing are in one list. "These are ours" says yes to the addresses and rules shown, nothing else.
+const NO_KEYCHAIN = "this computer's keychain is locked, or refused Test Lab"; // (as the ticket says it: src/product/places.js)
+const lookalike = (url) => /(?:\/\/|\.)xn--/.test(url);
+const placesList = (list) => `<ul class="c-audit">${list.map((x) => `<li>${esc(x.name)}: <code>${esc(x.url)}</code>${lookalike(x.url) ? ' <span class="g warn" style="width:auto">This name has letters that are not a to z. They can look like others, so it is written as computers read it (xn--).</span>' : ''}</li>`).join('')}</ul>`;
+// starting: a run was pressed; it may also start without the sign-in. true: go on
+async function lookAtOurs(pid, places = studio.status?.places, starting = false) {
+  let error = null; const p = studio.data?.projects.find((x) => x.id === pid); const own = (starting && places?.ownFiles) || [];
+  for (;;) {
+    const rules = p?.customOpen ? await S().customInfo(pid).catch(() => null) : null; const jira = pid === studio.pid && jiraTrouble(studio.status)?.s === 'jira-signin' ? jiraTrouble(studio.status) : null;
+    if (!places && !rules?.open) return true;
+    const go = await confirmDialog(`<div id="ours"><h3>Are these yours?</h3>${places ? `<div>Runs of this project sign in at these addresses, with its test accounts and secret properties. ${places.unread ? `Your yes to ${places.list.length === 1 ? 'it' : 'them'} cannot be read now: ${NO_KEYCHAIN}. Unlock it, and nothing is asked here if that yes covers ${places.list.length === 1 ? 'it' : 'them'}.` : `Test Lab has no yes from you for ${places.list.length === 1 ? 'this one' : 'these'}: ${places.list.length === 1 ? 'it was' : 'they were'} saved by an earlier version, or changed by another program.`}</div>${placesList(places.list)}` : ''}
+      ${rules?.open ? `<div><b>Plugins and checks</b> ${rules.open.why === 'removed' ? 'are gone from the project file.' : 'are not the ones you confirmed.'}</div><div class="c-diff">${rulesDiffHtml(rules)}</div>` : ''}
+      ${jira ? `<div><b>Jira:</b> ${esc(jira.b)} You enter the token after this, in Settings.</div>` : ''}
+      <p class="dim">"These are ours" says yes to ${places ? `the address${places.list.length === 1 ? '' : 'es'}` : ''}${places && rules?.open ? ' and ' : ''}${rules?.open ? 'the plugins and checks' : ''} above. If one is not yours, change it in Settings → Project.</p>${own.length ? `<p id="ours-own">"Start without the sign-in" holds back only what Test Lab keeps. Passwords in the project's own files (${own.slice(0, 5).map((f) => `<code>${esc(f)}</code>`).join(', ')}${own.length > 5 ? ` and ${own.length - 5} more` : ''}) can still be read by the run.</p>` : ''}${error ? `<p class="g fail" style="width:auto" role="alert">${esc(error)}</p>` : ''}</div>`,
+    [['no', 'Not now'], ...(starting ? [['without', 'Start without the sign-in']] : []), ['yes', 'These are ours', 'primary']]);
+    if (go === 'without') return true; if (go !== 'yes') return false;
+    const a = places ? await S().settlePlaces(pid, places.hash) : { ok: true }; const b = a?.ok && rules?.open ? await S().settleRules(pid, rules.open.hash, true) : a; await loadStudio(); await loadStatus(); if (typeof sheet !== 'undefined' && sheet.custom) delete sheet.custom[pid];
+    if (a?.ok && b?.ok) { if (studio.open) renderStudio(); else renderStatus(); if (jira && !starting) await openJiraToken(); return true; }
+    error = (a?.ok ? b : a)?.error ?? 'That did not work.'; places = (await S().status(pid))?.places ?? null;
+  }
+}
+function oursAskHtml() {
+  const st = studio.status; if (!st?.places || studio.builder || studio.view === 'sessions') return ''; const l = st.places.list; const n = st.tickets.filter((t) => t.needsPlace).length; const jira = jiraTrouble(st)?.s === 'jira-signin';
+  return `<div class="s-note need coord-ask" id="ours-ask" role="status"><div class="ca-text"><b>${st.places.unread ? 'The keychain cannot be read.' : 'Are these addresses yours?'}</b> Runs sign in at ${[...new Set(l.map((x) => x.url))].map((u) => `<code>${esc(u)}</code>`).join(' and ')}, and ${st.places.unread ? `your yes to that cannot be read: ${NO_KEYCHAIN}` : 'Test Lab has no yes from you for that'}. Until then no run gets the test accounts or secret properties there${n ? `, and ${n === 1 ? '1 ticket waits' : `${n} tickets wait`} in the queue` : ''}.${st.notConfirmed ? ' The plugins and checks wait for your look too.' : ''}${jira ? ' Jira needs a token too.' : ''}</div><span class="frow2"><button type="button" class="btn primary" data-s="ours">look at ${l.length === 1 && !st.notConfirmed && !jira ? 'it' : 'them'}…</button></span></div>`;
 }
 // above the list, beside the coordinator's own ask (one box when both wait for the same folder)
 function runsAskHtml() {
@@ -70,8 +97,13 @@ function jiraTrouble(st) {
 }
 const jiraTroubleTitle = (st, x) => `Jira: ${jiraSaid(st)} ${x.retry ? 'Click to try again.' : x.s === 'jira-site' ? 'Click to open the setup.' : 'Click to open Settings → Jira.'}`;
 function jiraAskHtml() {
-  const st = studio.status; const x = jiraTrouble(st); if (!x || studio.builder || studio.view === 'sessions') return '';
+  const st = studio.status; const x = jiraTrouble(st); if (st?.places && x?.s === 'jira-signin') return ''; /* (in the one list, above) */ if (!x || studio.builder || studio.view === 'sessions') return '';
   return `<div class="s-note need coord-ask" id="jira-ask" role="status"><div class="ca-text"><b>${esc(x.b)}</b> ${x.next ? esc(x.next) : ''}${x.s === 'poll' && !x.next ? ` ${esc(jiraSaid(st))}` : ''} ${st.lastPoll ? `The list is from the last check that worked, ${esc(ago(st.lastPoll))}; no` : 'No'} new ticket comes in until this is fixed.</div><span class="frow2"><button type="button" class="btn ${x.retry ? '' : 'primary'}" data-s="${x.s}">${x.retry ? 'try again' : x.s === 'jira-site' ? 'check the site…' : 'open Settings → Jira'}</button></span></div>`;
+}
+// What is picked up was changed, and Jira has given no list for it yet: the tickets in the queue are the old query's
+function listWaitsHtml() {
+  const st = studio.status; if (!st?.listWaits || studio.builder || studio.view === 'sessions' || !st.tickets.some((t) => t.state === 'queued' && !t.asked)) return '';
+  return `<div class="s-note need coord-ask" id="list-waits" role="status"><div class="ca-text"><b>Auto pick-up waits for Jira's list.</b> What is picked up was changed, and Jira has not given the new list yet. Until it is here, no ticket starts from the queue by itself; one you press "Run test" on does.</div></div>`;
 }
 // a stage that could not be asked for its tickets: named, with what mends it
 function stagesAskHtml() {
@@ -82,6 +114,17 @@ function stagesAskHtml() {
 function moreAskHtml() {
   const n = studio.status?.more; if (!n || studio.builder || studio.view === 'sessions') return '';
   return `<div class="s-note" id="more-ask" role="status">More than ${n} tickets match a pickup filter of this project. The list has the ${n} that were changed longest ago; the others are not tested until the filter is narrower or these have moved on.</div>`;
+}
+// The project was given another Jira address and has tickets from the one before: the person says whether it is the same Jira.
+// The button is never the one Enter presses by itself, and names both addresses, so that the press counts for these two only
+function siteAskHtml() {
+  const l = studio.status?.sites ?? []; if (!l.length || studio.builder || studio.view === 'sessions') return '';
+  return l.map((x) => { const one = x.n === 1; const shut = x.shut ?? []; const some = shut.slice(0, 5).join(', ') + (shut.length > 5 ? ` and ${shut.length - 5} more` : '');
+    return `<div class="s-note need coord-ask" data-site-ask="${esc(x.site)}" role="status" tabindex="-1"><div class="ca-text"><div><b>${one ? '1 ticket here comes' : `${x.n} tickets here come`} from ${esc(x.site)}. This project now uses ${esc(x.here)}.</b> Nothing of ${one ? 'it' : 'them'} starts or is sent until this is clear.</div>
+      <div>${shut.length ? `${shut.length === 1 ? `1 ticket of ${esc(x.here)} is not taken in, because a ticket from ${esc(x.site)} has its key` : `${shut.length} tickets of ${esc(x.here)} are not taken in, because tickets from ${esc(x.site)} have their keys`}: ${esc(some)}.` : `A ticket of ${esc(x.here)} that has the key of one of these is not taken in.`}</div>
+      <div><b>Is it the same Jira under a new address?</b> Then ${one ? 'it goes on, and its result is' : 'they go on, and their results are'} posted to ${esc(x.here)}.</div>
+      <div><b>Is it another Jira?</b> Set it up as a new project, and put ${esc(x.site)} back in this one to go on with ${one ? 'this ticket' : 'these tickets'}${x.noToken ? '; its token is asked for again' : ''}.</div></div>
+      <span class="frow2"><button type="button" class="btn" data-s="same-jira" data-from="${esc(x.site)}" data-to="${esc(x.here)}" title="The results of ${one ? 'this ticket' : `these ${x.n} tickets`} will be posted to ${esc(x.here)}">Same Jira, new address</button></span></div>`; }).join('');
 }
 // a data file was damaged: what happened, and the person's word that the project may go on
 function damageAskHtml() {
@@ -99,13 +142,15 @@ function projectAsks() {
   const st = studio.status; if (!st) return []; const out = []; const add = (who, says, go, at, count = false) => out.push({ who, says, go, at, count });
   if (st.unreadable) add('Test Lab', "This project's list of tickets cannot be read", 'see what to do', 'data-act="needs" data-what="damage"', true);
   else if (st.doubtful) add('Test Lab', 'A data file was damaged: nothing goes on by itself until you confirm', 'read and confirm', 'data-act="needs" data-what="damage"', true);
+  for (const x of st.sites ?? []) add('Test Lab', `${x.n === 1 ? '1 ticket waits: it comes' : `${x.n} tickets wait: they come`} from ${x.site}, and this project now uses ${x.here}`, 'say which it is', 'data-act="needs" data-what="site"', true);
   if (st.noEngine) add('Test Lab', 'No run starts until you choose what runs use', 'choose', 'data-s="choose-engine"');
-  if (st.notConfirmed) add('Test Lab', `No run starts and nothing is posted: ${st.notConfirmed}`, 'open Settings', 'data-act="needs" data-what="rules"', true);
+  if (st.places) add('Test Lab', `${st.places.unread ? `Your yes to the addresses runs sign in at cannot be read: ${NO_KEYCHAIN}.` : 'Are the addresses runs sign in at yours?'}${st.notConfirmed ? ' And the plugins and checks?' : ''}${jiraTrouble(st)?.s === 'jira-signin' ? ' Jira needs a token too' : ''}`, 'look at them', 'data-s="ours"', true);
+  else if (st.notConfirmed) add('Test Lab', `No run starts and nothing is posted: ${st.notConfirmed}`, 'open Settings', 'data-act="needs" data-what="rules"', true);
   if (st.noAchilles) add('Test Lab', `No test starts: ${st.noAchilles.replace(', which this project always uses,', '')}`, 'choose another version', 'data-act="needs" data-what="achilles"', true);
   if (studio.data?.projects.find((p) => p.id === studio.pid)?.repoUnsure) add('Test Lab', 'No test starts: the project folder was saved without its full path, so which one it means is not known', 'choose it again', 'data-s="other-folder"');
   const fs = runsNeed(); if (homeOnly(fs)) add('Runs', 'They cannot work in your home folder: another project folder is needed', 'choose it', 'data-s="other-folder"');
   else if (fs.length) add('Runs', `Claude Code needs your OK for ${folderWords(fs)}`, 'give the OK', 'data-s="allow-runs"');
-  const x = jiraTrouble(st); if (x) add('Jira', x.b, x.retry ? 'try again' : 'put it right', `data-s="${x.s}"`);
+  const x = jiraTrouble(st); if (x && !(st.places && x.s === 'jira-signin')) add('Jira', x.b, x.retry ? 'try again' : 'put it right', `data-s="${x.s}"`);
   const pr = typeof coordProblem === 'function' ? coordProblem() : null; const asked = typeof coordWord === 'function' && coordWord()?.[0] === 'need';
   if (pr && !coordWaitsToo()) add('Coordinator', pr.kind === 'trust' ? 'It needs your OK for the folder it works in' : 'It could not start', 'see why', 'data-act="coord-ok"');
   else if (asked) add('Coordinator', needsLine(ownOf(chat.health)) || 'It asks you something', // (its own words, as in its panel: what a run asks stands with its ticket)
@@ -116,9 +161,11 @@ async function openJiraToken() {
   await openSettings(); document.querySelector('#sheet [data-group=jira]')?.scrollIntoView({ block: 'start' });
   document.querySelector('#sheet [data-sheet-jira-token]')?.focus({ preventScroll: true });
 }
-async function attentionClick(a) {
+async function attentionClick(a, el = null) {
+  if (a === 'ours') { await lookAtOurs(studio.pid); return true; }
   if (a === 'allow-runs') { const t = ticket(); await allowRuns(studio.pid, t?.needsOk ? t.key : null); return true; }
   if (a === 'other-folder') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit({ anew: true, at: 'pick' }); const box = document.querySelector('#studio [data-b="repo"]'); box?.focus(); box?.scrollIntoView({ block: 'center' }); return true; }
+  if (a === 'same-jira') { const r = await S().sameJira(studio.pid, el?.dataset.from, el?.dataset.to); if (!r?.ok) studio.note = r?.error ?? 'That did not work.'; await loadStatus(); renderStudio(); return true; }
   if (a === 'confirm-damage') { const r = await S().confirmDamage(studio.pid); if (!r?.ok) studio.note = r?.error ?? 'That did not work.'; await loadStatus(); renderStudio(); return true; }
   if (a === 'choose-engine') { await openSettings(); const s = document.querySelector('#sheet [data-engine-mode]'); s?.scrollIntoView({ block: 'center' }); s?.focus({ preventScroll: true }); return true; }
   if (a === 'achilles-newest') {

@@ -312,10 +312,11 @@ function tail(file, st, upTo = Infinity) {
 }
 
 
-function exec(bin, args, { cwd, env, timeoutMs = 30000 } = {}) {
+const { createStops, apart } = require('../stops');
+function exec(bin, args, { cwd, env, timeoutMs = 30000, born = () => {}, start = spawn } = {}) {
   return new Promise((resolve) => {
     let out = ''; let child;
-    try { const l = launchWith(bin, args); child = spawn(l.file, [...l.pre, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); } catch (e) { return resolve({ code: -1, out: e.message }); }
+    try { const l = launchWith(bin, args); child = start(l.file, [...l.pre, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); born(child); } catch (e) { return resolve({ code: -1, out: e.message }); }
     // (answered here too: a program it started can keep its output open after it is killed, and `close` then never comes)
     const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } resolve({ code: -1, late: true, out: 'Claude Code did not answer in time' }); }, timeoutMs);
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out: e.code === 'ENOENT' ? 'Claude Code is not installed on this computer' : String(e.message) }); });
@@ -335,7 +336,7 @@ const NO_BASH = 'Git for Windows was not found on this computer. A run needs its
 // dataDir: Test Lab's own folder; the guard script and each session's settings live there, outside what a run may write
 // startMs, lateMs: how long a start may take, and how long its session is looked for after that
 function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () => os.homedir(), dataDir, node = () => (process.versions.electron ? onPath('node', process.platform === 'win32' ? ['.exe'] : ['']) : process.execPath) }) {
-  const guard = path.join(dataDir, 'guard', 'run-hook.js');
+  const stops = createStops(path.join(dataDir, 'stops')); const guard = path.join(dataDir, 'guard', 'run-hook.js');
   // the guard is copied out of the app (a packaged app's files are inside an archive Node cannot run from)
   const putFile = (from) => { const file = path.join(dataDir, 'guard', path.basename(from)); const src = fs.readFileSync(path.join(__dirname, from)); fs.mkdirSync(path.dirname(file), { recursive: true }); let had = null; try { had = fs.readFileSync(file); } catch { /* first time */ } if (!had || !had.equals(src)) fs.writeFileSync(file, src); return file; };
   const putGuard = () => putFile('run-hook.js'); const putTeamGuard = () => { putFile('run-hook.js'); return putFile('run-custom.js'); }; // (it asks the first one which tools run commands)
@@ -343,15 +344,18 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   const heldRoutine = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'routine.json'), 'utf8')).hook === true; } catch { return false; } }; const putRoutine = () => { putFile('routine.js'); return putFile('run-routine.js'); };
   const secretsFile = (dir) => path.join(dir, 'secrets.json');
   // true when the file was still there (the session's start hook had not taken it)
-  const dropSecrets = (dir) => { try { const was = fs.existsSync(secretsFile(dir)); fs.rmSync(secretsFile(dir), { force: true }); return was; } catch { return false; } };
+  const goneFile = (dir) => path.join(dir, 'gone.json'); // names only: what the session's shell is to have no more (run-hook.js, handEnv)
+  const dropSecrets = (dir) => { let was = false; for (const f of [secretsFile(dir), goneFile(dir)]) try { was = fs.existsSync(f) || was; fs.rmSync(f, { force: true }); } catch { /* the next look */ } return was; };
   // what the start hook could not hand to the session's commands: { missing: [names] } (run-hook.js, handEnv), or null
   const handed = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'handed.json'), 'utf8')); } catch { return null; } };
   // Before every start and every continue: the secrets, for the SessionStart hook to pick up, in a file only this user reads
-  function putSecrets(dir, secrets) {
+  // names: the project's accounts and secret properties; those that are not handed over now are taken out of a session that goes on
+  function putSecrets(dir, secrets, names = null) {
     dropSecrets(dir); fs.rmSync(path.join(dir, 'handed.json'), { force: true });
     const safe = Object.fromEntries(Object.entries(secrets ?? {}).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && typeof v === 'string' && v && !/[\r\n\0]/.test(v)));
     const left = Object.keys(secrets ?? {}).filter((k) => !(k in safe));
     if (Object.keys(safe).length || left.length) fs.writeFileSync(secretsFile(dir), JSON.stringify({ ...safe, ...Object.fromEntries(left.map((k) => [k, null])) }), { mode: 0o600 }); // (null: the session is told that it has no such value)
+    if (names) fs.writeFileSync(goneFile(dir), JSON.stringify(names.filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n) && !(n in safe))), { mode: 0o600 });
     return left; // names that could not be handed over (a value with a line break)
   }
   // the folders a run reads without a question; the guard reads this file at every call, so it can be widened later
@@ -436,9 +440,10 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
       return { ok: true, job, left };
     } catch (err) { dropSecrets(dir); return { ok: false, error: String(err.message ?? err) }; }
   }
-  async function resume({ cwd, sessionId, prompt, auth = {}, dir, secrets = {} }) {
+  async function resume({ cwd, sessionId, prompt, auth = {}, dir, secrets = {}, names = [] }) {
     if (!/^[a-f0-9-]{36}$/.test(String(sessionId ?? ''))) return { ok: false, error: 'This run has no session to continue.' };
-    const left = putSecrets(dir, secrets); forget(dir); const since = Date.now();
+    putGuard(); const left = putSecrets(dir, secrets, names); // (the guard of this Test Lab: the one an earlier one left only adds)
+    forget(dir); const since = Date.now();
     const r = await exec(bin(), resumeArgs({ sessionId, prompt }), { cwd, env: runEnv(auth), timeoutMs: startMs });
     let copy = copyOf(r.out); let job = r.code === 0 && !copy ? jobOf(r.out) : null; const unsure = !copy && !job && (r.late || r.code === 0);
     if (unsure) { const f = await lookFor({ dir, sessionId, since }); if (f && f.sessionId !== sessionId) copy = f.job; else job = f?.job ?? null; }
@@ -455,7 +460,7 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
   }
   async function stop(job) {
     if (!JOB.test(String(job ?? ''))) return { ok: false, error: 'No session to stop' };
-    const r = await exec(bin(), ['stop', job]);
+    const r = await stops.asked(job, (born) => exec(bin(), ['stop', job], { born, start: apart }));
     return r.code === 0 ? { ok: true } : { ok: false, error: clip(r.out, 300) || `claude stopped with code ${r.code}` };
   }
   // copies Test Lab caused and Claude Code did not stop yet: tried again until it says so, or lists them no more
@@ -514,7 +519,7 @@ function createSessionDriver({ startMs = 60000, lateMs = 30000, bin, home = () =
       },
     };
   }
-  return { list, start, resume, find, stop, endCopies, gone, ended, says, needsOf, reader, size, written, prepare, setTeam, renewTeam, setRoots, setShut, ownFiles, handed, dropSecrets, guard: () => guard };
+  return { list, start, resume, find, stop, settle: stops.settle, endCopies, gone, ended, says, needsOf, reader, size, written, prepare, setTeam, renewTeam, setRoots, setShut, ownFiles, handed, dropSecrets, guard: () => guard };
 }
 
 // A terminal's output is masked piece by piece, as it comes. A secret cut in two by the pty would pass, so the end of a
