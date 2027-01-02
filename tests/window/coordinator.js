@@ -354,10 +354,11 @@ module.exports = (win, app, product) => {
         // b5 off: asked once more; stopped: refused in words, nothing started
         await flip(); await until(() => asks().length === 3, 8000, 'the ask to stop'); check(/switched auto pick-up off/.test(asks()[2]) && !acted().length, 'off was not asked');
         setJob({ fan: [], state: 'stopped' }); await until(async () => await pressed() === 'false' && (await health()).status === 'down', 8000, 'off');
-        await flip(); await wait(1200);
-        const err = await js("document.querySelector('#studio .g.fail')?.innerText ?? ''");
+        await flip(); // (Claude Code can take seconds to say what runs: the answer is waited for, and a moment more for anything it might have set going)
+        const answer = () => js("document.querySelector('#studio .g.fail')?.innerText ?? ''"); await until(async () => /My loop is stopped/.test(await answer()) || asks().length !== 3 || acted().length, 20000, 'the answer to switching it on for a stopped session'); await wait(1200);
+        const err = await answer();
         log('b5 off asked; then stopped and switched on →', err);
-        check(/My loop is stopped/.test(err) && asks().length === 3 && !acted().length, 'a stopped attached session was started or asked');
+        check(asks().length === 3 && !acted().length, `a stopped attached session was started or asked: ${asks().length - 3} asks, ${acted().join(', ') || 'nothing started'}`); check(/My loop is stopped/.test(err), `it does not say that the session is stopped: "${err}"`);
         // b6 Test Lab's own session instead: a new one, its own. It runs no ticket watcher: the switch is now Test Lab's
         // own auto pick-up (asked about the first time), and it neither restarts the coordinator nor asks it anything
         const own = await js('window.lab.coordinatorOwn()'); await until(() => note().job !== J, 8000, 'its own session');
