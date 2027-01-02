@@ -34,7 +34,7 @@ Write `run-requests/SHOP-101-1.json`. Use a new name each time.
 { "ticket": "SHOP-101", "action": "rerun", "discardDraft": true }
 ```
 
-Two projects of two Jiras can have the same ticket key. Then add `"project": "<its name>"` to the file, here and to a proposal or a Jira request too; without it the request is refused, and the answer names the projects.
+Two projects of two Jiras can have the same ticket key. Then give the file the field `project` with the project's name, here and to a proposal or a Jira request too; without it the request is refused, and the answer names the projects.
 
 The answer is `run-requests/SHOP-101-1.result.json`: `ok`, `message`, and `started` or `queued`. Pass on what `message` says, also about when it starts. Test Lab chooses the project: the one that has the ticket, else the one for its key.
 
