@@ -1,6 +1,13 @@
 const { contextBridge, ipcRenderer } = require('electron');
+// The page's files are loaded one after the other, and what one of them listens for may need a later one. So until all are there nothing
+// reaches them: what the app sends waits and is passed on then, in its order; a resize is told once then; what the person presses on a page
+// that is not drawn yet is for nothing. (this runs before the page's first file, so it hears everything first)
+let loaded = false; const early = []; let resized = false;
+const hear = (channel, fn) => ipcRenderer.on(channel, (...a) => { if (loaded) fn(...a); else early.push(() => fn(...a)); });
+for (const kind of ['resize', 'scroll', 'wheel', 'pointerdown', 'pointerup', 'pointermove', 'pointercancel', 'mousedown', 'click', 'dblclick', 'keydown', 'keyup', 'input', 'change', 'compositionstart', 'compositionend', 'focus', 'blur', 'focusin', 'focusout', 'toggle', 'visibilitychange']) window.addEventListener(kind, (e) => { if (loaded) return; e.stopImmediatePropagation(); if (kind === 'resize') resized = true; }, true);
+window.addEventListener('DOMContentLoaded', () => { loaded = true; for (const go of early.splice(0)) try { go(); } catch (err) { console.error(err); } if (resized) window.dispatchEvent(new Event('resize')); }, { once: true });
 
-const on = (channel) => (fn) => ipcRenderer.on(channel, () => fn());
+const on = (channel) => (fn) => hear(channel, () => fn());
 contextBridge.exposeInMainWorld('lab', {
   model: () => ipcRenderer.invoke('model'),
   ticket: (key) => ipcRenderer.invoke('ticket', key),
@@ -47,16 +54,16 @@ contextBridge.exposeInMainWorld('lab', {
     continue: (key) => ipcRenderer.invoke('session-continue', key),
     goOn: (key) => ipcRenderer.invoke('session-go-on', key),
     closedByHand: (key, sure) => ipcRenderer.invoke('session-closed-by-hand', key, sure),
-    onData: (fn) => ipcRenderer.on('session-data', (_e, m) => fn(m)),
-    onNote: (fn) => ipcRenderer.on('session-note', (_e, key, text) => fn(key, text)),
-    onExit: (fn) => ipcRenderer.on('session-exit', (_e, key, info) => fn(key, info ?? {})),
+    onData: (fn) => hear('session-data', (_e, m) => fn(m)),
+    onNote: (fn) => hear('session-note', (_e, key, text) => fn(key, text)),
+    onExit: (fn) => hear('session-exit', (_e, key, info) => fn(key, info ?? {})),
   },
-  onConsoleData: (fn) => ipcRenderer.on('console-data', (_e, d) => fn(d)),
+  onConsoleData: (fn) => hear('console-data', (_e, d) => fn(d)),
   onConsoleExit: on('console-exit'),
-  onConsoleNote: (fn) => ipcRenderer.on('console-note', (_e, text) => fn(text)),
+  onConsoleNote: (fn) => hear('console-note', (_e, text) => fn(text)),
   onLoopHealth: on('loop-health'),
   onOpenLoop: on('open-loop'),
-  onNotificationOpen: (fn) => ipcRenderer.on('notification-open', (_e, target) => fn(target)),
+  onNotificationOpen: (fn) => hear('notification-open', (_e, target) => fn(target)),
   notifyPrefs: () => ipcRenderer.invoke('notify-prefs'),
   notifySet: (kind, on) => ipcRenderer.invoke('notify-set', kind, on),
   notifyTest: () => ipcRenderer.invoke('notify-test'),
@@ -134,7 +141,7 @@ contextBridge.exposeInMainWorld('lab', {
     engine: (...a) => ipcRenderer.invoke('studio-engine', ...a),
     prereqs: (...a) => ipcRenderer.invoke('studio-prereqs', ...a),
     achillesCheck: (...a) => ipcRenderer.invoke('studio-achilles-check', ...a),
-    onChanged: (fn) => ipcRenderer.on('studio-changed', (_e, d) => fn(d)),
+    onChanged: (fn) => hear('studio-changed', (_e, d) => fn(d)),
   },
   onChanged: on('model-changed'),
   onJira: on('jira-status'),

@@ -112,7 +112,8 @@
     for (const x of (d.dropped ?? []).filter((y) => y.unsure)) mine({ title: x.summary, state: 'may be in Jira', severity: x.severity ?? null, body: x.body ?? null, id: dOf(x.defect) ?? dIn(x.summary) }, { loose: true }); // (no answer came when it was filed)
     // a bug that is there under a changed title is still that bug when a later run gives it its own title again
     const there = (title) => (t.filedBugs ?? []).find((y) => y.runTitle && normTitle(y.runTitle) === normTitle(title))?.title ?? title;
-    for (const x of d.defects ?? []) mine({ title: there(x.summary), state: x.by === 'assistant' ? 'proposed' : 'to file', severity: x.severity ?? null, body: x.body ?? null, by: x.by ?? null, hold: x.hold ?? null, attachments: x.attachments ?? null, id: dOf(x.defect) ?? dIn(x.summary), files: (x.attachments ?? []).map((a) => a.name) }, { loose: true });
+    const left = t.state === 'rejected' || (t.state === 'queued' && t.stood === 'rejected'); // "Don't post": nothing of that draft goes out
+    for (const x of d.defects ?? []) mine({ title: there(x.summary), state: x.by === 'assistant' ? 'proposed' : 'to file', ...(left ? { left } : {}), severity: x.severity ?? null, body: x.body ?? null, by: x.by ?? null, hold: x.hold ?? null, attachments: x.attachments ?? null, id: dOf(x.defect) ?? dIn(x.summary), files: (x.attachments ?? []).map((a) => a.name) }, { loose: true });
     const now = (title) => (d.renamed ?? []).find((y) => y.from === title)?.to ?? there(title); // (a bug whose title was reworded in the draft is still that bug)
     for (const x of d.bugs ?? []) mine({ title: now(x.title), state: 'in the comment', hold: x.hold ?? null, severity: x.severity ?? null, body: x.body ?? null, id: dOf(x.id) ?? dIn(x.title) ?? dIn(lineOf(x.title)) ?? dIn(x.body) }, { loose: true });
     const recs = dd?.bugs ?? [];
