@@ -35,7 +35,7 @@ const STATE_TIP = { rejected: 'You chose not to post this draft. It is kept: ope
   removed: "You removed it from the queue; Test Lab won't run it, even while it matches the pickup query. ▶ or Add to queue brings it back." };
 const stateTip = (s) => { const busy = busyKey(); return busy && s === 'queued' ? STATE_TIP[s].replace('Run test', `"${askedText(busy)}"`) : STATE_TIP[s]; }; // (while one runs, the others have that button)
 // The hint on one ticket's state names the buttons this ticket has: one that came back waits for a choice, one that was asked for has none
-const ticketTip = (t) => (t.state !== 'queued' || t.needsOk ? stateTip(t.state) : t.needsPlace && !t.decide ? queuedSays(t) : t.decide && t.decideWhy ? choiceOf(t, canRunNow(t) ? null : busyKey()) : t.decide ? `${t.decide}. It does not start here by itself.` : t.asked ? queuedSays(t) : t.deferred?.resume ? `In the queue. With auto pick-up on it goes on where it stopped by itself; with it off it does when you press ${busyKey() ? `"${askedText(busyKey(), true)}"` : pressWord(t)}.` : stateTip('queued'));
+const ticketTip = (t) => (t.otherSite ? t.otherSite : t.state !== 'queued' || t.needsOk ? stateTip(t.state) : t.needsPlace && !t.decide ? queuedSays(t) : t.decide && t.decideWhy ? choiceOf(t, canRunNow(t) ? null : busyKey()) : t.decide ? `${t.decide}. It does not start here by itself.` : t.asked ? queuedSays(t) : t.deferred?.resume ? `In the queue. With auto pick-up on it goes on where it stopped by itself; with it off it does when you press ${busyKey() ? `"${askedText(busyKey(), true)}"` : pressWord(t)}.` : stateTip('queued'));
 
 // which group a ticket is in, what waits for the person, ages and reasons: renderer/ticket-list.js
 const DECIDE_LABEL = { again: 'came back again', app: 'moved back by an automation', before: 'back since an earlier version', unsure: 'handed back?' };
@@ -44,7 +44,7 @@ const project = () => studio.data?.projects.find((p) => p.id === studio.pid) ?? 
 // In a question about a ticket: two projects can have the same ticket, and a notification can open the other one behind it
 const ofProject = (pid) => { const all = studio.data?.projects ?? []; const p = all.length > 1 && all.find((x) => x.id === pid); return p ? `<div class="dim" data-of-project>Project: <b>${esc(p.name)}</b></div>` : ''; };
 const ticket = () => studio.status?.tickets.find((t) => t.key === studio.sel) ?? null;
-const browse = (key) => { const p = project(); return p ? `https://${p.jira.site}/browse/${key}` : '#'; };
+const browse = (key, site = null) => { const p = project(); return p ? `https://${site ?? p.jira.site}/browse/${key}` : '#'; }; // site: the ticket's own
 const setPath = (obj, path, value) => { const parts = path.split('.'); let o = obj; for (const k of parts.slice(0, -1)) o = o[k]; o[parts.at(-1)] = value; };
 const getPath = (obj, path) => path.split('.').reduce((o, k) => o?.[k], obj);
 
@@ -936,7 +936,7 @@ function overviewMark(t, active) {
   return null;
 }
 // The ticket's bugs, each once (renderer/bug-rows.js says how they are joined)
-function bugsOf(t, dd = ddOf(t)) { return bugRows(t, dd).map((b) => (b.key && !b.url && project() ? { ...b, url: browse(b.key) } : b)); }
+function bugsOf(t, dd = ddOf(t)) { return bugRows(t, dd).map((b) => (b.key && !b.url && project() ? { ...b, url: browse(b.key, t.site) } : b)); }
 // one row per bug: severity, title and state; opened, its description, its evidence and where it came from
 function bugStateHtml(b) {
   if (b.state === 'filed') return b.url ? `<a class="jira" data-href="${esc(b.url)}" title="Open ${esc(b.key ?? '')} in Jira">filed ${esc(b.key ?? '')}</a>` : `<span>filed ${esc(b.key ?? '')}</span>`;
@@ -1199,7 +1199,8 @@ function overviewHtml(t, active, canRun) {
     : t.state === 'queued' && studio.status?.notConfirmed ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: no run starts in this project, because ${esc(studio.status.notConfirmed)}.</div>`
     : t.state === 'queued' && studio.status?.limit && (!studio.status.auto?.on || (t.asked && t.pressed)) && !waitsForPress(t) && !t.needsOk && !t.decide ? `<div class="g warn s-msg" data-deferred data-cause="limit" style="width:auto;text-align:left">Waits: ${esc(waitsForPlace(t) ? limitWords(studio.status.limit.text) : studio.status.limit.text)}${waitsForPlace(t) ? ` ${placeFirst(t, 'starts', ' and that is over')}` : ''}</div>`
     : (t.state === 'queued' || t.deferred) && studio.status?.quiet ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: ${esc(studio.status.quiet.text)}. No run starts before that.${esc(quietThen(t))}${t.deferred && !t.deferred.quiet && t.deferred.reason && !/^quiet hours until /.test(t.deferred.reason) ? ` It is tried again then; the last try said: ${esc(t.deferred.reason)}` : ''}</div>` : '';
-  const extra = waits && (t.state === 'queued' || t.rerunAsked || studio.status?.asking === t.key) ? waits : t.state === 'queued' && !t.needsOk && !t.decide ? `<div class="dim" id="queued-says">${t.runs?.length ? '' : 'Not run yet. '}${esc(queuedSays(t))}</div>`
+  const elsewhere = t.otherSite && t.state !== 'awaiting-approval' ? `<div class="g warn s-msg" data-other-site role="status" style="width:auto;text-align:left">${esc(t.otherSite)}</div>` : ''; // (a draft says it among its reasons)
+  const extra = elsewhere && !active ? '' : waits && (t.state === 'queued' || t.rerunAsked || studio.status?.asking === t.key) ? waits : t.state === 'queued' && !t.needsOk && !t.decide ? `<div class="dim" id="queued-says">${t.runs?.length ? '' : 'Not run yet. '}${esc(queuedSays(t))}</div>`
     : t.stopping ? `<div data-stopping role="status"><span class="g run">●</span> ${t.stopping === 'pause' ? 'Pausing' : 'Stopping'}: ${t.runs?.at(-1)?.job ? 'Claude Code is ending its session.' : `Claude Code is still starting its session. It is ended as soon as it is there${t.stopping === 'pause' ? '' : ', and nothing is tested'}.`}</div>`
     : active && t.state !== 'needs-you' && studio.status?.silent ? `<div id="run-silent"><span class="g warn">●</span> Not known how it is doing: Claude Code does not answer. <a data-s="pane" data-pane="activity">activity ›</a> <a data-s="open-session" data-key="${esc(t.key)}">open its session ›</a></div>`
     : active && t.state !== 'needs-you' ? `<div><span class="g run">●</span> Running in a Claude Code session of its own <a data-s="pane" data-pane="activity">activity ›</a> <a data-s="open-session" data-key="${esc(t.key)}">open its session ›</a></div>` : '';
@@ -1211,8 +1212,8 @@ function overviewHtml(t, active, canRun) {
   // after a post: the next draft, with the keyboard on it; the page itself stays, so the person sees that it went out
   const next = studio.next === t.key && t.state === 'posted' ? nextOf(readyList(), null) : null;
   const line = next ? `<button type="button" class="s-nextd" data-s="next-draft" data-key="${esc(next.key)}">${esc(t.key)} posted · next: <b>${esc(next.key)}</b> ›</button>` : '';
-  return `${line}${runRowHtml(t, active, canRun)}${requestsHtml(t)}${unknownHtml(t)}${keptHtml(t)}${staysHtml(t)}${pin}${published}${shelvedHtml(t)}${lost}${extra}${limitStops(t)}${outcome ? '' : ticketTextHtml(t)}
-    ${!pin && t.error ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${answersHtml(t)}${assumedHtml(t)}
+  return `${line}${elsewhere}${runRowHtml(t, active, canRun)}${requestsHtml(t)}${unknownHtml(t)}${keptHtml(t)}${staysHtml(t)}${pin}${published}${shelvedHtml(t)}${lost}${extra}${t.otherSite ? '' : limitStops(t)}${outcome ? '' : ticketTextHtml(t)}
+    ${!pin && t.error && !(t.otherSite && t.state === 'queued') ? `<div class="g fail s-msg">${esc(t.error)}</div>` : ''}${decisionsHtml(t)}${answersHtml(t)}${assumedHtml(t)}
     ${outcome}${unsentHtml(t)}${outcome ? ticketTextHtml(t) : ''}${loopRecordHtml(ddOf(t))}`; // what came of it first, then the ticket's own text
 }
 // A ticket in the loop's lanes that no project has in its list: the same ticket page, read-only (no runs or posts
@@ -1278,7 +1279,7 @@ function ticketPane() {
       + (sessionRun(t) ? `<div class="s-say dim">${active ? 'To tell it something, or to answer it:' : 'To ask it about this run:'} <a data-s="open-session" data-key="${esc(t.key)}">open its session ›</a></div>` : '')
     : tab === 'bugs' ? bugsHtml(t, bugs)
     : detPanel(tab, t);
-  return `<div class="s-thead"><a class="jira" data-href="${esc(browse(t.key))}">${esc(t.key)}</a> <b>${esc(t.summary)}</b>
+  return `<div class="s-thead"><a class="jira" data-href="${esc(browse(t.key, t.site))}">${esc(t.key)}</a> <b>${esc(t.summary)}</b>
       <div class="dim"><span class="g ${dotOf(t)}">●</span> <span data-state="${esc(t.state)}"${ticketTip(t) ? ` title="${esc(ticketTip(t))}"` : ''}>${esc(stateLabel(t))}</span> · ${esc(t.type ?? '')} · ${t.statusOld ? `was "${esc(t.status ?? '?')}" in Jira when it was last seen there` : `Jira status ${esc(t.status ?? '?')}`}${t.assignee ? ` · ${esc(t.assignee)}` : ''}${t.cost ? ` · $${Number(t.cost).toFixed(2)}` : ''}${laneLinkHtml(t.key)}</div></div>
     <div class="tabrow"><div class="tabs" role="tablist" aria-label="${esc(t.key)}">${TICKET_TABS.map(tabBtn).join('')}</div><span class="grow"></span>${tab === 'activity' ? `<button class="btn" data-s="tools" aria-pressed="${!!studio.showTools}" title="The run's own lines: which expert did what, and the commands">${studio.showTools ? 'hide' : 'show'} details</button>` : ''}</div>
     <div role="tabpanel" id="s-panel" class="s-panel" aria-labelledby="s-tab-${tab}" tabindex="0">${body}</div>`;

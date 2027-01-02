@@ -1,0 +1,70 @@
+// A ticket belongs to the Jira site it was read from: two stand-in Jiras have the same project key and the same ticket keys,
+// and other tickets behind them. What starts and what each of them receives when the project's address, e-mail or key
+// changes. The real pipeline against the stand-in Claude Code. Fictional data only. Run: node tests/ticket-site.test.js [words of a check's name]
+const assert = require('node:assert'); const fs = require('node:fs'); const path = require('node:path');
+const APP = path.join(__dirname, '..'); const temp = require('./temp.js'); const T = fs.realpathSync.native(temp('t')); let A; let B;
+const { world, wait, until } = require('./world.js')(T, () => A); const stub = require('./jira-stub.js'); const { createJiraClient } = require(`${APP}/src/product/jira.js`); const { ACTIONS } = require(`${APP}/src/product/projects.js`);
+const OLD = 'shop.atlassian.net'; const NEW = 'other.atlassian.net'; const K = 'SHOP-101'; const K2 = 'SHOP-104'; const AUTO = { agent: { autonomy: 'autonomous' } }; const WAITS = new RegExp(`${K} comes from shop\\.atlassian\\.net, and this project now uses other\\.atlassian\\.net`);
+const every = (on) => Object.fromEntries(ACTIONS.map((a) => [a, on])); const put = (j, k, s) => { j.issues[k].fields.status.name = s; };
+// before the first list of the new site is there: an answer that is no list
+const noList = (j, on = true) => { j.instead.of = on ? (m, p, q) => (p === '/rest/api/3/search/jql' && !/ AND key = /.test(q.get('jql')) ? '{}' : undefined) : null; };
+let n = 0;
+async function two(over = {}) {
+  A?.close(); B?.close(); A = await stub(); B = await stub(); for (const j of [A, B]) for (const k of Object.keys(j.issues)) if (k !== K && j.issues[k].fields.status.name === 'Ready for QA') put(j, k, 'To Do');
+  for (const [k, i] of Object.entries(B.issues)) i.fields.summary = `Invoice ${k}`;
+  const w = world(`w${n += 1}`, { ...AUTO, ...over }, { jira: A, pipeline: { jiraFor: (p) => createJiraClient({ ...p.jira, token: 'stub-token', baseUrl: /^other/.test(p.jira.site) ? B.url : A.url }) } });
+  w.to = (jira, file = false) => { if (!file) { const p = w.projects.get(w.pid); const r = w.projects.save({ ...p, jira: { ...p.jira, ...jira } }); assert(r.ok, JSON.stringify(r)); return; } const f = path.join(w.kit.data, 'projects.json'); const j = JSON.parse(fs.readFileSync(f, 'utf8')); Object.assign(j.projects[0].jira, jira); fs.writeFileSync(f, JSON.stringify(j)); };
+  w.beat = async (ms) => { for (const end = Date.now() + ms; Date.now() < end;) { w.kit.answer(w.pipe, w.pid); w.pipe.tick(); await wait(40); } };
+  w.end = (k = K) => until(async () => { w.kit.answer(w.pipe, w.pid); await wait(20); return !['running', 'needs-you', 'posting'].includes(w.ticket(k).state); }, 15000);
+  w.starts = () => w.kit.starts().length; w.draft = async () => { await w.pipe.poll(w.pid); await w.run(K); return w.settled(K); }; w.post = () => w.pipe.post(w.pid, K, w.ticket(K).draft.sha);
+  w.began = async () => { await w.pipe.poll(w.pid); await w.run(K); await until(() => w.ticket(K).runs[0]?.sessionId); };
+  w.state = () => { const at = fs.readdirSync(w.kit.data, { recursive: true }).map((f) => path.join(w.kit.data, f)).find((f) => { try { return !!JSON.parse(fs.readFileSync(f, 'utf8')).tickets; } catch { return false; } }); return { at, read: () => JSON.parse(fs.readFileSync(at, 'utf8')) }; };
+  // what is on disk changed while Test Lab was closed: a record as an earlier version, or a run that was cut off, left it
+  w.rewrite = (fn) => { w.pipe.close(); const s = w.state(); const j = s.read(); fn(j); fs.writeFileSync(s.at, JSON.stringify(j)); w.restart(); };
+  return w;
+}
+const went = (j) => j.writes.map((x) => x.kind).join(' ') || '-';
+const nothingNew = () => assert.equal(went(B), '-', 'nothing reaches the other Jira');
+// the reason is on the ticket, and the ticket is still the old one
+const held = (w) => { const t = w.ticket(K); assert.equal(t.site, OLD); assert.equal(t.summary, 'Checkout with a saved card'); assert.match(t.otherSite ?? '', WAITS); nothingNew(); return t; };
+const no = (r) => { assert.equal(r.ok, false, JSON.stringify(r)); assert.match(r.error, WAITS); };
+
+(async () => {
+  const failed = []; const check = async (name, fn) => { if (process.argv[2] && !name.includes(process.argv[2])) return; let w = null; try { await fn(async (o) => { w = await two(o); return w; }); console.log(`ok ${name}`); } catch (err) { failed.push(name); console.log(`FAILED ${name}: ${err.message}`); } finally { try { await w?.close(); } catch { /* closed already */ } } };
+
+  // ---- what starts ----
+  for (const list of [false, true]) await check(`auto pick-up, ${list ? 'the new list is there' : 'no list of the new one yet'}: the old ticket waits, and starts when the site is back`, async (make) => {
+    const w = await make(); await w.pipe.poll(w.pid); w.pipe.setOn(w.pid, false); w.to({ site: NEW }); if (list) assert((await w.pipe.poll(w.pid)).ok); else noList(B); w.pipe.setOn(w.pid, true); await w.beat(900);
+    assert.equal(w.starts(), 0); const t = held(w); assert.equal(t.state, 'queued'); assert(!t.place, 'it has no place in the line');
+    w.to({ site: OLD }); await until(() => { w.pipe.tick(); return w.starts() === 1; }); assert(!w.ticket(K).otherSite); assert.match(w.kit.starts()[0].prompt, /saved card/); });
+  await check('another ticket of the new site is not held up by it', async (make) => { const w = await make(); await w.pipe.poll(w.pid); w.to({ site: NEW }); put(B, K2, 'Ready for QA'); await w.pipe.poll(w.pid); w.pipe.setOn(w.pid, true); await until(() => { w.pipe.tick(); return w.ticket(K2).runs.length === 1; }); assert.equal(w.ticket(K2).site, NEW); assert.equal(w.ticket(K2).summary, `Invoice ${K2}`); held(w); });
+  await check('Run test, Add to queue and a run the coordinator asks for', async (make) => { const w = await make(); await w.pipe.poll(w.pid); w.to({ site: NEW }); no(await w.run(K)); no(await w.pipe.enqueue(w.pid, K)); no(w.pipe.requeue(w.pid, K)); no(w.pipe.runAfter(w.pid, K)); no(await w.pipe.request(w.pid, K)); await w.beat(300); assert.equal(w.starts(), 0); assert.equal(held(w).state, 'queued'); w.to({ site: OLD }); assert((await w.run(K)).ok); });
+  await check('Run after another ticket: pressed before, it waits all the same', async (make) => { const w = await make(); put(A, K2, 'Ready for QA'); await w.pipe.poll(w.pid); await w.run(K2); assert(w.pipe.runAfter(w.pid, K).ok); w.to({ site: NEW }); await w.end(K2); await w.beat(900); assert.equal(w.starts(), 1); assert.equal(held(w).state, 'queued'); w.to({ site: OLD }); await until(() => { w.pipe.tick(); return w.starts() === 2; }); });
+  await check('a paused run is not continued, and is when the site is back', async (make) => { const w = await make(); await w.began(); await w.pipe.pause(w.pid); w.to({ site: NEW }, true); no(await w.pipe.resume(w.pid, K)); assert.equal(held(w).state, 'paused'); w.to({ site: OLD }, true); assert((await w.pipe.resume(w.pid, K)).ok); });
+  await check('a run that was cut off is not continued by itself, and is when the site is back', async (make) => { const w = await make(); await w.began(); await w.pipe.pause(w.pid); w.rewrite((j) => { const t = j.tickets[K]; const at = new Date(Date.now() - 6e4).toISOString(); Object.assign(t, { state: 'queued', queuedAt: at, deferred: { cause: 'network', reason: 'Claude could not be reached', until: at, at, since: at, resume: true } }); j.on = true; }); w.to({ site: NEW }); await w.beat(900); assert.equal(w.starts(), 1); assert(held(w).deferred.resume); w.to({ site: OLD }); await until(() => { w.pipe.tick(); return w.ticket(K).runs.length === 2; }); });
+
+  // ---- what is sent ----
+  for (const file of [false, true]) await check(`an open draft, the address changed ${file ? 'by another program' : 'in Settings'}: Post sends nothing, and all of it when the site is back`, async (make) => { const w = await make(); await w.draft(); w.to({ site: NEW }, file); if (file) await w.pipe.poll(w.pid); no(await w.post()); const t = held(w); assert.equal(t.state, 'awaiting-approval'); assert(t.hold.some((x) => WAITS.test(x)), 'the draft says it'); assert.equal(went(A), '-'); w.to({ site: OLD }, file); assert((await w.post()).ok); assert.equal(went(A), 'comment attachment move'); nothingNew(); });
+  for (const again of [false, true]) await check(`a run at work with every permission on${again ? ', Test Lab started again' : ''}: it ends, and its result waits`, async (make) => { const w = await make(); w.may(every(true)); await w.began(); w.to({ site: NEW }); if (again) w.restart(); await w.end(); await wait(300); const t = held(w); assert.equal(t.state, 'awaiting-approval'); assert.equal(went(A), '-'); w.to({ site: OLD }); assert(w.ticket(K).hold.some((x) => /used another Jira site/.test(x)), JSON.stringify(w.ticket(K).hold)); assert((await w.post()).ok); assert.equal(went(A), 'comment attachment move'); });
+  await check('an older draft brought back', async (make) => { const w = await make(); await w.draft(); await w.run(K, { again: true }); await w.settled(K); w.to({ site: NEW }); assert(w.pipe.restoreDraft(w.pid, K, 0).ok); no(await w.post()); held(w); });
+  await check('Retry posting, pressed twice', async (make) => { const w = await make(); await w.draft(); A.fails.attach = 1; await w.post(); w.to({ site: NEW }); no(await w.pipe.retryPost(w.pid, K)); no(await w.pipe.retryPost(w.pid, K)); held(w); w.to({ site: OLD }); assert((await w.pipe.retryPost(w.pid, K)).ok); assert.equal(went(A), 'comment move attachment'); });
+  await check('a post on its way ends at the site it began for', async (make) => { const w = await make(); await w.draft(); A.slow.comment = 500; const p = w.post(); await wait(200); w.to({ site: NEW }); assert((await p).ok); assert.equal(went(A), 'comment attachment move'); nothingNew(); });
+  await check("the coordinator's request: one that waits is not sent, a new one is refused", async (make) => {
+    const w = await make(); await w.pipe.poll(w.pid); const ask = (id) => w.pipe.askJira(w.pid, K, { id, at: new Date().toISOString(), action: 'comment', text: 'Tested on staging, as asked.' }, { madeAt: new Date().toISOString(), file: `${K}-${id}.json`, proven: true, called: true });
+    assert.equal((await ask('req-first-0001')).state, 'waiting'); const q = w.ticket(K).requests.at(-1); const yes = () => w.pipe.decideRequest(w.pid, K, q.id, { approve: true, sha: q.sha }); w.to({ site: NEW }); no(await yes()); no(await ask('req-second-0002')); w.may(every(true)); no(await ask('req-third-0003')); held(w); w.to({ site: OLD }); const r = await yes(); assert(r.ok, JSON.stringify(r)); assert.equal(went(A), 'comment'); nothingNew(); });
+
+  // ---- what holds nothing ----
+  for (const spelt of ['https://SHOP.atlassian.net/', 'shop.atlassian.net/jira/projects?x=1', 'Shop.Atlassian.Net.', 'shop.atlassian.net:443']) for (const file of [false, true]) await check(`the same address as "${spelt}", ${file ? 'by another program' : 'in Settings'}`, async (make) => { const w = await make(); await w.draft(); w.to({ site: spelt }, file); assert(!w.ticket(K).otherSite); assert((await w.post()).ok); assert.equal(went(A), 'comment attachment move'); });
+  await check('records without a site take the one the project has, once, and it is written down', async (make) => {
+    const w = await make(); await w.draft(); const old = (j) => { for (const t of Object.values(j.tickets)) delete t.site; delete j.asksAs; }; w.rewrite(old); assert.equal(w.state().read().tickets[K].site, OLD); assert(!w.ticket(K).otherSite);
+    w.to({ site: NEW }); w.restart(); no(await w.post()); held(w); assert.equal(w.state().read().tickets[K].site, OLD, 'not taken anew'); w.to({ site: OLD }); assert((await w.post()).ok); });
+  await check('records without a site, and nothing changed: the queue starts, also with an earlier version\'s mark', async (make) => { const w = await make(); await w.pipe.poll(w.pid); w.rewrite((j) => { for (const t of Object.values(j.tickets)) delete t.site; delete j.asksAs; j.on = true; }); noList(A); await until(() => { w.pipe.tick(); return w.starts() === 1; }); });
+  await check('away and back: the record is what it was', async (make) => { const w = await make(); await w.draft(); await until(() => !w.state().read().tickets[K].draft.due); const was = w.state().read().tickets[K]; w.to({ site: NEW }); await w.pipe.poll(w.pid); await w.post(); await w.beat(300); w.to({ site: OLD }); const own = (t) => ({ ...t, runs: t.runs.map(({ leaving, ...r }) => r) }); /* (its session ends meanwhile, whatever the site is) */ assert.deepEqual(own(w.state().read().tickets[K]), own(was)); });
+
+  // ---- a list on its way, the e-mail, the key ----
+  await check('a list asked of the old site is not taken for the new one', async (make) => { const w = await make(); let changed = false; A.instead.of = (m, p) => { if (p === '/rest/api/3/search/jql' && !changed) { changed = true; w.to({ site: NEW }); } return undefined; }; assert((await w.pipe.poll(w.pid)).ok); assert.equal(w.ticket(K).site, NEW); assert.equal(w.ticket(K).summary, `Invoice ${K}`); });
+  await check('another e-mail: a queued ticket waits for the first good list, a draft goes on', async (make) => { const w = await make(); await w.pipe.poll(w.pid); w.to({ email: 'qa@example.test ' }); assert(!w.pipe.status(w.pid).listWaits); noList(A); w.to({ email: 'tess@example.test' }); w.pipe.setOn(w.pid, true); await w.beat(900); assert.equal(w.starts(), 0); assert(w.pipe.status(w.pid).listWaits); assert(!w.ticket(K).otherSite); });
+  await check('another project key: nothing of it is held, and the ticket is the right one', async (make) => { const w = await make(); await w.draft(); w.to({ projectKey: 'WEB' }); assert(!w.ticket(K).otherSite); assert((await w.post()).ok); assert.equal(went(A), 'comment attachment move'); });
+  A?.close(); B?.close();
+  if (failed.length) { console.log(`${failed.length} FAILED: ${failed.join('; ')}`); process.exit(1); } console.log('ticket-site: all checks passed'); process.exit(0);
+})();

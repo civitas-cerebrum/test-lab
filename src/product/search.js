@@ -14,7 +14,7 @@ function createSearch({ projects, pipeline, jiraFor }) {
   const stageFor = (project, k, t) => { const all = allStages(project); return all.find((s) => k && s.id === (k.stage ?? 'main')) ?? all.find((s) => (s.statuses ?? []).includes(t.status)) ?? (k?.stage && k.stage !== 'main' ? {} : all[0]); }; // (never the first for one whose own stage was taken out)
   const mark = (pid, project, tickets) => {
     const known = new Map((pipeline.status(pid)?.tickets ?? []).map((t) => [t.key, t]));
-    return tickets.map((t) => { const k = known.get(t.key); return { ...t, known: k && k.state !== 'skipped' ? k.state : null, target: runTarget(project, { ...k, ...t }, stageFor(project, k, t)) }; });
+    return tickets.map((t) => { const k = ((x) => (x?.otherSite ? null : x))(known.get(t.key)); /* (the same key on another site is another ticket) */ return { ...t, known: k && k.state !== 'skipped' ? k.state : null, target: runTarget(project, { ...k, ...t }, stageFor(project, k, t)) }; });
   };
   // an expired or refused sign-in reads as "sign in again", never as an empty list
   const failed = (err) => {

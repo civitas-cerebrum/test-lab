@@ -36,7 +36,7 @@ const slotOf = (w) => (w.kind === 'attachment' ? w.path : w.kind); const went = 
 
 // d: what of the pipeline it needs. post(pid, key, sha, o): the one way out. earlyWrites, draftSha, fold …: how a draft keeps its record
 function createRequests(d) {
-  const { projects, load, update, jiraFor, notify, inLine, arrived, vetAttachments, secretsOf, masker, knownIn, looksSecret, secretsIn, markSecrets, hideSecrets, commentWarnings, startedAt, secretsInFile, busy, stageOf, post, onRequest = () => {} } = d;
+  const { projects, load, update, jiraOf, notHere, notify, inLine, arrived, vetAttachments, secretsOf, masker, knownIn, looksSecret, secretsIn, markSecrets, hideSecrets, commentWarnings, startedAt, secretsInFile, busy, stageOf, post, onRequest = () => {} } = d;
   const PROOFS = /\btlp_[\w-]{10,}/g; const maskOf = (project) => masker(secretsOf(project)); const hideFor = (project) => { const mask = maskOf(project); const known = knownIn(project); return (x) => hideSecrets(mask(String(x ?? '').replace(PROOFS, 'taken out')), known); }; // no value the secrets check finds stays in what is shown or kept
   const recOf = (pid, key, id) => (load(pid).tickets[key]?.requests ?? []).find((r) => r.id === id) ?? null;
   const change = (pid, key, id, fn) => { let out = null; update(pid, (st) => { const r = st.tickets[key]?.requests?.find((x) => x.id === id); if (r && fn(r, st.tickets[key]) !== false) { r.sha = fingerprint(r); out = r; } }); return out; };
@@ -112,7 +112,7 @@ function createRequests(d) {
   function unread(file, error) {
     const key = NAMED.exec(file)?.[1]; const all = projects.all().projects; const p = key && (all.find((x) => load(x.id).tickets[key]) ?? all.find((x) => key.startsWith(`${x.jira.projectKey}-`))); if (!p) return refusedNote(null, file, error);
     return inLine(`${p.id}:${key}`, async () => {
-      let issue = null; if (!load(p.id).tickets[key]) { try { issue = await jiraFor(p).issue(key); if (issue.key !== key) issue = null; } catch { issue = null; } }
+      let issue = null; if (!load(p.id).tickets[key]) { try { issue = await jiraOf(p, key).issue(key); if (issue.key !== key) issue = null; } catch { issue = null; } }
       const r = { id: `jr-${sha(JSON.stringify([key, file, now()])).slice(0, 12)}`, key, action: 'comment', comment: true, unread: true, by: 'coordinator', file, at: now(), takenAt: now(), doneAt: now(), state: 'refused', told: 'refused', error: `The file ${file} could not be read: ${hideFor(p)(error)}`.slice(0, 400), hold: [], writes: [], attachments: [] };
       r.sha = fingerprint(r); store(p.id, r, { issue }); refusedNote(p.id, key, r.error);
     });
@@ -143,7 +143,7 @@ function createRequests(d) {
       const asked = Date.parse(input.at); if (Number.isNaN(asked)) return no('A request needs "at": the time you write it, such as 2026-05-01T10:15:00Z.');
       if (asked - Date.now() > 5 * 60e3) return no(`"at" is in the future: ${input.at}.`);
       if (Date.now() - asked > TAKEN_WITHIN) return no(`The request is from ${new Date(asked).toISOString()}: one older than a day is not taken. Look at the ticket and ask again.`);
-      r.asked = new Date(Math.min(asked, Date.parse(at) + FILE_CLOCK)).toISOString(); const jira = jiraFor(project); const waiting = (load(pid).tickets[key]?.requests ?? []).filter((x) => x.state === 'waiting');
+      r.asked = new Date(Math.min(asked, Date.parse(at) + FILE_CLOCK)).toISOString(); { const away = notHere(pid, key); if (away) return no(away); } const jira = jiraOf(project, key); const waiting = (load(pid).tickets[key]?.requests ?? []).filter((x) => x.state === 'waiting');
       if (waiting.length >= WAITING_MAX) return no(`${WAITING_MAX} requests already wait on ${key}.`);
       let body = ''; let refused = []; let given = ''; const held = new Map(); // the files as they were read, once: what is looked through is what may go
       if (hasText) {
@@ -204,7 +204,7 @@ function createRequests(d) {
   }
   // What was tried and never answered is looked for in Jira, and noted when it is there. true: all of it had gone out.
   async function lookUp(pid, key, id) {
-    const r = recOf(pid, key, id); const tried = r?.draft?.tried; if (!tried) return false; const jira = jiraFor(projects.get(pid)); const found = [];
+    const r = recOf(pid, key, id); const tried = r?.draft?.tried; if (!tried) return false; const jira = jiraOf(projects.get(pid), key); const found = [];
     if (tried.comment && r.draft.text != null && await arrived(jira, key, { kind: 'comment', text: tried.comment.text ?? r.draft.text, tried: tried.comment.at })) found.push({ kind: 'comment', ok: true, url: `${jira.base ?? ''}/browse/${key}`, ...(r.auto ? { auto: true } : {}) });
     for (const a of r.draft.attachments ?? []) if (tried.files?.[a.path] && await arrived(jira, key, { kind: 'attachment', path: a.path, tried: tried.files[a.path] }) === true) found.push({ kind: 'attachment', name: a.name, path: a.path, ok: true, ...(r.auto ? { auto: true } : {}) });
     if (tried.move && r.draft.move && await arrived(jira, key, { kind: 'move', to: r.draft.move, tried: tried.move })) found.push({ kind: 'move', to: r.draft.move, ok: true, ...(r.auto ? { auto: true } : {}) });
@@ -234,7 +234,7 @@ function createRequests(d) {
     if (!told) notify({ kind: 'approval', id: `${pid}:${id}:over`, target: target(pid, key), title: `${key}: ${part ? 'the rest of ' : ''}a coordinator request can no longer be sent`, body: error }); tell(pid, recOf(pid, key, id)); return { ok: false, error };
   };
   async function send(pid, key, id, { auto = false } = {}) {
-    const project = projects.get(pid); let r = recOf(pid, key, id); const jira = jiraFor(project); const bytes = new Map(); // the files as they were compared with what was checked: these go, whatever lies there by then
+    const project = projects.get(pid); let r = recOf(pid, key, id); const jira = jiraOf(project, key); const bytes = new Map(); // the files as they were compared with what was checked: these go, whatever lies there by then
     const wait = (error, { told = false } = {}) => { const x = change(pid, key, id, (y) => { y.state = 'waiting'; y.error = error; y.noted = false; }); if (told) change(pid, key, id, (y) => { y.noted = true; }); else say(pid, x, { kind: 'approval', id: `${pid}:${id}:${now()}`, title: `${key}: ${some(x) ? 'the rest of ' : ''}a coordinator request waits for you`, body: error ?? held(pid, x).join(' ') }); tell(pid, recOf(pid, key, id)); return { ok: false, error }; };
     const end = {}; const stopped = (error) => (end.over ? giveUp(pid, key, id, error) : wait(error)); const there = async () => { const i = await jira.issue(key); return { i, moved: !!r.to && (went(r, 'move') || (!!r.draft.tried?.move && same(i.status, r.to))) }; };
     try {
@@ -266,6 +266,7 @@ function createRequests(d) {
       if (r.sha !== seen || fingerprint(r) !== seen) return { ok: false, error: 'The request changed after you read it. Read it again.' };
       if (r.to && to !== r.to) return { ok: false, error: `The approval must name the status: "${r.to}".` };
       if (Date.now() - Date.parse(r.asked ?? r.at) > CLICK_WITHIN) return giveUp(pid, key, id, 'It waited for more than 7 days, so it is not sent any more.');
+      { const away = notHere(pid, key); if (away) return { ok: false, error: `Not sent: ${away}` }; }
       return send(pid, key, id);
     });
   }
