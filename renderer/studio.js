@@ -241,7 +241,6 @@ function subEvidence(d) {
   const by = new Map(); for (const f of d?.files ?? []) if (!f.foreign && !f.working && !f.runNote && f.owner !== d.key) (by.get(f.owner) ?? by.set(f.owner, []).get(f.owner)).push(f);
   return [...by].sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
 }
-const subMedia = (d) => subEvidence(d).reduce((n, [, fs]) => n + fs.filter(isMedia).length, 0);
 function subEvidenceHtml(d) {
   return subEvidence(d).map(([key, fs]) => {
     const media = fs.filter(isMedia); const rest = fs.filter((f) => !isMedia(f)); mediaList(`s-ev:${key}`, media); mediaList(`s-ev:${key}-rest`, rest); const title = d.ticket?.subtaskTitles?.[key];
@@ -320,9 +319,11 @@ async function openSetup(p = (studio.data?.projects ?? []).find((x) => x.id === 
 // the Loop is a team's own pipeline: without one there is no such page, and the tickets are home
 function closeStudio() { if (hasLoop()) return showLoop(); studio.open = true; studio.view = 'tickets'; studio.foreign = null; renderStudio(); renderSwitcher(); }
 function showLoop(lane = null) {
+  const from = studio.foreign?.from; // (the key that opened the page of a loop's ticket: the keyboard goes back to it, wherever it was on that page)
   if (typeof panelGivesWay === 'function') panelGivesWay();
   if (state.viewer) { state.viewer = null; showViewer(); }
   studio.open = true; studio.view = 'loop'; studio.loopLane = lane; studio.foreign = null; renderStudio(); renderSwitcher();
+  if (from && !lane) refocus($('#studio'), from);
   if (!studio.data) loadStudio().then(() => { renderStudio(); renderSwitcher(); });
   if (lane) $(`#studio .s-loop .loop-row[data-lane="${CSS.escape(lane)}"]`)?.scrollIntoView({ block: 'nearest' });
 }
@@ -987,7 +988,7 @@ function earlierDraftHtml(t) {
   const kept = !own ? '' : `<div class="pe-row" data-queued-draft><span class="grow"><b>${t.stood === 'rejected' ? 'The draft you did not post is kept' : 'The draft that waited for you is kept'}:</b> ${esc(own.verdict ?? 'no verdict')}${own.summary ? `, "${esc(own.summary)}"` : ''}${postRecord.typedIn(own) ? ' <span class="faint">(with your edits)</span>' : ''}</span>
     <button type="button" class="btn" data-s="dequeue" data-key="${esc(t.key)}" ${`title="Takes the ticket off the queue, so it is not run again. ${t.stood === 'rejected' ? 'The draft is there as you left it' : 'The draft waits for your approval as before'}. Nothing is posted."`}>Bring this draft back</button></div>`;
   const busy = ['running', 'needs-you', 'posting', 'queued'].includes(t.state);
-  const line = (d, i) => `<div class="pe-row"><span class="grow">${i === 0 ? `<b>${esc(EARLIER_WHY[d.why] ?? 'The draft was set aside')}${d.setAsideAt ? `, ${esc(agoShort(d.setAsideAt))}` : ''}.</b> The draft before it ${d.wasPosted ? 'was posted' : 'is kept'}: ` : `<span class="faint">${d.wasPosted ? `posted ${esc(agoShort(d.wasPosted))}` : `set aside ${esc(agoShort(d.setAsideAt))}`}:</span> `}${esc(d.verdict ?? 'no verdict')}${d.summary ? `, "${esc(d.summary)}"` : ''}${postRecord.typedIn(d) ? ' <span class="faint">(with your edits)</span>' : ''}${d.wasPosted ? '' : ((w) => (w ? ` <span class="faint">(sent already: ${esc(w)})</span>` : ''))(postRecord.words(postRecord.sentOf(t, d)))}</span>
+  const line = (d, i) => `<div class="pe-row"${i ? ` data-older="${i}" tabindex="-1"` : ''}><span class="grow">${i === 0 ? `<b>${esc(EARLIER_WHY[d.why] ?? 'The draft was set aside')}${d.setAsideAt ? `, ${esc(agoShort(d.setAsideAt))}` : ''}.</b> The draft before it ${d.wasPosted ? 'was posted' : 'is kept'}: ` : `<span class="faint">${d.wasPosted ? `posted ${esc(agoShort(d.wasPosted))}` : `set aside ${esc(agoShort(d.setAsideAt))}`}:</span> `}${esc(d.verdict ?? 'no verdict')}${d.summary ? `, "${esc(d.summary)}"` : ''}${postRecord.typedIn(d) ? ' <span class="faint">(with your edits)</span>' : ''}${d.wasPosted ? '' : ((w) => (w ? ` <span class="faint">(sent already: ${esc(w)})</span>` : ''))(postRecord.words(postRecord.sentOf(t, d)))}</span>
     <button class="btn" data-s="restore-draft" data-i="${i}"${d.setAsideAt ? ` data-at="${esc(d.setAsideAt)}"` : ''} ${busy ? `disabled title="${t.state === 'queued' ? 'The ticket is queued for a new run. Take it off the queue first' : t.state === 'posting' ? 'Once the posting is over' : 'Once this ticket\'s run has ended'}"` : 'title="Puts this draft back for your approval. The draft it replaces is kept here in its place. Nothing is posted."'}>Bring this draft back</button></div>`;
   return `<section class="pin-earlier" id="earlier-draft" aria-label="Earlier drafts">${kept}${list.slice(0, studio.earlierAll === t.key ? list.length : 1).map(line).join('')}${list.length > 1 && studio.earlierAll !== t.key ? `<a data-s="earlier-all" class="faint">${list.length - 1} older draft${list.length === 2 ? '' : 's'} kept ›</a>` : ''}</section>`;
 }
@@ -1213,7 +1214,7 @@ function overviewHtml(t, active, canRun) {
 // here; those belong to a project). Esc or "back" returns to where it was opened from.
 const FOREIGN_TABS = [['overview', 'Overview'], ['scenarios', 'Scenarios'], ['evidence', 'Evidence'], ['bugs', 'Bugs'], ['docs', 'Docs']];
 // owner: the project its Jira project belongs to, when there is one (and the ticket is not in its list)
-function openForeignTicket(it, owner = null) { studio.foreign = { key: it.ticket, title: it.ticketTitle ?? (it.subtask ? '' : it.title) ?? '', status: it.event?.status ?? null, lane: it.lane, owner: owner?.id ?? null }; studio.pane = 'overview'; studio.open = true; renderStudio(); readShown(); if (typeof renderSwitcher === 'function') renderSwitcher(); }
+function openForeignTicket(it, owner = null) { const from = studio.foreign ? studio.foreign.from : studio.view === 'loop' ? focusMark($('#studio')) : null; studio.foreign = { from, key: it.ticket, title: it.ticketTitle ?? (it.subtask ? '' : it.title) ?? '', status: it.event?.status ?? null, lane: it.lane, owner: owner?.id ?? null }; studio.pane = 'overview'; studio.open = true; renderStudio(); readShown(); if (typeof renderSwitcher === 'function') renderSwitcher(); }
 function foreignHtml() {
   const f = studio.foreign; const t = { key: f.key, summary: f.title }; const owner = studio.data?.projects.find((p) => p.id === f.owner) ?? null; const site = owner?.jira.site ?? state.model?.jiraSite ?? null;
   const tab = FOREIGN_TABS.some(([id]) => id === studio.pane) ? studio.pane : 'overview';
@@ -1261,7 +1262,7 @@ function ticketPane() {
   { const now = `${t.key}:${t.state}:${t.runs?.at(-1)?.id ?? ''}:${t.runs?.at(-1)?.endedAt ?? ''}`; // read again when a run began or ended: the tabs' counts are of its files
     if (studio.detLoading !== t.key && (studio.det?.key !== t.key || studio.detOf !== now)) { studio.detOf = now; fetchDet(t.key, true); } }
   const dd = studio.det?.key === t.key ? studio.det.d : null; const bugs = bugsOf(t, dd);
-  const count = { bugs: bugs.length, scenarios: dd?.scenarios?.length ?? 0, evidence: sentFiles(t, dd)?.reduce((n, f) => n + f.times, 0) ?? mediaOf(dd).length + subMedia(dd) };
+  const count = { bugs: bugs.length, scenarios: dd?.scenarios?.length ?? 0, evidence: sentFiles(t, dd)?.reduce((n, f) => n + f.times, 0) ?? evidenceOf(dd).length + subEvidence(dd).reduce((n, [, fs]) => n + fs.length, 0) }; // (every file the tab lists, a log too)
   const tabBtn = ([id, name]) => {
     const m = id === 'overview' ? mark : null; const n = count[id];
     const label = name + (n ? `, ${n}` : '') + (m ? `, ${m[2]}` : '');
@@ -1333,15 +1334,31 @@ const editKey = (t, pid = studio.pid) => `${pid}:${t.key}:${t.draft?.at ?? ''}${
 const shortSha = (x) => `draft ${String(x ?? '').slice(0, 4)}·${String(x ?? '').slice(4, 8)}`;
 // What the confirm lists: every write of the post, in its order, with the fingerprint the post checks
 const KEPT_TOO = 'If you post it like this, it is sent as text. As long as it stands here, it is also kept in Test Lab\'s files on this computer.';
-function confirmPostHtml(t, d, pid) {
-  const has = t.has ?? []; const had = (id) => has.some((h) => h.id === id); // what the ticket has already: left out unless it is ticked
+// again: what is ticked of the parts the ticket has already. The others are left out
+function postGoesHtml(t, d, again) {
+  const has = t.has ?? []; const had = (id) => has.some((h) => h.id === id) && !again.has(id);
   const files = (d.attachments ?? []).filter((a) => !had(`file:${a.path}`)).length; const text = d.text != null && !had('comment'); const fresh = (d.defects ?? []).filter((x) => !had(`bug:${x.summary}`));
-  const bugs = fresh.length; const name = (h) => (h.kind === 'defect' ? `${h.key ? `Bug ${h.key}` : 'Bug, in Jira as you said'}: ${h.id.slice(4)}` : h.kind === 'comment' ? 'This comment' : h.kind === 'attachment' ? `The file ${h.id.split(/[\\/]/).at(-1)}` : h.kind === 'move' ? `The move to ${d.move}` : 'This pull-request comment');
+  const bugs = fresh.length;
   const items = [...fresh.map((x) => `File bug: ${x.summary}${/ in Jira, as you said\./.test(x.hold ?? '') && !x.secret ? ` (look first: ${x.hold})` : ''}`), // the bugs first: the comment names their keys
     text ? `Comment on ${t.key}${files ? ` with ${files} file${files === 1 ? '' : 's'}` : ''}${bugs ? ", naming the new bugs' keys" : ''}` : files ? `Attach ${files} file${files === 1 ? '' : 's'} to ${t.key}` : null, d.move && !had('move') ? `Move ${t.key} to ${d.move}` : null, d.pr && !had('pr') ? `Comment on ${d.pr.url}` : null].filter(Boolean);
+  return `<div class="dim">${!items.length ? `Nothing goes to Jira (${shortSha(d.sha)}):` : `${d.pr && !had('pr') ? (items.length === 1 ? 'This goes to GitHub, and nothing to Jira,' : 'These go to Jira, and the comment on the pull request to GitHub,') : 'These go to Jira'} exactly as shown (${shortSha(d.sha)}):`}</div>
+    ${items.length ? `<ul>${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : `<div>Nothing ${has.length ? 'new ' : ''}is sent; ${esc(t.key)} is marked done.</div>`}${bugs && !text && (had('comment') || postRecord.sentOf(t, d).some((w) => w.kind === 'comment')) ? `<div class="dim" data-confirm-unnamed>The comment is in Jira already and is not changed, so it does not name ${bugs === 1 ? 'this bug' : 'these bugs'}.</div>` : ''}`;
+}
+function confirmPostHtml(t, d, pid) {
+  const has = t.has ?? [];
+  const name = (h) => (h.kind === 'defect' ? `${h.key ? `Bug ${h.key}` : 'Bug, in Jira as you said'}: ${h.id.slice(4)}` : h.kind === 'comment' ? 'This comment' : h.kind === 'attachment' ? `The file ${h.id.split(/[\\/]/).at(-1)}` : h.kind === 'move' ? `The move to ${d.move}` : 'This pull-request comment');
   const dropped = (d.dropped ?? []).filter((x) => !x.unsure).length; const maybe = postRecord.draftParts(d).filter((w) => w.kind === 'defect' && postRecord.unknown(w)).length; const secrets = [...new Set([...(d.secrets ?? []), ...(d.defects ?? []).filter((x) => x.secret).map((x) => `A bug: ${x.hold}`)])];
-  return `<h3>Post to ${esc(t.key)}?</h3>${ofProject(pid)}<div class="dim">${!items.length ? `Nothing goes to Jira (${shortSha(d.sha)}):` : `${d.pr && !had('pr') ? (items.length === 1 ? 'This goes to GitHub, and nothing to Jira,' : 'These go to Jira, and the comment on the pull request to GitHub,') : 'These go to Jira'} exactly as shown (${shortSha(d.sha)}):`}</div>
-    ${items.length ? `<ul>${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : `<div>Nothing ${has.length ? 'new ' : ''}is sent; ${esc(t.key)} is marked done.</div>`}${has.length ? `<div data-has><b>${esc(t.key)} has this already.</b> It is left out unless you tick it to send it again:${has.map((h) => `<label class="s-item"><input type="checkbox" data-again="${esc(h.id)}"> <span>${esc(name(h))}${h.at ? ` <span class="faint">sent ${esc(ago(h.at))}</span>` : ''}</span></label>`).join('')}</div>` : ''}${bugs && d.text == null && postRecord.sentOf(t, d).some((w) => w.kind === 'comment') ? `<div class="dim" data-confirm-unnamed>The comment is in Jira already and is not changed, so it does not name ${bugs === 1 ? 'this bug' : 'these bugs'}.</div>` : ''}${dropped ? `<div class="faint">Not filed: ${dropped} bug${dropped === 1 ? '' : 's'}</div>` : ''}${maybe ? `<div class="s-warn" data-confirm-maybe>${maybe === 1 ? 'A bug' : `${maybe} bugs`} of this draft may already be in Jira: no answer came. ${maybe === 1 ? 'It is' : 'They are'} not filed again, and stay${maybe === 1 ? 's' : ''} on the ticket until you say what is there.</div>` : ''}${postRecord.barred(d).map((w) => `<div class="s-warn" data-confirm-barred>${esc(t.key)} is not moved to ${esc(w.to)}: ${esc(w.error.replace(/^not moved: /, ''))}.</div>`).join('')}${secrets.length ? `<div data-confirm-secrets>${secrets.map((x) => `<div class="s-warn">⚠ ${esc(x)}</div>`).join('')}${t.canHide ? `<div>It is sent as text, and Test Lab keeps it in its files on this computer, also after the post. You can hide it first.</div>` : ''}</div>` : ''}${d.gate?.hold && !d.gate.stale ? `<div class="s-warn" data-confirm-hold>⚠ The check asks you to look first: ${esc(d.gate.hold)}</div>` : ''}`;
+  return `<h3>Post to ${esc(t.key)}?</h3>${ofProject(pid)}<div data-goes aria-live="polite">${postGoesHtml(t, d, new Set())}</div>${has.length ? `<div data-has><b>${esc(t.key)} has this already.</b> It is left out unless you tick it to send it again:${has.map((h) => `<label class="s-item"><input type="checkbox" data-again="${esc(h.id)}"> <span>${esc(name(h))}${h.at ? ` <span class="faint">sent ${esc(ago(h.at))}</span>` : ''}</span></label>`).join('')}</div>` : ''}${dropped ? `<div class="faint">Not filed: ${dropped} bug${dropped === 1 ? '' : 's'}</div>` : ''}${maybe ? `<div class="s-warn" data-confirm-maybe>${maybe === 1 ? 'A bug' : `${maybe} bugs`} of this draft may already be in Jira: no answer came. ${maybe === 1 ? 'It is' : 'They are'} not filed again, and stay${maybe === 1 ? 's' : ''} on the ticket until you say what is there.</div>` : ''}${postRecord.barred(d).map((w) => `<div class="s-warn" data-confirm-barred>${esc(t.key)} is not moved to ${esc(w.to)}: ${esc(w.error.replace(/^not moved: /, ''))}.</div>`).join('')}${secrets.length ? `<div data-confirm-secrets>${secrets.map((x) => `<div class="s-warn">⚠ ${esc(x)}</div>`).join('')}${t.canHide ? `<div>It is sent as text, and Test Lab keeps it in its files on this computer, also after the post. You can hide it first.</div>` : ''}</div>` : ''}${d.gate?.hold && !d.gate.stale ? `<div class="s-warn" data-confirm-hold>⚠ The check asks you to look first: ${esc(d.gate.hold)}</div>` : ''}`;
+}
+// Asks it. What is ticked goes into `again`, and the list above the boxes says at once what goes now. Its place is as high
+// as it gets, with every box ticked or with all but the comment's (a line then says that the comment does not name the bugs):
+// a line more would move the next box from under the pointer
+function askPost(t, pid, again) {
+  const asked = confirmDialog(confirmPostHtml(t, t.draft, pid), [['back', 'Back'], ...(t.canHide ? [['hide', 'Hide it (••••••)']] : []), ['post', t.has?.length ? 'Post' : postLabel(t.draft), 'primary']]);
+  const goes = $('#overlay [data-goes]'); const draw = (ids) => { goes.innerHTML = postGoesHtml(t, t.draft, ids); return goes.offsetHeight; };
+  if (t.has?.length) { const all = t.has.map((h) => h.id); goes.style.minHeight = `${Math.max(draw(new Set(all)), draw(new Set(all.filter((id) => id !== 'comment'))), draw(again))}px`; }
+  for (const c of document.querySelectorAll('#overlay [data-again]')) c.onchange = () => { if (c.checked) again.add(c.dataset.again); else again.delete(c.dataset.again); draw(again); };
+  return asked;
 }
 // what has gone out from this draft already: the bugs, then the rest, each saying whether anybody approved it
 const unnamedSays = (w) => (w?.unnamed ? ' <span class="faint" data-unnamed>(filed after the comment, which does not name it)</span>' : '');
@@ -1421,7 +1438,7 @@ function matches(t) {
   const hay = `${t.key} ${t.summary ?? ''}`.toLowerCase();
   return q.split(/\s+/).every((w) => hay.includes(w));
 }
-const GROUP_NAME = { 'needs-you': 'Needs you', 'awaiting-approval': 'Ready to post', running: 'Running', posting: 'Posting', paused: 'Paused', queued: 'Queued', failed: "Didn't finish", interrupted: "Didn't finish", stopped: "Didn't finish", posted: 'Posted', rejected: 'Not posted', removed: 'Removed from queue', skipped: 'Out of scope' };
+const GROUP_NAME = { 'needs-you': 'Needs you', 'awaiting-approval': 'Ready to post', running: 'Running', posting: 'Posting', paused: 'Paused', queued: 'Queued', failed: "Didn't finish", interrupted: "Didn't finish", stopped: "Didn't finish", posted: 'Posted', rejected: 'Not posted', removed: 'Removed from queue', skipped: 'Out of scope', 'posting failed': 'Posting failed', 'may have arrived': 'May have arrived', 'stopped by the check': "Stopped by the team's check", 'look first': 'Look first' };
 // Jira's answer, in the list: a ticket you have says where it is and opens; another says what a run would test, with
 // ▶ Test this (queue it and start it as soon as nothing else runs) and the clock: Add to queue
 // inFilter: the list of the sprint or a saved filter, which the search box narrows down; else Jira's answer to the search
@@ -1437,7 +1454,7 @@ function jiraBlock(title, r, inFilter = false) {
   const own = (key) => studio.status?.tickets?.find((x) => x.key === key);
   const rows = list.map((t) => {
     // a ticket you have opens; one waiting in the queue keeps the queue slot: the filled clock takes it out again
-    if (t.known) { const open = `<button class="jknown" data-s="select" data-key="${esc(t.key)}"><span style="min-width:0"><span class="k">${hl(t.key)}</span> <span class="chip">${esc(t.status ?? '')}</span><span class="tt">${hl(t.summary)}</span></span><span class="side"${((tip) => (tip ? ` title="${esc(tip)}"` : ''))(own(t.key) ? ticketTip(own(t.key)) : stateTip(t.known))}>in ${esc(GROUP_NAME[t.known] ?? t.known)} ›</span></button>`; if (t.known === 'queued') return `<div class="jkrow" data-key="${esc(t.key)}">${open}<span class="acts">${ibtn('queued', 'Remove from queue', `data-s="dequeue" data-key="${esc(t.key)}"`)}</span></div>`;
+    if (t.known) { const open = `<button class="jknown" data-s="select" data-key="${esc(t.key)}"><span style="min-width:0"><span class="k">${hl(t.key)}</span> <span class="chip">${esc(t.status ?? '')}</span><span class="tt">${hl(t.summary)}</span></span><span class="side"${((tip) => (tip ? ` title="${esc(tip)}"` : ''))(own(t.key) ? ticketTip(own(t.key)) : stateTip(t.known))}>in ${esc(((g) => GROUP_NAME[g] ?? g)(own(t.key) ? groupOf(own(t.key)) : t.known))} ›</span></button>`; if (t.known === 'queued') return `<div class="jkrow" data-key="${esc(t.key)}">${open}<span class="acts">${ibtn('queued', 'Remove from queue', `data-s="dequeue" data-key="${esc(t.key)}"`)}</span></div>`;
       // one you removed from the queue comes back with ▶ or the clock
       if (t.known === 'removed' && !neverOf(t)) return `<div class="jkrow" data-key="${esc(t.key)}">${open}<span class="acts" role="group" aria-label="${esc(t.key)}">${ibtn('play', 'Test this', `data-s="test-this" data-key="${esc(t.key)}"`, 'primary')}${ibtn('queue', 'Add to queue', `data-s="enqueue" data-key="${esc(t.key)}"`)}</span></div>`;
       return open; }
@@ -1464,10 +1481,11 @@ const ageTip = (iso, state) => `${AGE_WORD[state] ?? 'ended'} ${ago(iso)}`;
 // One ticket of yours: its sign, key and title, the verdict and how long it waits; under it why it waits, where the
 // person has something to answer or to look at first.
 function ticketRowHtml(t, st) {
+  const stage = (st.stages?.length ?? 1) > 1 ? t.stageName : null; // (cut off first in a narrow list: the tip has it too)
   const why = reasonOf(t, busyKey()); const since = sinceOf(t); const paused = t.state === 'paused' ? cutSays(t, true) ?? 'paused at a safe point' : null;
   const sign = needsMe(t) ? `<span class="g need-sign" title="needs you: ${t.state === 'needs-you' && !t.notSaved ? needSays(t) : esc(stateLabel(t))}">⚠</span>` : `<span class="g ${t.state === 'awaiting-approval' && !postFailed(t) ? 'ready' : dotOf(t)}"${t.state === 'awaiting-approval' ? ` title="${esc(stateLabel(t))}"` : ''}>●</span>`;
   const v = t.needsOk ? ((w) => `<span class="side g warn" style="width:auto" title="${w}">${w}</span>`)(homeOnly(runsNeed().filter((f) => t.needsOk.includes(f.dir))) ? 'needs another folder' : 'waits for your OK') : paused ? `<span class="side faint" title="${esc(paused)}">${esc(paused)}</span>` : t.draft?.verdict && t.state !== 'queued' ? `<span class="side g ${t.draft.verdict === 'pass' ? 'pass' : t.draft.verdict === 'fail' ? 'fail' : 'warn'}" style="width:auto">${esc(t.draft.verdict)}</span>` : '<span></span>';
-  return `<button class="s-ticket ${waitsForMe(t) ? 'needs-action' : ''} ${t.key === studio.sel ? 'on' : ''}" data-s="select" data-key="${esc(t.key)}">${sign}<b>${hl(t.key)}</b><span class="sum" title="${esc(t.summary)}">${hl(t.summary)}${(st.stages?.length ?? 1) > 1 && t.stageName ? ` <span class="faint">· ${esc(t.stageName)}</span>` : ''}</span>${v}${since ? `<span class="age${t.state === 'posted' ? ' s-when' : ''}" data-at="${esc(since)}" data-state="${esc(t.state)}" title="${esc(ageTip(since, t.state))}">${shortAge(since)}</span>` : '<span></span>'}${why ? `<span class="why" title="${esc(why)}">${esc(why)}</span>` : ''}</button>`;
+  return `<button class="s-ticket ${waitsForMe(t) ? 'needs-action' : ''} ${t.key === studio.sel ? 'on' : ''}" data-s="select" data-key="${esc(t.key)}">${sign}<b>${hl(t.key)}</b><span class="sum" title="${esc(`${t.summary}${stage ? ` · ${stage}` : ''}`)}">${hl(t.summary)}${stage ? ` <span class="faint">· ${esc(stage)}</span>` : ''}</span>${v}${since ? `<span class="age${t.state === 'posted' ? ' s-when' : ''}" data-at="${esc(since)}" data-state="${esc(t.state)}" title="${esc(ageTip(since, t.state))}">${shortAge(since)}</span>` : '<span></span>'}${why ? `<span class="why" title="${esc(why)}">${esc(why)}</span>` : ''}</button>`;
 }
 // the ages move on by themselves, without a redraw
 function refreshAges() { for (const e of document.querySelectorAll('#studio .s-ticket .age')) { const a = shortAge(e.dataset.at); if (e.textContent !== a) e.textContent = a; e.title = ageTip(e.dataset.at, e.dataset.state); } }
@@ -1717,7 +1735,7 @@ async function saveTyped(t, pid = studio.pid, { typing = false } = {}) {
 }
 // Jira's results say where the project has each ticket now, whatever changed it: a press on the row, or the ticket itself
 function knownRows() {
-  const known = new Map((studio.status?.tickets ?? []).map((t) => [t.key, t.state]));
+  const known = new Map((studio.status?.tickets ?? []).filter((t) => t.state !== 'skipped').map((t) => [t.key, t.state])); // (one out of scope is offered as a new one is: src/product/search.js, mark)
   for (const r of [studio.jira, studio.filterResult]) if (r?.ok) for (const t of r.tickets) { if (known.has(t.key)) t.known = known.get(t.key); else delete t.known; } // one taken out of the queue is the project's no longer
 }
 async function refreshFound() { await loadStatus(); renderStudio(); }
@@ -1860,7 +1878,7 @@ document.addEventListener('click', async (e) => {
     }
     { const job = told(); return act('toggle', () => S().on(pid, want, job)); }
   }
-  if (a === 'foreign-back') { studio.foreign = null; studio.pane = 'overview'; return showLoop(); }
+  if (a === 'foreign-back') { studio.pane = 'overview'; return showLoop(); }
   if (a === 'tools') { studio.showTools = !studio.showTools; return renderStudio(); }
   // the lane link: the Loop, on that lane
   if (a === 'lane') return showLoop(btn.dataset.lane);
@@ -1924,15 +1942,14 @@ document.addEventListener('click', async (e) => {
     if (bad) { say(bad.error ?? 'That did not work.', t.key); return renderStudio(); }
     if (studio.pid !== pid || studio.sel !== t.key) return;
     if (!t2?.draft || t2.draft.sha !== fp) { say('The draft changed. Read it again, then post.', t.key); return renderStudio(); }
-    const asked = confirmDialog(confirmPostHtml(t2, t2.draft, pid), [['back', 'Back'], ...(t2.canHide ? [['hide', 'Hide it (••••••)']] : []), ['post', t2.has?.length ? 'Post' : postLabel(t2.draft), 'primary']]);
-    const again = new Set(); for (const c of document.querySelectorAll('#overlay [data-again]')) c.onchange = () => { if (c.checked) again.add(c.dataset.again); else again.delete(c.dataset.again); };
-    const answer = await asked; if (answer === 'hide') return hideTyped(pid, t.key); if (answer !== 'post') return;
+    const again = new Set(); const answer = await askPost(t2, pid, again);
+    if (answer === 'hide') return hideTyped(pid, t.key); if (answer !== 'post') return;
     const r = await act('approve', () => S().approve(pid, t.key, fp, [...again]), t.key, pid);
     if (!r?.ok || (r.writes ?? []).some((w) => !w.ok) || studio.pid !== pid || studio.sel !== t.key || ticket()?.state !== 'posted') return r;
     studio.next = t.key; renderStudio(); if (!typing()) ($('#studio [data-s=next-draft]') ?? $('#studio #pin'))?.focus({ preventScroll: true }); $('#studio .s-pane')?.scrollTo({ top: 0 }); return r;
   }
   if (a === 'recheck') return act('recheck', async () => { const kept = await saveTyped(t); return kept.ok ? S().recheck(pid, t.key) : kept; }, t.key);
-  if (a === 'earlier-all') { studio.earlierAll = t.key; return renderStudio(); }
+  if (a === 'earlier-all') { studio.earlierAll = t.key; renderStudio(); land($('#earlier-draft [data-older]'))?.focus({ preventScroll: true }); return; } // (on the first one just opened: Tab goes to its button)
   if (a === 'restore-draft') return act('restore-draft', () => S().restoreDraft(pid, t.key, btn.dataset.at ?? 0), t.key);
   // "don't post" keeps the draft, with what was typed into it (an edit that cannot be saved, such as an emptied comment, stops here)
   if (a === 'reject') return act('reject', async () => { const kept = await saveTyped(t); return kept.ok ? S().reject(pid, t.key) : kept; }, t.key);

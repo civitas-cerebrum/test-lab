@@ -232,7 +232,9 @@ function tile(listKey, i, f) {
 }
 // a picture that cannot be read (empty, cut short, not an image) becomes a file tile: the file glyph and its name,
 // never the browser's broken-image icon; it still opens in the viewer
+// (a video that cannot be played says so in the viewer too, with the two ways to it: a good one can be of a kind this window does not know)
 document.addEventListener('error', (e) => {
+  const film = e.target; if (film?.tagName === 'VIDEO' && film.closest('.v-body')) { const f = state.viewer?.list[state.viewer.i]; if (!f) return; const no = document.createElement('div'); no.id = 'no-film'; no.className = 'dim'; no.style.textAlign = 'center'; no.innerHTML = `<span role="status">This video cannot be played here: it is damaged, empty or of a kind Test Lab does not play. Another program may play it.</span><br><br><button class="btn" data-openpath="${esc(f.path)}">open externally</button> <button class="btn" data-reveal="${esc(f.path)}">reveal in folder</button>`; const had = document.activeElement === film; film.replaceWith(no); if (had) no.querySelector('button').focus(); return; }
   const img = e.target; if (img?.tagName !== 'IMG') return; if (img.closest('.v-body')) { const no = document.createElement('div'); no.className = 'dim'; no.setAttribute('role', 'status'); no.style.padding = '16px'; no.textContent = 'This file cannot be shown as a picture: it is empty, damaged or not a picture. "open externally" opens it in another program.'; img.replaceWith(no); return; }
   const t = img.closest('.tile'); if (!t || t.classList.contains('broken')) return;
   // (not while the button is down on it: with the pressed picture gone the browser sends no click, and the preview stays shut)
@@ -454,8 +456,8 @@ function hydrateSteps() { for (const el of document.querySelectorAll('#detail .s
 function evidenceScopes(d) {
   const media = (f) => !f.working && !f.foreign;
   const n = new Map();
-  // counted like the tab: screenshots and videos
-  for (const f of d.files) if (media(f)) n.set(f.owner, (n.get(f.owner) ?? 0) + (f.kind === 'image' || f.kind === 'video' ? 1 : 0));
+  // counted like the tab: every file it lists
+  for (const f of d.files) if (media(f)) n.set(f.owner, (n.get(f.owner) ?? 0) + (f.runNote ? 0 : 1));
   return [...n].sort((a, b) => (a[0] === d.key ? -1 : b[0] === d.key ? 1 : b[1] - a[1]));
 }
 function evidenceScope(d) {
@@ -607,7 +609,7 @@ function drawDetail() {
   state.lazy = {}; state.lists = {};
   const docs = docsOf(d);
   const counts = {
-    scenarios: d.scenarios.length, evidence: scopedFiles(d).filter((f) => !f.working && (f.kind === 'image' || f.kind === 'video')).length,
+    scenarios: d.scenarios.length, evidence: scopedFiles(d).filter((f) => !f.working && !f.runNote).length,
     bugs: Math.max(d.bugs.filter((b) => b.verdict === 'bug' || b.verdict === 'real-in-source').length, d.reworks.length), docs: docs.ticket.length + docs.reports.length, posts: d.writes.length,
   };
   const content = { overview: tabOverview, scenarios: tabScenarios, evidence: tabEvidence, bugs: tabBugs, docs: tabDocs, posts: tabPosts, activity: tabActivity }[state.tab](d);
@@ -833,6 +835,9 @@ let opener = null; // what had the focus when the preview opened
 document.addEventListener('focusin', (e) => {
   const to = e.target.dataset?.edge; if (!to) return; const all = [...e.target.parentElement.querySelectorAll('button, a[href], video, [tabindex="0"]:not([data-edge])')]; (to === 'first' ? all[0] : all.at(-1))?.focus();
 });
+// (from the preview itself, where the keyboard is when it opens, the first Tab goes to its first control and Shift+Tab to its last;
+// caught on its way down, as the projects view keeps its keys to itself)
+window.addEventListener('keydown', (e) => { if (e.key !== 'Tab' || !['preview', 'viewer'].includes(e.target.id)) return; e.preventDefault(); const all = [...e.target.querySelectorAll('button, a[href], video, [tabindex="0"]:not([data-edge])')]; (e.shiftKey ? all.at(-1) : all[0])?.focus(); }, true);
 function openViewer(list, i) { state.viewer = { list, i }; showViewer(); }
 function stepViewer(n) { const v = state.viewer; if (!v) return; v.i = (v.i + n + v.list.length) % v.list.length; showViewer(); }
 function viewPath(p) { const name = p.split(/[\\/]/).pop(); const ext = name.split('.').pop().toLowerCase(); openViewer([{ path: p, name, kind: ext === 'md' ? 'doc' : ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) ? 'image' : ['mp4', 'webm', 'mov'].includes(ext) ? 'video' : 'text' }], 0); }

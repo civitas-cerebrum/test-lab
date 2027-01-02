@@ -104,7 +104,7 @@ function focusMark(root) {
   const box = /^(INPUT|TEXTAREA)$/.test(e.tagName) && typeof e.selectionStart === 'number';
   // a number box tells nobody where its caret is: only whether all of it was selected, as after Tab, can be seen
   const blind = e.tagName === 'INPUT' && !box && ['number', 'email'].includes(e.type); const all = blind && !!e.value && String(document.getSelection()) === e.value;
-  return { sel, blind: blind ? (all ? 'all' : 'end') : null, i: [...root.querySelectorAll(sel)].indexOf(e), text: data || e.id ? null : e.textContent, row: e.closest('.jkrow')?.dataset.key ?? null, key: e.closest('[data-key]')?.dataset.key ?? null, group: e.closest('[data-group]')?.dataset.group ?? null, writes: writesText(e) || box || blind, part: e.closest('.runctl') ? 'run' : e.closest('#pin') ? 'pin' : null, caret: box ? [e.selectionStart, e.selectionEnd, e.selectionDirection] : null, top: e.scrollTop, choice: byKeys.choice?.el === e ? { of: byKeys.choice, value: e.value } : null };
+  return { sel, blind: blind ? (all ? 'all' : 'end') : null, i: [...root.querySelectorAll(sel)].indexOf(e), text: data || e.id ? null : e.textContent, row: e.closest('.jkrow, .jrow')?.dataset.key ?? null, key: e.closest('[data-key]')?.dataset.key ?? null, group: e.closest('[data-group]')?.dataset.group ?? null, writes: writesText(e) || box || blind, part: e.closest('.runctl') ? 'run' : e.closest('#pin') ? 'pin' : null, caret: box ? [e.selectionStart, e.selectionEnd, e.selectionDirection] : null, top: e.scrollTop, choice: byKeys.choice?.el === e ? { of: byKeys.choice, value: e.value } : null };
 }
 // What moves by itself between the aim and the press: the list of tickets is sorted by what each is doing, so one that starts
 // running goes to the top and the rows below it move down; in Settings the project's folder and Jira answer late, and what
@@ -167,7 +167,7 @@ function nextPlace(root, m) {
   if (root.id === 'sheet') return seenOne(root, m.group && `[data-group="${CSS.escape(m.group)}"]`, '.s-body');
   if (m.sel.includes('[data-s="session-stop"]')) { const e = seenOne(root, '.ss-bar [data-s=session-continue]'); if (e) return e; } // (what is now in the place of Stop)
   // (a row of Jira's: the button that stands in the pressed one's place, else the row itself)
-  if (m.row) { const row = CSS.escape(m.row); const e = [...root.querySelectorAll(`.jkrow[data-key="${row}"] .acts button`)].at(-1) ?? seenOne(root, `.jknown[data-key="${row}"]`); if (e) return e; }
+  if (m.row) { const row = CSS.escape(m.row); const e = [...root.querySelectorAll(`:is(.jkrow, .jrow)[data-key="${row}"] .acts button`)].at(-1) ?? seenOne(root, `.jknown[data-key="${row}"]`); if (e) return e; }
   return (m.part === 'run' ? seenOne(root, '.runctl button') : null) ?? seenOne(root, m.part && '#pin', '[data-s=session-reattach]', '[data-s=sessions-back]', m.key && `.s-ticket[data-key="${CSS.escape(m.key)}"]`, '#pin', '.s-ticket.on', '.ss-row.sel', '.s-ticket', '.ss-row', '#s-find');
 }
 // give the focus back: to the same control, else to its next place. Only when the redraw took it away.

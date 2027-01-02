@@ -159,7 +159,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
   const safe = (fn) => async (_e, ...args) => { try { return await fn(...args); } catch (err) { return { ok: false, error: String(err?.message ?? err).slice(0, 400) }; } };
   // set: there is one that can be used now. One that the keychain does not give is none, and the page says so
   const jiraSet = (p) => { const x = signInFor(p.jira.site, p.jira.email); if (x.token) return { jiraTokenSet: true, ...(x.from === 'pipeline' ? { jiraTokenFromPipeline: true } : {}) }; return { jiraTokenSet: false, ...(vault.locked(tokenName(p.jira.site, p.jira.email)) ? { jiraTokenLocked: true } : x.why ? { jiraTokenWhy: `${x.why}.` } : {}) }; };
-  const pub = (p) => ({ ...p, repoUnsure: !!p.repo && !isFull(p.repo), repoGone: isFull(p.repo) && !require('node:fs').existsSync(p.repo), ...jiraSet(p), accounts: p.accounts.map((a) => ({ ...a, passwordSet: vault.has(`account:${p.id}:${a.env}`) })), properties: (p.properties ?? []).map((x) => ({ ...x, valueSet: x.secret ? vault.has(`prop:${p.id}:${x.name}`) : !!x.value })), githubSet: vault.has('github:token'), githubLocked: vault.locked('github:token') });
+  const pub = (p) => ({ ...p, repoUnsure: !!p.repo && !isFull(p.repo), repoGone: isFull(p.repo) && !require('node:fs').existsSync(p.repo), ...jiraSet(p), accounts: p.accounts.map((a) => ({ ...a, passwordSet: vault.has(`account:${p.id}:${a.env}`) })), properties: (p.properties ?? []).map((x) => ({ ...x, ...(x.secret && projects.inPlain(p.id).some((y) => y.name === x.name) ? { plain: true } : {}), valueSet: x.secret ? vault.has(`prop:${p.id}:${x.name}`) : !!x.value })), githubSet: vault.has('github:token'), githubLocked: vault.locked('github:token') });
 
   // The list of projects was damaged, its copy too: a first start again, unless it is said. The file that was put aside, until
   // a project is saved (a list from which every project was removed is there, and empty).
@@ -246,7 +246,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     if (before && before.repo !== r.project.repo) pipeline.leftFolder(r.project.id, before.repo);
     const keep = new Set(r.project.properties.filter((x) => x.secret).map((x) => x.name));
     for (const x of before?.properties ?? []) if (x.secret && !keep.has(x.name)) vault.delete(`prop:${r.project.id}:${x.name}`);
-    for (const x of r.project.properties) { const v = secrets[x.name]; if (x.secret && typeof v === 'string' && v) vault.set(`prop:${r.project.id}:${x.name}`, v); }
+    for (const x of r.project.properties) { const v = secrets[x.name]; if (x.secret && typeof v === 'string' && v) { vault.set(`prop:${r.project.id}:${x.name}`, v); projects.dropPlain(r.project.id, x.name); } }
     dropPasswords(before, r.project); { const had = before && tokenName(before.jira.site, before.jira.email); if (more) { if (had) dropTokens(new Set([had])); } else { if (had) setupTokens.add(had); setupOver(); } } // (more: another setup waits to be gone on with, and may use what it stored)
     for (const a of r.project.accounts) { const pw = passwords[a.env]; if (typeof pw === 'string' && pw) vault.set(`account:${r.project.id}:${a.env}`, pw); }
     if (typeof githubToken === 'string' && githubToken.trim()) vault.set('github:token', githubToken.trim());
@@ -325,6 +325,14 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     if (part.never) Promise.resolve().then(() => pipeline.poll(r.project.id)).catch(() => {}); // what is picked up changed
     if (part.environments || part.stageEnvironment) pipeline.retryWaiting(r.project.id); // a ticket may have waited for its environment
     return { ok: true, project: pub(r.project), ...(gone.length ? { gone } : {}) };
+  }));
+  // Settings → Project: a secret property whose value stands in the project file in plain text, typed by the person: { name, value }.
+  // First into the vault, then out of the file
+  ipcMain.handle('studio-save-secret', safe(({ pid, name, value }) => {
+    const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };
+    if (!p.properties.some((x) => x.secret && x.name === name)) return { ok: false, error: 'No such secret property' }; if (typeof value !== 'string' || !value.trim()) return { ok: false, error: 'Type its value' };
+    vault.set(`prop:${p.id}:${name}`, value); projects.dropPlain(p.id, name); onProjectsChanged();
+    return { ok: true, project: pub(projects.get(p.id)) };
   }));
   ipcMain.handle('studio-save-queries', safe(({ pid, jql, filters, known }) => {
     const p = projects.get(String(pid)); if (!p) return { ok: false, error: 'No such project' };

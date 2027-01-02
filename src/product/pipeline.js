@@ -377,8 +377,9 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   const heard = (ev) => { if (JOURNAL[ev.kind]) journal(ev.target.pid, { what: JOURNAL[ev.kind], key: ev.target.key, why: ev.body }); tell(ev); };
   // Every secret a run of this project can see. Anything the agent prints is masked with these before it is stored,
   // shown or drafted; what it already sent to Claude cannot be taken back, which is why the brief asks it not to print them.
+  const plainIn = (project) => projects.inPlain?.(project.id) ?? []; // (what somebody wrote into the project file for a secret is covered like one)
   const secretsOf = (project) => [vault.get('claude:api-key'), jiraToken(project), pipelineToken(), vault.get('github:token'),
-    ...(project.properties ?? []).filter((x) => x.secret).map((x) => vault.get(`prop:${project.id}:${x.name}`)),
+    ...(project.properties ?? []).filter((x) => x.secret).map((x) => vault.get(`prop:${project.id}:${x.name}`)), ...plainIn(project).map((x) => x.value),
     ...project.accounts.map((a) => vault.get(`account:${project.id}:${a.env}`))].filter((v) => typeof v === 'string' && v.length >= 4).flatMap((v) => [...new Set([v, v.normalize('NFC'), v.normalize('NFD')])]) // (an é can be written as one character or as two)
     .sort((a, b) => b.length - a.length);
   // (in every way a program writes it down: in JSON, in an address, in a page, in base64)
@@ -393,7 +394,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // (a project that was given another folder: the files its earlier runs left are held against the env files of theirs too)
   const envDirs = (project) => [...new Set([project.repo, projects.get(project.id)?.repo, ...Object.values(peek(project.id).tickets).flatMap((t) => (t.runs ?? []).map((r) => r.repo))])].filter((d, i) => isFull(d) && (!i || isDir(d))); // (one without its full path is another folder at each start: nothing is read there)
   const envNow = (project, unread, shown) => { const k = envKept.get(project.id); const dirs = envDirs(project); const of = dirs.join('\n'); if (shown && k?.of === of && (Date.now() - k.at < 30e3 || Date.now() - walked < 1000)) return k.list; const list = dirs.flatMap((d) => envSecrets(d, unread)); walked = Date.now(); envKept.set(project.id, { of, at: walked, list }); return list; };
-  const knownIn = (project, { shown = false } = {}) => { const unread = []; const known = [...envNow(project, unread, shown), ...[['the Claude key', 'claude:api-key'], ['the Jira token', null], ["the QA pipeline's Jira token", pipelineToken], ['the GitHub token', 'github:token'], ...(project.properties ?? []).filter((x) => x.secret).map((x) => [x.name, `prop:${project.id}:${x.name}`]), ...project.accounts.map((a) => [`${a.env}_PASSWORD`, `account:${project.id}:${a.env}`])].map(([name, id]) => ({ name, value: typeof id === 'function' ? id() : id ? vault.get(id) : jiraToken(project) })).filter((x, i, all) => typeof x.value === 'string' && x.value.length >= 6 && !(x.name === "the QA pipeline's Jira token" && all.some((y) => y !== x && y.value === x.value)))]; known.unread = unread; return known; };
+  const knownIn = (project, { shown = false } = {}) => { const unread = []; const known = [...envNow(project, unread, shown), ...[['the Claude key', 'claude:api-key'], ['the Jira token', null], ["the QA pipeline's Jira token", pipelineToken], ['the GitHub token', 'github:token'], ...(project.properties ?? []).filter((x) => x.secret).map((x) => [x.name, `prop:${project.id}:${x.name}`]), ...project.accounts.map((a) => [`${a.env}_PASSWORD`, `account:${project.id}:${a.env}`])].map(([name, id]) => ({ name, value: typeof id === 'function' ? id() : id ? vault.get(id) : jiraToken(project) })).concat(plainIn(project)).filter((x, i, all) => typeof x.value === 'string' && x.value.length >= 6 && !(x.name === "the QA pipeline's Jira token" && all.some((y) => y !== x && y.value === x.value)))]; known.unread = unread; return known; };
   const looksSecret = (what, found) => { const not = found.filter((x) => x.startsWith('it could not')); const has = found.filter((x) => !not.includes(x)); return [has.length ? `${what} has what looks like a secret: ${has.join(', ')}.` : null, ...not.map((x) => `${what} ${x.slice(3)}.`)].filter(Boolean).join(' ') || null; };
   const unreadEnv = (known) => [unreadFiles(known), known.unread?.more ? 'This project has more than 4,000 folders. Env files in the rest were not looked for, so this was not checked for the secrets in them.' : null].filter(Boolean).join(' ') || null;
   const unreadFiles = (known) => (known.unread?.length ? `${known.unread.slice(0, 3).join(', ')}${known.unread.length > 3 ? ` and ${known.unread.length - 3} more` : ''} could not be read, so this was not checked for the secrets in ${known.unread.length > 1 ? 'them' : 'it'}.` : null);
@@ -2616,12 +2617,15 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // sends them again only by ticking them. [{ id, w: the write that did it }]
   // past: a bug that was filed from another draft: it is there, and this post did not file it. Its comment does not name it
   // under "Bugs filed", and nothing counts it as filed with this post
+  // The line of the bugs filed joins a comment on its way (withBugKeys), in a draft that had one of its bugs refused also before
+  // the comment goes: with it or without it, or with other bugs in it, it is the same comment
+  const sameComment = (a, b) => { const bare = (s) => String(s).trim().replace(/\n\nBugs filed: [A-Z][A-Z0-9_]*-\d+(?: \(|, |$)[^\n]*$/, '').trim(); return bare(a) === bare(b); };
   function hasAlready(t, d) {
     if (!d || d.by === 'assistant' && !d.defects?.length) return [];
     const sent = (t.sent ?? (t.posted?.writes ?? []).filter((w) => w.ok && !w.key && w.kind !== 'defect').map((w) => ({ ...w, at: t.posted.at }))).filter((w) => Date.parse(w.at) > Date.parse(d.at));
     const last = (kind, same) => sent.filter((w) => w.kind === kind && same(w)).at(-1); const out = []; const add = (id, w) => { if (w) out.push({ id, w: { ...w, ok: true, before: true } }); };
     for (const x of d.defects ?? []) { const b = filedBefore(t, x.summary); if (b?.key || b?.said) add(`bug:${x.summary}`, { kind: 'defect', ...(b.of === d.at ? {} : { past: true }), ...(b.key ? { key: b.key } : { said: true }), title: x.summary, ...(b.url ? { url: b.url } : {}) }); }
-    if (d.text != null) add('comment', last('comment', (w) => w.text == null || w.text.trim() === d.text.trim()));
+    if (d.text != null) add('comment', last('comment', (w) => w.text == null || sameComment(w.text, d.text)));
     for (const a of d.attachments ?? []) add(`file:${a.path}`, last('attachment', (w) => w.path === a.path));
     if (d.move) add('move', last('move', (w) => w.to === d.move)); if (d.pr) add('pr', last('pr-comment', (w) => w.text == null || w.text === d.pr.text));
     return out;
@@ -3112,8 +3116,12 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       }
       if (!(await fileOne(jira, project, key, x, writes, doing, auto, look, commentWent))) unfiled.push(x.summary);
     }
+    // By hand as by itself: a bug Jira refused holds back what comes after it. The comment names the new bugs and is never
+    // changed once it is there, so sent now it would leave this one out for good; and nobody finds the ticket moved without it.
+    // (Not for one without an answer: whether that is in Jira only the person can say, and then without its key.)
+    const refused = auto || !d.text ? [] : writes.filter((w) => w.kind === 'defect' && !w.ok && !w.unsure); const waits = refused.length > 0;
     if (d.text && goes('comment')) { const why = auto && isGated(project) ? looksSecret('The comment', secretsIn(withBugKeys(d.text, writes), known)) : null; if (why) d.secrets = [...(d.secrets ?? []), why]; } // with the bugs' keys and titles in it
-    if (d.text && goes('comment') && await still() && goes('comment')) {
+    if (d.text && !waits && goes('comment') && await still() && goes('comment')) {
       const text = withBugKeys(d.text, writes); const was = d.tried?.comment;
       try { await look(); const c = await once({ kind: 'comment', text: was?.text ?? text }, was?.at, () => { doing({ kind: 'comment', text }); return jira.comment(key, text); }); url = c.url; if (c.found) for (const w of writes) if (w.kind === 'defect' && w.ok && w.key && !String(was.text ?? '').includes(w.key)) w.unnamed = true; writes.unshift({ kind: 'comment', ok: true, url: c.url, ...(c.found && was.text !== text ? { note: 'an earlier try had arrived, with the text from before your last edit' } : {}), ...alone('comment') }); }
       catch (err) {
@@ -3125,7 +3133,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       }
       doing(null);
     }
-    for (const a of d.attachments?.length && goes('evidence') && await still() ? d.attachments : []) {
+    for (const a of d.attachments?.length && !waits && goes('evidence') && await still() ? d.attachments : []) {
       if (!goes('evidence')) break;
       if (auto) { const why = fileSecret(a, known) ?? unreadEnv(known); if (why) { d.secrets = [...(d.secrets ?? []), why]; break; } }
       const w = { kind: 'attachment', name: a.name, path: a.path };
@@ -3135,7 +3143,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     let shut = false; // closed while the proof was asked for: what is left stays here
     const noComment = writes.some((w) => w.kind === 'comment' && !w.ok);
     if (d.move && noComment && !auto) writes.push({ kind: 'move', ok: false, to: d.move, retry: true, waits: true, error: MOVE_WAITS }); // by hand as by itself: nobody finds the ticket moved with nothing on it that says why
-    else if (d.move && goes('move')) {
+    else if (d.move && !waits && goes('move')) {
       if ((![stage.onPass, stage.onFail].includes(d.move) && !(d.asked && !auto)) || pr.moves.never.includes(d.move)) writes.push({ kind: 'move', ok: false, to: d.move, retry: false, rule: true, error: 'not a move this stage may make' });
       else {
         try {
@@ -3149,20 +3157,20 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       doing(null);
     }
     if (d.pr && shut) { if (!auto) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: true, todo: true, error: CLOSING }); }
-    else if (d.pr && goes('pr') && await still() && goes('pr')) {
+    else if (d.pr && !waits && goes('pr') && await still() && goes('pr')) {
       const gh = stopping(githubFor(), stopOf(pid, key, (x) => x?.state === 'posting' && x.sending?.sha === approvedSha));
       if (!gh) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: true, error: noGithub() });
       else { try { await look(); doing({ kind: 'pr-comment' }); const c = await gh.comment(d.pr.url, d.pr.text); writes.push({ kind: 'pr-comment', ok: true, url: c.url, ...alone('pr') }); } catch (err) { pass(err); writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: !err.unsure, ...(err.unsure ? { unsure: true } : {}), error: saidError(err, PR_MAYBE) }); } }
     }
     if (!auto && !unfiled.length) writes.push(...barredOf(d)); // what the sign-off rule kept back is told with the rest
-    let note = failNote(writes); track.doing = null; // the last write is settled: only its record is left
+    let note = failNote(writes); if (waits) note = `${note.replace(/[.\s]+$/, '')}. ${waitsSays(refused.length)}`; track.doing = null; // the last write is settled: only its record is left
     const kept = record(pid, key, () => update(pid, (st) => {
       const x = st.tickets[key]; if (x?.state !== 'posting') return; delete x.sending; movedBy(x, writes); seenAs(x, now_); if (!auto && !moved && now_.status) seenIn(x, now_.status);
       if (left && x.draft) { if (!left.unsure) { x.outside = true; if (left.status) seenIn(x, left.status); } x.draft.left = left.why; }
       if (auto || d.asked || (unfiled.length && !(x.draft?.by === 'assistant' && x.draft.prior))) {
         // what went is done; what was refused, what is not allowed and what depends on either waits for the person. By hand
         // too when a bug is among it: Retry posting has no text for a bug, the draft does (to send as it is, or changed)
-        for (const y of x.draft.defects ?? []) { const z = d.defects.find((q) => q.summary === y.summary); if (z?.hold) y.hold = z.hold; if (z?.secret) y.secret = z.secret; }
+        for (const y of x.draft.defects ?? []) { const z = d.defects.find((q) => q.summary === y.summary); if (z?.hold) y.hold = z.hold; if (z?.secret) y.secret = z.secret; if (refused.some((w) => w.title === y.summary)) y.refused = true; else delete y.refused; }
         if (d.secrets?.length) x.draft.secrets = d.secrets;
         fold(x, writes);
         if (allGone(x.draft)) { const no = barredOf(x.draft); note = failNote([...writes, ...no]); closeDraft(x, { state: 'posted', sha: approvedSha, status: now_.status, note: failNote([...earlyWrites(x.draft), ...no]) }); }
@@ -3320,13 +3328,18 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     });
     return dup ? { ok: false, error: `${out[0].name} is already attached` } : r;
   }
+  // What the rest of a draft waits for when Jira refused bugs that its comment names; none of them left in the draft: for nothing.
+  // Said anew when one is left out or put back, as the failure stays on the ticket until the next post
+  const waitsSays = (n, out = 0) => (n === 1 ? 'The rest waits for this bug, as the comment names it. "Don\'t file" leaves the bug out' : n ? 'The rest waits for these bugs, as the comment names them. "Don\'t file" leaves a bug out' : `${out === 1 ? 'This bug is' : 'These bugs are'} left out, so the rest can go now`);
+  const WAITS = /(?:The rest waits for (?:this bug|these bugs), as the comment names (?:it|them)\. "Don't file" leaves (?:the|a) bug out|(?:This bug is|These bugs are) left out, so the rest can go now)$/;
+  const waitsNow = (t) => { const n = (l) => (l ?? []).filter((x) => x.refused).length; const [left, out] = [n(t.draft.defects), n(t.draft.dropped)]; if (left + out && WAITS.test(t.error ?? '')) t.error = t.error.replace(WAITS, () => waitsSays(left, out)); };
   function changeDraft(pid, key, fn) {
     let out = null; let why = null; const project = projects.get(pid);
     if (gating.has(`${pid}:${key}`)) return { ok: false, error: "The team's check is reading this draft. Try again in a moment." };
     update(pid, (st) => {
       const t = st.tickets[key];
       if (!t?.draft || t.state !== 'awaiting-approval' || !project) return;
-      const did = fn(t.draft, t); if (did !== true) { why = did || null; return; }
+      const did = fn(t.draft, t); if (did !== true) { why = did || null; return; } waitsNow(t);
       delete t.draft.due; t.draft.inHand = true; if (unreadIn(t.draft).length) t.draft.byHand = true; // the person has it in hand: it goes when they post it
       t.draft.warnings = t.draft.text ? commentWarnings(t.draft.text, project.practices, t.draft.verdict) : [];
       if (t.draft.doubts?.verdict) t.draft.doubts.verdict = against(t.draft, knownIn(project)); // the line quotes the text as it is now

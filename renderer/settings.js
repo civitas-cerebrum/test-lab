@@ -208,7 +208,7 @@ function projectHtml() {
     ${kv('Check Jira every', `<span class="frow2">${sheetSel('wf.pollMinutes', withStored(POLL_EVERY, p.workflow.pollMinutes, (n) => `${n} minutes`), held(p, 'wf.pollMinutes'))}${said('wf.pollMinutes')}</span>`)}
     <h4>Every run</h4>${projectRunHtml(p)}${notesHtml(p)}
     <h4>How results are reported</h4>${projectRulesHtml(p)}
-    ${accessHtml(p)}${customHtml(p)}${removeHtml(p)}</section>`;
+    ${accessHtml(p)}${plainSecretsHtml(p)}${customHtml(p)}${removeHtml(p)}</section>`;
 }
 // what every run of the project is told besides the ticket (the project's own notes; asked for in the long setup too)
 const notesHtml = (p) => `<div class="kvrow" id="sheet-notes-row"><label class="dim" for="sheet-notes">Tell every run</label><div class="kv"><textarea id="sheet-notes" data-part="notes" rows="3" placeholder="e.g. Feature flags are switched in the admin panel; staging resets every night">${esc(held(p, 'notes'))}</textarea><span class="frow2"><span class="faint">Anything the agent should know. Each run gets it with its ticket.</span>${said('notes')}</span></div></div>`;
@@ -324,7 +324,7 @@ function renderSheet() {
   // a redraw (Jira answering, a save) keeps what is being typed: unsaved field text, the focus and the caret
   const keyOf = (x) => x?.matches?.('input, textarea, select, button[id]') ? (x.id ? `#${x.id}` : [...x.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join('')) : null;
   const kept = sheet.jira?.me ? [] : [...el.querySelectorAll('[data-sheet-jira-token]')].map((x) => [keyOf(x), x.value]);
-  kept.push(...[...el.querySelectorAll('[data-access$=":password"], [data-sheet-claude-key], [data-sheet-github-token]')].map((x) => [keyOf(x), x.value]));
+  kept.push(...[...el.querySelectorAll('[data-access$=":password"], [data-sheet-claude-key], [data-sheet-github-token], [data-plain-secret]')].map((x) => [keyOf(x), x.value]));
   sheet.drawing = true; // a box taken away by the redraw loses the focus too, but nobody left it
   try {
   el.innerHTML = `<div class="s-card" data-where="${sheet.mode === 'settings' ? 'settings' : `start:${ONBOARD_STEPS[sheet.step]}`}"><div class="s-head">${head}<button class="x" data-sheet="close" aria-label="Close Settings">esc ✕</button></div>${links}<div class="s-body">${body}</div>${foot ? `<div class="s-foot">${foot}</div>` : ''}</div>`;
