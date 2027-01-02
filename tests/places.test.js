@@ -28,7 +28,9 @@ const RIGHT = 'shop.atlassian.net';
     return w;
   };
   // what the shell of the last session got, and what it was told
-  const shellOf = (repo) => { const s = kit.starts().filter((x) => JSON.stringify(x).includes(repo)).at(-1); assert(s, 'no session'); const jobs = path.join(claude, 'jobs'); const last = fs.readdirSync(jobs).map((d) => path.join(jobs, d)).filter((d) => fs.readFileSync(path.join(d, 'state.json'), 'utf8').includes(repo)).sort((a, b) => fs.statSync(b).birthtimeMs - fs.statSync(a).birthtimeMs)[0]; const f = path.join(last, 'env.sh'); return { env: fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '', said: JSON.stringify(s) }; };
+  // (by the values, not by the text of the JSON: there the backslashes of a path on Windows stand twice)
+  const names = (x, repo) => (typeof x === 'string' ? x.includes(repo) : !!x && typeof x === 'object' && Object.values(x).some((y) => names(y, repo)));
+  const shellOf = (repo) => { const s = kit.starts().filter((x) => names(x, repo)).at(-1); assert(s, 'no session'); const jobs = path.join(claude, 'jobs'); const last = fs.readdirSync(jobs).map((d) => path.join(jobs, d)).filter((d) => names(JSON.parse(fs.readFileSync(path.join(d, 'state.json'), 'utf8')), repo)).sort((a, b) => fs.statSync(b).birthtimeMs - fs.statSync(a).birthtimeMs)[0]; const f = path.join(last, 'env.sh'); return { env: fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '', said: JSON.stringify(s) }; };
 
   { // 1 what counts as the same address, and what is a question
     const w = await make(); assert.deepEqual(w.waits(), [], 'saved by the person');
