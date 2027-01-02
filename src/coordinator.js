@@ -43,7 +43,7 @@ function createPrefs(file) {
   // One that is there and cannot be read now is not taken for none: the choices stay as last known, and nothing is written over it.
   // A damaged one is put aside, and its last good copy takes its place (src/product/safe-file.js).
   let last = null; const held = () => { try { fs.readFileSync(file); return null; } catch (err) { return err.code === 'ENOENT' ? null : err.code ?? 'error'; } };
-  const safe = require('./product/safe-file').createSafeFile({ file, what: "the coordinator's settings", space: 2 }); let lost = null; safe.heard((e) => { if (!e.restored) lost = e; });
+  const safe = require('./product/safe-file').createSafeFile({ file, what: "the coordinator's settings", space: 2 }); let lost = null; let back = null; let tell = null; safe.heard((e) => { if (!e.restored) lost = e; else if (tell) tell(e); else back = e; });
   const unsure = (unread) => ({ ...DEFAULTS, stoppedByUser: true, unread }); const save = (x) => { try { fs.mkdirSync(path.dirname(file), { recursive: true }); safe.write(x); } catch { /* next time */ } };
   const read = () => {
     const no = held(); if (no) return last ? { ...DEFAULTS, ...last } : unsure(`${file} cannot be read (${no})`);
@@ -54,6 +54,7 @@ function createPrefs(file) {
   };
   return {
     read,
+    restored(fn) { tell = fn; if (back) fn(back); back = null; }, // its copy took its place: read before anybody could be told
     set(patch) {
       const next = { ...read(), ...patch, at: new Date().toISOString() }; if ('stoppedByUser' in patch) delete next.unread; last = next; if (!held()) save(next); return next;
     },
@@ -515,12 +516,12 @@ const read = () => { let names = []; try { names = fs.readdirSync(dir); } catch 
 // projects: [{ name, permissions (in words), status (pipeline.status), sessions (pipeline.sessions) }]. No secrets, no session ids:
 // the coordinator reads states, it does not reach into a session. writtenAt: written anew at every look (20 s), changed or
 // not, so an old time says that Test Lab is closed. needsOwner: the ticket does not start by itself, the owner decides. waitsBecause: why a draft is not sent by itself. notDone: what of a post is not known to be in Jira, or was not sent, one sentence each. jiraError: the last
-// Jira check failed with this; jiraErrorKind: signin, keychain, site or unreachable, where that is known. foldersNeedOk: the folders
+// Jira check failed with this; startsInTurn: 1 for the ticket that starts next by itself, 2 for the one after it; jiraErrorKind: signin, keychain, site or unreachable, where that is known. foldersNeedOk: the folders
 // Claude Code was not told runs may work in: a queued ticket that needs one waits, and its error says so. estimatedCostUsd: the ticket's latest run in all, over the times it was continued.
 function sessionsBody(projects, { lastEvent = 0, at = new Date().toISOString() } = {}) {
   return { note: 'Written by Test Lab. Read-only: ask for a run with run-requests/, never change this file.', writtenAt: at, lastEvent, projects: projects.map(({ name, permissions, status, sessions = [], rules = null }) => ({
     project: name, autoPickup: !!status.on, withoutApproval: permissions ?? null, checkedJiraAt: status.lastPoll ?? null, jiraError: status.lastError ?? null, jiraErrorKind: status.lastError ? status.lastErrorKind ?? null : null, ...(status.more ? { moreThanListed: status.more } : {}), ...(status.stagesAside?.length ? { stagesNotAsked: status.stagesAside.map((x) => `${x.name}: ${x.why}`) } : {}), ...(status.doubtful ? { waitsForOwner: status.doubtful } : {}), foldersNeedOk: status.trust?.dirs ?? [], ...(rules ? { rules } : {}),
-    tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null, ...((l) => (l.length ? { notDone: l } : {}))(notDone(ticketParts(t).filter((w) => t.state === 'awaiting-approval' ? unknown(w) || (t.unsettled ?? []).includes(w) : t.state !== 'posting'))), waitsBecause: t.waits ?? [], ...(t.decide ? { needsOwner: choiceOf(t, status.active?.key ?? status.asking ?? null) } : {}), ...(t.deferred ? { waits: { until: t.deferred.until, reason: t.deferred.reason } } : {}), ...(t.state === 'awaiting-approval' && t.draft?.gate?.blocked ? { stoppedByCheck: `${t.draft.gate.blocked.what}: ${t.draft.gate.blocked.why}` } : {}),
+    tickets: (status.tickets ?? []).map((t) => { const s = sessions.find((x) => x.key === t.key); return { ticket: t.key, summary: t.summary ?? '', state: t.state, stage: t.stageName ?? null, verdict: t.draft?.verdict ?? null, error: t.error ?? null, ...((l) => (l.length ? { notDone: l } : {}))(notDone(ticketParts(t).filter((w) => t.state === 'awaiting-approval' ? unknown(w) || (t.unsettled ?? []).includes(w) : t.state !== 'posting'))), ...(t.place ? { startsInTurn: t.place } : {}), waitsBecause: t.waits ?? [], ...(t.decide ? { needsOwner: choiceOf(t, status.active?.key ?? status.asking ?? null) } : {}), ...(t.deferred ? { waits: { until: t.deferred.until, reason: t.deferred.reason } } : {}), ...(t.state === 'awaiting-approval' && t.draft?.gate?.blocked ? { stoppedByCheck: `${t.draft.gate.blocked.what}: ${t.draft.gate.blocked.why}` } : {}),
       session: s ? { state: s.unsaved ? 'ended' : s.state, needs: s.unsaved ? null : s.waiting ?? null, startedAt: s.startedAt, estimatedCostUsd: s.total ?? null } : null }; }),
   })) };
 }

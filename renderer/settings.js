@@ -41,10 +41,10 @@ function unsavedIn(p) {
   for (const r of x.env) row('The environment', r.name.trim() || r.stored?.name, envProblem(r, x.env), r.stored || any(r.name, r.url), saved(r));
   x.acc.forEach((r, i) => { const pw = box(`[data-access="acc:${i}:password"]`); row('The account', r.label.trim() || r.stored?.label, accProblem(r, x.acc), r.stored || pw || any(r.label, r.username), saved(r) && !pw); });
   out.push(...customUnsaved(p));
-  const h = sheet.held?.[p.id] ?? {}; const no = (k) => sheet.said?.[k]?.text?.replace(/^Not saved: /, '') ?? 'It could not be saved.';
-  for (const k of Object.keys(h)) if (k.startsWith('stageName.')) out.push(['The name of a stage', h[k], no(k)]);
+  const h = sheet.held?.[p.id] ?? {}; const no = (k) => sheet.said?.[k]?.text?.replace(/^Not saved: /, '') ?? 'It could not be saved.'; const refused = (k) => (/^Not saved: /.test(sheet.said?.[k]?.text ?? '') ? no(k) : null);
   if ('notes' in h) out.push(['What you tell every run', '', no('notes')]); if ('practices.testData.seed' in h && !('practices.testData.mode' in h)) out.push(['The seed command', '', no('practices.testData.seed')]);
-  if (sheet.envFail) out.push(['The test environment name', sheet.envEdit, sheet.envNote]); if ('practices.defects.mode' in h) out.push(['How bugs are reported', '', 'Choose the issue type for bugs.']); if ('practices.testData.mode' in h) out.push(['The test data choice', '', 'Give the seed command.']);
+  if (sheet.envFail) out.push(['The test environment name', sheet.envEdit, sheet.envNote]); if ('practices.defects.mode' in h) out.push(['How bugs are reported', '', refused('practices.defects.mode') ?? 'Choose the issue type for bugs.']); if ('practices.testData.mode' in h) out.push(['The test data choice', '', refused('practices.testData.mode') ?? 'Give the seed command.']);
+  for (const k of Object.keys(h)) if (k !== 'notes' && !k.startsWith('practices.testData.') && !(k.startsWith('practices.defects.') && 'practices.defects.mode' in h)) out.push(k.startsWith('stageName.') ? ['The name of a stage', h[k], no(k)] : [PART_LABEL[k] ? `"${PART_LABEL[k]}"` : 'The environment of a stage', '', no(k)]);
   if ((sheet.data?.groups ?? []).some((g) => g.fields.some((f) => { const v = String(sheet.values?.[f.id] ?? '').trim(); return v && v !== String(f.value ?? '').trim(); }))) out.push(['Something in the QA loop workspace\'s own files', '', 'It is saved with "save" there.']);
   if (box('[data-sheet-jira-token]')) out.push(['The new Jira token', '', 'It is saved with "sign in again".']); if (box('[data-sheet-github-token]')) out.push(['The new GitHub token', '', 'It is saved with "save the token".']); if (box('[data-sheet-claude-key]')) out.push(['The Claude API key', '', 'It is saved with "check and save".']);
   return out;
@@ -205,7 +205,7 @@ function projectHtml() {
     ${kv('Project folder', `<code>${esc(p.repo ?? '')}</code>${p.repoUnsure || p.repoGone ? `<div class="s-warn" id="sheet-folder" role="status">${p.repoUnsure ? 'This folder was saved without its full path, so which one it means is not known, and no test starts.' : 'This folder is not there any more, and no test starts. Put it back, or choose the right one.'} Nothing else of the project is saved until then; what you typed stays here. <button type="button" class="link-btn" data-sheet="other-folder">Choose it again</button></div>` : ''}${said('repo')}`)}
     ${kv('<label for="sheet-env">Test environment name</label>', `<span class="frow2"><input id="sheet-env" type="text" data-sheet-env="${esc(p.id)}" value="${esc(v)}" placeholder="${esc(first)}" spellcheck="false" style="width:220px">${sheet.envNote ? `<span class="${sheet.envFail ? 'g fail' : 'dim'}" style="width:auto">${esc(sheet.envNote)}</span>` : ''}</span>
       <div class="faint">Where merged work is confirmed.${hasLoop() ? ` Names the Loop's lanes ("Rework on ${esc(v.trim() || first)}");` : ''} Empty: the first environment's name.</div>`)}
-    ${kv('Check Jira every', `<span class="frow2">${sheetSel('wf.pollMinutes', withStored(POLL_EVERY, p.workflow.pollMinutes, (n) => `${n} minutes`), p.workflow.pollMinutes)}${said('wf.pollMinutes')}</span>`)}
+    ${kv('Check Jira every', `<span class="frow2">${sheetSel('wf.pollMinutes', withStored(POLL_EVERY, p.workflow.pollMinutes, (n) => `${n} minutes`), held(p, 'wf.pollMinutes'))}${said('wf.pollMinutes')}</span>`)}
     <h4>Every run</h4>${projectRunHtml(p)}${notesHtml(p)}
     <h4>How results are reported</h4>${projectRulesHtml(p)}
     ${accessHtml(p)}${customHtml(p)}${removeHtml(p)}</section>`;
@@ -455,7 +455,7 @@ async function folderAgain() {
   const R = await window.lab.studio.repoDiscover(repo); const r = R?.ok && R.home ? { ok: false, error: homeSaid(R, repo) } : await saving(window.lab.studio.saveFolder({ pid: p.id, repo }));
   if (sheet.mode !== 'settings') return; if (!r?.ok) { sheet.said = { ...sheet.said, repo: { ok: false, text: `Not saved: ${r?.error ?? 'Test Lab gave no answer'}` } }; return renderSheet(); }
   await loadAppInfo(); await loadStudio(); if (!studio.builder) renderStudio(); if (sheet.mode !== 'settings') return; renderSheet();
-  for (const k of Object.keys(sheet.held?.[p.id] ?? {})) { const el = document.querySelector(`#sheet [data-part="${CSS.escape(k)}"]`); if (el?.matches('textarea, input') && (el.value.trim() || k === 'notes')) await saving(partChanged(el)); }
+  for (const k of Object.keys(sheet.held?.[p.id] ?? {})) { const el = document.querySelector(`#sheet [data-part="${CSS.escape(k)}"]`); if (el && k in (sheet.held?.[p.id] ?? {}) && (el.matches('select') || el.value.trim() || k === 'notes')) await saving(partChanged(el)); }
   if (sheet.envFail) await saving(saveEnvName($('#sheet-env')));
   const x = accessRows(sheetProject()); for (const kind of ['env', 'acc']) if (x[kind].some((row) => typedOf(row) !== typedOf(row.stored ?? {}) || document.querySelector(`#sheet [data-access="acc:${x[kind].indexOf(row)}:password"]`)?.value)) await saveAccess(kind);
   sheet.said = { ...sheet.said, repo: { ok: true, text: 'saved' } }; renderSheet();

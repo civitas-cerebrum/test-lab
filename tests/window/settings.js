@@ -19,7 +19,7 @@ module.exports = (win, app) => {
         await js(`document.querySelector('[data-notify-kind=approval]').click()`); await until(`!document.querySelector('[data-notify-unsure]')`); await js(`document.querySelector('[data-notify-kind=approval]').click()`);
         await js(`document.querySelector('[data-sheet=achilles-auto]').click()`); await until(`!document.querySelector('[data-achilles-unsure]')`); check(await auto() === 'true', 'the new choice is not taken'); log('17b4 chosen again: nothing is said any more'); app.quit(); return;
       }
-      const pid = await js(`studio.pid`);
+      await require('./ready.js').neverDone(js); const pid = await js(`studio.pid`);
       // 0 what the page covers cannot be reached with the keyboard; it can again when Settings is closed (17g)
       const under = () => js(`(() => { const had = document.activeElement; const b = [...document.querySelectorAll('#studio button, #studio input')].find((x) => x.getClientRects().length); b?.focus(); const on = !!b && document.activeElement === b; had?.focus?.(); return b ? on : null; })()`);
       const covered = await under(); log('0 a button under the page takes the keyboard:', covered); check(covered === false, `what Settings covers takes the keyboard: ${covered}`);

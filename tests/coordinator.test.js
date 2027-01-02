@@ -135,6 +135,12 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
         fs.rmSync(path.join(home, 'fail-stop')); const g = await go(); assert(g.ok && g.job === J, JSON.stringify(g)); assert.deepEqual(live(), [J]);
       }
     }
+    { // it works, and Claude Code's list is empty: no copy is opened when that can be known, and one at most when it cannot
+      const home = path.join(T, `co${++seq}`); const f = path.join(home, '.claude', 'jobs', J, 'state.json'); const log = path.join(home, 'log'); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify({ sessionId: sid, cwd: T, name: 'QA Loop', state: 'idle' })); fs.writeFileSync(path.join(home, 'empty-list'), ''); Object.assign(process.env, { TEST_LAB_SESSIONS_HOME: home, TEST_LAB_CLAUDE_LOG: log }); loop.filesIn(home); loop.looksEvery(200);
+      const bg = () => { try { return fs.readFileSync(log, 'utf8').split('\n').filter((l) => l.includes('"--bg"')).length; } catch { return 0; } }; const co = { job: J, name: 'QA Loop', sessionId: sid, cwd: T, owned: true }; const go = () => loop.control({ action: 'start', claudeBin: bin, workspace: T, cwd: T, job: J, coordinator: co, args: (c) => coord.startArgs({ stopped: c, cwd: T, heldFile: path.join(T, 'h.json') }), waits: [20, 20, 20] });
+      let r = await go(); assert(!r.ok && r.unsure && /cannot tell whether it still runs/.test(r.error), JSON.stringify(r)); assert.equal(bg(), 0, 'a second one was opened'); assert(loop.hidden([], J)); for (let i = 0; i < 6; i += 1) { await new Promise((y) => setTimeout(y, 450)); loop.seen([], J); }
+      r = await go(); assert(!r.ok && r.copy && /it still runs/.test(r.error) && /Wait a minute/.test(r.next), JSON.stringify(r)); assert.equal(bg(), 1, 'more than one copy'); assert.equal(JSON.parse(fs.readFileSync(f, 'utf8')).state, 'idle'); loop.filesIn(null); loop.looksEvery(20_000);
+    }
     delete process.env.TEST_LAB_SESSIONS_HOME; delete process.env.TEST_LAB_CLAUDE_LOG;
   });
   await check('a ticket\'s run is no loop, whatever its project or stage is called: the first coordinator starts beside it', async () => {
@@ -173,6 +179,21 @@ const NONE = { defects: false, comment: false, move: false, pr: false }; const A
     const L = lab({ auto: { by: 'coordinator', name: 'My loop', on: true } }); await L.pipe.poll(L.pid); assert((await L.pipe.run(L.pid, 'SHOP-101')).ok);
     assert((await L.ask('SHOP-103')).queued); assert(L.pipe.runAfter(L.pid, 'SHOP-104').ok); await L.pipe.stop(L.pid); await until(() => L.pipe.status(L.pid).active, 'the one the person pressed'); assert.equal(L.pipe.status(L.pid).active.key, 'SHOP-104');
     await L.pipe.stop(L.pid); await wait(700); assert.equal(L.pipe.status(L.pid).active, null); L.pipe.close();
+  });
+  await check('"Run after" brings its ticket next, in the order it was pressed: what starts, the place shown and what the coordinator is told agree', async () => {
+    for (const on of [true, false]) for (const pressed of [['SHOP-104', 'SHOP-102'], ['SHOP-102', 'SHOP-104'], ['SHOP-104']]) {
+      const at = `${pressed}, auto pick-up ${on ? 'on' : 'off'}`; const L = lab(); await L.pipe.poll(L.pid); const file = `${L.dir}/state/${L.pid}/state.json`; assert((await L.pipe.run(L.pid, 'SHOP-101')).ok); L.pipe.setOn(L.pid, on);
+      const pause = () => new Promise((r) => { setTimeout(r, 5); }); await pause(); assert((await L.ask('SHOP-103')).queued, file); for (const k of pressed) { await pause(); assert(L.pipe.runAfter(L.pid, k).ok); } await pause(); assert(L.pipe.runAfter(L.pid, pressed[0]).ok, 'pressed twice');
+      const line = (l, f) => l.filter(f).sort((a, b) => f(a) - f(b)).map((t) => t.key ?? t.ticket); const shown = line(L.pipe.status(L.pid).tickets, (t) => t.place); const told = line(L.body().projects[0].tickets, (t) => t.startsInTurn); assert.deepEqual(told, shown, at);
+      const due = on ? [...pressed, ...shown.filter((k) => !pressed.includes(k))] : ['SHOP-103', ...pressed]; assert.deepEqual(shown, due, `${at}: the places`);
+      const r = await L.ask('SHOP-105'); assert(r.message.includes(`and ${due.length} other ${on ? 'queued ' : ''}ticket`), `${at}: ${r.message}`);
+      let last = 'SHOP-101'; for (const k of due) { await L.pipe.stop(L.pid); await until(() => ![null, last].includes(L.pipe.status(L.pid).active?.key ?? null), `${at}: ${k}`); last = L.pipe.status(L.pid).active.key; assert.equal(last, k, `${at}: ${k} is next`); } L.pipe.setOn(L.pid, false); L.pipe.dequeue(L.pid, 'SHOP-105'); await L.pipe.stop(L.pid); L.pipe.close();
+    }
+  });
+  await check('a paused ticket asked for second goes on second', async () => {
+    const L = lab(); await L.pipe.poll(L.pid); assert((await L.pipe.run(L.pid, 'SHOP-102')).ok); assert((await L.pipe.pause(L.pid)).ok); assert.equal(L.t('SHOP-102').state, 'paused'); assert((await L.pipe.run(L.pid, 'SHOP-101')).ok);
+    assert(L.pipe.runAfter(L.pid, 'SHOP-104').ok); await new Promise((r) => { setTimeout(r, 5); }); assert(L.pipe.runAfter(L.pid, 'SHOP-102').ok); assert.deepEqual([L.t('SHOP-104').place, L.t('SHOP-102').place], [1, 2]);
+    await L.pipe.stop(L.pid); await until(() => L.pipe.status(L.pid).active, 'the next'); assert.equal(L.pipe.status(L.pid).active.key, 'SHOP-104'); L.pipe.dequeue(L.pid, 'SHOP-102'); await L.pipe.stop(L.pid); L.pipe.close();
   });
   await check('a hold says who holds the ticket and what helps, and is over when the claim is', async () => {
     const co = { coordinator: null, tickets: [{ item: 'current', ticket: 'SHOP-101', claimedAt: '2026-12-20T10:00:00.000Z' }] }; const none = coord.coordinatorHold({ ...co, runs: false }, 'SHOP-101');

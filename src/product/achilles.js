@@ -40,12 +40,12 @@ function untar(buffer, dest) {
   return count;
 }
 
-function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = (...a) => fetch(...a), inUse = () => [] }) {
+function createAchilles({ bundledDir, dataDir, registry = REGISTRY, fetchImpl = (...a) => fetch(...a), inUse = () => [], restored }) {
   const bundled = json(path.join(bundledDir, 'package.json')) ?? { version: '0.0.0', dependencies: {} };
   const stateFile = path.join(dataDir, 'current.json');
   let last = { checkedAt: null, note: null };
   // Whether the registry is asked at the start. A choice that is lost or cannot be read now is not taken for a yes.
-  const choices = createChoices({ file: path.join(dataDir, 'settings.json'), what: 'The Achilles settings' });
+  const choices = createChoices({ file: path.join(dataDir, 'settings.json'), what: 'The Achilles settings', restored });
   const auto = () => { const j = choices.read(); return !choices.note() && j.auto !== false; };
   // Versions this Test Lab cannot run, with the reason, as found since it was started: asked for once, not at every try
   const cannot = new Map(); const libs = (x) => JSON.stringify(Object.entries(x ?? {}).sort());
