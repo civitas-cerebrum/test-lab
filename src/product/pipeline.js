@@ -3552,7 +3552,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     leftFolder(pid, repo) { if (Object.values(peek(pid).tickets).some((t) => t.runs?.some((r) => !r.repo))) update(pid, (st) => { for (const t of Object.values(st.tickets)) for (const r of t.runs ?? []) r.repo ??= repo; }); },
     runFolders() { const out = new Set(); eachProject((p) => { for (const t of Object.values(peek(p.id).tickets)) for (const r of t.runs ?? []) out.add(path.join(r.repo ?? p.repo, '.testlab', 'runs')); }); return [...out]; },
     // the folders a run of this ticket needs the person's OK for; and the OK was given (whoever recorded it): what waited goes on
-    needsPlaces(pid, key) { const p = projects.get(pid); return p?.placesOpen && noSignIn(p, stageOf(p, peek(pid).tickets[key]?.stage ?? 'main')) ? p.placesOpen : null; },
+    // ownFiles: the project's own files with passwords in them. A run started without the sign-in can still read those
+    needsPlaces(pid, key) { const p = projects.get(pid); if (!p?.placesOpen || !noSignIn(p, stageOf(p, peek(pid).tickets[key]?.stage ?? 'main'))) return null; const ownFiles = []; if (isFull(p.repo)) envSecrets(p.repo, [], ownFiles); return { ...p.placesOpen, ownFiles }; },
     needsOk(pid, key, opts = {}) { const p = projects.get(pid); return p ? needOf(p, peek(pid).tickets[key], { resume: !!opts.resume, withoutUntrusted: !!opts.withoutUntrusted }) : []; },
     trustOf: (pid) => { const p = projects.get(pid); return p ? trustOf(p, peek(pid)) : null; },
     // (soon: the person is starting one ticket with this same click; the queue goes on after it)

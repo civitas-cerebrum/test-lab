@@ -390,6 +390,7 @@ function secretsInFile(file, known = [], { now = Date.now, until = now() + IN_TI
 // Addresses, names, modes, numbers and ordinary words are left out, or an ordinary comment would be held. Read each time,
 // kept nowhere. .env* and NAME.env, up to six folders down and 4000 folders in all, the nearest first; links to folders
 // are not followed. unread: gets the name of each one that is there and could not be read; unread.more: there are more folders.
+// holders: gets the name of each one with a sign-in in it, also one too short or too ordinary to look for in a comment.
 const SKIP = new Set(['node_modules', 'bower_components', 'dist', 'build', 'out', 'coverage', 'vendor', 'test-results', 'playwright-report', '.git', '.hg', '.svn', '.achilles', '.claude', '.cache', '.next', '.venv', 'venv', 'Pods', 'DerivedData']);
 // An env file by its name: .env and what starts so (.env.local, .envrc), staging.env, staging.env.local. A picture, a video or a
 // PDF with .env in its name is none. The window's files and the indexer ask here too.
@@ -436,7 +437,7 @@ function pairsOf(name, t) {
   if (/\.json$/i.test(name) && t.trim() && !envPairs(t).length) return null;
   return /\.ya?ml$/i.test(name) ? [...yamlPairs(t), ...envPairs(t)] : /^\.envrc/i.test(name) ? exported(t) : envPairs(t);
 }
-function envSecrets(repo, unread = []) {
+function envSecrets(repo, unread = [], holders = []) {
   const files = []; let level = repo ? [repo] : []; let seen = 0;
   for (let depth = 0; depth <= 6 && level.length; depth += 1) {
     const next = [];
@@ -451,12 +452,13 @@ function envSecrets(repo, unread = []) {
   const take = (name, value, kind) => { if (value.length < 6 || hollow(value) || ordinary(value) || /^[\d.,:]+$/.test(value) || /^[^\s@]+@[^\s@]+$/.test(value) && kind !== 'pass') return; if (kind === 'pass' || kind === 'open' ? true : randomish(value) && !/_ID$/i.test(name)) if (!out.has(value)) out.set(value, name); };
   for (const f of files) {
     let t = ''; try { const st = fs.statSync(f); if (!st.isFile()) continue; if (st.size > 2e6) throw new Error('too big'); t = fs.readFileSync(f, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') unread.push(path.relative(repo, f).split(path.sep).join('/')); continue; }
-    const all = pairsOf(path.basename(f), t); if (!all) { unread.push(path.relative(repo, f).split(path.sep).join('/')); continue; }
+    let holds = false; const all = pairsOf(path.basename(f), t); if (!all) { unread.push(path.relative(repo, f).split(path.sep).join('/')); continue; }
     for (const [name, whole] of all.flatMap(([k, v]) => (/^\s*\{/.test(v) ? [[k, v], ...(jsonPairs(v) ?? [])] : [[k, v]]))) { // (a value can be JSON itself: a service account's key)
       let value = whole; const inUrl = /^[a-z][\w+.-]*:\/\/[^\s/:@]+:([^\s/@]+)@/i.exec(value); if (inUrl) value = inUrl[1]; else if (/^[a-z]+:\/\//i.test(value)) continue;
-      const kind = inUrl ? 'pass' : kindOf(name); take(name, value, kind);
+      const kind = inUrl ? 'pass' : kindOf(name); take(name, value, kind); holds ||= out.has(value) || (['pass', 'open'].includes(kind) && !!value && !hollow(value));
       const parts = value.split(/\n|\\n/); if (parts.length > 1) for (const x of parts) if (randomish(x.trim()) && x.trim().length >= 12) take(name, x.trim(), kind); // a key's lines
     }
+    if (holds) holders.push(path.relative(repo, f).split(path.sep).join('/'));
   }
   return [...out].map(([value, name]) => ({ name, value }));
 }
