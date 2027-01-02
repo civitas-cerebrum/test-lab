@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const { launchWith } = require('./winbin'); const { wholeLetters } = require('./text-file');
 const { SHELL_TOOLS } = require('./product/run-hook');
-const { copyOf, endSession, sessionEntries, createSight, jobSays, writtenIn } = require('./product/sessions');
+const { copyOf, endSession, sessionEntries, createSight, jobSays, writtenIn } = require('./product/sessions'); const { createStops, apart } = require('./stops');
 const os = require('node:os');
 const path = require('node:path');
 const { obj, objs, parsed } = require('./shape');
@@ -189,11 +189,11 @@ function health({ model, coordinator, events = [], running = null, now = Date.no
   return { status: state === 'working' ? 'working' : 'idle', mode: 'watching', label: state === 'working' ? 'working' : 'watching', reason: detail || (state === 'working' ? 'It is working.' : 'The coordinator watches Jira for tickets to test.'), detail, at };
 }
 
-function run(bin, args, { cwd, timeoutMs = 30000 } = {}) {
+function run(bin, args, { cwd, timeoutMs = 30000, born = () => {}, start = spawn } = {}) {
   return new Promise((resolve) => {
     let out = '';
     let child;
-    try { const l = launchWith(bin, args); child = spawn(l.file, [...l.pre, ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { return resolve({ code: -1, out: e.message }); }
+    try { const l = launchWith(bin, args); child = start(l.file, [...l.pre, ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'] }); born(child); } catch (e) { return resolve({ code: -1, out: e.message }); }
     // (answered here too: a program it started can keep its output open after it is killed, and `close` then never comes)
     const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } resolve({ code: -1, late: true, out: 'Claude Code did not answer in time' }); }, timeoutMs);
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out: e.code === 'ENOENT' ? 'Claude Code is not installed on this machine' : String(e.message) }); });
@@ -251,7 +251,8 @@ function startDecision({ live, coordinator = null, workspace, cwd = workspace, r
 //   { ok, job } · { ok: false, copy: true, error, next } when it stayed a copy, or one could not be stopped
 const COPY_WAITS = [1500, 3000, 6000]; // before the second, third and fourth try
 const strays = new Set(); // copies that could not be stopped: nothing is continued while one of them may run
-const ending = (claudeBin, job, more = {}) => endSession({ job, list: () => listSessions(claudeBin), stop: async (id) => { const r = await run(claudeBin, ['stop', id]); return r.code === 0 ? { ok: true } : { ok: false, error: clip(r.out, 300) || `claude stopped with code ${r.code}` }; }, see: (l) => seen(l, job), ...more }).then((x) => { if (x.ok) { wasHere.delete(job); wasEnded.add(job); } return x; });
+let stops = createStops(); const stopsIn = (dir) => { stops = createStops(dir); }; // (where they are noted is told by main.js)
+const ending = (claudeBin, job, more = {}) => endSession({ job, list: () => listSessions(claudeBin), stop: async (id) => { const r = await stops.asked(id, (born) => run(claudeBin, ['stop', id], { born, start: apart })); return r.code === 0 ? { ok: true } : { ok: false, error: clip(r.out, 300) || `claude stopped with code ${r.code}` }; }, see: (l) => seen(l, job), ...more }).then((x) => { if (x.ok) { wasHere.delete(job); wasEnded.add(job); } return x; });
 async function stopCopy(claudeBin, id) {
   strays.add(id);
   for (let i = 0; i < 3; i += 1) {
@@ -292,8 +293,10 @@ async function startedLate(claudeBin, before, line, cwd) {
   }
   return null;
 }
-async function control({ action, claudeBin, workspace, cwd = workspace, job, coordinator = null, args, waits = null, runs = [], timeoutMs = 60000 }) {
+async function control({ action, claudeBin, workspace, cwd = workspace, job, coordinator = null, args, waits = null, runs = [], timeoutMs = 60000, onOldStop = null }) {
   const ok = (r, done) => (r.code === 0 ? { ok: true, note: clip(r.out, 400) || done, job: printedJob(r.out) } : { ok: false, error: clip(r.out, 400) || `claude stopped with code ${r.code}` });
+  // (one of an earlier Test Lab may be on its way still)
+  if ((action === 'start' || action === 'restart') && job && !(await stops.settle(job, onOldStop))) return { ok: false, own: true, error: `An earlier stop of ${called(coordinator?.name, 'the coordinator')} is still under way and would end it again. Nothing was started.`, next: 'Try again in a minute.' };
   if (action === 'start') {
     const live = workspace ? await listSessions(claudeBin) : []; const d = startDecision({ live, coordinator, workspace, cwd, runs });
     if (live && coordinator && seen(live, coordinator.job, coordinator) === 'doubt') return { ok: false, own: true, unsure: true, error: NOT_SURE(called(coordinator.name, 'the coordinator')) };
@@ -330,4 +333,4 @@ async function sendToCoordinator({ bin = 'lets-code', claudeBin = 'claude', sess
   return r.code === 0 ? { ok: true, note: r.out.slice(0, 300) } : { ok: false, error: r.out.slice(0, 300) || `lets-code stopped with code ${r.code}` };
 }
 
-module.exports = { called, seen, hidden, says, filesIn, looksEvery, NOT_SURE, sendToCoordinator, startDecision, transcript, health, pendingQuestion, control, listSessions, sessionsNear, printedJob, parseTranscript, tailLines };
+module.exports = { called, seen, hidden, says, filesIn, stopsIn, looksEvery, NOT_SURE, sendToCoordinator, startDecision, transcript, health, pendingQuestion, control, listSessions, sessionsNear, printedJob, parseTranscript, tailLines };

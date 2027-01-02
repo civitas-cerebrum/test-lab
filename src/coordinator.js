@@ -23,16 +23,30 @@ const SESSION_ID = /^[a-f0-9-]{36}$/;
 const DEFAULTS = { keepRunning: true, stoppedByUser: false };
 // The person's Stop of the coordinator, until Claude Code says that it has ended: written down (stopping) before it is asked,
 // so that it is asked again after Test Lab was closed or killed in between, and dropped when they start it again.
+// At most one stop is under way, and it belongs to one session: who asks for that one's stop meanwhile gets its answer, one of
+// another session waits for it, and a look asks for nothing. Nothing is started before it is over (idle): a stop that is late
+// would end the session that was started since.
+// at(): the session whose stop is under way, or null
 // control(job, coordinator): asks for the stop, as src/loop.js does. ended(): it has, or is not in the list any more
 function createStop({ prefs, control, ended = () => {} }) {
-  let known; let busy = false; const save = (x, more = {}) => { known = x; prefs().set({ stopping: x ? { job: x.job, name: x.coordinator?.name ?? null } : null, ...more }); }; const OVER = { stoppedByUser: true }; // (it stays stopped until the person starts it again)
+  let known; let lane = null; const save = (x, more = {}) => { known = x; prefs().set({ stopping: x ? { job: x.job, name: x.coordinator?.name ?? null } : null, ...more }); }; const OVER = { stoppedByUser: true }; // (it stays stopped until the person starts it again)
   const wanted = () => { if (known === undefined) { const x = prefs()?.read().stopping; if (!prefs()) return null; known = typeof x?.job === 'string' && x.job ? { job: x.job, coordinator: { name: typeof x.name === 'string' ? x.name : null }, error: 'Test Lab tries again by itself.' } : null; } return known; };
+  const once = (job, coordinator, wants = () => true) => {
+    if (lane?.job === job) return lane.asked; const before = lane?.asked; const mine = { job }; lane = mine;
+    mine.asked = (async () => { try { await (before ? before.catch(() => {}) : null); if (before && !wants()) return { ok: false, error: 'It was started again meanwhile' }; return await control(job, coordinator); } finally { if (lane === mine) lane = null; } })();
+    return mine.asked;
+  };
+  // (then: what its answer comes to, unless the person started it again, or stopped another one, in between)
+  const go = async (x, then) => { const r = await once(x.job, x.coordinator, () => known === x); if (known === x) then(r); return r; };
   return {
-    wanted, drop() { if (wanted()) save(null); },
-    async ask(job, coordinator) { const x = { job, coordinator, error: 'Test Lab tries again by itself.' }; save(x); const r = await control(job, coordinator); if (known === x) { if (r.still) x.error = r.error; else save(null, r.ok ? OVER : {}); } return r; },
+    wanted, once, at: () => lane?.job ?? null, drop() { if (wanted()) save(null); }, async idle() { while (lane) await lane.asked.catch(() => {}); },
+    ask(job, coordinator) {
+      const x = lane?.job === job && known?.job === job ? known : { job, coordinator, error: 'Test Lab tries again by itself.' }; if (x !== known) save(x);
+      return go(x, (r) => { if (r.still) Object.assign(x, { error: r.error, refused: true }); else save(null, r.ok ? OVER : {}); });
+    },
     async again() {
-      const x = wanted(); if (!x || busy) return; busy = true;
-      try { const r = await control(x.job, x.coordinator); if (known !== x) return; if (r.still) { x.error = r.error; return; } save(null, OVER); ended(); } catch { /* the next look */ } finally { busy = false; }
+      const x = wanted(); if (!x || lane) return;
+      try { await go(x, (r) => { if (r.still) { Object.assign(x, { error: r.error, refused: true }); return; } save(null, OVER); ended(); }); } catch { /* the next look */ }
     },
   };
 }
@@ -43,7 +57,7 @@ function createPrefs(file) {
   // One that is there and cannot be read now is not taken for none: the choices stay as last known, and nothing is written over it.
   // A damaged one is put aside, and its last good copy takes its place (src/product/safe-file.js).
   let last = null; const held = () => { try { fs.readFileSync(file); return null; } catch (err) { return err.code === 'ENOENT' ? null : err.code ?? 'error'; } };
-  const safe = require('./product/safe-file').createSafeFile({ file, what: "the coordinator's settings", space: 2 }); let lost = null; safe.heard((e) => { if (!e.restored) lost = e; });
+  const safe = require('./product/safe-file').createSafeFile({ file, what: "the coordinator's settings", space: 2 }); let lost = null; let back = null; let tell = null; safe.heard((e) => { if (!e.restored) lost = e; else if (tell) tell(e); else back = e; });
   const unsure = (unread) => ({ ...DEFAULTS, stoppedByUser: true, unread }); const save = (x) => { try { fs.mkdirSync(path.dirname(file), { recursive: true }); safe.write(x); } catch { /* next time */ } };
   const read = () => {
     const no = held(); if (no) return last ? { ...DEFAULTS, ...last } : unsure(`${file} cannot be read (${no})`);
@@ -54,6 +68,7 @@ function createPrefs(file) {
   };
   return {
     read,
+    restored(fn) { tell = fn; if (back) fn(back); back = null; }, // its copy took its place: read before anybody could be told
     set(patch) {
       const next = { ...read(), ...patch, at: new Date().toISOString() }; if ('stoppedByUser' in patch) delete next.unread; last = next; if (!held()) save(next); return next;
     },
@@ -157,6 +172,7 @@ function decide({ prefs, live, coordinator, workspace, cwd = workspace, busy = f
   const twice = (d) => { const key = `${d.action}:${coordinator?.job ?? ''}`; return previous === key ? { ...d, key } : { action: 'none', why: 'checking again before acting', key }; };
   if (!prefs?.keepRunning) return none('off');
   if (prefs.unread) return none(prefs.unread); if (prefs.stoppedByUser) return none('stopped by you');
+  if (prefs.stopping && (!coordinator || prefs.stopping.job === coordinator.job)) return none('being stopped by you'); // (Claude Code is still at it: out of its list is not gone by itself)
   if (busy) return none('starting');
   if (!live) return none('no session list');
   if (coordinator && live.some((s) => s.id === coordinator.job)) return none('running');

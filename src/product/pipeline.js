@@ -1222,7 +1222,10 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   }
   function setStray(slot) { const x = { pid: slot.pid, key: slot.key, runId: slot.talk ? slot.of : slot.runId, sdir: slot.sdir, since: slot.seek?.since ?? slot.asked ?? slot.at, until: Date.now() + T.strayMs, repo: slot.repo }; x.wait = { at: Date.now(), ms: 0, size: writtenBy(x) }; strays.set(x.runId, x); keepOn(slot, () => strayRun(x, (r) => { if (!r.job) r.late = true; r.stray = strayRecord(x); }), { must: false }); }
   // false: it is there and could not be stopped; null: Claude Code did not say what runs, so it is asked again
-  async function endStray(x) {
+  // One look at a time: the background's and a start's own met, the one saw the session the other had just stopped as "not listed
+  // and still writing", and the start was refused. So whoever comes second waits; what the first did not settle, it looks at itself
+  async function endStray(x) { while (x.under) if (await x.under.catch(() => null)) return true; const p = x.under = lookStray(x); try { return await p; } finally { if (x.under === p) delete x.under; } }
+  async function lookStray(x) {
     const f = await sessions.find({ dir: x.sdir, since: x.since }); if (!f || closed) return null; if (!strays.has(x.runId)) return true; // (closed: counted there)
     const used = f.job && [...live.values(), ...talks.values()].find((s) => !s.done && s.sessionId === f.sessionId); if (used && !used.job) return true; // (being continued right now)
     const ours = f.job && f.at <= x.until && !used; // (continued since: it is a run's own again)
@@ -1344,7 +1347,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   const refusedStop = (x, out, because) => { if (!out) return null; watchOn(x, out, because); return `${NOT_STOPPED(out)} ${CLOSED_IT}`; };
   async function unlisted(job, r = null) {
     await Promise.allSettled([...(underWay.get(job) ?? [])]);
-    if (!job) return { ok: true }; const over = !!r && overFor(r); let listed = null; const look1 = async () => { listed = await sessions.list(); return seen(listed, r ?? { job }, { ended: over }); };
+    if (!job) return { ok: true }; if (await sessions.settle?.(job) === false) return { ok: false }; /* (one an earlier Test Lab asked for: src/stops.js) */ const over = !!r && overFor(r); let listed = null; const look1 = async () => { listed = await sessions.list(); return seen(listed, r ?? { job }, { ended: over }); };
     let is = await look1(); if (is === 'doubt') { await new Promise((y) => setTimeout(y, T.goneEveryMs)); is = await look1(); }
     if (is === 'gone' && !listed.some((x) => x.id === job)) return { ok: true }; // (no list says nothing, and one that leaves it out once is no proof)
     const out = await stopNow(job); if (!out.ok) return { ok: false, out };
@@ -1519,7 +1522,9 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // the queries a poll asks with: when they change while Jira answers (a query saved in Settings), the answer is
   // stale and the poll asks again, so an old query's late answer never re-queues what the new one leaves
   const pollQueries = (project) => JSON.stringify(allStages(project).filter((x) => x.here).map((x) => (asksJira(x) ? stageJql(project, x) : `none: ${x.id}`)));
-  // st.asks: what the last good check asked with; another one now means that the person changed it since
+  // st.asks: what the last good check asked with; another one now means that the person changed it since. Until Jira has
+  // given a list for it (newAsk), the queue is the old one's: auto pick-up starts nothing from it, only what was asked for
+  const newAsk = (project, st) => !!project && !!st.asks && st.asks !== sha(pollQueries(project));
   const askedAt = new Map(); const ASK_MAX = 20; // tickets asked about one by one in a check
   // project id -> before when auto pick-up does not ask Jira again: a check failed, or is on
   // its way. A minute later, or when Jira said (its quotas start anew every hour, so never longer than that). The
@@ -1596,7 +1601,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       }
       // Jira's search runs a little behind: one list can miss a ticket that is still there, or have it in the stage it was in
       // before. For most that costs a check. Not for one that waits for the person, one they asked for, or one that is posted
-      // and not where its post left it: gone for a moment, it would come back as work and be tested by itself. Those, and one
+      // and not where its post left it: gone for a moment, it would come back as work and be tested by itself. Those, one that
+      // waits in the queue (it would lose its place; more of them than fit in a check, and all of them after the query was changed, are out as the list says), and one
       // that another stage's list has now, are asked about themselves: they stay as they are until Jira says that they left.
       // At most ASK_MAX in a check, those asked longest ago first; what a query the person just changed leaves out is out at once.
       const stages = allStages(project); const same = !st.asks || st.asks === sha(asked); let me = null; const ask = [];
@@ -1615,11 +1621,11 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       };
       for (const t of Object.values(st.tickets)) {
         if (t.away || IN_HAND.includes(t.state)) continue; const f = found.get(t.key); const own = stages.find((x) => x.id === (t.stage ?? 'main') && x.here && asksJira(x)); if (!own) continue;
-        const other = !!f && f.stage.id !== own.id && !t.byHand; if (other || (missing(t) && kept(t))) ask.push([t, own, other ? f : null]);
+        const other = !!f && f.stage.id !== own.id && !t.byHand; if (other || (missing(t) && (kept(t) || (same && t.state === 'queued')))) ask.push([t, own, other ? f : null]);
       }
-      const when = ([t]) => askedAt.get(`${pid}:${t.key}`) ?? 0; ask.sort((a, b) => when(a) - when(b));
+      const when = ([t]) => askedAt.get(`${pid}:${t.key}`) ?? 0; const last = ([t, , f]) => (f || kept(t) ? 0 : 1); ask.sort((a, b) => last(a) - last(b) || when(a) - when(b));
       for (const [n, [t, own, f]] of ask.entries()) {
-        if (n >= ASK_MAX) { if (same) stays.add(t.key); continue; } askedAt.set(`${pid}:${t.key}`, Date.now());
+        if (n >= ASK_MAX) { if (same && !last([t, own, f])) stays.add(t.key); continue; } askedAt.set(`${pid}:${t.key}`, Date.now());
         let yes = true; try { yes = await stay(t, own, f); } catch { /* no answer: it stays as it is */ } if (yes) stays.add(t.key);
       }
       ahead = jira.clockAhead?.() ?? 0;
@@ -2066,7 +2072,12 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // tick and a "run now" click) would otherwise both pass the check and start the same ticket twice, the first of
   // them no longer tracked or stoppable.
   const starting = new Map(); // pid -> key being started
-  const asking = new Map(); // pid -> key whose start waits for the team's check (it may take minutes, and the ticket says so)
+  // A start that is under way and has no session yet can be called off, whatever it waits for (Jira, the team's check, a phone):
+  // begun: pid -> { key, off, wake }. It is marked, what is asked for it is left, and nothing of it comes any more
+  const begun = new Map(); const offFor = (pid, key) => { const b = begun.get(pid); return b?.key === key && b.off; };
+  const callOff = (pid, key) => { const b = begun.get(pid); if (!b || b.key !== key || live.get(pid)?.key === key) return false; b.off = true; b.wake?.(); return true; };
+  const wasOff = (key) => ({ ok: false, calledOff: true, error: `${key} did not start: you called it off` });
+  const asking = new Map(); const oldStop = new Set(); /* (what is waited for is an earlier stop, not the team's check) */ // pid -> key whose start waits for the team's check (it may take minutes, and the ticket says so)
   // alone: a start nobody pressed; a person may test a ticket that another project here has posted already
   // fresh: the loop's files are read now, not as they were at the last look
   const holder = (key, pid = null, alone = false, near = nearOf(pid), fresh = false) => { try { const h = heldElsewhere(key, fresh); if (h) return h; } catch { /* nobody holds it */ } if (pid && alone && ownLeft(pid, key)) return `${OWN_LEFT(key)} It starts when that one has ended.`; const o = pid ? elsewhere(pid, key, near) : null; return o && (o.now || alone) ? `${o.text}, so it waits here.${o.now ? '' : ' To test it here all the same, run it yourself.'}` : null; };
@@ -2101,7 +2112,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     if (mine || (by === 'person' && !opts.alone)) limitAgain();
     if (mine && known && (known.runs?.length || autoOf(projects.get(pid))) && !known.pressed && !IN_HAND.includes(known.state)) try { update(pid, (st) => press(st.tickets[key])); } catch { /* the start says that nothing can be saved */ }
     const busy = live.get(pid)?.key ?? starting.get(pid);
-    if (busy) return busy === key ? { ok: true, already: true } : { ok: false, error: `${busy} is running; one ticket runs at a time` };
+    if (busy) return offFor(pid, key) ? { ok: false, error: `${key} is being called off. Try again in a moment` } : busy === key ? { ok: true, already: true } : { ok: false, error: `${busy} is running; one ticket runs at a time` };
     { const left = holding(pid); if (left) return { ok: false, held: true, error: heldBy(left) }; const back = comingBack(pid); if (back && back.key !== key) return { ok: false, held: true, error: backSays(back) }; const stray = strayWorks(pid); if (stray) return { ok: false, held: true, error: straySays(stray) }; }
     if (beingSent(pid, key)) return { ok: false, error: SENDING(key) };
     { const no = noEngine(); if (no) return { ok: false, error: no }; }
@@ -2109,13 +2120,13 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     if (held) { noteHeld(pid, key, held); return { ok: false, held: true, error: held }; }
     const p = projects.get(pid); const need = p ? needOf(p, peek(pid).tickets[key], { resume: !!opts.resume, withoutUntrusted: !!opts.withoutUntrusted }) : [];
     if (need.length) return heldByTrust(p, need);
-    starting.set(pid, key);
+    starting.set(pid, key); begun.set(pid, { key, off: false, wake: null });
     // A start someone pressed is written down until the run is there: it may wait minutes for the team's check, and when Test
     // Lab is closed meanwhile the ticket says at the next start that nothing came of it. (What was asked for starts by itself.)
     const noted = !opts.alone && !!known && !known.asked && !known.rerunAsked; if (noted) try { update(pid, (st) => { const t = st.tickets[key]; if (t) { t.starts = { at: now(), ...(opts.resume ? { resume: true } : {}) }; delete t.startLost; } }); } catch { /* the start itself says that nothing can be saved */ }
     try { return await startRun(pid, key, { ...opts, by }); }
     catch (err) { const s = live.get(pid); if (s?.key === key && !s.job && !s.ending && s.fail) return s.fail(String(err.message ?? err)); throw err; } // a start that broke off never leaves the ticket "running"
-    finally { starting.delete(pid); if (noted && !closed && peek(pid).tickets[key]?.starts) try { update(pid, (st) => { delete st.tickets[key]?.starts; }); } catch { /* said at the next start of Test Lab at worst */ } }
+    finally { starting.delete(pid); begun.delete(pid); if (noted && !closed && peek(pid).tickets[key]?.starts) try { update(pid, (st) => { delete st.tickets[key]?.starts; }); } catch { /* said at the next start of Test Lab at worst */ } }
   }
   // A run that may not start now, for a reason of the team's. Later: a ticket in the queue keeps its place, with the reason
   // and when it is tried again. No: it is taken out of the queue and says why (it would be asked about again at every tick).
@@ -2137,6 +2148,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     Object.assign(t, { state, error: was.error ?? null }); toHand(t); if (!was.manual) t.manual = false; for (const k of ['asked', 'askedAgain', 'pressed', 'deferred', 'withoutUntrusted']) delete t[k]; return true;
   }
   function notStarted(pid, key, why, continuing, { byQueue = false, withoutUntrusted = false } = {}) {
+    if (offFor(pid, key)) return wasOff(key); // (it is as the person left it)
     const t0 = load(pid).tickets[key]; const target = { screen: 'ticket', pid, key }; const waits = t0?.state === 'queued' || (t0?.state === 'awaiting-approval' && t0.rerunAsked);
     if (why.later) {
       const cause = why.later.cause ?? null; const d0 = t0?.deferred; const same = !!cause && d0?.cause === cause; const kept = { ...(continuing || d0?.resume ? { resume: true, ...(d0?.cut ? { cut: d0.cut } : {}) } : {}), ...(cause ? { since: same ? d0.since : now(), ...(same && d0.told ? { told: true } : {}) } : {}) };
@@ -2197,11 +2209,18 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     const before = resume ? sessionOf(known) : null;
     if (resume && !before) return { ok: false, error: 'This ticket has no run to resume; start it again instead.' };
     // the team's rules and tools: everything that can stop the run is asked before anything of the ticket changes
-    let x = null;
-    if (team && hasRules(project)) {
-      if (project.custom?.admission?.command?.argv?.length) { asking.set(pid, key); onChange(pid); }
-      try { x = await team.prepare({ project, key, issue, resume: !!before, env: shellEnv(project), mask: maskFor(pid, project) }); } finally { if (asking.delete(pid) && !closed) onChange(pid); }
+    if (before?.job && sessions.settle) { // (a stop of its session from before Test Lab was closed: src/stops.js. Nothing runs until it is over, and the ticket says so)
+      const me = begun.get(pid); const off = new Promise((r) => { if (me) me.wake = () => r(null); }); let clear;
+      try { clear = await Promise.race([sessions.settle(before.job, () => { if (offFor(pid, key) || closed) return; asking.set(pid, key); oldStop.add(pid); onChange(pid); }), off]); } finally { if (me) me.wake = null; oldStop.delete(pid); if (asking.delete(pid) && !closed) onChange(pid); }
+      if (closed) return { ok: false, error: `The run did not start: ${CLOSING}` }; if (clear === false && !offFor(pid, key)) return { ok: false, error: `${key} did not start: an earlier stop of its session is still under way. Try again in a minute` };
     }
+    let x = null; if (offFor(pid, key)) return wasOff(key);
+    if (team && hasRules(project)) {
+      const me = begun.get(pid); const off = new Promise((r) => { if (me) me.wake = () => { me.kill?.(); r(null); }; });
+      if (project.custom?.admission?.command?.argv?.length) { asking.set(pid, key); onChange(pid); }
+      try { const asked = team.prepare({ project, key, issue, resume: !!before, env: shellEnv(project), mask: maskFor(pid, project), start: me }); asked.catch(() => {}); x = await Promise.race([asked, off]); } finally { if (me) { me.wake = null; me.kill = null; } if (asking.delete(pid) && !closed) onChange(pid); }
+    }
+    if (offFor(pid, key)) return wasOff(key);
     if (closed) return { ok: false, error: `The run did not start: ${CLOSING}` };
     if (x && !x.ok) return notStarted(pid, key, x, !!before, { byQueue, withoutUntrusted });
     if (x) {
@@ -2225,6 +2244,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     // its phone first: without the lease nothing is started and nothing is written down
     const sdir = before?.sdir ?? sessionDir(pid, runId); const need = phoneNeed(project, known ?? { summary: issue.summary }, stage); const desk = phones?.on() ? phones.desk(runId, { sdir, ticket: key, project: project.name }) : null; let phone = null;
     if (need) { const got = await desk.takeAny(need.phones); if (closed || !got.ok) { await desk.letGo('the run did not start'); return closed ? { ok: false, error: `The run did not start: ${CLOSING}` } : notStarted(pid, key, waitFor(got), !!before, { byQueue, withoutUntrusted }); } phone = got.phone; if (peek(pid).tickets[key]?.state === 'posting') { await desk.letGo('the run did not start'); return { ok: false, error: `${key} is being posted; run it when that is done.` }; } }
+    if (offFor(pid, key)) { await desk?.letGo('the run did not start'); return wasOff(key); } // (from here to its slot nothing is waited for)
+    if (byQueue && !peek(pid).tickets[key]?.asked && newAsk(projects.get(pid), peek(pid))) { await desk?.letGo('the run did not start'); return { ok: false, error: `${key} did not start: what is picked up was changed meanwhile` }; } // (it stays in the queue until Jira's list for that is here)
     // the way here can take minutes (Jira, the team's check, the phone): who holds the ticket by now is asked once more
     { const why = holder(key, pid, alone && !peek(pid).tickets[key]?.hereToo, undefined, true); if (why) { await desk?.letGo('the run did not start'); noteHeld(pid, key, why); return { ok: false, held: true, error: why }; } }
     // the run's own folder (its verdict and evidence) is inside the project, where the session may write without a
@@ -2346,6 +2367,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     notify({ kind: 'post-failed', id: `${pid}:${key}:unsaved:${Date.now()}`, target: { screen: 'ticket', pid, key }, title: `${key}: what was posted is not saved yet`, body: SENT_UNSAVED }); onChange(pid); return false;
   }
   const beingSent = (pid, key) => retrying.has(`${pid}:${key}`) || !!peek(pid).tickets[key]?.draft?.asked || [...adrift].some((x) => x.sent && x.pid === pid && x.key === key);
+  const noGithub = () => (vault.locked?.('github:token') ? "The saved GitHub token cannot be read now: this computer's keychain is locked, or refused Test Lab" : 'No GitHub token is saved. Add it in Settings → Jira, then send this again');
   const SENDING = (key) => `${key} is being posted. Try again when that is done.`;
   // Whether Jira still brings this ticket with the query of its stage, asked right before something of it goes out by
   // itself: what was seen at the last look may be minutes old. null: it does. unsure: Jira could not say.
@@ -2815,6 +2837,9 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     const failed = listOf(t).map((w, i) => [w, old ? postRecord.idOf(w) : i]).filter(([w]) => !w.ok && w.retry && !(w.kind === 'pr-comment' && w.unsure)).map(([w, i]) => [w.kind === 'comment' && w.text && fitted(w.text) !== w.text ? { ...w, text: fitted(w.text), ...(w.unsure ? { was: w.was ?? w.text } : {}) } : w, i]);
     if (!failed.length && listOf(t).some((w) => !w.ok && w.kind === 'pr-comment' && w.unsure)) return { ok: false, error: `Nothing to retry. The pull-request comment: ${PR_MAYBE}` };
     if (!failed.length) return { ok: false, error: 'Nothing to retry: every write went through' };
+    const waits = githubFor() ? [] : failed.filter(([w]) => w.kind === 'pr-comment'); const why = waits.length ? noGithub() : null;
+    if (waits.some(([w]) => w.error !== why)) { const ids = waits.map(([, i]) => i); update(pid, (st) => { const x = st.tickets[key]; listOf(x).forEach((w, i) => { if (ids.includes(old ? postRecord.idOf(w) : i)) w.error = why; }); if (!old) x.error = failNote(x.posted.writes); }); } // (the card says what the answer to the press says: why it cannot go now)
+    if (waits.length && waits.length === failed.length) return { ok: false, error: `${why}.` };
     if (!old && failed.every(([w]) => w.kind === 'move' && !w.unsure) && moveUnsure(project, t)) return { ok: false, error: STAGE_FIRST };
     if (live.get(pid)?.key === key || starting.get(pid) === key) return { ok: false, error: `Not sent: a run of ${key} is starting.` };
     const slot = `${pid}:${key}`; if (retrying.has(slot)) return { ok: false, error: 'A retry is already sending' };
@@ -3131,7 +3156,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     if (d.pr && shut) { if (!auto) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: true, todo: true, error: CLOSING }); }
     else if (d.pr && goes('pr') && await still() && goes('pr')) {
       const gh = stopping(githubFor(), stopOf(pid, key, (x) => x?.state === 'posting' && x.sending?.sha === approvedSha));
-      if (!gh) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, ...(vault.locked?.('github:token') ? { retry: true, error: "The saved GitHub token cannot be read now: this computer's keychain is locked, or refused Test Lab" } : { retry: false, error: 'No GitHub token is saved' }) });
+      if (!gh) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: true, error: noGithub() });
       else { try { await look(); doing({ kind: 'pr-comment' }); const c = await gh.comment(d.pr.url, d.pr.text); writes.push({ kind: 'pr-comment', ok: true, url: c.url, ...alone('pr') }); } catch (err) { pass(err); writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: !err.unsure, ...(err.unsure ? { unsure: true } : {}), error: saidError(err, PR_MAYBE) }); } }
     }
     if (!auto && !unfiled.length) writes.push(...barredOf(d)); // what the sign-off rule kept back is told with the rest
@@ -3203,10 +3228,12 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       const quiet = quietOf(p); // no run starts in the team's quiet hours: no ticket is even asked about
       if (quietSeen.has(p.id) && quietSeen.get(p.id) !== (quiet?.until ?? '')) onChange(p.id); quietSeen.set(p.id, quiet?.until ?? ''); // (the list says so: from their first minute, and no longer than they last)
       { const over = Object.values(st.tickets).filter((t) => waitOver(p, t)).map((t) => t.key).join(); if ((oversSeen.get(p.id) ?? '') !== over) onChange(p.id); oversSeen.set(p.id, over); } // (its page stops naming what is over)
-      if (off) { if (!nobody && !inDoubt(p.id, st) && !quiet && !live.has(p.id) && !starting.has(p.id) && !holding(p.id) && !comingBack(p.id) && !strayWorks(p.id)) { const asked = askedNext(); if (asked) run(p.id, asked.key, { alone: true, again: !!asked.askedAgain || !!asked.rerunAsked, withoutUntrusted: !!asked.withoutUntrusted }).catch(() => {}); } continue; }
+      const onlyAsked = () => { if (nobody || inDoubt(p.id, st) || quiet || live.has(p.id) || starting.has(p.id) || holding(p.id) || comingBack(p.id) || strayWorks(p.id)) return; const asked = askedNext(); if (asked) run(p.id, asked.key, { alone: true, again: !!asked.askedAgain || !!asked.rerunAsked, withoutUntrusted: !!asked.withoutUntrusted }).catch(() => {}); };
+      if (off) { onlyAsked(); continue; }
       // (a time that lies ahead says nothing: the clock was put back since. Then the check is due, and so is the end of a wait)
       const since = Date.now() - Date.parse(st.lastPoll); const wait = (notBefore.get(p.id) ?? 0) - Date.now();
-      if (!st.lastPoll || !(since >= 0 && since < p.workflow.pollMinutes * 60e3)) { if (wait <= 0 || wait > RETRY_MAX_MS) { notBefore.set(p.id, Date.now() + RETRY_MS); poll(p.id).then((r) => { if (r.ok) tick(); }).catch(() => {}); } continue; }
+      const fresh = newAsk(p, st); // (what is asked was changed: that list is due now, not at the next turn)
+      if (fresh || !st.lastPoll || !(since >= 0 && since < p.workflow.pollMinutes * 60e3)) { if (wait <= 0 || wait > RETRY_MAX_MS) { notBefore.set(p.id, Date.now() + RETRY_MS); poll(p.id).then((r) => { if (r.ok) tick(); }).catch(() => {}); } if (fresh && !co) onlyAsked(); if (!fresh || !co) continue; }
       if (inDoubt(p.id, st)) continue; // nothing starts by itself on a record that may be old or gone
       // an attached session picks the tickets and the list is only kept fresh; what the person asked for here, with "Run after", still starts
       if (co) { if (!nobody && !quiet && !live.has(p.id) && !starting.has(p.id) && !comingBack(p.id) && !strayWorks(p.id)) { const asked = askedNext((t) => t.state === 'queued' && t.pressed); if (asked) run(p.id, asked.key, { alone: true, again: !!asked.askedAgain, withoutUntrusted: !!asked.withoutUntrusted }).catch(() => {}); } continue; }
@@ -3232,7 +3259,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // pick-up on everything before it in the queue goes first (and a rerun over a waiting draft goes last), with it off only what
   // was asked for. Quiet hours are waited for like a ticket that runs, and both are said.
   function startsWhen(pid, key, { busy = null, quiet = null, overDraft = false } = {}) {
-    const st = peek(pid); const p = projects.get(pid); const co = autoOf(p); const on = co ? co.on : st.on; const near = nearOf(pid);
+    const st = peek(pid); const p = projects.get(pid); const co = autoOf(p); const on = co ? co.on : st.on && !newAsk(p, st); const near = nearOf(pid);
     if (co?.on) return `${co.name} picks up this project's tickets, so Test Lab does not start it by itself: it waits until the owner starts it in Test Lab or switches auto pick-up off`;
     if (fullNow()) return `it waits: ${limitText(fullNow())}`; if (!busy && !quiet) return 'it starts by itself';
     const till = quiet ? quiet.text.replace(/^quiet hours until /, '') : '';
@@ -3456,8 +3483,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     status(pid, { brief = false } = {}) {
       const st = peek(pid); const slot = live.get(pid); const project = projects.get(pid);
       const order = { 'needs-you': 0, 'awaiting-approval': 1, running: 2, posting: 2, queued: 3, failed: 4, interrupted: 4, posted: 5, rejected: 6, removed: 7, skipped: 8 };
-      const co = autoOf(project); const near = nearOf(pid); const line = lineOf(project, st, co ? false : !!st.on).filter((k, i, l) => l.length < 2 || !holder(k, pid, !st.tickets[k].hereToo, near)); /* (one that is held is passed over) */ let known = null; const knownOnce = () => (known ??= knownIn(project, { shown: true })); const doubt = inDoubt(pid, st); const back = comingBack(pid); // each worked out once for all tickets
-      return { on: co ? co.on : !!st.on, auto: co, ...(silence?.shown && [...live.values(), ...talks.values()].some((x) => x.pid === pid && x.job && !x.done) ? { silent: SILENT } : {}), ...((x) => (x ? { heldBy: { key: x.key, runId: x.of ?? x.runId, text: strays.get(x.runId) === x ? straySays(x) : heldBy(x), ...(strays.get(x.runId) === x ? { stray: true } : {}) } } : {}))(holding(pid) ?? strayWorks(pid)), ...(team && hasRules(project) ? { ...(project.customOpen ? { notConfirmed: openText(project.customOpen) } : {}), ...((x) => (x && !project.customOpen ? { noAchilles: x } : {}))(team.noAchilles(project)), quiet: team.quiet(project), gated: isGated(project), asking: asking.get(pid) ?? null } : {}), lastPoll: st.lastPoll, lastError: st.lastError, lastErrorKind: st.lastErrorKind, ...(doubt ? { doubtful: doubt.text } : {}), ...(stateFile(pid).stuck() ? { unreadable: file(pid) } : {}), ...(st.more ? { more: PICKUP_MAX } : {}), ...((no) => (no ? { noEngine: no } : {}))(noEngine()), ...((l) => (l.length ? { stagesAside: l } : {}))((st.stagesAside ?? []).filter((x) => project && allStages(project).some((s) => s.id === x.id && (x.refused || !asksJira(s))))), trust: project ? trustOf(project, st) : null, active: activeOf(slot), ...(fullNow() ? { limit: { text: limitText(full), held: !!full.held } } : {}),
+      const co = autoOf(project); const near = nearOf(pid); const line = lineOf(project, st, co || newAsk(project, st) ? false : !!st.on).filter((k, i, l) => l.length < 2 || !holder(k, pid, !st.tickets[k].hereToo, near)); /* (one that is held is passed over) */ let known = null; const knownOnce = () => (known ??= knownIn(project, { shown: true })); const doubt = inDoubt(pid, st); const back = comingBack(pid); // each worked out once for all tickets
+      return { on: co ? co.on : !!st.on, auto: co, ...(!co && st.on && newAsk(project, st) ? { listWaits: true } : {}), ...(silence?.shown && [...live.values(), ...talks.values()].some((x) => x.pid === pid && x.job && !x.done) ? { silent: SILENT } : {}), ...((x) => (x ? { heldBy: { key: x.key, runId: x.of ?? x.runId, text: strays.get(x.runId) === x ? straySays(x) : heldBy(x), ...(strays.get(x.runId) === x ? { stray: true } : {}) } } : {}))(holding(pid) ?? strayWorks(pid)), ...(team && hasRules(project) ? { ...(project.customOpen ? { notConfirmed: openText(project.customOpen) } : {}), ...((x) => (x && !project.customOpen ? { noAchilles: x } : {}))(team.noAchilles(project)), quiet: team.quiet(project), gated: isGated(project), asking: asking.get(pid) ?? null } : {}), ...(oldStop.has(pid) ? { asking: asking.get(pid) ?? null, oldStop: true } : {}), lastPoll: st.lastPoll, lastError: st.lastError, lastErrorKind: st.lastErrorKind, ...(doubt ? { doubtful: doubt.text } : {}), ...(stateFile(pid).stuck() ? { unreadable: file(pid) } : {}), ...(st.more ? { more: PICKUP_MAX } : {}), ...((no) => (no ? { noEngine: no } : {}))(noEngine()), ...((l) => (l.length ? { stagesAside: l } : {}))((st.stagesAside ?? []).filter((x) => project && allStages(project).some((s) => s.id === x.id && (x.refused || !asksJira(s))))), trust: project ? trustOf(project, st) : null, active: activeOf(slot), ...(fullNow() ? { limit: { text: limitText(full), held: !!full.held } } : {}),
         stages: project ? allStages(project).map((x) => ({ id: x.id, name: x.name, purpose: x.purpose, here: x.here })) : [],
         tickets: Object.values(st.tickets).map((t) => ({ ...t, ...(back?.key === t.key ? { error: backSays(back), comesBack: true } : {}), ...(!brief && canHide(project, t, knownOnce) ? { canHide: true } : {}), ...(t.requests?.length ? { requests: t.requests.map((r) => requests.shown(pid, r)) } : {}), ...(((x) => (x?.unstopped && (x.free || !x.holds) && !resting(x) ? { stays: { pid: x.pid, runId: x.of, text: x.waiting?.text ?? '' } } : {}))(ownLeft(pid, t.key))), ...(line.includes(t.key) ? { place: line.indexOf(t.key) + 1, ...((l) => (l.length && !l.includes(t.key) ? { behind: l } : {}))(line.filter((k) => inWait(pid, st.tickets[k]))) } : {}), ...(t.deferred && forQuiet(t) && !quietOf(project) ? { deferred: t.deferred.resume ? { resume: true } : undefined } : {}), ...stillWaits(project, t), ...waitsForOwn(pid, t), ...(((l) => (l ? { stageGone: l } : {}))(t.state === 'awaiting-approval' ? draftLost(project, t.draft, t) : null)), ...((t.state === 'awaiting-approval' && draftUnsure(project, t.draft, t)) || moveUnsure(project, t) ? { stageUnsure: t.draft.stageName ?? 'Test' } : {}), earlier: earlierOf(t), draftBefore: undefined, sent: undefined, cost: t.runs?.length ? totalOf(t, t.runs.at(-1), slotFor(pid, t.runs.at(-1))) : null, maybeFiled: undefined, maybe: (t.maybeFiled ?? []).filter((m) => m.id && !filedBefore(t, m.title)).map((m) => ({ id: m.id, title: m.title })), ...(brief ? {} : { ...((l) => (l.length ? { has: l.map(({ id, w }) => ({ id, kind: w.kind, key: w.key, said: w.said, url: w.url, at: w.at })) } : {}))(t.state === 'awaiting-approval' ? hasAlready(t, t.draft) : []), target: project ? runTarget(project, t, stageOf(project, t.stage ?? 'main')) : null, tested: project && [...FINISHED_STATES, 'posting'].includes(t.state) ? testedOf(project, t) : null, out: outFiles(t) }), ...(slot?.stopped && !slot.done && slot.key === t.key ? { stopping: slot.stopped } : {}), hold: holdSaid(project, t, knownOnce, doubt), waits: waitsSaid(project, t, knownOnce, doubt), ...(brief ? {} : recovery(pid, t, project)), ...(brief ? {} : placeNow(pid, project, t)), ...waitsForOk(project, t), ...heldNow(pid, t, near), ...postedElsewhere(pid, t, co ? co.on : !!st.on, near), ...((x) => (x && (x.why === 'unsure' ? t.state === 'posted' : t.state === 'queued') && staysPut(t) ? { decide: x.text, decideWhy: x.why } : {}))(turnOf(t)), ...(unsaved(slot) && slot.key === t.key ? { notSaved: true, error: unsavedSaid(slot) } : {}), ...([...adrift].some((x) => x.sent && x.pid === pid && x.key === t.key) ? { notSaved: true, error: SENT_UNSAVED } : {}), ...([...talks.values()].some((x) => x.verdictUnsaved && x.pid === pid && x.key === t.key) ? { notSaved: true, error: `The new verdict of its reopened session could not be saved yet${TRIED}` } : {}) })).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || String(b.queuedAt).localeCompare(String(a.queuedAt))) };
     },
@@ -3515,9 +3542,11 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
 
     // stop: the running ticket's run, or (with a key) a paused ticket, which then can no longer be continued
     async stop(pid, key = null) {
-      const slot = live.get(pid);
+      const slot = live.get(pid); if (!slot && !key) key = starting.get(pid) ?? null; // (one that is being started has no session yet)
       if (key && slot?.key !== key) {
-        if (peek(pid).tickets[key]?.state !== 'paused') return { ok: false, error: `${key} is not running or paused` };
+        const off = callOff(pid, key); const is = peek(pid).tickets[key]?.state; if (off && is === 'queued') return this.dequeue(pid, key);
+        if (off && is !== 'paused') { if (peek(pid).tickets[key]?.rerunAsked) update(pid, (st) => { const t = st.tickets[key]; for (const k of ['rerunAsked', 'asked', 'askedAgain', 'pressed']) delete t[k]; }); onChange(pid); return { ok: true }; } // (it is what it was before the press)
+        if (is !== 'paused') return { ok: false, error: `${key} is not running or paused` };
         const x = await endParked(pid, key, 'you stopped it'); if (!x.ok) return x;
         update(pid, (st) => { const t = st.tickets[key]; if (t?.state === 'paused') { t.state = 'stopped'; t.error = 'Stopped by you.'; } }); return { ok: true };
       }
@@ -3685,7 +3714,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     // remove from the queue (the waiting slot only, never a run): the ticket always keeps its record, or the next Jira check
     // would take one the filter finds for a new one, test it and post. It leaves the queue and a Jira check does not requeue it.
     // byHand: no check had found it, so its stage was only assumed; the first one that does find it sets the stage, no more
-    dequeue(pid, key) { let ok = false; let cutOff = false; update(pid, (st) => { const t = st.tickets[key]; if (t?.state === 'posted' && turnOf(t)) { setTurn(t, null); t.movedOut = null; ok = true; return; } if (t?.state !== 'queued' || live.get(pid)?.key === key || starting.get(pid) === key) return; delete t.startLost; delete t.hereToo; cutOff = !!t.deferred?.resume; if (backAsItWas(t)) setTurn(t, null); else if (cutOff) { t.state = t.deferred.paused ? 'paused' : 'stopped'; t.error = t.deferred.paused ? t.deferred.said : 'Stopped by you.'; setTurn(t, null); delete t.asked; delete t.pressed; delete t.deferred; } /* its run was cut off: it can still be continued */ else { if (t.manual && t.outside !== false) t.byHand = true; t.state = 'removed'; t.manual = false; setTurn(t, null); delete t.asked; delete t.pressed; delete t.deferred; } ok = true; }); if (cutOff) endParked(pid, key, 'you took its ticket off the queue').catch(() => {}); return ok ? { ok: true } : { ok: false, error: 'That ticket is not waiting in the queue' }; },
+    dequeue(pid, key) { let ok = false; let cutOff = false; const off = callOff(pid, key); if (off && peek(pid).tickets[key]?.state !== 'queued') return this.stop(pid, key); update(pid, (st) => { const t = st.tickets[key]; if (t?.state === 'posted' && turnOf(t)) { setTurn(t, null); t.movedOut = null; ok = true; return; } if (t?.state !== 'queued' || live.get(pid)?.key === key || (starting.get(pid) === key && !off)) return; delete t.startLost; delete t.starts; delete t.hereToo; cutOff = !!t.deferred?.resume; if (backAsItWas(t)) setTurn(t, null); else if (cutOff) { t.state = t.deferred.paused ? 'paused' : 'stopped'; t.error = t.deferred.paused ? t.deferred.said : 'Stopped by you.'; setTurn(t, null); delete t.asked; delete t.pressed; delete t.deferred; } /* its run was cut off: it can still be continued */ else { if (t.manual && t.outside !== false) t.byHand = true; t.state = 'removed'; t.manual = false; setTurn(t, null); delete t.asked; delete t.pressed; delete t.deferred; } ok = true; }); if (cutOff) endParked(pid, key, 'you took its ticket off the queue').catch(() => {}); return ok ? { ok: true } : { ok: false, error: live.get(pid)?.key === key || starting.get(pid) === key ? 'It has just started. Press Stop to end it' : 'That ticket is not waiting in the queue' }; },
     // A run the coordinator asks for, under the project's own rules. What a Run click in the window would not offer is
     // refused in words: a ticket in a status the team said Test Lab never touches, one that is in hand, one already
     // tested (unless "rerun"), one whose draft waits for approval (unless the request says to discard it; the draft is

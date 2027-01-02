@@ -136,7 +136,7 @@ async function askFilter() {
   const r = studio.filter === 'sprint' ? await S().find(pid, 'sprint') : await S().filter(pid, studio.filter); if (studio.filterAsked === ask && studio.pid === pid) { studio.filterResult = r; renderStudio(); }
 }
 // (that somebody holds a ticket, or that what went out is not on record yet, is said for as long as it is so)
-function noteOver(status, pid) { const n = notedOf(); for (const k of ['held', 'notSaved']) if (n?.[k] && n.pid === pid && !status.tickets.some((t) => t.key === n[k] && t[k])) say(null); }
+function noteOver(status, pid) { const n = notedOf(); for (const k of ['held', 'notSaved']) if (n?.[k] && n.pid === pid && !status.tickets.some((t) => t.key === n[k] && t[k])) say(null); if (n?.asking && n.pid === pid && !status.auto?.pending && !isBusy('toggle', null, pid)) say(null); /* (the attached session did what it was asked, or the wait is over; while the message is still on its way there is no wait yet) */ }
 // Jira takes the sign-in again: what was said while it did not is over, and what could not be read is read now
 function signedInAgain() {
   if (/Jira refused the sign-in|No Jira token/.test(studio.note ?? '')) studio.note = null;
@@ -180,8 +180,8 @@ async function confirmAutoPickup(pid) {
   const full = { ...none, ...Object.fromEntries(fullFlow(p).map((a) => [a, true])) }; const useful = PERMS.filter(([a]) => full[a] || was[a] || (a !== 'pr' && permSends(p)[a])).map(([a]) => a);
   let want = Object.values(was).some(Boolean) ? { ...was } : { ...full }; let hold = !Object.values(want).some(Boolean); const shown = () => (hold ? none : want);
   const r = (v, label) => `<label class="radio"><input type="radio" name="ap-post" value="${v}" ${(v === 'hold') === hold ? 'checked' : ''}> ${label}</label>`;
-  const inside = () => { const on = shown(); const alone = permWords(on, true, p.practices); const ask = permWords(on, false, p.practices).filter((w) => useful.some((a) => permWords({ [a]: true }, true, p.practices).includes(w)));
-    return `<p id="ap-says" role="status">${alone.length ? `<b>Without asking you:</b> ${esc(andList(alone))}; a draft or bug the checks flag still waits.${ask.length ? ` <b>Only after you approve:</b> ${esc(andList(ask))}.` : ''}` : '<b>Every draft waits for your approval.</b>'}</p>
+  const inside = () => { const on = shown();
+    return `<p id="ap-says" role="status">${permSays(on, p)}</p>
     <div class="ap-post">${r('auto', 'Post automatically')}${r('hold', 'Hold each draft for my approval')}</div>
     ${permRows(on, permSends(p), 'ap', p.practices, '', useful)}`; };
   const redraw = (focus) => { const el = $('#overlay #ap-choice'); if (!el) return; el.innerHTML = inside(); $(focus, el)?.focus({ preventScroll: true }); };
@@ -527,7 +527,7 @@ function builderStep() {
   const env = b.environments.filter((e) => e.name && e.url);
   return `<h2>Review</h2>
     ${quickSetup() && claudeNotReady() ? `<div class="g fail s-msg">${esc(claudeNotReady())}</div>${readyHtml()}` : ''}
-    ${quickSetup() ? `<div class="s-note"><b>What leaves this computer</b><ul><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(b.perms, b.practices))}.</li>${leavesCode(b.perms, permSends({ workflow: b.wf, stages: b.stages, practices: b.practices }), (studio.data?.projects ?? []).find((x) => x.id === b.id))}<li><b>Stays here:</b> passwords, tokens and secret properties (in the keychain), run folders, and files you don't attach.</li></ul></div>` : ''}
+    ${quickSetup() ? `<div class="s-note"><b>What leaves this computer</b><ul><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(b.perms, builtAs(b)))}.</li>${leavesCode(b.perms, permSends(builtAs(b)), (studio.data?.projects ?? []).find((x) => x.id === b.id))}<li><b>Stays here:</b> passwords, tokens and secret properties (in the keychain), run folders, and files you don't attach.</li></ul></div>` : ''}
     ${field('Project name', text('name', b.projectKey))}
     ${quickSetup() ? quickReviewHtml(b, env) : `<div class="s-note"><ul>
       <li>Watch <b>${esc(b.projectKey || '—')}</b> on ${esc(b.jira.site || '—')} every ${esc(b.wf.pollMinutes)} minutes for ${esc(b.wf.types.join(', ') || 'tickets')} in ${b.wf.trigger.map((s) => `<b>${esc(s)}</b>`).join(' or ') || (b.customJql ? 'your query' : '<span class="g fail">no status chosen</span>')}${b.wf.assignedTo === 'me' ? ' assigned to you' : ''}${b.customJql && b.wf.jql ? `, picked up with your own query: <code>${esc(b.wf.jql)}</code>` : ''}.</li>
@@ -550,8 +550,8 @@ function coordAskHtml() {
   if (book) return `<div class="s-note" id="coord-ask-handbook" role="status">${esc(book)}</div>`;
   if (!pr || (studio.builder && BUILD_STEPS[studio.builder.step] === 'review' && pr.kind === 'trust') || (!studio.builder && coordWaitsToo())) return '';
   return pr.kind === 'trust'
-    ? `<div class="s-note need coord-ask" id="coord-ask" role="status"><div class="ca-text"><b>The coordinator needs your OK.</b> Claude Code asks before it works in a folder: let it work in <code>${esc(pr.folder ?? '')}</code>, the folder it runs in. ${esc(pr.next ?? '')}</div><span class="frow2">${typeof canAllow === 'function' && canAllow(chat.health) ? '<button class="btn primary" data-chat="allow-ask">let it use the folder…</button>' : ''}<button class="btn" data-chat="retry">try again</button></span></div>`
-    : `<div class="s-note need coord-ask" id="coord-ask" role="status"><div class="ca-text"><b>The coordinator could not start.</b> ${esc(pr.why ?? '')} <span class="dim">${esc(pr.next ?? '')}</span></div><span class="frow2"><button class="btn" data-chat="retry">try again</button><button class="btn" data-act="console">${hasJob() ? 'open its panel' : 'see it in Settings'}</button></span></div>`;
+    ? `<div class="s-note need coord-ask" id="coord-ask" role="status"><div class="ca-text"><b>The coordinator needs your OK.</b> Claude Code asks before it works in a folder: let it work in <code>${esc(pr.folder ?? '')}</code>, the folder it runs in. ${esc(pr.next ?? '')}</div><span class="frow2">${typeof canAllow === 'function' && canAllow(chat.health) ? '<button class="btn primary" data-chat="allow-ask">let it use the folder…</button>' : ''}<button class="btn" data-chat="retry" ${chat.acting ? 'disabled' : ''}>${chat.acting === 'start' ? 'starting…' : 'try again'}</button></span></div>`
+    : `<div class="s-note need coord-ask" id="coord-ask" role="status"><div class="ca-text"><b>The coordinator could not start.</b> ${esc(pr.why ?? '')} <span class="dim">${esc(pr.next ?? '')}</span></div><span class="frow2"><button class="btn" data-chat="retry" ${chat.acting ? 'disabled' : ''}>${chat.acting === 'start' ? 'starting…' : 'try again'}</button><button class="btn" data-act="console">${hasJob() ? 'open its panel' : 'see it in Settings'}</button></span></div>`;
 }
 // health changed: the status line and the Projects ask follow, without redrawing Projects when nothing changed
 function onCoordHealth() { if (typeof renderStatus === 'function') renderStatus(); if (studio.open && (coordAskHtml() !== (studio.coordAsk ?? '') || (!!document.querySelector('#studio #runs-ask') && runsAskHtml() !== studio.runsAsk) || (!ticket() && !studio.builder && studio.view === 'tickets' && JSON.stringify(projectAsks()) !== studio.asksDrawn))) renderStudio(); }
@@ -563,15 +563,17 @@ function coordinatorSetup() {
 }
 
 // The setup asks what Test Lab may do on its own: nothing, unless a switch is turned on here
+const builtAs = (b) => ({ workflow: b.wf, stages: b.stages, practices: b.practices });
+const githubSaved = (b) => b.githubSet || !!studio.data?.githubSet; // one for all projects
 function permsStep(b) {
-  const sends = permSends({ workflow: b.wf, stages: b.stages, practices: b.practices });
+  const sends = permSends(builtAs(b));
   return `<section id="s-perms" aria-labelledby="s-perms-h"><h3 id="s-perms-h">May Test Lab do these on its own?</h3>
       <p class="dim">Off, each waits until you approve the exact text. Turn on what you want done without asking; you can change it any time in Settings → Permissions.</p>
-      ${permRows(b.perms, sends, 'perm', b.practices, 'data-perm-as-tickets')}${routineRow(b.perms, 'perm')}${b.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(b.permNote)}</div>` : ''}</section>`;
+      ${permRows(b.perms, sends, 'perm', b.practices, 'data-perm-as-tickets')}${sends.pr && quickSetup() ? `<div id="setup-github">${field('GitHub token', `<input type="password" data-b="githubToken" aria-label="GitHub token" value="${esc(b.githubToken)}" placeholder="${githubSaved(b) ? 'saved · leave empty to keep it' : 'paste the token'}" autocomplete="off">`, `${githubSaved(b) ? '' : 'Without one no comment reaches a pull request. '}${GITHUB_HINT}`)}</div>` : ''}${routineRow(b.perms, 'perm')}${b.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(b.permNote)}</div>` : ''}</section>`;
 }
 function permsSummary(b) {
-  const alone = permWords(b.perms, true, b.practices); const ask = permWords(b.perms, false, b.practices);
-  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}<li data-perms="routine"><b>A run's routine questions:</b> ${b.perms.routine ? 'three fixed ones are answered with their safe option; every other question waits for you' : 'wait for you'}.</li>`;
+  const { alone, after, ask } = permPlan(b.perms, builtAs(b));
+  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you` : 'nothing'}.</li>${after.length ? `<li data-perms="after"><b>By itself, once you approved the comment:</b> ${esc(andList(after))}.</li>` : ''}${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}<li data-perms="routine"><b>A run's routine questions:</b> ${b.perms.routine ? 'three fixed ones are answered with their safe option; every other question waits for you' : 'wait for you'}.</li>`;
 }
 
 // What on the Review step deserves a second look: settings that send without approval, close tickets,
@@ -579,8 +581,9 @@ function permsSummary(b) {
 function reviewWarnings(b) {
   const out = []; const cat = new Map((b.disc?.statuses ?? []).map((s) => [s.name, s.category]));
   const stages = allBuilderStages(b);
-  const alone = permWords(b.perms, true, b.practices);
-  if (alone.length) out.push(`Test Lab will ${andList(alone)} without your approval, as soon as a run ends. Turn it off ${quickSetup() ? 'on step 2' : 'on the Workflow step'} (or later in Settings → Permissions) unless that is what you want.`);
+  const { alone, after, held } = permPlan(b.perms, builtAs(b));
+  if (alone.length || after.length) out.push(`Test Lab will ${[...(alone.length ? [`${andList(alone)} without your approval, as soon as a run ends`] : []), ...(after.length ? [`${andList(after)} by itself once you approved the comment`] : [])].join(', and ')}.${held ? ' When a run found bugs, the rest waits until you decided about them.' : ''} Turn it off ${quickSetup() ? 'on step 2' : 'on the Workflow step'} (or later in Settings → Permissions) unless that is what you want.`);
+  if (b.perms.defects && inComment(b.practices) && !b.practices.defects.issueType) out.push('"Create bug tickets" is on, but no issue type for bugs is chosen, so no bug the coordinator proposes can become a ticket. Choose one under "Your team\'s rules".');
   for (const st of stages) for (const to of [st.onPass, st.onFail]) if (to && st.posts?.move !== false && cat.get(to) === 'done' && !/\btested\b|verified|accepted/i.test(to)) out.push(`"${st.name || 'A stage'}" moves tickets to "${to}", which Jira counts as finished: Test Lab would close tickets by itself.`);
   for (const st of stages) if (!(quickSetup() && st.id === 'main')) for (const to of new Set([st.onPass, st.onFail])) if (to && st.posts?.move !== false && pickedIn(st).includes(to)) out.push(`Stage "${st.name || 'unnamed'}": ${backInQueue(to, to === st.onFail)}`); // the main stage says it beside the choice
   out.push(...circlesOf(stages));
@@ -715,7 +718,7 @@ async function discover() {
   b.disc = r; b.discOf = of; const propose = b.propose; b.propose = null; // proposed once for a project: what is chosen after that stays
   if (propose?.wf) Object.assign(b.wf, { trigger: [...r.proposal.trigger], types: [...r.proposal.types], onPass: r.proposal.onPass ?? '', onFail: r.proposal.onFail ?? '', assignedTo: r.proposal.assignedTo ?? 'anyone' });
   if (propose?.practices && r.practices) {
-    const pd = r.practices.defects; Object.assign(b.practices.defects, { mode: pd.mode, issueType: pd.issueType, linkType: pd.linkType });
+    const pd = r.practices.defects; Object.assign(b.practices.defects, { mode: pd.mode, issueType: pd.issueType, linkType: pd.linkType }); if (pd.mode === 'comment') b.practices.defects.issueType = typeBeside(r.types, pd.issueType);
     b.practices.moves.never = [...r.practices.never];
   }
   const known = new Map(b.team.map((t) => [t.accountId, t.role]));
@@ -877,6 +880,8 @@ function playHtml(t, active, canRun, attrs = (act) => `data-s="${act}"`) {
   const later = () => (!page || !after || after === t.key || (t.decide && t.decideWhy) || !['queued', 'removed', 'skipped', ...DIDNT, ...(resume || t.envMoved ? ['paused'] : [])].includes(t.state) ? '' : (t.asked && !t.decide ? '' : `<button type="button" class="btn primary run-after" ${attrs('run-after')} title="${esc(`It ${resume ? 'continues where it stopped' : 'is tested'} by itself when ${after} is done, with auto pick-up on or off`)}">${icon('play')}${esc(askedText(after, resume, t.state === 'paused'))}</button>`) + take());
   let out = '';
   if (t.stopping) out = ''; // it is on its way: a second press would change nothing
+  // it is being started, and the team is still asked: it can be called off
+  else if (studio.status?.asking === t.key && !active && t.state !== 'paused') out = !page ? b('stop', 'Do not start it', 'stop', 'danger') : take() || `<button type="button" class="btn" ${attrs('call-off')} title="No session is started for it">${DIDNT.includes(t.state) ? 'Do not continue it' : 'Do not run it again'}</button>`;
   else if (active) out = b('pause', 'Pause', 'pause') + b('stop', 'Stop', 'stop', 'danger');
   else if (t.state === 'paused') out = (!canRun ? later() : t.envMoved ? b('replay', 'Start over', attrs('x') === 'data-s="x"' ? 'start-over' : 'run', 'primary') : b('play', 'Resume', 'resume', 'primary')) + b('stop', 'Stop', 'stop', 'danger');
   else if (!canRun) out = later() + (t.state === 'removed' ? b('queue', 'Add to queue', 'enqueue') : '');
@@ -980,7 +985,7 @@ function earlierDraftHtml(t) {
   // Run again was pressed and the run has to wait: the draft is still the ticket's own, and leaving the queue gives it back
   const own = t.state === 'queued' && ['awaiting-approval', 'rejected'].includes(t.stood) ? t.draft : null; if (!list.length && !own) return '';
   const kept = !own ? '' : `<div class="pe-row" data-queued-draft><span class="grow"><b>${t.stood === 'rejected' ? 'The draft you did not post is kept' : 'The draft that waited for you is kept'}:</b> ${esc(own.verdict ?? 'no verdict')}${own.summary ? `, "${esc(own.summary)}"` : ''}${postRecord.typedIn(own) ? ' <span class="faint">(with your edits)</span>' : ''}</span>
-    <button type="button" class="btn" data-s="dequeue" data-key="${esc(t.key)}" ${studio.status?.asking === t.key ? 'disabled title="Its new run is starting"' : `title="Takes the ticket off the queue, so it is not run again. ${t.stood === 'rejected' ? 'The draft is there as you left it' : 'The draft waits for your approval as before'}. Nothing is posted."`}>Bring this draft back</button></div>`;
+    <button type="button" class="btn" data-s="dequeue" data-key="${esc(t.key)}" ${`title="Takes the ticket off the queue, so it is not run again. ${t.stood === 'rejected' ? 'The draft is there as you left it' : 'The draft waits for your approval as before'}. Nothing is posted."`}>Bring this draft back</button></div>`;
   const busy = ['running', 'needs-you', 'posting', 'queued'].includes(t.state);
   const line = (d, i) => `<div class="pe-row"><span class="grow">${i === 0 ? `<b>${esc(EARLIER_WHY[d.why] ?? 'The draft was set aside')}${d.setAsideAt ? `, ${esc(agoShort(d.setAsideAt))}` : ''}.</b> The draft before it ${d.wasPosted ? 'was posted' : 'is kept'}: ` : `<span class="faint">${d.wasPosted ? `posted ${esc(agoShort(d.wasPosted))}` : `set aside ${esc(agoShort(d.setAsideAt))}`}:</span> `}${esc(d.verdict ?? 'no verdict')}${d.summary ? `, "${esc(d.summary)}"` : ''}${postRecord.typedIn(d) ? ' <span class="faint">(with your edits)</span>' : ''}${d.wasPosted ? '' : ((w) => (w ? ` <span class="faint">(sent already: ${esc(w)})</span>` : ''))(postRecord.words(postRecord.sentOf(t, d)))}</span>
     <button class="btn" data-s="restore-draft" data-i="${i}"${d.setAsideAt ? ` data-at="${esc(d.setAsideAt)}"` : ''} ${busy ? `disabled title="${t.state === 'queued' ? 'The ticket is queued for a new run. Take it off the queue first' : t.state === 'posting' ? 'Once the posting is over' : 'Once this ticket\'s run has ended'}"` : 'title="Puts this draft back for your approval. The draft it replaces is kept here in its place. Nothing is posted."'}>Bring this draft back</button></div>`;
@@ -1144,6 +1149,7 @@ function queuedSays(t) {
   const at = (t.place > 1 ? ` It is ${nth(t.place)} in the queue.` : '') + (t.behind?.length ? ` ${t.behind.join(', ')} was cut off and goes first if it can go on by then.` : '');
   if (t.held) return t.asked || st?.on ? `It is in the queue and ${does} by itself once it is free.` : `It is in the queue. Auto pick-up is off, so it does not ${start} by itself: press ${busy ? `"${askedText(busy, on)}"` : `${pressWord(t)} once it is free`}.`;
   if (t.asked) return `${busy ? `It was asked for and ${does} by itself after ${busy}.` : `It was asked for and ${does} by itself.`}${at}`;
+  if (st?.listWaits) return `It is in the queue. What is picked up was changed, so it waits for Jira's new list and ${does} by itself only if it is in it. To test it now, press ${busy ? `"${askedText(busy, on)}"` : pressWord(t)}.`;
   return st?.on ? `It is in the queue and ${does} by itself when its turn comes.${at}` : `It is in the queue, but auto pick-up is off, so it does not ${start} by itself: press ${busy ? `"${askedText(busy, on)}"` : pressWord(t)}, or switch auto pick-up on.`;
 }
 // why a run stopped that the person did not pause: a limit of its own, or something it needs was gone; null for a pause
@@ -1179,7 +1185,7 @@ function requestsHtml(t) {
 function overviewHtml(t, active, canRun) {
   const d = t.draft;
   const never = t.state === 'queued' && !t.deferred?.resume && (noAchilles(t) || (t.deferred?.never === 'achilles' && t.deferred.reason)); // (one that goes on keeps the Achilles it has)
-  const waits = studio.status?.asking === t.key ? `<div class="dim" data-asking role="status">Your team's check is asked whether this run may start. It starts as soon as the check says yes.</div>` : never ? `<div class="g warn s-msg" id="no-achilles" data-deferred style="width:auto;text-align:left" role="status">Not tested: ${esc(never)}${/[.!?]$/.test(never) ? '' : '. No run of this project starts until another version is chosen.'}<div class="frow2"><button type="button" class="btn primary" data-s="achilles-newest" title="This project then uses the newest Achilles for new runs, and the runs that were asked for start" ${isBusy('achilles') ? 'disabled' : ''}>Use the newest Achilles</button><button type="button" class="btn" data-act="needs" data-what="achilles">Choose a version…</button></div></div>`
+  const waits = studio.status?.asking === t.key ? `<div class="dim" data-asking role="status">${studio.status.oldStop ? 'Waiting for an earlier stop to end. This run goes on after that, in half a minute at most.' : 'Your team\'s check is asked whether this run may start. It starts as soon as the check says yes.'}</div>` : never ? `<div class="g warn s-msg" id="no-achilles" data-deferred style="width:auto;text-align:left" role="status">Not tested: ${esc(never)}${/[.!?]$/.test(never) ? '' : '. No run of this project starts until another version is chosen.'}<div class="frow2"><button type="button" class="btn primary" data-s="achilles-newest" title="This project then uses the newest Achilles for new runs, and the runs that were asked for start" ${isBusy('achilles') ? 'disabled' : ''}>Use the newest Achilles</button><button type="button" class="btn" data-act="needs" data-what="achilles">Choose a version…</button></div></div>`
     : waitsAll(t) ? waitsAll(t)
     : t.state === 'queued' && t.deferred?.cause ? `<div class="g warn s-msg" data-deferred data-cause="${esc(t.deferred.cause)}" style="width:auto;text-align:left">Waits: ${esc(t.deferred.reason.replace('press Run test on a ticket', `press ${pressWord(t)}`))}${waitsForPress(t) ? ` ${pressSays(t)}` : t.deferred.held ? '' : ` It ${t.deferred.resume ? 'continues where it stopped' : 'starts by itself'} when that is over.`}${t.place > 1 ? ` It is ${nth(t.place)} in the queue.` : ''}</div>`
     : t.deferred && !studio.status?.quiet && Date.parse(t.deferred.until) > Date.now() ? `<div class="g warn s-msg" data-deferred style="width:auto;text-align:left">Waits: ${esc(t.deferred.reason)}${/[.!?]$/.test(t.deferred.reason) ? '' : '.'} ${t.state === 'queued' && waitsForPress(t) ? pressSays(t) : studio.status.auto?.on ? 'Press ▶ to ask now.' : `Tried again ${esc(new Date(t.deferred.until).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}, or press ▶ to ask now.`}</div>`
@@ -1551,7 +1557,7 @@ function renderStudio() {
   studio.drawing = true;
   try { holdScroll(el, () => {
   const loopBeside = studio.view === 'loop' && !studio.builder && project();
-  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${(studio.runsAsk = runsAskHtml())}${silentHtml()}${heldAskHtml()}${damageAskHtml()}${jiraAskHtml()}${stagesAskHtml()}${moreAskHtml()}${asideHtml()}${studio.view === 'sessions' && !studio.builder ? sessionsPageHtml() : studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
+  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${(studio.runsAsk = runsAskHtml())}${silentHtml()}${heldAskHtml()}${damageAskHtml()}${jiraAskHtml()}${listWaitsHtml()}${stagesAskHtml()}${moreAskHtml()}${asideHtml()}${toggleNote()}${studio.view === 'sessions' && !studio.builder ? sessionsPageHtml() : studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
   }); } finally { studio.drawing = false; }
   if (typed != null) { const n = $('#studio [data-draft]'); if (n && n.dataset.for === typedFor) n.value = typed; }
@@ -1637,7 +1643,7 @@ document.addEventListener('change', async (e) => {
   // a valid choice answers the message that asked for it
   studio.note = null; $('#studio .s-navnote')?.remove(); if (path === 'projectKey' && e.target.value) studio.builder.jira.error = null;
   // each way of reporting a bug keeps the issue type chosen for it, also after a look at another way
-  { const b = studio.builder; const d = b.practices.defects; if (path === 'practices.defects.issueType') (b.bugTypeOf ??= {})[d.mode] = e.target.value; if (path === 'practices.defects.mode' && quickSetup()) d.issueType = e.target.value === 'comment' ? '' : b.bugTypeOf?.[d.mode] ?? guessType(b.disc?.types, d.mode); }
+  { const b = studio.builder; const d = b.practices.defects; if (path === 'practices.defects.issueType') (b.bugTypeOf ??= {})[d.mode] = e.target.value; if (path === 'practices.defects.mode' && quickSetup()) d.issueType = e.target.value === 'comment' ? typeBeside(b.disc?.types, d.issueType) : b.bugTypeOf?.[d.mode] ?? guessType(b.disc?.types, d.mode); if (path.startsWith('practices.defects.')) b.permNote = null; /* (the line that asked for the type) */ if (path === 'practices.github.prComments') sendPrsIn(b, e.target.value === 'true'); }
   if (path === 'projectKey') studio.builder.disc = null;
   if (path === 'repo') await inspectRepo();
   else if (e.target.dataset.rerender) renderStudio();
@@ -1647,6 +1653,7 @@ document.addEventListener('change', async (e) => {
 document.addEventListener('click', (e) => {
   const b = e.target.closest?.('#studio [data-perm]'); const x = studio.builder; if (!b || !x) return;
   const a = b.dataset.perm; x.perms[a] = !x.perms[a]; x.permsTouched[a] = x.perms[a];
+  if (a === 'pr') { if (x.perms.pr && !permSends(builtAs(x)).pr) { sendPrsIn(x, true); x.prBySwitch = true; } else if (!x.perms.pr && x.prBySwitch) { sendPrsIn(x, false); x.prBySwitch = false; } } // (it does what it says; turned off again here, all is as before)
   renderStudio(); $(`#perm-perm-${a}`)?.focus({ preventScroll: true });
 });
 // the setup's "file them as tickets": of the type already chosen, or of Jira's own bug type
@@ -1723,6 +1730,8 @@ const noLongerEmpty = (key) => { if (notedOf()?.key !== key || !/The comment is 
 const notedOf = () => (studio.note && studio.noted?.note === studio.note ? studio.noted : null);
 const noteOwn = () => (studio.note && (notedOf()?.pid ?? studio.pid) === studio.pid ? studio.note : null);
 const noteHere = () => (noteOwn() && (!notedOf()?.key || (studio.view === 'tickets' && notedOf().key === studio.sel)) ? studio.note : null);
+// the switch is in the header of every page: its answer shows on the two that have no place for notes as well (Sessions, a ticket of the loop)
+const toggleNote = () => (notedOf()?.toggle && noteOwn() && !studio.builder && (studio.view === 'sessions' || studio.foreign) ? `<div class="g fail s-msg" style="padding:0 16px">${esc(studio.note)}</div>` : '');
 // another ticket is opened, or something is done with one: what was said here has been read; what belongs to another ticket, or project, waits for it
 const readNote = (key = studio.sel) => { const n = notedOf(); if (!n || (n.pid === studio.pid && (!n.key || n.key === studio.sel || n.key === key))) say(null); };
 const typing = () => !!document.activeElement?.matches?.('input, textarea, select, [contenteditable=true]'); // the keyboard stays where it is
@@ -1738,7 +1747,7 @@ async function act(name, fn, key = null, pid = studio.pid) {
   if (r?.deferred || r?.held || r?.unsaved) await loadStatus(); // it waits: its page says for what, as long as it is so. A note would stay after it
   const of = studio.pid === pid ? studio.status?.tickets.find((t) => t.key === key) : null;
   // a button of the list, pressed without opening the ticket: said right there, with the ticket's key
-  if (r && r.ok === false && !(r.deferred && of?.deferred) && !(open && r.held && of?.held) && !(open && r.unsaved && of && !of.notSaved) /* (it is on record by now) */) { const why = r.error ?? 'That did not work.'; say(!open && of && !why.startsWith(key) ? `${key}: ${why}` : why, open ? key : null, pid); if (of?.held) studio.noted.held = key; if (r.unsaved && of?.notSaved) studio.noted.notSaved = key; /* (only what the status tells of can be seen to end) */ }
+  if (r && r.ok === false && !r.calledOff && !(r.deferred && of?.deferred) && !(open && r.held && of?.held) && !(open && r.unsaved && of && !of.notSaved) /* (it is on record by now) */) { const why = r.error ?? 'That did not work.'; say(!open && of && !why.startsWith(key) ? `${key}: ${why}` : why, open ? key : null, pid); if (name === 'toggle') Object.assign(studio.noted, { toggle: true, asking: !!r.asking }); if (of?.held) studio.noted.held = key; if (r.unsaved && of?.notSaved) studio.noted.notSaved = key; /* (only what the status tells of can be seen to end) */ }
   await loadStatus(); renderStudio(); return r;
 }
 
@@ -1890,6 +1899,7 @@ document.addEventListener('click', async (e) => {
     if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); }
     return;
   }
+  if (a === 'call-off') return act('stop', () => S().stop(pid, t.key), t.key, pid);
   if (a === 'pause') return act('pause', () => S().pause(pid), t.key);
   if (a === 'resume') { const r = await withOk(pid, t.key, { resume: true }, () => act('resume', () => S().resume(pid, t.key), t.key, pid)); if (r?.ok) { studio.eventsRun = undefined; await loadStatus(); renderStudio(); } return; }
   if (a === 'open-session') { const tk = (studio.status?.tickets ?? []).find((x) => x.key === btn.dataset.key); return openSessionOf(pid, btn.dataset.key, sessionRun(tk)?.id ?? null); }

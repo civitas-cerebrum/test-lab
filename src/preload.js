@@ -133,6 +133,7 @@ contextBridge.exposeInMainWorld('lab', {
     confirmCommand: (...a) => ipcRenderer.invoke('studio-confirm-command', ...a),
     forgetCommand: (...a) => ipcRenderer.invoke('studio-forget-command', ...a),
     fileAsTickets: (...a) => ipcRenderer.invoke('studio-file-as-tickets', ...a),
+    githubToken: (...a) => ipcRenderer.invoke('studio-github-token', ...a),
     savePermission: (...a) => ipcRenderer.invoke('studio-save-permission', ...a),
     reopen: (...a) => ipcRenderer.invoke('studio-reopen', ...a),
     draftStage: (...a) => ipcRenderer.invoke('studio-draft-stage', ...a),
