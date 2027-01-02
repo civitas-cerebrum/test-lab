@@ -1222,7 +1222,10 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   }
   function setStray(slot) { const x = { pid: slot.pid, key: slot.key, runId: slot.talk ? slot.of : slot.runId, sdir: slot.sdir, since: slot.seek?.since ?? slot.asked ?? slot.at, until: Date.now() + T.strayMs, repo: slot.repo }; x.wait = { at: Date.now(), ms: 0, size: writtenBy(x) }; strays.set(x.runId, x); keepOn(slot, () => strayRun(x, (r) => { if (!r.job) r.late = true; r.stray = strayRecord(x); }), { must: false }); }
   // false: it is there and could not be stopped; null: Claude Code did not say what runs, so it is asked again
-  async function endStray(x) {
+  // One look at a time: the background's and a start's own met, the one saw the session the other had just stopped as "not listed
+  // and still writing", and the start was refused. So whoever comes second waits; what the first did not settle, it looks at itself
+  async function endStray(x) { while (x.under) if (await x.under.catch(() => null)) return true; const p = x.under = lookStray(x); try { return await p; } finally { if (x.under === p) delete x.under; } }
+  async function lookStray(x) {
     const f = await sessions.find({ dir: x.sdir, since: x.since }); if (!f || closed) return null; if (!strays.has(x.runId)) return true; // (closed: counted there)
     const used = f.job && [...live.values(), ...talks.values()].find((s) => !s.done && s.sessionId === f.sessionId); if (used && !used.job) return true; // (being continued right now)
     const ours = f.job && f.at <= x.until && !used; // (continued since: it is a run's own again)
@@ -2834,7 +2837,9 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     const failed = listOf(t).map((w, i) => [w, old ? postRecord.idOf(w) : i]).filter(([w]) => !w.ok && w.retry && !(w.kind === 'pr-comment' && w.unsure)).map(([w, i]) => [w.kind === 'comment' && w.text && fitted(w.text) !== w.text ? { ...w, text: fitted(w.text), ...(w.unsure ? { was: w.was ?? w.text } : {}) } : w, i]);
     if (!failed.length && listOf(t).some((w) => !w.ok && w.kind === 'pr-comment' && w.unsure)) return { ok: false, error: `Nothing to retry. The pull-request comment: ${PR_MAYBE}` };
     if (!failed.length) return { ok: false, error: 'Nothing to retry: every write went through' };
-    if (failed.every(([w]) => w.kind === 'pr-comment') && !githubFor()) return { ok: false, error: `${noGithub()}.` };
+    const waits = githubFor() ? [] : failed.filter(([w]) => w.kind === 'pr-comment'); const why = waits.length ? noGithub() : null;
+    if (waits.some(([w]) => w.error !== why)) { const ids = waits.map(([, i]) => i); update(pid, (st) => { const x = st.tickets[key]; listOf(x).forEach((w, i) => { if (ids.includes(old ? postRecord.idOf(w) : i)) w.error = why; }); if (!old) x.error = failNote(x.posted.writes); }); } // (the card says what the answer to the press says: why it cannot go now)
+    if (waits.length && waits.length === failed.length) return { ok: false, error: `${why}.` };
     if (!old && failed.every(([w]) => w.kind === 'move' && !w.unsure) && moveUnsure(project, t)) return { ok: false, error: STAGE_FIRST };
     if (live.get(pid)?.key === key || starting.get(pid) === key) return { ok: false, error: `Not sent: a run of ${key} is starting.` };
     const slot = `${pid}:${key}`; if (retrying.has(slot)) return { ok: false, error: 'A retry is already sending' };
