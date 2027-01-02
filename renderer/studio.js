@@ -1785,7 +1785,7 @@ document.addEventListener('click', async (e) => {
   if (kept?.lost && SETS_ASIDE.includes(btn.dataset.s)) { say(`What you typed could not be saved, so nothing was done. ${kept.lost.error}`, studio.sel); return renderStudio(); }
   const a = btn.dataset.s; const b = studio.builder;
   if (a.startsWith('session') && await sessionsClick(btn)) return;
-  if (await attentionClick(a, el)) return;
+  if (await attentionClick(a, btn)) return;
   if (a === 'to-unsaved') return openProjectTicket(btn.dataset.pid, btn.dataset.key);
   if (a === 'close') return closeStudio();
   if (a === 'lost-seen') { try { localStorage.setItem('lostList', studio.data.lost.name); } catch { /* storage off */ } studio.data.lost = null; return renderStudio(); }
