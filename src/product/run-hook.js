@@ -5,7 +5,8 @@
 // the rule a run is held to is written once.
 //   node run-hook.js pre <session folder>   PreToolUse: refuses publishing and a change to Test Lab's own files; asks before
 //                                           a read outside the run's folders that is not of its own making
-//   node run-hook.js env <session folder>   SessionStart: hands the run's secrets to the session's shell, then removes them
+//   node run-hook.js env <session folder>   SessionStart: hands the run's secrets to the session's shell, then removes them;
+//                                           what an earlier start handed over and this one does not is taken out of it
 // The session folder holds hook.json ({ roots: [folders a run reads without a question], protect: [see `own`], made: [see `its`],
 // not for a supervised run }) and, for a moment at each
 // start, secrets.json ({ NAME: value }), which only this script reads.
@@ -406,15 +407,33 @@ function exportLine(name, value) {
 // plain NAME='value' would keep the whole file from Claude Code's PowerShell commands.
 // What did not get there is told to the session (what is printed here is) by name, and to Test Lab in handed.json when that
 // was none of its values. (Test Lab knows of a value no variable can hold, null in the file, before the start.)
-function handEnv(dir, envFile) {
+// A continued session has the lines of its earlier starts: Claude Code keeps one file per hook in a folder of the session and
+// runs them all before each command. So a name is taken out everywhere there before it is written anew, and one that is held
+// back now is unset besides: gone.json (Test Lab's list of names, there at every continue) and given.json (the names of earlier starts, never a value).
+// Only Test Lab's names are unset: another one (a property named PATH, deleted since) may be the system's own. On Windows an
+// unset line would keep the whole file from PowerShell, so there the line is only gone.
+const lineName = (l) => /^(?:export ([A-Za-z_][A-Za-z0-9_]*)='.*'|unset ([A-Za-z_][A-Za-z0-9_]*))\r?$/.exec(l);
+function takeOut(file, names) {
+  const t = fs.readFileSync(file, 'utf8'); const l = t.split('\n'); const left = l.filter((x) => { const m = lineName(x); return !m || !names.has(m[1] ?? m[2]); });
+  if (left.length !== l.length) fs.writeFileSync(file, left.join('\n'));
+}
+function handEnv(dir, envFile, session = null) {
   if (envFile && process.platform !== 'win32') { let place = null; try { place = fs.readFileSync(path.join(dir, 'place.sh'), 'utf8'); } catch { /* none: a run without phones */ } if (place) fs.appendFileSync(envFile, place); }
   const file = path.join(dir, 'secrets.json');
-  let j = null; try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return { ok: false, why: 'none' }; }
-  try { fs.rmSync(file, { force: true }); } catch { /* Test Lab removes it too */ }
+  const namesIn = (f) => { try { const l = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); return Array.isArray(l) ? l.filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(String(n))) : []; } catch { return null; } };
+  let j = null; try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* nothing is handed over */ }
+  const out = namesIn('gone.json'); if (!j && !out) return { ok: false, why: 'none' }; // (no start of Test Lab's: Claude Code runs this also in the middle of a session, when it makes its conversation shorter)
+  const given = namesIn('given.json') ?? []; const gone = [...new Set([...out ?? [], ...given])].filter((n) => !exportLine(n, j?.[n]));
+  for (const f of [file, path.join(dir, 'gone.json')]) try { fs.rmSync(f, { force: true }); } catch { /* Test Lab removes it too */ }
   const tell = (missing) => { if (missing.length) process.stdout.write(`These environment variables could not be set in this session: ${missing.join(', ')}. What needs one of them is blocked; say so by its name.\n`); };
   if (!envFile) { const missing = Object.keys(j ?? {}); fs.writeFileSync(path.join(dir, 'handed.json'), JSON.stringify({ missing })); tell(missing); return { ok: false, why: 'no env file' }; }
-  const lines = Object.entries(j ?? {}).map(([k, v]) => exportLine(k, v)).filter(Boolean);
-  if (lines.length) fs.appendFileSync(envFile, `${lines.join('\n')}\n`);
+  const lines = Object.entries(j ?? {}).map(([k, v]) => exportLine(k, v)).filter(Boolean); const now = Object.keys(j ?? {}).filter((k) => exportLine(k, j[k]));
+  const own = path.dirname(envFile); let beside = []; if (session && path.basename(own) === session) try { beside = fs.readdirSync(own).filter((f) => /-hook-.*\.sh$/.test(f)).map((f) => path.join(own, f)); } catch { /* its own file alone */ }
+  const stuck = []; for (const f of new Set([envFile, ...beside])) try { takeOut(f, new Set([...now, ...gone])); } catch (err) { if (err.code !== 'ENOENT') stuck.push(f); }
+  const off = gone.length ? process.platform !== 'win32' ? gone.filter((n) => out?.includes(n)).map((n) => `unset ${n}`) : stuck.length ? gone.map((n) => `export ${n}=''`) : [] : []; // (what could not be taken out is at least empty)
+  if (lines.length || off.length) fs.appendFileSync(envFile, `${[...lines, ...off].join('\n')}\n`);
+  if (now.length || given.length) fs.writeFileSync(path.join(dir, 'given.json'), JSON.stringify([...new Set([...now, ...given])]), { mode: 0o600 });
+  if (stuck.length && gone.length) fs.writeFileSync(path.join(dir, 'handed.json'), JSON.stringify({ missing: [], kept: gone }));
   tell(Object.entries(j ?? {}).filter(([k, v]) => !exportLine(k, v)).map(([k]) => k));
   const slashed = process.platform === 'win32' ? Object.entries(j ?? {}).filter(([k, v]) => exportLine(k, v) && /[\\/]/.test(v)).map(([k]) => k) : [];
   if (slashed.length) process.stdout.write(`These environment variables are set for the Bash tool only, a PowerShell tool would not have them: ${slashed.join(', ')}. Use Bash for what needs them; powershell started from Bash has them too.\n`);
@@ -423,7 +442,8 @@ function handEnv(dir, envFile) {
 
 // Which session this is, for Test Lab: Claude Code may answer a start too late, or while Test Lab is closed. The first one
 // after a start counts (Test Lab removes the file before each).
-function sayWho(dir) { const id = JSON.parse(readStdin()).session_id; if (/^[a-f0-9-]{36}$/.test(id)) fs.writeFileSync(path.join(dir, 'session.json'), JSON.stringify({ sessionId: id, at: Date.now() }), { flag: 'wx' }); }
+let whoIs; const who = () => { if (whoIs === undefined) try { const id = JSON.parse(readStdin()).session_id; whoIs = /^[a-f0-9-]{36}$/.test(id) ? id : null; } catch { whoIs = null; } return whoIs; };
+function sayWho(dir) { const id = who(); if (id) fs.writeFileSync(path.join(dir, 'session.json'), JSON.stringify({ sessionId: id, at: Date.now() }), { flag: 'wx' }); }
 
 function readStdin() { try { return fs.readFileSync(0, 'utf8'); } catch { return ''; } }
 
@@ -441,7 +461,7 @@ module.exports = { SHELL_TOOLS, commandOf, NEVER, PUBLISH_REFUSED, publishes, de
 
 if (require.main === module) {
   const [mode, dir] = process.argv.slice(2);
-  if (mode === 'env') { try { handEnv(String(dir ?? ''), process.env.CLAUDE_ENV_FILE); } catch { /* the run goes on without them and says so */ } try { sayWho(String(dir ?? '')); } catch { /* known already, or found by its job */ } process.exit(0); }
+  if (mode === 'env') { try { handEnv(String(dir ?? ''), process.env.CLAUDE_ENV_FILE, who()); } catch { /* the run goes on without them and says so */ } try { sayWho(String(dir ?? '')); } catch { /* known already, or found by its job */ } process.exit(0); }
   if (mode === 'pre') {
     let input = null; try { input = JSON.parse(readStdin()); } catch { input = null; }
     const held = rulesOf(String(dir ?? ''));

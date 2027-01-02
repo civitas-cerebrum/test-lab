@@ -102,4 +102,8 @@ function createSafeFile({ file, what, ok = plain, mode, space = 0, sift = () => 
   };
 }
 
-module.exports = { createSafeFile, plain, patient };
+// Choices from Settings that their last good copy brought back: the word about it. They are there, so nothing waits for an answer.
+const broughtBack = (e) => ({ kind: 'needs-you', always: true, id: `restored:${path.basename(e.file)}:${e.aside ?? ''}:${e.copyAt ?? ''}`, target: { screen: 'settings' }, title: `${e.what[0].toUpperCase()}${e.what.slice(1)} were ${e.aside ? 'damaged' : 'gone'} and are restored`,
+  body: `Their last good copy took their place${e.copyAt ? ` (from ${new Date(e.copyAt).toLocaleString()})` : ''}. Look in Settings whether a later choice is missing.${e.aside ? ` The damaged file is kept as ${e.aside}.` : ''}` });
+
+module.exports = { createSafeFile, plain, patient, broughtBack };

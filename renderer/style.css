@@ -297,7 +297,7 @@ pre.err { margin: 4px 0 8px; padding: 8px 10px; border: 1px solid color-mix(in s
 .runbtn.pause:hover { color: var(--text); }
 .runbtn.stop { color: var(--red); }
 .runbtn.replay { color: var(--yellow); }
-.btn[disabled] { opacity: .5; cursor: default; }
+.btn[disabled], .icon-btn[disabled] { opacity: .5; cursor: default; }
 pre.req { background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 10px 12px; white-space: pre-wrap; margin: 0 0 6px; user-select: text; }
 .g.fail { color: var(--red); }
 
@@ -361,7 +361,7 @@ body.docked #chat { box-shadow: none; }
 .c-head { flex-direction: column; align-items: stretch; gap: 4px; }
 .c-head .c-row { display: flex; gap: 10px; align-items: center; min-width: 0; }
 .c-head .icon-btn, .c-head .c-row > b { flex-shrink: 0; white-space: nowrap; }
-.c-head .pill { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-head .pill { letter-spacing: normal; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .c-head .c-row > .grow { flex: 1 1 0; }
 /* the session's name has a line of its own under the title: neither is cut for the other in a narrow panel */
 .c-head .c-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: 0; }
@@ -506,6 +506,7 @@ body.resizing-x #chat-console, body.resizing-y #chat-console { pointer-events: n
 .s-gate { margin: 6px 0; padding: 6px 9px; overflow-wrap: anywhere; border-left: 3px solid var(--line, var(--yellow)); } .s-gate.bad { border-left-color: var(--red); } .s-gate ul { margin: 4px 0 4px 18px; }
 .s-part { margin-top: 12px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
 .s-item { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.s-item:has(> [data-again]) { justify-content: flex-start; } .s-item > [data-again] { flex: none; } /* (a box and its words, not a line and its button) */
 .s-item pre, .s-draft .s-pre { white-space: pre-wrap; margin: 4px 0; padding: 6px 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; max-height: 200px; overflow: auto; }
 .s-item a[data-reveal] { cursor: pointer; text-decoration: underline dotted; }
 .s-navnote { padding: 6px 16px 0; width: auto; }
@@ -532,6 +533,7 @@ body.resizing-x #chat-console, body.resizing-y #chat-console { pointer-events: n
 .t-actlog { max-height: calc(100vh - 300px); border: 1px solid var(--line); border-radius: 6px; }
 .t-act .filters { margin-bottom: 0; }
 .s-defect .s-dsum { width: 100%; font-weight: 600; margin: 0 0 2px; } .s-defect details textarea { margin: 4px 0; }
+.s-defect > .grow { min-width: 0; } .s-dacts { max-width: 14em; } /* (the bug keeps its width: a long sentence at its right wraps) */
 .s-defect .s-devi { border-bottom: 0; padding: 2px 0 2px 12px; }
 
 .t-card { margin-top: 8px; border: 1px solid var(--accent); border-radius: 6px; padding: 8px 12px; background: color-mix(in srgb, var(--accent) 6%, transparent); }
@@ -567,7 +569,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .dialog { width: 560px; max-width: calc(100vw - 40px); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; box-shadow: 0 20px 60px rgba(0, 0, 0, .5); max-height: calc(100vh - 40px); overflow: auto; }
 .dialog:has(.ap-post) { width: 720px; } .dialog:has(.ap-post) .row { position: sticky; bottom: -18px; margin: 0 -20px -18px; padding: 12px 20px 18px; background: var(--panel); } /* long: its buttons stay in view in a small window */
 .dialog h3 { margin: 0 0 8px; font-size: 14px; }
-.dialog ul { padding-left: 18px; margin: 8px 0; }
+.dialog ul { padding-left: 18px; margin: 8px 0; } .dialog [data-goes] { display: flow-root; } /* (its margins count as its height: askPost keeps that) */
 .dialog .row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; margin-top: 16px; } .dialog .row .btn { max-width: 100%; white-space: normal; padding-block: 4px; } /* a long label takes a line of its own; pushed out to the left, a button could not be reached */
 .btn.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
 
@@ -909,4 +911,5 @@ body.resizing-x #session-console, body.resizing-y #session-console { pointer-eve
 /* what a run decided, what it leaves to you, and what was answered for you */
 .s-answers { margin-top: 14px; } .s-answers ul { margin: 0; padding-left: 18px; } .s-answers li { margin-bottom: 6px; } .s-answers h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
 /* the post buttons stay in view at the end of the pane while the draft is read */
+.s-postrow .btn { max-width: 100%; white-space: normal; padding-block: 4px; } /* (its label names all that goes: it wraps) */
 .s-postrow { position: sticky; bottom: -12px; z-index: 2; padding: 10px 0 12px; background: color-mix(in srgb, var(--accent) 4%, var(--panel)); border-top: 1px solid var(--line); }
