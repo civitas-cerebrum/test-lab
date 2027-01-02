@@ -63,7 +63,9 @@ let jira = null; const { world, BASE, plainStorage, sealFor } = require('./world
       assert.equal(settings.hooks.PreToolUse.length, 1); assert.equal(settings.hooks.PreToolUse[0].matcher, 'Bash|PowerShell|Monitor|Read|Glob|Grep|Write|Edit|MultiEdit|NotebookEdit|WebFetch'); assert.equal(settings.hooks.PreToolUse[0].hooks.length, 1);
       same(file('settings.json').replace(/^ "env": \{[^}]*\},\r?\n/m, ''), 'b78b64b46a4b9f79f0317e7eda3452bd255817884faca0a609bd0139b40297f6', 'the settings file as written');
       assert.deepEqual(JSON.parse(file('hook.json')).roots.slice(0, 2), ['<repo>', '/plugins/achilles']); assert.deepEqual(Object.keys(JSON.parse(file('hook.json'))), ['roots', 'protect', 'made'], 'the guard configuration holds nothing but the folders, Test Lab\'s own files and where a run finds what it made itself');
-      assert.deepEqual(fs.readdirSync(run.sdir).filter((f) => f !== 'session.json').sort(), ['hook.json', 'settings.json'], 'nothing else beside the session');
+      assert.deepEqual(fs.readdirSync(run.sdir).filter((f) => f !== 'session.json').sort(), ['given.json', 'hook.json', 'settings.json'], 'nothing else beside the session (no secrets.json, no gone.json)');
+      // given.json: the names its shell was given, for a continue that has to take them back. Never a value, and for this person only
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(run.sdir, 'given.json'), 'utf8')), ['ADMIN_USERNAME'], 'exactly the names that were handed over'); if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(run.sdir, 'given.json')).mode & 0o777, 0o600, 'others can read it');
       assert.deepEqual(fs.readdirSync(path.join(w.kit.data, 'guard')), ['run-hook.js'], 'one guard script');
       assert.deepEqual(fs.readdirSync(path.join(w.repo, '.testlab', 'runs', run.id)).sort(), ['step-1.png', 'verdict.json'], 'nothing else in the run\'s folder');
       const now_ = () => w.ticket('SHOP-101').runs.at(-1); for (let i = 0; now_().leaving && i < 200; i += 1) await new Promise((r) => setTimeout(r, 25)); // (on record only while its session is being stopped)
