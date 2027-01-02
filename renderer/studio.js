@@ -583,6 +583,7 @@ function reviewWarnings(b) {
   const stages = allBuilderStages(b);
   const { alone, after, held } = permPlan(b.perms, builtAs(b));
   if (alone.length || after.length) out.push(`Test Lab will ${[...(alone.length ? [`${andList(alone)} without your approval, as soon as a run ends`] : []), ...(after.length ? [`${andList(after)} by itself once you approved the comment`] : [])].join(', and ')}.${held ? ' When a run found bugs, the rest waits until you decided about them.' : ''} Turn it off ${quickSetup() ? 'on step 2' : 'on the Workflow step'} (or later in Settings → Permissions) unless that is what you want.`);
+  if (b.perms.defects && inComment(b.practices) && !b.practices.defects.issueType) out.push('"Create bug tickets" is on, but no issue type for bugs is chosen, so no bug the coordinator proposes can become a ticket. Choose one under "Your team\'s rules".');
   for (const st of stages) for (const to of [st.onPass, st.onFail]) if (to && st.posts?.move !== false && cat.get(to) === 'done' && !/\btested\b|verified|accepted/i.test(to)) out.push(`"${st.name || 'A stage'}" moves tickets to "${to}", which Jira counts as finished: Test Lab would close tickets by itself.`);
   for (const st of stages) if (!(quickSetup() && st.id === 'main')) for (const to of new Set([st.onPass, st.onFail])) if (to && st.posts?.move !== false && pickedIn(st).includes(to)) out.push(`Stage "${st.name || 'unnamed'}": ${backInQueue(to, to === st.onFail)}`); // the main stage says it beside the choice
   out.push(...circlesOf(stages));
@@ -1607,7 +1608,7 @@ document.addEventListener('change', async (e) => {
   // a valid choice answers the message that asked for it
   studio.note = null; $('#studio .s-navnote')?.remove(); if (path === 'projectKey' && e.target.value) studio.builder.jira.error = null;
   // each way of reporting a bug keeps the issue type chosen for it, also after a look at another way
-  { const b = studio.builder; const d = b.practices.defects; if (path === 'practices.defects.issueType') (b.bugTypeOf ??= {})[d.mode] = e.target.value; if (path === 'practices.defects.mode' && quickSetup()) d.issueType = e.target.value === 'comment' ? typeBeside(b.disc?.types, d.issueType) : b.bugTypeOf?.[d.mode] ?? guessType(b.disc?.types, d.mode); if (path === 'practices.github.prComments') sendPrsIn(b, e.target.value === 'true'); }
+  { const b = studio.builder; const d = b.practices.defects; if (path === 'practices.defects.issueType') (b.bugTypeOf ??= {})[d.mode] = e.target.value; if (path === 'practices.defects.mode' && quickSetup()) d.issueType = e.target.value === 'comment' ? typeBeside(b.disc?.types, d.issueType) : b.bugTypeOf?.[d.mode] ?? guessType(b.disc?.types, d.mode); if (path.startsWith('practices.defects.')) b.permNote = null; /* (the line that asked for the type) */ if (path === 'practices.github.prComments') sendPrsIn(b, e.target.value === 'true'); }
   if (path === 'projectKey') studio.builder.disc = null;
   if (path === 'repo') await inspectRepo();
   else if (e.target.dataset.rerender) renderStudio();

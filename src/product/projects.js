@@ -63,9 +63,9 @@ const routineOn = (p, askedAt) => mayAlone(p, 'routine', askedAt);
 // The setting in plain words, for the agents and the coordinator's file: what goes out without the person's approval.
 const ACTION_WORDS = { defects: 'create bug tickets (each one independently confirmed)', comment: 'post comments on tickets (with their evidence)', move: 'move tickets', pr: 'comment on pull requests' };
 function permissionText(p) {
-  const x = p?.workflow?.permissions ?? {}; const on = ACTIONS.filter((a) => x[a] === true); const off = ACTIONS.filter((a) => x[a] !== true);
-  const inComment = p?.practices?.defects?.mode === 'comment'; const say = (l) => l.map((a) => (a === 'defects' && inComment ? 'create tickets for bugs the coordinator proposes (each one independently confirmed)' : ACTION_WORDS[a])).join(', ');
-  return `${on.length ? `Test Lab may do these on its own, without asking the owner: ${say(on)}.` : 'Test Lab does nothing in Jira or GitHub on its own.'}${off.length ? ` It waits for the owner's approval to: ${say(off)}.` : ''}${inComment ? ' The bugs a run finds go in the comment here; no tickets are made for them.' : ''} A draft or bug its checks flag always waits.`;
+  const x = p?.workflow?.permissions ?? {}; const inComment = p?.practices?.defects?.mode === 'comment'; const none = inComment && !p.practices.defects.issueType; /* (without a type no proposed bug can be filed: nothing is promised) */ const on = ACTIONS.filter((a) => x[a] === true && !(a === 'defects' && none)); const off = ACTIONS.filter((a) => x[a] !== true && !(a === 'defects' && none));
+  const say = (l) => l.map((a) => (a === 'defects' && inComment ? 'create tickets for bugs the coordinator proposes (each one independently confirmed)' : ACTION_WORDS[a])).join(', ');
+  return `${on.length ? `Test Lab may do these on its own, without asking the owner: ${say(on)}.` : 'Test Lab does nothing in Jira or GitHub on its own.'}${off.length ? ` It waits for the owner's approval to: ${say(off)}.` : ''}${inComment ? ' The bugs a run finds go in the comment here; no tickets are made for them.' : ''}${none ? ' A bug cannot be proposed as a ticket until the owner chooses the issue type for bugs under Settings → Project.' : ''} A draft or bug its checks flag always waits.`;
 }
 
 // Comments on pull requests, on or off for the project: where no stage sends one yet, the main one does from then on.

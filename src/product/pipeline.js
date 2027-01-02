@@ -2176,6 +2176,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     notify({ kind: 'post-failed', id: `${pid}:${key}:unsaved:${Date.now()}`, target: { screen: 'ticket', pid, key }, title: `${key}: what was posted is not saved yet`, body: SENT_UNSAVED }); onChange(pid); return false;
   }
   const beingSent = (pid, key) => retrying.has(`${pid}:${key}`) || !!peek(pid).tickets[key]?.draft?.asked || [...adrift].some((x) => x.sent && x.pid === pid && x.key === key);
+  const noGithub = () => (vault.locked?.('github:token') ? "The saved GitHub token cannot be read now: this computer's keychain is locked, or refused Test Lab" : 'No GitHub token is saved. Add it in Settings → Jira, then send this again');
   const SENDING = (key) => `${key} is being posted. Try again when that is done.`;
   // Whether Jira still brings this ticket with the query of its stage, asked right before something of it goes out by
   // itself: what was seen at the last look may be minutes old. null: it does. unsure: Jira could not say.
@@ -2645,6 +2646,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     const failed = listOf(t).map((w, i) => [w, old ? postRecord.idOf(w) : i]).filter(([w]) => !w.ok && w.retry && !(w.kind === 'pr-comment' && w.unsure)).map(([w, i]) => [w.kind === 'comment' && w.text && fitted(w.text) !== w.text ? { ...w, text: fitted(w.text), ...(w.unsure ? { was: w.was ?? w.text } : {}) } : w, i]);
     if (!failed.length && listOf(t).some((w) => !w.ok && w.kind === 'pr-comment' && w.unsure)) return { ok: false, error: `Nothing to retry. The pull-request comment: ${PR_MAYBE}` };
     if (!failed.length) return { ok: false, error: 'Nothing to retry: every write went through' };
+    if (failed.every(([w]) => w.kind === 'pr-comment') && !githubFor()) return { ok: false, error: `${noGithub()}.` };
     if (!old && failed.every(([w]) => w.kind === 'move' && !w.unsure) && moveUnsure(project, t)) return { ok: false, error: STAGE_FIRST };
     if (live.get(pid)?.key === key || starting.get(pid) === key) return { ok: false, error: `Not sent: a run of ${key} is starting.` };
     const slot = `${pid}:${key}`; if (retrying.has(slot)) return { ok: false, error: 'A retry is already sending' };
@@ -2961,7 +2963,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     if (d.pr && shut) { if (!auto) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: true, todo: true, error: CLOSING }); }
     else if (d.pr && goes('pr') && await still() && goes('pr')) {
       const gh = stopping(githubFor(), stopOf(pid, key, (x) => x?.state === 'posting' && x.sending?.sha === approvedSha));
-      if (!gh) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, ...(vault.locked?.('github:token') ? { retry: true, error: "The saved GitHub token cannot be read now: this computer's keychain is locked, or refused Test Lab" } : { retry: true, error: 'No GitHub token is saved. Add it in Settings → Jira, then send this again' }) });
+      if (!gh) writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: true, error: noGithub() });
       else { try { await look(); doing({ kind: 'pr-comment' }); const c = await gh.comment(d.pr.url, d.pr.text); writes.push({ kind: 'pr-comment', ok: true, url: c.url, ...alone('pr') }); } catch (err) { pass(err); writes.push({ kind: 'pr-comment', ok: false, url: d.pr.url, retry: !err.unsure, ...(err.unsure ? { unsure: true } : {}), error: saidError(err, PR_MAYBE) }); } }
     }
     if (!auto && !unfiled.length) writes.push(...barredOf(d)); // what the sign-off rule kept back is told with the rest

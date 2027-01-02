@@ -201,7 +201,7 @@ const projectRulesHtml = (p) => ruleRows(sheetCtx(p));
 // One part of the project, saved the moment it changes, with a short "saved" beside it. `quiet` keeps other rows' notes.
 async function savePart(p, key, part) {
   const r = await S().savePart({ pid: p.id, part });
-  if (r.ok) await loadAppInfo();
+  if (r.ok) await loadAppInfo(); if (r.ok && part.defects) sheet.permNote = null; // (the line that asked for the issue type is answered)
   // what still waits for its second field keeps its word
   const waits = Object.fromEntries(Object.entries(sheet.said ?? {}).filter(([k]) => k !== key && k in (sheet.held?.[p.id] ?? {})));
   sheet.said = { ...waits, [key]: r.ok ? { ok: true, text: 'saved' } : { ok: false, text: `Not saved: ${r.error}` } };

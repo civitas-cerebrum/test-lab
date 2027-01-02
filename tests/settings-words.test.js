@@ -26,6 +26,12 @@ const project = (o = {}) => ({ workflow: { posts: { comment: true, defects: true
     assert.deepEqual(run("[typeBeside(x, 'Bug'), typeBeside(x, 'Rework'), typeBeside(x, 'Story'), typeBeside(x, ''), typeBeside(null, 'Rework')]", TYPES), ['Bug', 'Bug', 'Story', 'Bug', 'Rework']);
     const plan = (issueType) => run('permPlan({ defects: true }, x)', project({ defects: { ...C, issueType } })); assert.deepEqual(plan('Bug').alone, ['create tickets for bugs the coordinator proposes']); assert.deepEqual([plan('').alone, plan('').ask.includes('create bug tickets')], [[], false]);
   });
+  await check('2a a Jira without a type for bugs: the field is there, nothing is promised before one is chosen, and each of its types can be', () => {
+    const run = page(); const TYPES = ['Story', 'Task', 'Epic'].map((type) => ({ type, subtask: false })).concat({ type: 'Sub-task', subtask: true }); assert.equal(run("typeBeside(x, '')", TYPES), ''); const { permissionText, asTickets } = require('../src/product/projects.js');
+    const p = (issueType) => { const y = project({ defects: { mode: 'comment', issueType }, workflow: { permissions: { defects: true } } }); return y; };
+    assert.match(permissionText(p('')), /cannot be proposed as a ticket until the owner chooses the issue type/); assert.doesNotMatch(permissionText(p('')), /may do these|create tickets for bugs/); assert.match(permissionText(p('Task')), /may do these.*create tickets for bugs the coordinator proposes/);
+    assert.match(asTickets(p(''), TYPES).error, /Choose the type under Settings → Project/); assert.deepEqual(((d) => [d.mode, d.issueType])(asTickets(p('Task'), TYPES).project.practices.defects), ['issue', 'Task']);
+  });
   await check('3 the guide says which secrets a run gets', () => { const g = fs.readFileSync(path.join(ROOT, 'docs', 'guide.md'), 'utf8').split('\n').filter((l) => /^\*\*Secrets\.\*\*|^\| \*\*Secrets stay local/.test(l)); assert.equal(g.length, 2); for (const l of g) { assert.doesNotMatch(l, /They reach a run|tokens and secret properties live in the OS keychain, reach a run/); assert.match(l, /passwords.{0,40}secret properties/); assert.match(l, /Jira (?:token|or GitHub token)/); } });
 
   const jira = await require('./jira-stub.js')(); const kit = sessionKit(T, 'on'); const cfg = path.join(T, 'claude.json'); fs.writeFileSync(cfg, '{}');
@@ -50,6 +56,9 @@ const project = (o = {}) => ({ workflow: { posts: { comment: true, defects: true
     r = await call['studio-save-permission']({ pid, action: 'pr', on: false }); assert.deepEqual([...sends(r.project), r.project.workflow.permissions.pr], [true, true, false], 'off: it waits for a yes, and is still written');
     r = await call['studio-save-part']({ pid, part: { prComments: false } }); assert(r.ok); assert.equal((await now()).practices.github.prComments, false); r = await call['studio-save-part']({ pid, part: { prComments: true } }); assert.deepEqual(sends(await now()), [true, true]);
     r = await call['studio-save-permission']({ pid, action: 'comment', on: true }); assert(r.ok && r.project.workflow.permissions.comment && !r.project.workflow.permissions.pr);
+  });
+  await check('5b the issue type is chosen and kept while bugs go in the comment', async () => {
+    const d = async () => { const x = (await now()).practices.defects; return [x.mode, x.issueType]; }; assert((await call['studio-save-part']({ pid, part: { defects: { mode: 'comment' } } })).ok); assert((await call['studio-save-part']({ pid, part: { defects: { mode: 'comment', issueType: 'Task' } } })).ok); assert.deepEqual(await d(), ['comment', 'Task']);
   });
   await check('5a a project saved with that switch on, which sent no such comments, sends none after the update: only a press begins them', async () => {
     const none = async () => { const p = await now(); return [p.workflow.permissions.pr, p.practices.github.prComments, p.workflow.posts.pr]; }; product.close(); const j = JSON.parse(fs.readFileSync(file, 'utf8')); j.projects[0].practices.github.prComments = false; j.projects[0].workflow.posts.pr = false; fs.writeFileSync(file, JSON.stringify(j)); product = open(); assert(product.projects.setPermissions(pid, { pr: true }).ok); product.close(); product = open();
