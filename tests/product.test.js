@@ -572,9 +572,9 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
     assert.equal(jira.issues['SHOP-104'].fields.status.name, 'Tested', 'the move went through on retry');
     assert.equal(tR().status, 'Tested', 'a move that went through on retry updates the status shown');
     assert.deepEqual(tR().posted.writes.filter((w) => !w.ok).map((w) => w.kind), ['pr-comment'], 'what cannot go yet (no GitHub token) stays failed, with its reason'); assert.equal(jira.writes.filter((w) => w.kind === 'comment' && w.key === 'SHOP-104').length - jira.writes.slice(0, w0).filter((w) => w.kind === 'comment' && w.key === 'SHOP-104').length, 1, 'one comment');
-    const wB = jira.writes.length; const again = await pR.retryPost(pid, 'SHOP-104'); assert.equal(jira.writes.length, wB, 'a second retry sends nothing to Jira again'); assert(!again.ok && /nothing to retry/i.test(again.error), JSON.stringify(again));
+    const wB = jira.writes.length; const again = await pR.retryPost(pid, 'SHOP-104'); assert.equal(jira.writes.length, wB, 'a second retry sends nothing to Jira again'); assert(!again.ok && /^No GitHub token is saved\. Add it in Settings/.test(again.error), JSON.stringify(again));
     // a proposed bug's evidence refused by Jira: the retry finds the file from the failed write itself (the assistant's
-    // draft is gone once posted) and uploads it to the new issue; a refused link or a write without a token is not offered
+    // draft is gone once posted) and uploads it to the new issue; a refused link is not offered
     {
       const ev = path.join(projects.get(pid).repo, '.achilles', 'runs', 'qa-13h', 'evidence'); fs.mkdirSync(ev, { recursive: true }); fs.writeFileSync(path.join(ev, 'fee.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
       const r0 = await bugTool({ pipeline: pR, pid, key: 'SHOP-104' }).handler({ summary: 'Retry: fee lost', steps: ['Open checkout'], actual: 'Wrong.', severity: 'low', defect: 'D3', origin: 'pre-existing', evidence: [path.join(ev, 'fee.png')] });
@@ -583,7 +583,7 @@ delete process.env.CLAUDE_CONFIG_DIR; // the checks say themselves where Claude 
       const bad = tR().posted.writes.filter((w) => !w.ok);
       { const made = tR().posted.writes.find((w) => w.kind === 'defect' && w.title === 'Retry: fee lost'); assert(made && made.defect === 'D3' && made.severity === 'low', `a filed bug keeps the run's defect id and its severity: ${JSON.stringify(made)}`); }
       const att = bad.find((w) => w.kind === 'attachment' && w.name === 'fee.png'); assert(att && att.retry === true && att.path, JSON.stringify(bad));
-      assert(bad.filter((w) => w.kind === 'pr-comment').every((w) => w.retry === false), 'a write without a GitHub token is not offered for retry');
+      assert(bad.filter((w) => w.kind === 'pr-comment').every((w) => w.retry === true && /^No GitHub token is saved\. Add it in Settings/.test(w.error)), 'a comment that waits for a GitHub token says so, and can be sent once one is saved');
       const wC = jira.writes.length; const r3 = await pR.retryPost(pid, 'SHOP-104'); assert(r3.ok, JSON.stringify(r3));
       const up = jira.writes.slice(wC); assert.deepEqual(up.map((w) => `${w.kind} ${w.name} ${w.key}`), [`attachment fee.png ${att.key}`], JSON.stringify(up));
     }
