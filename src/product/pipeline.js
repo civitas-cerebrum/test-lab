@@ -2817,7 +2817,9 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
     const failed = listOf(t).map((w, i) => [w, old ? postRecord.idOf(w) : i]).filter(([w]) => !w.ok && w.retry && !(w.kind === 'pr-comment' && w.unsure)).map(([w, i]) => [w.kind === 'comment' && w.text && fitted(w.text) !== w.text ? { ...w, text: fitted(w.text), ...(w.unsure ? { was: w.was ?? w.text } : {}) } : w, i]);
     if (!failed.length && listOf(t).some((w) => !w.ok && w.kind === 'pr-comment' && w.unsure)) return { ok: false, error: `Nothing to retry. The pull-request comment: ${PR_MAYBE}` };
     if (!failed.length) return { ok: false, error: 'Nothing to retry: every write went through' };
-    if (failed.every(([w]) => w.kind === 'pr-comment') && !githubFor()) return { ok: false, error: `${noGithub()}.` };
+    const waits = githubFor() ? [] : failed.filter(([w]) => w.kind === 'pr-comment'); const why = waits.length ? noGithub() : null;
+    if (waits.some(([w]) => w.error !== why)) { const ids = waits.map(([, i]) => i); update(pid, (st) => { const x = st.tickets[key]; listOf(x).forEach((w, i) => { if (ids.includes(old ? postRecord.idOf(w) : i)) w.error = why; }); if (!old) x.error = failNote(x.posted.writes); }); } // (the card says what the answer to the press says: why it cannot go now)
+    if (waits.length && waits.length === failed.length) return { ok: false, error: `${why}.` };
     if (!old && failed.every(([w]) => w.kind === 'move' && !w.unsure) && moveUnsure(project, t)) return { ok: false, error: STAGE_FIRST };
     if (live.get(pid)?.key === key || starting.get(pid) === key) return { ok: false, error: `Not sent: a run of ${key} is starting.` };
     const slot = `${pid}:${key}`; if (retrying.has(slot)) return { ok: false, error: 'A retry is already sending' };
