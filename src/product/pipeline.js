@@ -1222,7 +1222,10 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   }
   function setStray(slot) { const x = { pid: slot.pid, key: slot.key, runId: slot.talk ? slot.of : slot.runId, sdir: slot.sdir, since: slot.seek?.since ?? slot.asked ?? slot.at, until: Date.now() + T.strayMs, repo: slot.repo }; x.wait = { at: Date.now(), ms: 0, size: writtenBy(x) }; strays.set(x.runId, x); keepOn(slot, () => strayRun(x, (r) => { if (!r.job) r.late = true; r.stray = strayRecord(x); }), { must: false }); }
   // false: it is there and could not be stopped; null: Claude Code did not say what runs, so it is asked again
-  async function endStray(x) {
+  // One look at a time: the background's and a start's own met, the one saw the session the other had just stopped as "not listed
+  // and still writing", and the start was refused. So whoever comes second waits; what the first did not settle, it looks at itself
+  async function endStray(x) { while (x.under) if (await x.under.catch(() => null)) return true; const p = x.under = lookStray(x); try { return await p; } finally { if (x.under === p) delete x.under; } }
+  async function lookStray(x) {
     const f = await sessions.find({ dir: x.sdir, since: x.since }); if (!f || closed) return null; if (!strays.has(x.runId)) return true; // (closed: counted there)
     const used = f.job && [...live.values(), ...talks.values()].find((s) => !s.done && s.sessionId === f.sessionId); if (used && !used.job) return true; // (being continued right now)
     const ours = f.job && f.at <= x.until && !used; // (continued since: it is a run's own again)
