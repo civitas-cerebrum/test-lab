@@ -105,12 +105,12 @@ function startTester(id, sessionId, prompt) {
   const st = { sessionId, cwd: process.cwd(), name: arg('--name'), state: 'working', status: 'busy', waitingFor: null, startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), fan: [],
     respawnFlags: argv.slice(0, -1),
     tester: { job: id, step: 'start', at: Date.now(), mode: arg('--permission-mode') ?? 'manual', model: arg('--model') ?? 'claude-opus-5-5', settings: arg('--settings'), prompt, out: outOf(prompt), envFile: path.join(jobs, id, 'env.sh') } };
-  write(id, st);
+  write(id, { ...st, tester: { ...st.tester, step: 'waking' } }); // (listed already, and it does nothing before its start hook is through: it took what it quotes from a file half written)
   // Claude Code's SessionStart hooks get a file whose lines later commands start with; nothing else of the caller's
   // environment reaches the session
   fs.writeFileSync(st.tester.envFile, '');
   hook(st, 'SessionStart', { source: 'startup' }, { CLAUDE_ENV_FILE: st.tester.envFile });
-  say(st, 'user', prompt);
+  say(st, 'user', prompt); { const now = read(id); if (now?.tester?.step !== 'waking' || now.state === 'stopped') return; } /* (stopped meanwhile) */ write(id, { ...st, tester: { ...st.tester, at: Date.now() } });
 }
 function resumeTester(id, st, prompt) {
   const talk = /reopened this session/i.test(prompt);

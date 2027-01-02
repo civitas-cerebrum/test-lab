@@ -242,6 +242,8 @@ function electronBin() {
     const own = ['setup', 'setup-projects', 'loop-page', 'keyboard', 'focus', 'usability', 'onboarding', 'clicks', 'daily', 'stages', 'two-projects', 'custom', 'custom-run', 'auto-run', 'pictures-setup'].includes(step) ? await require('./jira-stub.js')() : null; if (step === 'stages') own.issues['SHOP-102'].fields.status.name = 'Planned'; if (step === 'auto-run') own.issues['SHOP-101'].fields.summary = '[Android] Checkout with a saved card';
     // a stand-in registry whose newest Achilles needs a newer Test Lab
     const npm = step === 'custom-run' ? require('node:http').createServer((q, s) => s.end(JSON.stringify({ name: '@civitas-cerebrum/achilles', version: '9.9.9', dependencies: { other: '1' }, dist: {} }))) : null; if (npm) { await new Promise((ok) => npm.listen(0, '127.0.0.1', ok)); extra[step].TEST_LAB_NPM_REGISTRY = `http://127.0.0.1:${npm.address().port}`; }
+    // (the search step looks at a project with a run going; every other one starts with the place free)
+    if (step !== 'search') { const freed = require('./window/ready.js').freePlace(extra[step]?.TEST_LAB_USERDATA ?? path.join(T, 'userdata')); if (freed.length) console.log(`(${freed.join(', ')} still ran when ${step} was to begin: ended for it)`); }
     let launches = 0;
     const launch = (more = {}) => new Promise((resolve) => {
       const beat = path.join(T, `beat-${step}-${launches += 1}.json`); const t0 = Date.now();

@@ -77,6 +77,14 @@ module.exports = (win, app, getProduct = () => null) => {
   win.webContents.once('did-finish-load', async () => {
     try {
       await until(`studio.open && !!studio.builder`);
+      // 0 the window is resized, and the app sends something, while the page's files are still being loaded: nothing of it runs before
+      // all are there, and nothing is lost (app.js is held up here; the page is asked in its frame, which does not wait for the load)
+      { const wc = win.webContents; const errors = []; const hearErr = (e) => { if (e.level === 'error') errors.push(e.message); }; wc.on('console-message', hearErr); const frame = (code) => Promise.race([wc.mainFrame.executeJavaScript(code).catch(() => null), wait(1000)]);
+        const read = fs.createReadStream; let go; const gate = new Promise((r) => { go = r; }); fs.createReadStream = (f, ...a) => { if (!/[\\/]renderer[\\/]app\.js$/.test(String(f))) return read(f, ...a); const out = new (require('node:stream').PassThrough)(); gate.then(() => read(f, ...a).pipe(out)); return out; }; const done = new Promise((r) => wc.once('did-finish-load', r)); wc.reload();
+        for (const end = Date.now() + 15000; !(await frame(`typeof ss !== 'undefined' && typeof $ === 'undefined'`)); await wait(50)) if (Date.now() > end) throw new Error('the page was not held up at app.js');
+        await frame(`window.__told = []; window.addEventListener('resize', () => __told.push('resize')); window.lab.studio.onChanged((d) => __told.push(d.mark)); window.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('resize')); 1`);
+        wc.send('studio-changed', { mark: 'first' }); wc.send('studio-changed', { mark: 'second' }); await wait(1200); const before = await frame('JSON.stringify(__told)'); go(); await done; fs.createReadStream = read; await until(`studio.open && !!studio.builder`, 15000); await wait(300); wc.off('console-message', hearErr);
+        const after = await js('JSON.stringify(__told.filter((x) => x))'); log('0 while its files load:', before, '| then:', after, '| errors:', errors.length); if (before !== '[]' || !after.startsWith('["first","second","resize"') || errors.length) throw new Error(`an event ran before the page was there, or was lost: ${JSON.stringify({ before, after, errors })}`); }
       log('1 first launch opens the builder at:', await stepName()); await shot('1-welcome');
       await click('[data-s=next]'); await wait(200);
       await click('[data-s=next]'); await wait(200); log('2 claude step without a key (demo engine lets it pass):', await stepName());
@@ -134,7 +142,7 @@ module.exports = (win, app, getProduct = () => null) => {
       { const will = await js(`document.querySelector('#studio [data-runrow] .will')?.innerText.replace(/\\s+/g, ' ').trim()`); log('2 will test:', will);
         if (!/^Will test: latest build · staging/.test(will ?? '')) throw new Error(`the ticket does not say what it will test: ${will}`); }
       { const first = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#studio [data-runrow] .runctl button')].map((b) => ({ text: b.innerText.trim(), h: Math.round(b.getBoundingClientRect().height) })))`)); // the first run's button has words, so a newcomer finds it
-        if (first.length !== 1 || first[0].text !== 'Run test' || first[0].h < 28) throw new Error(`a queued ticket should have one button, "Run test": ${JSON.stringify(first)}`); }
+        if (first.length !== 2 || first[0].text !== 'Run test' || first[1].text !== 'Remove from queue' || first[0].h < 28) throw new Error(`a queued ticket should have "Run test", then the way off the queue: ${JSON.stringify(first)}`); }
       // 3 the header: the wordmark, one status line, auto pick-up as the only global switch, ? and ⚙; no footer
       {
         const h = JSON.parse(await js(`(() => { const b = document.querySelector('#top .brand'); const lab = b?.querySelector('.lab'); const probe = (v) => { const d = document.createElement('span'); d.style.color = v; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; }; return JSON.stringify({ role: b?.getAttribute('role'), label: b?.getAttribute('aria-label'), text: b?.textContent.trim(), lab: lab?.textContent, labAccent: lab && getComputedStyle(lab).color === probe('var(--accent)'), testText: b && getComputedStyle(b).color === probe('var(--text)'), status: document.querySelectorAll('#top #status').length, statusText: document.querySelector('#top #status')?.textContent.replace(/\\s+/g, ' ').trim(), switches: [...document.querySelectorAll('#top [aria-pressed]')].map((x) => x.id), keys: !!document.querySelector('#keys'), help: document.querySelector('#top [aria-label="Shortcuts"]')?.title, gear: document.querySelector('#top [aria-label="Settings"]')?.getAttribute('aria-expanded') }); })()`));
@@ -202,6 +210,10 @@ module.exports = (win, app, getProduct = () => null) => {
         if (ctl !== JSON.stringify(['Pause', 'Stop']) || !nav) throw new Error(`the Loop's keys do not open the ticket page with its controls: ${JSON.stringify({ ctl, nav })}`);
       }
       await vocab('a run asking permission', [/needs you/i]);
+      // 1w its session works after all and waits its turn: nothing on the ticket says that it went wrong; and one behind a run that was cut off says so
+      { const x = JSON.parse(await js(`(() => { const was = studio.events; try { const t = { key: 'SHOP-101', state: 'failed', comesBack: true, error: 'The session of SHOP-101 works after all.', runs: [{ id: 'a', job: 'b', sessionId: 'c' }] }; studio.events = [{ kind: 'say', text: 'Reading the change' }, { kind: 'error', text: 'The session ended before it wrote a verdict.' }]; return JSON.stringify({ pin: pinHtml(t, null), steps: stepsHtml2(t, false, false), plain: stepsHtml2({ ...t, comesBack: false }, false, false), label: stateLabel(t), mark: overviewMark(t, null), says: queuedSays({ key: 'SHOP-104', state: 'queued', asked: true, pressed: true, place: 2, behind: ['SHOP-101'] }) }); } finally { studio.events = was; } })()`));
+        log('1w waits its turn:', x.label, '|', x.says); if (/finish|ended early|went wrong|Continue|Start over/.test(x.pin + x.steps) || !/works after all/.test(x.pin) || !/finish/.test(x.plain) || x.label !== 'waits its turn' || x.mark) throw new Error(`a run that goes on reads as one that failed: ${JSON.stringify(x)}`);
+        if (!/It is 2nd in the queue\. SHOP-101 was cut off and goes first if it can go on by then\./.test(x.says)) throw new Error(`the run before it is not named: ${x.says}`); }
       { const labels = await js(`JSON.stringify(STATE_LABEL)`); log('1v state names:', labels); const L = JSON.parse(labels); if (L['needs-you'] !== 'needs you' || L.failed !== "didn't finish" || L.interrupted !== "didn't finish" || L['awaiting-approval'] !== 'ready to post') throw new Error(`state names are not the one vocabulary: ${labels}`); }
       {
         await js(`(() => { studio.sel = 'SHOP-101'; renderStudio(); })()`); // 8i borrowed the selection
@@ -710,6 +722,9 @@ module.exports = (win, app, getProduct = () => null) => {
           log('6 attach from Evidence:', label0, '→', label1, '| fingerprint', s0.slice(0, 8), '→', s1.slice(0, 8), '→', s2.slice(0, 8), '| Jira writes:', w1 - w0);
           if (label0 !== 'attach' || label1 !== "don't attach" || s1 === s0 || s2 === s1 || w1 !== w0) throw new Error(`attach / remove did not change the draft and its fingerprint, or sent something: ${JSON.stringify({ label0, label1, s0, s1, s2, sent: w1 - w0 })}`);
           await js(`(async () => { await window.lab.studio.reject(studio.pid, 'SHOP-101'); await loadStatus(); studio.pane = 'overview'; renderStudio(); })()`);
+          // the tab Bugs does not promise a filing that will not come (this ticket was posted before, so it is that again now: the state is set here)
+          const notFiled = await js(`(() => { const t = studio.status.tickets.find((x) => x.key === 'SHOP-101'); const d = t.draft; const was = d.defects; const is = t.state; const p = studio.pane; const say = () => { studio.pane = 'bugs'; renderStudio(); return document.querySelector('#studio').innerText; }; d.defects = [{ summary: 'The total is empty', body: 'Pay.', severity: 'low' }]; t.state = 'rejected'; const after = say(); t.state = 'awaiting-approval'; const before = say(); t.state = is; d.defects = was; studio.pane = p; renderStudio(); return { after: /not filed: its draft was not posted/.test(after) && !/filed with the post/.test(after), before: /filed with the post/.test(before) }; })()`);
+          log('6b not posted, on the tab Bugs:', JSON.stringify(notFiled)); if (!notFiled.after || !notFiled.before) throw new Error(`the tab Bugs says that a bug of a draft that was not posted is filed: ${JSON.stringify(notFiled)}`);
         }
       }
       await js(`(() => { studio.pane = 'activity'; renderStudio(); })()`);
