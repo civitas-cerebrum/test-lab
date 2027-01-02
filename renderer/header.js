@@ -131,6 +131,7 @@ async function openNeeds(what = null) {
   const list = ['failed', 'maybe', 'rules', 'achilles'].includes(what) ? [] : groupsOf(all).find((g) => g.states[0] === 'needs-you')?.tickets ?? []; const t = nextOf(list, hereOn());
   if (!t && !['failed', 'maybe'].includes(what) && st?.places) { await lookAtOurs(studio.pid); return; }
   if (!t && !['failed', 'maybe'].includes(what) && st?.notConfirmed) { await openSettings(); document.querySelector('#sheet-custom')?.scrollIntoView({ block: 'start' }); return; }
+  if (what === 'site') { panelGivesWay(); studio.open = true; studio.view = 'tickets'; studio.foreign = null; putAside(); renderStudio(); renderSwitcher(); const b = document.querySelector('#studio [data-site-ask]'); b?.scrollIntoView({ block: 'nearest' }); b?.focus({ preventScroll: true }); return; } // (the question, not its button)
   if (what === 'achilles' || (!t && !['failed', 'maybe'].includes(what) && st?.noAchilles)) return openAchillesChoice();
   return openTicketAsk(t ?? nextOf(all.filter(what === 'maybe' ? maybeArrived : what === 'failed' ? leftOver : (x) => leftOver(x) || maybeArrived(x)), hereOn()));
 }

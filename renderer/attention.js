@@ -115,6 +115,17 @@ function moreAskHtml() {
   const n = studio.status?.more; if (!n || studio.builder || studio.view === 'sessions') return '';
   return `<div class="s-note" id="more-ask" role="status">More than ${n} tickets match a pickup filter of this project. The list has the ${n} that were changed longest ago; the others are not tested until the filter is narrower or these have moved on.</div>`;
 }
+// The project was given another Jira address and has tickets from the one before: the person says whether it is the same Jira.
+// The button is never the one Enter presses by itself, and names both addresses, so that the press counts for these two only
+function siteAskHtml() {
+  const l = studio.status?.sites ?? []; if (!l.length || studio.builder || studio.view === 'sessions') return '';
+  return l.map((x) => { const one = x.n === 1; const shut = x.shut ?? []; const some = shut.slice(0, 5).join(', ') + (shut.length > 5 ? ` and ${shut.length - 5} more` : '');
+    return `<div class="s-note need coord-ask" data-site-ask="${esc(x.site)}" role="status" tabindex="-1"><div class="ca-text"><div><b>${one ? '1 ticket here comes' : `${x.n} tickets here come`} from ${esc(x.site)}. This project now uses ${esc(x.here)}.</b> Nothing of ${one ? 'it' : 'them'} starts or is sent until this is clear.</div>
+      <div>${shut.length ? `${shut.length === 1 ? `1 ticket of ${esc(x.here)} is not taken in, because a ticket from ${esc(x.site)} has its key` : `${shut.length} tickets of ${esc(x.here)} are not taken in, because tickets from ${esc(x.site)} have their keys`}: ${esc(some)}.` : `A ticket of ${esc(x.here)} that has the key of one of these is not taken in.`}</div>
+      <div><b>Is it the same Jira under a new address?</b> Then ${one ? 'it goes on, and its result is' : 'they go on, and their results are'} posted to ${esc(x.here)}.</div>
+      <div><b>Is it another Jira?</b> Set it up as a new project, and put ${esc(x.site)} back in this one to go on with ${one ? 'this ticket' : 'these tickets'}.</div></div>
+      <span class="frow2"><button type="button" class="btn" data-s="same-jira" data-from="${esc(x.site)}" data-to="${esc(x.here)}" title="The results of ${one ? 'this ticket' : `these ${x.n} tickets`} will be posted to ${esc(x.here)}">Same Jira, new address</button></span></div>`; }).join('');
+}
 // a data file was damaged: what happened, and the person's word that the project may go on
 function damageAskHtml() {
   const st = studio.status; if (!st || studio.builder || studio.view === 'sessions') return ''; return engineAskHtml(st) + damageHtml(st);
@@ -131,6 +142,7 @@ function projectAsks() {
   const st = studio.status; if (!st) return []; const out = []; const add = (who, says, go, at, count = false) => out.push({ who, says, go, at, count });
   if (st.unreadable) add('Test Lab', "This project's list of tickets cannot be read", 'see what to do', 'data-act="needs" data-what="damage"', true);
   else if (st.doubtful) add('Test Lab', 'A data file was damaged: nothing goes on by itself until you confirm', 'read and confirm', 'data-act="needs" data-what="damage"', true);
+  for (const x of st.sites ?? []) add('Test Lab', `${x.n === 1 ? '1 ticket waits: it comes' : `${x.n} tickets wait: they come`} from ${x.site}, and this project now uses ${x.here}`, 'say which it is', 'data-act="needs" data-what="site"', true);
   if (st.noEngine) add('Test Lab', 'No run starts until you choose what runs use', 'choose', 'data-s="choose-engine"');
   if (st.places) add('Test Lab', `${st.places.unread ? `Your yes to the addresses runs sign in at cannot be read: ${NO_KEYCHAIN}.` : 'Are the addresses runs sign in at yours?'}${st.notConfirmed ? ' And the plugins and checks?' : ''}${jiraTrouble(st)?.s === 'jira-signin' ? ' Jira needs a token too' : ''}`, 'look at them', 'data-s="ours"', true);
   else if (st.notConfirmed) add('Test Lab', `No run starts and nothing is posted: ${st.notConfirmed}`, 'open Settings', 'data-act="needs" data-what="rules"', true);
@@ -149,10 +161,11 @@ async function openJiraToken() {
   await openSettings(); document.querySelector('#sheet [data-group=jira]')?.scrollIntoView({ block: 'start' });
   document.querySelector('#sheet [data-sheet-jira-token]')?.focus({ preventScroll: true });
 }
-async function attentionClick(a) {
+async function attentionClick(a, el = null) {
   if (a === 'ours') { await lookAtOurs(studio.pid); return true; }
   if (a === 'allow-runs') { const t = ticket(); await allowRuns(studio.pid, t?.needsOk ? t.key : null); return true; }
   if (a === 'other-folder') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit({ anew: true, at: 'pick' }); const box = document.querySelector('#studio [data-b="repo"]'); box?.focus(); box?.scrollIntoView({ block: 'center' }); return true; }
+  if (a === 'same-jira') { const r = await S().sameJira(studio.pid, el?.dataset.from, el?.dataset.to); if (!r?.ok) studio.note = r?.error ?? 'That did not work.'; await loadStatus(); renderStudio(); return true; }
   if (a === 'confirm-damage') { const r = await S().confirmDamage(studio.pid); if (!r?.ok) studio.note = r?.error ?? 'That did not work.'; await loadStatus(); renderStudio(); return true; }
   if (a === 'choose-engine') { await openSettings(); const s = document.querySelector('#sheet [data-engine-mode]'); s?.scrollIntoView({ block: 'center' }); s?.focus({ preventScroll: true }); return true; }
   if (a === 'achilles-newest') {

@@ -400,6 +400,7 @@ function setupProduct({ app, ipcMain, safeStorage, Notification, send, sessionsH
     trustMemo.clear(); pipeline.trustGiven({ soon: !!key }); onTrusted(); return { ok: true, folders: dirs.length };
   }));
   ipcMain.handle('studio-poll', P((pid) => pipeline.poll(pid)));
+  ipcMain.handle('studio-same-jira', P((pid, from, to) => pipeline.sameJira(pid, String(from), String(to))));
   ipcMain.handle('studio-confirm-damage', P((pid) => pipeline.confirmDamage(pid)));
   ipcMain.handle('studio-on', P((pid, on, told = null) => {
     // told: the attached session the person was shown the message for (null: none). Whoever stands for the switch now may

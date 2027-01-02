@@ -106,6 +106,7 @@ contextBridge.exposeInMainWorld('lab', {
     attachFile: (...a) => ipcRenderer.invoke('studio-draft-attach-file', ...a),
     approve: (...a) => ipcRenderer.invoke('studio-approve', ...a),
     reject: (...a) => ipcRenderer.invoke('studio-reject', ...a),
+    sameJira: (...a) => ipcRenderer.invoke('studio-same-jira', ...a),
     confirmDamage: (...a) => ipcRenderer.invoke('studio-confirm-damage', ...a),
     recheck: (...a) => ipcRenderer.invoke('studio-recheck', ...a),
     retryPost: (...a) => ipcRenderer.invoke('studio-retry-post', ...a),
