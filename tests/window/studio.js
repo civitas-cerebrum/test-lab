@@ -709,9 +709,10 @@ module.exports = (win, app, getProduct = () => null) => {
           log('6c the draft shows the attachment as:', JSON.stringify(thumb));
           if (!thumb.tile || !thumb.img || thumb.w < 80 || !thumb.drop) throw new Error(`an attached picture is not a thumbnail in the draft: ${JSON.stringify(thumb)}`);
           // 6d (live: an 8-byte step-1.png showed the broken-image icon) a picture that cannot be read is a file tile: icon and name
+          // (the probe lies beside #studio, which a redraw writes anew at any moment: inside it the probe was gone when it was looked at)
           { const bad = path.join(T, 'unreadable-shot.png'); fs.writeFileSync(bad, Buffer.from('89504e470d0a1a0a', 'hex'));
-            await js(`(() => { const box = document.createElement('div'); box.id = 'broken-probe'; box.className = 'egrid'; box.innerHTML = tile('probe', 0, { kind: 'image', path: ${JSON.stringify(bad)}, name: 'unreadable-shot.png' }); document.querySelector('#studio').append(box); })()`);
-            await wait(800);
+            await js(`(() => { const box = document.createElement('div'); box.id = 'broken-probe'; box.className = 'egrid'; box.innerHTML = tile('probe', 0, { kind: 'image', path: ${JSON.stringify(bad)}, name: 'unreadable-shot.png' }); box.style.cssText = 'position: fixed; left: 0; top: 0; width: 400px'; document.body.append(box); renderStudio(); })()`);
+            await until(`!!document.querySelector('#broken-probe .tile.broken')`).catch(() => {});
             const br = JSON.parse(await js(`JSON.stringify((() => { const t = document.querySelector('#broken-probe .tile'); const img = t.querySelector('img'); const r = t.getBoundingClientRect(); return { broken: t.classList.contains('broken'), imgShown: !!img && img.checkVisibility() && !(img.complete && img.naturalWidth === 0) ? true : !!img && img.checkVisibility(), name: t.innerText.includes('unreadable-shot.png'), icon: !!t.querySelector('.ph svg, .ph'), h: Math.round(r.height) }; })())`));
             await js(`document.querySelector('#broken-probe').remove()`);
             log('6d an unreadable picture shows as:', JSON.stringify(br));
