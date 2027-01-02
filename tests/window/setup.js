@@ -28,7 +28,12 @@ module.exports = (win, app) => {
       await click('[data-s=next]'); await wait(200);
       const blocked = await js(`document.querySelector('.s-step .g.fail')?.textContent ?? ''`);
       { const at = await on(); if (!/Enter your Jira site/.test(blocked) || !/Connect Jira/.test(at)) throw new Error(`Connect Jira lets you on without signing in (now at: ${at})`); }
-      await fill('[data-b="jira.site"]', 'shop.atlassian.net'); await fill('[data-b="jira.email"]', 'qa@example.test'); await fill('[data-b="jira.token"]', 'stub-token'); await click('[data-s=next]'); await until(`!!studio.builder.jira.me`);
+      await fill('[data-b="jira.site"]', 'shop.atlassian.net'); await fill('[data-b="jira.email"]', 'qa@example.test');
+      { // a QA pipeline's token on this computer, and nothing that says which site it is for: it is not used, and the page says so
+        const f = path.join(process.env.T, 'pipe-env'); fs.writeFileSync(f, 'JIRA_EMAIL=qa@example.test\nJIRA_API_TOKEN=stub-token\n'); const its = require('../../src/legacy.js').envKey('ENV'); process.env[its] = f; await click('[data-s=next]'); await until(`!!studio.builder.jira.error && !studio.builder.jira.busy`); const said = await js(`document.querySelector('.s-step').innerText.replace(/\\s+/g, ' ')`); delete process.env[its]; fs.rmSync(f); await wait(600);
+        const line = await js(`jiraTokenLine({ id: 'x', jiraTokenSet: false, jiraTokenWhy: 'The reason.' }, null)`); const head = await js(`jiraTrouble({ lastErrorKind: 'signin', lastError: "This computer's QA pipeline has a Jira token for this e-mail. It is not used here. Enter the API token in Settings → Jira" }).b`); log('s2a the pipeline\'s token is not used:', /This computer's QA pipeline.*?below the box makes one\./.exec(said)?.[0], '|', line, '|', head);
+        if (!/QA pipeline has a Jira token for this e-mail\. It is not used for shop\.atlassian\.net, because .*\. Paste your API token\./.test(said) || !/The reason\. So nothing can be read from Jira\. Paste a token/.test(line) || !/It is not used here\.$/.test(head)) throw new Error(`the page does not say why a token is asked for: ${said.slice(0, 900)} | ${line} | ${head}`); }
+      await fill('[data-b="jira.token"]', 'stub-token'); await click('[data-s=next]'); await until(`!!studio.builder.jira.me`);
       await fill('[data-b="projectKey"]', 'SHOP', 'change'); await click('[data-s=next]');
       log('s2 Connect Jira blocks until signed in:', blocked, '| then:', await on());
       if (!/Enter your Jira site/.test(blocked)) throw new Error('Connect Jira lets you on without signing in');

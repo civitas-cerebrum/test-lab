@@ -12,7 +12,7 @@ const first = (list, patterns) => { for (const re of patterns) { const hit = lis
 
 async function discoverJira(client, project) {
   // what cannot be read is left out of the proposal; where something else answers for Jira, nothing is proposed from it
-  const orElse = (none) => (err) => { if (err?.kind === 'other') throw err; return none; };
+  const orElse = (none) => (err) => { if (err?.kind === 'other' || err?.elsewhere) throw err; return none; };
   const [types, team, recent] = await Promise.all([
     client.statuses(project),
     client.team(project).catch(orElse([])),

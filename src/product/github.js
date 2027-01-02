@@ -1,6 +1,8 @@
 // Pull-request comments, for teams whose pre-merge results go on the pull request. Posts only after the approval,
 // with a token the person gave (kept in the vault), to the pull request Jira linked to the ticket.
-const { lostAnswer, unsureError, unreadable } = require('./jira');
+const { lostAnswer, unsureError, unreadable } = require('./jira'); const { onlyThere } = require('./one-host');
+const API = 'https://api.github.com'; // (another one is given by a check only)
+const PR_URL = /^https:\/\/([a-z\d][a-z\d.-]*)\/(\w[\w.-]*)\/(\w[\w.-]*)\/pull\/(\d+)(?:[/?#].*)?$/i;
 // A 403 is also how GitHub says "too many requests": that is no word about the token, and nothing of what was asked for. From
 // when it answers again ("after 10:05", or "later" when it does not say), or null: it is not that.
 const LIMIT = 'GitHub takes no more requests for now (its rate limit)';
@@ -9,15 +11,15 @@ async function limited(res) {
   if (res.status !== 429 && h('x-ratelimit-remaining') !== '0' && !h('retry-after') && !/rate limit|abuse/i.test(said)) return null;
   const s = Number(h('retry-after')); const at = s > 0 ? Date.now() + s * 1000 : Number(h('x-ratelimit-reset')) * 1000; return at > Date.now() ? `after ${new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'later';
 }
-function createGithub({ token, base = process.env.TEST_LAB_GITHUB_BASE || 'https://api.github.com' }) {
-  const parse = (url) => { const m = String(url ?? '').match(/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/); return m ? { owner: m[1], repo: m[2], number: Number(m[3]) } : null; };
+function createGithub({ token, base = API }) {
+  const parse = (url) => { const m = PR_URL.exec(String(url ?? '').trim()); return m && /^(?:www\.)?github\.com$/i.test(m[1]) ? { owner: m[2], repo: m[3], number: Number(m[4]) } : null; };
   return {
     parse,
     async comment(prUrl, markdown) {
       const pr = parse(prUrl); if (!pr) throw new Error('That is not a GitHub pull request address');
       let res;
-      try { res = await fetch(`${base}/repos/${pr.owner}/${pr.repo}/issues/${pr.number}/comments`, { method: 'POST', headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'content-type': 'application/json', 'user-agent': 'test-lab' }, body: JSON.stringify({ body: markdown }), signal: AbortSignal.timeout(20000) }); }
-      catch (err) { throw unsureError('GitHub could not be reached', lostAnswer(err)); }
+      try { res = await onlyThere(`${base}/repos/${pr.owner}/${pr.repo}/issues/${pr.number}/comments`, { method: 'POST', headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'content-type': 'application/json', 'user-agent': 'test-lab' }, body: JSON.stringify({ body: markdown }), signal: AbortSignal.timeout(20000) }); }
+      catch (err) { throw err.elsewhere ? unsureError(err.message, err.unsure) : unsureError('GitHub could not be reached', lostAnswer(err)); }
       { const again = await limited(res); if (again) throw new Error(`${LIMIT}, so the comment was not sent. Send it again ${again}`); }
       if (res.status === 401 || res.status === 403) throw new Error('GitHub refused the token for that repository');
       if (!res.ok) throw unsureError(`GitHub answered ${res.status}`, res.status >= 500);
@@ -34,9 +36,8 @@ function createGithub({ token, base = process.env.TEST_LAB_GITHUB_BASE || 'https
 // github.com is asked with the token the person saved, which goes nowhere else; any other GitHub, or github.com without
 // a token, through the person's own gh (its stored sign-in for that host), when there is one.
 const runGh = (args, opts) => new Promise((resolve, reject) => { require('node:child_process').execFile('gh', args, { maxBuffer: 64 * 1024 * 1024, windowsHide: true, ...opts }, (err, out) => (err ? reject(err) : resolve(out))); });
-const PR_URL = /^https:\/\/([a-z\d][a-z\d.-]*)\/(\w[\w.-]*)\/(\w[\w.-]*)\/pull\/(\d+)(?:[/?#].*)?$/i;
 const HEX = /^[0-9a-f]{7,40}$/i;
-function createPullState({ token = () => null, base = process.env.TEST_LAB_GITHUB_BASE || 'https://api.github.com', gh = null, ms = 10_000 } = {}) {
+function createPullState({ token = () => null, base = API, gh = null, ms = 10_000 } = {}) {
   // a token in the environment is not tied to a host: gh would send it to whichever one is asked
   const ghEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GH|GITHUB)_(ENTERPRISE_)?TOKEN$/i.test(k)));
   return async ({ url, sha }) => {
@@ -47,7 +48,7 @@ function createPullState({ token = () => null, base = process.env.TEST_LAB_GITHU
     const get = (what) => inTime((async () => {
       const at = `/repos/${owner}/${repo}/${what}`;
       if (!own) return JSON.parse(await gh(['api', '--method', 'GET', '--hostname', host, at.slice(1)], { env: ghEnv(), signal }).catch((err) => { throw /rate limit/i.test(`${err?.stderr ?? ''} ${err?.message ?? ''}`) ? Object.assign(err, { again: 'later' }) : err; }));
-      const res = await fetch(`${base}${at}`, { headers: { authorization: `Bearer ${own}`, accept: 'application/vnd.github+json', 'user-agent': 'test-lab' }, signal });
+      const res = await onlyThere(`${base}${at}`, { headers: { authorization: `Bearer ${own}`, accept: 'application/vnd.github+json', 'user-agent': 'test-lab' }, signal });
       if (!res.ok) throw Object.assign(new Error(`GitHub answered ${res.status}`), { again: await limited(res) });
       return res.json();
     })());
