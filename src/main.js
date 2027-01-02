@@ -239,6 +239,7 @@ function openTarget(target) {
   win.webContents.send('notification-open', target ?? {});
 }
 let running = null; // job ids Claude Code lists as live; null until first asked
+let missing = null; // the coordinator's, when the list leaves it out and that is no proof that it ended (loop.js, seen): after a restart it was in no list yet
 function loopStatus() {
   const co = coordination(model);
   const events = co.coordinator ? loop.transcript({ coordinator: co.coordinator }).events : [];
@@ -254,6 +255,7 @@ function loopStatus() {
   else if (h.status !== 'down' && coStop.wanted() && co.coordinator?.job === coStop.wanted().job) h = { ...h, reason: `You stopped the coordinator, and it goes on. ${coStop.wanted().error}` };
   else if (h.status === 'down' && ensuring) h = { ...h, label: 'starting', reason: 'Test Lab is starting the coordinator.' };
   else if (h.status === 'down' && startProblem) h = { ...h, label: startProblem.kind === 'trust' ? 'needs your OK' : 'could not start', reason: `${startProblem.why} ${startProblem.next}`, problem: startProblem };
+  else if (h.stopped && missing === co.coordinator.job) h = { ...h, missing: true, label: 'not listed just now', reason: 'Claude Code\'s list leaves it out, and it may still run. Test Lab looks again by itself.' };
   else if (h.status === 'down' && pr.keepRunning && ensureWhy && !/^(running|starting|checking)/.test(ensureWhy)) h = { ...h, reason: `${h.reason} Test Lab did not start one: ${ensureWhy}.` };
   // A project's own runs (the Projects view) are a loop too: without a coordinator session, or when a run
   // waits for the person, they decide what the panel says, instead of "not running" over a run in progress.
@@ -263,7 +265,7 @@ function loopStatus() {
   const problem = h.status === 'down' && startProblem ? startProblem : null;
   // the coordinator's own state, whatever the project's status shows (the console and its pill read this)
   // (with its own question: a run that waits has its own, on its ticket and under Sessions, and the two are never mixed)
-  const own = { status: h.status, mode: h.mode, label: h.label, reason: h.reason, questions: h.questions ?? null, detail: h.detail ?? null, stopping: !!co.coordinator && coStop.at() === co.coordinator.job, oldStop, goesOn: h.status !== 'down' && co.coordinator?.job === coStop.wanted()?.job && coStop.wanted()?.refused ? `You stopped the coordinator, and it goes on. ${coStop.wanted().error}` : null };
+  const own = { status: h.status, missing: !!h.missing, mode: h.mode, label: h.label, reason: h.reason, questions: h.questions ?? null, detail: h.detail ?? null, stopping: !!co.coordinator && coStop.at() === co.coordinator.job, oldStop, goesOn: h.status !== 'down' && co.coordinator?.job === coStop.wanted()?.job && coStop.wanted()?.refused ? `You stopped the coordinator, and it goes on. ${coStop.wanted().error}` : null };
   return { ...pick, own, problem, unlisted: !!unlisted && co.coordinator?.job === unlisted, beside: h.status === 'down' && !problem && !co.coordinator && pr.keepRunning && !pr.stoppedByUser ? ensureBeside : null, coordinatorLabel: problem ? h.label : null, coordinator: co.coordinator ? { name: co.coordinator.name, job: co.coordinator.job } : null, keepRunning: !!pr.keepRunning, panelDefault: !(HARNESS && process.env.TEST_LAB_PANEL_DEFAULT === '0'), watcher: co.coordinator?.owned === false && !!co.coordinator.watching && !!running?.has(co.coordinator.job), attached: co.coordinator?.owned === false, asked: asked && asked.job === co.coordinator?.job ? asked : null, ...(() => { const w = coordWorkspace(); return { workspace: w, workspaceTrusted: w ? coord.trusted(claudeConfig(), w) : false, workspaceShown: w ? coord.askedAt(w) : null, coordDir: w ? coord.coordDirFor(w) : null }; })(), handbook: co.coordinator?.owned === false ? null : handbookProblem, stoppedByUser: !!pr.stoppedByUser && !pr.unread, starting: ensuring, why: ensureWhy };
 }
 function productHealth() {
@@ -289,7 +291,7 @@ let boxes = null; const watchBoxes = () => { boxes ??= setInterval(() => { takeP
 const coStop = coord.createStop({ prefs: () => prefs, control: (job, coordinator) => loop.control({ action: 'stop', claudeBin: claudeBin(), job, coordinator }), ended: () => closeConsole() });
 // what runs, by a list of Claude Code. The coordinator stays in it while a list that leaves it out is no proof (loop.js, seen)
 const coordinatorMissed = (list) => { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } return !!c && loop.seen(list, c.job, c) === 'doubt'; };
-function nowRunning(list) { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } const was = c && running?.get(c.job); running = new Map(list.map((x) => [x.id, x])); if (was && loop.seen(list, c.job, c) === 'doubt') running.set(c.job, was); }
+function nowRunning(list) { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } const was = c && running?.get(c.job); running = new Map(list.map((x) => [x.id, x])); const doubt = !!c && loop.seen(list, c.job, c) === 'doubt'; if (was && doubt) running.set(c.job, was); missing = doubt && !was ? c.job : null; }
 // A start or restart was refused because Claude Code's list left the coordinator out: looked again every few seconds, and
 // the window is told once the list says what is there, so that "try again in a minute" does not outlive its reason
 let unlisted = null; let unlistedLook = null;
@@ -304,7 +306,7 @@ function untilListed(job) {
 }
 async function watchHealth() {
   watchBoxes(); if (coStop.wanted() && !coStop.at()) { const asked = coStop.again(); win?.webContents.send('loop-health'); await asked; win?.webContents.send('loop-health'); } // (the panel says that it is being stopped, and what came of it)
-  let list = null; const stoppedBefore = !!prefs?.read().stoppedByUser; // (a stop while the list is asked for is newer than the list)
+  let list = null; const missed = missing; const stoppedBefore = !!prefs?.read().stoppedByUser; // (a stop while the list is asked for is newer than the list)
   try { list = await loop.listSessions(findBin('claude', process.env.TEST_LAB_CLAUDE_BIN)); if (list) nowRunning(list); if (list && coordinatorMissed(list)) list = null; } catch { /* keep the last answer */ }
   writeHolds(); writeSessionsCalm();
   takeProposals(); takeJiraRequests(); takeRunRequests();
@@ -312,7 +314,7 @@ async function watchHealth() {
   ensureCoordinator(list).catch(() => {});
   let h; try { h = loopStatus(); } catch { return; }
   const was = lastHealth; lastHealth = h.status;
-  if (was && was !== h.status) win?.webContents.send('loop-health');
+  if ((was && was !== h.status) || missed !== missing) win?.webContents.send('loop-health');
   // the coordinator's own wait, whatever a project's run is doing: a run that waits is told by its pipeline, the
   // coordinator's question here, and neither hides the other
   const o = h.own ?? h;
