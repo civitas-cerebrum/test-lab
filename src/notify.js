@@ -3,7 +3,7 @@
 // clicking one opens what it is about. A notification may wait (a question gets a minute to be answered in the app
 // first) and is dropped if what it is about has gone by then.
 'use strict';
-const { obj } = require('./shape'); const { createChoices } = require('./choices');
+const { obj } = require('./shape'); const { createChoices } = require('./choices'); const { broughtBack } = require('./product/safe-file');
 
 const KINDS = [
   { id: 'needs-you', label: 'A run or the coordinator needs your answer', hint: 'after a minute without an answer' },
@@ -20,7 +20,7 @@ const NEED_DELAY_MS = 60_000;
 function createNotifier({ Notification, file, onClick = () => {}, setTimer = setTimeout, clearTimer = clearTimeout, log = () => {} }) {
   const told = new Set(); // event ids already shown (or dropped because their kind is off)
   const waiting = new Map(); // id -> timer
-  const choices = createChoices({ file, what: 'The notification settings', ok: (j) => j.kinds === undefined || !!obj(j.kinds) }); const readPrefs = choices.read;
+  const choices = createChoices({ file, what: 'The notification settings', ok: (j) => j.kinds === undefined || !!obj(j.kinds), restored: (e) => event(broughtBack(e)) }); const readPrefs = choices.read;
   const prefs = () => { const j = readPrefs(); return Object.fromEntries(KINDS.map((k) => [k.id, j.kinds?.[k.id] !== false])); };
   const setKind = (kind, on) => {
     if (!KINDS.some((k) => k.id === kind)) return { ok: false, error: `No such kind: ${kind}` };
@@ -75,6 +75,7 @@ function createNotifier({ Notification, file, onClick = () => {}, setTimer = set
       } catch (err) { end({ ok: false, state: 'failed', text: `It could not be sent: ${String(err.message ?? err).slice(0, 160)}` }); }
     });
   }
+  readPrefs(); // a damaged file is told at the start, not with the first event
   return { event, cancel, test, prefs, setKind, unsure: choices.note, kinds: KINDS };
 }
 

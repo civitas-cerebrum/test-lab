@@ -59,10 +59,12 @@ function needsOkHtml(t) {
 const jiraSaid = (st) => { const s = String(st.lastError).trim(); return /[.!?…]$/.test(s) ? s : `${s}.`; };
 function jiraTrouble(st) {
   if (!st?.lastError) return null; const why = st.lastError;
+  if (st.lastErrorKind === 'signin' && /^This computer's QA pipeline has a Jira token/.test(why)) return { s: 'jira-signin', words: 'Jira needs a token: enter it…', short: 'Jira token…', b: `${why.replace(/\. Enter the API token in Settings → Jira$/, '')}.`, next: 'Enter the API token in Settings → Jira.' };
   if (st.lastErrorKind === 'signin') return /^No Jira token/.test(why) ? { s: 'jira-signin', words: 'No Jira token: enter it…', short: 'Jira token…', b: 'No Jira token is saved for this project.', next: 'Enter it in Settings → Jira.' } : { s: 'jira-signin', words: 'Jira refused the sign-in…', short: 'Jira sign-in…', b: 'Jira refused the sign-in.', next: 'The API token has expired, was withdrawn, or belongs to another e-mail. Enter a new one in Settings → Jira.' };
   if (st.lastErrorKind === 'keychain') return { s: 'poll', words: 'Jira token cannot be read', short: 'Jira token…', b: 'The saved Jira token cannot be read now.', next: 'This computer\'s keychain is locked, or refused Test Lab. Unlock it, then try again. If that does not help, enter the token again in Settings → Jira.', retry: true };
   if (st.lastErrorKind === 'site') return { s: 'jira-site', words: 'No Jira at this address…', short: 'Jira address…', b: 'There is no Jira at this project\'s address.', next: 'Check the site in the project\'s setup.' };
   if (st.lastErrorKind === 'unreachable') return { s: 'poll', words: 'Jira not reachable', short: 'Jira not reachable', b: 'Jira could not be reached.', next: 'Check the network or VPN. The sign-in is not the problem; Test Lab tries again by itself while auto pick-up is on.', retry: true };
+  if (st.lastErrorKind === 'other') return { s: 'poll', words: 'Something other than Jira answered', short: 'Not Jira\'s answer', b: 'Something other than Jira answered.', next: 'A network that wants you to sign in, a proxy or a maintenance page can do that: open Jira in your browser to see. Nothing in the list was changed; Test Lab tries again by itself while auto pick-up is on.', retry: true };
   if (st.lastErrorKind === 'server') return { s: 'poll', words: 'Jira answered with an error', short: 'Jira error', b: jiraSaid(st), next: 'Jira itself, or something in front of it, has trouble; your network and the sign-in are not the problem. Test Lab tries again by itself while auto pick-up is on.', retry: true };
   return { s: 'poll', words: 'Jira answered with an error', short: 'Jira error', b: 'Jira answered with an error.', next: '', retry: true };
 }
@@ -70,6 +72,11 @@ const jiraTroubleTitle = (st, x) => `Jira: ${jiraSaid(st)} ${x.retry ? 'Click to
 function jiraAskHtml() {
   const st = studio.status; const x = jiraTrouble(st); if (!x || studio.builder || studio.view === 'sessions') return '';
   return `<div class="s-note need coord-ask" id="jira-ask" role="status"><div class="ca-text"><b>${esc(x.b)}</b> ${x.next ? esc(x.next) : ''}${x.s === 'poll' && !x.next ? ` ${esc(jiraSaid(st))}` : ''} ${st.lastPoll ? `The list is from the last check that worked, ${esc(ago(st.lastPoll))}; no` : 'No'} new ticket comes in until this is fixed.</div><span class="frow2"><button type="button" class="btn ${x.retry ? '' : 'primary'}" data-s="${x.s}">${x.retry ? 'try again' : x.s === 'jira-site' ? 'check the site…' : 'open Settings → Jira'}</button></span></div>`;
+}
+// What is picked up was changed, and Jira has given no list for it yet: the tickets in the queue are the old query's
+function listWaitsHtml() {
+  const st = studio.status; if (!st?.listWaits || studio.builder || studio.view === 'sessions' || !st.tickets.some((t) => t.state === 'queued' && !t.asked)) return '';
+  return `<div class="s-note need coord-ask" id="list-waits" role="status"><div class="ca-text"><b>Auto pick-up waits for Jira's list.</b> What is picked up was changed, and Jira has not given the new list yet. Until it is here, no ticket starts from the queue by itself; one you press "Run test" on does.</div></div>`;
 }
 // a stage that could not be asked for its tickets: named, with what mends it
 function stagesAskHtml() {
@@ -116,7 +123,7 @@ async function openJiraToken() {
 }
 async function attentionClick(a) {
   if (a === 'allow-runs') { const t = ticket(); await allowRuns(studio.pid, t?.needsOk ? t.key : null); return true; }
-  if (a === 'other-folder') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit({ anew: true }); const box = document.querySelector('#studio [data-b="repo"]'); box?.focus(); box?.scrollIntoView({ block: 'center' }); return true; }
+  if (a === 'other-folder') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit({ anew: true, at: 'pick' }); const box = document.querySelector('#studio [data-b="repo"]'); box?.focus(); box?.scrollIntoView({ block: 'center' }); return true; }
   if (a === 'confirm-damage') { const r = await S().confirmDamage(studio.pid); if (!r?.ok) studio.note = r?.error ?? 'That did not work.'; await loadStatus(); renderStudio(); return true; }
   if (a === 'choose-engine') { await openSettings(); const s = document.querySelector('#sheet [data-engine-mode]'); s?.scrollIntoView({ block: 'center' }); s?.focus({ preventScroll: true }); return true; }
   if (a === 'achilles-newest') {
@@ -125,14 +132,16 @@ async function attentionClick(a) {
     if (!r?.ok) say(`The Achilles version was not changed: ${r?.error ?? 'no answer'}`, key, pid); await loadStudio(); renderStudio(); return true;
   }
   if (a === 'jira-signin') { await openJiraToken(); return true; }
-  if (a === 'jira-site') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit({ anew: true }); document.querySelector('#studio [data-b="jira.site"]')?.focus(); return true; }
+  if (a === 'jira-site') { if (typeof leaveSheet === 'function' && sheet.mode && !await leaveSheet()) return true; await startEdit({ anew: true, at: 'jira' }); document.querySelector('#studio [data-b="jira.site"]')?.focus(); return true; }
   return false;
 }
 
 // Settings → Jira: why the token is asked for, beside its box; and once Jira took it, the header and the list follow at once
 function jiraTokenLine(p, j) {
   if (j?.me || j?.busy) return ''; const x = studio.pid === p.id ? jiraTrouble(studio.status) : null;
-  const why = !p.jiraTokenSet ? 'No API token is saved for this project, so nothing can be read from Jira.' : x?.s === 'jira-signin' ? 'Jira refused the saved token: it has expired, was withdrawn, or belongs to another e-mail.' : '';
+  if (p.jiraTokenSet && p.jiraTokenFromPipeline && !x) return '<div class="faint" id="jira-token-from">Signed in with the Jira token the QA pipeline has on this computer; nothing was copied.</div>';
+  if (!p.jiraTokenSet && p.jiraTokenLocked) return '<div class="warnline" id="jira-token-why">The saved Jira token cannot be read now: this computer\'s keychain is locked, or refused Test Lab. So nothing can be read from Jira. Unlock it, or paste a token and press "sign in again".</div>';
+  const why = !p.jiraTokenSet && p.jiraTokenWhy ? `${esc(p.jiraTokenWhy)} So nothing can be read from Jira.` : !p.jiraTokenSet ? 'No API token is saved for this project, so nothing can be read from Jira.' : x?.s === 'jira-signin' ? 'Jira refused the saved token: it has expired, was withdrawn, or belongs to another e-mail.' : '';
   return why ? `<div class="warnline" id="jira-token-why">${why} Paste a token and press "sign in again".</div>` : '';
 }
 async function jiraSignedIn(pid) {
@@ -141,11 +150,22 @@ async function jiraSignedIn(pid) {
 }
 
 /* ---------- Settings → Project: remove it from Test Lab ---------- */
-const removeHtml = (p) => `<h4>Remove</h4>${kv('This project', `<span class="frow2"><button type="button" class="btn danger" data-sheet="project-remove" data-pid="${esc(p.id)}">remove from Test Lab…</button></span>${sheet.removeNote?.pid === p.id ? `<div class="g fail" id="remove-note" style="width:auto;text-align:left" role="alert">It cannot be removed yet:<ul>${sheet.removeNote.list.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}<div class="faint">Takes the project out of Test Lab. The code folder and Jira are not touched.</div>`)}`;
+const leftHtml = (list) => list.map((x) => `<li>${esc(x)}</li>`).join('');
+const removeHtml = (p) => `<h4>Remove</h4>${kv('This project', `<span class="frow2"><button type="button" class="btn danger" data-sheet="project-remove" data-pid="${esc(p.id)}">remove from Test Lab…</button></span>${sheet.removeNote?.pid === p.id ? `<div class="g fail" id="remove-note" style="width:auto;text-align:left" role="alert">It cannot be removed yet:<ul>${leftHtml(sheet.removeNote.list)}</ul></div>` : ''}<div class="faint">Takes the project out of Test Lab. The code folder and Jira are not touched.</div>`)}`;
+// what was in the way is looked at again as long as it stands there: it goes with its reason, without a press
+const STANDS_MS = 2500;
+function watchRemoveNote(note) {
+  setTimeout(async () => {
+    if (sheet.removeNote !== note || sheet.mode !== 'settings') return; const can = await S().projectInUse(note.pid).catch(() => null); if (sheet.removeNote !== note) return;
+    const el = document.getElementById('remove-note'); if (can?.ok && !can.inUse.length) { sheet.removeNote = null; const stood = standing('sheet'); el?.remove(); partMoved('sheet', stood); return; }
+    if (can?.ok && can.inUse.join('\n') !== note.list.join('\n')) { note.list = can.inUse; const ul = el?.querySelector('ul'); if (ul) ul.innerHTML = leftHtml(note.list); }
+    watchRemoveNote(note);
+  }, STANDS_MS);
+}
 async function removeProject(p) {
   if (!p) return; sheet.removeNote = null;
   // what is in the way is said before anything is asked, all of it at once
-  const stop = (r) => { sheet.removeNote = { pid: p.id, list: r?.inUse ?? [r?.error ?? 'It was not removed.'] }; renderSheet(); document.getElementById('remove-note')?.scrollIntoView({ block: 'center' }); };
+  const stop = (r) => { sheet.removeNote = { pid: p.id, list: r?.inUse ?? [r?.error ?? 'It was not removed.'] }; renderSheet(); if (r?.inUse?.length) watchRemoveNote(sheet.removeNote); document.getElementById('remove-note')?.scrollIntoView({ block: 'center' }); };
   const can = await S().projectInUse(p.id); if (!can?.ok || can.inUse.length) return stop(can);
   const st = await S().status(p.id); const ts = st?.tickets ?? [];
   const drafts = ts.filter((t) => t.state === 'awaiting-approval').length; const name = esc(p.name || p.jira.projectKey);

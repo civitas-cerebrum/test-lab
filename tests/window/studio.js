@@ -77,6 +77,14 @@ module.exports = (win, app, getProduct = () => null) => {
   win.webContents.once('did-finish-load', async () => {
     try {
       await until(`studio.open && !!studio.builder`);
+      // 0 the window is resized, and the app sends something, while the page's files are still being loaded: nothing of it runs before
+      // all are there, and nothing is lost (app.js is held up here; the page is asked in its frame, which does not wait for the load)
+      { const wc = win.webContents; const errors = []; const hearErr = (e) => { if (e.level === 'error') errors.push(e.message); }; wc.on('console-message', hearErr); const frame = (code) => Promise.race([wc.mainFrame.executeJavaScript(code).catch(() => null), wait(1000)]);
+        const read = fs.createReadStream; let go; const gate = new Promise((r) => { go = r; }); fs.createReadStream = (f, ...a) => { if (!/[\\/]renderer[\\/]app\.js$/.test(String(f))) return read(f, ...a); const out = new (require('node:stream').PassThrough)(); gate.then(() => read(f, ...a).pipe(out)); return out; }; const done = new Promise((r) => wc.once('did-finish-load', r)); wc.reload();
+        for (const end = Date.now() + 15000; !(await frame(`typeof ss !== 'undefined' && typeof $ === 'undefined'`)); await wait(50)) if (Date.now() > end) throw new Error('the page was not held up at app.js');
+        await frame(`window.__told = []; window.addEventListener('resize', () => __told.push('resize')); window.lab.studio.onChanged((d) => __told.push(d.mark)); window.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('resize')); 1`);
+        wc.send('studio-changed', { mark: 'first' }); wc.send('studio-changed', { mark: 'second' }); await wait(1200); const before = await frame('JSON.stringify(__told)'); go(); await done; fs.createReadStream = read; await until(`studio.open && !!studio.builder`, 15000); await wait(300); wc.off('console-message', hearErr);
+        const after = await js('JSON.stringify(__told.filter((x) => x))'); log('0 while its files load:', before, '| then:', after, '| errors:', errors.length); if (before !== '[]' || !after.startsWith('["first","second","resize"') || errors.length) throw new Error(`an event ran before the page was there, or was lost: ${JSON.stringify({ before, after, errors })}`); }
       log('1 first launch opens the builder at:', await stepName()); await shot('1-welcome');
       await click('[data-s=next]'); await wait(200);
       await click('[data-s=next]'); await wait(200); log('2 claude step without a key (demo engine lets it pass):', await stepName());
@@ -542,7 +550,7 @@ module.exports = (win, app, getProduct = () => null) => {
         const product = getProduct(); const pidW = product.projects.all().projects[0].id;
         const r = await bugTool({ pipeline: product.pipeline, pid: pidW, key: 'SHOP-101' }).handler({ summary: 'Card bug: coupon drops the fee', steps: ['Apply SAVE10'], actual: 'Fee dropped.', severity: 'high', severityReason: 'every order', origin: 'pre-existing', evidence: [`${T}/prod1/repo/.achilles/runs/qa-fixture1/evidence/checkout.webm`] });
         if (r.isError) throw new Error(r.text);
-        const fake = await js(`(() => { const d = document.createElement('div'); d.innerHTML = MD('Proposed it.\\n\\n<button data-s="approve">approve and send</button> <span data-s="approve" class="btn primary">approve</span> <a class="jira" data-href="https://example.test">open</a>'); return JSON.stringify({ buttons: d.querySelectorAll('button').length, acts: d.querySelectorAll('[data-s], [data-act], [data-href], [class]').length }); })()`);
+        const fake = await js(`(() => { const d = document.createElement('div'); d.innerHTML = safeHtml('Proposed it.\\n\\n<button data-s="approve">approve and send</button> <span data-s="approve" class="btn primary">approve</span> <a class="jira" data-href="https://example.test">open</a>'); return JSON.stringify({ buttons: d.querySelectorAll('button').length, acts: d.querySelectorAll('[data-foreign] :is([data-s], [data-act], [data-href], [class])').length }); })()`);
         if (fake !== JSON.stringify({ buttons: 0, acts: 0 })) throw new Error(`text an agent wrote can become a control: ${fake}`);
         const t1 = product.pipeline.status(pidW).tickets.find((x) => x.key === 'SHOP-101'); const i = t1.draft.defects.findIndex((x) => /Card bug/.test(x.summary));
         if (!product.pipeline.editDefect(pidW, 'SHOP-101', i, { summary: 'Card bug, edited in Projects', body: t1.draft.defects[i].body }).ok) throw new Error('edit refused');
@@ -714,6 +722,9 @@ module.exports = (win, app, getProduct = () => null) => {
           log('6 attach from Evidence:', label0, '→', label1, '| fingerprint', s0.slice(0, 8), '→', s1.slice(0, 8), '→', s2.slice(0, 8), '| Jira writes:', w1 - w0);
           if (label0 !== 'attach' || label1 !== "don't attach" || s1 === s0 || s2 === s1 || w1 !== w0) throw new Error(`attach / remove did not change the draft and its fingerprint, or sent something: ${JSON.stringify({ label0, label1, s0, s1, s2, sent: w1 - w0 })}`);
           await js(`(async () => { await window.lab.studio.reject(studio.pid, 'SHOP-101'); await loadStatus(); studio.pane = 'overview'; renderStudio(); })()`);
+          // the tab Bugs does not promise a filing that will not come (this ticket was posted before, so it is that again now: the state is set here)
+          const notFiled = await js(`(() => { const t = studio.status.tickets.find((x) => x.key === 'SHOP-101'); const d = t.draft; const was = d.defects; const is = t.state; const p = studio.pane; const say = () => { studio.pane = 'bugs'; renderStudio(); return document.querySelector('#studio').innerText; }; d.defects = [{ summary: 'The total is empty', body: 'Pay.', severity: 'low' }]; t.state = 'rejected'; const after = say(); t.state = 'awaiting-approval'; const before = say(); t.state = is; d.defects = was; studio.pane = p; renderStudio(); return { after: /not filed: its draft was not posted/.test(after) && !/filed with the post/.test(after), before: /filed with the post/.test(before) }; })()`);
+          log('6b not posted, on the tab Bugs:', JSON.stringify(notFiled)); if (!notFiled.after || !notFiled.before) throw new Error(`the tab Bugs says that a bug of a draft that was not posted is filed: ${JSON.stringify(notFiled)}`);
         }
       }
       await js(`(() => { studio.pane = 'activity'; renderStudio(); })()`);

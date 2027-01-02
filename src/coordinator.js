@@ -57,7 +57,7 @@ function createPrefs(file) {
   // One that is there and cannot be read now is not taken for none: the choices stay as last known, and nothing is written over it.
   // A damaged one is put aside, and its last good copy takes its place (src/product/safe-file.js).
   let last = null; const held = () => { try { fs.readFileSync(file); return null; } catch (err) { return err.code === 'ENOENT' ? null : err.code ?? 'error'; } };
-  const safe = require('./product/safe-file').createSafeFile({ file, what: "the coordinator's settings", space: 2 }); let lost = null; safe.heard((e) => { if (!e.restored) lost = e; });
+  const safe = require('./product/safe-file').createSafeFile({ file, what: "the coordinator's settings", space: 2 }); let lost = null; let back = null; let tell = null; safe.heard((e) => { if (!e.restored) lost = e; else if (tell) tell(e); else back = e; });
   const unsure = (unread) => ({ ...DEFAULTS, stoppedByUser: true, unread }); const save = (x) => { try { fs.mkdirSync(path.dirname(file), { recursive: true }); safe.write(x); } catch { /* next time */ } };
   const read = () => {
     const no = held(); if (no) return last ? { ...DEFAULTS, ...last } : unsure(`${file} cannot be read (${no})`);
@@ -68,6 +68,7 @@ function createPrefs(file) {
   };
   return {
     read,
+    restored(fn) { tell = fn; if (back) fn(back); back = null; }, // its copy took its place: read before anybody could be told
     set(patch) {
       const next = { ...read(), ...patch, at: new Date().toISOString() }; if ('stoppedByUser' in patch) delete next.unread; last = next; if (!held()) save(next); return next;
     },
@@ -75,7 +76,9 @@ function createPrefs(file) {
 }
 // Test Lab's own coordinator has one mode: it waits for the owner and drives Test Lab's QA loop. (An older choice
 // for a ticket watcher of its own, kept in the settings file, is ignored: auto pick-up is the one switch.)
-const modeOf = () => READY;
+// An attached session that was asked to watch, was seen to do it and has stopped is still expected to: only then is a
+// watcher that does not run worth a warning. asked: { job, on, met }, as for autoRunner.
+const modeOf = (_prefs, { coordinator = null, asked = null } = {}) => (coordinator?.owned === false && asked?.on && asked.met && asked.job === coordinator.job ? 'watching' : READY);
 
 // What the coordinator is told when Test Lab starts it (resume: false) or continues it (resume: true).
 //   cwd       the folder the session runs in: the test-automation checkout, else the active project's folder
@@ -210,11 +213,12 @@ function autoRunner({ pipeline, serves = pipeline, coordinator, up = false, pref
   if (!own && !seeWatcher) return { by: 'coordinator', name: who, job: coordinator.job, owned: false, up, on: up && !!mine?.on, pending: null, note: up ? `Test Lab cannot see whether ${who} runs its ticket watcher; the switch shows what you last asked of it.` : `${who} is stopped.` };
   // on only while the session is up: a stopped one tests nothing, whatever was chosen for it
   const on = up && (own ? !!prefs?.watcher || watching : watching);
-  const waits = !own && up && asked && asked.job === coordinator.job && asked.on !== on;
+  const waits = !own && up && !!mine && !mine.met && mine.on !== on; // (met: it was seen to do so, and changed again by itself)
   const pending = waits && now - asked.at < ASK_MS ? (asked.on ? 'on' : 'off') : null;
   const note = !up ? `${who} is stopped.${own && prefs?.watcher ? ' It watches Jira once it runs again.' : ''}`
     : pending ? `Asked ${who} to ${asked.on ? 'start' : 'stop'} its ticket watcher; waiting for it to do so.`
-      : waits ? `${who} was asked to ${asked.on ? 'start' : 'stop'} its ticket watcher and has not. Its panel shows what it says.` : null;
+      : waits ? `${who} was asked to ${asked.on ? 'start' : 'stop'} its ticket watcher and has not. Its panel shows what it says.`
+        : !own && mine?.met && mine.on && !on ? `${who} no longer watches: it stopped its ticket watcher itself. Its panel shows what it says.` : null;
   return { by: 'coordinator', name: who, job: coordinator.job, owned: own, up, on, pending, note };
 }
 // What an attached session is told when the owner uses the switch. It keeps its own instructions; Test Lab adds none.

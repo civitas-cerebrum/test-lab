@@ -20,9 +20,9 @@ const pick = (v, allowed, dflt) => (allowed.includes(v) ? v : dflt);
 const names = (v, n = 20, what = undefined) => list(v, n, what).map((x) => str(x, 80)).filter(Boolean);
 // A preview address is one web address; {number} and {branch} are filled in per pull request.
 const PREVIEW_URL = /^https?:\/\/\S+$/;
-const previewUrlProblem = (url) => (!url ? 'Give the address pattern of the preview environments (How you work → Before merge → Preview address)'
+const previewUrlProblem = (url) => (!url ? 'Give the address pattern of the preview environments (Settings → Project → Preview address)'
   : PREVIEW_URL.test(url) ? null
-  : `The preview address must be one web address starting with http:// or https://, with no spaces, such as https://pr-{number}.preview.example.com. It is now "${url}". Put notes about other environments in "Tell every run" on the Application step`);
+  : `The preview address must be one web address starting with http:// or https://, with no spaces, such as https://pr-{number}.preview.example.com. It is now "${url}". Put notes about other environments in "What you tell every run"`);
 
 // What a stage is for. The run brief for each lives in pipeline.js.
 const PURPOSES = ['prepare', 'pre-merge', 'test', 'confirm', 'signoff', 'custom'];
@@ -63,10 +63,17 @@ const routineOn = (p, askedAt) => mayAlone(p, 'routine', askedAt);
 // The setting in plain words, for the agents and the coordinator's file: what goes out without the person's approval.
 const ACTION_WORDS = { defects: 'create bug tickets (each one independently confirmed)', comment: 'post comments on tickets (with their evidence)', move: 'move tickets', pr: 'comment on pull requests' };
 function permissionText(p) {
-  const x = p?.workflow?.permissions ?? {}; const on = ACTIONS.filter((a) => x[a] === true); const off = ACTIONS.filter((a) => x[a] !== true);
-  const inComment = p?.practices?.defects?.mode === 'comment'; const say = (l) => l.map((a) => (a === 'defects' && inComment ? 'create tickets for bugs the coordinator proposes (each one independently confirmed)' : ACTION_WORDS[a])).join(', ');
-  return `${on.length ? `Test Lab may do these on its own, without asking the owner: ${say(on)}.` : 'Test Lab does nothing in Jira or GitHub on its own.'}${off.length ? ` It waits for the owner's approval to: ${say(off)}.` : ''}${inComment ? ' The bugs a run finds go in the comment here; no tickets are made for them.' : ''} A draft or bug its checks flag always waits.`;
+  const x = p?.workflow?.permissions ?? {}; const inComment = p?.practices?.defects?.mode === 'comment'; const none = inComment && !p.practices.defects.issueType; /* (without a type no proposed bug can be filed: nothing is promised) */ const on = ACTIONS.filter((a) => x[a] === true && !(a === 'defects' && none)); const off = ACTIONS.filter((a) => x[a] !== true && !(a === 'defects' && none));
+  const say = (l) => l.map((a) => (a === 'defects' && inComment ? 'create tickets for bugs the coordinator proposes (each one independently confirmed)' : ACTION_WORDS[a])).join(', ');
+  return `${on.length ? `Test Lab may do these on its own, without asking the owner: ${say(on)}.` : 'Test Lab does nothing in Jira or GitHub on its own.'}${off.length ? ` It waits for the owner's approval to: ${say(off)}.` : ''}${inComment ? ' The bugs a run finds go in the comment here; no tickets are made for them.' : ''}${none ? ' A bug cannot be proposed as a ticket until the owner chooses the issue type for bugs under Settings → Project.' : ''} A draft or bug its checks flag always waits.`;
 }
+
+// Comments on pull requests, on or off for the project: where no stage sends one yet, the main one does from then on.
+function sendPrs(p, on) {
+  const some = [p.workflow, ...(p.stages ?? [])].some((s) => s.posts?.pr);
+  return { ...p, workflow: on && !some ? { ...p.workflow, posts: { ...p.workflow.posts, pr: true } } : p.workflow, practices: { ...p.practices, github: { ...p.practices.github, prComments: !!on } } };
+}
+const sendsPrs = (p) => !!p.practices.github?.prComments && [p.workflow, ...(p.stages ?? [])].some((s) => s.posts?.pr);
 
 // The project with "report bugs in the comment" changed to tickets, the person's choice: of the type it already names, or
 // of Jira's own bug type. types: the project's issue types, [{ type, subtask }].
@@ -174,6 +181,7 @@ function clean(p, old = {}, permissions = null) {
 // Names a run's environment needs for itself.
 const RESERVED = /^(ANTHROPIC_|CLAUDE_|ACHILLES_|ELECTRON_|NODE_|NPM_CONFIG_|TEST_LAB_)|^(PATH|HOME|USER|SHELL|TMPDIR|TEMP|TMP|PWD|LANG|DEBUG)$/;
 
+const RULES_SAY = 'Advanced: plugins and checks: ';
 function problems(p) {
   const out = [];
   if (!p.jira.site) out.push('The Jira site is missing');
@@ -198,7 +206,7 @@ function problems(p) {
   const d = p.practices.defects;
   if (d.mode !== 'comment' && !d.issueType) out.push('Choose the issue type defects are filed as');
   if (p.practices.preMerge.where === 'preview') { const bad = previewUrlProblem(p.practices.preMerge.previewUrl); if (bad) out.push(bad); }
-  for (const x of customProblems(p.custom ?? null)) out.push(`Advanced: plugins and checks: ${x.text}`);
+  for (const x of customProblems(p.custom ?? null)) out.push(`${RULES_SAY}${x.text}`);
   if (!p.repo) out.push('Choose the folder with the application or its tests');
   else if (!isFull(p.repo)) out.push(`The project folder ${notFull(p.repo)}. Which folder it means is not known: choose it again`);
   else { try { if (!fs.statSync(p.repo).isDirectory()) out.push('The project folder is not a folder'); } catch { out.push('The project folder does not exist'); } }
@@ -237,10 +245,10 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
   // count as off, but what is written is what was there: only the seal decides, and it can again once the keychain gives it.
   // was: its row in the file. An entry in it that no read takes (an environment without an address, say) and a field this
   // Test Lab does not know stay there.
-  const LISTS = ['environments', 'accounts', 'filters', 'properties'];
+  const LISTS = ['environments', 'accounts', 'filters', 'properties', 'team']; const taken = (k, x) => (k === 'team' ? !!str(x?.accountId, Infinity) : clean({ [k]: [x] }, { id: 'x', createdAt: '' })[k].length > 0); // (a team has up to 2,000 people)
   const asRow = ({ defaulted, customOpen, permissionsUnread: said, ...p }, was = {}) => {
     const out = said ? { ...p, workflow: { ...p.workflow, permissions: said } } : { ...p }; for (const k of Object.keys(was)) if (!(k in p) && k !== 'custom') out[k] = was[k];
-    for (const k of LISTS) if (Array.isArray(was[k])) { const not = was[k].filter((x) => !clean({ [k]: [x] }, { id: 'x', createdAt: '' })[k].length); if (not.length) out[k] = [...p[k], ...not]; }
+    for (const k of LISTS) if (Array.isArray(was[k])) { const not = was[k].filter((x) => !taken(k, x)); if (not.length) out[k] = [...p[k], ...not]; }
     return out;
   };
   const sealed = seal && createSealed(seal, (x, id) => (x?.project === id ? cleanPermissions(x) : null)); // another project's seal counts for nothing
@@ -314,7 +322,11 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
       const stood = (old?.stages ?? []).filter((s) => !asksJira(s)).map((s) => s.id); const waits = p.stages.filter((s) => stood.includes(s.id) && !asksJira(s)).map(noQuery);
       // (one that is stored already is never used, and this setup may have no box for it: it stops no other change)
       const dirs = p.practices.preMerge.codeRepos.filter((d) => !isFull(d) && !old?.practices?.preMerge?.codeRepos?.includes(d)).map((d) => `Folder with the code: ${notFull(d)}`);
-      const bad = [...long, ...dirs, ...problems(p).filter((x) => !waits.includes(x))];
+      // what was wrong before this save, and is just as wrong after it, is not this save's doing: it stops no other change
+      // (LAB-D379). Two are asked for all the same: the project folder, without which nothing runs and which Settings offers
+      // to choose at that place; and the team's rules when they are what is saved, for a save of them is the person's yes
+      const stands = old ? problems(old).filter((x) => !/^(?:The project folder |Choose the folder )/.test(x) && !(rules && x.startsWith(RULES_SAY))) : [];
+      const bad = [...long, ...dirs, ...problems(p).filter((x) => !waits.includes(x) && !stands.includes(x))];
       if (bad.length) return { ok: false, problems: bad };
       let unread = old?.permissionsUnread ?? null;
       if (!old) { try { setSeal(p.id, perms); } catch (err) { if (SWITCHES.some((a) => perms[a])) return { ok: false, problems: [`The permissions could not be kept safely, so nothing was saved: ${err.message}`] }; } }
@@ -356,15 +368,19 @@ function createProjects({ file, seal = null, rulesSeal = null }) {
 function patched(p, x = {}) {
   const pr = cleanPractices(p.practices); const wf = { ...p.workflow };
   for (const k of ['onPass', 'onFail', 'pollMinutes']) if (x[k] !== undefined) wf[k] = x[k];
-  const out = { ...p, workflow: wf, practices: { ...pr, defects: { ...pr.defects }, moves: { ...pr.moves }, testData: { ...pr.testData } } };
+  const out = { ...p, workflow: wf, practices: { ...pr, defects: { ...pr.defects }, moves: { ...pr.moves }, testData: { ...pr.testData }, preMerge: { ...pr.preMerge } } };
   if (x.agent) { const a = x.agent; out.agent = { ...p.agent, ...(a.model !== undefined ? { model: a.model } : {}), ...(a.budgetUsd !== undefined ? { budgetUsd: a.budgetUsd } : {}), ...(a.autonomy !== undefined ? { autonomy: a.autonomy } : {}) }; }
   if (x.defects) for (const k of ['mode', 'issueType', 'linkType']) if (x.defects[k] !== undefined) out.practices.defects[k] = x.defects[k];
   if (x.testData) for (const k of ['mode', 'seed']) if (x.testData[k] !== undefined) out.practices.testData[k] = x.testData[k];
+  if (x.preMerge?.previewUrl !== undefined) out.practices.preMerge.previewUrl = x.preMerge.previewUrl;
+  if (typeof x.prComments === 'boolean') Object.assign(out, sendPrs(out, x.prComments));
   if (x.notes !== undefined) out.notes = x.notes;
   if (Array.isArray(x.never)) out.practices.moves.never = x.never;
   if (Array.isArray(x.environments)) { out.environments = x.environments; follow(out, renamedOf(p.environments, x.environments)); }
   // another environment for a stage: { id, environment }, one the project has, or '' for none of its own (the run is given all)
   if (x.stageEnvironment) { const { id, environment } = x.stageEnvironment; const name = String(environment ?? ''); if (!name || out.environments.some((e) => e?.name === name)) follow(out, null, (s) => (s === id ? name : null)); }
+  // another name for a stage: { id, name }; its tickets know it by its id
+  if (x.stageName) { const { id } = x.stageName; const name = String(x.stageName.name ?? '').trim(); if (name && id === 'main') wf.name = name; else if (name) out.stages = (out.stages ?? []).map((s) => (s.id === id ? { ...s, name } : s)); }
   if (Array.isArray(x.accounts)) out.accounts = nameAccounts(x.accounts);
   return out;
 }
@@ -452,4 +468,4 @@ function stageJql(p, st) {
 // what the lanes, hints and messages call the project's test environment
 const testEnvName = (p) => String(p?.testEnv ?? '').trim() || p?.environments?.find((e) => e?.name)?.name || 'test env';
 
-module.exports = { asTickets, testEnvName, goneEnv, worked, asksJira, renamedOf, follow, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, strayToken, unusedTokens, siteOf, emailOf, allStages, stageJql, cleanPractices, jqlProblem, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, permissionText };
+module.exports = { asTickets, sendPrs, sendsPrs, testEnvName, goneEnv, worked, asksJira, renamedOf, follow, createProjects, patched, clean, problems, previewUrlProblem, triggerJql, generatedJql, tokenName, strayToken, unusedTokens, siteOf, emailOf, allStages, stageJql, cleanPractices, jqlProblem, PURPOSES, ACTIONS, SWITCHES, routineOn, cleanPermissions, changePermissions, mayAlone, permissionText };

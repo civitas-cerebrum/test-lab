@@ -233,7 +233,7 @@ function renderChat() {
   const h = ownOf(chat.health); const co = chat.health?.coordinator ?? chat.co?.coordinator;
   const stopped = coordStopped(); const w = coordWord();
   // one word about its state: not "ready" beside a question it is asking
-  const modeText = !h || stopped || doing() || h.status === 'needs-you' ? '' : h.mode === 'watching' ? ' · watching Jira' : ' · ready';
+  const modeText = !h || stopped || doing() || h.status === 'needs-you' ? '' : h.status === 'stale' ? ` · ${h.label}` : h.mode === 'watching' ? ' · watching Jira' : ' · ready';
   el.classList.add('wide');
   applyPanelWidth(el); layoutDock();
   const wait = chat.acting || doing() ? ' disabled' : ''; // Claude Code can take a while: what was pressed is not to be pressed again

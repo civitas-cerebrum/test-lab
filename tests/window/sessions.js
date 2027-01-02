@@ -41,6 +41,8 @@ module.exports = (win, app) => {
       if (which === 'quit') {
         // z quitting with a session's terminal and the coordinator's console both attached ends cleanly (the runner
         // fails this step when the app ends with anything but 0)
+        // (the studio step left a run whose session is not here: it has its place until two lists do not show it)
+        await until(async () => !(await js(`window.lab.studio.status(${JSON.stringify(pid)}).then((s) => !!s.active)`)), 20000, 'the run of the step before to be over');
         await setProject(`p.notes = 'Team note. [fake:slow]'`); await start('SHOP-104');
         await until(async () => (await ticket('SHOP-104')).state === 'running' && jobOf('SHOP-104'), 15000, 'the run');
         // the third and the fourth: a session that prints without a break and is slow to end. The fourth leaves it first,
@@ -376,7 +378,9 @@ module.exports = (win, app) => {
         const pin = await js(`document.getElementById('pin').innerText.replace(/\\s+/g, ' ')`); await shot('sessions-untrusted-folder');
         log('h a pre-merge run with an untrusted code folder (stage', t5?.stageName, ') →', r.ok ? 'STARTED' : 'not started', '|', pin.slice(0, 200));
         check(!r.ok && calls().filter((c) => c.argv.includes('--settings')).length === n0 && pin.includes(`Claude Code has not been told that it may work in ${other}`) && /Run without that folder/.test(pin) && /^Waits for your OK nothing was started; it stays in the queue/.test(pin) && (await ticket('SHOP-105')).state === 'queued' && /they do not start; other tests do/.test(await js(`document.querySelector('#runs-ask')?.innerText ?? ''`)) && !/ended early|Didn't finish|Stopped at:/.test(pin), `an untrusted folder is not said with the choice to run without it, or a run that never started says where it "stopped": ${pin}`);
-        await click('#pin [data-s=run-without]'); await until(async () => (await ticket('SHOP-105')).state === 'running', 15000, 'the run without the folder');
+        // (Claude Code lists nothing just then, as it does when every session has ended: the ticket's last session was given up long ago, so it is not waited for again)
+        const none = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'empty-list'); fs.writeFileSync(none, ''); setTimeout(() => fs.rmSync(none, { force: true }), 400);
+        await click('#pin [data-s=run-without]'); await until(async () => (await ticket('SHOP-105')).state === 'running', 15000, 'the run without the folder').catch(async (e) => { throw new Error(`${e.message}; the page says: ${await js(`[...document.querySelectorAll('#studio .s-msg')].map((x) => x.innerText).join(' | ')`)}`); });
         const last = calls().filter((c) => c.argv.includes('--settings')).at(-1).argv;
         log('h "Run without that folder" → started with --add-dir:', last.includes('--add-dir'), '| trust record unchanged:', fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8') === cfg);
         check(!last.includes('--add-dir') && !last.includes(other) && fs.readFileSync(process.env.TEST_LAB_CLAUDE_CONFIG, 'utf8') === cfg, 'the run without the folder passed it, or trust was added');

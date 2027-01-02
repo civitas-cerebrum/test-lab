@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const { launchWith } = require('./winbin'); const { wholeLetters } = require('./text-file');
 const { SHELL_TOOLS } = require('./product/run-hook');
-const { copyOf, endSession, createSight, jobSays } = require('./product/sessions'); const { createStops, apart } = require('./stops');
+const { copyOf, endSession, sessionEntries, createSight, jobSays, writtenIn } = require('./product/sessions'); const { createStops, apart } = require('./stops');
 const os = require('node:os');
 const path = require('node:path');
 const { obj, objs, parsed } = require('./shape');
@@ -204,7 +204,7 @@ function run(bin, args, { cwd, timeoutMs = 30000, born = () => {}, start = spawn
 
 async function listSessions(claudeBin) {
   const r = await run(claudeBin, ['agents', '--json'], { timeoutMs: 15000 });
-  try { const all = JSON.parse(r.out); if (r.code !== 0 || !Array.isArray(all)) return null; return all.map((a) => ({ id: String(a.id ?? ''), pid: a.pid ?? null, name: a.name ?? null, state: a.state ?? a.status ?? null, status: a.status ?? null, waitingFor: a.waitingFor ?? null, cwd: a.cwd ?? null, sessionId: a.sessionId ?? null })); } catch { return null; }
+  try { const all = r.code === 0 ? sessionEntries(JSON.parse(r.out)) : null; if (!all) return null; return all.map((a) => ({ id: String(a.id ?? ''), pid: a.pid ?? null, name: a.name ?? null, state: a.state ?? a.status ?? null, status: a.status ?? null, waitingFor: a.waitingFor ?? null, cwd: a.cwd ?? null, sessionId: a.sessionId ?? null })); } catch { return null; }
 }
 
 // Whether a session is there, by a list of Claude Code: 'here', 'gone' or 'doubt' (product/sessions.js, createSight). One this
@@ -212,7 +212,9 @@ async function listSessions(claudeBin) {
 // everyMs: how often the caller looks; three of those with nothing listed, and never more than a minute, are enough
 // What its own job file says counts too (sessions.js, jobSays): filesIn, where those are, is told by main.js
 let sight = createSight(); const wasHere = new Set(); const wasEnded = new Set(); let files = null; const filesIn = (home) => { files = home; }; const says = (job) => (files ? jobSays(job, files) : null); const looksEvery = (everyMs) => { sight = createSight({ goneMs: Math.min(60e3, 3 * everyMs) }); };
-function seen(list, job) { const is = sight.ask(list, job, { ended: wasEnded.has(job) || (!wasHere.has(job) && says(job) !== 'works'), says: () => says(job) }); if (is === 'here') { wasHere.add(job); wasEnded.delete(job); } else if (is === 'gone') wasHere.delete(job); return is; }
+const where = new Map(); // job -> where it writes, as the last list that showed it said
+// who: { sessionId, cwd } as it is on record: after a restart no list may have shown it yet
+function seen(list, job, who = null) { const s = list?.find((x) => x.id === job); if (s?.sessionId && s.cwd) where.set(job, { cwd: s.cwd, ids: [s.sessionId] }); else if (who?.sessionId && who.cwd && !where.has(job)) where.set(job, { cwd: who.cwd, ids: [who.sessionId] }); const is = sight.ask(list, job, { size: () => (files && where.has(job) ? writtenIn(where.get(job), files) : null), ended: wasEnded.has(job) || (!wasHere.has(job) && says(job) !== 'works'), says: () => says(job) }); if (is === 'here') { wasHere.add(job); wasEnded.delete(job); } else if (is === 'gone') wasHere.delete(job); return is; }
 // left out of this list, while its own file says that it works: nothing is started, stopped or continued on such a list
 const hidden = (list, job) => !!list && !list.some((x) => x.id === job) && says(job) === 'works';
 const NOT_SURE = (name) => `Claude Code does not list ${name} just now, so Test Lab cannot tell whether it still runs. Nothing was changed. Try again in a minute.`;
@@ -297,14 +299,14 @@ async function control({ action, claudeBin, workspace, cwd = workspace, job, coo
   if ((action === 'start' || action === 'restart') && job && !(await stops.settle(job, onOldStop))) return { ok: false, own: true, error: `An earlier stop of ${called(coordinator?.name, 'the coordinator')} is still under way and would end it again. Nothing was started.`, next: 'Try again in a minute.' };
   if (action === 'start') {
     const live = workspace ? await listSessions(claudeBin) : []; const d = startDecision({ live, coordinator, workspace, cwd, runs });
-    if (live && coordinator && seen(live, coordinator.job) === 'doubt') return { ok: false, own: true, unsure: true, error: NOT_SURE(called(coordinator.name, 'the coordinator')) };
+    if (live && coordinator && seen(live, coordinator.job, coordinator) === 'doubt') return { ok: false, own: true, unsure: true, error: NOT_SURE(called(coordinator.name, 'the coordinator')) };
     if (d.do === 'refuse') return { ok: false, own: true, error: d.error, ...(d.next ? { next: d.next } : {}) }; // own: Test Lab's word; Claude Code was not asked
     if (d.do === 'continue') return continueSession({ claudeBin, coordinator, args: args(coordinator), ...(waits ? { waits } : {}) });
     const line = args(null); const r = await run(claudeBin, line, { cwd, timeoutMs }); const late = r.late ? await startedLate(claudeBin, live, line, cwd) : null;
     return late ? { ok: true, note: 'Started; Claude Code took long to answer.', job: late } : ok(r, 'Started.');
   }
   if (!/^[a-f0-9]{6,12}$/.test(String(job ?? ''))) return { ok: false, error: 'No coordinator session to act on' };
-  { const l = await listSessions(claudeBin); if (l && !l.some((s) => s.id === job) && seen(l, job) === 'gone') return { ok: false, error: 'That session is not in Claude Code\'s list any more' }; } // (no list says nothing)
+  { const l = await listSessions(claudeBin); if (l && !l.some((s) => s.id === job) && seen(l, job, coordinator) === 'gone') return { ok: false, error: 'That session is not in Claude Code\'s list any more' }; } // (no list says nothing)
   if (action === 'stop') { // stopped only when Claude Code says so; still: it may work on (src/main.js tries again)
     const x = await ending(claudeBin, job); if (x.ok) return { ok: true, note: 'Stopped. Its conversation is kept.' };
     return { ok: false, still: true, error: `Claude Code did not stop ${called(coordinator?.name, 'the coordinator')}: ${String(x.error).replace(/[.\s]+$/, '')}. ${x.unread ? 'It does not say which sessions run, so the session may still work and use' : 'The session goes on and uses'} your Claude plan or API key. Test Lab tries again by itself; if that does not help, run "claude stop ${job}" in a terminal.` };

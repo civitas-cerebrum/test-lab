@@ -58,7 +58,7 @@ console.log(`t2 PowerShell read as PowerShell reads it: ${SENDS.length} ways to 
     fs.writeFileSync(path.join(dir, 'team.json'), JSON.stringify({ never: { hosts: ['pay.example.com'], ids: ['CARD-9'], accounts: [] }, budgets: [{ name: 'API', host: 'api.example.test', limit: 1, per: 'run' }], allow: [] }));
     assert.equal(ask(dir, tool, { command: 'curl https://pay.example.com/charge' }), 'deny', `${tool}: never`); assert.equal(ask(dir, tool, { command: 'node pay.js --card CARD-9' }), 'deny', `${tool}: never, an id`);
     assert.equal(ask(dir, tool, { command: 'echo api.example.test' }), 'goes', `${tool}: named, not called`); assert.equal(ask(dir, tool, { command: urls[tool] }), 'goes', `${tool}: the first call`); assert.equal(ask(dir, tool, { command: urls[tool] }), 'deny', `${tool}: over the budget`);
-    assert.equal(fs.readFileSync(path.join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').length >= 1, true, `${tool}: counted`);
+    assert.equal(fs.readFileSync(path.join(dir, 'counted.jsonl'), 'utf8').trim().split('\n').length, 2, `${tool}: counted`);
   }
   assert.equal(ask(path.join(T, 'Monitor'), 'Monitor', { ws: { url: 'wss://pay.example.com/feed' } }), 'deny', 'an address Monitor listens to');
   { // that address counts for the budgets too, and one call that gives a command as well is looked at for both

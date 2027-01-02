@@ -12,6 +12,7 @@ const { launchWith, cmdSplits } = require('./winbin');
 const { Readable } = require('node:stream');
 const { recordRoots } = require('./checkout');
 const { buildModel, emptyModel, ticketDetail, publicModel, loadSettings } = require('./indexer');
+const { mayOpen, NOT_OPENED } = require('./open-file'); const { webAddress } = require('../renderer/web-address.js');
 const settings = require('./settings');
 const { createJira } = require('./jira');
 const { readSteps } = require('./trace');
@@ -242,7 +243,7 @@ function loopStatus() {
   const co = coordination(model);
   const events = co.coordinator ? loop.transcript({ coordinator: co.coordinator }).events : [];
   const pr = prefs?.read() ?? {}; questionNow();
-  let h = loop.health({ model, coordinator: co.coordinator, events, running, mode: coord.modeOf(pr), seeWatcher: legacy.present });
+  let h = loop.health({ model, coordinator: co.coordinator, events, running, mode: coord.modeOf(pr, { coordinator: co.coordinator, asked }), seeWatcher: legacy.present });
   // what the coordinator's session asks is Claude Code's text too (a command line can quote a password): masked here,
   // before the panel, the header, the notification or the tray read it
   try { if (product?.pipeline?.maskAny) h = product.pipeline.maskAny(h); } catch { /* the product is not set up yet */ }
@@ -287,8 +288,8 @@ let boxes = null; const watchBoxes = () => { boxes ??= setInterval(() => { takeP
 // The coordinator the person stopped, and Claude Code did not: tried again at each look, until it has ended or is started again
 const coStop = coord.createStop({ prefs: () => prefs, control: (job, coordinator) => loop.control({ action: 'stop', claudeBin: claudeBin(), job, coordinator }), ended: () => closeConsole() });
 // what runs, by a list of Claude Code. The coordinator stays in it while a list that leaves it out is no proof (loop.js, seen)
-const coordinatorMissed = (list) => { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } return !!c && loop.seen(list, c.job) === 'doubt'; };
-function nowRunning(list) { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } const was = c && running?.get(c.job); running = new Map(list.map((x) => [x.id, x])); if (was && loop.seen(list, c.job) === 'doubt') running.set(c.job, was); }
+const coordinatorMissed = (list) => { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } return !!c && loop.seen(list, c.job, c) === 'doubt'; };
+function nowRunning(list) { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } const was = c && running?.get(c.job); running = new Map(list.map((x) => [x.id, x])); if (was && loop.seen(list, c.job, c) === 'doubt') running.set(c.job, was); }
 // A start or restart was refused because Claude Code's list left the coordinator out: looked again every few seconds, and
 // the window is told once the list says what is there, so that "try again in a minute" does not outlive its reason
 let unlisted = null; let unlistedLook = null;
@@ -297,7 +298,7 @@ function untilListed(job) {
   unlistedLook = setTimeout(async () => {
     let list = null; try { list = await loop.listSessions(claudeBin()); } catch { /* the next look */ }
     if (unlisted !== job) return; let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ }
-    if (c?.job === job && (!list || loop.hidden(list, job) || loop.seen(list, job) === 'doubt')) return untilListed(job);
+    if (c?.job === job && (!list || loop.hidden(list, job) || loop.seen(list, job, c) === 'doubt')) return untilListed(job);
     unlisted = null; win?.webContents.send('loop-health');
   }, 5000);
 }
@@ -517,24 +518,33 @@ function autoRunnerFor(project) {
   const c = coordinatorNow(); const ws = loopWorkspace();
   const serves = !!ws && (coord.inside(ws, project.repo) || coord.inside(project.repo, ws));
   const pipeline = [project.repo, serves ? ws : null].some((d) => d && fs.existsSync(path.join(d, '.achilles', 'pipeline')));
-  return coord.autoRunner({ pipeline, serves, coordinator: c, up: !!c && !!running?.has(c.job), prefs: prefs.read(), asked, seeWatcher: legacy.present });
+  const up = !!c && !!running?.has(c.job);
+  // what it was asked for is done once it is seen: when it changes again later, that is its own doing
+  if (asked && !asked.met && legacy.present && up && asked.job === c.job && asked.on === !!c.watching) setAsked({ ...asked, met: true });
+  return coord.autoRunner({ pipeline, serves, coordinator: c, up, prefs: prefs.read(), asked, seeWatcher: legacy.present });
 }
-let autoTold = null; // the window is told when what the switch shows changed by itself (the session started or ended its watcher)
+let autoTold = null; // the window is told when what the switch shows changed by itself (the session started or ended its watcher), or which tickets the loop holds
+const heldFile = () => path.join(coordDir() ?? legacyCoordDir, 'held-by-coordinator.json');
+function heldBy() { try { const co = coordination(model); return [co.coordinator?.job ?? null, co.coordinator?.name ?? null, !!co.coordinator && (!running || running.has(co.coordinator.job)), co.tickets.filter((t) => t.item === 'current').map((t) => [t.ticket, t.subtask, t.claimedAt]), coord.heldList(heldFile())]; } catch { return null; } }
 function tellAuto() {
-  const all = product?.projects.all().projects ?? []; const now = JSON.stringify(all.map((p) => [p.id, product.pipeline.auto(p.id)]));
+  if (!product) return;
+  const all = product.projects.all().projects ?? []; const now = JSON.stringify([all.map((p) => [p.id, product.pipeline.auto(p.id)]), heldBy()]);
   if (autoTold !== null && now !== autoTold && win && !win.webContents.isDestroyed()) for (const p of all) win.webContents.send('studio-changed', { pid: p.id });
   autoTold = now;
 }
 // An attached session (started outside Test Lab) is never stopped, continued or given Test Lab's prompt by the switch:
 // it is asked, once per click, in its own conversation, and the switch then shows what it does.
 // told: the session whose message the person was shown and agreed to; no other is ever sent one
+let asking = null; // the session a message is on its way to: a second press (a double click) sends none beside it
 async function askAttached(c, on, list, told = null) {
   const who = loop.called(c.name);
   if (!list.some((x) => x.id === c.job)) return on ? { ok: false, error: `${who} is stopped. Start it in its panel first, or let Test Lab start its own session in Settings → Coordinator.` } : { ok: true, note: `${who} is stopped, so nothing watches Jira.` };
   if (legacy.present && !!c.watching === on) { setAsked(null); return { ok: true, note: on ? `${who} already watches Jira.` : `${who} is not watching Jira.` }; }
-  if (asked && asked.job === c.job && asked.on === on && Date.now() - asked.at < 60e3) return { ok: true, note: `${who} was asked a moment ago.` };
+  // (only while it has not done so yet: one that did and changed again by itself is asked again at once)
+  if (asked && !asked.met && asked.job === c.job && asked.on === on && Date.now() - asked.at < 60e3) return { ok: false, asking: true, error: `${who} was asked a moment ago to ${on ? 'start' : 'stop'} its ticket watcher and has not done so yet. Nothing more was sent.` };
+  if (asking === c.job) return { ok: false, asking: true, error: `${who} is being asked just now. Nothing more was sent.` };
   if (told !== c.job) return { ok: false, error: `${who} picks up the tickets here now, and you have not seen the message it would get. Nothing was sent: press the switch again.` };
-  const r = await loop.sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: c.sessionId, text: coord.askWatcher(on) });
+  asking = c.job; let r; try { r = await loop.sendToCoordinator({ bin: findBin('lets-code', process.env.TEST_LAB_LETS_CODE_BIN), claudeBin: claudeBin(), sessionId: c.sessionId, text: coord.askWatcher(on) }); } finally { asking = null; }
   if (!r.ok) return { ok: false, error: `${who} could not be asked: ${r.error}. Tell it in its panel instead: "${on ? 'start' : 'stop'} the QA pipeline".` };
   setAsked({ job: c.job, on, at: Date.now() });
   return { ok: true, note: `Asked ${who} to ${on ? 'start' : 'stop'} its ticket watcher.` };
@@ -559,7 +569,7 @@ async function attachSession(job) {
   const list = await loop.listSessions(claudeBin());
   if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so nothing was changed.' };
   if (cur && cur.owned !== false && list.some((x) => x.id === cur.job)) return { ok: false, error: `${loop.called(cur.name)}, which Test Lab started, is still running. Stop it in its panel first: two loops would claim the same tickets.` };
-  if (cur && cur.owned !== false && loop.seen(list, cur.job) === 'doubt') return { ok: false, error: loop.NOT_SURE(loop.called(cur.name, 'the coordinator')) };
+  if (cur && cur.owned !== false && loop.seen(list, cur.job, cur) === 'doubt') return { ok: false, error: loop.NOT_SURE(loop.called(cur.name, 'the coordinator')) };
   remember({ job: pick.job, name: pick.name }, { owned: false }); prefs.set({ stoppedByUser: false }); // the person stopped the other one, not this
   afterSwitch();
   // what the header switch now does is said only where it is true: a project this session tests with its own watcher
@@ -572,7 +582,7 @@ async function startOwn() {
   const list = await loop.listSessions(claudeBin());
   if (!list) return { ok: false, error: 'Claude Code did not give its list of sessions, so nothing was started.' };
   if (cur && list.some((x) => x.id === cur.job)) return { ok: false, error: `${loop.called(cur.name)} is running. Stop it first: two loops would claim the same tickets.` };
-  if (cur && loop.seen(list, cur.job) === 'doubt') return { ok: false, error: loop.NOT_SURE(loop.called(cur.name, 'the coordinator')) };
+  if (cur && loop.seen(list, cur.job, cur) === 'doubt') return { ok: false, error: loop.NOT_SURE(loop.called(cur.name, 'the coordinator')) };
   const r = await startCoordinator(null);
   if (!r.ok) return r;
   prefs.set({ stoppedByUser: false, keepRunning: true }); afterSwitch();
@@ -727,6 +737,7 @@ function refresh(force = false) {
     digest = next;
     win?.webContents.send('model-changed');
   }
+  tellAuto(); // (a ticket's page says who holds it)
 }
 
 // Titles arrive later and only if Jira answers; nothing waits for them.
@@ -779,11 +790,13 @@ function menu() {
 // A test run is headless: its window is never shown (it still paints, for screenshots), the app is not a Dock or ⌘Tab
 // app, takes no focus and posts no notifications. TEST_LAB_SHOW_WINDOW=1 shows the window, without focus, to watch a run.
 // (tests/window.js also starts it from a bundle marked LSUIElement, so it is not a Dock app while it launches either.)
+const PAGE = 'lab://app/index.html';
 const HARNESS = !app.isPackaged && !!process.env.TEST_LAB_HARNESS;
 // Everything that opens something outside the window goes through here. Under the window checks nothing is opened: it is
 // recorded, so a check that clicks a link can never put a browser tab or a Finder window on the person's screen.
 const noted = (r) => (what) => { (global.testLabOpened ??= []).push(what); return r; };
-const desk = HARNESS ? { openExternal: noted(Promise.resolve()), openPath: noted(Promise.resolve('')), showItemInFolder: noted() } : { openExternal: (u) => shell.openExternal(u), openPath: (p) => shell.openPath(p), showItemInFolder: (p) => shell.showItemInFolder(p) };
+const desk = HARNESS ? { openExternal: noted(Promise.resolve()), openPath: noted(Promise.resolve('')), showItemInFolder: (p) => { (global.testLabShown ??= []).push(p); noted()(p); } } : { openExternal: (u) => shell.openExternal(u), openPath: (p) => shell.openPath(p), showItemInFolder: (p) => shell.showItemInFolder(p) };
+const openWeb = (x) => { const u = webAddress(x); if (u) desk.openExternal(u.href); }; // web addresses only, by the page's own rule
 const SHOW_HARNESS = HARNESS && process.env.TEST_LAB_SHOW_WINDOW === '1';
 if (HARNESS && process.platform === 'darwin') { try { app.setActivationPolicy('accessory'); } catch { /* older Electron */ } }
 
@@ -795,11 +808,16 @@ function createWindow() {
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, ...(HARNESS ? { backgroundThrottling: false } : {}) },
   });
-  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) desk.openExternal(url); return { action: 'deny' }; });
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('lab://app/')) { e.preventDefault(); if (/^https?:\/\//.test(url)) desk.openExternal(url); } });
+  win.webContents.setWindowOpenHandler(({ url }) => { openWeb(url); return { action: 'deny' }; });
+  // only the app's own page loads here (again, at a reload): any other file of the app would take its place, without a way back
+  win.webContents.on('will-navigate', (e, url) => { if (url.split('#')[0] !== PAGE) { e.preventDefault(); openWeb(url); } });
+  // (an empty page is loaded without that question: the app's own comes back)
+  win.webContents.on('did-navigate', (_e, url) => { if (url.split('#')[0] !== PAGE) win.loadURL(PAGE); });
+  // (and after an address that cannot be loaded, whose error page would stay; -3: it was stopped above, and the page is still there)
+  win.webContents.on('did-fail-load', (_e, code, _what, url, main) => { if (main && code !== -3 && url.split('#')[0] !== PAGE) win.loadURL(PAGE); });
   askBeforeClose(win); win.on('closed', () => { win = null; });
   if (SHOW_HARNESS) win.showInactive();
-  win.loadURL('lab://app/index.html');
+  win.loadURL(PAGE);
   // the window checks reach the product (in dev, under the harness only) through a getter: it is set up after this
   if (HARNESS) require(path.resolve(process.env.TEST_LAB_HARNESS))(win, app, () => product);
 }
@@ -830,10 +848,11 @@ app.whenReady().then(() => {
   const heldElsewhere = (key, fresh = false) => { // fresh: a claim made since the last look counts too
     if (fresh) { refresh(); holding = null; }
     if (!model) return null;
-    if (!holding) { const co = coordination(model); holding = { co: { ...co, runs: !!co.coordinator && (!running || running.has(co.coordinator.job)) }, list: coord.heldList(path.join(coordDir() ?? legacyCoordDir, 'held-by-coordinator.json')) }; setImmediate(() => { holding = null; }); }
+    if (!holding) { const co = coordination(model); holding = { co: { ...co, runs: !!co.coordinator && (!running || running.has(co.coordinator.job)) }, list: coord.heldList(heldFile()) }; setImmediate(() => { holding = null; }); }
     return coord.coordinatorHold(holding.co, key) ?? coord.listedHold(holding.list, key, holding.co.coordinator?.name, holding.co.runs);
   };
   notifier = require('./notify').createNotifier({ Notification: HARNESS ? harnessNotification() : Notification, file: path.join(app.getPath('userData'), 'notifications.json'), onClick: openTarget });
+  prefs.restored((e) => notifier.event(require('./product/safe-file').broughtBack(e)));
   { const why = prefs.read().unread; if (why) notifier.event({ kind: 'coordinator', always: true, id: `choices:${why}`, target: { screen: 'console' }, title: 'The coordinator was not started', body: `Test Lab does not know whether you had stopped it: ${why}. Start it when you want it.` }); }
   if (HARNESS) global.testLabNotify = (ev) => notifier.event(ev); // window checks raise notifications directly
   product = setupProduct({ onPhoneFree: (e) => { const dir = loopFiles(); if (dir) { coord.phoneFree(dir, e); writeSessionsSoon(); } }, leaseDir, online, onRequest: jiraAnswer, coordPrivate: () => { let c = null; try { c = coordination(model).coordinator; } catch { /* no model yet */ } return coord.privateOf({ dir: coordDir(), coordinator: c, home: (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), projectDir }); }, app, ipcMain, safeStorage, Notification, sessionsHome: () => (!app.isPackaged && process.env.TEST_LAB_SESSIONS_HOME) || os.homedir(), notifyEvent: (ev) => { tellCoordinator(ev); notifier.event(ev); }, heldElsewhere, onTrusted: () => { if (startProblem?.kind === 'trust' && coord.trusted(claudeConfig(), startProblem.folder)) { startProblem = null; ensureNow().catch(() => {}); } }, autoRunner: autoRunnerFor, setAutoRunner: setWatcher, workspace: loopWorkspace, reveal: (f) => desk.showItemInFolder(f), send: (ch, payload) => { if (ch === 'studio-changed' && !payload?.event) writeSessionsSoon(); /* (a line of a run's log changes nothing the coordinator reads) */ if (win && !win.webContents.isDestroyed()) win.webContents.send(ch, payload); }, onProjectsChanged: () => { if (questionNow()) win?.webContents.send('loop-health'); writeSessionsSoon(); writePermissions(); refresh(true); } });
@@ -841,7 +860,7 @@ app.whenReady().then(() => {
   protocol.handle('lab', handle);
   jira = createJira({
     cacheFile: path.join(app.getPath('userData'), 'jira-titles.json'),
-    site: () => model?.jiraSite ?? null,
+    site: () => settings.pipelineSite().site, // (the token is the pipeline's, so it goes to the one site that is for)
     credentials: () => settings.jiraCredentials(),
     baseUrl: !app.isPackaged && process.env.TEST_LAB_JIRA_BASE ? process.env.TEST_LAB_JIRA_BASE : null, // tests point this at a local stand-in
   });
@@ -880,8 +899,9 @@ app.whenReady().then(() => {
   const noFile = (p) => (settings.isSecretFile(String(p)) ? 'Test Lab does not open this file: it holds secrets.' : !fs.existsSync(String(p)) ? 'This file is not there any more.' : allowed(p) ? '' : 'This file is outside the folders Test Lab reads, so it is not opened.');
   ipcMain.handle('no-file', (_e, p) => noFile(p));
   ipcMain.handle('reveal', (_e, p) => { const why = noFile(p); if (!why) desk.showItemInFolder(allowed(p)); return why; });
-  ipcMain.handle('open-path', async (_e, p) => noFile(p) || desk.openPath(allowed(p)));
-  ipcMain.handle('open-external', (_e, url) => { if (/^https?:\/\//.test(String(url))) desk.openExternal(String(url)); });
+  // only what is looked at is opened; anything else is shown in its folder (open-file.js), whoever asks
+  ipcMain.handle('open-path', async (_e, p) => { const why = noFile(p); if (why) return why; const file = allowed(p); if (mayOpen(file)) return desk.openPath(file); desk.showItemInFolder(file); return NOT_OPENED; });
+  ipcMain.handle('open-external', (_e, url) => { openWeb(url); });
 
   ipcMain.handle('settings-get', (_e, target) => describeSettings(target));
   ipcMain.handle('app-info', () => ({ version: app.getVersion(), name: app.getName() }));

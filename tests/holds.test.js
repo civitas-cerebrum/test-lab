@@ -544,6 +544,8 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
       assert(w.told.some((e) => e.title === 'Runs cannot start' && /"staging"/.test(e.body)), 'told');
       // chosen again: what waited goes on
       save({ stageEnvironment: { id: stage().id, environment: 'nowhere' } }); assert.equal(stage().environment, 'staging', 'one the project does not have cannot be chosen'); save({ stageEnvironment: { id: stage().id, environment: 'live' } }); assert.equal(stage().environment, 'live');
+      // another name for the stage: its id, and so its tickets, stay; an empty one changes nothing
+      { const nameOf = () => { const p = w.projects.get(w.pid); return n === 'main' ? p.workflow.name || 'Test' : p.stages[0].name; }; const had = nameOf(); const id = stage().id; save({ stageName: { id, name: '  ' } }); assert.equal(nameOf(), had); save({ stageName: { id, name: 'Before release' } }); assert.equal(nameOf(), 'Before release'); assert.equal(stage().id, id); save({ stageName: { id, name: had } }); assert.equal(nameOf(), had); }
       // a new name takes the stage along; two that swap names keep their own
       save({ environments: [{ ...LIVE, name: 'acceptance', was: 'live' }] }); assert.equal(stage().environment, 'acceptance'); save({ environments: [{ ...LIVE, name: 'acceptance' }, STAG] }); save({ environments: [{ ...LIVE, name: 'staging', was: 'acceptance' }, { ...STAG, name: 'acceptance', was: 'staging' }] }); assert.equal(stage().environment, 'staging'); assert(brief().includes(LIVE.url) && !brief().includes(STAG.url));
       w.pipe.retryWaiting(w.pid); r = await w.run(KEY); assert(r.ok, JSON.stringify(r)); await w.settled(KEY); await w.close();
@@ -626,7 +628,11 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
   await check('q53 a secrets file is known as one however its name is written', async () => {
     // (a settings file of its own: the computer's own one is never read here)
     const { isSecretFile } = require('../src/settings.js'); const { envKey } = require('../src/legacy.js'); const dir = path.join(T, 'q53'); fs.mkdirSync(dir, { recursive: true }); const own = path.join(dir, 'My-Own'); fs.writeFileSync(path.join(dir, 'env'), `JIRA_API_TOKEN_FILE=${own}\n`); const env = { [envKey('ENV')]: path.join(dir, 'env') }; const is = (f) => isSecretFile(path.join(dir, f), env);
-    for (const f of ['.env', '.ENV', '.Env.Staging', 'jira-token', 'Jira-Token', 'server.PEM', 'My-Own', 'my-own']) assert(is(f), f); for (const f of ['environment.md', 'jira-tokens.md', 'my.env.png', 'my-own.md']) assert(!is(f), f);
+    for (const f of ['.env', '.ENV', '.Env.Staging', 'jira-token', 'Jira-Token', 'server.PEM', 'My-Own', 'my-own', '.envrc', '.env.example', 'staging.env', 'Staging.ENV', 'staging.env.local', 'staging.env.txt']) assert(is(f), f); for (const f of ['environment.md', 'jira-tokens.md', 'my.env.png', 'my-own.md', 'staging.env.webm', 'environment', 'my-env', 'my.environment.md']) assert(!is(f), f);
+    // the same rule for what is listed as a ticket's evidence, and for what is read to hold a comment against (samples left out there)
+    const { ticketDetail } = require('../src/indexer.js'); const { envSecrets } = require('../src/product/secrets.js'); const at = path.join(dir, 'repo', 'docs', 'evidence', 'SHOP-101'); fs.mkdirSync(path.join(at, 'staging.env'), { recursive: true }); const put = (n) => fs.writeFileSync(path.join(at, n), 'SHOP_PASSWORD=quartz-lantern-4471\n');
+    const secret = ['.env', '.envrc', 'staging.env', 'staging.env.local']; const plain = ['notes.md', 'my.env.png']; for (const f of [...secret.filter((x) => x !== 'staging.env'), 'live.env', ...plain, 'staging.env/page.png']) put(f);
+    const listed = ticketDetail({ roots: [path.join(dir, 'repo')], tickets: {}, items: [] }, 'SHOP-101').files.map((f) => f.name).sort(); assert.deepEqual(listed, ['my.env.png', 'notes.md', 'page.png'], listed.join()); for (const f of [...secret, 'live.env']) assert(is(f), f); assert(envSecrets(path.join(dir, 'repo')).length, 'the env files are not read');
   });
   await check('q54 a date or an order number in a comment is not the build; the number that is called one is', async () => {
     const { buildOf } = require('../renderer/build-text.js'); const of = (x, o) => buildOf(x, o)?.number ?? null; const P = { prose: true };
@@ -653,7 +659,7 @@ const only = process.argv[2]; const check = async (name, fn) => { if (only && !n
   });
   await check('q57 a ticket with a draft that is now in a status the team never touches: another run is refused, and the draft stays as it was', async () => {
     const w = world('q57', { ...PLAIN, practices: { moves: { never: ['Done'], skipLabel: '' } } }); const t = await draft(w); status('Done'); w.pipe.requeue(w.pid, KEY); const r = await w.run(KEY); assert(!r.ok && /never touches/.test(r.error), JSON.stringify(r)); const x = w.ticket(KEY);
-    assert.deepEqual([x.state, x.draft?.sha, x.runs.length], ['awaiting-approval', t.draft.sha, 1]); assert.match(x.error, /^Not run again: /); await w.close();
+    assert.deepEqual([x.state, x.draft?.sha, x.runs.length], ['awaiting-approval', t.draft.sha, 1]); assert.match(x.error, /^Not run again: /); assert.equal(x.status, 'Done', 'the head of the page says the status the refusal names'); await w.close();
   });
   await check('q58 a run stays with the environments it was started with: changed in Settings, it is not continued for another place, whoever asks', async () => {
     const { patched } = require('../src/product/projects.js'); const { placeMoved } = require('../src/product/pipeline.js'); const LIVE = { name: 'live', url: 'https://www.shop.example.test', envFile: '.env.live' }; const STAG = { name: 'staging', url: 'https://staging.shop.example.test' };

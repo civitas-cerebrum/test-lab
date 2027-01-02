@@ -4,10 +4,6 @@
 
 const tk = { ctx: new Map(), act: { key: null, pid: null, project: null, runs: [], runId: null, events: [], live: false, coordinator: null, experts: [], agent: null, timer: null }, showTools: false };
 const tkey = () => state.ticket;
-// the model's words are text only: no buttons or forms, and no class, id, style or data attribute, so what an agent
-// wrote can neither act nor dress up as one of Test Lab's own cards, chips or buttons
-const MD_SAFE = { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false };
-const MD = (t) => window.DOMPurify.sanitize(window.mdHtml(t ?? ''), MD_SAFE);
 // which project has the ticket (or whether the coordinator does): read once per ticket
 async function loadCtx(key) { const r = await window.lab.ticketContext(key); if (r?.ok) tk.ctx.set(key, r); }
 
@@ -21,7 +17,7 @@ function actEventHtml(e) {
   const [cls, who] = f;
   const text = e.kind === 'question' ? (e.questions ?? []).map((q) => q.question).join(' / ') : e.kind === 'permission' ? `may it run ${e.tool ?? 'a tool'}: ${e.text ?? ''}` : e.kind === 'you' && e.system && !tk.showTools ? 'Started the run with the ticket, environments and accounts.' : e.text ?? '';
   const h = `<span class="who">${esc(who(e))}</span><span class="faint">${esc(e.at ? ago(e.at) : '')}</span>`;
-  return e.kind === 'say' || e.kind === 'note' ? `<div class="ev ${cls}">${h}<div class="md">${MD(text)}</div></div>` : `<div class="ev ${cls}">${h}<div class="tx">${lk(text)}</div></div>`;
+  return e.kind === 'say' || e.kind === 'note' ? `<div class="ev ${cls}">${h}${safeHtml(text)}</div>` : `<div class="ev ${cls}">${h}<div class="tx">${lk(text)}</div></div>`;
 }
 function tabActivity() {
   const a = tk.act; const key = tkey();

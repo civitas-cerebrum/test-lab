@@ -5,7 +5,7 @@
 const sheet = { mode: null, data: null, step: 0, values: {}, target: null, note: null, busy: false, jiraTest: null };
 let ONBOARD_STEPS = ['welcome', 'machine', 'atlassian', 'accounts', 'services', 'finish'];
 
-async function openSettings() { if (sheet.mode === 'settings') return; if (typeof panelGivesWay === 'function') panelGivesWay(); for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, envEdit: null, envNote: null, envFail: false, jira: null, qnote: null, permNote: null, leaves: false, access: null, removeNote: null, engineNo: null, autoFail: null, held: null, said: null, undos: [], statuses: null, statusFail: null, disc: null, custom: null, projects: null, qedit: null }); /* nothing of the last opening is drawn, or its rows would be kept and saved over what came since */ chat.sessions = null; /* the list of sessions is read when it is asked for */ loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); refreshHealth(); loadStatuses(); loadFound(); loadCustom(); }
+async function openSettings() { if (sheet.mode === 'settings') return; if (typeof panelGivesWay === 'function') panelGivesWay(); for (const u of sheet.undos ?? []) clearTimeout(u.timer); Object.assign(sheet, { mode: 'settings', values: {}, note: null, jiraTest: null, github: null, envEdit: null, envNote: null, envFail: false, jira: null, qnote: null, permNote: null, leaves: false, access: null, removeNote: null, engineNo: null, autoFail: null, held: null, said: null, undos: [], statuses: null, statusFail: null, disc: null, custom: null, projects: null, qedit: null }); /* nothing of the last opening is drawn, or its rows would be kept and saved over what came since */ chat.sessions = null; /* the list of sessions is read when it is asked for */ loadNotify(); await loadAppInfo(); seedQueries(); await reloadSheet(); refreshHealth(); loadStatuses(); loadFound(); loadCustom(); }
 // Settings is about the active project (the switcher picks it)
 const sheetProject = () => (sheet.projects ?? []).find((x) => x.id === (typeof studio !== 'undefined' ? studio.pid : null) ?? sheet.studio?.active) ?? (sheet.projects ?? []).find((x) => x.id === sheet.studio?.active) ?? sheet.projects?.[0] ?? null;
 const filterRow = (f) => ({ ...f, stored: { name: f.name, jql: f.jql } });
@@ -44,9 +44,9 @@ function unsavedIn(p) {
   const h = sheet.held?.[p.id] ?? {}; const no = (k) => sheet.said?.[k]?.text?.replace(/^Not saved: /, '') ?? 'It could not be saved.'; const refused = (k) => (/^Not saved: /.test(sheet.said?.[k]?.text ?? '') ? no(k) : null);
   if ('notes' in h) out.push(['What you tell every run', '', no('notes')]); if ('practices.testData.seed' in h && !('practices.testData.mode' in h)) out.push(['The seed command', '', no('practices.testData.seed')]);
   if (sheet.envFail) out.push(['The test environment name', sheet.envEdit, sheet.envNote]); if ('practices.defects.mode' in h) out.push(['How bugs are reported', '', refused('practices.defects.mode') ?? 'Choose the issue type for bugs.']); if ('practices.testData.mode' in h) out.push(['The test data choice', '', refused('practices.testData.mode') ?? 'Give the seed command.']);
-  for (const k of Object.keys(h)) if (k !== 'notes' && !k.startsWith('practices.testData.') && !(k.startsWith('practices.defects.') && 'practices.defects.mode' in h)) out.push([PART_LABEL[k] ? `"${PART_LABEL[k]}"` : 'The environment of a stage', '', no(k)]);
+  for (const k of Object.keys(h)) if (k !== 'notes' && !k.startsWith('practices.testData.') && !(k.startsWith('practices.defects.') && 'practices.defects.mode' in h)) out.push(k.startsWith('stageName.') ? ['The name of a stage', h[k], no(k)] : [PART_LABEL[k] ? `"${PART_LABEL[k]}"` : 'The environment of a stage', '', no(k)]);
   if ((sheet.data?.groups ?? []).some((g) => g.fields.some((f) => { const v = String(sheet.values?.[f.id] ?? '').trim(); return v && v !== String(f.value ?? '').trim(); }))) out.push(['Something in the QA loop workspace\'s own files', '', 'It is saved with "save" there.']);
-  if (box('[data-sheet-jira-token]')) out.push(['The new Jira token', '', 'It is saved with "sign in again".']); if (box('[data-sheet-claude-key]')) out.push(['The Claude API key', '', 'It is saved with "check and save".']);
+  if (box('[data-sheet-jira-token]')) out.push(['The new Jira token', '', 'It is saved with "sign in again".']); if (box('[data-sheet-github-token]')) out.push(['The new GitHub token', '', 'It is saved with "save the token".']); if (box('[data-sheet-claude-key]')) out.push(['The Claude API key', '', 'It is saved with "check and save".']);
   return out;
 }
 // Quitting asks main, and main asks here what Settings holds unsaved (a line each), to say it in its one question.
@@ -174,10 +174,11 @@ const kv = (label, body) => `<div class="kvrow"><span class="dim">${label}</span
 function jiraHtml() {
   const p = sheetProject(); if (!p) return '';
   const j = sheet.jira; const e = sheet.qedit?.[p.id] ?? { jql: '', filters: [], tests: {} };
-  const test = (k) => { const t = e.tests?.[k]; return !t ? '' : `<span data-tested="${esc(p.id)}:${k}">${t.busy ? '<span class="dim">asking Jira…</span>' : t.ok ? `<span class="g pass" style="width:auto">${t.count}${t.capped ? '+' : ''} ticket${t.count === 1 ? ' matches' : 's match'}</span> <span class="dim">${t.sample.map((i) => esc(i.key)).join(', ')}</span>` : `<span class="g fail" style="width:auto">${esc(t.error)}</span>`}</span>`; };
+  const test = (k) => { const t = e.tests?.[k]; return !t ? '' : `<span data-tested="${esc(p.id)}:${k}">${t.busy ? '<span class="dim">asking Jira…</span>' : t.ok ? `<span class="g pass" style="width:auto">${esc(t.count)}${t.capped ? '+' : ''} ticket${t.count === 1 ? ' matches' : 's match'}</span> <span class="dim">${t.sample.map((i) => esc(i.key)).join(', ')}</span>` : `<span class="g fail" style="width:auto">${esc(t.error)}</span>`}</span>`; };
   return `<section class="sgroup" data-group="jira"><h3>Jira</h3>
     ${kv('Site', `<span>${esc(p.jira.site)} · ${esc(p.jira.email)}${j?.me ? ` <span class="g pass" style="width:auto">· signed in as ${esc(j.me.name)}</span>` : ''}</span>
       <span class="frow2"><input type="password" data-sheet-jira-token aria-label="Jira API token" placeholder="${p.jiraTokenSet ? 'new API token' : 'paste the API token'}" autocomplete="off" style="width:200px"><button class="btn" data-sheet="jira-connect" data-pid="${esc(p.id)}" ${j?.busy ? 'disabled' : ''}>${j?.busy ? 'connecting…' : 'sign in again'}</button>${j?.error ? `<span class="g fail" style="width:auto">${esc(j.error)}</span>` : ''}</span>${jiraTokenLine(p, j)}`)}
+    ${githubHtml(p)}
     <div class="s-q">${kv('Pickup query', `<textarea class="qjql" data-q="${esc(p.id)}:jql" rows="3" spellcheck="false" aria-label="Pickup query" placeholder="${esc(p.builtJql ?? 'empty: built from the setup')}">${esc(e.jql)}</textarea>
       ${e.jql.trim() && !/\bproject\s*(=|in\b)/i.test(e.jql) ? '<div class="g warn" style="width:auto">This query does not name a project. Every ticket it matches can be tested, commented on and moved.</div>' : ''}
       <div class="faint">Empty: the one built from the setup.</div>
@@ -185,6 +186,16 @@ function jiraHtml() {
     ${kv('Saved filters', `${e.filters.map((f, i) => `<span class="frow2"><input type="text" data-q="${esc(p.id)}:f${i}:name" value="${esc(f.name)}" placeholder="name" aria-label="Filter name" style="width:160px"><input type="text" data-q="${esc(p.id)}:f${i}:jql" value="${esc(f.jql)}" placeholder="JQL" aria-label="Filter query" spellcheck="false" style="flex:1"><button class="btn" data-sheet="q-test" data-pid="${esc(p.id)}" data-k="${i}">test</button><button class="btn" data-sheet="q-del" data-pid="${esc(p.id)}" data-i="${i}">remove</button>${test(i)}</span>${f.touched && filterProblem(f) ? `<div class="g warn s-why" style="width:auto">Not saved yet: ${esc(filterProblem(f))}</div>` : ''}`).join('')}
       <div class="faint">Shown as chips beside "queue" and "sprint" above the ticket list. A filter is saved once it has a name and a query.</div>
       <span class="frow2"><button class="btn" data-sheet="q-add" data-pid="${esc(p.id)}">+ filter</button>${said('filters')}</span>`)}</div></section>`;
+}
+// The GitHub token beside Jira's: only whether one is saved is known here, what is typed goes straight to the main process
+function githubHtml(p) {
+  const g = sheet.github; const why = p.githubLocked ? "The saved GitHub token cannot be read now: this computer's keychain is locked, or refused Test Lab. Unlock it, or paste a token and save it." : !p.githubSet && permSends(p).pr ? 'No GitHub token is saved, so no comment can go on a pull request.' : '';
+  return `<div class="kvrow" id="sheet-github"><span class="dim">GitHub token</span><div class="kv"><span class="frow2"><input type="password" data-sheet-github-token aria-label="GitHub token" placeholder="${p.githubSet ? 'saved · paste a new one to replace it' : 'paste the token'}" autocomplete="off" style="width:240px"><button class="btn" data-sheet="github-save" ${g?.busy ? 'disabled' : ''}>save the token</button>${p.githubSet ? `<button class="btn" data-sheet="github-remove" ${g?.busy ? 'disabled' : ''}>remove</button>` : ''}${g?.text ? `<span class="${g.ok ? 'dim' : 'g fail'}" style="width:auto" role="status" id="github-said">${esc(g.text)}</span>` : ''}</span>${why ? `<div class="warnline" id="github-token-why">${esc(why)}</div>` : ''}<div class="faint">For comments on pull requests. ${GITHUB_HINT}</div></div></div>`;
+}
+async function saveGithub(remove = false) {
+  if (sheet.github?.busy) return; const token = $('#sheet [data-sheet-github-token]')?.value ?? ''; sheet.github = { busy: true }; renderSheet();
+  const r = await window.lab.studio.githubToken(remove ? { remove: true } : { token }).catch((err) => ({ ok: false, error: err.message })); const box = $('#sheet [data-sheet-github-token]'); if (r.ok && !remove && box) box.value = '';
+  sheet.github = { ok: r.ok, text: r.ok ? (remove ? 'removed' : 'saved') : r.error }; await loadAppInfo(); renderSheet(); if (typeof loadStudio === 'function') { await loadStudio(); if (!studio.builder) renderStudio(); }
 }
 function projectHtml() {
   const p = sheetProject(); if (!p) return '';
@@ -209,14 +220,28 @@ function permissionsHtml() {
     <p class="dim">Test Lab may do these on its own, in ${esc(p.name)}. Off: it waits in the approval box.</p>
     ${p.permissionsUnread ? `<div class="g warn s-why" style="width:auto" role="status" data-perm-unread>What you allowed cannot be read now: this computer's keychain is locked, or refused Test Lab. Until it answers, everything counts as off. Nothing you allowed is lost.</div>` : ''}
     ${permRows(on, permSends(p), 'sheet-perm', p.practices, 'data-sheet-tickets')}
+    ${permSends(p).pr && !p.githubSet ? '<div class="warnline" id="perm-github">No GitHub token is saved, so no comment can go on a pull request. <button type="button" class="link-btn" data-sheet="goto" data-to="#sheet-github">Add it here</button></div>' : ''}
     <p class="faint">A switch turned on counts for what is drafted from then on; what waits now keeps waiting. A draft or bug the checks flag always waits for you, and never-touch statuses stay untouched. The comment and move switches also hold for what the coordinator asks for, except a move to a Done status, which always waits for you.</p>
     ${routineRow(on, 'sheet-perm')}${sheet.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(sheet.permNote)}</div>` : ''}</section>`;
 }
-const leavesJira = (on, practices) => { const alone = permWords(on, true, practices); return alone.length ? `reads of tickets; what you approve in a draft, and without asking what you allowed: ${andList(alone)}` : 'reads of tickets; only what you approve in a draft is written (comment, files, bugs, status)'; };
-const leavesHtml = (on, practices) => `<ul class="leaves"><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(on, practices))}.</li><li><b>Stays here:</b> accounts and tokens (in the keychain), run folders, files you do not attach.</li></ul>`;
+const leavesJira = (on, p) => {
+  const x = permSends(p); const { alone, after } = permPlan({ ...on, pr: false }, { ...p, practices: { ...p.practices, github: { prComments: false } } }); const parts = [...(x.comment ? ['comment'] : []), ...(x.comment || x.defects ? ['files'] : []), ...(x.defects ? ['bugs'] : []), ...(x.move ? ['status'] : [])];
+  if (!parts.length) return 'reads of tickets; nothing is written'; const own = [...(alone.length ? [`without asking what you allowed: ${andList(alone)}`] : []), ...(after.length ? [`${andList(after)} by itself once you approved the comment`] : [])];
+  return own.length ? `reads of tickets; what you approve in a draft, and ${own.join('; ')}` : `reads of tickets; only what you approve in a draft is written (${parts.join(', ')})`;
+};
+// where the code is kept: Test Lab reads how a ticket's pull request stands (github.js), may comment on it, and sends what the
+// team's Publishing rules let a run ask for (nothing, as long as those rules wait to be confirmed)
+function leavesCode(on, sends, p) {
+  const rules = p?.customOpen ? null : p?.custom?.publish; const push = rules?.push ?? []; const pr = rules?.pr ?? []; const note = sends?.pr;
+  const hosts = [...new Set(['GitHub', ...[...push, ...pr].map((r) => { const at = String(r.repo).split('/'); return at.length < 3 || at[0].toLowerCase() === 'github.com' ? 'GitHub' : at[0]; })])];
+  const own = [...push.map((r) => `branches ${r.branch} of ${r.repo}`), ...(pr.length ? [`pull requests in ${andList([...new Set(pr.map((r) => r.repo))])}`] : [])];
+  const says = ['reads of the pull request a ticket has', ...(note ? [`the run's note on it, ${on?.pr ? 'without asking' : 'after you approve it'}`] : []), ...(own.length ? [`without asking, when a run asks for it: ${andList(own)}`] : [])];
+  return `<li><b>To ${esc(andList(hosts))}:</b> ${esc(says.join('; '))}.</li>`;
+}
+const leavesHtml = (on, sends, p) => `<ul class="leaves"><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(p ? leavesJira(on, p) : 'nothing yet')}.</li>${leavesCode(on, sends, p)}<li><b>Stays here:</b> accounts and tokens (in the keychain), run folders, files you do not attach.</li></ul>`;
 function privacyHtml() {
   const p = sheetProject();
-  return kv('Privacy', `<span><button type="button" class="link-btn" data-sheet="leaves" aria-expanded="${sheet.leaves ? 'true' : 'false'}">What leaves this computer</button>${p ? ` · <button type="button" class="link-btn" data-sheet="run-setup" data-pid="${esc(p.id)}">run setup again</button>` : ''}</span>${sheet.leaves ? leavesHtml(p?.workflow.permissions, p?.practices) : ''}`);
+  return kv('Privacy', `<span><button type="button" class="link-btn" data-sheet="leaves" aria-expanded="${sheet.leaves ? 'true' : 'false'}">What leaves this computer</button>${p ? ` · <button type="button" class="link-btn" data-sheet="run-setup" data-pid="${esc(p.id)}">run setup again</button>` : ''}</span>${sheet.leaves ? leavesHtml(p?.workflow.permissions, p ? permSends(p) : null, p) : ''}`);
 }
 function titlesHtml() {
   const j = sheet.data.jira;
@@ -225,7 +250,7 @@ function titlesHtml() {
       : j.state === 'not set up' ? 'No Atlassian email and token yet, so titles come from files on disk only.' : 'Not asked yet.';
   return `<section class="sgroup"><h3>Ticket titles</h3>
     <p class="dim">When Jira answers, Test Lab reads each ticket's title, status and parent from ${esc(j.site ?? 'your Jira site')} with your token (read-only) and remembers them. When it does not answer, nothing changes.</p>
-    <div class="frow2"><span>${j.cached} titles remembered. ${line}</span><button class="btn" data-sheet="fetch-titles">fetch now</button></div></section>`;
+    <div class="frow2"><span>${esc(j.cached)} titles remembered. ${line}</span><button class="btn" data-sheet="fetch-titles">fetch now</button></div></section>`;
 }
 
 // A message a newcomer can send to ask for what only someone else can give them.
@@ -299,7 +324,7 @@ function renderSheet() {
   // a redraw (Jira answering, a save) keeps what is being typed: unsaved field text, the focus and the caret
   const keyOf = (x) => x?.matches?.('input, textarea, select, button[id]') ? (x.id ? `#${x.id}` : [...x.attributes].filter((a) => a.name.startsWith('data-')).map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join('')) : null;
   const kept = sheet.jira?.me ? [] : [...el.querySelectorAll('[data-sheet-jira-token]')].map((x) => [keyOf(x), x.value]);
-  kept.push(...[...el.querySelectorAll('[data-access$=":password"], [data-sheet-claude-key]')].map((x) => [keyOf(x), x.value]));
+  kept.push(...[...el.querySelectorAll('[data-access$=":password"], [data-sheet-claude-key], [data-sheet-github-token]')].map((x) => [keyOf(x), x.value]));
   sheet.drawing = true; // a box taken away by the redraw loses the focus too, but nobody left it
   try {
   el.innerHTML = `<div class="s-card" data-where="${sheet.mode === 'settings' ? 'settings' : `start:${ONBOARD_STEPS[sheet.step]}`}"><div class="s-head">${head}<button class="x" data-sheet="close" aria-label="Close Settings">esc ✕</button></div>${links}<div class="s-body">${body}</div>${foot ? `<div class="s-foot">${foot}</div>` : ''}</div>`;
@@ -361,7 +386,7 @@ document.addEventListener('click', async (e) => {
   e.preventDefault();
   const act = b.dataset.sheet;
   if (act === 'close') leaveSheet();
-  else if (act === 'goto') { const to = document.querySelector(`#sheet ${b.dataset.to}`); const at = to?.matches('h4, .kvrow') ? to : to?.querySelector('h3') ?? to; if (at) { if (!at.matches('.kvrow')) at.tabIndex = -1; at.scrollIntoView({ block: 'start' }); (at.matches('.kvrow') ? at.querySelector('textarea') : at).focus({ preventScroll: true }); } }
+  else if (act === 'goto') { const to = document.querySelector(`#sheet ${b.dataset.to}`); const at = to?.matches('h4, .kvrow') ? to : to?.querySelector('h3') ?? to; if (at) { if (!at.matches('.kvrow')) at.tabIndex = -1; at.scrollIntoView({ block: 'start' }); (at.matches('.kvrow') ? at.querySelector('textarea, input') : at).focus({ preventScroll: true }); } }
   else if (act === 'jira-connect') {
     const p = (sheet.projects ?? []).find((x) => x.id === b.dataset.pid); if (!p) return;
     const token = $('#sheet [data-sheet-jira-token]')?.value ?? '';
@@ -370,6 +395,7 @@ document.addEventListener('click', async (e) => {
     sheet.jira = r.ok ? { me: r.me } : { error: r.error }; renderSheet();
     if (r.ok) await jiraSignedIn(p.id);
   }
+  else if (act === 'github-save' || act === 'github-remove') await saveGithub(act === 'github-remove');
   else if (act === 'statuses-again') await loadStatuses(true);
   else if (act === 'project-remove') await removeProject((sheet.projects ?? []).find((x) => x.id === b.dataset.pid));
   else if (act === 'other-folder') await folderAgain();

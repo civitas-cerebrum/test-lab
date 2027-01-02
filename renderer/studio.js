@@ -136,7 +136,7 @@ async function askFilter() {
   const r = studio.filter === 'sprint' ? await S().find(pid, 'sprint') : await S().filter(pid, studio.filter); if (studio.filterAsked === ask && studio.pid === pid) { studio.filterResult = r; renderStudio(); }
 }
 // (that somebody holds a ticket, or that what went out is not on record yet, is said for as long as it is so)
-function noteOver(status, pid) { const n = notedOf(); for (const k of ['held', 'notSaved']) if (n?.[k] && n.pid === pid && !status.tickets.some((t) => t.key === n[k] && t[k])) say(null); }
+function noteOver(status, pid) { const n = notedOf(); for (const k of ['held', 'notSaved']) if (n?.[k] && n.pid === pid && !status.tickets.some((t) => t.key === n[k] && t[k])) say(null); if (n?.asking && n.pid === pid && !status.auto?.pending && !isBusy('toggle', null, pid)) say(null); /* (the attached session did what it was asked, or the wait is over; while the message is still on its way there is no wait yet) */ }
 // Jira takes the sign-in again: what was said while it did not is over, and what could not be read is read now
 function signedInAgain() {
   if (/Jira refused the sign-in|No Jira token/.test(studio.note ?? '')) studio.note = null;
@@ -208,9 +208,11 @@ async function startNew() {
   if (near?.jiraTokenSet && quickSetup()) return connectJira(b);
   renderStudio();
 }
-// (anew: a banner asks for one box of it, so it opens where that box is)
-async function startEdit({ anew = false } = {}) { if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; const kept = bringBack(studio.pid); if (kept && !anew) return renderStudio(); const b = kept ?? newBuilder(project()); if (kept) kept.step = newBuilder(project()).step; studio.builder = b; renderStudio(); const r = await S().jiraConnect({ site: b.jira.site, email: b.jira.email, token: '' }); if (studio.builder !== b) return; // (cancelled, or another setup was opened since)
-  if (r.ok) Object.assign(b.jira, { me: r.me, projects: r.projects, recent: r.recent }); else { b.step = BUILD_STEPS.indexOf('jira'); b.jira.error = r.error; } await enterStep(); renderStudio(); if (!r.ok) showRefused(); }
+// (anew: a banner asks for one box of it, so it opens where that box is; at: the step that box is on)
+// Only what the first step can put right leads there. When Jira itself does not answer there is nothing to correct in it: the
+// setup stays where the folder is, and says there that Jira does not answer (LAB-D380)
+async function startEdit({ anew = false, at = null } = {}) { if (typeof panelGivesWay === 'function') panelGivesWay(); studio.open = true; const kept = bringBack(studio.pid); if (kept && !anew) return renderStudio(); const b = kept ?? newBuilder(project()); if (kept) kept.step = newBuilder(project()).step; studio.builder = b; renderStudio(); const r = await S().jiraConnect({ site: b.jira.site, email: b.jira.email, token: '' }); if (studio.builder !== b) return; // (cancelled, or another setup was opened since)
+  if (r.ok) Object.assign(b.jira, { me: r.me, projects: r.projects, recent: r.recent }); else if (!quickSetup() || at === 'jira' || (at !== 'pick' && !['unreachable', 'server'].includes(r.kind))) { b.step = BUILD_STEPS.indexOf('jira'); b.jira.error = r.error; } await enterStep(); renderStudio(); if (!r.ok) showRefused(); }
 // Choose a tab on the ticket page. From the keyboard the focus follows the tab; from a click the focus stays where the click put it.
 // The run's files for the ticket (scenarios, evidence, bugs, documents), read from disk as the board reads them
 async function fetchDet(key, force = false) {
@@ -273,7 +275,7 @@ function evidencePanel(t, d) {
   if (sent && !studio.allFiles) {
     const media = sent.filter((f) => f.path && (f.kind === 'image' || f.kind === 'video')); const rest = sent.filter((f) => !media.includes(f));
     mediaList('s-ev:sent', media); mediaList('s-ev:sent-rest', rest);
-    return `<div class="ev-head"><span class="dim">${draft ? `What the post to ${esc(t.key)} will carry` : `What was attached to ${esc(t.key)}`} · ${times} attachment${times === 1 ? '' : 's'}${times !== sent.length ? ` · ${sent.length} files (${times - sent.length} also went to a bug)` : ''}</span><span class="grow"></span>${total ? `<button type="button" class="link-btn" data-s="all-files" aria-pressed="false">all run files (${total})</button>` : ''}</div>
+    return `<div class="ev-head"><span class="dim">${draft ? `What the post to ${esc(t.key)} will carry` : `What was attached to ${esc(t.key)}`} · ${esc(times)} attachment${times === 1 ? '' : 's'}${times !== sent.length ? ` · ${sent.length} files (${times - sent.length} also went to a bug)` : ''}</span><span class="grow"></span>${total ? `<button type="button" class="link-btn" data-s="all-files" aria-pressed="false">all run files (${total})</button>` : ''}</div>
       ${media.length ? `<div class="egrid">${media.map((f, i) => `<div class="etile" data-ev>${tile('s-ev:sent', i, f)}</div>`).join('')}</div>` : ''}
       ${rest.length ? `<div class="flist">${rest.map((f, i) => (f.path ? `<div class="erow" data-ev>${fileRow('s-ev:sent-rest', i, f)}</div>` : `<div class="frow faint" data-ev><span class="g">∅</span><span class="nm" title="${esc(f.name)}">${esc(f.name)} (no longer on disk)</span><span></span><span></span></div>`)).join('')}</div>` : ''}${offHtml}`;
   }
@@ -414,7 +416,7 @@ function builtJql(b) {
   else if (/^field:customfield_(\d+)$/.test(b.wf.assignedTo)) parts.push(`cf[${b.wf.assignedTo.match(/(\d+)$/)[1]}] = currentUser()`);
   return `${parts.join(' AND ')} ORDER BY updated ASC`;
 }
-const testHtml = (t) => (!t ? '' : t.busy ? '<span class="dim">asking Jira…</span>' : t.ok ? `<span class="g pass">${t.count}${t.capped ? '+' : ''} ticket${t.count === 1 ? '' : 's'} match${t.count === 1 ? 'es' : ''}</span>${t.sample.length ? `<span class="dim">${t.sample.map((i) => `${esc(i.key)} (${esc(i.status ?? '?')})`).join(', ')}${t.count > t.sample.length ? '…' : ''}</span>` : ''}` : `<span class="g fail">${esc(t.error)}</span>`);
+const testHtml = (t) => (!t ? '' : t.busy ? '<span class="dim">asking Jira…</span>' : t.ok ? `<span class="g pass">${esc(t.count)}${t.capped ? '+' : ''} ticket${t.count === 1 ? '' : 's'} match${t.count === 1 ? 'es' : ''}</span>${t.sample.length ? `<span class="dim">${t.sample.map((i) => `${esc(i.key)} (${esc(i.status ?? '?')})`).join(', ')}${t.count > t.sample.length ? '…' : ''}</span>` : ''}` : `<span class="g fail">${esc(t.error)}</span>`);
 
 function builderStep() {
   const b = studio.builder; const d = studio.data ?? {};
@@ -425,6 +427,7 @@ function builderStep() {
     <div class="s-note"><b>What leaves this computer</b><ul>
       <li>To Claude (through Claude Code, on your Claude plan or an API key): ticket text, the files and pages the agent reads while testing, and its own notes.</li>
       <li>To your Jira site: reads of tickets, and, after your approval or where you allow it, comments, bugs and status moves.</li>
+      <li>To GitHub, or your team's own git server: reads of the pull request a ticket has, and, after your approval or where you allow it, a comment on it. Branches and new pull requests only where your team's Publishing rules let runs send them.</li>
       <li>Passwords, tokens and secret properties stay in this computer's keychain and reach a run as environment variables. The agent is told never to print them; if a command it runs prints one anyway, that output goes to Claude like any other, and Test Lab masks it in everything it keeps, shows and posts.</li></ul></div>`;
   if (step === 'claude') {
     const e = d.engine ?? { mode: 'claude-code', claude: {} }; const c = e.claude ?? {};
@@ -455,14 +458,14 @@ function builderStep() {
     if (b.discError) return `<h2>Workflow</h2><div class="g fail s-msg">${esc(b.discError)}</div><div class="frow2"><button class="btn" data-s="discover">try again</button></div>`;
     if (!b.disc) return '<h2>Workflow</h2><p class="dim">Reading the project\'s statuses, issue types, people and recent tickets…</p>';
     const D = b.disc;
-    const chip = (s) => `<button class="s-status ${s.category} ${b.wf.trigger.includes(s.name) ? 'on' : ''}" data-s="trigger" data-name="${esc(s.name)}" title="${s.count} of the last ${D.sampled} updated tickets">${esc(s.name)}${s.count ? ` <span class="faint">${s.count}</span>` : ''}</button>`;
+    const chip = (s) => `<button class="s-status ${esc(s.category)} ${b.wf.trigger.includes(s.name) ? 'on' : ''}" data-s="trigger" data-name="${esc(s.name)}" title="${esc(s.count)} of the last ${esc(D.sampled)} updated tickets">${esc(s.name)}${s.count ? ` <span class="faint">${esc(s.count)}</span>` : ''}</button>`;
     const names = D.statuses.map((s) => s.name); const gone = goneStatuses(b);
     return `<h2>Workflow <span class="faint">${esc(D.project)}</span></h2>
-      <p>These are ${esc(D.project)}'s statuses, read from Jira and grouped by Jira's own category (the order inside a group is not the workflow order). The number is how many of the last ${D.sampled} updated tickets are in each. Click the status where tickets wait for a tester.</p>
+      <p>These are ${esc(D.project)}'s statuses, read from Jira and grouped by Jira's own category (the order inside a group is not the workflow order). The number is how many of the last ${esc(D.sampled)} updated tickets are in each. Click the status where tickets wait for a tester.</p>
       ${[['new', 'Not started'], ['indeterminate', 'In progress'], ['done', 'Done']].map(([cat, label]) => { const g = D.statuses.filter((x) => x.category === cat); return g.length ? `<div class="s-flow"><span class="s-cat">${label}</span>${g.map(chip).join('')}</div>` : ''; }).join('')}${gone.length ? `<div class="s-flow"><span class="s-cat">Not in Jira</span>${gone.map(goneChip).join('')}</div>` : ''}
       <div class="dim s-msg">${esc(b.wf.trigger.length ? `Test Lab picks up tickets in ${b.wf.trigger.map((s) => `"${s}"`).join(' or ')}.` : D.reasons.trigger)} ${b.wf.trigger.join() === D.proposal.trigger.join() && D.proposal.trigger.length ? `<span class="faint">${esc(D.reasons.trigger)}</span>` : ''}</div>
       <h3>Which tickets</h3>
-      <div class="filters">${D.types.filter((t) => !t.subtask).map((t) => `<button class="${b.wf.types.includes(t.type) ? 'on' : ''}" data-s="type" data-name="${esc(t.type)}">${esc(t.type)}${t.inTrigger ? ` <span class="faint">${t.inTrigger}</span>` : ''}</button>`).join('')}</div>
+      <div class="filters">${D.types.filter((t) => !t.subtask).map((t) => `<button class="${b.wf.types.includes(t.type) ? 'on' : ''}" data-s="type" data-name="${esc(t.type)}">${esc(t.type)}${t.inTrigger ? ` <span class="faint">${esc(t.inTrigger)}</span>` : ''}</button>`).join('')}</div>
       ${D.reasons.types ? `<div class="dim s-msg">${esc(D.reasons.types)} The numbers are tickets of each type waiting in that status.</div>` : ''}
       ${field('Whose tickets', select('wf.assignedTo', [['anyone', 'every ticket in that status'], ['me', 'only tickets assigned to me'], ...(D.testerField ? [[`field:${D.testerField.id}`, `only tickets where I am the ${D.testerField.name}`]] : [])]), esc(D.reasons.assignedTo ?? ''))}
       <h3>Pickup query</h3>
@@ -508,14 +511,14 @@ function builderStep() {
     const D = b.disc;
     return `<h2>Pick status & project folder</h2>
       ${b.discError ? `<div class="g fail s-msg">${esc(b.discError)}</div><div class="frow2"><button class="btn" data-s="discover">try again</button></div>` : !D ? '<p class="dim">Reading the project\'s statuses from Jira…</p>' : `
-      ${field('Test tickets in <span class="faint">(one or more)</span>', `<div class="s-flow">${D.statuses.filter((s) => s.category !== 'done' || b.wf.trigger.includes(s.name)).map((s) => `<button class="s-status ${s.category} ${b.wf.trigger.includes(s.name) ? 'on' : ''}" data-s="trigger" data-name="${esc(s.name)}" aria-pressed="${b.wf.trigger.includes(s.name)}">${esc(s.name)}</button>`).join('')}${goneStatuses(b).map(goneChip).join('')}</div>`, `in ${esc(D.project)} · ${esc(b.wf.types.join(', ') || 'every type')}`)}`}
+      ${field('Test tickets in <span class="faint">(one or more)</span>', `<div class="s-flow">${D.statuses.filter((s) => s.category !== 'done' || b.wf.trigger.includes(s.name)).map((s) => `<button class="s-status ${esc(s.category)} ${b.wf.trigger.includes(s.name) ? 'on' : ''}" data-s="trigger" data-name="${esc(s.name)}" aria-pressed="${b.wf.trigger.includes(s.name)}">${esc(s.name)}</button>`).join('')}${goneStatuses(b).map(goneChip).join('')}</div>`, `in ${esc(D.project)} · ${esc(b.wf.types.join(', ') || 'every type')}`)}`}
       ${((l) => (l ? `<div class="s-note" id="s-left" role="status">What was set for <b>${esc(l.from)}</b> is not used for <b>${esc(l.to)}</b>: its ${esc(andList(l.what))}. Check what is chosen for ${esc(l.to)}, here and on the last step. To have it back, choose ${esc(l.from)} again.</div>` : ''))(leftBehind(b))}
       ${b.unNever?.length ? `<div class="s-warn" id="s-unnever" role="status">${b.unNever.map((n) => `"${esc(n)}"`).join(' and ')} ${b.unNever.length === 1 ? 'was' : 'were'} on the never-touch list. Tickets are tested from there now, so Test Lab comments on and moves them. Click it again to undo.</div>` : ''}
       ${b.id ? `<p class="dim">Pickup query and saved filters: <button type="button" class="link-btn" data-s="open-queries">Settings → Jira</button></p>` : ''}
       ${field('Project folder', `${text('repo', '/path/to/repository')}<button class="btn" data-s="pick-repo">choose…</button>`, 'The repository with the application or its tests; the agent works there.')}
       ${folderHtml(b)}
       ${permsStep(b)}
-      <details class="s-adv" data-keep="setup:${esc(b.id ?? 'new')}"${studio.kept[`setup:${b.id ?? 'new'}`] ? ' open' : ''}><summary class="dim">advanced</summary>
+      <details class="s-adv" data-keep="setup:${esc(b.id ?? 'new')}"${studio.kept['setup:' + (b.id ?? 'new')] ? ' open' : ''}><summary class="dim">advanced</summary>
         ${field('Pickup query', `<code class="dim">${esc(b.customJql && b.wf.jql.trim() ? b.wf.jql : builtJql(b))}</code>`, 'Edit it in Settings → Jira once the project exists.')}
         ${field('Check Jira every', select('wf.pollMinutes', withStored(POLL_EVERY, b.wf.pollMinutes, (n) => `${n} minutes`)))}
         ${field('Test environment name', `<input type="text" data-b="testEnv" value="${esc(b.testEnv ?? '')}" placeholder="${esc(b.environments.find((e) => e.name)?.name || 'test env')}">`, 'Names the Loop lanes ("Rework on …").')}
@@ -524,7 +527,7 @@ function builderStep() {
   const env = b.environments.filter((e) => e.name && e.url);
   return `<h2>Review</h2>
     ${quickSetup() && claudeNotReady() ? `<div class="g fail s-msg">${esc(claudeNotReady())}</div>${readyHtml()}` : ''}
-    ${quickSetup() ? `<div class="s-note"><b>What leaves this computer</b><ul><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(b.perms, b.practices))}.</li><li><b>Stays here:</b> passwords, tokens and secret properties (in the keychain), run folders, and files you don't attach.</li></ul></div>` : ''}
+    ${quickSetup() ? `<div class="s-note"><b>What leaves this computer</b><ul><li><b>To Claude:</b> ticket text, the files and pages the agent reads while testing, and its own notes.</li><li><b>To Jira:</b> ${esc(leavesJira(b.perms, builtAs(b)))}.</li>${leavesCode(b.perms, permSends(builtAs(b)), (studio.data?.projects ?? []).find((x) => x.id === b.id))}<li><b>Stays here:</b> passwords, tokens and secret properties (in the keychain), run folders, and files you don't attach.</li></ul></div>` : ''}
     ${field('Project name', text('name', b.projectKey))}
     ${quickSetup() ? quickReviewHtml(b, env) : `<div class="s-note"><ul>
       <li>Watch <b>${esc(b.projectKey || '—')}</b> on ${esc(b.jira.site || '—')} every ${esc(b.wf.pollMinutes)} minutes for ${esc(b.wf.types.join(', ') || 'tickets')} in ${b.wf.trigger.map((s) => `<b>${esc(s)}</b>`).join(' or ') || (b.customJql ? 'your query' : '<span class="g fail">no status chosen</span>')}${b.wf.assignedTo === 'me' ? ' assigned to you' : ''}${b.customJql && b.wf.jql ? `, picked up with your own query: <code>${esc(b.wf.jql)}</code>` : ''}.</li>
@@ -560,15 +563,17 @@ function coordinatorSetup() {
 }
 
 // The setup asks what Test Lab may do on its own: nothing, unless a switch is turned on here
+const builtAs = (b) => ({ workflow: b.wf, stages: b.stages, practices: b.practices });
+const githubSaved = (b) => b.githubSet || !!studio.data?.githubSet; // one for all projects
 function permsStep(b) {
-  const sends = permSends({ workflow: b.wf, stages: b.stages, practices: b.practices });
+  const sends = permSends(builtAs(b));
   return `<section id="s-perms" aria-labelledby="s-perms-h"><h3 id="s-perms-h">May Test Lab do these on its own?</h3>
       <p class="dim">Off, each waits until you approve the exact text. Turn on what you want done without asking; you can change it any time in Settings → Permissions.</p>
-      ${permRows(b.perms, sends, 'perm', b.practices, 'data-perm-as-tickets')}${routineRow(b.perms, 'perm')}${b.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(b.permNote)}</div>` : ''}</section>`;
+      ${permRows(b.perms, sends, 'perm', b.practices, 'data-perm-as-tickets')}${sends.pr && quickSetup() ? `<div id="setup-github">${field('GitHub token', `<input type="password" data-b="githubToken" aria-label="GitHub token" value="${esc(b.githubToken)}" placeholder="${githubSaved(b) ? 'saved · leave empty to keep it' : 'paste the token'}" autocomplete="off">`, `${githubSaved(b) ? '' : 'Without one no comment reaches a pull request. '}${GITHUB_HINT}`)}</div>` : ''}${routineRow(b.perms, 'perm')}${b.permNote ? `<div class="g fail" style="width:auto" role="alert">${esc(b.permNote)}</div>` : ''}</section>`;
 }
 function permsSummary(b) {
-  const alone = permWords(b.perms, true, b.practices); const ask = permWords(b.perms, false, b.practices);
-  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you` : 'nothing'}.</li>${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}<li data-perms="routine"><b>A run's routine questions:</b> ${b.perms.routine ? 'three fixed ones are answered with their safe option; every other question waits for you' : 'wait for you'}.</li>`;
+  const { alone, after, ask } = permPlan(b.perms, builtAs(b));
+  return `<li data-perms="alone"><b>Without asking you:</b> ${alone.length ? `${esc(andList(alone))}. A draft or bug the checks flag still waits for you` : 'nothing'}.</li>${after.length ? `<li data-perms="after"><b>By itself, once you approved the comment:</b> ${esc(andList(after))}.</li>` : ''}${ask.length ? `<li data-perms="ask"><b>Only after you approve:</b> ${esc(andList(ask))}.</li>` : ''}<li data-perms="routine"><b>A run's routine questions:</b> ${b.perms.routine ? 'three fixed ones are answered with their safe option; every other question waits for you' : 'wait for you'}.</li>`;
 }
 
 // What on the Review step deserves a second look: settings that send without approval, close tickets,
@@ -576,8 +581,9 @@ function permsSummary(b) {
 function reviewWarnings(b) {
   const out = []; const cat = new Map((b.disc?.statuses ?? []).map((s) => [s.name, s.category]));
   const stages = allBuilderStages(b);
-  const alone = permWords(b.perms, true, b.practices);
-  if (alone.length) out.push(`Test Lab will ${andList(alone)} without your approval, as soon as a run ends. Turn it off ${quickSetup() ? 'on step 2' : 'on the Workflow step'} (or later in Settings → Permissions) unless that is what you want.`);
+  const { alone, after, held } = permPlan(b.perms, builtAs(b));
+  if (alone.length || after.length) out.push(`Test Lab will ${[...(alone.length ? [`${andList(alone)} without your approval, as soon as a run ends`] : []), ...(after.length ? [`${andList(after)} by itself once you approved the comment`] : [])].join(', and ')}.${held ? ' When a run found bugs, the rest waits until you decided about them.' : ''} Turn it off ${quickSetup() ? 'on step 2' : 'on the Workflow step'} (or later in Settings → Permissions) unless that is what you want.`);
+  if (b.perms.defects && inComment(b.practices) && !b.practices.defects.issueType) out.push('"Create bug tickets" is on, but no issue type for bugs is chosen, so no bug the coordinator proposes can become a ticket. Choose one under "Your team\'s rules".');
   for (const st of stages) for (const to of [st.onPass, st.onFail]) if (to && st.posts?.move !== false && cat.get(to) === 'done' && !/\btested\b|verified|accepted/i.test(to)) out.push(`"${st.name || 'A stage'}" moves tickets to "${to}", which Jira counts as finished: Test Lab would close tickets by itself.`);
   for (const st of stages) if (!(quickSetup() && st.id === 'main')) for (const to of new Set([st.onPass, st.onFail])) if (to && st.posts?.move !== false && pickedIn(st).includes(to)) out.push(`Stage "${st.name || 'unnamed'}": ${backInQueue(to, to === st.onFail)}`); // the main stage says it beside the choice
   out.push(...circlesOf(stages));
@@ -712,7 +718,7 @@ async function discover() {
   b.disc = r; b.discOf = of; const propose = b.propose; b.propose = null; // proposed once for a project: what is chosen after that stays
   if (propose?.wf) Object.assign(b.wf, { trigger: [...r.proposal.trigger], types: [...r.proposal.types], onPass: r.proposal.onPass ?? '', onFail: r.proposal.onFail ?? '', assignedTo: r.proposal.assignedTo ?? 'anyone' });
   if (propose?.practices && r.practices) {
-    const pd = r.practices.defects; Object.assign(b.practices.defects, { mode: pd.mode, issueType: pd.issueType, linkType: pd.linkType });
+    const pd = r.practices.defects; Object.assign(b.practices.defects, { mode: pd.mode, issueType: pd.issueType, linkType: pd.linkType }); if (pd.mode === 'comment') b.practices.defects.issueType = typeBeside(r.types, pd.issueType);
     b.practices.moves.never = [...r.practices.never];
   }
   const known = new Map(b.team.map((t) => [t.accountId, t.role]));
@@ -825,7 +831,7 @@ const EV = { you: ['you', 'you'], say: ['say', 'agent'], note: ['peer', 'hand-ba
 // the run as plain steps; with details on, each step keeps its label and shows its own lines under it
 function stepsHtml2(t, active, details) {
   const all = studio.events ?? []; const last = t.comesBack ? all.findLastIndex((e) => e.kind !== 'error') + 1 : all.length; // (what was said when it was taken for ended is not so)
-  const steps = plainSteps(all.slice(0, last), { state: active ? 'running' : t.comesBack ? 'queued' : t.state, bugs: bugsOf(t).filter((b) => b.state !== 'not a bug').length });
+  const steps = plainSteps(all.slice(0, last), { state: active ? 'running' : t.comesBack ? 'queued' : t.state, bugs: bugsFound(t, ddOf(t), studio.eventsRun) });
   if (!steps.length) return '<div class="s-timeline dim">No run yet.</div>';
   const g = { done: ['pass', '✓'], now: ['run', '●'], failed: ['fail', '✗'] };
   // a vertical timeline, one row per stage of the run (however often the run went back to it), in the order the stages
@@ -833,7 +839,7 @@ function stepsHtml2(t, active, details) {
   return `<ol class="s-timeline">${stageBlocks(steps).map((b) => {
     const id = `act:${t.key}:${b.stage}`; const raw = details ? b.raw.map(eventHtml).join('') : '';
     const head = `<span class="g ${g[b.state][0]}" aria-hidden="true">${g[b.state][1]}</span><span class="grow sl">${esc(b.label)}</span><span class="faint">${b.at ? esc(ago(b.at)) : ''}</span>`;
-    const sub = b.steps.length > 1 ? `<ol class="s-phases">${b.steps.map((x) => `<li><span class="grow">${esc(x.why ?? x.label)}${x.count > 1 ? ` <span class="x">×${x.count}</span>` : ''}</span><span class="faint">${x.at ? esc(ago(x.at)) : ''}</span></li>`).join('')}</ol>` : '';
+    const sub = b.steps.length > 1 ? `<ol class="s-phases">${b.steps.map((x) => `<li><span class="grow">${esc(x.why ?? x.label)}${x.count > 1 ? ` <span class="x">×${esc(x.count)}</span>` : ''}</span><span class="faint">${x.at ? esc(ago(x.at)) : ''}</span></li>`).join('')}</ol>` : '';
     return `<li class="step ${b.state}">${sub ? `<details class="s-stage" data-keep="${esc(id)}"${studio.kept[id] ? ' open' : ''}><summary>${head}</summary>${sub}</details>` : `<div class="s-stage">${head}</div>`}${raw ? `<div class="step-raw">${raw}</div>` : ''}</li>`;
   }).join('')}</ol>`;
 }
@@ -845,7 +851,7 @@ function eventHtml(e) {
   if (e.kind === 'you' && e.system && !studio.showTools) return `<div class="ev you"><span class="who">test lab</span><span class="faint">${esc(ago(e.at))}</span><div class="tx dim">Started the run with the ticket, environments and accounts. <span class="faint">(show commands to read the full brief)</span></div></div>`;
   const [cls, who] = EV[e.kind] ?? ['task', e.kind];
   const name = e.kind === 'task' ? `${e.agent ?? 'expert'} ${e.state}` : e.kind === 'tool' ? (e.tool === 'mcp__achilles__delegate_qa' ? 'delegated' : e.tool.replace(/^mcp__.*__/, '')) : e.agent ? e.agent : ownAsk(e) ? 'test lab' : who;
-  const body = e.kind === 'say' ? `<div class="md">${window.DOMPurify.sanitize(window.mdHtml(e.text ?? ''), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['class', 'id', 'style'], ALLOW_DATA_ATTR: false })}</div>` : `<div class="tx">${esc(e.kind === 'turn' ? `${e.ok ? 'finished a turn' : `stopped: ${e.subtype}`}${e.cost ? ` · $${Number(e.cost).toFixed(2)} so far` : ''}` : e.text ?? '')}</div>`;
+  const body = e.kind === 'say' ? safeHtml(e.text) : `<div class="tx">${esc(e.kind === 'turn' ? `${e.ok ? 'finished a turn' : `stopped: ${e.subtype}`}${e.cost ? ` · $${Number(e.cost).toFixed(2)} so far` : ''}` : e.text ?? '')}</div>`;
   return `<div class="ev ${cls}"><span class="who">${esc(name)}</span><span class="faint">${esc(ago(e.at))}</span>${body}</div>`;
 }
 // Run controls: icons (but for the first run), chosen by the ticket's state (each names itself in aria-label and its tooltip).
@@ -929,13 +935,14 @@ function overviewMark(t, active) {
   return null;
 }
 // The ticket's bugs, each once (renderer/bug-rows.js says how they are joined)
-function bugsOf(t, dd = ddOf(t)) { return bugRows(t, dd); }
+function bugsOf(t, dd = ddOf(t)) { return bugRows(t, dd).map((b) => (b.key && !b.url && project() ? { ...b, url: browse(b.key) } : b)); }
 // one row per bug: severity, title and state; opened, its description, its evidence and where it came from
 function bugStateHtml(b) {
   if (b.state === 'filed') return b.url ? `<a class="jira" data-href="${esc(b.url)}" title="Open ${esc(b.key ?? '')} in Jira">filed ${esc(b.key ?? '')}</a>` : `<span>filed ${esc(b.key ?? '')}</span>`;
   if (b.state === 'may be in Jira') return '<span class="g warn">may be in Jira: no answer came when it was filed</span>';
   if (b.state === 'not filed') return `<span class="g fail">not filed${b.error ? `: ${esc(b.error)}` : ''}</span>`;
   if (b.state === 'proposed') return '<span class="chip info">proposed by the coordinator</span>';
+  if (b.left && ['to file', 'proposed'].includes(b.state)) return '<span class="faint">not filed: its draft was not posted</span>';
   if (b.state === 'to file') return '<span class="faint">filed with the post</span>';
   return `<span class="faint">${esc(b.state)}</span>`;
 }
@@ -1056,7 +1063,7 @@ function keptHtml(t) {
 function unsentHtml(t) {
   const d = t.draft; const own = d?.unsent ? [{ name: d.stageName ?? 'this stage', text: d.unsent, own: true }] : []; const told = (t.history ?? []).filter((h) => h.text && h.of !== d?.at).reverse(); const before = (t.earlier ?? []).find((e) => e.unsent && !(t.history ?? []).some((h) => h.of === e.at));
   const l = [...own, ...(before && !own.length ? [{ name: before.stageName ?? 'Test', text: before.unsent, at: before.at }] : []), ...told]; // (before: handed back within its stage)
-  return l.map((h) => `<section class="s-outcome" data-unsent><h3>${esc(h.name)} <span class="faint">not sent to Jira</span></h3>${h.own ? `<div class="md">${jiraText(h.text)}</div>` : `<details data-keep="unsent:${esc(t.key)}:${esc(h.at)}"${studio.kept[`unsent:${t.key}:${h.at}`] ? ' open' : ''}><summary>What its run wrote ${esc(agoShort(h.at))}</summary><div class="md">${jiraText(h.text)}</div></details>`}</section>`).join('');
+  return l.map((h) => `<section class="s-outcome" data-unsent><h3>${esc(h.name)} <span class="faint">not sent to Jira</span></h3>${h.own ? `${safeHtml(h.text, { jira: true })}` : `<details data-keep="unsent:${esc(t.key)}:${esc(h.at)}"${studio.kept[`unsent:${t.key}:${h.at}`] ? ' open' : ''}><summary>What its run wrote ${esc(agoShort(h.at))}</summary>${safeHtml(h.text, { jira: true })}</details>`}</section>`).join('');
 }
 // A post that did not get through, in one line on top: why, what went and what did not, and the button that tries again
 function postFailedHtml(writes, button, why = null, rest = true, failed = false, stage = false) { // stage: it is asked first, below, which stage the draft counts for; rest: something is left to send; failed: a draft that was refused, whatever its parts say
@@ -1136,11 +1143,13 @@ function limitStops(t) {
 // what "queued" means right now: only auto pick-up (or a run somebody asked for) starts a queued ticket by itself
 function queuedSays(t) {
   const st = studio.status; const busy = busyKey(); const on = !!t.deferred?.resume; const does = on ? 'continues where it stopped' : 'starts'; const start = on ? 'continue' : 'start';
-  // an attached session picks the tickets: Test Lab starts none by itself but what the person asked for here
+  // an attached session picks the tickets: Test Lab starts none by itself but what the person asked for here (who holds one it works on is said above)
+  if (t.held && st?.auto && st.on && !(t.asked && t.pressed)) return `Test Lab does not ${start} it by itself. To test it here once it is free, press ${busy ? `"${askedText(busy, on)}"` : pressWord(t)}.`;
   if (st?.auto && st.on && !(t.asked && t.pressed)) return `${st.auto.name} picks up this project's tickets, in its own session, so Test Lab does not start this one by itself. To test it here, press ${busy ? `"${askedText(busy, on)}"` : pressWord(t)}.`;
   const at = (t.place > 1 ? ` It is ${nth(t.place)} in the queue.` : '') + (t.behind?.length ? ` ${t.behind.join(', ')} was cut off and goes first if it can go on by then.` : '');
   if (t.held) return t.asked || st?.on ? `It is in the queue and ${does} by itself once it is free.` : `It is in the queue. Auto pick-up is off, so it does not ${start} by itself: press ${busy ? `"${askedText(busy, on)}"` : `${pressWord(t)} once it is free`}.`;
   if (t.asked) return `${busy ? `It was asked for and ${does} by itself after ${busy}.` : `It was asked for and ${does} by itself.`}${at}`;
+  if (st?.listWaits) return `It is in the queue. What is picked up was changed, so it waits for Jira's new list and ${does} by itself only if it is in it. To test it now, press ${busy ? `"${askedText(busy, on)}"` : pressWord(t)}.`;
   return st?.on ? `It is in the queue and ${does} by itself when its turn comes.${at}` : `It is in the queue, but auto pick-up is off, so it does not ${start} by itself: press ${busy ? `"${askedText(busy, on)}"` : pressWord(t)}, or switch auto pick-up on.`;
 }
 // why a run stopped that the person did not pause: a limit of its own, or something it needs was gone; null for a pause
@@ -1167,10 +1176,10 @@ function requestsHtml(t) {
   const cards = wait.map((r) => { const gone = (r.writes ?? []).filter((w) => w.ok); const busy = r.state === 'sending' || isBusy(`req:${r.id}`, t.key);
     return `<section class="pin" data-request="${esc(r.id)}" tabindex="-1"><div class="pin-h"><span class="what">The coordinator asks to ${((w) => [w.comment ? 'comment on' : '', w.files ? 'attach files to' : '', w.move ? 'move' : ''].filter(Boolean).join(' and '))(stillAsked(r))} ${esc(t.key)}</span><span class="aside">nothing is sent until you press the button</span><span class="fp" title="What you approve is exactly what is sent">${shortSha(r.sha).replace('draft', 'request')}</span></div>
       <div class="s-draft">${[...(r.hold ?? []), r.error].filter(Boolean).map((h) => `<div class="s-warn" data-request-hold>${esc(h)}</div>`).join('')}${r.notNow ? `<div class="dim" data-request-later>${esc(r.notNow)}</div>` : ''}${gone.length ? `<div class="dim">Already sent: ${esc(gone.map((w) => w.name ?? w.kind).join(', '))}. The button sends the rest.</div>` : ''}
-      ${r.text != null ? `<div class="md s-preview" data-request-text aria-label="The comment as Jira will show it">${jiraText(r.text)}</div>${files(r)}` : ''}${r.to ? `<div>${r.text != null ? 'then ' : ''}moves from <b>${esc(r.from)}</b> to <b>${esc(r.to)}</b></div>` : ''}
+      ${r.text != null ? `${safeHtml(r.text, { jira: true, cls: 's-preview', attrs: 'data-request-text aria-label="The comment as Jira will show it"' })}${files(r)}` : ''}${r.to ? `<div>${r.text != null ? 'then ' : ''}moves from <b>${esc(r.from)}</b> to <b>${esc(r.to)}</b></div>` : ''}
       <div class="faint">asked by the coordinator ${esc(ago(r.takenAt))}</div>
       <div class="frow2"><button class="btn primary" data-s="request-yes" data-id="${esc(r.id)}" ${busy ? 'disabled' : r.notNow ? `disabled title="${esc(r.notNow)}"` : ''}>${busy ? 'sending…' : gone.length && gone.length < parts(r) ? (r.to && gone.length === parts(r) - 1 ? `Move to ${esc(r.to)}` : 'Send the rest') : r.action === 'move' ? `Move to ${esc(r.to)}` : r.action === 'both' ? `Post comment, move to ${esc(r.to)}` : 'Post comment'}</button><button class="btn" data-s="request-no" data-id="${esc(r.id)}" ${busy ? 'disabled' : ''}>${r.action === 'move' || (r.to && gone.some((w) => w.kind === 'comment')) ? "Don't move" : "Don't post"}</button></div></div></section>`; }).join('');
-  const record = past.length ? `<details class="posted-fold" data-requests-past data-keep="requests:${esc(t.key)}"${studio.kept[`requests:${t.key}`] ? ' open' : ''}><summary><span class="dim">Asked by the coordinator · ${past.length}</span></summary>${past.map((r) => `<div class="pw" data-request-past="${esc(r.id)}">${r.state === 'done' ? '✓' : '✗'} ${r.action === 'move' ? '' : 'comment'}${r.action === 'both' ? ', then ' : ''}${r.to ? `move from "${esc(r.from)}" to "${esc(r.to)}"` : ''} · ${esc(new Date(r.doneAt).toLocaleString())} · <span class="faint">asked by the coordinator, ${esc(r.state === 'done' ? r.how : r.state === 'refused' ? `refused: ${r.error}${(r.writes ?? []).some((w) => w.ok) ? ` Sent before: ${r.writes.filter((w) => w.ok).map((w) => w.name ?? w.kind).join(', ')}.` : ''}` : (r.writes ?? []).some((w) => w.ok) ? `you said no to the rest; sent before: ${r.writes.filter((w) => w.ok).map((w) => w.name ?? w.kind).join(', ')}` : postRecord.triedParts(r.draft).length ? `you said no; not known whether it arrived before: ${postRecord.words(postRecord.triedParts(r.draft))}` : 'you said no: not sent')}</span>${r.url ? ` · <a class="jira" data-href="${esc(r.url)}">open</a>` : ''}${r.text ? `<div class="md">${jiraText(r.text)}</div>${files(r)}` : ''}</div>`).join('')}</details>` : '';
+  const record = past.length ? `<details class="posted-fold" data-requests-past data-keep="requests:${esc(t.key)}"${studio.kept[`requests:${t.key}`] ? ' open' : ''}><summary><span class="dim">Asked by the coordinator · ${past.length}</span></summary>${past.map((r) => `<div class="pw" data-request-past="${esc(r.id)}">${r.state === 'done' ? '✓' : '✗'} ${r.action === 'move' ? '' : 'comment'}${r.action === 'both' ? ', then ' : ''}${r.to ? `move from "${esc(r.from)}" to "${esc(r.to)}"` : ''} · ${esc(new Date(r.doneAt).toLocaleString())} · <span class="faint">asked by the coordinator, ${esc(r.state === 'done' ? r.how : r.state === 'refused' ? `refused: ${r.error}${(r.writes ?? []).some((w) => w.ok) ? ` Sent before: ${r.writes.filter((w) => w.ok).map((w) => w.name ?? w.kind).join(', ')}.` : ''}` : (r.writes ?? []).some((w) => w.ok) ? `you said no to the rest; sent before: ${r.writes.filter((w) => w.ok).map((w) => w.name ?? w.kind).join(', ')}` : postRecord.triedParts(r.draft).length ? `you said no; not known whether it arrived before: ${postRecord.words(postRecord.triedParts(r.draft))}` : 'you said no: not sent')}</span>${r.url ? ` · <a class="jira" data-href="${esc(r.url)}">open</a>` : ''}${r.text ? `${safeHtml(r.text, { jira: true })}${files(r)}` : ''}</div>`).join('')}</details>` : '';
   return cards + no + record;
 }
 function overviewHtml(t, active, canRun) {
@@ -1191,7 +1200,7 @@ function overviewHtml(t, active, canRun) {
   // a start you pressed that Test Lab was closed on, for as long as the ticket is as it was then
   const lost = !active && studio.status?.asking !== t.key && t.startLost?.state === t.state ? `<div class="g warn s-msg" data-start-lost role="status" style="width:auto;text-align:left">${t.startLost.resume ? 'You continued this run' : 'You started this ticket'} ${esc(ago(t.startLost.at))}, but Test Lab was closed before it ${t.startLost.resume ? 'went on' : 'began'}, so ${t.startLost.resume ? 'it did not go on' : 'no run came of it'}.</div>` : '';
   const pin = earlierDraftHtml(t) + pinHtml(t, active); // what happened to the draft comes first: it is not below the fold
-  const outcome = d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3><div class="md">${jiraText(outcomeText(d))}</div>${cutsHtml(d)}</section>` : t.state !== 'awaiting-approval' ? cutsHtml(d) : '';
+  const outcome = d?.text && t.state !== 'awaiting-approval' ? `<section class="s-outcome" id="s-outcome" aria-labelledby="s-outcome-h"><h3 id="s-outcome-h">Outcome</h3>${safeHtml(outcomeText(d), { jira: true })}${cutsHtml(d)}</section>` : t.state !== 'awaiting-approval' ? cutsHtml(d) : '';
   const pubs = (t.runs ?? []).flatMap((r) => r.published ?? []); const over = (t.runs ?? []).reduce((n, r) => n + (r.over?.length ?? 0), 0); const published = pubs.length ? `<section class="s-gate" data-published><b>Published for this ticket's runs</b>${pubs.map((p) => `<div>${p.state === 'done' ? `✓ ${esc(p.text)}${p.url ? ` <a class="jira" data-href="${esc(p.url)}">open</a>` : ''}` : p.state === 'working' ? `<span class="dim">${esc(p.asked)}…</span>` : `<span class="g fail" style="width:auto">${p.state === 'unsure' ? '? may have been published' : '✗ not published'}: ${esc(p.asked)}:</span> <span class="dim">${esc(p.reason)}</span>`}</div>`).join('')}${over ? `<div><span class="g fail" style="width:auto">✗ not published:</span> <span class="dim">${over} more request${over === 1 ? '' : 's'} past the limit of one run</span></div>` : ''}</section>` : '';
   // after a post: the next draft, with the keyboard on it; the page itself stays, so the person sees that it went out
   const next = studio.next === t.key && t.state === 'posted' ? nextOf(readyList(), null) : null;
@@ -1244,7 +1253,7 @@ function ticketPane() {
   const asks = t ? [] : projectAsks(); if (!t) studio.asksDrawn = JSON.stringify(asks); // (what the page says now: drawn again only when that changes)
   if (!t && studio.status?.tickets.some((x) => x.runs?.length || waitsForMe(x))) return nowHtml(studio.status.tickets);
   // nothing ran yet, or the list is empty: what the whole project waits for still comes first
-  if (!t) return `${asks.length ? `<div class="s-now">${[['first', 'Before the tickets', asks.filter((x) => !x.count)], ['needs', 'Needs you', asks.filter((x) => x.count)]].filter(([, , l]) => l.length).map(([id, title, l]) => `<section data-now="${id}"><h3>${title} <span class="n">${l.length}</span></h3>${l.map(askRow).join('')}</section>`).join('')}</div>` : ''}<div class="s-empty dim">${studio.status?.tickets.length ? emptyPaneHtml() : studio.status?.lastError ? 'Jira could not be read, so there is nothing to show yet. See above.' : `${!studio.status?.lastPoll ? 'Jira was not checked yet for this project, so its tickets are not here yet.' : p.workflow.jql ? 'No ticket matches your pickup query yet.' : `No ${esc(p.workflow.types.length ? p.workflow.types.join(' or ') : 'ticket')} is waiting in ${p.workflow.trigger.map((s) => `"${esc(s)}"`).join(' or ')} yet.`}${studio.status?.lastPoll && p.workflow.types.length && !p.workflow.jql ? ' Other ticket types are not picked up.' : ''} Test Lab checks Jira every ${p.workflow.pollMinutes} minutes while auto pick-up is on.<p><button type="button" class="btn" data-s="poll" ${isBusy('poll') ? 'disabled' : ''}>${isBusy('poll') ? 'Checking Jira…' : 'Check Jira now'}</button></p>`}</div>`;
+  if (!t) return `${asks.length ? `<div class="s-now">${[['first', 'Before the tickets', asks.filter((x) => !x.count)], ['needs', 'Needs you', asks.filter((x) => x.count)]].filter(([, , l]) => l.length).map(([id, title, l]) => `<section data-now="${id}"><h3>${title} <span class="n">${l.length}</span></h3>${l.map(askRow).join('')}</section>`).join('')}</div>` : ''}<div class="s-empty dim">${studio.status?.tickets.length ? emptyPaneHtml() : studio.status?.lastError ? 'Jira could not be read, so there is nothing to show yet. See above.' : `${!studio.status?.lastPoll ? 'Jira was not checked yet for this project, so its tickets are not here yet.' : p.workflow.jql ? 'No ticket matches your pickup query yet.' : `No ${esc(p.workflow.types.length ? p.workflow.types.join(' or ') : 'ticket')} is waiting in ${p.workflow.trigger.map((s) => `"${esc(s)}"`).join(' or ')} yet.`}${studio.status?.lastPoll && p.workflow.types.length && !p.workflow.jql ? ' Other ticket types are not picked up.' : ''} Test Lab checks Jira every ${esc(p.workflow.pollMinutes)} minutes while auto pick-up is on.<p><button type="button" class="btn" data-s="poll" ${isBusy('poll') ? 'disabled' : ''}>${isBusy('poll') ? 'Checking Jira…' : 'Check Jira now'}</button></p>`}</div>`;
   const active = studio.status.active?.key === t.key ? studio.status.active : null;
   const canRun = canRunNow(t);
   const tab = TICKET_TABS.some(([id]) => id === studio.pane) ? studio.pane : 'overview';
@@ -1256,7 +1265,7 @@ function ticketPane() {
   const tabBtn = ([id, name]) => {
     const m = id === 'overview' ? mark : null; const n = count[id];
     const label = name + (n ? `, ${n}` : '') + (m ? `, ${m[2]}` : '');
-    return `<button role="tab" id="s-tab-${id}" aria-controls="s-panel" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" aria-label="${esc(label)}" data-tab="${id}" data-s="pane" data-pane="${id}" class="${tab === id ? 'on' : ''}">${name}${n ? `<span class="n" aria-hidden="true">${n}</span>` : ''}${m ? `<span class="mk ${m[0]}" aria-hidden="true">${m[1]}</span>` : ''}</button>`;
+    return `<button role="tab" id="s-tab-${id}" aria-controls="s-panel" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" aria-label="${esc(label)}" data-tab="${id}" data-s="pane" data-pane="${id}" class="${tab === id ? 'on' : ''}">${name}${n ? `<span class="n" aria-hidden="true">${esc(n)}</span>` : ''}${m ? `<span class="mk ${m[0]}" aria-hidden="true">${m[1]}</span>` : ''}</button>`;
   };
   const body = tab === 'overview' ? overviewHtml(t, active, canRun)
     : tab === 'activity' ? (studio.showTools ? `<div class="s-log">${studio.events.length ? stepsHtml2(t, active, true) : '<div class="dim">No run yet.</div>'}</div>` : stepsHtml2(t, active))
@@ -1279,7 +1288,7 @@ function defectHtml(t, x, i) {
     <div class="faint">${where}${origin}${x.edited || e ? ' · edited' : ''}</div>
     ${x.hold ? `<div class="g warn" style="width:auto">${esc(x.hold)}</div>` : ''}${notSavedHtml(t, x.uid)}
     ${x.attachments?.length ? `<div class="faint">evidence on the new issue:</div>${defectAttachments(x, i)}` : ''}${leftOff(x.unattached, x.uid)}
-    <details data-keep="${esc(id)}"${studio.kept[id] ?? !!e ? ' open' : ''}><summary class="faint">body</summary><textarea data-defect-body="${i}" rows="10" spellcheck="true">${esc(e?.body ?? x.body)}</textarea><div class="faint">as Jira will show it:</div><div class="md s-preview" data-defect-preview="${i}">${jiraText(e?.body ?? x.body)}</div></details></span><span class="s-dacts"><span class="faint">${hasBug(t, x) ? `left out: ${hasBug(t, x).key ? `it is ${esc(hasBug(t, x).key)}` : 'it is in Jira'}. To file it all the same, tick it in the question before posting` : 'filed with the post'}</span><button class="btn" data-s="drop-defect" data-i="${i}" data-uid="${esc(x.uid)}" title="Leave this bug out: it is not filed. It stays listed with restore until the draft is posted or closed.">don't file</button></span></div>`;
+    <details data-keep="${esc(id)}"${studio.kept[id] ?? !!e ? ' open' : ''}><summary class="faint">body</summary><textarea data-defect-body="${i}" rows="10" spellcheck="true">${esc(e?.body ?? x.body)}</textarea><div class="faint">as Jira will show it:</div>${safeHtml(e?.body ?? x.body, { jira: true, cls: 's-preview', attrs: `data-defect-preview="${i}"` })}</details></span><span class="s-dacts"><span class="faint">${hasBug(t, x) ? `left out: ${hasBug(t, x).key ? `it is ${esc(hasBug(t, x).key)}` : 'it is in Jira'}. To file it all the same, tick it in the question before posting` : 'filed with the post'}</span><button class="btn" data-s="drop-defect" data-i="${i}" data-uid="${esc(x.uid)}" title="Leave this bug out: it is not filed. It stays listed with restore until the draft is posted or closed.">don't file</button></span></div>`;
 }
 // one bug's evidence: pictures and videos as thumbnails, other files as rows
 function defectAttachments(x, i) {
@@ -1389,7 +1398,7 @@ function draftHtml(t, d) {
     ${t.canHide ? `<div class="s-gate" data-can-hide role="group" aria-label="What looks like a secret"><b>What looks like a secret stands in this draft.</b> ${KEPT_TOO}<div class="frow2"><button type="button" class="btn" data-s="hide-typed">Hide it (••••••)</button></div></div>` : ''}
     ${asksHtml(d)}
     ${some && !nothing ? '<div class="s-part">Waits for you</div>' : ''}<div class="dim">${nothing ? (some ? 'Nothing else waits; the button only marks it done.' : 'This stage posts nothing; posting only marks it done.') : `Posting sends what is below to ${esc(t.key)}${d.pr ? ' and to its pull request' : ''}, exactly as shown.`}</div>
-    ${d.text != null ? `<div class="s-part">Comment</div><div class="md s-preview" id="s-preview" aria-label="The comment as Jira will show it">${jiraText(studio.commentEdits?.[editKey(t)] ?? d.text)}</div><details class="s-edit" data-keep="edit:${esc(t.key)}"${studio.kept[`edit:${t.key}`] || emptied(t) ? ' open' : ''}><summary>Edit the comment</summary><textarea data-draft data-for="${esc(editKey(t))}" ${d.gate?.checking ? 'readonly' : ''} rows="9" spellcheck="true" aria-label="Comment">${esc(studio.commentEdits?.[editKey(t)] ?? d.text)}</textarea><div class="dim">**two stars** make bold, a line that starts with - is a bullet, # is a heading.</div></details>${notSavedHtml(t)}${d.defects?.length ? `<div class="faint">The keys of the new bugs are added at the end ("Bugs filed: …"), once Jira gives them.</div>` : ''}` : ''}
+    ${d.text != null ? `<div class="s-part">Comment</div>${safeHtml(studio.commentEdits?.[editKey(t)] ?? d.text, { jira: true, cls: 's-preview', attrs: 'id="s-preview" aria-label="The comment as Jira will show it"' })}<details class="s-edit" data-keep="edit:${esc(t.key)}"${studio.kept[`edit:${t.key}`] || emptied(t) ? ' open' : ''}><summary>Edit the comment</summary><textarea data-draft data-for="${esc(editKey(t))}" ${d.gate?.checking ? 'readonly' : ''} rows="9" spellcheck="true" aria-label="Comment">${esc(studio.commentEdits?.[editKey(t)] ?? d.text)}</textarea><div class="dim">**two stars** make bold, a line that starts with - is a bullet, # is a heading.</div></details>${notSavedHtml(t)}${d.defects?.length ? `<div class="faint">The keys of the new bugs are added at the end ("Bugs filed: …"), once Jira gives them.</div>` : ''}` : ''}
     ${d.dropped?.length ? `<div class="s-part">Not filed · ${d.dropped.length}</div>${d.dropped.map((x, j) => `<div class="s-item s-dropped"><span class="grow faint">${esc(x.summary)}${x.unsure ? '<div class="g warn" style="width:auto">This bug may already be in Jira: no answer came when it was filed. Look there first; restore it only if it is missing.</div>' : ''}</span><span class="faint">${x.unsure ? 'Set aside' : 'Not filed'}</span>${x.unsure ? `<button type="button" class="link-btn" data-s="maybe-there" data-id="${esc(postRecord.idOf(postRecord.lostBug(x.summary)))}">it is in Jira</button>` : ''}<span class="faint" aria-hidden="true">·</span><button class="link-btn" data-s="restore-defect" data-j="${j}" data-uid="${esc(x.uid)}" title="Put it back with the bugs filed with the post">restore</button></div>`).join('')}` : ''}
     ${d.defects?.length ? `<div class="s-part">Bugs · ${((n, all) => (n === all ? `${all} filed with the post` : `${n} filed with the post, ${all - n} left out`))(freshOf(t, d).defects.length, d.defects.length)}</div>${d.defects.map((x, i) => defectHtml(t, x, i)).join('')}`
       : d.bugs?.length && !d.filed?.length ? `<div class="dim">Bugs found: ${d.bugs.map((x) => `<b>${esc(x.title)}</b> ${sevChip(x.severity)}${x.build?.same === false ? ' <span class="chip warn" title="Confirmed on another build, not on the build under test">other build</span>' : ''}`).join(' · ')} <span class="faint">(reported in the comment)</span></div>` : ''}
@@ -1473,7 +1482,7 @@ function boardHtml() {
   // the groups, their order and what a row says: renderer/ticket-list.js, as the header's links have it
   const list = groupsOf(st.tickets.filter(matches)).map((g) => {
     const tip = stateTip(g.states[0]);
-    return `<div class="s-group"${tip ? ` title="${esc(tip)}"` : ''}>${g.title} <span class="n">${g.tickets.length}</span>${g.states[0] === 'queued' ? queueNote(g.tickets, st) : ''}</div>${g.tickets.map((t) => ticketRowHtml(t, st)).join('')}`;
+    return `<div class="s-group"${tip ? ` title="${esc(tip)}"` : ''}>${esc(g.title)} <span class="n">${g.tickets.length}</span>${g.states[0] === 'queued' ? queueNote(g.tickets, st) : ''}</div>${g.tickets.map((t) => ticketRowHtml(t, st)).join('')}`;
   }).join('');
   return `${noteHere() ? `<div class="g fail s-msg" style="padding:0 16px">${esc(noteHere())}</div>` : ''}
     <div id="s-unsaved" role="status">${notSavedElsewhere()}</div>
@@ -1548,7 +1557,7 @@ function renderStudio() {
   studio.drawing = true;
   try { holdScroll(el, () => {
   const loopBeside = studio.view === 'loop' && !studio.builder && project();
-  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${(studio.runsAsk = runsAskHtml())}${silentHtml()}${heldAskHtml()}${damageAskHtml()}${jiraAskHtml()}${stagesAskHtml()}${moreAskHtml()}${asideHtml()}${studio.view === 'sessions' && !studio.builder ? sessionsPageHtml() : studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
+  el.innerHTML = `${(studio.coordAsk = coordAskHtml())}${(studio.runsAsk = runsAskHtml())}${silentHtml()}${heldAskHtml()}${damageAskHtml()}${jiraAskHtml()}${listWaitsHtml()}${stagesAskHtml()}${moreAskHtml()}${asideHtml()}${toggleNote()}${studio.view === 'sessions' && !studio.builder ? sessionsPageHtml() : studio.foreign ? foreignHtml() : loopBeside ? boardHtml() : studio.view === 'loop' ? `<div class="s-loop-full">${loopPageHtml()}</div>` : studio.builder ? builderHtml() : boardHtml()}`;
   for (const [cls, i, top] of scrolled) { const x = el.getElementsByClassName((cls.split(' ')[0]) || '_')[i]; if (x && x.className === cls) x.scrollTop = top; }
   }); } finally { studio.drawing = false; }
   if (typed != null) { const n = $('#studio [data-draft]'); if (n && n.dataset.for === typedFor) n.value = typed; }
@@ -1611,8 +1620,8 @@ document.addEventListener('input', (e) => {
   if (e.target?.id === 's-find' && e.target.closest('#studio')) { studio.q = e.target.value; studio.jira = null; const at = caretOf(e.target); renderStudio(); const n = $('#s-find'); if (n) { n.focus(); restoreCaret(n, at); } return; }
   // a defect being edited: saved a moment later, and kept here until then, so a redraw (a live run updates the view) does not lose it
   const card = e.target?.dataset?.defectSummary != null || e.target?.dataset?.defectBody != null ? e.target.closest('#studio [data-uid]') : null;
-  if (card) { const part = e.target.dataset.defectSummary != null ? 'summary' : 'body'; const at = bugAt(card.dataset.uid, card.dataset.of.split(':')[0]); (studio.defectEdits[at] ??= {})[part] = e.target.value; delete studio.savedAs?.[`${at}:${part}`]; saveBoxSoon(card.dataset.of); const see = card.querySelector('[data-defect-preview]'); if (see && part === 'body') see.innerHTML = jiraText(e.target.value); }
-  if (e.target?.dataset?.draft != null && e.target.closest('#studio')) { const t = ticket(); (studio.commentEdits ??= {})[e.target.dataset.for] = e.target.value; if (e.target.value.trim()) noLongerEmpty(t?.key); saveBoxSoon(e.target.dataset.for); if (t?.draft && editKey(t) === e.target.dataset.for) { const see = $('#s-preview'); if (see) see.innerHTML = jiraText(e.target.value); const none = emptied(t); const b = $('#studio [data-s=approve]'); if (b && !isBusy('approve', t.key) && !t.stageGone && !t.stageUnsure && !mustSay(t.draft) && !t.draft.gate?.checking) { b.disabled = none; b.textContent = none ? 'Nothing to post yet' : postLabel(freshOf(t)); } const say = $('#studio .s-cleared'); if (say) say.hidden = !none; } } // in place: no redraw while typing
+  if (card) { const part = e.target.dataset.defectSummary != null ? 'summary' : 'body'; const at = bugAt(card.dataset.uid, card.dataset.of.split(':')[0]); (studio.defectEdits[at] ??= {})[part] = e.target.value; delete studio.savedAs?.[`${at}:${part}`]; saveBoxSoon(card.dataset.of); const see = card.querySelector('[data-defect-preview]'); if (see && part === 'body') safeInto(see, e.target.value, { jira: true }); }
+  if (e.target?.dataset?.draft != null && e.target.closest('#studio')) { const t = ticket(); (studio.commentEdits ??= {})[e.target.dataset.for] = e.target.value; if (e.target.value.trim()) noLongerEmpty(t?.key); saveBoxSoon(e.target.dataset.for); if (t?.draft && editKey(t) === e.target.dataset.for) { const see = $('#s-preview'); if (see) safeInto(see, e.target.value, { jira: true }); const none = emptied(t); const b = $('#studio [data-s=approve]'); if (b && !isBusy('approve', t.key) && !t.stageGone && !t.stageUnsure && !mustSay(t.draft) && !t.draft.gate?.checking) { b.disabled = none; b.textContent = none ? 'Nothing to post yet' : postLabel(freshOf(t)); } const say = $('#studio .s-cleared'); if (say) say.hidden = !none; } } // in place: no redraw while typing
   if (e.target?.dataset?.draftPr != null && e.target.closest('#studio')) { const t = ticket(); (studio.prEdits ??= {})[e.target.dataset.for] = e.target.value; saveBoxSoon(e.target.dataset.for); if (t?.draft && editKey(t) === e.target.dataset.for) { const see = $('#s-pr-preview'); if (see) see.textContent = e.target.value; } }
   const path = e.target.dataset?.b;
   if (path && studio.builder && quickSetup() && /^jira\./.test(path) && studio.builder.jira.error) { studio.builder.jira.error = null; $('#studio .s-jiraerr')?.remove(); }
@@ -1634,7 +1643,7 @@ document.addEventListener('change', async (e) => {
   // a valid choice answers the message that asked for it
   studio.note = null; $('#studio .s-navnote')?.remove(); if (path === 'projectKey' && e.target.value) studio.builder.jira.error = null;
   // each way of reporting a bug keeps the issue type chosen for it, also after a look at another way
-  { const b = studio.builder; const d = b.practices.defects; if (path === 'practices.defects.issueType') (b.bugTypeOf ??= {})[d.mode] = e.target.value; if (path === 'practices.defects.mode' && quickSetup()) d.issueType = e.target.value === 'comment' ? '' : b.bugTypeOf?.[d.mode] ?? guessType(b.disc?.types, d.mode); }
+  { const b = studio.builder; const d = b.practices.defects; if (path === 'practices.defects.issueType') (b.bugTypeOf ??= {})[d.mode] = e.target.value; if (path === 'practices.defects.mode' && quickSetup()) d.issueType = e.target.value === 'comment' ? typeBeside(b.disc?.types, d.issueType) : b.bugTypeOf?.[d.mode] ?? guessType(b.disc?.types, d.mode); if (path.startsWith('practices.defects.')) b.permNote = null; /* (the line that asked for the type) */ if (path === 'practices.github.prComments') sendPrsIn(b, e.target.value === 'true'); }
   if (path === 'projectKey') studio.builder.disc = null;
   if (path === 'repo') await inspectRepo();
   else if (e.target.dataset.rerender) renderStudio();
@@ -1644,6 +1653,7 @@ document.addEventListener('change', async (e) => {
 document.addEventListener('click', (e) => {
   const b = e.target.closest?.('#studio [data-perm]'); const x = studio.builder; if (!b || !x) return;
   const a = b.dataset.perm; x.perms[a] = !x.perms[a]; x.permsTouched[a] = x.perms[a];
+  if (a === 'pr') { if (x.perms.pr && !permSends(builtAs(x)).pr) { sendPrsIn(x, true); x.prBySwitch = true; } else if (!x.perms.pr && x.prBySwitch) { sendPrsIn(x, false); x.prBySwitch = false; } } // (it does what it says; turned off again here, all is as before)
   renderStudio(); $(`#perm-perm-${a}`)?.focus({ preventScroll: true });
 });
 // the setup's "file them as tickets": of the type already chosen, or of Jira's own bug type
@@ -1720,6 +1730,8 @@ const noLongerEmpty = (key) => { if (notedOf()?.key !== key || !/The comment is 
 const notedOf = () => (studio.note && studio.noted?.note === studio.note ? studio.noted : null);
 const noteOwn = () => (studio.note && (notedOf()?.pid ?? studio.pid) === studio.pid ? studio.note : null);
 const noteHere = () => (noteOwn() && (!notedOf()?.key || (studio.view === 'tickets' && notedOf().key === studio.sel)) ? studio.note : null);
+// the switch is in the header of every page: its answer shows on the two that have no place for notes as well (Sessions, a ticket of the loop)
+const toggleNote = () => (notedOf()?.toggle && noteOwn() && !studio.builder && (studio.view === 'sessions' || studio.foreign) ? `<div class="g fail s-msg" style="padding:0 16px">${esc(studio.note)}</div>` : '');
 // another ticket is opened, or something is done with one: what was said here has been read; what belongs to another ticket, or project, waits for it
 const readNote = (key = studio.sel) => { const n = notedOf(); if (!n || (n.pid === studio.pid && (!n.key || n.key === studio.sel || n.key === key))) say(null); };
 const typing = () => !!document.activeElement?.matches?.('input, textarea, select, [contenteditable=true]'); // the keyboard stays where it is
@@ -1735,7 +1747,7 @@ async function act(name, fn, key = null, pid = studio.pid) {
   if (r?.deferred || r?.held || r?.unsaved) await loadStatus(); // it waits: its page says for what, as long as it is so. A note would stay after it
   const of = studio.pid === pid ? studio.status?.tickets.find((t) => t.key === key) : null;
   // a button of the list, pressed without opening the ticket: said right there, with the ticket's key
-  if (r && r.ok === false && !r.calledOff && !(r.deferred && of?.deferred) && !(open && r.held && of?.held) && !(open && r.unsaved && of && !of.notSaved) /* (it is on record by now) */) { const why = r.error ?? 'That did not work.'; say(!open && of && !why.startsWith(key) ? `${key}: ${why}` : why, open ? key : null, pid); if (of?.held) studio.noted.held = key; if (r.unsaved && of?.notSaved) studio.noted.notSaved = key; /* (only what the status tells of can be seen to end) */ }
+  if (r && r.ok === false && !r.calledOff && !(r.deferred && of?.deferred) && !(open && r.held && of?.held) && !(open && r.unsaved && of && !of.notSaved) /* (it is on record by now) */) { const why = r.error ?? 'That did not work.'; say(!open && of && !why.startsWith(key) ? `${key}: ${why}` : why, open ? key : null, pid); if (name === 'toggle') Object.assign(studio.noted, { toggle: true, asking: !!r.asking }); if (of?.held) studio.noted.held = key; if (r.unsaved && of?.notSaved) studio.noted.notSaved = key; /* (only what the status tells of can be seen to end) */ }
   await loadStatus(); renderStudio(); return r;
 }
 

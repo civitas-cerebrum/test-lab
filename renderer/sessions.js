@@ -149,10 +149,10 @@ async function refreshSessions() {
   if (studio.open && studio.view === 'sessions') { renderStudio(); placeSessionTerm(); }
   if (typeof renderSwitcher === 'function') renderSwitcher();
 }
-// the number of bugs the ticket's page gives for this run; null (not said) when the ticket's results are another run's
+// the number of bugs this run found, as the ticket's page says it; null (not said) when the ticket's results are another run's
 async function bugsOfRun(s) {
-  const st = await window.lab.studio.status(s.pid).catch(() => null); const t = st?.tickets?.find((x) => x.key === s.key); if (!t?.draft || t.draft.runId !== s.runId) return null;
-  const dd = await window.lab.ticket(s.key).catch(() => null); return bugsOf(t, dd).filter((b) => b.state !== 'not a bug').length;
+  const st = await window.lab.studio.status(s.pid).catch(() => null); const t = st?.tickets?.find((x) => x.key === s.key); if (!t?.draft) return null;
+  const dd = await window.lab.ticket(s.key).catch(() => null); return bugsFound(t, dd, s.runId);
 }
 // what a stopped session did last, in plain steps, from its run's record
 async function loadLast(s) {
@@ -242,7 +242,7 @@ function ssDetailHtml(s) {
       ${s.talkStop ? `<p class="${s.talkStop.limit ? 'g warn' : 'dim'}" id="ss-stopped">You had reopened it to talk to it. ${esc(s.talkStop.why)}</p>` : ''}
       ${s.why ? `<p class="${s.limit_ ? 'g warn' : 'dim'}" id="ss-why">${esc(s.why)}</p>` : ''}
       <p class="dim">${esc(cont[1])} While it works it uses your Claude plan or API key.</p>
-      <h4>What it did last</h4>${steps == null ? '<div class="dim">Loading…</div>' : steps.length ? `<ol class="ss-steps">${steps.map((x) => `<li>${esc(x.label)}${x.count > 1 ? ` <span class="faint">×${x.count}</span>` : ''}</li>`).join('')}</ol>` : '<div class="dim">Nothing was recorded for this run.</div>'}
+      <h4>What it did last</h4>${steps == null ? '<div class="dim">Loading…</div>' : steps.length ? `<ol class="ss-steps">${steps.map((x) => `<li>${esc(x.label)}${x.count > 1 ? ` <span class="faint">×${esc(x.count)}</span>` : ''}</li>`).join('')}</ol>` : '<div class="dim">Nothing was recorded for this run.</div>'}
       <div class="dim">The full record is on the ticket: <a data-act="open-project" data-pid="${esc(s.pid)}" data-key="${esc(s.key)}">open ${esc(s.key)}</a>, Activity tab.</div></div></div>`;
 }
 function sessionsPageHtml() {
@@ -277,6 +277,7 @@ function silentHtml() {
 // above the list of tickets, while such a session keeps the next run from starting
 function heldAskHtml() {
   const h = studio.status?.heldBy; if (!h || studio.builder || studio.view === 'sessions') return '';
+  if (h.stray) return `<div class="s-note need coord-ask" id="held-ask" role="status"><div class="ca-text">${esc(h.text)}</div></div>`; // (nothing to open: its run is over, and nobody knows its number)
   return `<div class="s-note need coord-ask" id="held-ask" role="status"><div class="ca-text"><b>${esc(h.key)}: its session could not be stopped.</b> It may go on using your Claude plan or API key. Test Lab tries again by itself, and no other run of this project starts until it has ended.</div><span class="frow2"><button type="button" class="btn primary" data-s="session-held" data-key="${esc(h.key)}" data-run="${esc(h.runId)}">Open its session</button>${goOnBtn(studio.pid, h.runId)}</span></div>`;
 }
 async function sessionsClick(btn) {
@@ -326,4 +327,4 @@ function sessionsKey(e) {
 }
 // the list is kept current wherever the person is: the Sessions tab in the header counts the ones waiting for them
 window.lab.studio.onChanged(({ event } = {}) => { if (event) return; clearTimeout(ss.soon); ss.soon = setTimeout(refreshSessions, 250); });
-setTimeout(refreshSessions, 800);
+window.addEventListener('DOMContentLoaded', () => setTimeout(refreshSessions, 800), { once: true }); // (it needs app.js)

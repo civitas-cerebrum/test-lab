@@ -22,7 +22,7 @@ module.exports = (win, app) => {
       await wait(1500); await js(`openStudio()`); await until(`!!studio.status && !studio.builder`);
       await js(`(async () => { studio.sel = 'SHOP-101'; await loadStatus(); renderStudio(); })()`);
       // 1 always there, and at least 200px wide also in a narrow list
-      const box = JSON.parse(await js(`(async () => { const i = document.querySelector('#s-find'); const wide = Math.round(i.getBoundingClientRect().width); const l = document.querySelector('.s-list'); l.style.flex = '0 0 300px'; l.style.width = '300px'; await new Promise((r) => setTimeout(r, 60)); const narrow = Math.round(i.getBoundingClientRect().width); l.style.flex = ''; l.style.width = ''; return JSON.stringify({ placeholder: i.placeholder, label: i.getAttribute('aria-label'), wide, narrow, visible: !!i.getClientRects().length, color: getComputedStyle(i).color }); })()`));
+      const box = JSON.parse(await js(`(async () => { let i = document.querySelector('#s-find'); const wide = Math.round(i.getBoundingClientRect().width); const l = document.querySelector('.s-list'); l.style.flex = '0 0 300px'; l.style.width = '300px'; await new Promise((r) => setTimeout(r, 60)); i = document.querySelector('#s-find'); /* (the page may have been drawn anew) */ const narrow = Math.round(i.getBoundingClientRect().width); l.style.flex = ''; l.style.width = ''; return JSON.stringify({ placeholder: i.placeholder, label: i.getAttribute('aria-label'), wide, narrow, visible: !!i.getClientRects().length, color: getComputedStyle(i).color }); })()`));
       log('1 search box:', JSON.stringify(box));
       check(box.visible && box.narrow >= 200 && box.placeholder === 'Key, number or words' && /Enter searches Jira/.test(box.label) && !/rgba\(0, 0, 0, 0\)/.test(box.color), `the search box is not always there and readable: ${JSON.stringify(box)}`);
       // 2 "/" focuses it
@@ -59,14 +59,13 @@ module.exports = (win, app) => {
       check(JSON.stringify(acts.buttons.map((b) => [b.s, b.label, b.title])) === JSON.stringify([['test-this', 'Test this', 'Test this'], ['enqueue', 'Add to queue', 'Add to queue']]) && acts.buttons.every((b) => b.icon && !b.text && b.w >= 28 && b.h >= 28 && b.tab) && acts.acts <= 72 && acts.text >= acts.row - 110, `the row's actions are not named icon buttons: ${JSON.stringify(acts)}`);
       await click('#studio .jrow[data-key="SHOP-110"] [data-s=test-this]'); await until(`studio.status.tickets.some((t) => t.key === 'SHOP-110')`);
       if (!running) await until(`studio.status.active?.key === 'SHOP-110'`).catch(() => {}); // (it is put in the queue first and started from there: the list can come in between; that it never starts is said below)
-      const after = await js(`JSON.stringify({ state: studio.status.tickets.find((t) => t.key === 'SHOP-110').state, active: studio.status.active?.key ?? null })`);
-      log('  Test this:', after); check(running ? after === JSON.stringify({ state: 'queued', active: running }) : /"active":"SHOP-110"/.test(after), `Test this did not queue it behind the running one, or start it when nothing runs: ${after}`);
-      const activeNow = await js(`studio.status.active?.key ?? null`);
+      const after = await js(`JSON.stringify({ state: studio.status.tickets.find((t) => t.key === 'SHOP-110').state, active: studio.status.active?.key ?? null, goesOn: ['running', 'needs-you'].includes(studio.status.tickets.find((t) => t.key === ${JSON.stringify(running)})?.state) })`); const is = JSON.parse(after); // (the run it waits for may end at any moment: read together)
+      log('  Test this:', after); check(is.goesOn ? is.state === 'queued' && is.active === running : is.active === 'SHOP-110' || (running && is.state === 'queued' && !is.active), `Test this did not queue it behind the running one, or start it when nothing runs: ${after}`);
       await type('106'); await key('Enter', "document.querySelector('#s-find')"); await until(`!!document.querySelector('#studio .jrow[data-key="SHOP-106"]')`);
       { const no = await js(`(() => { const r = document.querySelector('#studio .jrow[data-key="SHOP-106"]'); return r.querySelector('[data-never]')?.innerText + '|' + r.querySelectorAll('[data-s=enqueue], [data-s=test-this]').length; })()`); log('6n a ticket in Done:', no); check(/never touches "Done"/.test(no) && no.endsWith('|0'), `a status Test Lab never touches is offered a run: ${no}`); await js(`S().savePart({ pid: studio.pid, part: { neverTouch: { name: 'Done', on: false } } }).then(() => loadStudio()).then(() => renderStudio())`); await until(`!!document.querySelector('#studio .jrow[data-key="SHOP-106"] [data-s=enqueue]')`); }
       await click('#studio .jrow[data-key="SHOP-106"] [data-s=enqueue]'); await until(`studio.status.tickets.some((t) => t.key === 'SHOP-106')`);
       const q = await js(`JSON.stringify({ state: studio.status.tickets.find((t) => t.key === 'SHOP-106').state, active: studio.status.active?.key ?? null })`);
-      log('  Queue:', q); check(q === JSON.stringify({ state: 'queued', active: activeNow }), `Queue did more than queue: ${q}`);
+      log('  Queue:', q); check(/"state":"queued"/.test(q) && !/"active":"SHOP-106"/.test(q), `Queue did more than queue: ${q}`);
       // 6q queued, the same slot shows a filled clock that removes it from the queue (and the row offers to add it again)
       await until(`!!document.querySelector('#studio .s-list [data-key="SHOP-106"] [data-s=dequeue]')`);
       const deq = JSON.parse(await js(`JSON.stringify((() => { const b = document.querySelector('#studio .s-list [data-key="SHOP-106"] [data-s=dequeue]'); const r = b.getBoundingClientRect(); return { label: b.getAttribute('aria-label'), title: b.title, icon: !!b.querySelector('svg'), text: b.textContent.trim(), w: Math.round(r.width), h: Math.round(r.height) }; })())`));
@@ -84,8 +83,7 @@ module.exports = (win, app) => {
       // there; its Jira row offers ▶ Test this and the clock, and the clock brings it back
       { const RTIP = "You removed it from the queue; Test Lab won't run it, even while it matches the pickup query. ▶ or Add to queue brings it back.";
         await js(`(async () => { await loadStatus(); })()`);
-        const K = await js(`studio.status.tickets.find((t) => !t.runs?.length && t.state === 'queued' && !t.away && !t.outside && t.key !== studio.status.active?.key)?.key ?? null`);
-        check(K, 'no ticket of the pickup query that waits to take out of the queue');
+        const K = 'SHOP-106'; await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__status?key=${K}&name=${encodeURIComponent('Ready for QA')}`); // (never run; the pickup query brings it from now on)
         const num = K.split('-')[1];
         await js(`(async () => { await window.lab.studio.enqueue(studio.pid, ${JSON.stringify(K)}); await loadStatus(); })()`);
         await type(num); await key('Enter', "document.querySelector('#s-find')"); await until(`!!document.querySelector('#studio .s-list [data-key="${K}"] [data-s=dequeue]')`);
@@ -107,6 +105,7 @@ module.exports = (win, app) => {
         log('  the clock brings it back:', await js(`studio.status.tickets.find((t) => t.key === '${K}').state`));
         await shot('search-removed');
         await type(''); await key('Escape'); await wait(100);
+        await js(`window.lab.studio.dequeue(studio.pid, '${K}')`); await fetch(`${process.env.TEST_LAB_JIRA_BASE}/__status?key=${K}&name=Done`); await js(`(async () => { await S().poll(studio.pid); await loadStatus(); })()`); // (as it was, for what follows)
       }
       // 7 the empty state and the sign-in state
       await type('no such words here'); await key('Enter', "document.querySelector('#s-find')"); await until(`/No SHOP ticket matches/.test(document.querySelector('#studio .s-list').innerText)`);

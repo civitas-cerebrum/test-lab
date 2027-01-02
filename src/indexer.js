@@ -11,6 +11,7 @@ const legacy = require('./legacy');
 //   docs/evidence/<KEY>/, tests/{e2e,platform}/evidence/<bundle>/, tests/{e2e,platform}/[<key>/]*.spec.ts
 // Sibling checkouts of the workspace are read too: runs often keep their evidence there.
 const fs = require('node:fs');
+const { isEnvFile } = require('./product/secrets');
 const os = require('node:os');
 const { claudeDir } = require('./claude-home'); const { textOf, readTextFile } = require('./text-file');
 const path = require('node:path');
@@ -637,7 +638,7 @@ function walk(dir, out, seen, limit, depth = 0) {
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
   for (const e of entries) {
     if (out.length >= limit) return;
-    if (e.name === 'node_modules' || e.name === '.git' || e.name.endsWith('.tmp') || /^\.env($|\.)/i.test(e.name)) continue;
+    if (e.name === 'node_modules' || e.name === '.git' || e.name.endsWith('.tmp') || /^\.env($|\.)/i.test(e.name) || (!e.isDirectory() && isEnvFile(e.name))) continue; // (a folder called staging.env is a folder)
     const p = path.join(dir, e.name);
     if (e.isDirectory()) walk(p, out, seen, limit, depth + 1);
     else if (e.isFile()) {
