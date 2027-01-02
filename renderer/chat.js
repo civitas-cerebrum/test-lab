@@ -35,6 +35,8 @@ function sendSize({ repaint = false, wait = null, why = 'size' } = {}) {
 const WIPES = /\x1b\[[23]?J|\x1bc|\x1b\[\?(?:47|1047|1049)[hl]/;
 // more than control codes and spaces (a code cut off at the end of an output is none either)
 const drawsText = (d) => /\S/.test(d.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g, '').replace(/\x1b\[[0-?]*[ -/]*(?:[@-~]|$)/g, '').replace(/\x1b(?:[ -/]*[0-~]|$)/g, '').replace(/[\x00-\x1f\x7f]/g, ''));
+// What stands on the coordinator's screen now, as plain lines; null when it is empty
+function screenText() { const b = con.term.buffer.active; const l = Array.from({ length: con.term.rows }, (_, i) => b.getLine(b.baseY + i)?.translateToString(true) ?? ''); while (l.length && !l.at(-1).trim()) l.pop(); return l.length ? l.join('\r\n') : null; }
 function redrawConsole() { if (!con.term) return; try { con.fit.fit(); } catch { /* not laid out */ } con.term.clear(); sendSize({ repaint: true }); con.term.focus(); }
 function placeConsole() {
   const host = $('#chat-console');
@@ -56,13 +58,14 @@ function placeConsole() {
     con.term.onResize(() => { con.moved = true; sendSize({ why: 'resized' }); });
     // An output that wipes the screen waits for the text that belongs on it: on Windows a terminal's first output, and what it
     // sends when it is resized, can be the wiping alone, and a session that ended right then left an empty panel where what it
-    // said last should stay.
+    // said last should stay. The wiping can also come in one piece with the text before it, or be done line by line: what stood
+    // there last is remembered (said), and put back when the terminal ends with an empty screen
     window.lab.onConsoleData((d) => {
       con.drew?.(); con.held = (con.held ?? '') + d; if ((con.fresh || WIPES.test(con.held)) && !drawsText(con.held)) return;
-      if (con.fresh) { con.fresh = false; con.term.reset(); } con.term.write(con.held); con.held = '';
+      if (con.fresh) { con.fresh = false; con.said = null; con.term.reset(); } con.term.write(con.held, () => { con.said = screenText() ?? con.said; }); con.held = '';
     });
     window.lab.onConsoleNote((text) => { if (!text) { con.paste = null; clearTimeout(con.pasteTimer); consoleBar(); return; } con.paste = text; consoleBar(); clearTimeout(con.pasteTimer); con.pasteTimer = setTimeout(() => { con.paste = null; consoleBar(); }, 30e3); });
-    window.lab.onConsoleExit(() => { con.attached = false; con.held = ''; con.left = chat.acting ? null : jobNow(); /* (what a restart ends comes back with it) */ con.note = 'This terminal was closed.'; consoleBar(); refreshHealth(); }); // (whether the session runs is said by its state)
+    window.lab.onConsoleExit(() => { con.term.write('', () => { if (con.said && !screenText()) con.term.write(`\x1b[?1049l\x1b[m\x1b[2J\x1b[H${con.said}`); }); con.attached = false; con.held = ''; con.left = chat.acting ? null : jobNow(); /* (what a restart ends comes back with it) */ con.note = 'This terminal was closed.'; consoleBar(); refreshHealth(); }); // (whether the session runs is said by its state)
     new ResizeObserver(() => { if (!host.hidden) { try { con.fit.fit(); } catch { /* not laid out yet */ } } }).observe(host);
   }
   try { con.fit.fit(); } catch { /* not laid out yet */ }
