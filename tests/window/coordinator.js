@@ -243,7 +243,7 @@ module.exports = (win, app, product) => {
         check(r.ok && bgs().length === 1 && got[0] === '--bg' && got[1] === '--resume' && got.length === 4 && !/mode:|Test Lab · persistent/.test(got.at(-1)), 'Start gave the person\'s own session Test Lab\'s prompt or options');
         // started by the person: a copy of their loop would be a second loop. It is stopped, their own never is
         const cp = path.join(process.env.TEST_LAB_SESSIONS_HOME, 'copies'); const up = () => jobs().filter((j) => JSON.parse(fs.readFileSync(path.join(jobsDir, j, 'state.json'), 'utf8')).state !== 'stopped');
-        { const f = path.join(jobsDir, 'c0c0c0c0', 'state.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), state: 'stopped' })); await wait(1000); } // (ended outside Test Lab)
+        { const f = path.join(jobsDir, 'c0c0c0c0', 'state.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), state: 'stopped' })); await until(async () => { const h = await health(); return (h.own ?? h).status === 'down'; }, 8000, 'it to be seen as ended'); } // (ended outside Test Lab; two lists without it say so)
         fs.writeFileSync(cp, '99'); const no = await js("window.lab.loopControl('start')"); const left = up(); fs.writeFileSync(cp, '1'); const yes = await js("window.lab.loopControl('start')"); log('a3 always a copy →', no.error, '| one copy →', yes.ok, '| running:', up().join(', '));
         check(!no.ok && /still counts the coordinator as running/.test(no.error) && !left.length && yes.ok && up().join() === 'c0c0c0c0' && !calls().some((c) => c.argv[0] === 'stop' && c.argv[1] === 'c0c0c0c0'), `${JSON.stringify({ no, left, yes, up: up() })}`);
       } else if (which === 'attached') {
