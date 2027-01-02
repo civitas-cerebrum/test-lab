@@ -7,7 +7,7 @@
 // back right after. The record, refusals too, stays on the ticket.
 'use strict';
 const crypto = require('node:crypto'); const fs = require('node:fs');
-const { triedParts, idOf, words, unknown } = require('../../renderer/post-record.js'); const { mayAlone, allStages } = require('./projects'); const { textDoubt } = require('./doubts');
+const { triedParts, idOf, words, unknown } = require('../../renderer/post-record.js'); const { mayAlone, allStages, siteOf } = require('./projects'); const { textDoubt } = require('./doubts');
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex'); const now = () => new Date().toISOString();
 const same = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
@@ -63,11 +63,11 @@ function createRequests(d) {
   const quiet = new Map(); const seldom = (k, ms) => { if (Date.now() - (quiet.get(k) ?? 0) < ms) return false; quiet.set(k, Date.now()); return true; }; // refusals and the hourly limit do not pile up
   const refusedNote = (pid, key, error) => { if (seldom(`no:${key}`, 10 * 60e3)) notify({ kind: 'approval', id: `refused:${key}:${now()}`, target: pid ? target(pid, key) : null, title: `${key}: a coordinator request was refused`, body: error }); };
   const lately = () => projects.all().projects.reduce((n, p) => n + Object.values(load(p.id).tickets).reduce((m, t) => m + (t.requests ?? []).filter((r) => r.autoAt && Date.now() - Date.parse(r.autoAt) < HOUR).length, 0), 0);
-  function store(pid, r, { rid = null, sum = null, issue = null } = {}) {
+  function store(pid, r, { rid = null, sum = null, issue = null, from = null } = {}) {
     update(pid, (st) => {
       if (rid) { st.askedIds = Object.fromEntries(Object.entries(st.askedIds ?? {}).filter(([, x]) => Date.now() - Date.parse(x.at) < IDS_KEPT)); st.askedIds[rid] ??= { at: now(), key: r.key, id: r.id, file: r.file, sum }; }
       // a ticket Test Lab does not have yet: known from now on, never queued by this. "away": should the pickup query find it later, it is queued then as any other
-      if (!st.tickets[r.key] && issue) st.tickets[r.key] = { key: r.key, summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: 'main', stageName: allStages(projects.get(pid))[0].name, state: 'skipped', away: true, outside: true, queuedAt: now(), runs: [], history: [] };
+      if (!st.tickets[r.key] && issue) st.tickets[r.key] = { key: r.key, ...(siteOf(from?.jira?.site) ? { site: siteOf(from.jira.site) } : {}), /* (from: the project as it was when the ticket was read) */ summary: issue.summary, status: issue.status, type: issue.type, assignee: issue.assignee, stage: 'main', stageName: allStages(projects.get(pid))[0].name, state: 'skipped', away: true, outside: true, queuedAt: now(), runs: [], history: [] };
       const x = st.tickets[r.key]; if (!x) return; const l = [...(x.requests ?? []), r]; const open = (y) => y.state === 'waiting' || y.state === 'sending'; const no = l.filter((y) => y.state === 'refused'); const past = l.filter((y) => !open(y) && y.state !== 'refused');
       x.requests = l.filter((y) => open(y) || (y.state === 'refused' ? no.indexOf(y) >= no.length - REFUSED_KEPT : past.indexOf(y) >= past.length - KEPT));
     });
@@ -114,7 +114,7 @@ function createRequests(d) {
     return inLine(`${p.id}:${key}`, async () => {
       let issue = null; if (!load(p.id).tickets[key]) { try { issue = await jiraOf(p, key).issue(key); if (issue.key !== key) issue = null; } catch { issue = null; } }
       const r = { id: `jr-${sha(JSON.stringify([key, file, now()])).slice(0, 12)}`, key, action: 'comment', comment: true, unread: true, by: 'coordinator', file, at: now(), takenAt: now(), doneAt: now(), state: 'refused', told: 'refused', error: `The file ${file} could not be read: ${hideFor(p)(error)}`.slice(0, 400), hold: [], writes: [], attachments: [] };
-      r.sha = fingerprint(r); store(p.id, r, { issue }); refusedNote(p.id, key, r.error);
+      r.sha = fingerprint(r); store(p.id, r, { issue, from: p }); refusedNote(p.id, key, r.error);
     });
   }
 
@@ -132,7 +132,7 @@ function createRequests(d) {
       let issue = null; const mask = maskOf(project);
       const no = (error, { replay = false } = {}) => {
         const hide = hideFor(project); const x = { ...r, ...(replay ? { id: `jr-${sha(JSON.stringify([key, file, at, 'again'])).slice(0, 12)}`, replay: true } : {}), state: 'refused', error: hide(error), doneAt: now(), ...(hasText ? { text: hide(str(input.text).slice(0, 40000)).slice(0, 2000) } : {}), ...(r.to != null ? { from: hide(r.from), to: hide(r.to) } : {}), attachments: [], told: 'refused' };
-        delete x.draft; x.sha = fingerprint(x); store(pid, x, { rid: okId && !replay ? rid : null, sum, issue }); refusedNote(pid, key, x.error); return answer(pid, x);
+        delete x.draft; x.sha = fingerprint(x); store(pid, x, { rid: okId && !replay ? rid : null, sum, issue, from: project }); refusedNote(pid, key, x.error); return answer(pid, x);
       };
       if (/\btlp_[\w-]{20}/.test(JSON.stringify(input))) return no('The coordinator\'s proof goes in "proof" and nowhere else.');
       if (action === 'bug') return no('Bugs go in the proposals folder, not here.');
@@ -181,7 +181,7 @@ function createRequests(d) {
       if (t?.outside !== false && may(project, r)) r.hold.push(`${key} is outside the pickup filter, so nothing of it goes out by itself.`); if (cutOff && !(proven && called)) r.hold.push(CUT_OFF); else if (!proven) r.hold.push(UNPROVEN); else if (!called) r.hold.push(UNCALLED);
       const free = !r.hold.length && !r.inUse && may(project, r); const over = free && lately() >= ALONE_PER_HOUR;
       if (over) r.hold.push(`Test Lab already did ${ALONE_PER_HOUR} coordinator requests without a click in the last hour; the rest waits for you.`);
-      r.sha = fingerprint(r); store(pid, r, { rid, sum, issue }); if (!recOf(pid, key, r.id)) return { ok: false, error: `${key} left Test Lab meanwhile.` };
+      r.sha = fingerprint(r); store(pid, r, { rid, sum, issue, from: project }); if (!recOf(pid, key, r.id)) return { ok: false, error: `${key} left Test Lab meanwhile.` };
       if (free && !over) { await send(pid, key, r.id, { auto: true }); return answer(pid, recOf(pid, key, r.id)); }
       if (!over || seldom('limit', HOUR)) say(pid, r, over ? { ...askedNote(pid, r), title: `More than ${ALONE_PER_HOUR} coordinator requests in an hour: the rest waits for you` } : askedNote(pid, r)); else change(pid, key, r.id, (x) => { x.noted = true; });
       return answer(pid, r);
