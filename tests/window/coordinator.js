@@ -317,6 +317,12 @@ module.exports = (win, app, product) => {
         check(!st.active && (!q || !q.runs.length) && !st.tickets.some((t) => t.state === 'running'), 'Test Lab ran a ticket beside the coordinator');
         // b3b the switch still shows off while the session has begun to watch: pressing it on asks for nothing, least of all to stop
         { const n = asks().length; await js("(() => { const s = studio.status; studio.status = { ...s, on: false, auto: { ...s.auto, on: false } }; renderStatus(); const b = document.querySelector('#autorun'); window.__was = b.getAttribute('aria-pressed'); b.click(); })()"); const was = await js('window.__was'); await wait(900); /* (pressed in the same breath: the next look puts it right) */ log('b3b pressed while it showed off:', was, '→', await pressed(), '| messages:', asks().length - n); check(was === 'false' && await pressed() === 'true' && asks().length === n && !(await js("!!document.querySelector('#overlay .dialog')")), 'pressing the switch on sent the session the opposite'); }
+        // b3c it watched and stopped by itself: the switch asks it again at once, however short ago the first message was.
+        // While it has not done so yet, another press sends nothing and says so, until it watches
+        { const n = asks().length; const said = () => js("document.querySelector('#studio .g.fail.s-msg')?.innerText ?? ''"); setJob({ fan: [] }); await until(async () => await pressed() === 'false', 8000, 'off again'); await js("(() => { const b = document.querySelector('#autorun'); b.click(); b.click(); })()"); /* (a double click is one message) */ await until(() => asks().length > n, 8000, 'a second message after it stopped by itself'); await until(async () => /asking My loop/.test(await line()), 8000, 'the wait');
+          await flip(); await until(said, 8000, 'the press during the wait to be answered'); const why = await said(); await wait(3000); /* (the page is told of the loop again meanwhile) */ log('b3c asked again after it stopped:', asks().length - n, '| pressed once more:', why); check(asks().length === n + 1 && /My loop was asked a moment ago/.test(why) && /Nothing more was sent/.test(why) && await said() === why, `a press during the wait is not answered, or sent a message: ${asks().length - n} ${why}`);
+          await js('showSessions()'); await wait(600); const there = await said(); await shot('coordinator-attached-asked'); await js("(async () => { studio.view = 'tickets'; await openStudio(); })()"); await wait(300); check(there === why, `Sessions does not show the switch's answer: ${there}`);
+          setJob({ fan: [{ label: `node ${process.env.TEST_LAB_PIPELINE_NAME}.mjs watch` }] }); await until(async () => await pressed() === 'true', 8000, 'on again'); await until(async () => !(await said()), 8000, 'the answer to go once it watches'); }
         // b4 an open Loop page follows the loop: its ticket in progress appears, though this project posted on it before
         await js('showLoop()'); await wait(400);
         const row = () => js("document.querySelector('#studio .s-loop .loop-row[data-lane=\"2\"]')?.innerText.replace(/\\s+/g, ' ') ?? ''");
@@ -325,12 +331,12 @@ module.exports = (win, app, product) => {
         fs.writeFileSync(cur, JSON.stringify({ run: 'pipe-151', ticket: 'SHOP-150', subtask: 'SHOP-151', stage: '2', claimedAt: new Date().toISOString() }));
         try { await until(async () => /SHOP-150.*SHOP-151 in progress/.test(await row()), 20000, 'the loop\'s ticket on the open Loop page'); await shot('loop-in-progress'); log('b4 Loop page, lane 2:', await row()); } finally { fs.rmSync(cur, { force: true }); }
         // b5 off: asked once more; stopped: refused in words, nothing started
-        await flip(); await until(() => asks().length === 2, 8000, 'the second ask'); check(/switched auto pick-up off/.test(asks()[1]) && !acted().length, 'off was not asked');
+        await flip(); await until(() => asks().length === 3, 8000, 'the ask to stop'); check(/switched auto pick-up off/.test(asks()[2]) && !acted().length, 'off was not asked');
         setJob({ fan: [], state: 'stopped' }); await until(async () => await pressed() === 'false' && (await health()).status === 'down', 8000, 'off');
         await flip(); await wait(1200);
         const err = await js("document.querySelector('#studio .g.fail')?.innerText ?? ''");
         log('b5 off asked; then stopped and switched on →', err);
-        check(/My loop is stopped/.test(err) && asks().length === 2 && !acted().length, 'a stopped attached session was started or asked');
+        check(/My loop is stopped/.test(err) && asks().length === 3 && !acted().length, 'a stopped attached session was started or asked');
         // b6 Test Lab's own session instead: a new one, its own. It runs no ticket watcher: the switch is now Test Lab's
         // own auto pick-up (asked about the first time), and it neither restarts the coordinator nor asks it anything
         const own = await js('window.lab.coordinatorOwn()'); await until(() => note().job !== J, 8000, 'its own session');
@@ -344,7 +350,7 @@ module.exports = (win, app, product) => {
         const st6 = await status(); const head6 = await line();
         const back = await js(`window.lab.coordinatorAttach(${JSON.stringify(J)})`);
         log('b6 own session:', note().name, '| switch asked:', asked, '| header:', head6, '| coordinator starts:', bgs().length, '| asks:', asks().length, '| runner:', st6.auto ? 'the coordinator' : 'Test Lab', '| attach the other while it runs →', back.ok ? 'ATTACHED' : back.error);
-        check(/^Switch auto pick-up on for /.test(asked) && st6.on === true && !st6.auto && bgs().length === 1 && !/mode: watching/.test(bgs().at(-1).argv.at(-1)) && asks().length === 2 && /Auto pick-up on/.test(head6) && !/QA Loop/.test(head6), 'the switch still drives the own coordinator instead of Test Lab\'s own runner');
+        check(/^Switch auto pick-up on for /.test(asked) && st6.on === true && !st6.auto && bgs().length === 1 && !/mode: watching/.test(bgs().at(-1).argv.at(-1)) && asks().length === 3 && /Auto pick-up on/.test(head6) && !/QA Loop/.test(head6), 'the switch still drives the own coordinator instead of Test Lab\'s own runner');
         await flip(); await until(async () => await pressed() === 'false', 8000, 'auto pick-up off again');
         check(!back.ok && /still running/.test(back.error) && JSON.parse(fs.readFileSync(f, 'utf8')).state === 'stopped', 'two loops could run at once');
         // b7 the person stops Test Lab's own and attaches the other: when that one ends by itself, that is told, and not as the person's stop

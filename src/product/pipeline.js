@@ -1222,7 +1222,10 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   }
   function setStray(slot) { const x = { pid: slot.pid, key: slot.key, runId: slot.talk ? slot.of : slot.runId, sdir: slot.sdir, since: slot.seek?.since ?? slot.asked ?? slot.at, until: Date.now() + T.strayMs, repo: slot.repo }; x.wait = { at: Date.now(), ms: 0, size: writtenBy(x) }; strays.set(x.runId, x); keepOn(slot, () => strayRun(x, (r) => { if (!r.job) r.late = true; r.stray = strayRecord(x); }), { must: false }); }
   // false: it is there and could not be stopped; null: Claude Code did not say what runs, so it is asked again
-  async function endStray(x) {
+  // One look at a time: the background's and a start's own met, the one saw the session the other had just stopped as "not listed
+  // and still writing", and the start was refused. So whoever comes second waits; what the first did not settle, it looks at itself
+  async function endStray(x) { while (x.under) if (await x.under.catch(() => null)) return true; const p = x.under = lookStray(x); try { return await p; } finally { if (x.under === p) delete x.under; } }
+  async function lookStray(x) {
     const f = await sessions.find({ dir: x.sdir, since: x.since }); if (!f || closed) return null; if (!strays.has(x.runId)) return true; // (closed: counted there)
     const used = f.job && [...live.values(), ...talks.values()].find((s) => !s.done && s.sessionId === f.sessionId); if (used && !used.job) return true; // (being continued right now)
     const ours = f.job && f.at <= x.until && !used; // (continued since: it is a run's own again)
@@ -1596,7 +1599,8 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       }
       // Jira's search runs a little behind: one list can miss a ticket that is still there, or have it in the stage it was in
       // before. For most that costs a check. Not for one that waits for the person, one they asked for, or one that is posted
-      // and not where its post left it: gone for a moment, it would come back as work and be tested by itself. Those, and one
+      // and not where its post left it: gone for a moment, it would come back as work and be tested by itself. Those, one that
+      // waits in the queue (it would lose its place; more of them than fit in a check, and all of them after the query was changed, are out as the list says), and one
       // that another stage's list has now, are asked about themselves: they stay as they are until Jira says that they left.
       // At most ASK_MAX in a check, those asked longest ago first; what a query the person just changed leaves out is out at once.
       const stages = allStages(project); const same = !st.asks || st.asks === sha(asked); let me = null; const ask = [];
@@ -1615,11 +1619,11 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       };
       for (const t of Object.values(st.tickets)) {
         if (t.away || IN_HAND.includes(t.state)) continue; const f = found.get(t.key); const own = stages.find((x) => x.id === (t.stage ?? 'main') && x.here && asksJira(x)); if (!own) continue;
-        const other = !!f && f.stage.id !== own.id && !t.byHand; if (other || (missing(t) && kept(t))) ask.push([t, own, other ? f : null]);
+        const other = !!f && f.stage.id !== own.id && !t.byHand; if (other || (missing(t) && (kept(t) || (same && t.state === 'queued')))) ask.push([t, own, other ? f : null]);
       }
-      const when = ([t]) => askedAt.get(`${pid}:${t.key}`) ?? 0; ask.sort((a, b) => when(a) - when(b));
+      const when = ([t]) => askedAt.get(`${pid}:${t.key}`) ?? 0; const last = ([t, , f]) => (f || kept(t) ? 0 : 1); ask.sort((a, b) => last(a) - last(b) || when(a) - when(b));
       for (const [n, [t, own, f]] of ask.entries()) {
-        if (n >= ASK_MAX) { if (same) stays.add(t.key); continue; } askedAt.set(`${pid}:${t.key}`, Date.now());
+        if (n >= ASK_MAX) { if (same && !last([t, own, f])) stays.add(t.key); continue; } askedAt.set(`${pid}:${t.key}`, Date.now());
         let yes = true; try { yes = await stay(t, own, f); } catch { /* no answer: it stays as it is */ } if (yes) stays.add(t.key);
       }
       ahead = jira.clockAhead?.() ?? 0;
