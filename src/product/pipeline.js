@@ -17,7 +17,7 @@ const { versionIn } = require('./achilles'); const { tokenName, siteOf, allStage
 const { adfText, markdownToAdf } = require('./jira');
 const { defectNo, LOCAL_PATH, TOOL, bugDoubts, textDoubt, saysOtherwise, contradicts, duplicateDoubt, recordOf, tellsOf, unreadSaid } = require('./doubts');
 const { shownText } = require('../../renderer/jira-text.js');
-const { secretsIn, secretsInFile, envSecrets, hideSecrets, everySpelling, IN_TIME } = require('./secrets');
+const { signInFile, secretName, secretsIn, secretsInFile, envSecrets, hideSecrets, everySpelling, IN_TIME } = require('./secrets');
 const { WAIT, netTurn, limitTurn, limitText } = require('./waits'); const { needOf: phoneNeedOf, askedForPhone } = require('./device'); const { createRequests } = require('./requests'); const { CONF: PHONES } = require('./phones'); const { routineBrief, gapsOf, saysGaps } = require('./routine'); const { lines: routineLines, CONF: ROUTINE, LOG: ANSWERED } = require('./run-routine');
 const { plainSteps } = require('../../renderer/activity.js');
 const { buildOf } = require('../../renderer/build-text.js'); const postRecord = require('../../renderer/post-record.js');
@@ -363,7 +363,7 @@ const inside = (child, parent) => { const r = path.relative(parent, child); retu
 // owner after this long idle, and a run is stopped after MAX_WORK_MS of work; both can be set for a check (timing).
 const CODE_FOLDER_FIX = 'Put the folder back at that path: Test Lab has no screen that changes it at the moment.';
 const STALL_MS = 60e3; const MAX_WORK_MS = 3 * 3600e3;
-function createPipeline({ noEngine = () => null, trustedDir = () => true, trustedRepo = () => true, dir, projects, vault, sessions: driver, pluginDir = () => null, pluginVersion = () => null, timing = {}, jiraFor, githubFor = () => null, pullState = null, onChange, notify: tell = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, onRequest = () => true, coordPrivate = () => [], // the coordinator's own folder of requests: no run writes there
+function createPipeline({ noEngine = () => null, trustedDir = () => true, trustedRepo = () => true, dir, projects, vault, sessions: driver, pluginDir = () => null, pluginVersion = () => null, timing = {}, jiraFor, jiraToken = (p) => vault.get(tokenName(p.jira.site, p.jira.email)), /* the one its calls to Jira are made with */ pipelineToken = () => null, /* the QA pipeline's own on this computer: any run can read its file, whatever its project signs in with. Only ever hidden, never used from here */ githubFor = () => null, pullState = null, onChange, notify: tell = () => {}, authFor = () => ({ apiKey: vault.get('claude:api-key'), claudePath: null }), heldElsewhere = () => null, onRequest = () => true, coordPrivate = () => [], // the coordinator's own folder of requests: no run writes there
    autoRunner = () => null, protect = [], team = null, phones = null, online = async () => true }) {
   const startedAt = Date.now(); // what was proposed before this start is never filed on its own
   // what happened in a project with rules of its own is also noted for its daily report (src/product/report.js)
@@ -372,7 +372,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   const heard = (ev) => { if (JOURNAL[ev.kind]) journal(ev.target.pid, { what: JOURNAL[ev.kind], key: ev.target.key, why: ev.body }); tell(ev); };
   // Every secret a run of this project can see. Anything the agent prints is masked with these before it is stored,
   // shown or drafted; what it already sent to Claude cannot be taken back, which is why the brief asks it not to print them.
-  const secretsOf = (project) => [vault.get('claude:api-key'), vault.get(tokenName(project.jira.site, project.jira.email)), vault.get('github:token'),
+  const secretsOf = (project) => [vault.get('claude:api-key'), jiraToken(project), pipelineToken(), vault.get('github:token'),
     ...(project.properties ?? []).filter((x) => x.secret).map((x) => vault.get(`prop:${project.id}:${x.name}`)),
     ...project.accounts.map((a) => vault.get(`account:${project.id}:${a.env}`))].filter((v) => typeof v === 'string' && v.length >= 4).flatMap((v) => [...new Set([v, v.normalize('NFC'), v.normalize('NFD')])]) // (an é can be written as one character or as two)
     .sort((a, b) => b.length - a.length);
@@ -388,7 +388,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // (a project that was given another folder: the files its earlier runs left are held against the env files of theirs too)
   const envDirs = (project) => [...new Set([project.repo, projects.get(project.id)?.repo, ...Object.values(peek(project.id).tickets).flatMap((t) => (t.runs ?? []).map((r) => r.repo))])].filter((d, i) => isFull(d) && (!i || isDir(d))); // (one without its full path is another folder at each start: nothing is read there)
   const envNow = (project, unread, shown) => { const k = envKept.get(project.id); const dirs = envDirs(project); const of = dirs.join('\n'); if (shown && k?.of === of && (Date.now() - k.at < 30e3 || Date.now() - walked < 1000)) return k.list; const list = dirs.flatMap((d) => envSecrets(d, unread)); walked = Date.now(); envKept.set(project.id, { of, at: walked, list }); return list; };
-  const knownIn = (project, { shown = false } = {}) => { const unread = []; const known = [...envNow(project, unread, shown), ...[['the Claude key', 'claude:api-key'], ['the Jira token', tokenName(project.jira.site, project.jira.email)], ['the GitHub token', 'github:token'], ...(project.properties ?? []).filter((x) => x.secret).map((x) => [x.name, `prop:${project.id}:${x.name}`]), ...project.accounts.map((a) => [`${a.env}_PASSWORD`, `account:${project.id}:${a.env}`])].map(([name, id]) => ({ name, value: vault.get(id) })).filter((x) => typeof x.value === 'string' && x.value.length >= 6)]; known.unread = unread; return known; };
+  const knownIn = (project, { shown = false } = {}) => { const unread = []; const known = [...envNow(project, unread, shown), ...[['the Claude key', 'claude:api-key'], ['the Jira token', null], ["the QA pipeline's Jira token", pipelineToken], ['the GitHub token', 'github:token'], ...(project.properties ?? []).filter((x) => x.secret).map((x) => [x.name, `prop:${project.id}:${x.name}`]), ...project.accounts.map((a) => [`${a.env}_PASSWORD`, `account:${project.id}:${a.env}`])].map(([name, id]) => ({ name, value: typeof id === 'function' ? id() : id ? vault.get(id) : jiraToken(project) })).filter((x, i, all) => typeof x.value === 'string' && x.value.length >= 6 && !(x.name === "the QA pipeline's Jira token" && all.some((y) => y !== x && y.value === x.value)))]; known.unread = unread; return known; };
   const looksSecret = (what, found) => { const not = found.filter((x) => x.startsWith('it could not')); const has = found.filter((x) => !not.includes(x)); return [has.length ? `${what} has what looks like a secret: ${has.join(', ')}.` : null, ...not.map((x) => `${what} ${x.slice(3)}.`)].filter(Boolean).join(' ') || null; };
   const unreadEnv = (known) => [unreadFiles(known), known.unread?.more ? 'This project has more than 4,000 folders. Env files in the rest were not looked for, so this was not checked for the secrets in them.' : null].filter(Boolean).join(' ') || null;
   const unreadFiles = (known) => (known.unread?.length ? `${known.unread.slice(0, 3).join(', ')}${known.unread.length > 3 ? ` and ${known.unread.length - 3} more` : ''} could not be read, so this was not checked for the secrets in ${known.unread.length > 1 ? 'them' : 'it'}.` : null);
@@ -461,7 +461,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // doing, what it waits for), the line about what it needs, its errors and its transcript. All of it is masked here,
   // with every project's secrets, so no screen, notification or file further on can forget to. Ids, the folder and
   // the state words are kept as they are (they are matched on, and a short secret could sit inside a path).
-  const everySecret = () => { let all = []; try { all = projects.all().projects.flatMap((p) => { try { return secretsOf(p); } catch { return []; } }); } catch { /* no project yet */ } return [...new Set(all)].sort((x, y) => y.length - x.length); };
+  const everySecret = () => { let all = []; try { all = projects.all().projects.flatMap((p) => { try { return secretsOf(p); } catch { return []; } }); } catch { /* no project yet */ } return [...new Set([...all, pipelineToken()])].filter(Boolean).sort((x, y) => y.length - x.length); };
   const maskAll = (v) => maskDeep(masker(everySecret()), v);
   const AS_IS = new Set(['id', 'sessionId', 'cwd', 'state', 'status', 'kind', 'pid', 'startedAt', 'updatedAt', 'ok', 'job', 'left', 'copy', 'trust']);
   const maskFields = (o) => (o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, AS_IS.has(k) ? v : maskAll(v)])) : maskAll(o));
@@ -1536,6 +1536,9 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
   // The evidence a run named, kept only when it is a real file of a sane size and kind inside the repository or the run's folder.
   // What is left out is named, also what is one too many: the draft lists it, and a text that says it is there waits.
   const FILES_MAX = 10; const LOOKED_AT = 60;
+  // A file that is there to hold passwords or keys is never evidence, whatever a run says and whatever may go by itself: by the
+  // name it was given, by the one it really has (a link), and by what is in it
+  const heldBack = (given, file) => { const what = secretName(path.basename(given)) ?? signInFile(file); return what === 'an env file' ? 'an env file, which can hold passwords and keys: such a file is never sent' : what ? `it is or looks like ${what}: such a file is never sent` : null; };
   function vetAttachments(list, project, outDir, extraRoots = []) {
     const roots = [real(project.repo), real(outDir), ...extraRoots.map(real)].filter(Boolean);
     const out = []; const refused = [];
@@ -1552,7 +1555,7 @@ function createPipeline({ noEngine = () => null, trustedDir = () => true, truste
       const name = clip(at(where) ?? path.basename(p), 200);
       const ext = path.extname(r ?? p).toLowerCase();
       const why = !path.isAbsolute(p) ? 'not a full path' : !roots.some((root) => inside(where, root)) ? 'outside the project' : !r && p.includes('••••••') ? 'its name has a saved password, so it was not looked for: give it another name' : !r || !st ? 'not found' : !st.isFile() ? 'not a file'
-        : !ATTACH_EXT.test(r) ? `not evidence: ${ext || 'no extension'}` : st.size > 25 * 1024 * 1024 ? `too large: ${Math.round(st.size / 1048576)} MB, the limit is 25 MB` : null;
+        : !ATTACH_EXT.test(r) ? `not evidence: ${ext || 'no extension'}` : st.size > 25 * 1024 * 1024 ? `too large: ${Math.round(st.size / 1048576)} MB, the limit is 25 MB` : heldBack(p, r);
       if (why) { refused.push({ name, why }); continue; }
       // (named twice; or two names that became one when the saved password in them was hidden: the other file is beside it, with a number. Which one was meant is not known)
       if (out.some((a) => a.path === r)) { const { dir: at2, name: base, ext: e2 } = path.parse(r); if (p.includes('••••••') && fs.existsSync(path.join(at2, `${base} (2)${e2}`)) && !refused.some((x) => x.name === name)) refused.push({ name, why: 'another file has the same name now that the saved password in it is hidden: give it another name' }); continue; }
